@@ -79,12 +79,19 @@ type                    candidate search / constraint / decision
    consumes. No second write path is created, so nothing here can reach the graph
    by a door the guards do not already grade.
 
-**The decision ladder is ``#14398``'s, reusing the stage-1 rung verbatim.** The two
+**The decision ladder is ``#14398``'s, and for the FOUR-WAY NLI question the
+stage-1 rung it reuses is the ``#15834`` one — not ``classify_tail``.** The two
 deterministic guards settle only the PROVABLE minority — a restatement (exact ordered
 identity) and an incompatibility the numbers prove (the arithmetic leg); everything else
 is ambiguous and asks a **closed ``choice``** through the existing seam
-(:func:`batch_normalise.closed_choice` → ``s2_decision_seam.classify_tail``);
-no self-consistent answer escalates to the caller's ``escalate`` callable (the
+(:func:`batch_normalise.closed_choice`): the four-way question runs
+``s2_decision_seam.dispatch_decider`` → ``nli_choose`` (1-shot, NLI relation criteria),
+while the non-NLI shapes (``part_of``, ``declared``, ``impl``) still reach
+``s2_decision_seam.classify_tail``. ⛔ Asking ``classify_tail`` the four-way question is
+the wrong-question defect this seam exists to close: it measured 0/11 replacements and
+32/55 false alarms (``#15834``). Every graph-mutating label (``contradiction`` /
+``replacement``) is Stage-2-confirmed or held before it writes (``#14198``); no
+self-consistent answer escalates to the caller's ``escalate`` callable (the
 LLM rung); still nothing → the decision is ``held`` and REPORTED, never guessed.
 Every decision carries ``band`` and ``rung`` so "which decisions need the LLM"
 is a record, not an opinion (``#14911``'s per-decision reliability row).
@@ -394,13 +401,27 @@ MAX_PAIRS_PER_FAMILY = 24
 #: (``extractor_v2._STORE_PARENT_SCAN``) and this module ranks it.
 MAX_STORE_PARENTS = 12
 
-#: ``#15701``/``#15635``: the per-capture ceiling on ESCALATE decisions (the
-#: caller's own chat model). ⛔ The default ladder is escalate-only, which is the
-#: MAXIMUM-network shape (``llm_choice.as_escalate`` — one call per ambiguous pair),
-#: so a batch with many ambiguous pairs would otherwise spend an unbounded number of
-#: paid calls on one capture. A refused escalation is ``held`` (writes nothing), never
-#: a guessed answer and never a silent drop: ``stats["escalate_budget_exhausted"]``
-#: says the ceiling was reached.
+#: ``#15701``/``#15635``: the per-capture ceiling on the ESCALATE rung's calls
+#: (and, since ``#15834``, on Stage-2 confirmations — see below). ⛔ The default
+#: ladder is escalate-only, which is the MAXIMUM-network shape
+#: (``llm_choice.as_escalate`` — one call per ambiguous pair), so a batch with many
+#: ambiguous pairs would otherwise spend an unbounded number of paid calls on one
+#: capture. A refused escalation is ``held`` (writes nothing), never a guessed answer
+#: and never a silent drop: ``stats["escalate_budget_exhausted"]`` says the ceiling
+#: was reached.
+#: ⛔ IT IS SHARED, and the name understates it: `#15834` routes Stage-2 confirmations
+#: through :func:`_bounded_confirm` on the SAME budget dict, so this ceiling bounds
+#: escalate invocations AND confirm calls TOGETHER. The receipt's
+#: ``stats["escalate"]["ceiling"]["attempts"]`` is therefore the combined count and can
+#: be non-zero while the escalate rung itself made zero calls — do not read it as
+#: "escalate calls". Reporting the two separately is tracked as `#16103`.
+#: ⛔ THE ``jev`` / DECIDER RUNG IS **NOT** COUNTED HERE. Only :func:`_bounded_escalate`
+#: and :func:`_bounded_confirm` read this budget, so a capture whose ``decider`` is
+#: armed pays one call per ambiguous NLI pair with no ceiling from this constant. The
+#: order of magnitude: ``evals/claim-relations`` asks 78 pairs over its 83 cases, i.e.
+#: ~80 calls for a capture-sized population (each eval case is its own one-pair
+#: dispatch, so the figure is a population total, NOT one capture's spend).
+#: Do not read this constant as the bound on a capture's paid calls.
 MAX_ESCALATE_CALLS_PER_CAPTURE = 16
 
 #: Function words excluded from every token comparison here — the same class
@@ -1002,6 +1023,7 @@ def _ask(
     *,
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> tuple[str | None, str, dict]:
     """One closed decision, in ``#14398``'s order — ``(answer, rung, stats)``.
 
@@ -1011,34 +1033,69 @@ def _ask(
        handed to this function only when it does NOT: see each dispatch below),
        so the band is decided outside and this function is only reached in the
        ambiguous band;
-    2. **``jev``** — the seam's closed ``choice`` through
-       :func:`batch_normalise.closed_choice`, which asks
-       :data:`~batch_normalise.CHOICE_ROUNDS` times and accepts
-       :data:`~batch_normalise.CHOICE_AGREE` agreeing answers. ⛔ The candidate-name
-       choices (``part_of`` and ``declared``) append :data:`NONE`, so "none of these"
-       is always answerable there. ⛔ The unified FOUR-WAY question does NOT —
-       :func:`_triage_one` passes :data:`TRIAGE_LABELS`, four labels, no escape —
-       because ``neutral`` IS its "nothing" answer (it writes nothing). Do not "fix"
-       that by appending ``NONE`` to :data:`TRIAGE_LABELS`: it changes what every rung
-       may answer to the question the 2-stage judge was validated on.
+    2. **``jev``** — the closed-choice ``decider`` rung through
+       :func:`batch_normalise.closed_choice` (3 rounds / 2-of-3 by default;
+       1 round for Stage-1 NLI when ``decider.nli_single_round`` is set,
+       ``#15834``). ⛔ The candidate-name choices (``part_of`` and ``declared``)
+       append :data:`NONE`, so "none of these" is always answerable there.
+       ⛔ The unified FOUR-WAY question does NOT — :func:`_triage_one` passes
+       :data:`TRIAGE_LABELS`, four labels, no escape — because ``neutral`` IS
+       its "nothing" answer (it writes nothing). Do not "fix" that by appending
+       ``NONE`` to :data:`TRIAGE_LABELS`: it changes what every rung may answer
+       to the question the 2-stage judge was validated on.
 
-       ⛔ **A ``decider`` BUILT ON ``s2_decision_seam.classify_decider`` DOES NOT RUN
-       THE STAGE-2 CONFIRM** — the only decider the capture path constructs, so this
-       is the wiring that matters. Stage 2 lives in :func:`llm_choice.ask`, and
-       ``classify_decider`` does not route through it; a ``decider`` built on
-       :func:`llm_choice.as_decider` DOES (``as_decider`` calls ``ask`` with
-       ``confirm_on_write`` defaulting True). So a ``contradiction``/``replacement``
-       from the capture's decider is written UNCONFIRMED. Its 2-of-3 agreement is NOT
-       the same question: it measures self-consistency of the same one-token ask,
-       where Stage 2 poses a different, rule-checking confirmation — a model that
-       consistently mislabels a hedge passes 2-of-3 and writes. The rung is opt-in
-       (``TORTOISE_S3_DISPATCH_JEV``) and the shipped default (``escalate`` only) IS
-       confirmed; the ``jev`` rows in ``evals/claim-relations`` are the RETIRED
-       matcher's, so this seam has no precision measurement for it. Whether 2-of-3 is
-       an acceptable substitute for the recorded confirm-on-write invariant
-       (``#14198``) is an OWNER DECISION — filed as ``#15834``, not invented here;
-    3. **``escalated``** — the caller's LLM rung;
-    4. **``held``** — nothing answered. Reported, never guessed.
+       ⛔ **STAGE-2 CONFIRM-ON-WRITE: WHICH RUNG THIS FUNCTION ENFORCES, AND WHO
+       OWNS THE OTHER (`#14198` / `#15834`).** The invariant holds on every rung in
+       production, but this function is the enforcement point for only ONE of them.
+       The scope is written down here so the next reader does not assume the other
+       (a claim wider than the mechanism is how a fail-open survives a review):
+
+       * **``decider`` — enforced HERE.** When the question is the 4-way NLI triage
+         and an unconfirmed ``decider`` (``not getattr(decider,
+         "confirms_on_write", False)`` — including Jev's
+         :func:`~tortoise.s2_decision_seam.dispatch_decider` and
+         :func:`~tortoise.s2_decision_seam.classify_decider`) proposes a
+         graph-mutating label (``contradiction`` / ``replacement``), this rung
+         NEVER writes it unconfirmed:
+
+         - if a Stage-2 confirm callable is wired (explicit ``confirm=`` or
+           ``escalate.confirm_write`` from :func:`llm_choice.as_escalate`), the
+           proposal routes through Stage-2 reasoned confirmation (including
+           ``#15835``'s ``NEWER:`` direction gate);
+         - if NO confirm callable is wired, or Stage 2 returns ``None`` / off-vocab
+           / raises / exhausts the capture ceiling, the decision FAILS CLOSED to
+           ``(None, "held", stats)`` without falling through to an unconfirmed write.
+
+       * **``escalate`` — enforced in the SLOT, deliberately not here.** The
+         caller's LLM rung runs Stage 1 AND Stage 2 inside :func:`llm_choice.ask`,
+         so the answer it returns is already confirmed;
+         :func:`llm_choice.as_escalate` — which is how production builds this slot
+         (inline in ``extractor_v2.extract_session_v2``, the
+         ``as_escalate(stats=_s3_escalate_stats)`` construction) — advertises that
+         with ``confirms_on_write=True``. Re-confirming it here would spend a second
+         model call re-deciding a decision the slot already took, and would break
+         the slot's own contract. ⛔ The corollary is a CALLER CONTRACT, and it is
+         ENFORCED for the one case that can be detected: a slot that explicitly
+         DECLARES ``confirms_on_write is False``
+         (:func:`llm_choice.as_escalate` with ``confirm_on_write=False``) is held on a
+         mutating answer rather than trusted. A callable carrying NO marker is
+         trusted, because a hand-rolled rung cannot be asked to declare something it
+         has never heard of — build the slot with ``as_escalate`` and it does.
+         ⛔ THE POLARITY DIFFERENCE FROM THE ``decider`` ARM IS DELIBERATE AND
+         TRACKED: ``decider`` treats an absent marker as UNCONFIRMED, this arm
+         treats it as TRUSTED, so a bare-callable ``escalate`` that answers a
+         mutating label writes it unconfirmed. Production cannot reach it (the only
+         arming site builds ``as_escalate``, which always declares), and the
+         contract flip would move ~49 test call sites — so the hardening is
+         ``#16103``, not a silent inversion here.
+
+       Non-mutating answers (``neutral`` / ``entailment``), self-confirming
+       deciders (``llm_choice.as_decider(confirm_on_write=True)``), and non-NLI
+       questions (``part_of``, ``declared``, ``impl``) pay zero Stage-2 calls;
+    3. **``escalated``** — the caller's LLM rung (when ``decider`` is absent or
+       declined to answer);
+    4. **``held``** — nothing answered, or a proposed write could not be
+       confirmed. Reported, never guessed.
 
     A single candidate is never asked about here: a one-element choice is not a
     choice, and the seam 400s on an empty criteria map (``classify_tail``'s own
@@ -1048,10 +1105,64 @@ def _ask(
     if len(offered) < 2:
         return None, "unasked", {}
     from .batch_normalise import closed_choice
+    from .llm_choice import NLI_MUTATING_LABELS, _canonical_label, is_nli_choice
 
+    is_nli = is_nli_choice(offered)
     if decider is not None:
-        answer, stats = closed_choice(item_id, text, offered, decider)
+        if is_nli and getattr(decider, "nli_single_round", False):
+            answer, stats = closed_choice(
+                item_id, text, offered, decider, rounds=1, agree=1)
+        else:
+            answer, stats = closed_choice(item_id, text, offered, decider)
         if answer is not None:
+            if (is_nli
+                    and _canonical_label(answer) in NLI_MUTATING_LABELS
+                    and not getattr(decider, "confirms_on_write", False)):
+                confirm_fn = (
+                    confirm if confirm is not None
+                    else getattr(escalate, "confirm_write", None)
+                )
+                if confirm_fn is None:
+                    # ⛔ NAME THE REAL CAUSE. `as_escalate(confirm_on_write=False)`
+                    # also leaves `confirm_write` None, but a model IS wired — the
+                    # SLOT declined to confirm. Reporting "no Stage-2 confirm model
+                    # was wired" there sends an operator to wire one that already
+                    # exists; it is the sibling of the escalate-arm defect fixed
+                    # alongside this one.
+                    if getattr(escalate, "confirms_on_write", None) is False:
+                        return None, "held", {
+                            **stats,
+                            "escalate_declined_confirm": True,
+                            "proposed_unconfirmed": answer,
+                        }
+                    return None, "held", {
+                        **stats,
+                        "unconfirmed_write_held": True,
+                        "proposed_unconfirmed": answer,
+                    }
+                try:
+                    confirmed = confirm_fn(item_id, text, offered, answer)
+                except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+                    return None, "held", {
+                        **stats,
+                        "stage2_confirmed": False,
+                        "stage1_proposed": answer,
+                        "confirm_held": True,
+                        "confirm_error": f"{type(exc).__name__}: {exc}",
+                    }
+                if confirmed in offered:
+                    return confirmed, "jev", {
+                        **stats,
+                        "stage2_confirmed": True,
+                        "stage1_proposed": answer,
+                        "stage2_overridden": confirmed != answer,
+                    }
+                return None, "held", {
+                    **stats,
+                    "stage2_confirmed": False,
+                    "stage1_proposed": answer,
+                    "confirm_held": True,
+                }
             return answer, "jev", stats
     else:
         stats = {}
@@ -1062,6 +1173,26 @@ def _ask(
             stats = {**stats, "escalation_error": f"{type(exc).__name__}: {exc}"}
             answer = None
         if answer in offered:
+            # ⛔ A slot that EXPLICITLY declares it does not confirm
+            # (`as_escalate(confirm_on_write=False)`) is held, not trusted (#15834).
+            # TRI-STATE on purpose: only a literal `False` holds. A callable with no
+            # marker at all is the documented caller contract (see the rung docstring)
+            # and a `True` slot already ran Stage 2 inside `ask` — holding either here
+            # would either break a hand-rolled rung or double-confirm a real one.
+            if (is_nli
+                    and _canonical_label(answer) in NLI_MUTATING_LABELS
+                    and getattr(escalate, "confirms_on_write", None) is False):
+                # ⛔ DISTINCT KEYS from the decider hold above. Reusing
+                # `unconfirmed_write_held` made the receipt render "the decider proposed
+                # X ... no Stage-2 confirm model was wired" — two false statements on
+                # this path (there is no decider, and the cause is the slot's own
+                # declaration, not a missing model), which sends an operator to wire a
+                # model that is already wired. A held verdict must name its real cause.
+                return None, "held", {
+                    **stats,
+                    "escalate_unconfirmed_held": True,
+                    "proposed_unconfirmed_escalate": answer,
+                }
             return answer, "escalated", stats
     return None, "held", stats
 
@@ -2468,6 +2599,7 @@ def triage_pairs(
     decider: Callable[..., Any] | None = None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
     constraints: Sequence[Any] | None = None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
     multi_source: bool | None = None,
 ) -> tuple[list[dict], dict]:
     """NLI triage over each question scope's pairs — ``(verdicts, stats)``.
@@ -2485,18 +2617,21 @@ def triage_pairs(
     3. **``held`` with no model** — nothing answered, because nothing was asked: the
        pair is reported, never guessed.
     4. **``jev`` / ``escalated``** — the unified four-way seam: ONE question, four
-       labels, whichever rung answers it. ⛔ The two rungs get the SAME PAIR TEXT and the
-       SAME OFFERED LABEL SET, and NOT the same instructions: ``jev`` reaches
-       ``batch_normalise.closed_choice`` → ``s2_decision_seam.classify_tail``, whose wording
-       is the KIND-CLASSIFICATION question, while ``llm_choice.ask`` (the shape the
-       ``escalated`` rung is validated on, and what ``evals/claim-relations`` measures) carries
-       the relation legend in :data:`llm_choice._SYSTEM_NLI_FAST`. So a ``jev``-vs-``escalated``
-       delta mixes MECHANISM with PROMPT and is not a clean measurement of the mechanism. A seam
-       that answers nothing lands back in ``held`` — an inconclusive pair is NOT a clean
-       negative and says so (``verdict: "held"``), and with no model supplied EVERY
-       ambiguous pair lands here: a bag of tokens cannot tell *"a different statement"*
-       from *"a competing one"*, and the measured cost of pretending otherwise is
-       recorded on :func:`_triage_one`.
+       labels, whichever rung answers it. Both the ``jev`` rung
+       (:func:`~tortoise.s2_decision_seam.dispatch_decider` → ``nli_choose``, 1-shot
+       Stage-1 with relation criteria) and the ``escalated`` rung
+       (:func:`llm_choice.ask`) enforce ``#14198``'s Stage-2 reasoned confirmation
+       (including ``#15835``'s ``NEWER:`` direction gate) on every graph-mutating
+       label (``contradiction`` / ``replacement``); an unconfirmed proposal from
+       ``decider`` with no confirm callable wired fails closed to ``held`` (``#15834``).
+       ⛔ SCOPED: the ``escalated`` half holds *when the slot is built by*
+       :func:`llm_choice.as_escalate`, which is how production builds it. A
+       hand-rolled bare callable is the documented caller contract and is trusted —
+       see ``_ask``'s rung docstring and ``#16103``. Do not read this paragraph as
+       unconditional coverage for an arbitrary callable.
+       A seam that answers nothing lands back in ``held`` — an inconclusive pair is
+       NOT a clean negative and says so (``verdict: "held"``), and with no model
+       supplied EVERY ambiguous pair lands here.
     5. **The provenance downgrade** — a ``replacement`` across two different sources
        comes back as ``contradiction``, enforced here in code whatever the seam said
        (``provenance_downgraded`` on the verdict records it).
@@ -2507,6 +2642,12 @@ def triage_pairs(
     refuses to guess), and letting that absence mean *sameness* is the hole this PR's own
     review measured: the ambiguous pair stamped ``[None, None]`` and a cross-document
     ``supersede_pairs`` entry still landed. ``None`` derives the fact from the scopes.
+
+    ``confirm`` is an EXPLICIT Stage-2 confirm callable (``#15834``), for a caller that
+    has a chat model but no ``escalate`` slot to read ``.confirm_write`` from. When it
+    is ``None`` the seam falls back to ``escalate.confirm_write``; when neither is
+    available, an unconfirmed ``decider`` proposal fails closed to ``held`` rather than
+    writing unconfirmed.
 
     Every verdict carries the **cosine baseline** measured on the same pair
     (``cosine``, ``baseline_would_flag`` at :data:`BASELINE_COSINE_TAU`) so the
@@ -2590,7 +2731,7 @@ def triage_pairs(
                 stats["pairs"] += 1
                 verdicts.append(_triage_one(
                     scope, a, b, decider=decider, escalate=escalate,
-                    stats=stats, constraints=constraints))
+                    stats=stats, constraints=constraints, confirm=confirm))
         # Pairs this scope NEVER REACHED — counted once, from the total. `capped`
         # covers every scope after the one that hit the cap too, because the guard
         # above sets it on the first pair it sees.
@@ -3081,6 +3222,20 @@ def _ordered_identity(text: object) -> str:
     return " ".join("".join(out).split())
 
 
+def _one_line(value: Any) -> str:
+    """Collapse ALL whitespace in one statement to single spaces.
+
+    ⛔ The A/B pair is joined with a newline and :func:`_nli_text` re-splits on it,
+    so a statement whose own text contains a line starting ``B: `` makes the
+    delimiter ambiguous — the split then lands INSIDE a statement (in A for a
+    first-anchor, in B for a last-anchor) and the judge is asked about a wrong
+    boundary. Flattening each side at the point the pair is built leaves exactly
+    one ``\\nB: `` in the text, which is the delimiter. Both sides are flattened
+    for the judge anyway, so nothing is lost.
+    """
+    return " ".join(str(value or "").split())
+
+
 def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     """The provenance sentence the seam's user message carries — the model's ONE hint.
 
@@ -3149,6 +3304,7 @@ def _triage_one(
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
     constraints: Sequence[Any] | None = None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> dict:
     """One pair's verdict + the cosine baseline it is reported against.
 
@@ -3179,12 +3335,15 @@ def _triage_one(
     3. **Guard 3 — no model, no guess** — with neither a ``decider`` nor an ``escalate``
        callable the pair is HELD and nothing is written.
     4. **Guard 4 — the unified 4-way seam** when a model is supplied — one question, four
-       labels, with provenance stated. Both the ``jev`` rung and the caller's ``escalate``
-       model are accepted and are offered the SAME PAIR TEXT and the SAME LABEL SET; ⛔ they are
-       NOT asked identical instructions — ``jev`` goes through
-       ``s2_decision_seam.classify_tail``'s kind-classification wording, and the relation legend
-       the 2-stage judge was validated on lives only in :func:`llm_choice.ask`, which is the
-       ``escalated`` shape.
+       labels, with provenance stated. Both the ``jev`` rung
+       (:func:`~tortoise.s2_decision_seam.dispatch_decider` → ``nli_choose``) and the
+       caller's ``escalate`` model (:func:`llm_choice.ask`) enforce ``#14198``'s Stage-2
+       reasoned confirmation (and ``#15835``'s ``NEWER:`` direction gate) on every
+       proposed graph-mutating label; an unconfirmed ``decider`` with no confirm callable
+       fails closed to ``held`` (``#15834``). ⛔ SCOPED to the ``escalated`` half: it
+       holds *when the slot is built by* :func:`llm_choice.as_escalate` (how production
+       builds it); a hand-rolled bare callable is the documented caller contract and is
+       trusted — see ``_ask``'s rung docstring and ``#16103``.
     5. **Guard 5 — the provenance invariant, in code** — a ``replacement`` across two
        different sources is DOWNGRADED to ``contradiction``. Different sources never
        replace each other (#14924): the prompt is told, and the gate enforces it anyway.
@@ -3356,24 +3515,76 @@ def _triage_one(
     # Section-qualified id: indices restart per section, so a points pair and an
     # events pair both read `nli:0-1` and ONE answer was applied to both questions.
     provenance = _provenance_line(a, b, scope)
+    # ⛔ ONE LINE PER STATEMENT, so the A/B delimiter is UNAMBIGUOUS BY CONSTRUCTION.
+    # The pair is joined with "\n" while `content` arrives only `.strip()`ped, so a
+    # statement whose own text carries a line starting "B: " makes the delimiter
+    # ambiguous — whichever anchor `_nli_text` picks then splits INSIDE a statement
+    # (`find` inside A, `rfind` inside B), and the Stage-1 judge is fed a wrong A/B
+    # boundary. Both sides are flattened for the judge anyway, so collapsing here
+    # leaves exactly ONE "\nB: " in the pair. MEASURED (`#15834` review): with this
+    # guard 154 betas survive the fixture below, without it 61. ⛔ It looks redundant
+    # beside `_nli_text`'s own `" ".join(...)` — it is not, because that flattening
+    # runs AFTER the split.
     answer, rung, choice = _ask(
         f"nli:{a.get('section')}:{a.get('index')}-"
         f"{b.get('section')}:{b.get('index')}",
-        f"A: {a.get('content')}\nB: {b.get('content')}\n\nProvenance: {provenance}",
-        list(TRIAGE_LABELS), decider=decider, escalate=escalate)
+        f"A: {_one_line(a.get('content'))}\nB: {_one_line(b.get('content'))}\n\n"
+        f"Provenance: {provenance}",
+        list(TRIAGE_LABELS), decider=decider, escalate=escalate,
+        confirm=confirm)
     record["choice"] = choice
     record["rung"] = rung
     if answer is None:
+        if choice.get("unconfirmed_write_held"):
+            held_evidence = (
+                f"the decider proposed {choice.get('proposed_unconfirmed')!r}, "
+                "which mutates the graph, and no Stage-2 confirm model was wired "
+                "— held rather than writing unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("escalate_unconfirmed_held"):
+            held_evidence = (
+                "the escalate slot proposed "
+                f"{choice.get('proposed_unconfirmed_escalate')!r}, which mutates "
+                "the graph, and the slot DECLARED it does not confirm writes "
+                "(``confirms_on_write=False``) — held rather than writing "
+                "unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("escalate_declined_confirm"):
+            held_evidence = (
+                f"the decider proposed {choice.get('proposed_unconfirmed')!r}, "
+                "which mutates the graph, and the wired escalate slot DECLARED it "
+                "does not confirm writes (``confirms_on_write=False``) — held "
+                "rather than writing unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("confirm_held"):
+            held_evidence = (
+                f"the decider proposed {choice.get('stage1_proposed')!r}, and "
+                "Stage-2 confirmation returned no usable label — held rather "
+                "than writing unconfirmed (#14198/#15834)"
+            )
+        else:
+            held_evidence = (
+                "the deterministic guards did not decide and the triage "
+                "returned no label — reported as unresolved, never as a "
+                "clean negative"
+            )
         record |= {
             "verdict": "held", "label": None, "band": "held",
-            "evidence": ("the deterministic guards did not decide and the triage "
-                         "returned no label — reported as unresolved, never as a "
-                         "clean negative"),
+            "evidence": held_evidence,
         }
         stats["held"] += 1
     else:
         verdict = NLI_SUPERSEDE if answer == _PROMPT_SUPERSEDE else str(answer)
-        evidence = f"triage answered {answer} at the {rung} rung"
+        if choice.get("stage2_confirmed"):
+            if choice.get("stage2_overridden"):
+                evidence = (
+                    f"triage answered {answer} at the {rung} rung "
+                    f"(Stage-2 corrected from {choice.get('stage1_proposed')})"
+                )
+            else:
+                evidence = f"triage answered {answer} at the {rung} rung (Stage-2 confirmed)"
+        else:
+            evidence = f"triage answered {answer} at the {rung} rung"
         if verdict == NLI_SUPERSEDE and _same_source(a, b, scope) is False:
             # ⛔ GUARD 5, THE HARD INVARIANT (#14924 owner ruling). The provenance
             # sentence above TELLS the model; this ENFORCES it. A prompt is a hint and
@@ -3564,6 +3775,31 @@ def veto_held_operators(
     return kept, refused
 
 
+def _bounded_confirm(
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None,
+    budget: dict,
+) -> Callable[[str, str, Sequence[str], str], str | None] | None:
+    """Wrap a Stage-2 confirm callable behind the SAME per-capture ceiling (#15834).
+
+    A refused confirmation answers ``None``, which :func:`_ask` reads as
+    fail-closed ``held`` (never falling back to an unconfirmed Stage-1 write),
+    and ``budget["exhausted"]`` records the ceiling on the capture receipt.
+    """
+    if confirm is None:
+        return None
+
+    def bounded(item_id: str, text: str, offered: Sequence[str],
+                proposed: str) -> str | None:
+        used = int(budget.get("calls") or 0)
+        if used >= MAX_ESCALATE_CALLS_PER_CAPTURE:
+            budget["exhausted"] = True
+            return None
+        budget["calls"] = used + 1
+        return confirm(item_id, text, offered, proposed)
+
+    return bounded
+
+
 def _bounded_escalate(
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     budget: dict,
@@ -3577,6 +3813,11 @@ def _bounded_escalate(
     escalation answers ``None``, which every caller already reads as "this rung did
     not answer" → the decision is ``held`` (writes nothing), and
     ``budget["exhausted"]`` says the ceiling — not the model — is why.
+
+    When ``escalate`` carries ``.confirm_write`` (:func:`llm_choice.as_escalate`),
+    the wrapper propagates it behind the SAME ``budget`` so Stage-2 confirmations
+    of ``decider`` proposals cannot exceed ``MAX_ESCALATE_CALLS_PER_CAPTURE``
+    either (``#15834``).
     """
     if escalate is None:
         return None
@@ -3589,6 +3830,17 @@ def _bounded_escalate(
         budget["calls"] = used + 1
         return escalate(item_id, text, offered)
 
+    raw_confirm = getattr(escalate, "confirm_write", None)
+    if callable(raw_confirm):
+        bounded.confirm_write = _bounded_confirm(raw_confirm, budget)  # type: ignore[attr-defined]
+    # ⛔ PROPAGATE THE TRI-STATE MARKER (#15834). Wrapping the slot must not silently
+    # erase what it declares: `_ask` holds a mutating answer from a slot that
+    # declares ``confirms_on_write is False``, and a wrapper that dropped the
+    # attribute would make every bounded slot read as unmarked — i.e. trusted —
+    # which is the one case the check exists to catch. Only copied when the slot
+    # declares it, so a hand-rolled callable stays unmarked on purpose.
+    if hasattr(escalate, "confirms_on_write"):
+        bounded.confirms_on_write = escalate.confirms_on_write  # type: ignore[attr-defined]
     return bounded
 
 
@@ -3691,6 +3943,7 @@ def dispatch_connections(
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
     declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     store_entities: Mapping[str, Mapping] | Sequence[Mapping] | None = None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> dict:
     """Run all five type-dispatched searches over ONE batch.
 
@@ -3735,6 +3988,7 @@ def dispatch_connections(
     #: across them (`_bounded_escalate`).
     escalate_budget: dict = {"calls": 0, "exhausted": False}
     bounded_escalate = _bounded_escalate(escalate, escalate_budget)
+    bounded_confirm = _bounded_confirm(confirm, escalate_budget)
     stats: dict = {
         "entities": 0,
         "no_candidate": 0,
@@ -3877,6 +4131,7 @@ def dispatch_connections(
         nand_verdicts, nand_stats = triage_pairs(
             scopes, decider=decider, escalate=bounded_escalate,
             constraints=constraints,
+            confirm=bounded_confirm,
             #: THE STAMPED BATCH'S OWN EVIDENCE FIRST (`_multi_source`, written by
             #: `extractor_v2.stamp_batch_source_identity`), then the item rows: when every
             #: item is AMBIGUOUS, the turns still named several sources and no item carries

@@ -1343,23 +1343,26 @@ def _s3_dispatch_jev_enabled() -> bool:
 
     OFF by default, and the default is the reason this is a flag rather than a
     wire: the ambiguous band's rung is a JEV closed ``choice`` through
-    ``s2_decision_seam.classify_decider`` (the ladder's ``jev`` rung — 3 rounds,
-    2-of-3 via ``batch_normalise.closed_choice``), and that is a NETWORK call on
-    the capture path for every ambiguous parent/predicate decision. ⛔ Unarmed here
-    does NOT mean band-only: since #15629 the ESCALATE rung
-    (``TORTOISE_S3_DISPATCH_ESCALATE``) is ON by default and answers those pairs
-    with the box's own chat model. Only with THIS flag and
+    ``s2_decision_seam.dispatch_decider`` (1-shot NLI relation triage gated by
+    Stage-2 confirmation on proposed writes per ``#14198``/``#15834``, and 3-round
+    2-of-3 via ``batch_normalise.closed_choice`` on non-NLI shapes), and that is
+    a NETWORK call on the capture path for every ambiguous parent/predicate/NLI
+    decision. ⛔ Unarmed here does NOT mean band-only: since #15629 the ESCALATE
+    rung (``TORTOISE_S3_DISPATCH_ESCALATE``) is ON by default and answers those
+    pairs with the box's own chat model. Only with THIS flag and
     ``TORTOISE_S3_DISPATCH_ESCALATE=0`` together is the dispatch BAND-ONLY — the
     easy majority decided deterministically, an ambiguous decision ``held``
-    (reported, never guessed). An earlier cut of this sentence read "unarmed, the
-    dispatch is BAND-ONLY" unconditionally, which stopped being true the moment the
-    escalate rung existed and again when it became the default.
+    (reported, never guessed).
 
     ⛔ Callers must be able to tell which shape ran, so the rung that answered is
     on every decision record (``connection_dispatch.stats.bands``) rather than
     implied by this flag. Arming it on a box without a credential fails CLOSED —
-    ``classify_tail`` counts ``unavailable`` and returns no assignment, so the
-    decision stays ``held``.
+    ``nli_choose`` / ``classify_tail`` counts ``unavailable`` and returns no
+    assignment, so the decision falls through to ``escalate`` or stays ``held``.
+    Arming it with ``TORTOISE_S3_DISPATCH_ESCALATE=0`` (no Stage-2 confirm model)
+    allows non-mutating NLI pairs to resolve on Jev while holding every proposed
+    ``contradiction`` / ``replacement`` rather than writing unconfirmed
+    (``#14198`` / ``#15834``).
     """
     return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
 
@@ -1379,14 +1382,11 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     It is a SEPARATE flag from ``TORTOISE_S3_DISPATCH_JEV`` on purpose, and THAT one
     stays OPT-IN: a Jev credential is not guaranteed on a customer box, and this rung
-    needs only the box's ordinary chat model. ⛔ An earlier cut of this paragraph also
-    argued "Jev buys nothing over it: both 16/17 caught, both 2 false alarms" — those
-    are the RETIRED matcher's rows (``evals/claim-relations/README.md`` banners them),
-    so they are not evidence about the jev rung at this seam, which has NO precision
-    measurement at all. The still-valid reasons are the credential one above and the
-    fact that the capture-path decider would skip the Stage-2 confirm (``#15834``: the
-    confirm question is an open owner decision for that rung). Arming the decider must
-    never happen as a side effect of arming this slot.
+    needs only the box's ordinary chat model. With BOTH flags armed, Jev acts as the
+    fast 1-shot Stage-1 NLI filter and every mutating proposal routes through this
+    rung's Stage-2 confirm-on-write (``#14198``/``#15834``); with Jev alone and this
+    flag off, proposed writes fail closed to ``held``. Arming the decider must never
+    happen as a side effect of arming this slot.
 
     Armed, the dispatch is handed a second rung: the pairs the cheap checks
     cannot settle are put to the box's own chat model
@@ -1488,7 +1488,9 @@ def _s3_dispatch_escalate_enabled() -> bool:
     claimed. That row puts the chat model in the DECIDER slot
     (``llm_choice.as_decider`` — 3 rounds, 2-of-3 agreement, ``rung: "jev"``), a
     slot NO production flag wires at all: the only decider the capture path
-    constructs is ``s2_decision_seam.classify_decider``. The escalate slot is ALSO
+    constructs is ``s2_decision_seam.dispatch_decider`` (``#15834``), which routes
+    the 4-way NLI question to ``nli_choose`` and delegates the non-NLI shapes to
+    ``classify_tail``. The escalate slot is ALSO
     the ``jev+llm`` row's second leg, and that corpus never reaches it because Jev
     answers every pair it is asked — so ``jev+llm`` is not this flag's evidence
     either. What is additionally measured for the wiring is
@@ -1501,21 +1503,20 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
 
 def _arm_s3_decider() -> tuple[Any, bool, list[str]]:
-    """``#15701``: the ``jev`` rung, armed only when it can actually ANSWER.
+    """``#15701`` / ``#15834``: the ``jev`` rung, armed only when it can actually ANSWER.
 
     Returns ``(decider, available, warnings)``. Two conditions, and the second is
     the point: the flag (``TORTOISE_S3_DISPATCH_JEV``, opt-in) **and** a credential
-    that resolves (:func:`s2_decision_seam.is_available`). ⛔ Arming on the flag
-    alone makes an unkeyed box indistinguishable from a model that declined — both
-    report a rung that answered nothing — and the caller cannot tell "we have no
-    decision model" from "the decision model refused", which are different facts
-    about the box and about the capture. The predicate spends nothing and contacts
-    nothing, so asking first costs a dict lookup.
+    that resolves (:func:`s2_decision_seam.is_available`). Constructs
+    :func:`s2_decision_seam.dispatch_decider` (NLI-prompted 1-shot Stage-1 for 4-way
+    triage, ``classify_tail`` for non-NLI shapes; ``confirms_on_write=False`` so
+    ``connection_dispatch._ask`` routes every mutating NLI proposal through Stage-2
+    confirmation or holds it if no confirm model is wired).
     """
     if not _s3_dispatch_jev_enabled():
         return None, False, []
     try:
-        from .s2_decision_seam import classify_decider, is_available
+        from .s2_decision_seam import dispatch_decider, is_available
 
         available = bool(is_available())
         if not available:
@@ -1524,7 +1525,7 @@ def _arm_s3_decider() -> tuple[Any, bool, list[str]]:
                 "decision-model credential resolves — the jev rung is NOT armed "
                 "and ambiguous decisions fall to the escalate rung (or stay held "
                 "with it off)"]
-        return classify_decider(), True, []
+        return dispatch_decider(), True, []
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         return None, False, [
             "connection dispatch: the jev rung could not be armed "
@@ -19206,8 +19207,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # so an ambiguous decision goes to the box's chat model and is `held` only
             # when that rung cannot answer. Band-only needs BOTH flags off. The decider
             # is constructed here and called inside the dispatch, so an absent
-            # credential fails closed (`classify_tail` counts `unavailable` and assigns
-            # nothing).
+            # credential fails closed (`nli_choose` / `classify_tail` count `unavailable`
+            # and assign nothing).
             #
             # ⛔ `#15701`: the credential is checked BEFORE arming, so an unkeyed box
             # reports `jev_available: False` instead of a rung that was "armed" and
@@ -19248,6 +19249,13 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         "connection dispatch: the escalate rung could not be armed "
                         f"({type(_esc_exc).__name__}: {_esc_exc}) — every "
                         "ambiguous decision the closed-choice rung declines stays held")
+            if _s3_decider is not None and _s3_escalate is None:
+                _arm_warnings.append(
+                    "connection dispatch: TORTOISE_S3_DISPATCH_JEV is armed without "
+                    "a Stage-2 confirm model (TORTOISE_S3_DISPATCH_ESCALATE is off "
+                    "or unavailable) — non-mutating NLI pairs still resolve on Jev, "
+                    "and every proposed contradiction/replacement is held rather "
+                    "than written unconfirmed (#14198/#15834)")
             _cd = dispatch_connections(
                 complete_list, decider=_s3_decider, escalate=_s3_escalate,
                 store_entities=_store_parents or None)

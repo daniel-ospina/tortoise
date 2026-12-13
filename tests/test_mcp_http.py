@@ -3653,3 +3653,305 @@ class TestAgentEnableToolHolderRefusals:
         changed = {k for k in after if before.get(k) != after.get(k)}
         assert not changed, (
             f"a {holder_kind} key still wrote onboarding state: {sorted(changed)}")
+
+
+# ── #16026 — the hosted multi-tenant error boundary ──────────────────────────
+#
+# Hosted responses (HTTP transport + a real tenant org) must not carry an
+# upstream provider's or the server's own failure text; stdio, and every request
+# stamped `SELFHOST_ORG_ID`, keep the full passthrough the SDK contract
+# promises (#2335 WI-2). ONE test per surface below, at the tool boundary a
+# customer's agent actually calls.
+
+
+def _assert_hosted_ref(value) -> None:
+    """The #15356 customer contract is the `err_` PREFIX, not the id's width.
+
+    #16026 review: pinning `err_[0-9a-f]{12}` across ~20 assertions makes widening
+    the id a twenty-site edit for a behaviour that did not change — the shape-pin
+    the repo's test rule exists to stop.
+    """
+    assert isinstance(value, str) and value.startswith("err_"), value
+    assert len(value) > len("err_") + 3, value
+
+
+@pytest.fixture
+def hosted_mcp():
+    """mcp_server with the ContextVars a HOSTED MULTI-TENANT request carries."""
+    from tortoise import mcp_auth as ma
+    from tortoise import mcp_server as ms
+
+    tokens = (ma._transport_mode.set("http"),
+              ma._current_org_id.set("team-16026-hosted"))
+    try:
+        yield ms
+    finally:
+        ma._transport_mode.reset(tokens[0])
+        ma._current_org_id.reset(tokens[1])
+
+
+@pytest.fixture
+def selfhost_mcp():
+    """mcp_server in the SELF-HOST posture (HTTP transport, SELFHOST_ORG_ID)."""
+    from tortoise import mcp_auth as ma
+    from tortoise import mcp_server as ms
+
+    tokens = (ma._transport_mode.set("http"),
+              ma._current_org_id.set(ma.SELFHOST_ORG_ID))
+    try:
+        yield ms
+    finally:
+        ma._transport_mode.reset(tokens[0])
+        ma._current_org_id.reset(tokens[1])
+
+
+def _raises(exc):
+    def _fn(*_a, **_k):
+        raise exc
+    return _fn
+
+
+class TestHostedSafeBoundary16026:
+    """#16026 threat class 3: hosted `_safe()` catch-alls, and what must stay."""
+
+    #: An upstream/provider failure, in the words that used to reach a tenant.
+    RAW_UPSTREAM = ("upstream https://api.deepseek.com/chat failed: "
+                    "402 Payment Required — Key limit exceeded")
+
+    def test_a_foreign_exception_fails_closed_on_hosted(self, hosted_mcp):
+        out = hosted_mcp._safe(_raises(RuntimeError(self.RAW_UPSTREAM)))
+        _assert_hosted_ref(out["error_ref"])
+        blob = json.dumps(out)
+        for leak in ("deepseek", "Payment Required", "Key limit exceeded",
+                     "https://"):
+            assert leak not in blob, (leak, out)
+
+    def test_a_foreign_exception_passes_through_on_self_host(self, selfhost_mcp):
+        """The self-host contract is UNCHANGED: the provider's own words survive.
+
+        `_scrub_error` still runs (the pre-existing #43 boundary scrub — it masks
+        one shape in the message below), so this asserts the FACTS a self-hoster
+        needs, not byte equality: the provider, its status and its billing text.
+        """
+        passthrough = selfhost_mcp._safe(_raises(RuntimeError(self.RAW_UPSTREAM)))
+        blob = json.dumps(passthrough)
+        for kept in ("deepseek", "402 Payment Required", "Key limit exceeded"):
+            assert kept in blob, (kept, passthrough)
+        assert "error_ref" not in passthrough
+
+    def test_user_input_validation_errors_stay_readable_on_hosted(self, hosted_mcp):
+        """The 327 SDK `ValueError` validation sites are the agent's only route to
+        fixing its call — the boundary must not swallow them."""
+        out = hosted_mcp._safe(_raises(
+            ValueError("kind must be one of: statement, decision")))
+        assert "kind must be one of" in out["error"], out
+        assert "error_ref" not in out, out
+
+    def test_a_validation_error_quoting_the_callers_own_url_stays_readable(
+            self, hosted_mcp):
+        """#16026 review cycle 1: the caller's OWN url or path is not evidence that
+        the message is ours. `_safe` must not turn "Source … does not exist" into a
+        server fault the agent is told to retry."""
+        out = hosted_mcp._safe(_raises(
+            ValueError("Source https://acme.example/doc does not exist")))
+        assert "does not exist" in out["error"], out
+        assert "error_ref" not in out, out
+
+        out = hosted_mcp._safe(_raises(
+            ValueError("no such file: /tmp/report.csv")))
+        assert "no such file" in out["error"], out
+        assert "error_ref" not in out, out
+
+    def test_a_config_value_error_fails_closed_on_hosted(self, hosted_mcp):
+        """A `ValueError` that names a server switch is a deployment fault wearing
+        the validation class — that one fails closed with a ref."""
+        out = hosted_mcp._safe(_raises(
+            ValueError("DEEPSEEK_API_KEY is not configured — set it and restart")))
+        _assert_hosted_ref(out["error_ref"])
+        assert "DEEPSEEK_API_KEY" not in json.dumps(out), out
+
+    def test_quota_check_fault_fails_closed_on_hosted(self, hosted_mcp):
+        from tortoise.quota import QuotaCheckError
+
+        out = hosted_mcp._safe(_raises(
+            QuotaCheckError("registry row for team X is missing in table teams")))
+        assert out["code"] == hosted_mcp.ERR_QUOTA_SERVER, out
+        _assert_hosted_ref(out["error_ref"])
+        assert "registry row" not in json.dumps(out), out
+
+
+class TestHostedIngestBoundary16026:
+    """#16026 threat class 5: the BYOK notice must not reach a hosted tenant."""
+
+    @staticmethod
+    def _receipt() -> dict:
+        """A keyless ingest receipt — its warning taken from the SDK's OWN
+        constant (#16026 review: a hand-copy lets a reworded SDK sentence leave
+        this suite green while the leak returns)."""
+        from tortoise.sdk import _INGEST_NO_EXTRACTOR_WARNING
+
+        return {
+            "source_url": "https://example.test/doc",
+            "title": "doc",
+            "status": "stored_no_extractor",
+            "points": 0,
+            "operators": 0,
+            "sections": 0,
+            "point_ids": [],
+            "failed_sections": [],
+            "capture_redactions": 0,
+            "warnings": [_INGEST_NO_EXTRACTOR_WARNING],
+        }
+
+    @pytest.mark.parametrize("arm", [
+        {"text": "a document body"},
+        {"url": "https://example.test/doc"},
+        {"content_base64": "aGk=", "filename": "x.md"},
+    ])
+    def test_all_three_arms_sanitize_the_byok_notice_on_hosted(
+            self, arm, hosted_mcp, monkeypatch):
+        sdk = type("_S", (), {
+            "ingest_knowledge": staticmethod(
+                lambda **_kw: self._receipt())})()
+
+        monkeypatch.setattr(hosted_mcp, "_get_org_sdk", lambda: sdk)
+        monkeypatch.setattr(hosted_mcp, "_enforce_quota", lambda *a, **k: None)
+
+        out = hosted_mcp.tortoise_ingest_knowledge(**arm)
+        assert not isinstance(out, hosted_mcp._SafeError), out
+        blob = json.dumps(out)
+        assert "set an extractor provider key" not in blob, out
+        assert any("err_" in w for w in out["warnings"]), out
+        assert out["status"] == "stored_no_extractor", out
+
+    def test_the_self_host_receipt_keeps_the_byok_notice(
+            self, selfhost_mcp, monkeypatch):
+        sdk = type("_S", (), {
+            "ingest_knowledge": staticmethod(
+                lambda **_kw: self._receipt())})()
+
+        monkeypatch.setattr(selfhost_mcp, "_get_org_sdk", lambda: sdk)
+        monkeypatch.setattr(selfhost_mcp, "_enforce_quota", lambda *a, **k: None)
+
+        out = selfhost_mcp.tortoise_ingest_knowledge(text="a document body")
+        assert "set an extractor provider key" in json.dumps(out), out
+
+
+class TestHostedCaptureBoundary16026:
+    """#16026 threat class 4: an UPSTREAM 402 is never the customer's quota."""
+
+    @pytest.fixture
+    def capture_rig(self, hosted_mcp, monkeypatch):
+        from tortoise import hosted_api as ha
+
+        recorded: list[tuple] = []
+
+        class _Slot:
+            def hold_until(self, fut=None):
+                return None
+
+            def release(self):
+                return None
+
+        def _impl(body, request, org, slot=None, state=None):
+            async def _raise():
+                raise self._error
+            return _raise()
+
+        monkeypatch.setattr(hosted_mcp, "_carry_capture_allowance_keys",
+                            lambda *a, **k: None)
+        monkeypatch.setattr(ha, "_reserve_capture_slot", lambda key: _Slot())
+        monkeypatch.setattr(ha, "_capture_session_impl", _impl)
+        monkeypatch.setattr(ha, "_record_capture_last_error",
+                            lambda *a, **k: recorded.append(a))
+        monkeypatch.setattr(ha, "_observed_capture_harness",
+                            lambda org, claimed, stored: "claude")
+
+        async def _no_stored(*_a, **_k):
+            return None
+
+        monkeypatch.setattr(ha, "_stored_session_harness", _no_stored)
+        return hosted_mcp, recorded
+
+    def _drive(self, rig, error):
+        ms, recorded = rig
+        rig_cls = TestHostedCaptureBoundary16026
+        rig_cls._error = error
+        out = ms.tortoise_session_capture(
+            conversation=[{"role": "user", "content": "I think auth is the top issue."}],
+            harness="claude")
+        return out, recorded
+
+    def test_an_upstream_402_is_a_server_fault_not_a_customer_quota_refusal(self, capture_rig):
+        class _UpstreamHTTPError(Exception):
+            status_code = 402
+            detail = "Payment Required: Key limit exceeded"
+
+        out, recorded = self._drive(
+            capture_rig, _UpstreamHTTPError("402 from provider"))
+        # NOT a quota refusal: a foreign 402 is the provider's billing state.
+        assert out.get("code") != capture_rig[0].ERR_QUOTA, out
+        assert out["status"] == 500, out
+        _assert_hosted_ref(out["error_ref"])
+        assert "Payment Required" not in json.dumps(out), out
+        # ...and the per-harness sub-line gets the ref, never the provider's words.
+        assert recorded and "Payment Required" not in json.dumps(recorded), recorded
+        _assert_hosted_ref(recorded[0][-1].split("(")[-1].split(")")[0])
+        assert "internal capture error" in recorded[0][-1], recorded
+
+    def test_a_real_quota_refusal_still_reports_err_quota(self, capture_rig):
+        from fastapi import HTTPException
+
+        from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
+        out, _recorded = self._drive(capture_rig, HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(QuotaExceededError(
+                "Team points limit reached: upgrade your plan.",
+                resource="points", used=100, limit=100))))
+        assert out.get("code") == capture_rig[0].ERR_QUOTA, out
+        assert "points limit reached" in json.dumps(out), out
+
+
+class TestHostedRecordingBoundary16026:
+    """#16026: `tortoise_graph_set_recording` — same split, same boundary."""
+
+    @pytest.fixture
+    def recording_rig(self, hosted_mcp, monkeypatch):
+        from tortoise import hosted_api as ha
+        from tortoise import mcp_auth as ma
+
+        # scopes=None is the "legacy full access / no scope restriction" shape
+        # the management gate accepts; a real HTTP request always has one.
+        tokens = (ma._current_scopes.set(None),
+                  ma._current_legacy_full_access.set(False))
+        rig = {"raise": None}
+
+        async def _apply(*_a, **_k):
+            raise rig["raise"]
+
+        monkeypatch.setattr(ha, "_apply_graph_recording_override", _apply)
+        try:
+            yield hosted_mcp, rig
+        finally:
+            ma._current_scopes.reset(tokens[0])
+            ma._current_legacy_full_access.reset(tokens[1])
+
+    def test_a_control_plane_fault_fails_closed_with_a_ref(self, recording_rig):
+        ms, rig = recording_rig
+        rig["raise"] = RuntimeError(
+            "ACL provisioning failed: host=graph:6379 https://internal.example/v1")
+        out = ms.tortoise_graph_set_recording(recording=True)
+        assert out["status"] == 500, out
+        _assert_hosted_ref(out["error_ref"])
+        assert "internal.example" not in json.dumps(out), out
+        assert "6379" not in json.dumps(out), out
+
+    def test_our_own_refusal_keeps_its_status_and_detail(self, recording_rig):
+        from fastapi import HTTPException
+
+        ms, rig = recording_rig
+        rig["raise"] = HTTPException(status_code=404, detail="Graph not found")
+        out = ms.tortoise_graph_set_recording(recording=True)
+        assert out["status"] == 404, out
+        assert "Graph not found" in out["error"], out
