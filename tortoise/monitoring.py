@@ -1418,20 +1418,23 @@ RECORD_FAILURE_CAUSE_CAP = 8
 #: number of refusals that STATED a cause, or this channel would silently
 #: under-report the thing it exists to expose. (The map holds at most
 #: ``RECORD_FAILURE_CAUSE_CAP`` real tokens PLUS ``other``. An arm that holds no
-#: exception in scope contributes no bucket at all, and the door's PRE-WRITE
-#: refusals are that whole family — a position refusal, a refused tenant,
-#: ``circuit_open``. ⛔ The family is defined by the RULE ("holds no exception"),
-#: not by those names: do not read the list as the complete set. ``circuit_open``
-#: is silent for a second, stronger reason too — the breaker only opens on a
-#: ``RecordConnectError`` whose own refusal is counted WITH its class, so a
-#: bucket here would report one failure as the many writes it silenced. And
+#: exception in scope contributes no bucket at all, and the door's pre-write
+#: refusals THAT HOLD NONE are that whole family — a position refusal, a refused
+#: tenant, ``circuit_open``. ⛔ "Pre-write" is not the boundary: the door's
+#: ``malformed_dsn`` arm is pre-write too and DOES hold one, which is why it is a
+#: tracked gap rather than a member of this family. The family is defined by the
+#: RULE ("holds no exception"), not by those names: do not read the list as the
+#: complete set. ``circuit_open`` is silent for a second, stronger reason too —
+#: the breaker only opens on a ``RecordConnectError`` whose own refusal is counted
+#: WITH its class, so a bucket here would report one failure as the many writes
+#: it silenced. And
 #: ``journal_collision`` states none deliberately: its REASON token already
 #: names its class. ⚠️ Two more hold an exception and still name no class: the
 #: SDK's own writer and the door's ``malformed_dsn`` arm — GAPS rather than
 #: decisions, filed as #16159, and the exception each seals adds nothing over the
-#: reason token (only the SDK's ``malformed_dsn`` site holds a
+#: reason token (of the SDK's three sites only ``malformed_dsn`` holds a
 #: ``RecordWriteError``; its seam import passes an ``ImportError`` and its arming
-#: probe an inline ``RuntimeError``, so do not name one class for all three).
+#: probe an inline ``RuntimeError`` — so do not name one class for all three).
 #: (``plan_refused`` is NOT one of them: it states
 #: the PROJECTOR's class — see :func:`record_write_failure_cause_counts`.) Read the
 #: map BESIDE ``RECORD_WRITE_FAILURE_COUNT``, which is the total.)
@@ -2913,27 +2916,31 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     class + SQLSTATE (``AdminShutdown/57P01``, ``QueryCanceled/57014``), or —
     when NO frame in the chain carries one — the innermost frame's own class. On
     ``plan_refused`` it is the projector's (that arm holds no connection); on
-    ``write_failed`` it is
-    USUALLY the driver's, but not always — a refusal raised AFTER the plan was
-    built (the tenant-GUC read-back raises a bare ``RecordProjectionError``, no
-    ``from``) lands on this same token with a PROJECTOR class, so a bare bucket
-    names a fault and never proves which layer raised it. Bounded to
+    ``write_failed`` it is USUALLY the driver's, but not always — a refusal
+    raised AFTER the plan was built (the tenant-GUC read-back raises a bare
+    ``RecordProjectionError``, no ``from``) lands on this same token with a
+    PROJECTOR class, so a bare bucket names a fault and never proves which layer
+    raised it. Bounded to
     :data:`RECORD_FAILURE_CAUSE_CAP` real tokens PLUS
     :data:`RECORD_FAILURE_CAUSE_OTHER`; everything past the cap is
     folded into :data:`RECORD_FAILURE_CAUSE_OTHER`, so the counts always sum to
     the number of refusals that STATED a cause rather than silently dropping the
     rare class. ⚠️ An arm that holds no exception in scope states none, and the
-    door's PRE-WRITE refusals are that whole family — a position refusal, a
-    refused tenant, ``circuit_open``, whose class the refusal that TRIPPED the
-    breaker already counted. ⛔ Read that as a RULE, not a list: the set is "the
-    arms holding no exception", and a fifth name is not a defect. And
-    ``journal_collision`` states none deliberately — its REASON token already
-    names its class. Two more hold an exception and name no class: the SDK's own
+    door's pre-write refusals THAT HOLD NONE are that whole family — a position
+    refusal, a refused tenant, ``circuit_open``, whose class the refusal that
+    TRIPPED the breaker already counted. ⛔ "Pre-write" is not the boundary: the
+    door's ``malformed_dsn`` arm is pre-write too and DOES hold one, so it is a
+    tracked gap (below), not a member of this family. Read the family as a RULE,
+    not a list: the set is "the arms holding no exception", and a fifth name is
+    not a defect. And ``journal_collision`` states none deliberately — its REASON
+    token already names its class. Two more hold an exception and name no class:
+    the SDK's own
     writer and the door's ``malformed_dsn`` arm (both GAPS, not decisions, filed
     as #16159 — the exception each seals adds nothing over the reason token, and
-    it is not one class: only the SDK's ``malformed_dsn`` site holds a
+    it is not one class: of the SDK's three sites only ``malformed_dsn`` holds a
     ``RecordWriteError``, while its seam import passes an ``ImportError`` and its
-    arming probe an inline ``RuntimeError``). None of those contributes a bucket, so read this BESIDE
+    arming probe an inline ``RuntimeError``). None of those contributes a bucket,
+    so read this BESIDE
     :func:`record_write_failure_counts`, which is the total. ⚠️ The
     ``plan_refused`` arm DOES state a class, but it is an OPEN set and never a
     driver one: the plan build runs before any statement and holds no
