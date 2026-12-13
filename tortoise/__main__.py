@@ -7559,11 +7559,23 @@ def _cmd_install_hooks(args) -> int:
             _api_key = getattr(args, "api_key", None)
             if _api_key and _api_key.strip():
                 import os as _os
-                _write_global_credentials(
-                    _api_key.strip(),
-                    _os.environ.get("TORTOISE_API_URL", "https://api.premiselabs.co"),
-                    preserve_existing=True,
-                )
+                try:
+                    _write_global_credentials(
+                        _api_key.strip(),
+                        _os.environ.get("TORTOISE_API_URL",
+                                        "https://api.premiselabs.co"),
+                        preserve_existing=True,
+                    )
+                except MemoryError:
+                    raise
+                except Exception as e:
+                    # `_write_global_credentials` resolves `~/.tortoise` through
+                    # `Path.home()`, which raises on a literal/relative `$HOME`;
+                    # every other resolution in this verb refuses rather than
+                    # tracebacks (#16102 review).
+                    print(f"install {harness}: could not save the API key: "
+                          f"{e.__class__.__name__}: {e}", file=sys.stderr)
+                    return 1
         return _cmd_install_antigravity(args)
 
     # #15816: explicit `--api-key` handoff persists to ~/.tortoise/credentials.json
@@ -7573,11 +7585,21 @@ def _cmd_install_hooks(args) -> int:
         _api_key = getattr(args, "api_key", None)
         if _api_key and _api_key.strip():
             import os as _os
-            _cred_path = _write_global_credentials(
-                _api_key.strip(),
-                _os.environ.get("TORTOISE_API_URL", "https://api.premiselabs.co"),
-                preserve_existing=True,
-            )
+            try:
+                _cred_path = _write_global_credentials(
+                    _api_key.strip(),
+                    _os.environ.get("TORTOISE_API_URL",
+                                    "https://api.premiselabs.co"),
+                    preserve_existing=True,
+                )
+            except MemoryError:
+                raise
+            except Exception as e:
+                # Same boundary as the antigravity arm above: an unresolvable
+                # `$HOME` is a refusal, not a traceback (#16102 review).
+                print(f"install {harness}: could not save the API key: "
+                      f"{e.__class__.__name__}: {e}", file=sys.stderr)
+                return 1
             print(f"Saved API key to {_cred_path} (0600)")
 
     # #15816: Claude and Codex are unified layout-backed seams (capture +

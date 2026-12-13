@@ -1717,14 +1717,15 @@ def test_the_scope_sentences_track_what_each_run_actually_did(tmp_path):
 
 
 def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
-    """#16017/#16098: every Antigravity verb reports an unresolvable `$HOME`.
+    """#16017/#16098/#16102: every Antigravity verb reports an unresolvable `$HOME`.
 
     `Path.home()` / `expanduser()` raise on a literal or relative `$HOME`, and
     the workspace-scope work added several resolution sites on that path — each
     one, uncaught, turned a refusal into a traceback (the raise-set
     `hook_install.default_root` documents and `capture_install`'s catch-all
     exists for). `hooks status|upgrade` already pins this; the scope-aware verbs
-    are pinned here.
+    are pinned here — INCLUDING the `~/…` `--dir` form (the `expanduser()` raise
+    site) and the `--api-key` handoff, which are separate boundaries.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1734,16 +1735,28 @@ def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
          "--scope", "workspace", "--dir", str(repo)),
         ("record", "off", "--harness", "antigravity",
          "--scope", "workspace", "--dir", str(repo)),
+        # `~/…` is the EXPANDUSER raise site (an absolute `--dir` never hits it).
+        ("record", "on", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", "~/repo"),
         ("install", "antigravity", "--scope", "workspace", "--dir", str(repo)),
+        ("install", "antigravity", "--scope", "workspace", "--dir", "~/repo"),
         ("install", "antigravity", "--dir", str(repo)),
         ("install", "antigravity", "--scope", "global", "--dir", str(repo)),
+        # The uninstall arm resolves `$HOME` for BOTH halves.
         ("install", "antigravity", "--uninstall", "--scope", "workspace",
          "--dir", str(repo)),
+        ("install", "antigravity", "--uninstall", "--scope", "global"),
+        # The `--api-key` handoff writes `~/.tortoise/credentials.json` BEFORE
+        # the verb's own boundaries.
+        ("install", "antigravity", "--api-key", "tt_test", "--scope", "global"),
     ]
     for argv in verbs:
         p = subprocess.run([sys.executable, "-m", "tortoise", *argv],
                            env=env, capture_output=True, text=True, check=False)
-        assert "Traceback" not in (p.stdout + p.stderr), (
-            f"{argv} crashed on an unresolvable $HOME: "
-            + (p.stdout + p.stderr)[-400:])
+        combined = p.stdout + p.stderr
+        assert "Traceback" not in combined, (
+            f"{argv} crashed on an unresolvable $HOME: " + combined[-400:])
         assert p.returncode == 1, (argv, p.returncode, p.stdout, p.stderr)
+        # …and the refusal NAMES the cause, so a blanket `except` that reported
+        # some other failure would not satisfy this pin.
+        assert "Could not determine home directory" in combined, (argv, combined)
