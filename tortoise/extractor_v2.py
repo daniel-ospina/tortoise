@@ -66,11 +66,11 @@ the three behavioural VET/classify properties), while the
   * Outside document mode and entry validation (``ValueError`` on invalid
     ``extract_mode`` / ``piece_chars`` before S1), ``extract_session_v2`` skips
     S4 on empty conversations (`test_the_three_side_effect_bypass_paths_exist`
-    pins that `not edus` return with `degraded: True`; the AST source-order scan
-    was retired in `#14936`). On the caller side, other lanes bypass this module
-    altogether — the keyless/no-provider branch, the already-captured replay
-    branch, and the ``TORTOISE_SESSION_EXTRACTOR=m2`` branch
-    (``_extract_session_llm``).
+    and `test_no_undocumented_early_exit_skips_s4` pin that `not edus` return
+    with `degraded: True` as the sole non-validation bypass in this function).
+    On the caller side, other lanes bypass this module altogether — the
+    keyless/no-provider branch, the already-captured replay branch, and the
+    ``TORTOISE_SESSION_EXTRACTOR=m2`` branch (``_extract_session_llm``).
   * ``merge_embed_lists``'s union IS consumed: S2 items S4 omitted are
     preserved, and S4 wins on identity-key collision. Dropping it without a
     successor loses the E4 property, not merely a function.
@@ -2365,9 +2365,10 @@ TYPED BUCKET ROUTING (CRITICAL — MATCH EACH ITEM TO ITS DECLARED BUCKET IN THE
   1. Connect entities to each other via `relations[]` using declared verbs (`serves`,
      `access`, `dependsOn`, `addresses`, `hasPart`, `ownedBy`, `produces`, `realises`,
      `causes`, `supports`, `refutes`, `related`, `transacts`, `managedBy`,
-     `mutuallySupportive`, `mutuallyExclusive`) — each verb's meaning, and any
-     `qualifier` it requires, are declared in the OUTPUT CONTRACT below (a bare
-     `access` is refused without one; `dependsOn` means PREREQUISITE only).
+     `mutuallySupportive`, `mutuallyExclusive`, plus any pack-declared verb in the
+     OUTPUT CONTRACT below) — each verb's meaning, and any `qualifier` it
+     requires, are declared there too (a bare `access` is refused without one;
+     `dependsOn` means PREREQUISITE only).
   2. Whenever a rationale/evidence `Point` justifies, implies, contradicts, or
      qualifies a `core:decision` (or other `Event`) or another `Point`, ALWAYS emit
      the corresponding `IMPL`, `NAND`, or `MITIGATES` entry in `operators[]` (using
@@ -5719,14 +5720,14 @@ def _merge_mention_records(s2_item: dict, s4_item: dict) -> dict:
 #: separator is KEPT on the EARLIER piece, so `"".join(pieces) == text` holds
 #: for every input — the zero-discard invariant is then one assertion rather
 #: than something inferred from the split logic.
-_DOCUMENT_PIECE_BOUNDARY = re.compile(r"\n(?=#{1,6}[ \t])|\n\n")
+_DOCUMENT_PIECE_BOUNDARY = re.compile(r"\r?\n(?=#{1,6}[ \t])|\r?\n\r?\n")
 
 #: A block that is ONLY a heading line (plus the newlines after it). A heading
 #: belongs with the text it titles, not with the section before it, so such a
 #: block is carried forward onto the next one instead of closing a piece —
 #: otherwise a boundary that falls just after a heading strands the title at the
 #: end of the previous piece and makes the next piece start mid-section.
-_DOCUMENT_HEADING_ONLY = re.compile(r"\A#{1,6}[ \t][^\n]*\n*\Z")
+_DOCUMENT_HEADING_ONLY = re.compile(r"\A#{1,6}[ \t][^\r\n]*(?:\r?\n)*\Z")
 
 #: The sections one piece's S2 output contributes to the merge, in order.
 def _split_document_pieces(text: str, max_chars: int = 6000) -> list[str]:
@@ -5857,6 +5858,9 @@ def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]
     merged: list[dict] = []
     by_name: dict[str, list[dict]] = {}
     aliases: dict[str, str] = {}
+    # Track non-neutral lifecycles per merged row so fold order across pieces
+    # can never silently transfer an inverted `supersedes` ref (#2164).
+    seen_lifecycles: dict[int, set[str]] = {}
     for row in rows:
         if not isinstance(row, dict):
             merged.append(row)
@@ -5873,6 +5877,10 @@ def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]
             None)
         if kept is None:
             copy = dict(row)
+            init_lc = str(copy.get("lifecycle") or "").strip().casefold()
+            seen_lifecycles[id(copy)] = (
+                {init_lc} if init_lc and init_lc != "unchanged" else set()
+            )
             # one SPELLING per folded name, even when the kinds differ: Layer-1
             # resolves a reference by name, so two spellings of one name make
             # the reference ambiguous.
@@ -5892,16 +5900,36 @@ def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]
         note = str(row.get("note") or "").strip()
         if len(note) > len(str(kept.get("note") or "").strip()):
             kept["note"] = row.get("note")
-        lifecycle = str(kept.get("lifecycle") or "").strip().casefold()
-        if lifecycle in ("", "unchanged"):
-            new_lifecycle = str(row.get("lifecycle") or "").strip()
-            if new_lifecycle and new_lifecycle.casefold() != "unchanged":
-                kept["lifecycle"] = new_lifecycle
-        for field in ("supersedes", "kind"):
-            if not str(kept.get(field) or "").strip():
-                value = str(row.get(field) or "").strip()
-                if value:
-                    kept[field] = row.get(field)
+        new_lc_raw = str(row.get("lifecycle") or "").strip()
+        new_lc = new_lc_raw.casefold()
+        lifecycles = seen_lifecycles.setdefault(id(kept), set())
+        if new_lc and new_lc != "unchanged":
+            lifecycles.add(new_lc)
+        cur_lc = str(kept.get("lifecycle") or "").strip().casefold()
+        if (
+            (new_lc == "superseded" and cur_lc != "superseded")
+            or (cur_lc in ("", "unchanged") and new_lc and new_lc != "unchanged")
+        ):
+            kept["lifecycle"] = new_lc_raw
+        has_superseded_conflict = (
+            "superseded" in lifecycles
+            and any(lc != "superseded" for lc in lifecycles)
+        )
+        if has_superseded_conflict:
+            kept.pop("supersedes", None)
+        else:
+            row_supersedes = str(row.get("supersedes") or "").strip()
+            kept_lc_after = str(kept.get("lifecycle") or "").strip().casefold()
+            if (
+                not str(kept.get("supersedes") or "").strip()
+                and row_supersedes
+                and new_lc in ("", "unchanged", kept_lc_after)
+            ):
+                kept["supersedes"] = row.get("supersedes")
+        if not str(kept.get("kind") or "").strip():
+            value = str(row.get("kind") or "").strip()
+            if value:
+                kept["kind"] = row.get("kind")
     return merged, aliases
 
 
@@ -5971,7 +5999,7 @@ def _merge_piece_embeds(piece_embeds: list[dict]) -> dict:
     that one does return the dict.
     """
     pieces = [piece for piece in (piece_embeds or []) if isinstance(piece, dict)]
-    if not pieces:
+    if not pieces or not any(pieces):
         return {}
     # ⛔ The section set is DERIVED from the emit schema (``_OUTPUT_SCHEMA``), never
     # re-listed here: a section this merge omits is a section EVERY piece silently

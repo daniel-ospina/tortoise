@@ -260,6 +260,15 @@ class TestDocumentPieces:
         assert v2._split_document_pieces("") == []
         assert v2._split_document_pieces("  \n\n\t ") == []
 
+    def test_crlf_document_cuts_at_headings_and_paragraphs_losslessly(self):
+        crlf_doc = DOCUMENT.replace("\n", "\r\n")
+        pieces = v2._split_document_pieces(crlf_doc, max_chars=500)
+        assert len(pieces) == 3, [p[:25] for p in pieces]
+        assert pieces[0].startswith("# Coordination layer")
+        assert pieces[1].startswith("## PART-TWO")
+        assert pieces[2].startswith("## PART-THREE")
+        assert "".join(pieces) == crlf_doc
+
 
 # ── 3. the document pipeline ────────────────────────────────────────────────
 
@@ -370,6 +379,49 @@ class TestDocumentMode:
             ("core:rule", "a rule, restated longer"),
             ("core:target", "a target"),
         ]
+
+    def test_all_empty_piece_dicts_collapse_to_empty_dict(self):
+        assert v2._merge_piece_embeds([{}, {}]) == {}
+
+    def test_conflicting_created_and_superseded_folds_never_invert_supersedes(self):
+        """When one piece emits ``created`` and another emits ``superseded`` with
+        ``supersedes`` (#2164), fold order must not keep ``created`` while adopting
+        ``supersedes`` (which would invert old/new in ``execute_embed``)."""
+        forward = v2._merge_piece_embeds([
+            {"entities": [{"name": "Legacy Auth", "kind": "core:rule",
+                           "lifecycle": "created"}]},
+            {"entities": [{"name": "Legacy Auth", "kind": "core:rule",
+                           "lifecycle": "superseded", "supersedes": "Modern Auth"}]},
+        ])
+        reverse = v2._merge_piece_embeds([
+            {"entities": [{"name": "Legacy Auth", "kind": "core:rule",
+                           "lifecycle": "superseded", "supersedes": "Modern Auth"}]},
+            {"entities": [{"name": "Legacy Auth", "kind": "core:rule",
+                           "lifecycle": "created"}]},
+        ])
+        three_piece = v2._merge_piece_embeds([
+            {"entities": [{"name": "Legacy Auth", "kind": "core:rule",
+                           "lifecycle": "created"}]},
+            {"entities": [{"name": "Legacy Auth", "kind": "core:rule",
+                           "lifecycle": "superseded", "supersedes": "Modern Auth"}]},
+            {"entities": [{"name": "Legacy Auth", "kind": "core:rule",
+                           "lifecycle": "superseded", "supersedes": "Third Auth"}]},
+        ])
+        for merged in (forward, reverse, three_piece):
+            assert len(merged["entities"]) == 1
+            entity = merged["entities"][0]
+            assert entity["lifecycle"] == "superseded"
+            assert "supersedes" not in entity
+            out = v2.execute_embed(
+                {
+                    "entities": merged["entities"],
+                    "events": [], "points": [], "operators": [],
+                    "relations": [], "chain_notes": [], "link_before_create": [],
+                },
+                {"entities": []},
+                session_id="doc-supersedes-fold",
+            )
+            assert out["payload"]["supersessions"] == []
 
     def test_a_garbage_relation_reaches_the_stage_that_COUNTS_it(self):
         """Non-dict list items in ALL buckets (plus present-but-mistyped scalar
