@@ -36,8 +36,12 @@ enforcement for a CORE kind under the bare spelling (`agent-ops` declares
 `rule: retry` for the now-core `rule`, #14936), and without the fold that
 declaration would be unreachable from the spelling the classifier emits.
 The fold cannot mis-attribute: a bare core name is owned by exactly one
-kind (#2786). Every OTHER unknown/malformed namespace degrades to warn —
-never raise. Bare kinds keep the cross-pack max-severity scan below.
+kind (#2786) — and the fold is GATED on that premise, not merely
+justified by it: a `core:`-prefixed local name that is not in
+`CORE_ALIASED_KINDS` (`core:incident`, `core:asset`) is NOT a core kind
+and hard-warns instead, so the bare scan can never resolve it against
+another pack's declaration for a same-named kind. Every OTHER
+unknown/malformed namespace degrades to warn — never raise. Bare kinds keep the cross-pack max-severity scan below.
 
 Dispatchers:
     warn  → structured warning + violations event (shape committed for the
@@ -103,6 +107,25 @@ def resolve_enforcement(
         if pack is None:
             if ns != "core":
                 return "warn"
+            # ⛔ The "core" namespace must actually NAME a core kind. Membership is
+            # what makes the fold safe for a BARE-name cross-pack scan: the whole
+            # premise is "a bare core name is owned by exactly one kind" (#2786),
+            # and that premise says nothing about `core:incident` — `incident` is a
+            # `dev` kind, not a core one, so folding it would hand `dev`'s
+            # `incident: retry` to a name that is not core at all. Measured
+            # pre-gate: `core:incident`/`core:asset`/`core:useCase` all resolved
+            # `retry` off other packs' bare declarations while their bare names
+            # were deltas from CORE_KINDS, i.e. an unknown namespace silently
+            # attributing to a pack — the exact failure the `warn` default exists
+            # to prevent. `CORE_ALIASED_KINDS` is the constant that documents this
+            # equivalence (`core:` and bare spellings of one kind), so it is the
+            # membership test, not `CORE_KINDS`: the Subject kinds (`core:organization`,
+            # `core:team`, …) are legitimately spellable with the prefix and are only
+            # in the aliased set (#15707).
+            from tortoise.pack_registry import CORE_ALIASED_KINDS
+
+            if local not in CORE_ALIASED_KINDS:
+                return "warn"  # `core:`-prefixed, but not a core kind — hard-warn
             kind = local  # core kind: fold to its bare name below
         else:
             lv = pack.enforcement_for(local)

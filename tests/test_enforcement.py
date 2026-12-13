@@ -84,6 +84,31 @@ class TestResolveEnforcement:
         assert resolve_enforcement(kind="agent-ops:") == "warn"  # empty local — hard-warn
         assert resolve_enforcement(kind="a:b:c") == "warn"  # multi-colon → ns 'a:b' absent
 
+    def test_core_prefixed_non_core_kind_hard_warns(self):
+        """#14936 — the `core:` fold is gated on the local name actually BEING a
+        core kind. The fold exists because a bare core name is owned by exactly
+        one kind (#2786); that premise does not hold for `core:incident`, whose
+        bare `incident` is a `dev` kind. Ungated, the fold handed `dev`'s
+        `incident: retry` to a name that is not core at all — an unknown
+        namespace silently attributing to a pack, which is the exact failure the
+        `warn` default exists to prevent.
+
+        The two assertions are the two halves of one behaviour: the legitimate
+        fold still resolves (`core:rule` → retry, the declaration is reachable
+        from the spelling the classifier emits), and a `core:`-prefixed name
+        that is not a core kind degrades to `warn` instead of borrowing another
+        pack's declaration for a same-named kind. `dev:incident` is asserted
+        alongside so the gate cannot be "fixed" by widening the namespaced arm
+        to the cross-pack scan (that would make every namespace mis-attribute).
+        """
+        from tortoise.enforcement import resolve_enforcement
+        from tortoise.pack_registry import CORE_ALIASED_KINDS
+
+        assert "incident" not in CORE_ALIASED_KINDS  # the premise, measured
+        assert resolve_enforcement(kind="core:rule") == "retry"  # the fold still works
+        assert resolve_enforcement(kind="core:incident") == "warn"  # not a core kind
+        assert resolve_enforcement(kind="dev:incident") == "retry"  # its OWN pack still resolves
+
     def test_non_str_kind_fails_open_to_warn(self):
         """#2030 pin — the never-raise contract also holds for non-str
         kinds (numeric ids etc.): the namespaced branch is reached only for
