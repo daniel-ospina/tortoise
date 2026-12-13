@@ -1158,8 +1158,13 @@ def _scope_refusal(harness: str, scope: str | None) -> str | None:
     if scope is None:
         return None
     if harness != "antigravity":
-        return (f"--scope {scope!r} is only supported for antigravity "
-                "(for claude, pass --dir <project>)")
+        # The `--dir` advice is CLAUDE's only: the HOME-scoped seams (codex,
+        # cursor, pi, …) ignore `--dir`, and printing it there is an instruction
+        # that cannot work — the same defect the `record` no-op arm refuses
+        # (#16054 review round 7, P2).
+        hint = " (for claude, pass --dir <project>)" if harness == "claude" else ""
+        return (f"--scope {scope!r} is only supported for antigravity"
+                f"{hint}")
     if scope not in ("global", "workspace"):
         return (f"invalid scope {scope!r} for antigravity (expected 'global' or "
                 "'workspace' — 'both' is the CLI's per-root expansion)")

@@ -306,7 +306,9 @@ def resolve_install_root(harness: str,
     ``tortoise hook_install.default_root`` — Codex's ``$CODEX_HOME`` (default
     ``~/.codex``), Cursor's ``~/.cursor`` (no env override — Cursor has none),
     Claude's cwd (project-scoped).  A harness with a WORKSPACE form resolves an
-    explicit ``install_dir`` through ``hook_install.workspace_scope_root``, so
+    explicit ``install_dir`` through ``hook_install.explicit_dir_root`` — the
+    READER half of the split (``workspace_scope_root`` is the writers'), which
+    round-trips both ``<repo>/.agents`` and the layout's own ``$HOME`` root — so
     ``--dir <repo>`` names the same seam the installer did (Antigravity:
     ``<repo>/.agents``) instead of a root the client never reads (#16017).  A
     harness with no ``HarnessLayout`` (its

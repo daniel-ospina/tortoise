@@ -1473,23 +1473,23 @@ def test_a_workspace_scoped_toggle_never_sends_the_machine_wide_probe(
     monkeypatch.setattr(cli, "_post_install_probe",
                         lambda harness, *, active: calls.append((harness, active)))
 
-    for state in ("on", "off"):
-        rc = cli.main(["record", state, "--harness", "antigravity",
-                       "--scope", "workspace", "--dir", str(repo)])
-        assert rc == 0
-    assert calls == [], f"workspace-scoped toggles sent {calls}"
-
-    # A GLOBAL `on` IS the machine-wide fact the probe exists for (a global
-    # hook fires in every workspace of this user).
+    # The endpoint is INSTALL telemetry: `on` is true of this machine whatever
+    # the scope (a seam was just installed here), so it is reported.
     assert cli.main(["record", "on", "--harness", "antigravity",
-                     "--scope", "global"]) == 0
+                     "--scope", "workspace", "--dir", str(repo)]) == 0
     assert calls == [("antigravity", True)], calls
 
     # …but NO run of this verb can assert the machine STOPPED: `off` removes
-    # one root, and neither scope proves no repository still carries a
-    # `.agents/hooks.json` seam (#16054 review round 4, P1).
-    assert cli.main(["record", "off", "--harness", "antigravity"]) == 0
+    # ONE of two roots, and neither scope proves no repository still carries a
+    # `.agents` seam (#16054 review rounds 4 and 7).
+    assert cli.main(["record", "off", "--harness", "antigravity",
+                     "--scope", "workspace", "--dir", str(repo)]) == 0
     assert calls == [("antigravity", True)], calls
+    assert cli.main(["record", "on", "--harness", "antigravity",
+                     "--scope", "global"]) == 0
+    assert calls == [("antigravity", True), ("antigravity", True)], calls
+    assert cli.main(["record", "off", "--harness", "antigravity"]) == 0
+    assert calls.count(("antigravity", False)) == 0, calls
 
 
 def test_a_scope_the_primitives_cannot_honour_is_refused_not_silently_narrowed():

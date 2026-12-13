@@ -7433,7 +7433,11 @@ def _cmd_install_antigravity(args) -> int:
         scope_note = (
             "Hook scope: workspace only "
             f"({antigravity_workspace_root(Path(workspace)) / 'hooks.json'}). "
-            "Global ~/.gemini/config/hooks.json was not modified."
+            "Global ~/.gemini/config/ was not modified — a global pair and the "
+            "global mcpServers.tortoise entry already installed there still "
+            "fire/connect in EVERY workspace until you remove them "
+            "(`tortoise record off --harness antigravity` and `tortoise install "
+            "antigravity --uninstall --scope global`)."
         )
         stop_cmd = ("tortoise record off --harness antigravity --scope workspace "
                     f"--dir {Path(workspace).resolve()}")
@@ -8288,9 +8292,20 @@ def _cmd_record(args) -> int:
     #   probe says `active: false`). The roots are not enumerable — every
     #   checkout on the disk is one — so this verb has no run that can assert
     #   the machine stopped; it says nothing rather than something false.
-    machine_wide_probe = not (
-        harness == "antigravity"
-        and (scope == "workspace" or args.state == "off"))
+    # ⛔ ONE RULE, BY WHAT THE RUN CAN PROVE (rounds 4/7). The endpoint is
+    # install TELEMETRY (`record_off_<h>` / `install_probe_<h>` on the org's
+    # onboarding state, `hosted_api.session_install_probe`), so:
+    #   * `on` is always true of THIS machine, whatever the scope — a seam was
+    #     just installed here, and clearing `record_off_<h>` is right;
+    #   * `off` is provable only for the single-root harnesses. For antigravity
+    #     both scopes remove ONE of two roots and neither proves no repository
+    #     still carries a `.agents` seam (measured: repoA still firing while the
+    #     probe said `active: false`), so this verb asserts nothing there.
+    #     Residual, stated rather than hidden: the dashboard keeps offering a
+    #     STOP that now no-ops — the safer error than a row that says "stopped"
+    #     over a machine that is still filing (payload has no scope field; see
+    #     #16076).
+    machine_wide_probe = not (harness == "antigravity" and args.state == "off")
 
     if args.state == "on":
         from tortoise.capture_install import install_capture
