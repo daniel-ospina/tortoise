@@ -1321,12 +1321,15 @@ revoked DeepSeek credential must not skip the OpenRouter poll.
   new credential). Every unlimited poll also logs a WARNING saying the allowance
   is unwatched, so the green line is not the only trace. A finite `limit` with a
   null `limit_remaining` is NOT read as unlimited — it is an inconsistent body and
-  fails loudly, because a missing cap must not silently disarm the monitor.
+  fails loudly, because a missing cap must not silently disarm the monitor. The
+  mirror is refused for the same reason: a finite `limit_remaining` with no `limit`
+  has no knowable recovery point, so it is a loud failure rather than a guess.
 - **Window reset — recovery:** a key-level limit resets on the key's OWN
   `limit_reset` window; the monitor never reads the cadence, it is level-triggered
   on the number. The ratchet re-arms when the allowance is back at or above
-  `threshold + hysteresis` — or AT the key's own cap when that cap sits at or
-  inside the cushion (a $104 cap against $100 + $5 can never reach $105, and a
+  `threshold + hysteresis` for `warn`/`urgent`, and strictly ABOVE it for
+  `critical` (a $5 cushion is not "recovered" at exactly $5) — or AT the key's own
+  cap when that cap sits at or inside the cushion (a $104 cap against $100 + $5 can never reach $105, and a
   key capped at exactly $100 can never exceed its own line: waiting for the
   cushion would make the warning a once-ever page). This is per tier: `warn` and
   `urgent` breach strictly below their line, so reaching a cap equal to the line

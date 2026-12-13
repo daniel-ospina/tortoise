@@ -701,10 +701,11 @@ def test_monitor_is_blind_loudly_after_a_failure_streak_and_recovers():
     # table is exactly the shape that silently rewrote it once. Properties, not a
     # sentence, so a legitimate rewording is a decision rather than an accident.
     telegram_text = recorder.calls[0][1]
-    assert "the balance monitor is BLIND" in telegram_text
-    assert "Hosted credits are UNKNOWN" in telegram_text
-    assert "OpenRouter" not in telegram_text
-    assert "key allowance" not in telegram_text
+    lower = telegram_text.lower()
+    assert "blind" in lower                    # the severity marker
+    assert "hosted credits" in lower           # THIS provider's arm
+    assert "openrouter" not in lower
+    assert "key allowance" not in lower
     assert "DEEPSEEK_API_KEY" in recorder.calls[1][2]
     assert pb.read_balance_status(storage)["monitor_error"]["latched"] is True
 
@@ -1451,17 +1452,14 @@ def test_openrouter_reads_remaining_allowance_and_never_invents_a_cap():
             finite.unlimited) == ("openrouter", Decimal("99.5"), "USD", False)
     assert finite.allowance_cap == Decimal("500")
 
-    # `limit_remaining` is the reading even when the cap is explicitly null, and
-    # when the cap field is ABSENT altogether (the `_MISSING` sentinel).
-    null_cap = pb.parse_openrouter_key_payload(
-        {"data": {"limit": None, "limit_remaining": 42}})
-    assert (null_cap.total_balance, null_cap.allowance_cap) == (
-        Decimal("42"), None)
-    absent_cap = pb.parse_openrouter_key_payload(
-        {"data": {"limit_remaining": 42}})
-    assert (absent_cap.total_balance, absent_cap.allowance_cap) == (
-        Decimal("42"), None)
-    # …and with the remainder null too, the pair is the documented unlimited one.
+    # A finite remainder with NO cap is refused in BOTH spellings (explicit null and
+    # absent): the cap is what decides when the tier can RE-ARM, so guessing it
+    # either disarms a latch for ever or re-pages every poll. With the remainder
+    # null too, the pair is the documented unlimited one.
+    for no_cap in ({"data": {"limit": None, "limit_remaining": 42}},
+                   {"data": {"limit_remaining": 42}}):
+        with pytest.raises(pb.BalanceFetchError):
+            pb.parse_openrouter_key_payload(no_cap)
     assert pb.parse_openrouter_key_payload(
         {"data": {"limit_remaining": None}}).unlimited is True
     # A negative remainder is a real (overspent) reading, not a parse error.
@@ -1716,6 +1714,27 @@ def test_provider_polls_are_isolated_and_one_failure_cannot_suppress_the_other()
     assert mixed.exit_code == 1 and mixed.summary["status"] == "fetch_failed"
     assert mixed.summary["provider"] == "openrouter"
 
+    # A mis-keyed object (another provider's memory copied to this key) is not
+    # warm state: reading it would suppress this provider's breach silently. The
+    # read boundary cold-starts instead, so the breach pages.
+    foreign = _memory_storage()
+    foreign.upload(pb.state_key("openrouter"), json.dumps({
+        "provider": "deepseek", "currency": "USD", "episode": 0,
+        "tiers": {tier: {"latched": True, "superseded": False,
+                         "initial_balance": "40",
+                         "channels": {channel: {"sent": True, "attempts": 0}
+                                      for channel in pb.CHANNELS}}
+                  for tier in pb.TIER_ORDER},
+    }).encode())
+    foreign_rec = _Recorder()
+    recovered = _openrouter_monitor(
+        reading=_openrouter_reading(99), storage=foreign,
+        telegram=foreign_rec.telegram, email=foreign_rec.email).run()
+    assert recovered.summary["tier"] == "warn_100"
+    assert len(foreign_rec.calls) == 2
+    assert pb.read_balance_status(
+        foreign, "openrouter")["provider"] == "openrouter"
+
 
 def test_cli_selects_the_provider_and_keeps_deepseek_as_the_default(
         capsys, monkeypatch):
@@ -1788,6 +1807,7 @@ def test_the_workflow_runs_both_polls_independently_with_isolated_credentials():
     other = {"deepseek": "OPENROUTER_API_KEY", "openrouter": "DEEPSEEK_API_KEY"}
     dispatch = doc.get("on", doc.get(True))["workflow_dispatch"]
     assert dispatch["inputs"]["dry_run"]["type"] == "boolean"
+    assert dispatch["inputs"]["dry_run"]["default"] is False
     for provider, job in jobs.items():
         assert "needs" not in job                     # independent failure outcomes
         assert job["if"] == "github.repository == 'daniel-ospina/tortoise'"
@@ -1879,6 +1899,13 @@ def test_openrouter_dry_run_and_public_output_leak_nothing(
     # redactor to catch) must still be scrubbed by NAME.
     assert "zk-sentinel-allowance-cred" not in pb.scrub(
         "upstream echoed zk-sentinel-allowance-cred")
+    # …and a blank slot in the recipient list must not shift later addresses out of
+    # the synthetic-name net (the two sides must enumerate recipients the same way).
+    monkeypatch.setenv("BILLING_NOTIFY_TO",
+                       "ops@example.com, , billing-sentinel@example.com")
+    scrubbed = pb.scrub("recipient billing-sentinel@example.com rejected")
+    assert "billing-sentinel@example.com" not in scrubbed
+    assert "ops@example.com" not in scrubbed
 
     # An unlimited key is healthy on the WORKING path: no tier, no page, green,
     # and the summary says so (that is the field an operator reads in the log).
@@ -1973,6 +2000,22 @@ def test_openrouter_rearms_at_the_key_cap_and_retries_the_same_wording():
         result, calls = at_critical_cap(0)      # re-exhaustion must page
         assert result.summary["tier"] == "critical_0" and len(calls) == 2
 
+    # cap == 0 is the ONE input where critical's `cap > line` guard differs from
+    # `>=`: a zero-cap key is permanently exhausted, so it pages ONCE and stays
+    # latched. (Second poll is the discriminating one; the first is the cold-start
+    # breach.) With `>=` the key would page CRITICAL every tick, for ever.
+    zero_cap = _memory_storage()
+    first = _openrouter_monitor(
+        reading=_openrouter_reading(0, cap=0), storage=zero_cap,
+        telegram=recorder.telegram, email=recorder.email).run()
+    assert first.summary["tier"] == "critical_0"
+    before = len(recorder.calls)
+    again = _openrouter_monitor(
+        reading=_openrouter_reading(0, cap=0), storage=zero_cap,
+        telegram=recorder.telegram, email=recorder.email).run()
+    assert again.summary["tier"] is None
+    assert len(recorder.calls) == before
+
     # A cap at or below the threshold is permanently inside the tier: the latch
     # stays put rather than paging on every poll. (Asserted on a SECOND poll: the
     # first page is the cold-start breach and would not distinguish the guard.)
@@ -2008,6 +2051,24 @@ def test_openrouter_rearms_at_the_key_cap_and_retries_the_same_wording():
     retry_body = email.calls[-1][2]
     assert "remaining key allowance when first detected: USD 99" in retry_body
     assert "remaining: USD" not in retry_body
+
+    # A FROZEN $0 must survive the retry: `or` would replace it with the live
+    # reading and print it as "when first detected" — the inversion the retry
+    # wording exists to prevent, at the one tier where it matters most.
+    zero_storage = _memory_storage()
+    zero_tg = _Recorder()
+    zero_email = _Recorder(email_ok=False)
+    zero = _openrouter_monitor(
+        reading=_openrouter_reading(0), storage=zero_storage,
+        telegram=zero_tg.telegram, email=zero_email.email).run()
+    assert zero.summary["tier"] == "critical_0" and zero.exit_code == 1
+    zero_email.email_ok = True
+    topped_up = _openrouter_monitor(
+        reading=_openrouter_reading(2), storage=zero_storage,
+        telegram=zero_tg.telegram, email=zero_email.email).run()
+    assert topped_up.summary["tier"] == "critical_0"
+    assert "remaining key allowance when first detected: USD 0" in \
+        zero_email.calls[-1][2]
 
     # A replay answered by Resend's idempotency cache (409 → deduped) IS a
     # delivery: counting it as failed would retry forever and keep the run red.

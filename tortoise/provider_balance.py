@@ -319,10 +319,13 @@ def _scrub_env() -> Mapping[str, str]:
     mapping — the process environment is never mutated.
     """
     env: dict[str, str] = dict(os.environ)
-    raw = (env.get("BILLING_NOTIFY_TO") or "").strip()
-    for index, address in enumerate(part.strip() for part in raw.split(",")):
-        if address:
-            env[f"_BILLING_NOTIFY_TO_{index}"] = address
+    # ONE enumeration with `_scrub_names` (`_split_recipients` drops blank slots).
+    # Enumerating the RAW split here instead made a doubled comma shift every later
+    # synthetic name, so the address under `_BILLING_NOTIFY_TO_2` was never read by
+    # the redactor while the same list still sent mail — a scrub that looks whole.
+    for index, address in enumerate(
+            _split_recipients(env.get("BILLING_NOTIFY_TO") or "")):
+        env[f"_BILLING_NOTIFY_TO_{index}"] = address
     return env
 
 
@@ -616,16 +619,17 @@ def parse_openrouter_key_payload(payload: object, *,
 
     The documented shape (verified 2026-12-13) is ``{data: {limit: number | null,
     limit_remaining: number | null, limit_reset: string | null, ...}}``, where BOTH
-    nulls together mean "unlimited". Three refusals keep the reading honest:
+    nulls together mean "unlimited". Four refusals keep the reading honest:
 
     * an ABSENT ``limit_remaining`` field is not an unlimited key — it is a body we
       cannot read, and reading it as unlimited would silently disarm the monitor;
     * a finite ``limit`` with a null ``limit_remaining`` is contradictory, for the
       same reason (the documented null pair is the only unlimited case);
+    * the MIRROR is refused for the same reason: a finite ``limit_remaining`` with
+      no ``limit`` has no knowable cap, and the cap is what decides when a tier can
+      re-arm (see :func:`tier_rearmed`) — guessing it either disarms the latch for
+      ever or re-pages every poll;
     * a non-numeric / non-finite / boolean value is refused rather than coerced.
-
-    A finite remainder is used even when ``limit`` is null: the number is a real
-    reading, and discarding it would hide an allowance that is visibly running out.
     """
     target = currency.strip().upper()
     if target != OPENROUTER_CURRENCY:
@@ -651,8 +655,15 @@ def parse_openrouter_key_payload(payload: object, *,
         return ProviderBalance(provider=provider, currency=target,
                                total_balance=Decimal("0"), is_available=True,
                                unlimited=True)
-    cap = (_openrouter_amount(limit, "limit")
-           if limit is not _MISSING and limit is not None else None)
+    if limit is _MISSING or limit is None:
+        # The mirror of the pair above, and refused for the same reason: the cap is
+        # what decides when a tier can RE-ARM (see `tier_rearmed`), so a finite
+        # allowance with no cap is a body whose recovery point cannot be known.
+        # Guessing one either disarms a latch for ever or re-pages every poll.
+        raise BalanceFetchError(
+            "key payload reports a finite limit_remaining but no limit — refusing "
+            "to guess the cap that decides when the tier re-arms")
+    cap = _openrouter_amount(limit, "limit")
     return ProviderBalance(
         provider=provider, currency=target,
         total_balance=_openrouter_amount(remaining, "limit_remaining"),
@@ -883,6 +894,16 @@ def read_balance_status(storage: StateStore,
     if not isinstance(parsed, dict):
         logger.warning("provider balance state is not an object — re-evaluating "
                        "from scratch")
+        return None
+    claimed = parsed.get("provider")
+    if isinstance(claimed, str) and claimed.strip() and claimed.strip() != provider:
+        # The key already isolates the objects; this catches a hand-copied, restored
+        # or mis-keyed object. Its latches are another provider's memory, so reading
+        # it as warm state would suppress (or re-arm) a tier here — silently, with a
+        # green run. Cold start is the loud direction: the deepest breach pages.
+        logger.warning("provider balance state at %s names provider %r, not %r — "
+                       "re-evaluating from scratch", state_key(provider), claimed,
+                       provider)
         return None
     return _sanitise_state(parsed)
 
@@ -2005,7 +2026,13 @@ class BalanceMonitor:
 
         if decision.alert_tier is not None:
             tier = decision.alert_tier
-            amount = decision.alert_balance or balance.total_balance
+            # `or` would discard a FROZEN $0 — the canonical critical reading is
+            # Decimal("0"), which is falsy — and the retry would then print the
+            # LIVE balance as "when first detected", the exact inversion the retry
+            # wording exists to prevent.
+            amount = (decision.alert_balance
+                      if decision.alert_balance is not None
+                      else balance.total_balance)
             # `no_channels` is the more actionable verdict and must survive: a
             # low balance with nowhere to send it is still a deaf monitor.
             if status != "no_channels":
