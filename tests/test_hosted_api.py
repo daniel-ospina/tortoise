@@ -3601,7 +3601,15 @@ class TestSessionCapture:
         body = r.json()
         assert body["extraction_mode"] == "error"
         assert body["extracted"] == 0
-        assert any("provider returned 500" in e for e in body["errors"])
+        # #16026: an UNMAPPED extractor error is not published verbatim on a
+        # hosted response — it is replaced by a curated sentence + a ref (the raw
+        # text, "RuntimeError: provider returned 500", goes to the log beside it).
+        assert not any("provider returned 500" in e for e in body["errors"])
+        assert not any("RuntimeError" in e for e in body["errors"])
+        assert any("Extraction could not be completed" in e
+                   for e in body["errors"]), body["errors"]
+        assert re.fullmatch(r"err_[0-9a-f]{12}", body["error_ref"]), body
+        assert body["diagnostics"] == [], body["diagnostics"]
         assert body["warnings"] == [], "failure carries errors, never warnings"
         import tortoise.hosted_api as ha_mod
         sdk = ha_mod._make_sdk(namespace=TEST_ORG_ID)
@@ -3636,7 +3644,12 @@ class TestSessionCapture:
         body = r.json()
         assert body["extraction_mode"] == "error"
         assert body["extracted"] == len(body["points"]) >= 1
-        assert any("RuntimeError" in e for e in body["errors"])
+        # #16026: same boundary as the v2 arm above — the raw
+        # "RuntimeError: provider rate limited mid-run" is logged, not published.
+        assert not any("RuntimeError" in e for e in body["errors"])
+        assert any("Extraction could not be completed" in e
+                   for e in body["errors"]), body["errors"]
+        assert re.fullmatch(r"err_[0-9a-f]{12}", body["error_ref"]), body
         assert body["warnings"] == [], "failure carries errors, never warnings"
         import tortoise.hosted_api as ha_mod
         sdk = ha_mod._make_sdk(namespace=TEST_ORG_ID)
@@ -3826,8 +3839,16 @@ class TestSessionCapture:
 
 
     def test_capture_error_contract_hosted_diagnostics(self, client, monkeypatch):
-        """#2335 WI-2: hosted capture resp carries headline errors + raw
-        diagnostics (byte-parity with the sdk receipt)."""
+        """#2335 WI-2 + #16026: the hosted capture resp carries the curated
+        headline and NO raw extraction text.
+
+        #16026 changed the SECOND half of the #2335 contract on the hosted lane
+        only: the SDK/self-host receipt still carries the raw strings under
+        `diagnostics`, while a hosted multi-tenant response keeps the KEY (a
+        consumer must not see it vanish) and publishes `[]`, plus an additive
+        `error_ref` correlating the customer's receipt to the server-side log
+        line that holds the raw text.
+        """
         import tortoise.extractor_v2 as ev2
 
         def _v2_out(*a, **kw):
@@ -3852,8 +3873,12 @@ class TestSessionCapture:
         headline = b["errors"][0]
         for tok in ("S2", "S4", "embed list"):
             assert tok.lower() not in headline.lower(), (headline, tok)
-        assert b["diagnostics"] == [
-            "no embed list produced (S2/S4 empty) — nothing to embed"]
+        # The raw string is GONE from the tenant response (#16026) — the key
+        # stays, empty.
+        assert b["diagnostics"] == [], b["diagnostics"]
+        assert "no embed list produced" not in r.text
+        # ...and the receipt carries a quotable ref instead.
+        assert re.fullmatch(r"err_[0-9a-f]{12}", b["error_ref"]), b
         # the report hook rides the errored hosted receipt
         assert b["report_url"].endswith(
             "issues/new?template=bug_report.yml"), b["report_url"]

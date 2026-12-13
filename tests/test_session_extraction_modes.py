@@ -1462,7 +1462,7 @@ def test_default_llm_extracts_points(monkeypatch, client):
 # ── #1530 P2: gate match + route recording on the hosted path ───────────────
 
 def test_openai_only_key_v2_503_not_500(
-        monkeypatch, client, no_provider_keys):
+        monkeypatch, client, no_provider_keys, caplog):
     """#1530 gate match on the hosted path: an openai-only deployment passes
     the broad outer gate (_llm_provider_available) but the v2 extractor's
     adapter cannot consume OPENAI_API_KEY — the inner gate's ValueError
@@ -1473,13 +1473,31 @@ def test_openai_only_key_v2_503_not_500(
 
     ``no_provider_keys`` is load-bearing (#3695): the inner gate is decided by
     ``resolve_extractor_provider``, which also honours VENICE_API_KEY, so
-    without the scrub an ambient venice key turns this 503 into a 200."""
+    without the scrub an ambient venice key turns this 503 into a 200.
+
+    #16026: the 503's ``detail`` no longer repeats the adapter's provider-gate
+    text — that names DEEPSEEK_API_KEY / OPENROUTER_API_KEY, i.e. which keys the
+    SERVER holds, which a hosted tenant can neither see nor act on. It carries a
+    quotable ``err_<12hex>`` instead, and the switch names go to the server log
+    beside that same ref (``caplog`` proves both halves)."""
     monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-only")
     r = client.post("/v1/sessions", json={"conversation": [
         {"role": "user", "content": "we decided to ship it"}]})
     assert r.status_code == 503, r.status_code
     detail = r.json()["detail"]
-    assert "DEEPSEEK_API_KEY" in detail and "OPENROUTER_API_KEY" in detail
+    # The customer's half: a sentence + a ref, and NO provider key names.
+    assert "DEEPSEEK_API_KEY" not in detail, detail
+    assert "OPENROUTER_API_KEY" not in detail, detail
+    ref = re.search(r"err_[0-9a-f]{12}", detail)
+    assert ref, f"the 503 must carry a quotable ref: {detail!r}"
+    assert "temporarily unavailable" in detail, detail
+    # The operator's half: the SAME ref beside the provider-gate text, server-side.
+    fault_logs = [rec.getMessage() for rec in caplog.records
+                  if ref.group(0) in rec.getMessage()]
+    assert fault_logs, (
+        "the raw provider-gate text must be logged beside the ref so a report "
+        f"quoting it can be matched to the failure: {[r.getMessage() for r in caplog.records]!r}")
+    assert any("DEEPSEEK_API_KEY" in msg for msg in fault_logs), fault_logs
 
 
 @pytest.mark.embedded_only  # Epic #1647 (PR #1684): mock-seam extraction (S3-stage lane divergence) — see test_default_llm_extracts_points
