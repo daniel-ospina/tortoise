@@ -675,10 +675,10 @@ def _declare_partial_residency(graph: Any) -> None:
     production caller. A record projection DOES re-declare COMPLETE
     (`cache_projection.declaration_for`), but the bulk path to it
     (`record-restore` / `rebuild_from_record`) refuses a graph whose name is not
-    `test_*`/`tortoise_test` (`record_restore`'s `_assert_test_graph`). So a
-    swept production graph stays PARTIAL. An earlier revision of this docstring
-    named the rebuild as a restore path, which is exactly the repair that leaves
-    the store PARTIAL.
+    `test_*`/`tortoise_test` (`rebuild_from_record` calls the projection's
+    `_assert_test_graph`). So a swept production graph stays PARTIAL. An earlier
+    revision of this docstring named the rebuild as a restore path, which is
+    exactly the repair that leaves the store PARTIAL.
     """
     try:
         from .residency import (
