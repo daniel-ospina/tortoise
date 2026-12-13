@@ -2754,6 +2754,54 @@ class TestPerRequestHooksLeaveTheSharedPool:
             "under the worker's own ambient context and a ContextVar set there "
             "would leak into the NEXT request (#10618 review P2)")
 
+    def test_the_rest_wrapper_delegates_through_the_monitoring_module(
+            self, monkeypatch):
+        """#10720 review F1: the REST wrapper is a PURE DELEGATION, pinned.
+
+        ``hosted_api._telemetry_hook_off_loop`` sits on the request path of FOUR
+        production REST sites (``_abuse_post_auth``, ``_abuse_record_points``,
+        ``_abuse_evaluate_keys`` and the ``first_api_call`` offload), and #10720
+        reduced it to a one-line call into the shared seam. Nothing asserted it:
+        the three tests above call the ``monitoring`` seam DIRECTLY, so the line
+        could be reverted to ``await fn()`` — the hooks then run INLINE ON THE
+        EVENT LOOP, which is the #10602 shape #10720 exists to remove — and no
+        row went red. ``test_whole_request_path_answers_while_the_shared_pool_is_stalled``
+        cannot catch that direction either: an inline call touches no executor,
+        so it still answers inside its bound.
+
+        It also pins the DELEGATION TARGET, ``_monitoring.`` (the #2924
+        call-time-read alias) rather than a from-import binding: a from-import
+        captures the seam at import, so patching it on ``monitoring`` would
+        never reach this wrapper and the docstring's own promise ("reached
+        through the MODULE") would be untested prose.
+        """
+        import tortoise.hosted_api as ha
+        import tortoise.monitoring as mon
+
+        calls: list[dict] = []
+
+        async def _record(fn, *, op):
+            calls.append({"fn": fn, "op": op})
+
+        def hook() -> None:
+            raise AssertionError(
+                "the hook must NOT be executed by the wrapper — the shared "
+                "seam owns the offload")
+
+        monkeypatch.setattr(mon, "run_abuse_hook_off_loop", _record)
+        asyncio.run(ha._telemetry_hook_off_loop(hook, op="abuse.post_auth"))
+        assert len(calls) == 1, (
+            "the REST wrapper must hand the hook to the shared bounded seam "
+            f"exactly once; got {calls}. A wrapper that runs the hook INLINE "
+            "(``await fn()``) parks every authenticated REST request on the "
+            "event loop BEFORE its handler runs — the #10602 shape #10720 "
+            "removes — and no other row notices it (#10720 review F1)")
+        assert calls[0]["op"] == "abuse.post_auth", (
+            f"the surface label must survive the delegation; got {calls}")
+        assert calls[0]["fn"] is hook, (
+            "the callable must reach the seam UNCHANGED — context confinement "
+            f"is the seam's job, not the wrapper's; got {calls[0]['fn']!r}")
+
     def test_a_bound_miss_is_metered_never_logged_per_request(
             self, monkeypatch, caplog):
         """#10618 review P2: a BOUND MISS must not emit a line per request.
