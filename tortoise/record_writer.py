@@ -2299,15 +2299,11 @@ class RecordWriter:
                         won.skipped, record.get("type"))
             seeded_cache_key = ""
             if conn is None and self.connect is None:
-                # ⛔ NON-FATAL, ON PURPOSE (#15783). Seeding the SKOS Type Scheme
-                # vocabulary is TENANT PROVISIONING, not this record: a seed that
-                # cannot run (a store that refuses it, a handle that cannot serve a
-                # cursor) must never turn a valid record into a refused write, and
-                # it must never decide a record's outcome BEFORE the plan is built
-                # — a record the projection refuses must still be reported as
-                # `plan_refused`, not as a store failure (measured: a fake handle
-                # without a cursor made three `plan_refused` pins read
-                # `write_failed`).
+                # Seeding shares the record transaction (#15783). If provisioning
+                # cannot start (e.g. a handle without a cursor), still run replay
+                # so an invalid plan can report plan_refused. A database error
+                # during seeding can abort this transaction. Subsequent SQL then
+                # fails and the caller sees write_failed.
                 # The seed is idempotent and retried on the NEXT write when it
                 # fails. `defer_seed_mark` defaults to `True` because
                 # `RecordWriter.write` returns any opened connection uncommitted
@@ -2316,10 +2312,6 @@ class RecordWriter:
                 # succeeds so a rolled-back transaction retries seeding on the
                 # next write. Pass `defer_seed_mark=False` only when the caller
                 # guarantees the seed transaction commits or manages marking.
-                # A failure that left the caller's transaction ABORTED is still
-                # bounded: the statements that follow it fail too, and the write
-                # is reported as `write_failed` — the honest classification for
-                # a store fault.
                 from .skos_type_seeder import ensure_record_type_schemes_seeded
 
                 try:
