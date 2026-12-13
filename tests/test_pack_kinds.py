@@ -1209,20 +1209,25 @@ class TestWorkedExampleV3Fixture:
         # widen the expansion again).
         #
         # The closure (#11000 R6) adds the parent's ANCESTORS too (`Object`,
-        # because `WorkItem ⊑ Object` per ONTOLOGY §6) and the bare spelling,
-        # so the required set is asserted by containment and the bucket is
-        # checked for the one thing it must never contain: a SIBLING of the
-        # parent (`dev:issue`, `dev:epic`, … are WorkItems, not requirements).
+        # `core:Object`) and the bare spelling, so the required set is asserted
+        # by containment and the bucket is checked to ensure it never copies a
+        # sibling kind's bucket (neither `WorkItem` nor `Object` siblings).
         _req = registry.expand_kind("product-strategy:requirement")
         assert set(_req) >= {
             "product-strategy:requirement", "dev:requirement", "requirement",
             "Object", "core:Object",
         }, _req
-        _siblings = {"WorkItem", "product-strategy:feature", "dev:issue", "dev:epic"}
+        _siblings = {
+            f"{p.namespace}:{c}" if ":" not in c else c
+            for p in registry.packs.values()
+            for c, parent in p.kind_subclasses.items()
+            if parent in ("Object", "core:Object", "WorkItem", "core:WorkItem")
+            and f"{p.namespace}:{c}" != "product-strategy:requirement"
+        } | {"WorkItem"}
         assert _siblings, "no sibling kind exists — the guard is vacuous"
         assert not (_siblings & set(_req)), (
-            "the expansion copied the parent's bucket instead of appending the "
-            f"parent's name: {sorted(_siblings & set(_req))}")
+            "the expansion copied a sibling/parent bucket instead of keeping "
+            f"its own lineage: {sorted(_siblings & set(_req))}")
         assert "dev:requirement" not in registry._all_known_kinds()
 
 

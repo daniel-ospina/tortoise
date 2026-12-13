@@ -69,6 +69,11 @@ CREATE INDEX IF NOT EXISTS idx_source_genre_concept
     WHERE genre_concept_id IS NOT NULL;
 
 -- ── 3. Idempotent backfill of kind_concept_id / genre_concept_id ────────────
+-- Note (#15783): Historical pre-migration rows with unrecognized legacy kind
+-- strings deliberately backfill to core:other ('core:objectTypes:core:other')
+-- so every pre-existing row has a deterministic concept target. In contrast,
+-- post-migration live writers use fallback_to_other=False so unrecognized
+-- custom/runtime kinds stay NULL until their Concept is seeded or mapped.
 
 UPDATE public.object
 SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(

@@ -11241,8 +11241,6 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 )
                 if _resolved_kcid:
                     p["kindConceptId"] = _resolved_kcid
-                else:
-                    p.pop("kindConceptId", None)
     elif t == "OperatorAnnotated":
         # #3689: the explicit annotation record — parity with apply() /
         # rebuild_all pass-1b. A plain property write on the operator's

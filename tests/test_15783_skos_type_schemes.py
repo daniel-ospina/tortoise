@@ -1921,3 +1921,11 @@ def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
     })
     assert pts["p_rev_1"]["pointKind"] == "observation"
     assert pts["p_rev_1"]["kindConceptId"] == _cid("core:pointTypes", "core:observation")
+    # Revising to an unmapped legacy pointKind preserves existing kindConceptId (coalesce parity with _revise_point)
+    _apply_one(pts, {
+        "type": "PointRevised",
+        "id": "p_rev_1",
+        "pointKind": "unmapped_legacy_kind_xyz",
+    })
+    assert pts["p_rev_1"]["pointKind"] == "unmapped_legacy_kind_xyz"
+    assert pts["p_rev_1"]["kindConceptId"] == _cid("core:pointTypes", "core:observation")

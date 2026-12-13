@@ -348,22 +348,24 @@ def _data_tables() -> tuple[str, ...]:
 
 
 def identity_labels() -> tuple[str, ...]:
-    """The node labels that carry a `node_identity` row — SIX, not "every node".
+    """The node labels that count toward the six-label `rows_nodes_scoped` floor.
 
-    ⛔ This exists because the floor warning compared two counts whose axes were
-    never the same, and said so in a comment (`#15170` post-merge review, P1):
-    `node_identity.node_label` is CHECK-restricted to exactly these six,
-    `supabase/migrations/20261012000001_record_event_stream.sql:55` —
-    `CHECK (node_label IN ('Point','Event','Subject','Object','Source','Session'))`
-    — while a graph also holds labels that get NO identity row at all. The
-    record's own code names the gap: `:Tag` has no `tag` table in `NODE_TABLES`,
-    so "the record holds no `(Tag, key)` identity"
-    (`tortoise/record_projection.py:5578-5581`, again at `:5755`).
+    `public.node_identity` originally held only these six labels
+    (`supabase/migrations/20261012000001_record_event_stream.sql:55` —
+    `('Point','Event','Subject','Object','Source','Session')`), and since
+    `#15781`/`#15783` (`20261212000010_record_skos_concept_foundation.sql`)
+    also stores SKOS `'Concept'` rows (~170 Type Scheme concepts plus runtime
+    concepts). `tables["node_identity"]` reports the full scoped table row
+    count, whereas `rows_nodes_scoped` filters strictly to `identity_labels()`
+    so SKOS `'Concept'` rows do not dilute the eviction floor warning.
 
-    So `node_identity` is one row per (label, key) the PROJECTION FILED, under
-    that write's SINGLE label, for a node carrying one of these six — and
-    nothing here may call it "one row per node", because the graph-side figure
-    is a FLOOR. The two directions that make a wrong operand dangerous:
+    While a graph also holds labels that get NO identity row at all — `:Tag`
+    has no `tag` table in `NODE_TABLES`, so "the record holds no `(Tag, key)`
+    identity" (`tortoise/record_projection.py:5578-5581`, again at `:5755`) —
+    `node_identity` for these six is one row per (label, key) the PROJECTION
+    FILED, under that write's SINGLE label, and nothing here may call it "one
+    row per node", because the graph-side figure is a FLOOR. The two directions
+    that make a wrong operand dangerous:
 
     * a `:Point`-only operand (a shape the README's §6 note names as the wrong
       dimension, and one an operator reaches for first) grades only Point rows.
@@ -431,6 +433,20 @@ def _count(cur: Any, table: str, *, scoped: bool,
     row = cur.fetchone()
     if row is None:
         raise RuntimeError(f"public.{table} returned no count row")
+    return int(row[0] if not isinstance(row, dict) else next(iter(row.values())))
+
+
+def _count_identity_nodes(cur, *, org_id: str, graph_id: str) -> int:
+    """Count scoped ``public.node_identity`` rows strictly over ``identity_labels()``."""
+    labels = list(identity_labels())
+    cur.execute(
+        "SELECT count(*) FROM public.node_identity"
+        " WHERE org_id = %s AND graph_id = %s AND node_label = ANY(%s)",
+        (org_id, graph_id, labels),
+    )
+    row = cur.fetchone()
+    if row is None:
+        raise RuntimeError("public.node_identity returned no filtered count row")
     return int(row[0] if not isinstance(row, dict) else next(iter(row.values())))
 
 
@@ -532,6 +548,11 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
         scoped = {t: _count(cur, t, scoped=True,
                             org_id=org_id, graph_id=graph_id)
                   for t in table_list}
+        rows_nodes_scoped = (
+            _count_identity_nodes(cur, org_id=org_id, graph_id=graph_id)
+            if "node_identity" in scoped
+            else None
+        )
         if hasattr(conn, "rollback"):
             conn.rollback()  # read-only; leave nothing open on a pooled handle
     finally:
@@ -554,17 +575,12 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
         "tables_raw": raw,
         "rows_scoped": total_scoped,
         "rows_data_scoped": total_data,
-        # `node_identity` holds one row per (label, key) the projection FILED
-        # for a node of the six recorded labels (PK is
-        # `(org_id, graph_id, node_label, node_key)`, and `node_label` is
-        # CHECK-restricted to those six — `identity_labels()`), so it is the
-        # only reading here dimensionally comparable to a `--graph-resident`
-        # operand over the same six. Comparing the data-row SUM against it was
-        # wrong by construction — see `_render` (#15176 review P2) — and
-        # comparing it against an all-labels or a single-label operand was the
-        # same error one axis out (#15170 post-merge review, P1).
-        "rows_nodes_scoped": (scoped.get("node_identity")
-                              if "node_identity" in scoped else None),
+        # `node_identity` holds one row per (label, key) for the six node labels
+        # in `identity_labels()` PLUS `'Concept'` rows since #15781/#15783.
+        # `tables["node_identity"]` keeps the full scoped table count, while
+        # `rows_nodes_scoped` filters strictly to `identity_labels()` so SKOS
+        # `'Concept'` rows never dilute the `--graph-resident` floor check.
+        "rows_nodes_scoped": rows_nodes_scoped,
         #: The bound this run ACTUALLY installed. `0` means none, and it is
         #: carried here rather than left implicit in the argv so `--json` and the
         #: text render can both say an unbounded run happened (`#15170`
