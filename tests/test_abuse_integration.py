@@ -2774,19 +2774,29 @@ class TestPerRequestHooksLeaveTheSharedPool:
         captures the seam at import, so patching it on ``monitoring`` would
         never reach this wrapper and the docstring's own promise ("reached
         through the MODULE") would be untested prose.
+
+        ⛔ The hook RECORDS, it does not raise (review round 8): with a raising
+        hook, both mutants below died on that raise instead of on a diagnostic
+        here, so the messages written for them were unreachable and the
+        claimed discrimination was off-target.
+
+        ⛔ And the callable's IDENTITY is deliberately NOT asserted. A wrapper
+        that hands the seam ``monitoring.confine_context(fn)`` is a defensible
+        hardening (the seam confines again, re-entrantly, under the same
+        wrap-time context) and must not red; what the contract actually says is
+        "the wrapper does not EXECUTE the hook" — which is what ``ran`` checks.
         """
         import tortoise.hosted_api as ha
         import tortoise.monitoring as mon
 
         calls: list[dict] = []
+        ran: list[int] = []
 
         async def _record(fn, *, op):
             calls.append({"fn": fn, "op": op})
 
         def hook() -> None:
-            raise AssertionError(
-                "the hook must NOT be executed by the wrapper — the shared "
-                "seam owns the offload")
+            ran.append(1)
 
         monkeypatch.setattr(mon, "run_abuse_hook_off_loop", _record)
         asyncio.run(ha._telemetry_hook_off_loop(hook, op="abuse.post_auth"))
@@ -2798,9 +2808,11 @@ class TestPerRequestHooksLeaveTheSharedPool:
             "removes — and no other row notices it (#10720 review F1)")
         assert calls[0]["op"] == "abuse.post_auth", (
             f"the surface label must survive the delegation; got {calls}")
-        assert calls[0]["fn"] is hook, (
-            "the callable must reach the seam UNCHANGED — context confinement "
-            f"is the seam's job, not the wrapper's; got {calls[0]['fn']!r}")
+        assert ran == [], (
+            "the wrapper EXECUTED the hook instead of handing it to the shared "
+            "seam — the hook then runs on the event loop before the handler "
+            "(#10602/#10720), and the bound, the delivery preservation and the "
+            "refusal floor are all bypassed")
 
     def test_a_bound_miss_is_metered_never_logged_per_request(
             self, monkeypatch, caplog):
