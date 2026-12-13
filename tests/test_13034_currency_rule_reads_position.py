@@ -3084,15 +3084,13 @@ def test_primary_search_returns_position_markers_for_each_point():
     sdk = _fresh_sdk()
     try:
         term = f"mooring{uuid.uuid4().hex[:12]}"
-        graph = sdk._get_proj().g
         expected = {}
         for label, closed, slot in (("open", False, "active"),
                                     ("closed", True, "active"),
                                     ("ended", False, TERMINAL_STAGE_SLOT)):
-            pid = sdk._create_point("statement", f"{term} {label}", status="live")["id"]
-            graph.query(
-                "MATCH (p:Point {id:$id}) SET p.isClosed=$closed, p.pipelineSlot=$slot",
-                params={"id": pid, "closed": closed, "slot": slot})
+            pid = sdk._create_point(
+                "statement", f"{term} {label}", status="live",
+                isClosed=closed, pipelineSlot=slot)["id"]
             expected[pid] = (closed, slot)
 
         hits = sdk._tortoise_fts_query(term, include_terminal=True, _lexical_only=True)
