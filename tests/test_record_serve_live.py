@@ -333,6 +333,26 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
             rows = sdk._tortoise_fts_query(text, limit=1, _lexical_only=True, **filters)
             return [row["id"] for row in rows]
 
+        def stalled_page(text, **filters):
+            dispatch = projection._dispatch_decided
+
+            def fail_resident(graph, verb, statement, *args, **kwargs):
+                if "RETURN n.id, n.pointKind," in statement and "n.status" in statement:
+                    raise TimeoutError("resident filters unavailable")
+                return dispatch(graph, verb, statement, *args, **kwargs)
+
+            with monkeypatch.context() as stalled:
+                stalled.setattr(projection, "_dispatch_decided", fail_resident)
+                status = {}
+                ids = first(text, read_status_out=status, **filters)
+                return ids, status["status"]
+
+        # A newer graph decision outranks the record-only claim. Even if
+        # the resident lookup stalls, the claim must get the only slot.
+        assert stalled_page("canvas", kind="claim") == (["cold"], "degraded")
+        # With many eligible hits, the ranked first page still has one row.
+        assert stalled_page(query, kind="claim") == (["cold"], "degraded")
+
         assert first("mooring") == ["draft"]
         assert first("dinghy") == ["sess_t0"]
         assert first("dinghy", exclude_turn_echo_session="sess") == ["sess_t2"]
@@ -378,6 +398,8 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
             assert claim_hits("nungwi", "asserted") == []
             after_timeout = claim_hits("logbook", "asserted")
             assert claim_hits("canvas", "derived") == [("cold", None, "SS11")]
+            assert first("mooring", exclude_status=["draft"]) == ["sess_t2"]
+            assert first("dinghy", exclude_turn_echo_session="sess") == ["sess_t2"]
 
         # A refill can race the read. Never attach the record's older class
         # to the graph content that arrived after the class lookup.
@@ -492,6 +514,8 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         allowed = sdk._tortoise_fts_query("marina moorage", claim_class="asserted",
                                           exclude_status=["draft"], _lexical_only=True, limit=1)
         assert [(h["id"], h["isClosed"]) for h in allowed] == [("safe", False)]
+        graph_page = stalled_page("marina moorage", claim_class="asserted", exclude_status=["draft"])
+        assert graph_page == (["safe"], "degraded")
 
         # A hung connection must leave room for the graph in the same read.
         blocked, release = Event(), Event()

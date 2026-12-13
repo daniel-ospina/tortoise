@@ -53910,6 +53910,7 @@ class TortoiseSDK:
                 _logger.warning("recency weighting failed (%s) — plain RRF", e)
 
         checked_residents: set[str] | None = None
+        point_filter_failed = False
         if (_record_points and result_ids
                 and (expanded_kinds or (len(result_ids) > limit
                                         and (not include_terminal or claim_class is not None
@@ -53938,6 +53939,7 @@ class TortoiseSDK:
                     pid not in resident and (not expanded_kinds or pid in _record_point_ids))]
                 checked_residents = resident
             except Exception:
+                point_filter_failed = True
                 _logger.warning("Could not check resident Point filters", exc_info=True)
         elif (kind or _kinds) and expanded_kinds and query is not None and result_ids:
             expanded = expanded_kinds
@@ -54050,6 +54052,7 @@ class TortoiseSDK:
                 if status_excluded_ids:
                     result_ids = [pid for pid in result_ids if pid not in status_excluded_ids]
             except Exception:
+                point_filter_failed = _record_points
                 _logger.warning("exclude_status filter failed — pass-through", exc_info=True)
 
         # 5d-ter (#2351). The claim-class filter, at the SAME pre-truncation
@@ -54086,6 +54089,7 @@ class TortoiseSDK:
             try:
                 claim_classes = _claim_class.classes_for_ids(graph, result_ids)
             except Exception:
+                point_filter_failed = _record_points
                 _logger.warning(
                     "claim-class lookup failed — no class annotation", exc_info=True)
                 _claim_classes_ok = False
@@ -54136,6 +54140,7 @@ class TortoiseSDK:
                 if echo_ids:
                     result_ids = [pid for pid in result_ids if pid not in echo_ids]
             except Exception:
+                point_filter_failed = _record_points
                 _logger.warning(
                     "turn-echo exclusion failed — pass-through", exc_info=True)
 
@@ -54708,7 +54713,16 @@ class TortoiseSDK:
         #     saturated window into COMPLETE;
         #   * an asked leg never answered (``_lost_legs``, folded above).
         _trunc["incomplete"] = bool(_leg_peak >= str_limit or _lost_legs)
-        result_ids = result_ids[:limit]
+        if point_filter_failed:
+            # A failed filter leaves ineligible IDs in the ranked pool.
+            # Keep the bounded pool for the batch read so an otherwise
+            # valid runner-up can still fill the page.
+            _trunc["exact"] = False
+            if status_trace is not None:
+                status_trace.append(_trace_entry(
+                    "point_filters", ran=False, degraded=True, reason="query_failed", count=0))
+        else:
+            result_ids = result_ids[:limit]
 
         # 6. EP annotation (Point only)
         # #10893: the decoration read is the FIRST of the two graph round trips
@@ -55380,6 +55394,11 @@ class TortoiseSDK:
                     stage_slot=result.pipeline_slot)):
                 continue
             results.append(result)
+
+        if point_filter_failed:
+            # Use the same ranked page boundary as a successful lookup,
+            # before any caller-selected ordering of the page.
+            results = results[:limit]
 
         # #4889: make a structurally-empty Subject layer loud instead of
         # letting an absent ``subject`` key read as "these points have no
