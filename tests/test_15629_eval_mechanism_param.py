@@ -196,6 +196,7 @@ class TestNoneReproducesTheNoModelBaseline:
             raise AssertionError("the `none` mechanism built a model")
 
         monkeypatch.setattr(s2_decision_seam, "classify_decider", boom)
+        monkeypatch.setattr(s2_decision_seam, "dispatch_decider", boom)
         monkeypatch.setattr(llm_choice, "as_decider", boom)
         monkeypatch.setattr(llm_choice, "as_escalate", boom)
         decider, escalate, label = run.build_mechanism("none")
@@ -229,6 +230,17 @@ class TestTheMechanismParameterSelectsThePath:
 
         decider, escalate, label = run.build_mechanism("jev")
         assert decider is not None and escalate is None
+        # ⛔ THE CENTRAL CLAIM OF THE #15834 EVAL, pinned at the object the harness
+        # actually builds: reverting `run.py`'s `dispatch_decider()` back to the
+        # retired `classify_decider()` (2-of-3, no confirm) leaves every other
+        # assertion here green, so without this the README's post-fix/Arm-2 rows
+        # become unreproducible from this tree with nothing red.
+        assert getattr(decider, "nli_single_round", False) is True, (
+            "the jev mechanism must build the 1-shot NLI decider, not the retired "
+            "2-of-3 classify_decider")
+        assert getattr(decider, "confirms_on_write", True) is False, (
+            "the jev decider must propose unconfirmed, so the escalate rung owns "
+            "Stage-2 confirm-on-write (#14198/#15834)")
         assert s2_decision_seam.MODEL in label
 
         # `llm` alone takes the SAME slot (so the two mechanisms are comparable),

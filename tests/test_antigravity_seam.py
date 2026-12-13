@@ -1458,12 +1458,14 @@ def test_the_workspace_readers_resolve_the_same_root_the_installer_wrote(tmp_pat
 
 def test_a_workspace_scoped_toggle_never_sends_the_machine_wide_probe(
         tmp_path, monkeypatch):
-    """#16017: `record on|off --scope workspace` posts no install-probe.
+    """#16017: `record off` posts no install-probe; `record on` does.
 
-    The probe carries `{harness, active}` and nothing else, and the server keys
-    Settings off it — a `record_off_` row is what stops Settings offering STOP
-    permanently. One repository's toggle is not that fact: the global recorder
-    can still be installed and filing (#16054 review).
+    The endpoint is install TELEMETRY (`install_probe_<h>` / `record_off_<h>`
+    on the org's onboarding row), so `on` is true of this machine whatever the
+    scope. `off` is not: for antigravity both scopes remove ONE of two roots,
+    and neither proves no repository still carries a `.agents` seam — a
+    `record_off_` row there would say "stopped" over a capture that continues
+    (#16054 review rounds 4/7; residual #16076).
     """
     import tortoise.__main__ as cli
 
@@ -1585,6 +1587,31 @@ def test_a_global_seam_is_never_re_rooted_by_the_printed_repair_command(tmp_path
     assert "GLOBAL config root" in p_install.stderr, p_install.stderr
     assert not (global_root / ".agents").exists()
 
+    # The SAME path with a `.agents` suffix: not a workspace either (the only
+    # `.agents` a client reads is a REPOSITORY's), so the reader maps it back to
+    # the global seam and the writer refuses it (#16098).
+    slash_agents = global_root / ".agents"
+    (global_root / "hooks" / "tortoise-session-end.sh").unlink()
+    p_slash = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "upgrade",
+         "--harness", "antigravity", "--dir", str(slash_agents)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_slash.returncode == 0, p_slash.stderr + p_slash.stdout
+    assert (global_root / "hooks" / "tortoise-session-end.sh").is_file(), (
+        "the reader did not repair the global seam: " + p_slash.stdout)
+    assert not slash_agents.exists(), (
+        "the reader invented a seam the client never reads: " + p_slash.stdout)
+    p_slash_write = subprocess.run(
+        [sys.executable, "-m", "tortoise", "record", "on", "--harness",
+         "antigravity", "--scope", "workspace", "--dir", str(slash_agents)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_slash_write.returncode == 1, (p_slash_write.stdout
+                                           + p_slash_write.stderr)
+    assert not slash_agents.exists(), (
+        "a workspace-scoped write accepted <global>/.agents")
+
 
 def test_a_dir_naming_the_seam_itself_is_round_tripped_by_both_halves(tmp_path):
     """#16017: `--dir <repo>/.agents` is the seam, not a workspace one level up.
@@ -1628,3 +1655,147 @@ def test_a_dir_naming_the_seam_itself_is_round_tripped_by_both_halves(tmp_path):
     assert "tortoise" not in data.get("mcpServers", {}), (
         "the report said the tools were removed while the workspace "
         f"mcp_config.json still lists them: {data}")
+
+
+def test_the_scope_sentences_track_what_each_run_actually_did(tmp_path):
+    """#16017: the removal / no-op sentences follow the run, not the scope.
+
+    Three claims regressed once each during review, all of them a sentence that
+    outran its own action lines: an uninstall summary that named a hooks file the
+    run never touched, a `record off` that carried `on`'s advice, and a no-op
+    that named the GLOBAL file a workspace-scoped run never inspected.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    ws_dir = repo / ".agents"
+    env = {**os.environ, "HOME": str(home)}
+
+    def run(*argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-m", "tortoise", *argv],
+                              env=env, capture_output=True, text=True, check=False)
+
+    # (a) The default install writes hooks GLOBALLY, so a workspace-scoped
+    #     uninstall removes only the workspace MCP entry — and must say so.
+    assert run("install", "antigravity", "--dir", str(repo)).returncode == 0
+    p_un = run("install", "antigravity", "--uninstall",
+               "--scope", "workspace", "--dir", str(repo))
+    assert p_un.returncode == 0, p_un.stderr + p_un.stdout
+    summary = [ln for ln in p_un.stdout.splitlines() if ln.startswith("Removed ")]
+    assert summary, p_un.stdout
+    removed = summary[0].split(" (")[0]  # the removed items, before the caveat
+    assert "hooks.json" not in removed, (
+        "the summary claimed a hooks file the run never touched: " + summary[0])
+    assert "was not touched" in summary[0], summary[0]
+
+    # (b) `off` must not carry `on`'s advice ("writes a repo-only pair INSTEAD").
+    assert run("record", "on", "--harness", "antigravity").returncode == 0
+    p_off = run("record", "off", "--harness", "antigravity")
+    assert p_off.returncode == 0, p_off.stderr + p_off.stdout
+    lines = [ln for ln in p_off.stdout.splitlines() if "no longer records" in ln]
+    assert lines, p_off.stdout
+    assert "instead" not in lines[0].lower(), (
+        "`off` printed the `on` direction's advice: " + lines[0])
+    assert "is separate" in lines[0], lines[0]
+
+    # (c) A workspace-scoped no-op names the repository's seam, not the global
+    #     file that run explicitly left alone.
+    p_none = run("record", "off", "--harness", "antigravity",
+                 "--scope", "workspace", "--dir", str(other))
+    assert p_none.returncode == 0, p_none.stderr + p_none.stdout
+    none_line = [ln for ln in p_none.stdout.splitlines()
+                 if "No antigravity recorder found" in ln]
+    assert none_line, p_none.stdout
+    assert str(other / ".agents" / "hooks.json") in none_line[0], none_line[0]
+    assert ".gemini/config" not in none_line[0], (
+        "the no-op named the global file a workspace-scoped run never "
+        "inspected: " + none_line[0])
+    assert not ws_dir.exists() or not (ws_dir / "hooks.json").exists()
+
+
+def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
+    """#16017/#16098/#16102: the scope-aware verbs REFUSE an unresolvable `$HOME`.
+
+    (Not every verb in the CLI: `install <h> --uninstall`, `session verify` and
+    `onboard --scope …` still traceback on this input through `Path.home()`
+    sites this PR does not own — filed as #16106 rather than claimed here.)
+
+    `Path.home()` / `expanduser()` raise on a literal `$HOME` (`HOME='~'`) and on a
+    `~user` that cannot be resolved — NOT on a relative one (that writes a
+    cwd-relative tree and reports success; #16110, a different failure mode).
+    The workspace-scope work added several resolution sites on the raising path,
+    and each one, uncaught, turned a refusal into a traceback (the raise-set
+    `hook_install.default_root` documents and `capture_install`'s catch-all
+    exists for). `hooks status|upgrade` already pins this; the scope-aware verbs
+    are pinned here — INCLUDING the `~/…` `--dir` form (the `expanduser()` raise
+    site) and the `--api-key` handoff, which are separate boundaries.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {**os.environ, "HOME": "~"}
+    verbs = [
+        ("record", "on", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", str(repo)),
+        ("record", "off", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", str(repo)),
+        # `~/…` is the EXPANDUSER raise site (an absolute `--dir` never hits it).
+        ("record", "on", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", "~/repo"),
+        ("install", "antigravity", "--scope", "workspace", "--dir", str(repo)),
+        ("install", "antigravity", "--scope", "workspace", "--dir", "~/repo"),
+        ("install", "antigravity", "--dir", str(repo)),
+        ("install", "antigravity", "--scope", "global", "--dir", str(repo)),
+        # The uninstall arm resolves `$HOME` for BOTH halves.
+        ("install", "antigravity", "--uninstall", "--scope", "workspace",
+         "--dir", str(repo)),
+        ("install", "antigravity", "--uninstall", "--scope", "global"),
+        # The `--api-key` handoff writes `~/.tortoise/credentials.json` BEFORE
+        # the verb's own boundaries — BOTH call sites (the antigravity arm and
+        # the generic one every other harness uses).
+        ("install", "antigravity", "--api-key", "tt_test", "--scope", "global"),
+        ("install", "claude", "--api-key", "tt_test"),
+    ]
+    for argv in verbs:
+        p = subprocess.run([sys.executable, "-m", "tortoise", *argv],
+                           env=env, capture_output=True, text=True, check=False)
+        combined = p.stdout + p.stderr
+        assert "Traceback" not in combined, (
+            f"{argv} crashed on an unresolvable $HOME: " + combined[-400:])
+        assert p.returncode == 1, (argv, p.returncode, p.stdout, p.stderr)
+        # …and the refusal NAMES the cause, so a blanket `except` that reported
+        # some other failure would not satisfy this pin.
+        assert "Could not determine home directory" in combined, (argv, combined)
+
+    # ⛔ A RESOLVABLE `$HOME` IS NOT ENOUGH — the `--dir` VALUE is a second raise
+    # site. `--dir '~someone/repo'` names a user `expanduser()` cannot resolve,
+    # so it raises even though `$HOME` itself is fine; the `Path.home()` guard
+    # upstream succeeds, only the `--dir` expansion fails. Without the boundary
+    # around it, `record on|off` died with a raw traceback here while
+    # `install antigravity` refused on the identical `--dir` (#16102 review
+    # round 4, P2) — so this half is pinned with the box's real `$HOME`.
+    # ⛔ `HOME` is set EXPLICITLY (and exists) rather than inherited: on a box
+    # whose own `$HOME` is unresolvable the home boundary fires before the `--dir`
+    # expansion is ever reached, so an inherited `HOME` makes every assertion
+    # below pass with the regression installed — the half would be vacuous on
+    # exactly the box class this file exists for (round 5 review, P2).
+    resolvable_home = tmp_path / "home"
+    resolvable_home.mkdir()
+    for argv in [
+        ("record", "on", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", "~nosuchuser/repo"),
+        ("record", "off", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", "~nosuchuser/repo"),
+        ("install", "antigravity", "--scope", "workspace",
+         "--dir", "~nosuchuser/repo"),
+    ]:
+        p = subprocess.run([sys.executable, "-m", "tortoise", *argv],
+                           env={**os.environ, "HOME": str(resolvable_home)},
+                           capture_output=True, text=True, check=False)
+        combined = p.stdout + p.stderr
+        assert "Traceback" not in combined, (
+            f"{argv} crashed on an unresolvable `--dir` user: " + combined[-400:])
+        assert p.returncode == 1, (argv, p.returncode, p.stdout, p.stderr)
+        assert "Could not determine home directory" in combined, (argv, combined)

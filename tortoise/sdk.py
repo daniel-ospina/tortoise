@@ -1217,6 +1217,16 @@ _CAPTURE_NO_PROVIDER_WARNING = (
     "searchable, but LLM extraction into memory points was skipped"
 )
 
+#: The keyless-INGEST notice: the SDK registered the document but had no extractor
+#: to pull claims out of it. ONE constant because a second party reads it — the
+#: hosted MCP boundary (`mcp_server._sanitize_hosted_ingest_result`) replaces this
+#: exact sentence for a tenant, and a hand-copied prefix would go stale the moment
+#: the wording changed, silently re-opening the leak it exists to close (#16026).
+_INGEST_NO_EXTRACTOR_WARNING = (
+    "document source registered, but no LLM extractor provider is "
+    "configured; set an extractor provider key to extract claims"
+)
+
 #: #3892: the truthful ``extraction_mode`` for the keyless capture. Named so
 #: a consumer can tell "no provider configured" apart from the other
 #: zero-extraction states ("empty", "error", "replayed").
@@ -12177,10 +12187,16 @@ _CAPTURE_ERROR_PREFIX_CONTRACT: list[tuple[str, str]] = [
 _S1_CHUNK_SUMMARY_SUFFIX = " S1 chunks failed"
 
 
-def _capture_error_to_human(raw: str) -> str:
-    """Map a raw capture error string to its human headline at the resp
-    boundary. Unmapped errors pass through unchanged (fail-safe — a new
-    extractor error must never be hidden)."""
+def _capture_error_to_known_headline(raw: str) -> str | None:
+    """The KNOWN human headline for a raw capture error, or ``None``.
+
+    The vocabulary half of the #2335 WI-2 contract, split out so a caller that
+    must fail CLOSED on an unmapped error can tell "we have words for this" from
+    "we do not" — the hosted multi-tenant boundary (#16026) replaces an unmapped
+    string with its own ref-carrying sentence, whereas this module's own
+    ``_capture_error_to_human`` passes it through (the SDK/self-host contract).
+    One table, two boundaries: neither restates the headlines.
+    """
     if raw.endswith(_S1_CHUNK_SUMMARY_SUFFIX):
         return ("Part of the extraction failed partway through. Retry the "
                 "capture — the retry will re-attempt it.")
@@ -12194,7 +12210,15 @@ def _capture_error_to_human(raw: str) -> str:
     for prefix, headline in _CAPTURE_ERROR_PREFIX_CONTRACT:
         if raw.startswith(prefix):
             return headline
-    return raw
+    return None
+
+
+def _capture_error_to_human(raw: str) -> str:
+    """Map a raw capture error string to its human headline at the resp
+    boundary. Unmapped errors pass through unchanged (fail-safe — a new
+    extractor error must never be hidden)."""
+    headline = _capture_error_to_known_headline(raw)
+    return raw if headline is None else headline
 
 
 def _capture_resp_error_split(errors: list[str]) -> tuple[list[str], list[str]]:
@@ -70843,10 +70867,7 @@ class TortoiseSDK:
                 "point_ids": [],
                 "failed_sections": [],
                 "capture_redactions": redaction_count,
-                "warnings": [
-                    "document source registered, but no LLM extractor provider is "
-                    "configured; set an extractor provider key to extract claims"
-                ],
+                "warnings": [_INGEST_NO_EXTRACTOR_WARNING],
             }
 
         stats = extractor.extract_from_document(

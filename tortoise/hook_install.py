@@ -1474,14 +1474,21 @@ def explicit_dir_root(layout: HarnessLayout,
     become a machine-wide install (#16054 review round 6, P1).
     """
     path = Path(directory).expanduser().resolve()
+    subdir = layout.workspace_subdir
     try:
-        if path == default_root(layout, Path.home()).resolve():
-            return path
+        global_root = default_root(layout, Path.home()).resolve()
     except Exception:
         # `default_root` raises on an unresolvable $HOME (a literal `~`, a
         # relative one); that cannot be the row this guard is about, and a
         # failed comparison must not fail the resolution.
-        pass
+        return workspace_scope_root(layout, path)
+    # `<global root>/.agents` is NOT a workspace: the only workspace the client
+    # reads a `.agents` from is a REPOSITORY's. Treated as a seam it made
+    # `hooks upgrade --dir ~/.gemini/config/.agents` "upgrade" a path no client
+    # reads while the real global seam stayed stale (#16054 review round 8).
+    seam = path.parent if subdir is not None and path.name == subdir else path
+    if seam == global_root:
+        return global_root
     return workspace_scope_root(layout, path)
 
 
