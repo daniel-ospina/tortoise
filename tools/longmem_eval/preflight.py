@@ -131,16 +131,26 @@ def _adapter_meta(model: Any, attr: str) -> Any:
 
 
 def _serving_route(model: Any) -> str | None:
-    """The lane that answered the most recent call (#16050).
+    """The lane that ANSWERED the most recent call (#16050).
 
-    ``last_route`` is the wrapper's own "route of the most recent call" and is
-    therefore correct in every case; ``route`` is the ACTIVE route, which a
-    routing wrapper flips forward on failover and restores only on the next
-    successful primary call — so after a half-open probe succeeds on the
-    primary, ``route`` still names the old backup. ``provider`` is the last
-    resort and is truthful for a bare adapter, whose provider IS the lane it
-    calls. ``None`` only when the object exposes none of the three (a reader
-    wrapper, or the config-only check shapes).
+    Resolution order, and exactly what each step guarantees:
+
+    * ``last_route`` — the wrapper's own "route of the most recent call". It is
+      assigned on the SUCCESS path of ``_call`` (after the handler that
+      re-raises), so on a FAILING call it names the last lane that ANSWERED —
+      never the lane that raised; for the failing lane itself, read the
+      exception, not this field.
+    * ``route`` — the wrapper's ACTIVE route. A routing wrapper flips it forward
+      on failover and restores it only on the next successful primary call, so
+      alone it goes stale for exactly the half-open-probe case this field
+      exists to make visible. It is consulted because ``RotatingModel`` has one
+      and no ``last_route``.
+    * ``provider`` — the configured primary (or a bare adapter's own provider),
+      which IS the lane such an object calls.
+
+    ``None`` only when none of the three resolves to a truthy value — a
+    property-less stub, not a reader wrapper (``ask_lane._LockedReader``
+    forwards all three).
     """
     for attr in ("last_route", "route", "provider"):
         v = _adapter_meta(model, attr)

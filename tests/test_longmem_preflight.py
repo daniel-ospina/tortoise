@@ -316,14 +316,22 @@ def test_preflight_probe_names_the_primary_again_after_a_failover(monkeypatch):
     _note_failure(backup.provider, 300)
 
     second = ping_model(router, what="extractor-billing-probe")
-    assert second["status"] == "ok"
-    assert router.last_route == "deepseek-direct"
-    assert router.route == "openrouter", (
-        "the sticky active route is NOT restored by the probe — that is the bug "
-        "this assertion exists to expose")
-    assert second["route"] == "deepseek-direct", (
-        "the primary served this probe, so `route` must name it, not the "
-        f"wrapper's sticky active route: {second}")
+    try:
+        assert second["status"] == "ok"
+        assert router.last_route == "deepseek-direct"
+        assert router.route == "openrouter", (
+            "the sticky active route is NOT restored by the probe — that is the "
+            "bug this assertion exists to expose")
+        assert second["route"] == "deepseek-direct", (
+            "the primary served this probe, so `route` must name it, not the "
+            f"wrapper's sticky active route: {second}")
+    finally:
+        # The 300 s cooldown seeded above is PROCESS-GLOBAL (`_FAILOVER_COOLDOWN`),
+        # the same hazard `test_4860_capture_key_limit_failover.py` fixes on the
+        # way in AND out — clear it here or a later test that expects an
+        # `openrouter`-named primary to be TRIED is silently routed to its
+        # fallback for the rest of the run.
+        _reset_failover_cooldown()
 
 
 def test_preflight_mock_mode_skips():

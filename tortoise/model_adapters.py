@@ -1316,7 +1316,13 @@ class RoutingModel:
                 # its failure must be CLASSIFIED here instead of escaping raw:
                 # a billing exhaustion re-cools the primary and falls through to
                 # Site 2, while a non-billing fatal (401, signature-less 403,
-                # config 4xx) re-raises untouched. The fallback is NOT "healthy"
+                # config 4xx) re-raises untouched. So does every NON-fatal error
+                # (TRANSIENT/UNKNOWN): the gate is `is_fatal(...) and not
+                # is_billing_exhausted(...)`, exactly as at Site 3 — do NOT
+                # narrow it to billing-only, which would strand the session on a
+                # refused primary over a transient blip
+                # (`test_half_open_probe_transient_also_falls_through`). The
+                # fallback is NOT "healthy"
                 # here — it is cooling from its own abort, which is why the
                 # probe was attempted — it is simply the ONLY lane left.
                 #
