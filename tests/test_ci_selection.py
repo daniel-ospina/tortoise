@@ -15192,6 +15192,8 @@ ROWED_BY_THIS_FOLD = (
     # LITERAL, so a file nobody lists is a file whose row can be deleted without
     # a red.
     "test_15735_source_canonical_id.py",
+    # #15736 (parent #15702 slice 3) — Entity identity and structural edge replay.
+    "test_15736_identity_residuals.py",
     # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation.
     "test_15781_skos_concept_foundation.py",
     # #15783 (#15705 Phase 3) — SKOS Type Schemes unification & ontology-aligned hierarchy.

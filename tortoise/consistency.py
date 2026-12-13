@@ -3412,10 +3412,10 @@ def check_consistency(log_path: str, projection, *,
                 "`_ENTITY_ID_PROP` entry, or the property absent or not a "
                 "string — `_graph_view_key` drops the node, so it stays "
                 "invisible; raw-writer only), and — the one `(label, id)` key "
-                "that can hold TWO distinct nodes — a graph-only `id`-only "
-                "Event whose id is also an Event's `eventId`: one node wins "
-                "the key deterministically (the `eventId`-keyed one) and the "
-                "other is not in the digest (#8879)"),
+                "that can hold TWO distinct nodes — a legacy `eventId`-only "
+                "Event whose `eventId` is also another Event's `id`: one node "
+                "wins the key deterministically (the `id`-keyed one) and the "
+                "other is not in the digest (#8879 / #15734)"),
             "point_counts_cover": (
                 "the POINT leg only: `log_points`/`db_points` remain point "
                 "counts (a graph-only non-Point node is caught by the "

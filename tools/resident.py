@@ -323,8 +323,8 @@ def main(argv: list[str] | None = None) -> int:
                     label=(args.label if args.label is not None else "Point"),
                     # ⛔ AND THE KEY PROPERTY IS THE LABEL'S CONTRACT KEY, not a literal
                     # `id` (see `_contract_key_prop`): the graph is read by this property,
-                    # and `id` is the wrong one for `Event` (`eventId`) and `Source`
-                    # (`url`).
+                    # and every label (`Point`, `Event`, `Subject`, `Object`, `Source`,
+                    # `Session`) declares its contract key via `KEY_PROPERTY`.
                     key_prop=_contract_key_prop(
                         args.label if args.label is not None else "Point",
                         args.key_prop),

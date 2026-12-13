@@ -5632,18 +5632,14 @@ class _EntityHandlers:
         # branch that chose between the keys: `sid` still takes the same
         # `_writable_id` gate below, on the id that is now the only key.)
         #
-        # ⚠️ KNOWN GAP, recorded deliberately (#8902 review P3, filed as #8919):
-        # in the `id`-keyed branch the `ON MATCH` below writes the id and the
-        # adoption markers but NOT `s.name` (`name` is an ON CREATE write), so a
-        # registration can fold onto the node that already carries `sid` while
-        # that node is named something else — `add_subject(name)` then reports an
-        # id whose node is NOT named `name`. Narrower than the clobber this
-        # replaces (no id is corrupted), and closing it means writing the name on
-        # the id-keyed `ON MATCH` AND teaching the two read-side carrier models
-        # the same name move (`journal_epistemic_existence`,
-        # `journal_object_surviving_keys`; `_fold_journal_entities` already moves
-        # the id with its merge key), or they diverge in the fail-CLOSED
-        # direction — so it is its own change, not a rider on #8864.
+        # #12047 F-A & round-4 finding 2 supersede #8919's overwrite proposal:
+        # `ON MATCH SET` fills absent `s.name` / `s.canonical_name` only via
+        # `coalesce(s.name, $name)` and `coalesce(s.canonical_name, $cn)`. That
+        # keeps name-less stub adoption working while ensuring a `SubjectAdded`
+        # mention or merged-alias re-registration NEVER overwrites an existing
+        # live entity's name or folded `canonical_name`. Explicit renames move
+        # via `EntityMutated(op="rename")`, matching both read-side carrier
+        # models (`journal_epistemic_existence` and `journal_object_surviving_keys`).
         # #3590: the MERGE key is the id — ONE node per id, always. `name` is a
         # mutable natural key (R2): a rename is a journaled mutation on this id
         # (`EntityMutated op=rename`), never a re-key, so it does not have to be
@@ -5697,19 +5693,17 @@ class _EntityHandlers:
             # reads as LIVE by its documented legacy rule — so no read surface
             # changes meaning, and the fabricated claim is gone.
             "            s.status=$st, "
-            # #12047 review F-A: `canonical_name` is the FOLD of `name`, so it
-            # follows `name`'s discipline — written ON CREATE, never re-written
-            # by a later mention. It rode the extra-props lane (`SET s += $extra`,
-            # which applies ON MATCH), so a create that RESOLVED onto an existing
-            # entity — the merged-away spelling resolving to its survivor, the
-            # exact path `apply_entity_merge` promises — overwrote the survivor's
-            # own key with the alias's fold. The survivor was then unaddressable
-            # under its own name and the next create minted the duplicate this
-            # issue exists to remove. Only a RENAME moves it, explicitly, through
-            # `_update_entity` (which journals it).
+            # #12047 review F-A & round-4 finding 2: `canonical_name` is the
+            # FOLD of `name`, so it follows `name`'s discipline — written ON
+            # CREATE, filled ON MATCH only when absent (`coalesce(s.canonical_name,
+            # $cn)` alongside `coalesce(s.name, $name)`), never overwriting an
+            # existing survivor on a later mention or alias re-registration.
+            # Only an explicit RENAME moves them, through `EntityMutated`.
             "            s.canonical_name=$cn, "
             "            " + _set_emb + " "
             "ON MATCH SET s.id=coalesce($id, s.id), "
+            "            s.name=coalesce(s.name, $name), "
+            "            s.canonical_name=coalesce(s.canonical_name, $cn), "
             # #7936: adoption CLEARS the event-stub discriminator the
             # first-registration probe excludes. `SET ... = NULL` REMOVES the
             # property (not `false`), so an adopted live node's property set
@@ -5717,14 +5711,6 @@ class _EntityHandlers:
             # never writes `_stub`). A legacy random-ulid stub carries no
             # `_stub`, so this is a no-op there.
             "            s._stub=NULL, "
-            # #12047 round-4 finding 2: FILL an absent key on match, never
-            # overwrite one. ON CREATE alone left every pre-#12047 row without a
-            # fold forever — the rung stayed blind on exactly the population this
-            # issue measured, and the next variant spelling minted a twin. The
-            # `coalesce` shape is the one two lines below already uses for
-            # `title`/`createdAt`, and it cannot re-introduce F-A (whose defect was
-            # the UNCONDITIONAL overwrite).
-            "            s.canonical_name=coalesce(s.canonical_name, $cn), "
             "            s.subjectKind=coalesce($sk, s.subjectKind), "
             "            s.kindConceptId=coalesce($kcid, s.kindConceptId), "
             # #2295: ON MATCH createdAt ADOPTS only when absent
@@ -5745,7 +5731,7 @@ class _EntityHandlers:
                     "sk": ev.get("subject_kind"),
                     "kcid": _sk_cid,
                     "ca": ev.get("createdAt"), "now": _now_iso(),
-                    "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE only
+                    "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE / fill-only ON MATCH
                     "st": ev.get("status"),  # #1423: status ON CREATE only
                     "embedding": embedding},
         )
@@ -5852,16 +5838,14 @@ class _EntityHandlers:
         # keys; `oid` still takes the same `_writable_id` gate below, on the id
         # that is now the only key.)
         #
-        # ⚠️ KNOWN GAP, recorded deliberately (#8902 review P3, filed as #8919):
-        # in the `id`-keyed branch the `ON MATCH` below writes the id and the
-        # adoption markers but NOT `o.name` (`name` is an ON CREATE write), so a
-        # registration can fold onto the node that already carries `oid` while
-        # that node is named something else — `add_object(name)` then reports an
-        # id whose node is NOT named `name`, and a later name-keyed read resolves
-        # the OTHER carriers. Same disposition and same reason as `_upsert_subject`
-        # above: closing it means writing the name on the id-keyed `ON MATCH` AND
-        # teaching the two read-side carrier models the same name move, which is
-        # its own change (#8919), not a rider on #8864.
+        # #12047 F-A & round-4 finding 2 supersede #8919's overwrite proposal:
+        # `ON MATCH SET` fills absent `o.name` / `o.canonical_name` only via
+        # `coalesce(o.name, $name)` and `coalesce(o.canonical_name, $cn)`. That
+        # keeps name-less stub adoption working while ensuring an `ObjectRegistered`
+        # mention or merged-alias re-registration NEVER overwrites an existing
+        # live entity's name or folded `canonical_name`. Explicit renames move
+        # via `EntityMutated(op="rename")`, matching both read-side carrier
+        # models (`journal_epistemic_existence` and `journal_object_surviving_keys`).
         # #3590: the MERGE key is the id — ONE node per id, always.
         merge_key = "id"
         merge_value = oid
@@ -5882,17 +5866,18 @@ class _EntityHandlers:
             # the Subject clause above (``$st`` is the creation record's own
             # payload; NULL leaves the property absent, which reads LIVE).
             "            o.status=$st, "
-            # #12047 review F-A: the Object twin of the Subject clause above —
-            # ON CREATE only, so a re-mention cannot rewrite the key that
-            # resolved it.
+            # #12047 review F-A & round-4 finding 2: the Object twin of the Subject
+            # clause above — ON CREATE, and fill-only ON MATCH (`coalesce(o.name,
+            # $name)` / `coalesce(o.canonical_name, $cn)`), so a re-mention or
+            # alias registration cannot overwrite a survivor's name or fold.
             "            o.canonical_name=$cn, "
             "            " + _set_emb + " "
             "ON MATCH SET o.id=coalesce($id, o.id), "
+            "            o.name=coalesce(o.name, $name), "
+            "            o.canonical_name=coalesce(o.canonical_name, $cn), "
             # #7936: adoption CLEARS the event-stub discriminator the
             # first-registration probe excludes (see _upsert_subject).
             "            o._stub=NULL, "
-            # #12047 round-4 finding 2: the Object twin of the Subject fill.
-            "            o.canonical_name=coalesce(o.canonical_name, $cn), "
             "            o.objectKind=coalesce($ok, o.objectKind), "
             "            o.kindConceptId=coalesce($kcid, o.kindConceptId), "
             "            o.createdAt=coalesce(o.createdAt, $ca), "
@@ -5901,7 +5886,7 @@ class _EntityHandlers:
             params={"key": merge_value, "id": oid, "name": name,
                     "ok": ok,
                     "kcid": _ok_cid,
-                    "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE only
+                    "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE / fill-only ON MATCH
                     "st": ev.get("status"),  # #1350: status ON CREATE only —
                     # ON MATCH never touches it (the clobber guard: a
                     # re-mention cannot reset superseded→live).

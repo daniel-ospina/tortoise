@@ -51046,14 +51046,26 @@ class TortoiseSDK:
         """Count the issue records ``repo`` actually has — the repo stage's read.
 
         #16155. The repo stage used to be
-        ``self._query(kind="observation", source="github", github_repo=repo)``,
-        which can never match a real ingest: `_query` always matches `(n:Point)`,
-        `observation` is a kind ONTOLOGY §5 REMOVED, and since #1844 the indexer
-        writes no Point (``github_map``: *"issues become Object + lifecycle
-        Events + Source only"*). The only writer of ``github_repo`` was the
-        dormant statement mapper, and it wrote ``pointKind='statement'`` with
-        ``source='github:<repo>'`` — so even the pre-#1844 rows could not satisfy
-        that exact-equality filter. Measured in the diagnostic lane (#1843).
+        ``self._query(kind="observation", source="github", github_repo=repo)``.
+        That read cannot match the row the indexer writes TODAY: `_query` always
+        matches `(n:Point)`, `observation` is a kind ONTOLOGY §5 REMOVED, and
+        since #1844 the indexer writes no Point (``github_map``: *"issues become
+        Object + lifecycle Events + Source only"*). It did match ONE legacy
+        population, and it is replacing that read which loses that population:
+        the pre-#1714 indexer minted ``pointKind='observation'`` rows carrying
+        ``source='github'``, ``github_repo`` and ``github_state`` — that filter
+        verbatim — and the recorded decision on those nodes is LEAVE-AS-IS for
+        live graphs (``graph-scripts/1714_dedup_observation.py``), so they are
+        still there. On such a graph the old stage DID answer a count (``main``
+        pinned ``prior_issues: 2, open: 1`` from them in
+        ``tests/test_issue_insight.py``). For a repo holding only post-#1844
+        Objects it said "nothing here" in two different ways, both false
+        negatives and both #16155: ``no_prior_knowledge: true`` with
+        ``repo_not_indexed: false`` on a graph with no Points at all (that arm
+        keys on ``total_points == 0``, so an ingestion-only graph takes it), and
+        ``repo_stats: None`` with ``repo_not_indexed: true`` once the graph held
+        Points that were not that repo's. This read counts the OBJECT population
+        only; the legacy count is #16172.
 
         The replacement reads the population the producer DOES write, on the
         identity it writes: ``o.objectKind='pm:issue'`` and ``o.name`` prefixed
@@ -51090,17 +51102,31 @@ class TortoiseSDK:
         The POSITION answer this read can give is the one a Cypher conjunct can
         assert: the slot is present-and-not-terminal, and row-endedness is decided
         by the SAME predicate ``ended.py`` composes. What it deliberately does NOT
-        do — stated so nobody reads it as covered — is resolve an ORPHAN
-        ``pipelineStageId`` against the stage declaration the way the indexer's
-        reader does: a row whose stage id resolves ``terminal`` but whose
-        ``pipelineSlot`` prop is absent (or stale-live) is counted from the slot,
-        not the id. Closing that needs the declaration joined into this read and is
-        tracked with #16155; a presence test on the id was tried and REVERTED
-        because it made every slot-less row skip the word fallback and read open.
+        do — stated so nobody reads it as covered — is resolve ``pipelineStageId``
+        against the stage declaration the way the indexer's reader does: the
+        ``pipelineSlot`` PROP decides the polarity here, in BOTH directions. A
+        stale-live slot whose id resolves ``terminal`` is counted OPEN here while
+        the producer answers ``closed``; a stale ``terminal`` slot whose id
+        resolves live is counted CLOSED here while the producer answers ``open``.
+        ``ended.py``'s read agrees with this one on both (it composes the same
+        position arm), so #13034's dual holds; closing the gap needs the stage
+        declaration joined into this read and is tracked with #16155. A presence
+        test on the id was tried and REVERTED because it made every slot-less row
+        skip the word fallback and read open.
+
+        That residual belongs to the SHARED position arm
+        (``live._terminal_excluded``), which carries it on ``main`` too; this
+        read is the first to surface it as a COUNT, so there is no earlier count
+        of the SAME rows to compare against — ``main``'s repo stage was the
+        legacy Point read above (a different population), and where it answered
+        nothing it emitted no ``open`` key at all (``repo_stats: None``), never
+        ``open: 0``.
 
         Both counts are Cypher ``count()`` aggregates: complete by construction
         (no `limit`, no window), so a zero here is a PROVEN zero — which is what
-        licenses ``repo_not_indexed``. Any fault propagates (there is no
+        licenses ``repo_not_indexed``, over the OBJECT population. A repo whose
+        only records are the legacy nodes described above still reads as
+        unindexed here (#16172). Any fault propagates (there is no
         try/except): a failed read can never be reported as an empty one.
         """
         # ⛔ The key is normalised by the CALLER (`_issue_insight`'s `repo_key`),
@@ -51155,10 +51181,14 @@ class TortoiseSDK:
             #   * the slot is sufficient for every fold-written row: `stage_move_props`
             #     writes `pipelineStageId`, `pipelineSlot` and `isClosed` together
             #     (`pipeline.py`), so no fold produces a slot-less position.
-            # The residual this does NOT cover, stated rather than hidden: a
-            # `pipelineSlot` that is stale-live while its `pipelineStageId`
-            # resolves terminal still reads open here (and on `main`) — closing
-            # that needs the declaration joined into the read, filed with #16155.
+            # The residual this does NOT cover, stated rather than hidden: the
+            # SLOT prop decides the polarity in BOTH directions, so a stale-live
+            # slot whose id resolves terminal reads OPEN here (producer: closed)
+            # and a stale `terminal` slot whose id resolves live reads CLOSED here
+            # (producer: open). `ended.py`'s read agrees on both, so #13034's dual
+            # holds; closing the gap needs the declaration joined into the read,
+            # filed with #16155. It is the shared position arm's residual
+            # (`live._terminal_excluded`), not one this read introduces.
             + " AND (o.pipelineSlot IS NOT NULL "
             "OR o.status IS NULL OR NOT (o.status IN $legacy_closed)) "
             "RETURN count(o)",
