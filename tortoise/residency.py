@@ -363,15 +363,20 @@ class ResidencySnapshot:
 
 
 def residency_snapshot(g, *, timeout_ms: int) -> ResidencySnapshot | None:
-    """Strict maintenance read. Only an empty result means no declaration."""
+    """Count and inspect in a single row even when the server caps result sets."""
     rows = g.ro_query(
-        "MATCH (n:Meta {key:$key}) RETURN id(n), n.residency_revision, "
-        "n.coverage, n.hot_keys LIMIT 2",
+        "MATCH (m:Meta {key:$key}) WITH collect(m) AS markers "
+        "WITH size(markers) AS total, markers[0] AS n "
+        "RETURN total, id(n), n.residency_revision, n.coverage, n.hot_keys",
         params={"key": DECLARATION_META_KEY}, timeout=timeout_ms,
     ).result_set
-    if rows == []:
+    [(total, node_id, revision, coverage, keys)] = rows
+    if type(total) is not int:
+        raise ValueError("invalid marker count")
+    if total == 0:
         return None
-    [(node_id, revision, coverage, keys)] = rows
+    if total != 1 or type(node_id) is not int:
+        raise ValueError("ambiguous residency marker")
     if revision is not None and (not isinstance(revision, str) or not revision.strip()):
         raise ValueError("invalid residency revision")
     if keys is not None and (not isinstance(keys, list)

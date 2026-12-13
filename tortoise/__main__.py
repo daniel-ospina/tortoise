@@ -992,15 +992,16 @@ def _cmd_record_reconcile(args):
     # ONE read, so the stated-name warning and the resolution cannot disagree.
     # `None` when the control plane is disabled or cannot answer — which is why
     # the derived arm below is still reachable and still labelled.
-    namespace_fact = namespace_from_control_plane(args.org, args.graph)
+    confirmation = getattr(args, "confirm_complete", None)
+    recover = confirmation is not None
+    namespace_fact = (namespace_from_control_plane(args.org, args.graph, confirmed=confirmation)
+                      if recover else namespace_from_control_plane(args.org, args.graph))
     declared = declared_cache_graph(
         org_id=args.org, graph_id=args.graph,
         cache_graph=args.cache_graph,
         read_namespace=lambda _org, _gid: namespace_fact)
     cache_graph = declared.name
-    confirmation = getattr(args, "confirm_complete", None)
     stopped = getattr(args, "writers_stopped", False)
-    recover = confirmation is not None
     outcome = None
     if recover or stopped:
         from tortoise.graph_identity import GraphIdentityError, accepts_as_namespace
@@ -1201,7 +1202,7 @@ def _cmd_record_reconcile(args):
             journal=journal_leg,
         )
         if recover and result.verdict() == VERDICT_CLEAN:
-            if namespace_from_control_plane(args.org, args.graph) != cache_graph:
+            if namespace_from_control_plane(args.org, args.graph, confirmed=cache_graph) != cache_graph:
                 raise ReconciliationUnavailable("namespace changed during verification")
             try:
                 if before is not None and before.declaration.partial:

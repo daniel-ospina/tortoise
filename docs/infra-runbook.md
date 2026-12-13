@@ -4784,8 +4784,9 @@ the destructive `record-restore` on a production graph.
    `--writers-stopped` is your confirmation. The command takes no maintenance lock.
 2. Use a trusted environment with the Supabase control plane enabled,
    `SUPABASE_URL` and its service key configured, and read access to the
-   graph row. Registry mode cannot verify a namespace. Keep this connection
-   available for both the initial lookup and the check after the scan.
+   active graph rows. The confirmed namespace must have exactly one active
+   owner, matching the supplied org and graph before and after the scan.
+   Registry mode cannot verify a namespace.
 3. Export `TORTOISE_RECORD_DSN` with the app role's connection string (§9).
    Verify that `FALKORDB_URI` points to the correct instance (`docker://…`).
    For the target `ORG_ID` and `GRAPH_ID`, copy `NAME` from the control plane's
@@ -4796,6 +4797,10 @@ python -m tortoise record-reconcile --db "$FALKORDB_URI" \
     --org "$ORG_ID" --graph "$GRAPH_ID" --cache-graph "$NAME" \
     --confirm-complete "$NAME" --writers-stopped --json
 ```
+
+Recovery reads nodes in ID order and checks each label against its total
+count. A short page alone does not prove that the scan finished. If a label
+times out, keep writers stopped and rerun with a larger `--timeout-ms`.
 
 Add `--journal "$JOURNAL"` to check the tenant's journal for lag. Omitting
 it leaves lag unmeasured. Check the exit code and JSON before resuming writes.
