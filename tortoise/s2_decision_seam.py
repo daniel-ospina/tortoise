@@ -1173,18 +1173,20 @@ def _nli_text(text: str, limit: int = NLI_ITEM_MAX) -> str:
     if len(body) > body_limit:
         # ⛔ SPLIT THE RAW TEXT ON A LINE-ANCHORED DELIMITER. `body.find(" B: ")`
         # matched a prose "B: " INSIDE Statement A ("Option B: the old vendor …",
-        # "Plan B: …") and re-labelled A's remainder as B. The formatter separates
-        # the two statements with a NEWLINE, so the FIRST line-start ``\nB: `` is
-        # the real delimiter; a non-anchored " B: " is prose.
-        # ⛔ FIRST, NOT LAST. Taking the LAST occurrence mis-splits the mirror case,
-        # where B's OWN text carries a line starting "B: " — A's slice then absorbs
-        # B's opening and B becomes a mid-text fragment. Line anchoring is what
-        # defeats the prose case; `rfind` adds nothing to that and loses B here.
+        # "Plan B: …") and re-labelled A's remainder as B. Line anchoring is what
+        # defeats that; a non-anchored " B: " is prose.
+        # ⛔ AND THE DELIMITER IS UNIQUE BY CONSTRUCTION: `_triage_one` flattens each
+        # statement with `_one_line` before joining them with "\n", so no statement
+        # can contribute a newline — exactly ONE ``\nB: `` exists, and `find` /
+        # `rfind` are equivalent. Should a future caller hand in unflattened text,
+        # neither anchor is safe on its own (a first-anchor splits inside A, a
+        # last-anchor inside B), which is why the flattening lives at the JOIN and
+        # not here.
         #
         # SCOPE: what this returns reaches the Stage-1 ``state`` item ONLY. Stage 2
         # (`_ask` -> `llm_choice.confirm`) is handed the RAW pair text, which is
         # neither normalised nor budgeted at :data:`NLI_ITEM_MAX` — do not read this
-        # budget as covering the confirm leg.
+        # budget as covering the confirm leg (tracked as its own follow-up).
         nl = body_raw.find("\nB: ")
         part_a = part_b = ""
         if nl > 0 and body_limit >= 12:

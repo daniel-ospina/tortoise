@@ -2733,6 +2733,14 @@ class TestDeciderRungStage2Confirm15834:
             f"B lost its share of the budget: {sent_prose.count('beta')} betas kept "
             "(the pre-fix splitter keeps 30) — the A/B split fell back to a flat "
             "delimiter")
+        # ⛔ THE MIRROR SHAPE (a statement carrying its own line-start `B: `) IS NOT
+        # PINNED BY A TEST, deliberately. `_triage_one` flattens each side with
+        # `_one_line` before joining, so the delimiter is UNIQUE by construction —
+        # that is the guard, and it is stated where it lives. An end-to-end assertion
+        # was tried and REMOVED: the budget lends slack from the shorter side, so a
+        # mis-split on this shape moves only ~3 of 157 betas and no assertion built on
+        # it could fail on the defect. A pin that cannot redden is a false PASS;
+        # better to say so than to add one.
         nli_crit = nli_payload["questions"]["rel_c0"]["criteria"]
         assert "supersedes" in nli_crit and len(nli_crit["supersedes"]) > len("supersedes")
         assert "kind_c0" in seen[1]["questions"], "non-NLI item must still use classify_tail"

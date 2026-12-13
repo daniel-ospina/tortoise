@@ -3196,6 +3196,20 @@ def _ordered_identity(text: object) -> str:
     return " ".join("".join(out).split())
 
 
+def _one_line(value: Any) -> str:
+    """Collapse ALL whitespace in one statement to single spaces.
+
+    ⛔ The A/B pair is joined with a newline and :func:`_nli_text` re-splits on it,
+    so a statement whose own text contains a line starting ``B: `` makes the
+    delimiter ambiguous — the split then lands INSIDE a statement (in A for a
+    first-anchor, in B for a last-anchor) and the judge is asked about a wrong
+    boundary. Flattening each side at the point the pair is built leaves exactly
+    one ``\\nB: `` in the text, which is the delimiter. Both sides are flattened
+    for the judge anyway, so nothing is lost.
+    """
+    return " ".join(str(value or "").split())
+
+
 def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     """The provenance sentence the seam's user message carries — the model's ONE hint.
 
@@ -3472,10 +3486,19 @@ def _triage_one(
     # Section-qualified id: indices restart per section, so a points pair and an
     # events pair both read `nli:0-1` and ONE answer was applied to both questions.
     provenance = _provenance_line(a, b, scope)
+    # ⛔ ONE LINE PER STATEMENT, so the A/B delimiter is UNAMBIGUOUS BY CONSTRUCTION.
+    # The pair is joined with "\n" while `content` arrives only `.strip()`ped, so a
+    # statement whose own text carries a line starting "B: " makes the delimiter
+    # ambiguous — whichever anchor `_nli_text` picks then splits INSIDE a statement
+    # (`find` inside A, `rfind` inside B), and the Stage-1 judge is fed a wrong A/B
+    # boundary. Both sides are flattened for the judge anyway, so collapsing here
+    # leaves exactly ONE "\nB: " in the pair. (#15834 review, measured: A carrying a
+    # "\nB: " line cost B 183 of its 220 betas under `find`.)
     answer, rung, choice = _ask(
         f"nli:{a.get('section')}:{a.get('index')}-"
         f"{b.get('section')}:{b.get('index')}",
-        f"A: {a.get('content')}\nB: {b.get('content')}\n\nProvenance: {provenance}",
+        f"A: {_one_line(a.get('content'))}\nB: {_one_line(b.get('content'))}\n\n"
+        f"Provenance: {provenance}",
         list(TRIAGE_LABELS), decider=decider, escalate=escalate,
         confirm=confirm)
     record["choice"] = choice
