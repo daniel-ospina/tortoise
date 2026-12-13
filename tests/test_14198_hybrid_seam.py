@@ -2763,14 +2763,19 @@ class TestDeciderRungStage2Confirm15834:
             "without it 61)")
         nli_crit = nli_payload["questions"]["rel_c0"]["criteria"]
         assert "supersedes" in nli_crit and len(nli_crit["supersedes"]) > len("supersedes")
-        # ⛔ BEHAVIOUR, not the internal question-key naming. The fact this asserts is
-        # "the non-NLI item still went to classify_tail rather than nli_choose", and
-        # the seam reports that as the merged prompt version — which survives a rename
-        # of `kind_c0` (a name nothing about the product depends on) while still
-        # catching the routing regression.
-        assert st["prompt"] == (
-            f"{s2_decision_seam.NLI_PROMPT}+{s2_decision_seam.CLASSIFY_PROMPT}"
-        ), "non-NLI item must still use classify_tail"
+        # ⛔ ASSERT THE QUESTION THAT WAS ASKED — NOT the merged prompt stamp.
+        # `dispatch_decider` hardcodes `"prompt": f"{NLI_PROMPT}+{CLASSIFY_PROMPT}"`
+        # no matter which leg handled `other_rows`, so the stamp CANNOT detect a
+        # routing regression: send the non-NLI rows to `nli_choose` and the stamp
+        # still reads `nli-v1+classify-v2` while `part_of` / `declared` / `impl` are
+        # asked the RELATION question (measured green across 330 tests before this
+        # assertion was added). Assert the instruction, which is what the model saw.
+        kind_q = next(iter(seen[1]["questions"].values()))
+        assert "single kind" in kind_q["instructions"].lower(), (
+            kind_q["instructions"][:120])
+        assert "logical relation" not in kind_q["instructions"].lower(), (
+            "the non-NLI item must be asked the KIND question, not the NLI relation "
+            "question")
 
     def test_eval_meter_and_extractor_arming_guardrails(self, monkeypatch) -> None:
         import importlib.util
