@@ -2295,6 +2295,12 @@ class RecordWriter:
                     _logger.debug(
                         "record embedding not derived (%s): %s",
                         won.skipped, record.get("type"))
+            if conn is None and self.connect is None:
+                from .skos_type_seeder import ensure_record_type_schemes_seeded
+
+                ensure_record_type_schemes_seeded(
+                    target, org_id=org_id, graph_id=graph_id, cache_key=dsn,
+                )
             report = record_projection.replay(
                 records, target, org_id=org_id, graph_id=graph_id,
                 start_seq=first_seq, position=position, allocate=allocate,

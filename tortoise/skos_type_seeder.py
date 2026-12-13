@@ -21,6 +21,7 @@ Supports dual compilation of:
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -984,6 +985,51 @@ def get_default_concept_cache() -> ConceptCache:
     return seed_concept_cache()
 
 
+_RECORD_SEED_LOCK = threading.Lock()
+_SEEDED_RECORD_TENANTS: set[tuple[str, str, str]] = set()
+
+_BACKFILL_REL_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("object", "Object", "HAS_KIND", "kind_concept_id"),
+    ("subject", "Subject", "HAS_KIND", "kind_concept_id"),
+    ("point", "Point", "HAS_KIND", "kind_concept_id"),
+    ("event", "Event", "HAS_KIND", "kind_concept_id"),
+    ("source", "Source", "HAS_KIND", "kind_concept_id"),
+    ("source", "Source", "HAS_GENRE", "genre_concept_id"),
+)
+
+
+def backfill_kind_concept_relations(
+    record_conn: Any,
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+) -> int:
+    """Idempotently backfill ``HAS_KIND``/``HAS_GENRE`` rows in ``public.relation``.
+
+    Scoped to ``(org_id, graph_id)`` so migration ``20261213000010`` (which sets
+    ``kind_concept_id``/``genre_concept_id`` before concepts are seeded) can be
+    completed once ``public.concept`` rows exist.
+    """
+    inserted = 0
+    with record_conn.cursor() as cur:
+        for table, entity_label, rel_type, col in _BACKFILL_REL_SPECS:
+            sql = (
+                "INSERT INTO public.relation "
+                "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+                f"SELECT e.org_id, e.graph_id, %s, %s, e.node_key, 'Concept', e.{col}, 0, '{{}}'::jsonb "
+                f"FROM public.{table} e "
+                "JOIN public.concept c "
+                f"  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.{col} "
+                f"WHERE e.org_id = %s AND e.graph_id = %s AND e.{col} IS NOT NULL "
+                "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
+                "DO NOTHING"
+            )
+            cur.execute(sql, (rel_type, entity_label, org_id, graph_id))
+            if getattr(cur, "rowcount", None) and cur.rowcount > 0:
+                inserted += int(cur.rowcount)
+    return inserted
+
+
 def seed_type_schemes_to_store(
     *,
     projection: Any = None,
@@ -994,12 +1040,14 @@ def seed_type_schemes_to_store(
     packs: Mapping[str, Any] | None = None,
     include_packs: bool = True,
     apply_shipped_rulings: bool = True,
+    backfill_relations: bool = True,
 ) -> dict[str, int]:
     """Idempotently seed Type Schemes & Concepts into FalkorDB/Journal/Postgres."""
     events = build_type_scheme_seed_events(
         packs, include_packs=include_packs, apply_shipped_rulings=apply_shipped_rulings,
     )
     applied = 0
+    backfilled_relations = 0
     if journal is not None:
         for ev in events:
             journal.append(ev)
@@ -1015,15 +1063,76 @@ def seed_type_schemes_to_store(
         )
         if applied == 0:
             applied = projected
-    if projection is None and record_conn is None and journal is None:
-        applied = len(events)
+        if backfill_relations:
+            backfilled_relations = backfill_kind_concept_relations(
+                record_conn, org_id=org_id, graph_id=graph_id,
+            )
     return {
         "schemes": len(SCHEME_SPECS),
         "concepts": sum(1 for e in events if e["type"] == "ConceptCreated"),
         "links": sum(1 for e in events if e["type"] == "ConceptLinked"),
         "events": len(events),
         "applied": applied,
+        "backfilled_relations": backfilled_relations,
     }
+
+
+def ensure_graph_type_schemes_seeded(
+    projection: Any, *, only_if_entities: bool = False,
+) -> int:
+    """Idempotently seed Type Schemes & Concepts into *projection* if not yet present."""
+    if projection is None:
+        return 0
+    graph = getattr(projection, "g", None)
+    if graph is None:
+        return 0
+    exec_fn = getattr(projection, "_exec_skos_cypher", None)
+    if exec_fn is not None:
+        res = exec_fn(
+            graph,
+            "MATCH (cs:ConceptScheme {id: $id}) RETURN count(cs)",
+            {"id": SCHEME_IDS[CORE_OBJECT_TYPES_SCHEME]},
+        )
+        rows = getattr(res, "result_set", None) or ()
+        if rows and rows[0] and int(rows[0][0] or 0) > 0:
+            return 0
+        if only_if_entities:
+            ent_res = exec_fn(
+                graph,
+                "MATCH (n) WHERE (n:Object OR n:Subject OR n:Point OR n:Event OR n:Source) "
+                "AND (n.kindConceptId IS NOT NULL OR n.genreConceptId IS NOT NULL) "
+                "RETURN count(n) LIMIT 1",
+                {},
+            )
+            ent_rows = getattr(ent_res, "result_set", None) or ()
+            if not (ent_rows and ent_rows[0] and int(ent_rows[0][0] or 0) > 0):
+                return 0
+    summary = seed_type_schemes_to_store(projection=projection)
+    return int(summary.get("applied", 0))
+
+
+def ensure_record_type_schemes_seeded(
+    record_conn: Any,
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+    cache_key: str = "",
+) -> dict[str, int] | None:
+    """Seed Postgres SKOS Type Schemes + backfill ``HAS_KIND``/``HAS_GENRE`` once per tenant."""
+    if record_conn is None:
+        return None
+    key = (cache_key or str(id(record_conn)), org_id, graph_id)
+    with _RECORD_SEED_LOCK:
+        if key in _SEEDED_RECORD_TENANTS:
+            return None
+        summary = seed_type_schemes_to_store(
+            record_conn=record_conn,
+            org_id=org_id,
+            graph_id=graph_id,
+            backfill_relations=True,
+        )
+        _SEEDED_RECORD_TENANTS.add(key)
+        return summary
 
 
 def _find_core_other_slug() -> str:

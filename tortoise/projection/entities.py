@@ -8819,7 +8819,18 @@ class _EntityHandlers:
             self.g, cypher, {"eid": entity_key, "cid": concept_id},
         )
         rows = getattr(res, "result_set", None) or ()
-        return int(rows[0][0]) if rows and rows[0] else 0
+        matched = int(rows[0][0]) if rows and rows[0] else 0
+        if matched == 0:
+            logger.warning(
+                "_link_entity_kind_concept: skipped %s edge for :%s {%s=%r} -> :Concept {id=%r} "
+                "(entity or Concept node not present in graph)",
+                rel_type,
+                entity_label,
+                id_prop,
+                entity_key,
+                concept_id,
+            )
+        return matched
 
     def _sync_entity_kind_concept_edges(
         self,

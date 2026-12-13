@@ -19445,6 +19445,10 @@ class FalkorProjection(
             entity_link_events, hard_delete_seqs)
         for _seq, _cev in concept_link_events:
             self._fold_concept_linked(_cev)
+        from ..skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        with _replay_write_scope():
+            ensure_graph_type_schemes_seeded(self, only_if_entities=True)
         self._materialize_rebuild_kind_concept_edges()
 
         # Pass 2b (#2423): PointSuperseded EDGE re-point replay +

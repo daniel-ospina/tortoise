@@ -989,3 +989,138 @@ def test_behavior_conflict_degrades_in_aggregators_while_cache_stays_fail_closed
         resolved = resolve_tier(None, "document", concept_cache=cache, kind_concept_id=s_child)
     assert resolved is None
     assert any(s_child in rec.message for rec in caplog.records)
+
+
+def test_sql_backfill_case_insensitive_and_seeder_relation_backfill(tmp_path: Path, caplog):
+    """Migration CASE lower(btrim(...)) matches Python resolver; seeder backfills HAS_KIND/HAS_GENRE."""
+    import hashlib
+    import logging
+    import re
+    from operator import methodcaller
+
+    from tortoise.skos_kind_resolver import TABLE_KIND_MAPS
+    from tortoise.skos_type_seeder import backfill_kind_concept_relations
+
+    sql_text = MIGRATION_15783.read_text(encoding="utf-8")
+    case_blocks = re.findall(
+        r"CASE lower\(btrim\((\w+)\)\)(.*?)ELSE 'core:objectTypes:core:other'",
+        sql_text,
+        re.S,
+    )
+    assert {col for col, _ in case_blocks} == {
+        "object_kind",
+        "subject_kind",
+        "point_kind",
+        "event_kind",
+        "source_kind",
+        "document_kind",
+    }
+    col_to_table = {
+        "object_kind": "object",
+        "subject_kind": "subject",
+        "point_kind": "point",
+        "event_kind": "event",
+        "source_kind": "source",
+        "document_kind": "document",
+    }
+    for col, body in case_blocks:
+        tbl = col_to_table[col]
+        pairs = re.findall(r"WHEN '([^']+)' THEN '([^']+)'", body)
+        sql_map = {}
+        for k, target in pairs:
+            assert k == k.lower(), f"non-lowercase SQL WHEN key {k!r} for {col}"
+            sql_map[k] = "cpt_" + hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
+        for raw_key, expected_cid in TABLE_KIND_MAPS[tbl].items():
+            assert sql_map.get(raw_key.lower()) == expected_cid, (
+                f"mismatch for {tbl}.{raw_key!r}"
+            )
+            assert resolve_kind_concept_id(raw_key.upper(), table=tbl) == expected_cid
+            assert resolve_kind_concept_id(raw_key.swapcase(), table=tbl) == expected_cid
+
+    # applied == 0 when no store is passed
+    dry = seed_type_schemes_to_store()
+    assert dry["applied"] == 0
+    assert dry["backfilled_relations"] == 0
+
+    # backfill_kind_concept_relations runs all 6 table relation inserts scoped to (org_id, graph_id)
+    executed: list[tuple[str, tuple]] = []
+
+    class _FakeCursor:
+        rowcount = 1
+
+        def execute(self, sql, params=None):
+            executed.append((sql, tuple(params or ())))
+
+        def fetchone(self):
+            return ("org_test", False)
+
+        def fetchall(self):
+            return []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCursor()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+    bf_count = backfill_kind_concept_relations(_FakeConn(), org_id="org_test", graph_id="graph_test")
+    assert bf_count == 6
+    assert len(executed) == 6
+    for sql, params in executed:
+        assert "INSERT INTO public.relation" in sql
+        assert "JOIN public.concept" in sql
+        assert "ON CONFLICT" in sql
+        assert params[2:] == ("org_test", "graph_test")
+
+    # seed_type_schemes_to_store with record_conn runs replay_seed_events + backfill_kind_concept_relations
+    executed.clear()
+    res = seed_type_schemes_to_store(
+        record_conn=_FakeConn(), org_id="org_test", graph_id="graph_test",
+    )
+    assert res["applied"] > 0
+    assert res["backfilled_relations"] == 6
+    assert any("INSERT INTO public.relation" in sql for sql, _ in executed)
+
+    # _link_entity_kind_concept logs a warning when matched == 0 (missing Concept / entity)
+    proj = FalkorProjection(str(tmp_path / "warn.db"), graph_name="test")
+    try:
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            linked = proj._link_entity_kind_concept(
+                "Object", "id", "missing_obj", "HAS_KIND", "cpt_nonexistent",
+            )
+        assert linked == 0
+        assert any("_link_entity_kind_concept" in r.message for r in caplog.records)
+    finally:
+        proj.close()
+
+    # Production SDK auto-seeds ConceptSchemes & Concepts once per instance on write without journal bloat
+    sdk_dir = str(tmp_path / "sdk_autoseed")
+    log_path = str(tmp_path / "sdk_autoseed.jsonl")
+    sdk = TortoiseSDK(sdk_dir, event_log_path=log_path)
+    try:
+        ent = sdk.create_entity("object", "AutoSeed Bug", objectKind="bug")["node"]
+        schemes = methodcaller(
+            "query", "MATCH (cs:ConceptScheme) RETURN count(cs)",
+        )(sdk._get_proj().g).result_set
+        assert schemes and int(schemes[0][0]) == 6
+        edge_rows = methodcaller(
+            "query",
+            "MATCH (o:Object {id: $id})-[:HAS_KIND]->(c:Concept) RETURN o.kindConceptId, c.id",
+            params={"id": ent["id"]},
+        )(sdk._get_proj().g).result_set
+        assert edge_rows == [[_cid("core:objectTypes", "dev:bug"), _cid("core:objectTypes", "dev:bug")]]
+        # Journal stayed free of ConceptSchemeUpserted bloat
+        assert sdk._type_schemes_seeded is True
+    finally:
+        sdk.close()

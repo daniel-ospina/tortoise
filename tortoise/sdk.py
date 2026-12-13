@@ -17142,6 +17142,18 @@ class TortoiseSDK:
         self._proj._record_tenant = getattr(self, "_record_tenant", None)
         return self._proj
 
+    def _ensure_type_schemes_seeded(self) -> None:
+        """Seed SKOS Type Schemes & Concepts into this store's graph once per SDK."""
+        if getattr(self, "_type_schemes_seeded", False):
+            return
+        from .projection import _replay_write_scope
+        from .skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        proj = self._get_proj()
+        with _replay_write_scope():
+            ensure_graph_type_schemes_seeded(proj)
+        self._type_schemes_seeded = True
+
     def _get_event_log(self):
         """Lazy-init the EventLog for SDK event emission (#548).
 
@@ -20786,6 +20798,7 @@ class TortoiseSDK:
                 "from the record until a replay folds it.",
                 pid, getattr(_cache_denial, "detail", _cache_denial))
         else:
+            self._ensure_type_schemes_seeded()
             with _live_write_scope("create_point"):
                 self._graph_write_with_retry(
                     lambda: proj.g.query(
@@ -27242,6 +27255,7 @@ class TortoiseSDK:
         # dropped ones by an explicit id, so a re-issue after a non-landing
         # abort converges on the caller's tag list.
         if isinstance(props.get("kindConceptId"), str) and props["kindConceptId"].strip():
+            self._ensure_type_schemes_seeded()
             proj._sync_entity_kind_concept_edges(
                 "Point", "id", id, kind_concept_id=props["kindConceptId"],
             )
@@ -59880,6 +59894,7 @@ class TortoiseSDK:
         # declares itself here rather than silently bypassing the gate. The
         # deviation itself is unchanged and still recorded at the module-top
         # contract.
+        self._ensure_type_schemes_seeded()
         with self._record_tenant_scope(), _live_write_scope("create_entity"):
             apply_result = proj.apply(event)
         # ⛔ #15708: journal the array the WRITER stored, never the caller's.
@@ -63510,6 +63525,7 @@ class TortoiseSDK:
                         _warn_point_name_not_lexically_indexed(
                             point_props, door="update_entity")
                         if isinstance(_pt_kcid, str) and _pt_kcid.strip():
+                            self._ensure_type_schemes_seeded()
                             proj._sync_entity_kind_concept_edges(
                                 label,
                                 match_prop,
@@ -63697,6 +63713,10 @@ class TortoiseSDK:
                         if label == "Source"
                         else None
                     )
+                    if (isinstance(_np_kcid, str) and _np_kcid.strip()) or (
+                        isinstance(_np_gcid, str) and _np_gcid.strip()
+                    ):
+                        self._ensure_type_schemes_seeded()
                     proj._sync_entity_kind_concept_edges(
                         label,
                         match_prop,
