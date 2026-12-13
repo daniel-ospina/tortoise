@@ -653,9 +653,11 @@ def _declare_partial_residency(graph: Any) -> None:
 
     ⚠️ THE DECLARED CONSEQUENCE, because it outlives the pass: ``hot_keys=None``
     claims NO key (`ResidencyDeclaration.covers` is False for every key once the
-    marker is PARTIAL and unenumerated), so from this write on a ZERO-HIT
-    set-read is MARKED ``not-hot`` (a read that returns rows is ``hot`` —
-    ``residency.mark_residency`` short-circuits on ``hits > 0``), and the doors
+    marker is PARTIAL and unenumerated), so from this write on, on a deployment
+    with ``TORTOISE_RESIDENCY`` armed, a ZERO-HIT set-read is MARKED
+    ``not-hot`` (a read that returns rows is ``hot`` —
+    ``residency.mark_residency`` short-circuits on ``hits > 0``; with the flag
+    off no declaration is read at all, so such a read is unchanged), and the doors
     that consult this declaration answer from the record instead of the cache
     until something re-declares coverage: the record's lexical reader (only when
     ``TORTOISE_RECORD_TEXT_LEG`` is armed, #15546) and the traversal seed

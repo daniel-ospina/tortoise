@@ -607,25 +607,32 @@ kill_timeout = 30
   # below — not every read door does).
   #
   # ⛔ THE TRIGGER IS THE HARD STOP, NOT THE CAP. Between the cap and the stop
-  # the write is SERVED (with a warn, `allowance_gate.py:2750-2752`) and NO pass
-  # runs — so an org at 1.2× its cap is behaving as written, not "eviction is
-  # broken". Do not go looking for a sweep there.
+  # the write is SERVED (the band condition is `warn_at <= used < refuse_at`,
+  # `allowance_gate.py:2749`; the warn itself at `:2750-2752`) and NO pass runs —
+  # so an org at 1.2× its cap is behaving as written, not "eviction is broken".
+  # Do not go looking for a sweep there.
   #
   # ⛔ THE TWO ARMED FLAGS DO NOT, ON THEIR OWN, MAKE THE WRITE SUCCEED EVERYWHERE.
   # State the delivered behaviour here, because this comment is what an operator
   # reads before deploying during a cap incident:
   #  * `projection_eviction.shed_target_mb` returns `None` when the org's excess
-  #    is at least as large as a single graph, and `build_production_make_room`
-  #    then short-circuits with `return False` — no deletes, "nothing to gain by
-  #    sweeping it". On a MULTI-GRAPH org whose excess no one graph can absorb
-  #    the write is therefore STILL REFUSED; that is the recorded production
-  #    shape (#15914, OPEN — its four-graph drain is what closes it).
+  #    is at least as large as a single graph, and the production pass then
+  #    short-circuits with `return False` — no deletes, "nothing to gain by
+  #    sweeping it" (`projection_eviction.py:1662-1668`, in `_run_production_pass`).
+  #    On a MULTI-GRAPH org whose excess no one graph can absorb the write is
+  #    therefore STILL REFUSED; that is the recorded production shape (#15914,
+  #    OPEN — its four-graph drain is what closes it).
   #
   #    ⛔ THE CONVERSE IS THE LOAD-BEARING ONE, because it is what a pass DOES:
-  #    when ONE graph is larger than the excess, `shed_target_mb` returns
-  #    `size - excess` (`projection_eviction.py:510-511`), the pass runs, and it
-  #    DELETES up to that many MB of nodes. Arming is therefore not inert on a
-  #    single-graph-over-excess org — it is destructive there, by design, once.
+  #    when ONE graph is larger than the excess, `shed_target_mb` returns the
+  #    graph's TARGET, `size - excess` (`projection_eviction.py:512`), and
+  #    `make_room` evicts until the graph measures at or under it (`:731`).
+  #    ⛔ THE BYTES REMOVED ARE THE EXCESS, NOT the target — the function's own
+  #    contract says so (`:427-428`: "Returns the graph's own target in MB ⛔ NOT
+  #    the amount to shed, which is ``graph_mb - target``"), so a 161 MB graph
+  #    against a 60 MB excess is deleted down to ~101 MB: up to 60 MB of nodes,
+  #    not 101. Arming is therefore not inert on a single-graph-over-excess org
+  #    — it is destructive there, by design, once.
   #  * the sweep acts on `proj.graph_name`, and which graph is canonical is
   #    #15138's open P0 ("establish which graph is canonical … before the meter,
   #    sweep and eviction trust a name"). That blocker is OPEN as of this
@@ -639,27 +646,31 @@ kill_timeout = 30
   #    `residency: faulted-in` marker (#15546 owns that root). Order that flag
   #    with the resident-window arming.
   #
-  # ⛔ WHAT ARMING `TORTOISE_RESIDENCY` COSTS ON THE READS THAT ASK FOR
-  # READ-STATUS, because the off flag is what buys it back. A read that requests
-  # no read-status pays NOTHING — the declaration read sits inside
-  # `if read_status_out is not None and _residency_enabled()`
-  # (`sdk.py:52362-52364`). On the reads that do ask, the path reads the `:Meta`
-  # residency declaration once (`residency.read_declaration`: a keyed `MATCH`
-  # bounded at 500 ms — `read_declaration`'s default, `residency.py:295`, and
-  # what the search door passes as `VECTOR_LEG_BUDGET_MS`, which is 500,
+  # ⛔ WHAT ARMING `TORTOISE_RESIDENCY` COSTS, because the off flag is what buys
+  # it back. It is NOT free on reads that ask for no read-status: the
+  # read-status guard (`if read_status_out is not None and _residency_enabled()`,
+  # `sdk.py:52362-52364`) covers only the SEARCH door, while two other doors pay
+  # a declaration read with no read-status request at all — `_fault_in_seed`
+  # (gated on `residency_enabled()` alone, `sdk.py:1695`) and a point-by-id miss
+  # in `record_serve.point_residency` (gated on `residency_armed()` alone,
+  # `record_serve.py:1634`). On the reads that do consult it, the path reads the
+  # `:Meta` residency declaration once (`residency.read_declaration`: a keyed
+  # `MATCH` bounded at 500 ms — `read_declaration`'s default, `residency.py:295`,
+  # and what the search door passes as `VECTOR_LEG_BUDGET_MS`, which is 500,
   # `search_engine.py:2580`; ⚠️ on an elevated-timeout read the door passes
   # `int(_elevated_timeout_ms or VECTOR_LEG_BUDGET_MS)` instead, so that private
-  # benchmark-only path is bounded higher). `_fault_in_seed` pays the same once
-  # per traversal seed, and a point-by-id miss pays it in
-  # `record_serve.point_residency`. That is ONE extra graph statement, not the
-  # two an earlier revision of this comment estimated: the second trip belongs
-  # to the text leg, which is not armed here.
+  # benchmark-only path is bounded higher). Those are ONE extra graph statement
+  # each, not the two an earlier revision of this comment estimated: the second
+  # trip belongs to the text leg, which is not armed here.
   #
   # ⛔ AND WHAT A *SUCCESSFUL* SWEEP LEAVES BEHIND, because it outlives the pass:
   # `_declare_partial_residency` writes `coverage=partial, hot_keys=None`, so
   # `ResidencyDeclaration.covers()` is False for every key from that write on.
-  # A ZERO-HIT armed read is therefore MARKED `not-hot` (a read that returns rows
-  # is `hot` — `residency.mark_residency` short-circuits on `hits > 0`), and a
+  # A ZERO-HIT read on an ARMED deployment is therefore MARKED `not-hot` (the
+  # marking needs `TORTOISE_RESIDENCY` armed — no declaration is read at all
+  # with the flag off, so an unarmed read is byte-identical; and a read that
+  # returns rows is `hot`, `residency.mark_residency` short-circuits on
+  # `hits > 0`), and a
   # zero-hit one is reported `status: degraded` UNLESS the record answered and
   # held nothing too (`record_consulted`), which keeps `empty` — the §17.2 rule
   # that a partial store may never serve an unconsulted miss as absence. The
@@ -680,8 +691,10 @@ kill_timeout = 30
   # only reset that WOULD work on a production graph, and NOTHING CALLS IT — it
   # has no production caller and no CLI/MCP verb (`tortoise/__main__.py` imports
   # only `read_declaration`), so on a swept graph it is not reachable at all. A
-  # record projection/restore DOES re-declare COMPLETE
-  # (`cache_projection.declaration_for`), but the bulk path that reaches it —
+  # record projection/restore re-declares COMPLETE when every record key is
+  # materialised (`cache_projection.declaration_for`) — but it is refused on a
+  # production graph, and an empty record yields PARTIAL anyway — and the bulk
+  # path that reaches it —
   # `record-restore` / `rebuild_from_record` — is refused on a graph whose name
   # is not `test_*` / `tortoise_test` (the L2 name guard in
   # `projection/__init__.py`). A full `rebuild_all` is not a way back either: it
