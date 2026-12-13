@@ -145,31 +145,33 @@ def stub_key(rel: str, target: dict):
     """Extract the replayable (label, key) for a structural edge's target node.
 
     ``target`` is the target node's property dict (the 2b SELECT returns
-    ``properties(target)``). Key map: aboutSubject/aboutObject/aboutEvent/
-    aboutPoint -> ``name``; aboutDocument/extractedFrom -> ``url`` (D10: a
-    document is a :Source, so it resolves by ``url`` — the SAME key the label
-    moved with. A title-keyed aboutDocument descriptor is no longer
-    resolvable and must not be emitted). NEVER ``target.id`` — Subjects MERGE by
-    name (id may be a webhook stub ulid, #1918), Sources by url. Returns None
-    for a rel outside the derivable set or an unresolvable key (name-less Point
-    from an id-targeted create_about_edge; a Source target lacking url) — such
-    descriptors are un-replayable and the caller must SKIP emission (those
-    edges die at rebuild today anyway).
+    ``properties(target)``). Descriptors address targets by ``id`` first, falling back to
+    legacy natural keys (``url`` for Sources, ``eventId``/``name`` for Events,
+    ``name`` for Subject/Object/Point) only when ``id`` is absent. Returns None
+    for a rel outside the derivable set or an unresolvable empty/non-str key.
+
+    ⚠️ DISCLOSED CONSEQUENCE of preferring ``id``, for a target that is ABSENT at
+    replay (#16019 review, P3): the key handed to ``_mint_subject_stub`` is the
+    target's canonical ``id``, so the replay-time ``:Subject`` stub is
+    ``{id:<id>, name:<id>, canonical_name:<folded id>}`` where the pre-#15736
+    key was the display ``name`` (which gave that stub a human name). The name is
+    not recoverable from the descriptor — it was never in it — and the ``id`` is
+    what makes the descriptor rename-proof, so the trade is taken deliberately
+    and stated here rather than silently changed. It is reachable only where the
+    target is missing while its descriptor survives (an unjournaled producer, a
+    truncated creation line, or a hard delete folded before pass-2b).
     """
     label = STRUCTURAL_REL_LABELS.get(rel)
     if label is None:
         return None
     if rel in ('aboutDocument', 'extractedFrom'):
-        # #15702 slice 2 — a document/provenance `:Source` is addressed by its
-        # IMMUTABLE `id` (`ID_ADDRESSED_TARGET_ADDRESSING`), not by `url`. The
-        # `url` fallback keeps a target a pre-#15735 writer minted id-less
-        # addressable; it is the same node, named by the property it still
-        # holds. NEVER the reverse: an id is present on every node this tree
-        # writes, so preferring it cannot miss.
-        key = target.get('id') or target.get('url')
+        candidates = (target.get('id'), target.get('url'))
+    elif rel == 'aboutEvent':
+        candidates = (target.get('id'), target.get('eventId'), target.get('name'))
     else:
-        key = target.get('name')
-    if not isinstance(key, str) or not key:
+        candidates = (target.get('id'), target.get('name'))
+    key = next((v for v in candidates if isinstance(v, str) and v), None)
+    if key is None:
         return None
     return (label, key)
 
@@ -260,10 +262,10 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
     construction. It is FALSE for THIS construction, and applying it here broke
     a shipped contract:
 
-    * ``MERGE (s:Subject {name:$name}) ON CREATE SET s.id=$name`` is
-      NAME-DETERMINISTIC: the id is a pure function of the MERGE key, so live
-      and replay produce the byte-identical node. It is the construction
-      ``#8398``'s replay contract is written against.
+    * ``MERGE (s:Subject {id:$id}) ON CREATE SET s.name=$name`` (with ``id := name``)
+      is ID-KEYED AND NAME-DETERMINISTIC: the id is a pure function of the
+      legacy stub name, so live and replay produce the byte-identical node. It is
+      the construction ``#8398``'s replay contract is written against (#15736).
     * It is the ONLY construction that gives a name no producer registered a
       node at all, and the journal is append-only, so a resolve-only helper
       makes every ``how:"name"`` record already in a journal
@@ -292,8 +294,8 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
     shipped pins above). Moving it is #8914's work, on both passes at once; it is
     not a producer duty the SDK door can discharge.
 
-    #7369: `name` IS the MERGE key, so an unwritable one aborts the replay
-    after the wipe. Skip rather than raise.
+    #7369: `name` supplies both `id` (the MERGE key) and `name`, so an
+    unwritable one aborts the replay after the wipe. Skip rather than raise.
 
     ⛔ **#12120 finding 1 (P1): RESOLVE-**OR**-MINT, over the WRITER'S key space.**
     The mint used to be unconditional on the RAW spelling, so a mention of an
@@ -323,22 +325,21 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
     )
     from tortoise.projection import _log_identity_skip, _writable_id
     if not _writable_id(name):
-        _log_identity_skip("Subject stub", name, "name (MERGE key)")
+        _log_identity_skip("Subject stub", name, "id/name (MERGE key)")
         return None
     # ⛔ THE SAME ``(label, name)`` LOCK THE CREATE DOOR TAKES (#9876 review).
-    # This is the last name-keyed WRITE left in the tree, and the create door is
-    # id-keyed (`entity_identity.resolve_or_mint` mints an opaque id and MERGEs
-    # on it), so the two constructions no longer converge on one node by
-    # themselves — the name-keyed MERGE and the id-keyed MERGE simply address
-    # different keys. Interleaved (stub mint between the create's resolve and
-    # its write) they leave a name with TWO live carriers: one ``:Subject
-    # {name:"X"}`` with ``id="X"`` (this stub) and one with the minted id.
+    # Although this stub MERGEs on ``{id:$id}`` with ``id := name`` (#15736),
+    # the create door (`entity_identity.resolve_or_mint`) mints an opaque ULID
+    # id and MERGEs on that ULID — so the two MERGEs still target disjoint keys
+    # unless serialized. Interleaved (stub mint between the create's resolve and
+    # its write) they would leave a name with TWO live carriers: one ``:Subject
+    # {id:"X", name:"X"}`` (this stub) and one with the minted ULID id.
     # Every later by-name create then refuses `ambiguous-entity-name`, which is
     # NON-exempt, so `rebuild_all` stops over a name this door split.
     #
     # Under the shared lock the two orderings both converge: stub first -> the
     # create's resolve finds the stub as the single live holder and ADOPTS it;
-    # create first -> this MERGE matches that node by name and creates nothing.
+    # create first -> `_live_holders_same_entity` finds that node and skips minting.
     # Reentrant, and the replay callers (`replay_about_links`, create_event's
     # fold) take it harmlessly.
     with entity_create_lock("Subject", name):
@@ -381,10 +382,9 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
                     "is ambiguous" if rows else "is no longer in the graph")
                 return None
             return (rows[0][0], str(rows[0][1]))
-        # Nothing live holds the folded name: mint the name-keyed stub. #12047: the
-        # stub carries the SAME folded key every other writer stores. This is the
-        # last name-keyed write in the tree, and without `canonical_name` the
-        # create-side resolver could not see the stub by its fold:
+        # Nothing live holds the folded name: mint the id==name Subject stub. #12047: the
+        # stub carries the SAME folded key every other writer stores. Without
+        # `canonical_name`, the create-side resolver could not see the stub by its fold:
         # `create_subject("the owner")` beside a stub named "The Owner" missed the
         # raw-name arm (names differ) AND the folded arm (no key), minting the twin
         # this stub's own docstring says the shared lock must prevent. Computed
@@ -392,17 +392,17 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
         # replay stay byte-identical.
         from tortoise.entity_resolver import normalize_entity_name
         g.query(
-            "MERGE (s:Subject {name:$name}) "
-            "ON CREATE SET s.id=$name, s.subjectKind='other', "
-            "              s.canonical_name=$folded",
-            params={"name": name, "folded": normalize_entity_name(name)},
+            "MERGE (s:Subject {id:$id}) "
+            "ON CREATE SET s.name=$name, s.subjectKind='other', "
+            "              s.canonical_name=$folded "
+            "ON MATCH SET s.name=coalesce(s.name, $name), "
+            "             s.canonical_name=coalesce(s.canonical_name, $folded)",
+            params={"id": name, "name": name, "folded": normalize_entity_name(name)},
         )
         rows = g.query(
-            "MATCH (s:Subject {name:$name}) RETURN ID(s), s.id LIMIT 2",
-            params={"name": name}).result_set
+            "MATCH (s:Subject {id:$id}) RETURN ID(s), s.id LIMIT 2",
+            params={"id": name}).result_set
         if len(rows) != 1:
-            # Two rows on an EXACT raw-name MERGE means that spelling was already
-            # held twice; picking a row is the guess route-then-refuse forbids.
             logger.warning(
                 "projection: the Subject stub for %r matched %d carriers by its own "
                 "MERGE key — not addressing one.", name, len(rows))
@@ -647,13 +647,13 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
             return None
         return {"internal": rows[0][0], "logical": rows[0][1]}
     if label == "Subject":
-        # #12120 finding 1 (P1): the mint is RESOLVE-OR-MINT over the WRITER's key
-        # space and it returns the node it ADDRESSED (see `_mint_subject_stub`), so
-        # this arm no longer re-derives the target from the MENTION'S spelling — a
-        # fold-only holder does not carry it, and the raw re-read below would have
-        # answered "no such node" for a link live had already wired. The raw read
-        # stays as the resolve-only arm (`mint=False`) and as the refusal arm for a
-        # name that spelling already holds twice.
+        rows = g.ro_query(
+            "MATCH (s:Subject {id:$key}) RETURN ID(s), s.id LIMIT 2",
+            params={"key": key}).result_set
+        if len(rows) > 1:
+            return _refuse_ambiguous_target("Subject", key, rows, rel)
+        if rows:
+            return {"internal": rows[0][0], "logical": rows[0][1]}
         if mint:
             target = _mint_subject_stub(g, key)
             if target is not None:
@@ -753,6 +753,24 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
     # of an already-written edge, which must reach the node live addressed even
     # when it has since gone terminal — routing it through the live resolver
     # would make rebuild disagree with the graph it is rebuilding.
+    # #15736: canonical id-first match for Object/Event/Point (covers renames),
+    # with Event's legacy `eventId` alias and pre-#15736 `name` fallback (#5509
+    # LIMIT 2 + _refuse_ambiguous_target).
+    rows = g.ro_query(
+        f"MATCH (x:{label} {{id:$key}}) RETURN ID(x), x.id LIMIT 2",
+        params={"key": key}).result_set
+    if len(rows) > 1:
+        return _refuse_ambiguous_target(label, key, rows, rel)
+    if rows:
+        return {"internal": rows[0][0], "logical": rows[0][1]}
+    if label == "Event":
+        rows = g.ro_query(
+            "MATCH (x:Event {eventId:$key}) RETURN ID(x), x.id LIMIT 2",
+            params={"key": key}).result_set
+        if len(rows) > 1:
+            return _refuse_ambiguous_target(label, key, rows, rel)
+        if rows:
+            return {"internal": rows[0][0], "logical": rows[0][1]}
     q = (f"MATCH (x:{label} {{name:$key}}) "
          f"RETURN ID(x), x.id LIMIT 2")
     rows = g.query(q, params={"key": key}).result_set
@@ -2571,8 +2589,9 @@ class _EdgeHandlers:
             targets = [ident for _i, ident in rows if ident]
             # ⛔ Mint ONLY when the endpoint live resolved IS the stub (review
             # at 2b9626072): the stub construction is
-            # ``MERGE (s:Subject {name:$name}) ON CREATE SET s.id=$name``, so
-            # its id equals its name. Keying the claim on the LABEL alone
+            # ``MERGE (s:Subject {id:$id}) ON CREATE SET s.name=$name`` with
+            # ``id := name`` (#15736), so its id equals its name. Keying the
+            # claim on the LABEL alone
             # claimed a mint for a Subject live merely MATCHED — measured: a
             # link to the existing real Subject ``sub-6772…`` journaled
             # ``mint_if_absent: true``, and a replay where that Subject was

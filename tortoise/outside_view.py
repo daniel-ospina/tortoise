@@ -334,23 +334,20 @@ def read(
 
     table = NODE_TABLES[label]
     columns_for_table = _rp.table_columns().get(table, frozenset())
-    # ⛔ THE GRAPH IS KEYED PER LABEL, AND `id` IS NOT ITS CONTRACT KEY FOR TWO OF THEM.
-    # `cache_projection.KEY_PROPERTY` is the authority —
-    # `{'Point': 'id', 'Event': 'eventId', 'Subject': 'id', 'Object': 'id',
-    #   'Source': 'url', 'Session': 'id'}` — and the two halves of this view only
-    # describe the same datum when `key_prop` IS that key: `resident_keys` reads the
-    # graph by `n.{key_prop}` while the complement is computed in the record on
-    # `node_key`, and the schema's own identity CHECKs are `node_key = event_id` and
-    # `node_key = url` (`record_writer.py` states the precedence: "`eventId` is the
-    # fold's MERGE key for a Point/Event row, so it wins over a generic `id`").
+    # ⛔ `cache_projection.KEY_PROPERTY` is the authority —
+    # `{'Point': 'id', 'Event': 'id', 'Subject': 'id', 'Object': 'id',
+    #   'Source': 'id', 'Session': 'id'}` (#15734/#15735) — and the two halves of
+    # this view only describe the same datum when `key_prop` IS that key:
+    # `resident_keys` reads the graph by `n.{key_prop}` while the complement is
+    # computed in the record on `node_key`.
     #
-    # ⛔ MEASURED, and this is the fabricated-measurement shape: with `id` on an
-    # `:Event` graph carrying `eventId` (and a NULL `id`, which placement does not
-    # populate), `MATCH (n:Event) RETURN n.id AS key` yields NULLs, the read drops them,
+    # ⛔ MEASURED, and this is the fabricated-measurement shape: passing a wrong
+    # `--key-prop` for a label whose graph nodes leave that property NULL makes
+    # `MATCH (n:<Label>) RETURN n.<prop> AS key` yield NULLs, the read drops them,
     # `truncated` stays False (only `len(rows)` is compared) and the SQL complement runs
     # against an EMPTY resident array — so the view reported the WHOLE population as
     # outside with `complete=True`, i.e. `verdict: OK` and exit 0. The over-count that
-    # `--label Event`/`--label Source` would then state to a customer is the direction
+    # a mismatched `--key-prop` would then state to a customer is the direction
     # this module's truncation guard exists to prevent, reached through the one axis it
     # does not look at.
     default_key_prop = KEY_PROPERTY.get(label)

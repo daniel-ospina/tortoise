@@ -2601,14 +2601,7 @@ def test_the_position_axis_is_read_from_the_props_carrier():
 
 
 def test_a_structural_repoint_descriptor_resolves_its_name_keyed_target():
-    """#9972 indicator 1 — the target is resolved by NAME, never by id.
-
-    The descriptor's `tgt` is the target's REPLAY KEY, which `stub_key`
-    (`projection/edges.py`) mints as a `name` for the about* family — while
-    `_ENTITY_MATCH_COLUMNS` files an Object/Subject by its ID. Resolving the
-    descriptor against `id` matched `object.id = 'Acme Corp'`: a successful
-    0-row `INSERT … SELECT`, no error, nothing on `record_write_failures`.
-    """
+    """#9972/#15736 — resolves by canonical `node_key` first, then legacy `name`."""
     statements = rp.mutations_for(_structural_repoint(), org_id="o", graph_id="g")
     assert statements, "the descriptor emitted nothing at all"
     joined = "\n".join(s.sql for s in statements)
@@ -2616,8 +2609,9 @@ def test_a_structural_repoint_descriptor_resolves_its_name_keyed_target():
     assert "Acme Corp" in params, params          # the descriptor's replay key
     # ⛔ The predicate, not the bare substring: `graph_id = %s` contains "id = %s",
     # so an unqualified assertion passes over the very bug it names.
-    assert "t.id = %s" not in joined, joined      # an id can never carry that value
-    assert "t.name = %s" in joined, joined        # edges.py resolves by NAME
+    assert "t.id = %s" not in joined, joined      # matches node_key, never t.id
+    assert "t.node_key = v.key" in joined, joined
+    assert "t.name = v.key" in joined, joined
     # The row is filed under the label the FOLD resolves, which it derives from
     # the REL — the descriptor's own `target_label` is not the router.
     assert "tgt_label = %s" in joined
