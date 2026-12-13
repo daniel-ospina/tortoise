@@ -2448,9 +2448,16 @@ class TestDeciderRungStage2Confirm15834:
 
         # 3b. The ESCALATE rung asked ALONE — the rung whose Stage-2 lives in the slot,
         #     not in `_ask`. `_ask` only catches a slot that EXPLICITLY declares it
-        #     does not confirm; it must not disturb the other two states.
-        assert dispatch_connections(
-            pair, escalate=esc_unconfirmed)["nand"][0]["verdict"] == "held"
+        #     does not confirm; it must not disturb the other two states. The held
+        #     verdict must name its OWN cause, never the decider's.
+        declares_false = stub_label("contradiction")
+        declares_false.confirms_on_write = False
+        esc_held = dispatch_connections(pair, escalate=declares_false)["nand"][0]
+        assert esc_held["verdict"] == "held"
+        assert esc_held["choice"].get("escalate_unconfirmed_held") is True
+        assert "unconfirmed_write_held" not in esc_held["choice"], (
+            "an escalate-slot hold must not borrow the decider's keys")
+        assert "DECLARED" in esc_held["evidence"], esc_held["evidence"]
         declares_true = stub_label("contradiction")
         declares_true.confirms_on_write = True
         assert dispatch_connections(

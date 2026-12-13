@@ -5,7 +5,12 @@ contradiction decision is a seam with two slots, and neither hardcodes a vendor
 (``#14924``):
 
 * ``decider`` — the closed-choice rung, ``(items) -> ({id: choice}, stats)``.
-  :func:`tortoise.s2_decision_seam.classify_decider` is the shipped Jev one.
+  :func:`tortoise.s2_decision_seam.dispatch_decider` is the shipped Jev one
+  (``#15834``): it routes the 4-way NLI question to ``nli_choose`` and delegates
+  the non-NLI shapes to ``classify_tail``. The older
+  :func:`~tortoise.s2_decision_seam.classify_decider` remains the
+  kind-classification entry :class:`~tortoise.kind_classifier.KindClassifier`
+  uses; it is NOT what the capture path constructs.
 * ``escalate`` — **this** slot: ``(item_id, text, offered) -> str | None``, the
   caller's own model, asked when the closed-choice rung declines — ⛔ **and, when
   no decider is supplied at all, asked for EVERY ambiguous decision**

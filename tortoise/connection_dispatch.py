@@ -1142,10 +1142,16 @@ def _ask(
             if (is_nli
                     and _canonical_label(answer) in NLI_MUTATING_LABELS
                     and getattr(escalate, "confirms_on_write", None) is False):
+                # ⛔ DISTINCT KEYS from the decider hold above. Reusing
+                # `unconfirmed_write_held` made the receipt render "the decider proposed
+                # X ... no Stage-2 confirm model was wired" — two false statements on
+                # this path (there is no decider, and the cause is the slot's own
+                # declaration, not a missing model), which sends an operator to wire a
+                # model that is already wired. A held verdict must name its real cause.
                 return None, "held", {
                     **stats,
-                    "unconfirmed_write_held": True,
-                    "proposed_unconfirmed": answer,
+                    "escalate_unconfirmed_held": True,
+                    "proposed_unconfirmed_escalate": answer,
                 }
             return answer, "escalated", stats
     return None, "held", stats
@@ -3455,6 +3461,14 @@ def _triage_one(
                 f"the decider proposed {choice.get('proposed_unconfirmed')!r}, "
                 "which mutates the graph, and no Stage-2 confirm model was wired "
                 "— held rather than writing unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("escalate_unconfirmed_held"):
+            held_evidence = (
+                "the escalate slot proposed "
+                f"{choice.get('proposed_unconfirmed_escalate')!r}, which mutates "
+                "the graph, and the slot DECLARED it does not confirm writes "
+                "(``confirms_on_write=False``) — held rather than writing "
+                "unconfirmed (#14198/#15834)"
             )
         elif choice.get("confirm_held"):
             held_evidence = (

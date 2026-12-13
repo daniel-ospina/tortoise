@@ -1424,7 +1424,9 @@ def _s3_dispatch_escalate_enabled() -> bool:
     claimed. That row puts the chat model in the DECIDER slot
     (``llm_choice.as_decider`` — 3 rounds, 2-of-3 agreement, ``rung: "jev"``), a
     slot NO production flag wires at all: the only decider the capture path
-    constructs is ``s2_decision_seam.classify_decider``. The escalate slot is ALSO
+    constructs is ``s2_decision_seam.dispatch_decider`` (``#15834``), which routes
+    the 4-way NLI question to ``nli_choose`` and delegates the non-NLI shapes to
+    ``classify_tail``. The escalate slot is ALSO
     the ``jev+llm`` row's second leg, and that corpus never reaches it because Jev
     answers every pair it is asked — so ``jev+llm`` is not this flag's evidence
     either. What is additionally measured for the wiring is
