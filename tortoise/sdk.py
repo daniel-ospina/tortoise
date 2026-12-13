@@ -51129,14 +51129,18 @@ class TortoiseSDK:
             limit=2 otherwise truncated the 'we already decided this' signal
             away (see `_issue_insight_measured_ep`'s #3276 caveats: the
             predicate does not prove measurement).
-          * Repo (when repo= given): structural count of indexed GitHub
-            observation points for that repo (source='github').
-        Fail-closed: empty graph -> no_prior_knowledge; repo given + graph
-        non-empty + zero points for repo -> repo_not_indexed. An out-of-domain
-        `limit` (not a positive int) is REFUSED with `ValueError` before any
-        work — the ONE input this method refuses ITSELF. Every other failure,
-        including a graph-service fault, PROPAGATES: this body has no try/
-        except. Conversion is the BOUNDARY's job (_safe → dict, REST → 500).
+          * Repo (when repo= given): the imported issue records that repository
+            actually HAS. #16155: this counts `Object(objectKind='pm:issue')`
+            rows whose `name` is `{repo}#{n}` — the shape the GitHub indexer
+            writes since #1844 — NOT Points. The old stage asked for
+            `kind='observation'`, a kind ONTOLOGY §5 removed that no producer
+            ever wrote, so it could never match a real ingest.
+        Fail-closed: a graph with NO Points and NO Objects -> no_prior_knowledge;
+        a proven-empty repo (a complete `count()` of 0) -> repo_not_indexed. An
+        out-of-domain `limit` (not a positive int) is REFUSED with `ValueError`
+        before any work — the ONE input this method refuses ITSELF. Every other
+        failure, including a graph-service fault, PROPAGATES: this body has no
+        try/except. Conversion is the BOUNDARY's job (_safe → dict, REST → 500).
         data_points never exceeds `limit` rows (repo-stage append is capped).
 
         #8447 — every reply carries `truncated`, true when `data_points` are NOT
@@ -51286,26 +51290,44 @@ class TortoiseSDK:
                 candidates=relevant_hits, exact=_exact,
                 incomplete=retrieval_incomplete)
 
-        repo_points: list[dict] = []
-        if repo:
-            repo_points = self._query(
-                kind="observation", source="github", github_repo=repo,
-                _record_reads=False,  # #7983: an internal population scan
-            )
+        # #16155: the repo stage reads the ISSUE OBJECTS (not Points — see
+        # `_issue_insight_repo_issues`), and it must be resolved BEFORE the
+        # empty-graph branch: an ingested repository with zero claims IS prior
+        # knowledge, and answering `no_prior_knowledge` beside 126 imported
+        # issues is the positive-absence claim this fix removes.
+        # ⛔ Normalised ONCE, here: a blank-but-truthy `repo` (`"   "`) must not
+        # produce `repo_not_indexed` over a stage that never ran — that would be
+        # a fabricated zero, the exact polarity this fix removes (#16155 review).
+        repo_key = (repo or "").strip().rstrip("/") or None
+        repo_stats = (self._issue_insight_repo_issues(proj, repo_key)
+                      if repo_key else None)
+        repo_prior = bool(repo_stats and repo_stats["prior_issues"])
 
-        if total_points == 0:
-            return _with_truncation({
-                "has_prior": False,
-                "no_prior_knowledge": True,
-                "repo_not_indexed": False,
-                "data_points": [],
-                "insight": "The graph has no prior knowledge yet — nothing to pull. "
-                            "Run tortoise_manage_sources(action=\"enable\", "
-                            "source=\"github_issues\") to seed it — that call "
-                            "indexes EVERY connected repo, not one.",
-                "more_in_graph": None,
-                "repo_stats": None,
-            })
+        if total_points == 0 and not repo_prior:
+            # ⛔ #12378 / #8447: "an empty layer and an unread one are the same
+            # bytes" — so before this read claims the graph has NO prior
+            # knowledge it must prove BOTH populated layers empty. Counting
+            # Points alone let a 126-Object, 0-Point graph (the #1844 design)
+            # read as a fresh graph and told the agent to run whole-source
+            # setup. The Object count is a complete `count()` (no limit), and
+            # any fault PROPAGATES — no read here can turn a failure into an
+            # absence claim.
+            object_rows = proj._ro_query(
+                "MATCH (n:Object) RETURN count(n)").result_set
+            total_objects = int(object_rows[0][0]) if object_rows else 0
+            if total_objects == 0:
+                return _with_truncation({
+                    "has_prior": False,
+                    "no_prior_knowledge": True,
+                    "repo_not_indexed": False,
+                    "data_points": [],
+                    "insight": "The graph has no prior knowledge yet — nothing to pull. "
+                                "Run tortoise_manage_sources(action=\"enable\", "
+                                "source=\"github_issues\") to seed it — that call "
+                                "indexes EVERY connected repo, not one.",
+                    "more_in_graph": None,
+                    "repo_stats": None,
+                })
 
         # #7983: the semantic pool opted out above; the hits that SURVIVE the
         # gate are what the caller receives, so record those (this is the read).
@@ -51318,60 +51340,71 @@ class TortoiseSDK:
                 dp["confidence_mean"] = round(h["ep"]["confidence_mean"], 3)
             data_points.append(dp)
 
-        repo_stats = None
-        if repo:
-            repo_stats = {
-                "repo": repo,
-                "prior_issues": len(repo_points),
-                "open": sum(1 for p in repo_points if p.get("github_state") == "open"),
-            }
+        if repo_stats is not None and repo_prior and len(data_points) < limit:
             # Cap the repo-stage append so data_points never exceeds `limit`
             # (semantic hits are already truncated to `limit` above).
-            if repo_points and len(data_points) < limit:
-                data_points.append({
-                    "kind": "repo",
-                    "content": f"{repo}: {len(repo_points)} prior issue(s) in the graph",
-                })
+            data_points.append({
+                "kind": "repo",
+                "content": (f"{repo_stats['repo']}: "
+                            f"{repo_stats['prior_issues']} prior issue(s) "
+                            "in the graph"),
+            })
 
-        if repo and not repo_points:
+        if repo_key and not repo_prior:
             return _with_truncation({
                 "has_prior": True,
                 "no_prior_knowledge": False,
                 "repo_not_indexed": True,
                 "data_points": data_points,
-                "insight": f"Graph is populated but '{repo}' has no indexed issues yet — "
+                "insight": f"Graph is populated but '{repo_key}' has no indexed issues yet — "
                             "run tortoise_manage_sources(action=\"enable\", "
                             "source=\"github_issues\") to index it. That call has "
                             "no per-repo scope: it indexes EVERY connected repo, "
-                            f"so '{repo}' is covered only if it is one of them.",
+                            f"so '{repo_key}' is covered only if it is one of them.",
                 "more_in_graph": None,
                 "repo_stats": None,
             })
 
         # c70: nothing cleared the semantic gate -> "no matches", even when the
-        # repo stage found points (repo context is still reported via repo_stats).
+        # repo stage found issues (repo context is still reported via repo_stats).
         if not semantic_hits:
             # ⛔ "No graph matches" is a POSITIVE claim of absence, and today it
             # can be produced by a read that dropped rows (a saturated pool, a
             # lost leg). The marker is what tells those two apart — the caller
             # may not assert absence over a read the store could not complete.
-            return _with_truncation({
-                "has_prior": False,
-                "no_prior_knowledge": False,
-                "repo_not_indexed": False,
-                "data_points": [],
-                # ⛔ Keyed on the MARKER's own verdict, never on `_exact`: a
-                # read can be exactness-withheld (a post-window filter, the
-                # snapshot fallback arm) while nothing was dropped, and telling
-                # that caller "the read was TRUNCATED" would be prose
-                # contradicting the field next to it — the same defect this
-                # branch exists to remove, inverted (#8447 review round 4).
-                "insight": (
-                    "No graph matches for this issue title."
-                    if not _trunc_out.get("truncated") else
+            #
+            # #16155: and it may not be said at all over a repo whose imported
+            # issues ARE in the graph — the repo row rides `data_points` and the
+            # prose names its counts, because "no CLAIM matches the title" and
+            # "nothing is known about this repo" are different statements and
+            # only the first one is true here.
+            if _trunc_out.get("truncated"):
+                no_match_insight = (
                     "No graph matches among the matches this read could see — "
                     "the read was TRUNCATED (see `truncated`), so absence is "
-                    "NOT proven."),
+                    "NOT proven.")
+            elif repo_prior:
+                no_match_insight = (
+                    f"No graph claims match this issue title, but "
+                    f"{repo_stats['repo']} has {repo_stats['prior_issues']} prior "
+                    f"issue(s) in the graph ({repo_stats['open']} open) — check "
+                    "them before filing.")
+            elif total_points == 0:
+                # The graph holds no claim layer at all, so "no graph matches"
+                # would read as "nothing is in the graph".
+                no_match_insight = (
+                    "The graph holds no claims yet, so nothing can match this "
+                    "issue title — imported issue records are not claims.")
+            else:
+                no_match_insight = "No graph matches for this issue title."
+            return _with_truncation({
+                "has_prior": bool(repo_prior),
+                "no_prior_knowledge": False,
+                "repo_not_indexed": False,
+                # the repo row is the evidence behind `repo_prior`; dropping it
+                # here would leave the prose asserting a count the body hides.
+                "data_points": data_points,
+                "insight": no_match_insight,
                 "more_in_graph": None,
                 "repo_stats": repo_stats,
             })
@@ -51397,6 +51430,80 @@ class TortoiseSDK:
             "more_in_graph": ((top.get("content") or "")[:80] if top else None),
             "repo_stats": repo_stats,
         })
+
+    #: The Object kind the GitHub indexer mints for an issue
+    #: (`github_map.issue_to_object`: `object_kind='pm:issue'`, `name='{repo}#{n}'`).
+    #: #16155: the repo stage counts THESE — since #1844 an ingested issue is an
+    #: Object + lifecycle Events + a Source, with no Point at all.
+    _ISSUE_INSIGHT_REPO_OBJECT_KIND = "pm:issue"
+
+    def _issue_insight_repo_issues(self, proj, repo: str) -> dict:
+        """Count the issue records ``repo`` actually has — the repo stage's read.
+
+        #16155. The repo stage used to be
+        ``self._query(kind="observation", source="github", github_repo=repo)``,
+        which can never match a real ingest: `_query` always matches `(n:Point)`,
+        `observation` is a kind ONTOLOGY §5 REMOVED, and since #1844 the indexer
+        writes no Point (``github_map``: *"issues become Object + lifecycle
+        Events + Source only"*). The only writer of ``github_repo`` was the
+        dormant statement mapper, and it wrote ``pointKind='statement'`` with
+        ``source='github:<repo>'`` — so even the pre-#1844 rows could not satisfy
+        that exact-equality filter. Measured in the diagnostic lane (#1843).
+
+        The replacement reads the population the producer DOES write, on the
+        identity it writes: ``o.objectKind='pm:issue'`` and ``o.name`` prefixed
+        with ``{repo}#``. The ``#`` terminator is load-bearing — without it
+        ``acme/widget`` would also count ``acme/widgets``' issues.
+
+        ``open`` is the NOT-ended count on the shared ended-axis predicate
+        (``live._terminal_excluded``, #13034 — never a local re-spelling), plus
+        the indexer's own pre-S0 lifecycle word (``_STATUS_TO_STATE``: a row a
+        pre-S0 binary wrote as ``status='completed'`` with no position at all,
+        which the position predicate alone would count open). Both vocabularies
+        are IMPORTED, so this read cannot drift from the writer.
+
+        Both counts are Cypher ``count()`` aggregates: complete by construction
+        (no `limit`, no window), so a zero here is a PROVEN zero — which is what
+        licenses ``repo_not_indexed``. Any fault propagates (there is no
+        try/except): a failed read can never be reported as an empty one.
+        """
+        key = (repo or "").strip().rstrip("/")
+        params: dict[str, Any] = {"kind": self._ISSUE_INSIGHT_REPO_OBJECT_KIND,
+                                  "prefix": f"{key}#"}
+        if not key:
+            return {"repo": key, "prior_issues": 0, "open": 0}
+        rows = proj._ro_query(
+            "MATCH (o:Object) WHERE o.objectKind = $kind "
+            "AND o.name STARTS WITH $prefix RETURN count(o)",
+            params=params,
+        ).result_set
+        prior = int(rows[0][0]) if rows else 0
+        if not prior:
+            return {"repo": key, "prior_issues": 0, "open": 0}
+        # `github_indexer` imports `tortoise.sdk` at module scope, so this import
+        # MUST stay function-local: at `sdk.py` module scope it is a cycle.
+        from .indexer.github_indexer import _STATUS_TO_STATE
+        legacy_closed = sorted(
+            word for word, state in _STATUS_TO_STATE.items() if state == "closed")
+        rows = proj._ro_query(
+            "MATCH (o:Object) WHERE o.objectKind = $kind "
+            "AND o.name STARTS WITH $prefix AND "
+            + _terminal_excluded("o.status", _OBJECT_TERMINAL_STATUSES,
+                                 include_outdated_flag=False)
+            # ⛔ The legacy WORD is a FALLBACK, never an override: it applies
+            # only where the row carries NO position, mirroring the indexer's
+            # own reader (`_object_state_to_issue_state`: "Answered from the
+            # POSITION where the row has one … and, where it has NONE,
+            # "closed" unless the word maps to open"). ANDed unconditionally it
+            # counted a REOPENED pre-S0 row — `status='completed'` left behind,
+            # position since folded to `active` — as closed (#16155 review C).
+            + " AND (o.pipelineSlot IS NOT NULL OR o.isClosed IS NOT NULL "
+            "OR o.status IS NULL OR NOT (o.status IN $legacy_closed)) "
+            "RETURN count(o)",
+            params={**params, "legacy_closed": legacy_closed},
+        ).result_set
+        open_issues = int(rows[0][0]) if rows else 0
+        return {"repo": key, "prior_issues": prior, "open": open_issues}
 
     def _issue_insight_relevant(self, hit: dict, query_text: str) -> bool:
         """#1196 review c70 — semantic-stage relevance gate.
