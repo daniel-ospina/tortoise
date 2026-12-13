@@ -659,6 +659,8 @@ def entity_relations(
     # `skip=1 → [C,D]`).
     inner = (
         f"MATCH (n:{root_label} {{{root_key}:$eid}})-[r]->(m) "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE', 'BROADER', 'RELATED', 'EXACT_MATCH'] "
+        "AND NOT m:Concept AND NOT m:ConceptScheme "
         "RETURN coalesce(m.id, m.eventId, m.url) AS oid, labels(m) AS labels, "
         f"       {_RELATION_ENDPOINT_NAME} AS name, "
         "       type(r) AS mechanism, coalesce(r.label, '') AS declared, "
@@ -679,6 +681,8 @@ def entity_relations(
         # `id()` is total (every node has one), so the self-loop test is exact
         # and no neighbour is filtered out for lacking a name.
         "WHERE id(m) <> id(n) "
+        "AND NOT type(r) IN ['HAS_KIND', 'HAS_GENRE', 'BROADER', 'RELATED', 'EXACT_MATCH'] "
+        "AND NOT m:Concept AND NOT m:ConceptScheme "
         "RETURN coalesce(m.id, m.eventId, m.url) AS oid, labels(m) AS labels, "
         f"       {_RELATION_ENDPOINT_NAME} AS name, "
         "       type(r) AS mechanism, coalesce(r.label, '') AS declared, "

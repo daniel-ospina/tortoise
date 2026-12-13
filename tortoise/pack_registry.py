@@ -2443,7 +2443,7 @@ class PackRegistry:
 
             self._concept_cache = seed_concept_cache(
                 self.packs,
-                apply_shipped_rulings=self._is_shipped_catalog(),
+                apply_shipped_rulings=True,
             )
         return self._concept_cache
 
@@ -4702,6 +4702,32 @@ class PackRegistry:
         does (``core:organization``, ``core:team``, …).
         """
         bare = parent_kind[5:] if parent_kind.startswith("core:") else parent_kind
+        cache = self.concept_cache
+        parent_recs = (
+            cache.resolve_by_label(parent_kind)
+            or cache.resolve_by_label(f"core:{bare}")
+            or cache.resolve_by_label(bare)
+        )
+        parent_rec = next(
+            (r for r in parent_recs if r.slug in (parent_kind, f"core:{bare}", bare)),
+            parent_recs[0] if parent_recs else None,
+        )
+        if parent_rec is not None:
+            result: list[str] = []
+            seen: set[str] = set()
+            for child_cid in cache._narrower.get(parent_rec.id, ()):
+                child_rec = cache.get_concept(child_cid)
+                if child_rec is None:
+                    continue
+                slug = (
+                    child_rec.slug[5:]
+                    if child_rec.slug.startswith("core:")
+                    else child_rec.slug
+                )
+                if slug not in seen:
+                    seen.add(slug)
+                    result.append(slug)
+            return result
         result = list(CORE_SUBCLASSES.get(bare, ()))
         for p in self.packs.values():
             ns = p.namespace

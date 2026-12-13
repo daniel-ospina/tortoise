@@ -156,18 +156,6 @@ DELETE FROM public.node_identity ni
 -- column is dropped and re-declared. Readers that parse this DDL take the LAST
 -- declaration (`record_projection.key_properties`, which `cache_projection`
 -- delegates to), which is why the re-declaration is a full CASE and not a diff.
--- ⛔ THIS FILE IS RE-APPLIED (`RECORD_REAPPLY_STEPS`), SO ITS CASE MUST KEY
--- EVERY LABEL THE LIVE TABLE ADMITS, not only the labels that existed when it
--- was written. `ALTER … ADD COLUMN … GENERATED … NOT NULL` computes the value
--- for EVERY existing row, so a label this CASE does not name produces a NULL and
--- raises `NotNullViolation: column "key_property" of relation "node_identity"
--- contains null values`. `Concept` (`#15781`, added by
--- `20261212000010_record_skos_concept_foundation.sql`'s CHECK) is such a label:
--- once SKOS Concept rows exist (#15783 seeds them on the first record write),
--- re-applying this file DIES before the foundation's own complete CASE can run,
--- and every record suite on the container errors at its schema fixture
--- (#15783 / `test-record-postgres`). The entry is `id`, exactly as the
--- foundation declares it, so the end state is unchanged.
 ALTER TABLE public.node_identity
     DROP COLUMN IF EXISTS key_property,
     ADD COLUMN key_property text NOT NULL GENERATED ALWAYS AS (
@@ -178,7 +166,6 @@ ALTER TABLE public.node_identity
             WHEN 'Object'  THEN 'id'
             WHEN 'Source'  THEN 'url'
             WHEN 'Session' THEN 'id'
-            WHEN 'Concept' THEN 'id'
         END) STORED;
 
 COMMENT ON TABLE public.node_identity IS

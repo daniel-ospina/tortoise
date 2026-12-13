@@ -3547,7 +3547,7 @@ _TURN_WRITE_CYPHER = (
     # the raw-only node, never leaving an enriched text a vector no longer
     # describes (#4194).
     "    t.embeddingText=turn.et, "
-    "    t.pointKind=turn.k, t.kindConceptId=turn.kcid, t.is_operator=false, "
+    "    t.pointKind=turn.k, t.is_operator=false, "
     "    t.speaker=turn.speaker, t.is_episodic=true, "
     "    t.status=coalesce(t.status, turn.s), "
     "    t.createdAt=coalesce(t.createdAt, $now), "
@@ -4120,9 +4120,8 @@ def _write_capture_turns(
             "does not hold)", len(embedding_texts), len(turn_texts))
         embedding_texts = None
         enrich_on = False
-    from .skos_kind_resolver import resolve_kind_concept_id as _resolve_turn_kcid
-
-    _turn_kcid = _resolve_turn_kcid("event", table="point", fallback_to_other=False)
+    # Episodic capture turns use pointKind='event' (a turn marker outside
+    # core:pointTypes), so they carry no SKOS kindConceptId (F5 / #15783).
     turn_rows: list[dict] = []
     turn_hashes: list[str] = []
     for i, _turn in enumerate(windowed):
@@ -4180,7 +4179,6 @@ def _write_capture_turns(
             # value (an ON→OFF re-capture reverts to the raw-only node).
             "et": embedding_texts[i] if enrich_on else None,
             "k": "event",
-            "kcid": _turn_kcid,
             # #5445: derived from the SCRUBBED stored text, not from the raw
             # ``turn["role"]`` — the role is caller-controlled and the `role`
             # sink must inherit `_redact_turn_contents`'s scrub. Going through
@@ -17066,7 +17064,8 @@ class TortoiseSDK:
             raise inner from None
 
     def _get_proj(self) -> FalkorProjection:
-        if self._proj is None:
+        newly_created = self._proj is None
+        if newly_created:
             # Resolve the URI's own graph name first (used as the fallback
             # when no namespace is set — preserves the conftest per-session
             # test graph, #221).
@@ -17164,6 +17163,8 @@ class TortoiseSDK:
         # env-pair answer still applies wherever nothing carried a value — the
         # #9188 fail-closed direction, not a widened one.
         self._proj._record_tenant = getattr(self, "_record_tenant", None)
+        if newly_created:
+            self._ensure_type_schemes_seeded()
         return self._proj
 
     def _resolve_sdk_kind_concept_id(
@@ -20862,7 +20863,6 @@ class TortoiseSDK:
                 "from the record until a replay folds it.",
                 pid, getattr(_cache_denial, "detail", _cache_denial))
         else:
-            self._ensure_type_schemes_seeded()
             with _live_write_scope("create_point"):
                 self._graph_write_with_retry(
                     lambda: proj.g.query(
@@ -24956,7 +24956,7 @@ class TortoiseSDK:
             # `summary` while `_searchText` survived, the #5024/#5097 class this
             # carrier exists to close).
             + f" RETURN s.validFrom, s.is_episodic, s.ingestedAt,"
-              f" s.summary, s.topics, s.{SOURCE_SEARCH_TEXT_FIELD}",
+              f" s.summary, s.topics, s.{SOURCE_SEARCH_TEXT_FIELD}, s.kindConceptId",
             params=params,
         ).result_set
         prior_valid_from = _rows[0][0] if _rows else None
@@ -24978,6 +24978,11 @@ class TortoiseSDK:
         stored_summary = _rows[0][3] if _rows else summary
         stored_topics = _rows[0][4] if _rows else topics
         stored_search_text = _rows[0][5] if _rows else search_text
+        stored_src_kcid = (
+            _rows[0][6]
+            if _rows and len(_rows[0]) > 6 and isinstance(_rows[0][6], str)
+            else _session_src_kcid
+        )
         # ⛔ §17.1 ORDER (#9206 review P1): THE RECORD IS APPENDED HERE, BEFORE
         # the `link_source_to_event` write below — not after it (where it used to
         # sit), and BEFORE the record's own explanatory block explains why it is
@@ -25042,6 +25047,10 @@ class TortoiseSDK:
             topics=stored_topics,
             **(({"eventId": event_id}) if event_id else {}),
         )
+        if isinstance(stored_src_kcid, str) and stored_src_kcid.strip():
+            proj._sync_entity_kind_concept_edges(
+                "Source", "id", params["src_id"], kind_concept_id=stored_src_kcid,
+            )
         if event_id:
             # Anchored ON CREATE by the shared derivation writer (#5199).
             # AFTER the record on purpose — see the order note above.
@@ -27328,7 +27337,6 @@ class TortoiseSDK:
         # dropped ones by an explicit id, so a re-issue after a non-landing
         # abort converges on the caller's tag list.
         if isinstance(props.get("kindConceptId"), str) and props["kindConceptId"].strip():
-            self._ensure_type_schemes_seeded()
             proj._sync_entity_kind_concept_edges(
                 "Point", "id", id, kind_concept_id=props["kindConceptId"],
             )
@@ -42670,6 +42678,8 @@ class TortoiseSDK:
         # move; ``labels`` is additive.
         rels = proj.g.query(
             "MATCH (s:Subject {id:$sid})-[r]->(n) "
+            "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE', 'BROADER', 'RELATED', 'EXACT_MATCH'] "
+            "AND NOT n:Concept AND NOT n:ConceptScheme "
             "RETURN type(r), labels(n), properties(n)",
             params={"sid": sub["id"]},
         ).result_set
@@ -59975,7 +59985,6 @@ class TortoiseSDK:
         # declares itself here rather than silently bypassing the gate. The
         # deviation itself is unchanged and still recorded at the module-top
         # contract.
-        self._ensure_type_schemes_seeded()
         with self._record_tenant_scope(), _live_write_scope("create_entity"):
             apply_result = proj.apply(event)
         # ⛔ #15708: journal the array the WRITER stored, never the caller's.
@@ -63605,7 +63614,6 @@ class TortoiseSDK:
                         _warn_point_name_not_lexically_indexed(
                             point_props, door="update_entity")
                         if isinstance(_pt_kcid, str) and _pt_kcid.strip():
-                            self._ensure_type_schemes_seeded()
                             proj._sync_entity_kind_concept_edges(
                                 label,
                                 match_prop,
@@ -63795,10 +63803,6 @@ class TortoiseSDK:
                         if label == "Source"
                         else None
                     )
-                    if (isinstance(_np_kcid, str) and _np_kcid.strip()) or (
-                        isinstance(_np_gcid, str) and _np_gcid.strip()
-                    ):
-                        self._ensure_type_schemes_seeded()
                     proj._sync_entity_kind_concept_edges(
                         label,
                         match_prop,

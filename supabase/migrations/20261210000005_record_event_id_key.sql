@@ -150,13 +150,6 @@ ALTER TABLE public.node_identity
             WHEN 'Object'  THEN 'id'
             WHEN 'Source'  THEN 'url'
             WHEN 'Session' THEN 'id'
-            -- Re-applied on every migrated container, so this CASE must key
-            -- every label the live table ADMITS: `Concept` is added by
-            -- `20261212000010_record_skos_concept_foundation.sql` (#15781) and
-            -- its rows (#15783 seeds them) make this ADD raise
-            -- `NotNullViolation` when the label is unnamed. `id`, as the
-            -- foundation declares.
-            WHEN 'Concept' THEN 'id'
         END) STORED;
 
 COMMENT ON TABLE public.node_identity IS

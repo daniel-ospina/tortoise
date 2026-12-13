@@ -12798,7 +12798,8 @@ def _preview_delete_edges(sdk, internal_ids: list) -> list[dict]:
     if not internal_ids:
         return []
     rows = sdk._get_proj().g.query(
-        "MATCH (a)-[r]-(b) WHERE ID(a) IN $nids OR ID(b) IN $nids "
+        "MATCH (a)-[r]-(b) WHERE (ID(a) IN $nids OR ID(b) IN $nids) "
+        "AND NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
         "RETURN ID(r), type(r), "
         "coalesce(startNode(r).id, startNode(r).eventId, startNode(r).name, startNode(r).url), "
         "coalesce(endNode(r).id, endNode(r).eventId, endNode(r).name, endNode(r).url)",
@@ -13445,7 +13446,9 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     # The writer ADDS only `(new)-[:CORRECTS]->(old)` (reported separately), and
     # that edge does not exist yet, so it is correctly absent here.
     incident_at_old = proj.g.query(
-        "MATCH (o:Point {id:$old})-[r]-() RETURN count(r)",
+        "MATCH (o:Point {id:$old})-[r]-() "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+        "RETURN count(r)",
         params={"old": old_id},
     ).result_set[0][0]
     return _preview_result(

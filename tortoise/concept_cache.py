@@ -25,6 +25,7 @@ import json
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from operator import methodcaller
 from typing import Any
 
 from tortoise.ids import (
@@ -889,7 +890,11 @@ class ConceptCache:
     def load_from_graph(cls, graph: Any) -> ConceptCache:
         """Hydrate a :class:`ConceptCache` from FalkorDB ``:ConceptScheme`` and ``:Concept`` nodes."""
         cache = cls()
-        schemes = graph.ro_query(
+        ro_fn = getattr(graph, "ro_query", None)
+
+        def query_fn(cypher: str) -> Any:
+            return ro_fn(cypher) if ro_fn is not None else methodcaller("query", cypher)(graph)
+        schemes = query_fn(
             "MATCH (s:ConceptScheme) "
             "RETURN s.id, s.slug, s.role, s.governanceMode, s.title, s.description"
         ).result_set
@@ -902,7 +907,7 @@ class ConceptCache:
                 title=title or slug,
                 description=desc,
             )
-        concepts = graph.ro_query(
+        concepts = query_fn(
             "MATCH (c:Concept) "
             "RETURN c.id, c.schemeId, c.schemeRole, c.slug, c.prefLabel, "
             "       c.altLabels, c.status, c.origin, c.packId, c.behaviorJson, c.supersededBy"
@@ -922,7 +927,7 @@ class ConceptCache:
                 behavior=beh if isinstance(beh, Mapping) else None,
                 superseded_by=sup_by,
             )
-        edges = graph.ro_query(
+        edges = query_fn(
             "MATCH (a:Concept)-[r:BROADER|RELATED|EXACT_MATCH]->(b:Concept) "
             "RETURN a.id, type(r), b.id"
         ).result_set

@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
+from operator import methodcaller
 from typing import Any
 
 from tortoise.entity_identity import display_holder_ids, record_non_folded
@@ -475,7 +476,7 @@ def _mint_source_stub(
     if str(key).startswith("session:"):
         params["ep"] = True
         ep_clause = ", s.is_episodic=$ep"
-    g.query(
+    _stub_res = g.query(
         "MERGE (s:Source {id:$id}) "
         "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "
         "    s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
@@ -491,9 +492,24 @@ def _mint_source_stub(
         "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
         "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
         "        THEN s.urlAliases "
-        "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END",
+        "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
+        "RETURN s.kindConceptId",
         params=params,
-    )
+    ).result_set
+    _eff_stub_kcid = (_stub_res[0][0] if _stub_res else None) or _sk_cid
+    if isinstance(_eff_stub_kcid, str) and _eff_stub_kcid.strip():
+        methodcaller(
+            "query",
+            "MATCH (s:Source {id:$id})-[r:HAS_KIND]->(c:Concept) "
+            "WHERE c.id <> $cid DELETE r",
+            params={"id": sid, "cid": _eff_stub_kcid},
+        )(g)
+        methodcaller(
+            "query",
+            "MATCH (s:Source {id:$id}), (c:Concept {id:$cid}) "
+            "MERGE (s)-[:HAS_KIND]->(c)",
+            params={"id": sid, "cid": _eff_stub_kcid},
+        )(g)
     return key
 
 
@@ -3529,7 +3545,7 @@ class _EdgeHandlers:
                 raise BroaderCycleError(
                     f"SKOS BROADER self-loop refused: {src_id!r} -> {tgt_id!r}"
                 )
-            cycle = self.g.ro_query(
+            cycle = self._ro_query(
                 "MATCH (p:Concept {id:$tgt})-[:BROADER*1..]->(c:Concept {id:$src}) "
                 "RETURN count(c)",
                 params={"src": src_id, "tgt": tgt_id},

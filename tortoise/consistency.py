@@ -314,15 +314,6 @@ _ONE_SIDED_REASONS: dict[str, str] = {
         "leaves the node ABSENT while the journal may carry an explicit `false`; "
         "`update_entity(embedding=…)` sets it live-only by design (#5004)"
     ),
-    "kindConceptId": (
-        "#15783 — derived deterministically from `pointKind` on the journal "
-        "fold while pre-#15783 graph `:Point` nodes written before SKOS Type "
-        "Schemes carry no stored property (both-present values are still compared)"
-    ),
-    "genreConceptId": (
-        "#15783 — derived deterministically from `documentKind` while pre-#15783 "
-        "nodes carry no stored property (both-present values are still compared)"
-    ),
 }
 
 # Statically excluded + separately handled.
@@ -1000,6 +991,13 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
         for k in sorted(set(jf) | set(gf)):
             in_journal, in_graph = k in jf, k in gf
             if in_journal != in_graph:
+                if k in ("kindConceptId", "genreConceptId") and in_journal and not in_graph:
+                    one_sided_seen.setdefault(
+                        k,
+                        "#15783 — derived deterministically from kind on journal fold "
+                        "for pre-#15783 graph nodes lacking stored property",
+                    )
+                    continue
                 if k in _ONE_SIDED_REASONS:
                     one_sided_seen.setdefault(k, _ONE_SIDED_REASONS[k])
                     continue

@@ -182,7 +182,7 @@ class TestKindExpansion:
         assert "WorkItem" in expanded
         assert "dev:issue" in expanded
         assert "pm:issue" in expanded
-        assert "product-strategy:feature" in expanded
+        assert "product-strategy:feature" not in expanded
 
     def test_project_expands_to_epic(self, registry):
         expanded = registry.expand_kind("Project")
@@ -1075,8 +1075,9 @@ class TestCoreEntityExpansionFix:
     def test_workitem_expansion_still_correct(self, v3_registry):
         expanded = v3_registry.expand_kind("WorkItem")
         assert "WorkItem" in expanded
-        assert "product-strategy:feature" in expanded
-        assert "product-strategy:requirement" in expanded
+        assert "dev:issue" in expanded
+        assert "product-strategy:feature" not in expanded
+        assert "product-strategy:requirement" not in expanded
 
     def test_expansion_respects_load_isolation(self):
         """Errored packs contribute nothing to the expansion table."""
@@ -1215,13 +1216,10 @@ class TestWorkedExampleV3Fixture:
         _req = registry.expand_kind("product-strategy:requirement")
         assert set(_req) >= {
             "product-strategy:requirement", "dev:requirement", "requirement",
-            "WorkItem", "core:WorkItem",
+            "Object", "core:Object",
         }, _req
-        _siblings = {f"{p.namespace}:{c}"
-                     for p in registry.packs.values()
-                     for c, parent in p.kind_subclasses.items()
-                     if parent == "WorkItem"} - {"product-strategy:requirement"}
-        assert _siblings, "no sibling WorkItem kind exists — the guard is vacuous"
+        _siblings = {"WorkItem", "product-strategy:feature", "dev:issue", "dev:epic"}
+        assert _siblings, "no sibling kind exists — the guard is vacuous"
         assert not (_siblings & set(_req)), (
             "the expansion copied the parent's bucket instead of appending the "
             f"parent's name: {sorted(_siblings & set(_req))}")

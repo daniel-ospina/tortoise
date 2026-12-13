@@ -11655,6 +11655,16 @@ def split(points: dict[str, dict]) -> tuple[list[dict], list[dict]]:
 
 @runtime_checkable
 class Projection(Protocol):
+    def _ensure_entity_type_schemes_for_apply(self) -> None:
+        """Seed SKOS Type Schemes on first entity apply so apply() == rebuild_all()."""
+        if getattr(self, "_type_schemes_seeded", False):
+            return
+        from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        with _replay_write_scope():
+            ensure_graph_type_schemes_seeded(self)
+        self._type_schemes_seeded = True
+
     def apply(self, event: dict) -> None: ...
 
     def rebuild(self, log, *, confirm_destructive: bool = False) -> None:
@@ -11677,6 +11687,16 @@ class InMemoryProjection:
         # ``{id: point}`` index cannot hold. ``rebuild`` fills it from the
         # journal; ``apply`` is bounded (see its comment).
         self.entities: dict = {}
+
+    def _ensure_entity_type_schemes_for_apply(self) -> None:
+        """Seed SKOS Type Schemes on first entity apply so apply() == rebuild_all()."""
+        if getattr(self, "_type_schemes_seeded", False):
+            return
+        from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        with _replay_write_scope():
+            ensure_graph_type_schemes_seeded(self)
+        self._type_schemes_seeded = True
 
     def apply(self, event: dict) -> None:
         # #7936 BOUND: a one-record fold has no journal, so it cannot say which
@@ -12981,6 +13001,7 @@ class FalkorProjection(
         #   the dead referent itself.
         # - NO per-instance signal handlers (atexit suffices; avoids leaks)
         self._closed = False
+        self._type_schemes_seeded = False
         # #1371: route the atexit seam through the fast-close wrapper — see
         # FalkorDB._atexit_close. close()/__exit__ are unchanged.
         register_atexit_close(self)
@@ -13749,6 +13770,16 @@ class FalkorProjection(
         return ev
 
     @tolerates_altered_numbers
+    def _ensure_entity_type_schemes_for_apply(self) -> None:
+        """Seed SKOS Type Schemes on first entity apply so apply() == rebuild_all()."""
+        if getattr(self, "_type_schemes_seeded", False):
+            return
+        from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        with _replay_write_scope():
+            ensure_graph_type_schemes_seeded(self)
+        self._type_schemes_seeded = True
+
     def apply(self, event: dict, *, journal_object_surviving=None,
               journal_object_deleted=None, journal_first_materialized=None,
               journal_seq: int | None = None,
@@ -13988,6 +14019,12 @@ class FalkorProjection(
                     event_id=raw.get("event_id"),
                     where="FalkorProjection.apply")
             return _skip()
+        if t in (
+            "PointAdded", "OperatorAdded", "ObjectRegistered", "SubjectAdded",
+            "EventRecorded", "SourceCreated", "DocumentCreated",
+            "EntityMutated", "EntityKindSet",
+        ):
+            self._ensure_entity_type_schemes_for_apply()
         if t in ("PointAdded", "OperatorAdded"):
             # #331 (review r3): ev.get — missing 'point' key handled by the
             # isinstance guard, not KeyError.
@@ -15289,6 +15326,9 @@ class FalkorProjection(
                             "re-pin the pack set deliberately, or run "
                             "`rebuild_all(log_dir)` which carries the marker "
                             "durably (#9752)")
+        from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        ensure_graph_type_schemes_seeded(self, only_if_entities=True)
 
     def _prewipe_graph_identity(self) -> dict:
         """The graph a pre-wipe sidecar describes, stamped into its payload.

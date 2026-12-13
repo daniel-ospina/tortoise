@@ -5512,7 +5512,7 @@ class _EntityHandlers:
         if not incoming:
             return
         name = str(ev.get("name") or "")
-        existing_rows = self.g.ro_query(
+        existing_rows = self._ro_query(
             f"MATCH (n:{label} {{id: $id}}) RETURN n.aliases",
             params={"id": node_id},
         ).result_set
@@ -7637,7 +7637,7 @@ class _EntityHandlers:
 
             _evt_doc_kcid = resolve_kind_concept_id("document", table="source")
             _evt_doc_gcid = resolve_kind_concept_id("transcript", table="document")
-            self.g.query(
+            _evt_res = self.g.query(
                 "MERGE (s:Source {id:$id}) "
                 "ON CREATE SET s.url=$id, s.title=$id, "
                 "              s.sourceKind=coalesce(s.sourceKind, 'document'), "
@@ -7647,12 +7647,25 @@ class _EntityHandlers:
                 "              s.ingestedAt=$iat "
                 "ON MATCH SET s.sourceKind=coalesce(s.sourceKind, 'document'), "
                 "             s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
-                "             s.genreConceptId=coalesce(s.genreConceptId, $gcid), "
-                "             s.ingestedAt=coalesce(s.ingestedAt, $iat)",
+                # Mirror _upsert_document (#5140/#8870): preserve existing non-transcript genre.
+                "             s.genreConceptId=CASE "
+                "                 WHEN s.documentKind IS NOT NULL "
+                "                      AND s.documentKind <> 'transcript' "
+                "                 THEN s.genreConceptId "
+                "                 ELSE coalesce(s.genreConceptId, $gcid) END, "
+                "             s.ingestedAt=coalesce(s.ingestedAt, $iat) "
+                "RETURN s.kindConceptId, s.genreConceptId",
                 params={"id": _evt_doc_id,
                         "kcid": _evt_doc_kcid,
                         "gcid": _evt_doc_gcid,
                         "iat": record_ts if _usable_instant(record_ts) else _now_iso()},
+            ).result_set
+            _evt_eff_kcid = (_evt_res[0][0] if _evt_res else None) or _evt_doc_kcid
+            _evt_eff_gcid = _evt_res[0][1] if _evt_res else None
+            self._sync_entity_kind_concept_edges(
+                "Source", "id", _evt_doc_id,
+                kind_concept_id=_evt_eff_kcid,
+                genre_concept_id=_evt_eff_gcid,
             )
             self.g.query(
                 "MATCH (s:Source {id:$id}), (e:Event {eventId:$eid}) "
@@ -7988,7 +8001,7 @@ class _EntityHandlers:
 
         _conn_sk = sk or "document"
         _conn_kcid = resolve_kind_concept_id(_conn_sk, table="source")
-        self.g.query(
+        _conn_res = self.g.query(
             "MERGE (s:Source {id: $id}) "
             "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.kindConceptId = $kcid, s.title = $url, "
             "    s.canonicalUrl = $cu, s.urlAliases = [$raw_url], "
@@ -8003,10 +8016,18 @@ class _EntityHandlers:
             "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
             "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN s.urlAliases "
-            "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END",
+            "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
+            "RETURN s.kindConceptId, s.genreConceptId",
             params={"id": sid, "url": key, "raw_url": _src.alias,
                     "cu": canonical,
                     "sk": _conn_sk, "kcid": _conn_kcid, "now": _now_iso()},
+        ).result_set
+        _conn_eff_kcid = (_conn_res[0][0] if _conn_res else None) or _conn_kcid
+        _conn_eff_gcid = _conn_res[0][1] if _conn_res else None
+        self._sync_entity_kind_concept_edges(
+            "Source", "id", sid,
+            kind_concept_id=_conn_eff_kcid,
+            genre_concept_id=_conn_eff_gcid,
         )
         # #5214: the connector content version — see the docstring. `ch` is
         # `''` for a container-level fallback key (no per-item identity → no
@@ -8863,9 +8884,9 @@ class _EntityHandlers:
             return 0
         validate_rel_type(rel_type)
         cypher = (
-            f"MATCH (e:{entity_label} {{{id_prop}: $eid}}), (c:Concept {{id: $cid}}) "
-            f"MERGE (e)-[:{rel_type}]->(c) "
-            "RETURN count(e)"
+            f"MATCH (ent:{entity_label} {{{id_prop}: $eid}}), (c:Concept {{id: $cid}}) "
+            f"MERGE (ent)-[:{rel_type}]->(c) "
+            "RETURN count(ent)"
         )
         res = self._exec_skos_cypher(
             self.g, cypher, {"eid": entity_key, "cid": concept_id},

@@ -20,6 +20,7 @@ Supports dual compilation of:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from collections.abc import Iterable, Mapping
@@ -1218,7 +1219,23 @@ def ensure_graph_type_schemes_seeded(
             if not (ent_rows and ent_rows[0] and int(ent_rows[0][0] or 0) > 0):
                 return 0
     summary = seed_type_schemes_to_store(projection=projection)
+    with contextlib.suppress(Exception):
+        projection._type_schemes_seeded = True
     return int(summary.get("applied", 0))
+
+
+def mark_record_type_schemes_seeded(
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+    cache_key: str = "",
+) -> None:
+    """Record a tenant as seeded AFTER its Postgres transaction commits."""
+    if not cache_key:
+        return
+    key = (cache_key, org_id, graph_id)
+    with _RECORD_SEED_LOCK:
+        _SEEDED_RECORD_TENANTS.add(key)
 
 
 def ensure_record_type_schemes_seeded(
@@ -1227,6 +1244,7 @@ def ensure_record_type_schemes_seeded(
     org_id: str = "",
     graph_id: str = "",
     cache_key: str = "",
+    defer_mark: bool = False,
 ) -> dict[str, int] | None:
     """Seed Postgres SKOS Type Schemes + backfill ``HAS_KIND``/``HAS_GENRE`` once per tenant."""
     if record_conn is None:
@@ -1241,7 +1259,8 @@ def ensure_record_type_schemes_seeded(
             graph_id=graph_id,
             backfill_relations=True,
         )
-        _SEEDED_RECORD_TENANTS.add(key)
+        if not defer_mark:
+            _SEEDED_RECORD_TENANTS.add(key)
         return summary
 
 

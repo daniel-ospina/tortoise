@@ -244,8 +244,16 @@ _EPISTEMIC_EDGE_TYPES = ("IMPL", "NAND")
 #: containment (kept), one to an operator is that operator's typed edge (owned
 #: by the epistemic leg). `mitigated_by` (a mitigation Point attached to an
 #: operator bridge, §3.9) reaches a non-operator peer and is likewise structural.
+_SKOS_TAXONOMY_WHERE = (
+    "AND type(r) <> 'HAS_KIND' AND type(r) <> 'HAS_GENRE' "
+    "AND type(r) <> 'BROADER' AND type(r) <> 'RELATED' "
+    "AND type(r) <> 'EXACT_MATCH' "
+    "AND NOT m:Concept AND NOT m:ConceptScheme "
+)
+
 _STRUCTURAL_ONLY_WHERE = (
     "AND type(r) <> 'IMPL' AND type(r) <> 'NAND' "
+    "AND type(r) <> 'TAGGED' "
     "AND (m.is_operator IS NULL OR m.is_operator = false) "
     "AND m.op_type IS NULL "
 )
@@ -267,7 +275,7 @@ def _hop_query(label: str, key: str = "id", *,
     # records in `visited` and binds on the next hop. A node carrying NONE of
     # the three still coalesces to NULL and is skipped — unchanged, and
     # deliberate: it has no public identity any read path could address.
-    structural = _STRUCTURAL_ONLY_WHERE if structural_only else ""
+    structural = (_SKOS_TAXONOMY_WHERE + _STRUCTURAL_ONLY_WHERE) if structural_only else _SKOS_TAXONOMY_WHERE
     return (
         f"MATCH (n:{label} {{{key}:$eid}})-[r]->(m) "
         f"WHERE NOT coalesce(m.id, m.url, m.eventId) IN $visited "

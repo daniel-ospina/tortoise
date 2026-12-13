@@ -141,8 +141,8 @@ domains:
     cypher_template: >-
       MATCH (p)
       WHERE (p:Point OR p:Object)
-        AND (p.pointKind IN ['workflow', 'requirement', 'policy', 'concept', 'issue', 'useCase', 'jobToBeDone', 'userJourney', 'valueProposition', 'product-strategy:workflow', 'product-strategy:useCase', 'product-strategy:jobToBeDone', 'product-strategy:userJourney', 'product-strategy:valueProposition', 'product-strategy:requirement', 'dev:requirement', 'core:workflow']
-             OR p.objectKind IN ['requirement', 'product-strategy:requirement', 'dev:requirement', 'useCase', 'product-strategy:useCase', 'jobToBeDone', 'product-strategy:jobToBeDone', 'userJourney', 'product-strategy:userJourney', 'valueProposition', 'product-strategy:valueProposition', 'workflow', 'core:workflow'])
+        AND (p.pointKind IN ['workflow', 'requirement', 'policy', 'concept', 'issue', 'useCase', 'jobToBeDone', 'userJourney', 'valueProposition', 'product-strategy:workflow', 'product-strategy:useCase', 'product-strategy:jobToBeDone', 'product-strategy:userJourney', 'product-strategy:valueProposition', 'product-strategy:requirement', 'dev:requirement', 'core:workflow', 'venture:condition']
+             OR p.objectKind IN ['requirement', 'product-strategy:requirement', 'dev:requirement', 'venture:condition', 'useCase', 'product-strategy:useCase', 'jobToBeDone', 'product-strategy:jobToBeDone', 'userJourney', 'product-strategy:userJourney', 'valueProposition', 'product-strategy:valueProposition', 'workflow', 'core:workflow'])
       RETURN p ORDER BY p.createdAt DESC LIMIT 50
     relationship_types:
       - composedOf

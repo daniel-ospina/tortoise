@@ -146,7 +146,7 @@ class FakeCursor:
     # `test-record-postgres` legs of #9558 / #10620 / #9664). `__exit__` closes
     # where the double models a cursor that can close (`ScriptedCursor`), which
     # is the driver's own behaviour; the base class has no `close()` and no-ops.
-    def __enter__(self) -> "FakeCursor":
+    def __enter__(self) -> FakeCursor:
         return self
 
     def __exit__(self, *exc_info: Any) -> bool:

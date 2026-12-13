@@ -2165,6 +2165,7 @@ class RecordWriter:
         position: bool = True,
         allocate: bool = False,
         carried_positions: bool = False,
+        defer_seed_mark: bool = False,
     ) -> RecordWrite:
         """Apply `records` to the record, on a transaction the CALLER owns.
 
@@ -2316,9 +2317,10 @@ class RecordWriter:
                 try:
                     ensure_record_type_schemes_seeded(
                         target, org_id=org_id, graph_id=graph_id, cache_key=dsn,
+                        defer_mark=defer_seed_mark,
                     )
-                except Exception as seed_exc:  # noqa: BLE001 - provisioning is
-                    # best-effort; the write below is what this call is FOR.
+                except Exception as seed_exc:
+                    # Provisioning is best-effort; the write below is what this call is FOR.
                     _logger.warning(
                         "SKOS Type Scheme seeding did not run for %s/%s (%s: %s) "
                         "— the record write proceeds, and the vocabulary is "
@@ -2539,6 +2541,7 @@ def write_records(
     allocate: bool = False,
     writer: RecordWriter | None = None,
     carried_positions: bool = False,
+    defer_seed_mark: bool = False,
 ) -> RecordWrite:
     """One-call form of :meth:`RecordWriter.write` — the chokepoint's entry point.
 
@@ -2557,6 +2560,7 @@ def write_records(
         records, org_id=org_id, graph_id=graph_id, first_seq=first_seq,
         conn=conn, position=position, allocate=allocate,
         carried_positions=carried_positions,
+        defer_seed_mark=defer_seed_mark,
     )
 
 
@@ -4161,6 +4165,7 @@ def _write_records_with_retry(
     first_seq: int,
     allocate: bool,
     lost: bool,
+    defer_seed_mark: bool = False,
 ) -> Any:
     """One record, written with a BOUNDED retry of an aborted transaction (#14860).
 
@@ -4196,7 +4201,8 @@ def _write_records_with_retry(
         try:
             write = write_records(
                 [record], org_id=org_id, graph_id=graph_id,
-                position=position, first_seq=first_seq, allocate=allocate)
+                position=position, first_seq=first_seq, allocate=allocate,
+                defer_seed_mark=defer_seed_mark)
         except Exception as exc:
             reason = _retryable_cause(exc)
             if reason is None or attempt >= LIVE_WRITE_MAX_ATTEMPTS:
@@ -4651,7 +4657,7 @@ def write_live_record(record: Mapping[str, Any], *,
             position=True if allocate else seq is not None,
             first_seq=(1 if allocate
                        else (seq if seq is not None else 1)),
-            allocate=allocate, lost=journal_skipped)
+            allocate=allocate, lost=journal_skipped, defer_seed_mark=True)
         _close_live_breaker()
         connection = write.connection
         # ⛔ THE CUTOVER INVARIANT (#12894): while BOTH allocators exist they must
@@ -4849,6 +4855,11 @@ def write_live_record(record: Mapping[str, Any], *,
                 return _refused("write_failed", seq)
         if connection is not None:
             connection.commit()
+            from .skos_type_seeder import mark_record_type_schemes_seeded
+
+            mark_record_type_schemes_seeded(
+                org_id=org_id, graph_id=graph_id, cache_key=record_dsn() or "",
+            )
             # AFTER the commit, and only when the seam's OWN connection
             # committed: this is the record's positive channel (#9548). Every
             # other record counter is a failure/decline channel, so without

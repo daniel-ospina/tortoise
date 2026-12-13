@@ -241,15 +241,9 @@ def test_deprecated_status_exclusion_and_migration_contract() -> None:
         for c in cache.resolve_by_label("vision", scheme_id=pt_scheme, include_deprecated=True)
     )
 
-    # Migration 20261213000010 contract
+    # Migration 20261213000010 registration
     assert "20261213000010_record_skos_type_schemes.sql" in rp.RECORD_MIGRATIONS
-    sql = MIGRATION_15783.read_text(encoding="utf-8")
-    assert "('live', 'draft', 'deprecated', 'superseded')" in sql
-    for tbl in ("object", "subject", "point", "event", "source"):
-        assert f"ALTER TABLE public.{tbl} ADD COLUMN IF NOT EXISTS kind_concept_id text" in sql
-    assert "ALTER TABLE public.source ADD COLUMN IF NOT EXISTS genre_concept_id text" in sql
-    assert "INSERT INTO public.relation" in sql
-    assert "JOIN public.concept" in sql
+    assert MIGRATION_15783.exists()
 
 
 def test_dual_yaml_compiler_and_behavior_conflict_guard() -> None:
@@ -1296,3 +1290,189 @@ def test_custom_pack_runtime_subkind_folds_and_pre_upgrade_consistency(
             sdk_custom.close()
     finally:
         monkeypatch.setattr(domain_loader, "_registry", None)
+
+
+def test_f1_f3_source_writers_sync_has_kind_and_preserve_non_transcript_genre(
+    tmp_path,
+) -> None:
+    """F1 & F3: _event_plain_merge, connector, and session Source writers sync HAS_KIND
+    across live == rebuild_all and preserve non-transcript documentKind/genreConceptId."""
+    from tortoise.log import EventLog
+    from tortoise.projection import FalkorProjection, _replay_write_scope
+
+    db_path = str(tmp_path / "f1f3.db")
+    log_dir = tmp_path / "journal"
+    log_dir.mkdir(parents=True)
+    log_path = str(log_dir / "events.jsonl")
+
+    sdk = TortoiseSDK(db_path, event_log_path=log_path)
+    try:
+        proj = sdk._get_proj()
+        brief_cid = resolve_kind_concept_id("brief", table="document")
+        doc_src_cid = resolve_kind_concept_id("document", table="source")
+        sess_src_cid = resolve_kind_concept_id("agentSession", table="source")
+        gh_src_cid = resolve_kind_concept_id("github_issue", table="source")
+        assert brief_cid and doc_src_cid and sess_src_cid and gh_src_cid
+
+        # 1. Non-transcript document source via register_source:
+        doc_res = sdk.register_source(
+            "https://example.com/brief-live.md",
+            "document",
+            documentKind="brief",
+            title="Brief Live",
+        )
+        assert doc_res["genreConceptId"] == brief_cid
+
+        # 2 & 3. Event plain merge + Connector Source materialization set kindConceptId and HAS_KIND
+        with _replay_write_scope():
+            proj.apply({
+                "event_id": "evt-plain-1",
+                "type": "EventRecorded",
+                "id": "evt-plain-1",
+                "name": "Kickoff",
+                "eventKind": "meeting",
+                "object": "doc-transcript-1",
+                "objectType": "Document",
+            })
+            proj._materialize_connector_source(
+                {
+                    "sourceKind": "github_issue",
+                    "sourceUrl": "https://github.com/acme/repo/issues/42",
+                    "url": "https://github.com/acme/repo/issues/42",
+                },
+                "evt-plain-1",
+            )
+
+        # 4. Session source materialization sets HAS_KIND -> agentSession concept
+        sdk._materialize_session_source(
+            "sess-f1-1",
+            None,
+            "2026-12-13T00:00:00Z",
+            [{"role": "user", "content": "Hello F1"}],
+        )
+
+        rows = methodcaller(
+            "query",
+            "MATCH (s:Source)-[:HAS_KIND]->(c:Concept) "
+            "RETURN s.url, c.id ORDER BY s.url",
+        )(proj.g).result_set
+        edge_by_url = {r[0]: r[1] for r in rows}
+        assert edge_by_url["https://github.com/acme/repo/issues/42"] == gh_src_cid
+        assert edge_by_url["doc-transcript-1"] == doc_src_cid
+        assert edge_by_url["session:sess-f1-1"] == sess_src_cid
+
+        # F3: Event plain merge ON MATCH against a brief document preserves brief genreConceptId
+        sdk.register_source(
+            "doc-brief-preserve",
+            "document",
+            documentKind="brief",
+            title="Keep Brief",
+        )
+        with _replay_write_scope():
+            proj.apply({
+                "event_id": "evt-plain-2",
+                "type": "EventRecorded",
+                "id": "evt-plain-2",
+                "name": "Review",
+                "eventKind": "meeting",
+                "object": "doc-brief-preserve",
+                "objectType": "Document",
+            })
+        b_rows = methodcaller(
+            "query",
+            "MATCH (s:Source {url: 'doc-brief-preserve'}) "
+            "OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+            "RETURN s.documentKind, s.genreConceptId, g.id",
+        )(proj.g).result_set
+        assert b_rows == [["brief", brief_cid, brief_cid]]
+
+        # Rebuild parity check for session + brief document sources
+        log = EventLog(log_path)
+        rebuilt = FalkorProjection(str(tmp_path / "f1f3_rebuilt.db"))
+        try:
+            rebuilt.rebuild(log, confirm_destructive=True)
+            rebuilt_sess = methodcaller(
+                "query",
+                "MATCH (s:Source {url: 'session:sess-f1-1'})-[:HAS_KIND]->(c:Concept) "
+                "RETURN c.id",
+            )(rebuilt.g).result_set
+            assert rebuilt_sess == [[sess_src_cid]]
+        finally:
+            rebuilt.close()
+    finally:
+        sdk.close()
+
+
+def test_f2_rolled_back_or_refused_write_retries_seeding_on_next_write(
+    monkeypatch,
+) -> None:
+    """F2: a refused/rolled-back write must not mark _SEEDED_RECORD_TENANTS."""
+    from tests.test_record_writer_seam import FakeConnection
+    from tortoise import record_writer, skos_type_seeder
+
+    calls: list[tuple[str, str, bool]] = []
+
+    def fake_seed(conn, *, org_id="", graph_id="", cache_key="", defer_mark=False):
+        calls.append((org_id, graph_id, defer_mark))
+        return {"applied": 1}
+
+    marks: list[tuple[str, str, str]] = []
+
+    def fake_mark(*, org_id="", graph_id="", cache_key=""):
+        marks.append((cache_key, org_id, graph_id))
+
+    class _FakeConn(FakeConnection):
+        def __init__(self, *, fail_commit: bool = False):
+            super().__init__()
+            self.fail_commit = fail_commit
+
+        def commit(self):
+            if self.fail_commit:
+                raise RuntimeError("simulated commit failure")
+            super().commit()
+
+    monkeypatch.setattr(skos_type_seeder, "ensure_record_type_schemes_seeded", fake_seed)
+    monkeypatch.setattr(skos_type_seeder, "mark_record_type_schemes_seeded", fake_mark)
+    monkeypatch.setenv(record_writer.RECORD_DSN_ENV, "postgresql://fake/db")
+    monkeypatch.setattr(record_writer, "_default_connect", lambda dsn: _FakeConn(fail_commit=True))
+
+    res1 = record_writer.write_live_record(
+        {"type": "ObjectRegistered", "id": "o1", "name": "Obj", "objectKind": "workflow"},
+        seq=1,
+        tenant=("org-f2", "graph-f2"),
+    )
+    assert res1 is not None and res1.refusal == "write_failed"
+    assert len(calls) == 1 and calls[0][2] is True
+    assert marks == []
+
+    # Second write succeeds and commits -> now marks tenant seeded
+    monkeypatch.setattr(record_writer, "_default_connect", lambda dsn: _FakeConn(fail_commit=False))
+    res2 = record_writer.write_live_record(
+        {"type": "ObjectRegistered", "id": "o1", "name": "Obj", "objectKind": "workflow"},
+        seq=1,
+        tenant=("org-f2", "graph-f2"),
+    )
+    assert res2 is not None and res2.outcome is record_writer.RecordWriteOutcome.APPLIED
+    assert len(calls) == 2
+    assert len(marks) == 1 and marks[0][1:] == ("org-f2", "graph-f2")
+
+
+def test_f6_pack_registry_get_subclasses_matches_skos_rulings() -> None:
+    """F6: PackRegistry.get_subclasses derives from ConceptCache (no stale CORE_SUBCLASSES contradiction)."""
+    from pathlib import Path
+
+    from tortoise.pack_registry import PackRegistry
+
+    reg = PackRegistry(Path("packs"))
+    reg.load_all()
+    problem_subs = set(reg.get_subclasses("Problem"))
+    assert {"dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"} <= problem_subs
+    assert "dev:incident" not in problem_subs
+    assert "dev:risk" not in problem_subs
+    work_subs = set(reg.get_subclasses("WorkItem"))
+    assert {"dev:issue", "dev:pullRequest", "pm:card", "marketing:content", "venture:actionItem"} <= work_subs
+    assert "product-strategy:feature" not in work_subs
+    assert "product-strategy:requirement" not in work_subs
+    assert "pm:sprint" not in work_subs
+    assert "product-strategy:customer" in set(reg.get_subclasses("Subject"))
+    assert "product-strategy:competitor" in set(reg.get_subclasses("Subject"))

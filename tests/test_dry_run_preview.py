@@ -97,7 +97,9 @@ def _point_props(sdk: TortoiseSDK, point_id: str) -> dict | None:
 def _edge_keys_at(sdk: TortoiseSDK, point_id: str) -> set:
     """Identity of every edge incident to the point, excluding CORRECTS."""
     rows = sdk._get_proj().g.query(
-        "MATCH (n:Point {id:$n})-[r]-(m) WHERE type(r) <> 'CORRECTS' "
+        "MATCH (n:Point {id:$n})-[r]-(m) "
+        "WHERE type(r) <> 'CORRECTS' "
+        "AND NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
         "RETURN ID(r), type(r), "
         "coalesce(startNode(r).id, startNode(r).eventId, startNode(r).name, startNode(r).url), "
         "coalesce(endNode(r).id, endNode(r).eventId, endNode(r).name, endNode(r).url)",
