@@ -574,7 +574,19 @@ class TestTheInventoryTheScopeCites:
             )
             assert f"core:{kind}" in expanded, f"`core:{kind}` spelling missing from expand_kind('Subject')"
         assert "Subject" in expanded, "INVARIANT (#6146): the argument is always in its own expansion"
-        assert len(expanded) == 12, expanded
+        # The population is DERIVED from §6's subject vocabulary, not frozen as a count. It
+        # read `== 12` from `#11000`'s era, and `#15707` legitimately outgrew it when `agent`
+        # became a Subject kind — the literal has been RED on `main` since, reporting a lawful
+        # ontology addition as a regression of the very leg this pin guards. What the pin must
+        # falsify is a MISSING kind (or a missing `core:` spelling), and that is what it now
+        # compares: drop `core:role` from `SUBJECTS` in memory and this reds.
+        from tortoise.extractor_v2 import SUBJECTS
+        expected = {"Subject", "core:Subject"}
+        for kind in SUBJECTS:                       # the `core:<kind>` §6 rows
+            expected |= {kind, kind.split(":", 1)[1]}
+        assert set(expanded) == expected, (
+            "expand_kind('Subject') is not exactly §6's Subject vocabulary in both spellings — a "
+            f"MISSING kind re-`unbound`s every `toKind: Subject` declaration; measured {expanded}")
 
         # The direction D2 leans on, which #11000 Leg A added: a child carries its parent, transitively.
         issue = registry.expand_kind("dev:issue")
