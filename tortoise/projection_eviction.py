@@ -653,14 +653,25 @@ def _declare_partial_residency(graph: Any) -> None:
 
     ⚠️ THE DECLARED CONSEQUENCE, because it outlives the pass: ``hot_keys=None``
     claims NO key (`ResidencyDeclaration.covers` is False for every key once the
-    marker is PARTIAL and unenumerated), so from this write on every set-read
-    routes to the record instead of the cache until something re-declares
-    coverage. That is the CORRECT direction for #15546 — a miss must fault in,
-    never be served as absent — and it is the plan's declared shape
-    (`hot_keys=None`) rather than an enumeration of survivors: the surviving set
-    is a graph's whole resident population, and writing it into one `:Meta`
-    property would cost more than the reads it saves. A rebuild (`clear_residency`
-    / `rebuild_all`) is what restores COMPLETE coverage.
+    marker is PARTIAL and unenumerated), so from this write on every set-read is
+    MARKED ``not-hot`` and every door that carries a fault-in consumer answers
+    from the record instead of the cache until something re-declares coverage
+    — the record's lexical reader (only when ``TORTOISE_RECORD_TEXT_LEG`` is
+    armed, #15546), the traversal seed (``sdk._fault_in_seed``), and the dense
+    leg's own repair of ids the graph could not describe
+    (``sdk._fault_in_missing``). That is the CORRECT direction for #15546 — a
+    miss must fault in, never be served as absent — and it is the plan's
+    declared shape (`hot_keys=None`) rather than an enumeration of survivors:
+    the surviving set is a graph's whole resident population, and writing it
+    into one `:Meta` property would cost more than the reads it saves.
+
+    ⛔ `residency.clear_residency` is the ONLY reset to COMPLETE coverage, and a
+    rebuild does NOT do it: `rebuild_all` deliberately CARRIES this declaration
+    (the config-preservation registry in `projection/__init__.py`, #7952/§17.2 —
+    `tests/test_rebuild_config_preservation.py::
+    test_rebuild_all_preserves_residency_declaration`). An earlier revision of
+    this docstring named the rebuild as a restore path, which would have sent an
+    operator to a repair that leaves the store PARTIAL.
     """
     try:
         from .residency import (

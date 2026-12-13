@@ -600,7 +600,8 @@ kill_timeout = 30
   # storage cap, the write-path make-room hook ranks by the sanctioned usage
   # signal (`projection_eviction.rank_from_usage_signal`) and evicts cold
   # Postgres-backed nodes; the residency router faults an evicted node back in
-  # from Postgres on read.
+  # from Postgres on the reads that carry a fault-in consumer (see the caveats
+  # below — not every read door does).
   #
   # ⛔ THE TWO ARMED FLAGS DO NOT, ON THEIR OWN, MAKE THE WRITE SUCCEED EVERYWHERE.
   # State the delivered behaviour here, because this comment is what an operator
@@ -629,13 +630,29 @@ kill_timeout = 30
   #
   # ⛔ AND WHAT A *SUCCESSFUL* SWEEP LEAVES BEHIND, because it outlives the pass:
   # `_declare_partial_residency` writes `coverage=partial, hot_keys=None`, so
-  # from that write on every set-read routes to the record instead of the cache,
-  # and only `clear_residency` / `rebuild_all` — a full projection rebuild —
-  # restores COMPLETE coverage. On a partial graph an honestly-empty read is
-  # reported `status: degraded` (`residency.apply_residency`), not `empty`, and
-  # every armed search response carries an additive TOP-LEVEL `residency` field
-  # (`hosted_api.py`: `response["residency"]`). Reversal of the arming itself
-  # is a config revert; reversal of the declaration is the rebuild.
+  # `ResidencyDeclaration.covers()` is False for every key from that write on.
+  # A zero-hit armed read is therefore MARKED `not-hot`, and an honestly-empty
+  # one is reported `status: degraded` (`residency.apply_residency`), not
+  # `empty` — the §17.2 rule that a partial store may never serve a miss as
+  # absence. The marker rides as a TOP-LEVEL `residency` field on the response
+  # (`hosted_api.py`) whenever a verdict was reached.
+  #
+  # ⛔ THE DOOR THAT ROUTES A SET-READ TO THE RECORD IS THE TEXT LEG, not armed
+  # here: `record_lexical.set_read_route` is reached only under
+  # `record_lexical.armed()` (`TORTOISE_RECORD_TEXT_LEG`, above). So on THIS
+  # deployment a swept graph's set-reads are MARKED `not-hot` rather than faulted
+  # in. The traversal seed (`_fault_in_seed`) and the dense leg
+  # (`_fault_in_missing`, which keys on ids the graph could not describe) fault
+  # in through their own doors and do not read the declaration.
+  #
+  # ⛔ AND THERE IS NO OPERATOR PATH BACK TO `complete` TODAY — measure this
+  # before arming, because it prices a sweep: `residency.clear_residency` is the
+  # only reset and has NO production caller (no CLI/MCP verb), while a full
+  # `rebuild_all` deliberately CARRIES the partial declaration (the
+  # config-preservation registry in `projection/__init__.py`, #7952/§17.2 —
+  # `tests/test_rebuild_config_preservation.py`:
+  # `test_rebuild_all_preserves_residency_declaration`). Reversing the ARMED
+  # FLAGS is a config revert; reversing the DECLARATION is not.
   #
   # All five are non-secret versioned config declared `fly-toml-env` in
   # `.github/scripts/fly-managed-secrets.txt` so (a) a Fly secret of any of
