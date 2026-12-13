@@ -1756,7 +1756,10 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # ``graphs`` row, plus a lineage read per ancestor; ``monitoring``'s
             # seam docstring counts up to 8; its OAuth twin is ``to_thread``'d
             # for exactly this reason). Left untouched here — a separate defect,
-            # not a claim of this change.
+            # not a claim of this change — and TRACKED as #16149 (filed by
+            # #16145's review, which is why #10720 closing does not cover it:
+            # #10720 moved the ABUSE hook off the shared executor, while this is
+            # worse — no worker and no bound at all, so it stalls the loop).
             # ⛔ BOUND BEFORE THE ``try`` (#10893 review cycle 8, P3): the
             # ``except`` arm below releases the window by ``_key_id``, so an
             # assignment that happened INSIDE the ``try`` would make that arm

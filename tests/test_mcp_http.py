@@ -4053,7 +4053,18 @@ class TestTheMcpAbuseHookLeavesTheSharedPool:
         from starlette.routing import Mount
 
         app, key, hook_entered, _release = geo_hooked_mcp_app
-        width = min(32, (os.cpu_count() or 1) + 4)
+        # ⛔ MATCH ASYNCIO'S OWN WIDTH, not ``os.cpu_count() + 4``. 3.13+ derives
+        # the default from ``os.process_cpu_count()`` (cpuset-aware) and 3.12
+        # from ``os.cpu_count()``; on a CPUSET-RESTRICTED host the real pool is
+        # SMALLER than a ``cpu_count()`` estimate, so the ``occupied`` barrier
+        # below would never reach this width and the test would RED on a
+        # CORRECT implementation. ``pyproject`` allows >=3.12, so both arms
+        # matter. (The ``getattr`` default is ``None`` so the ``or`` yields the
+        # FUNCTION and the call below is unconditional — defaulting the
+        # ``getattr`` to ``os.cpu_count`` returns an un-called function and
+        # raises TypeError.)
+        width = min(32, ((getattr(os, "process_cpu_count", None)
+                          or os.cpu_count)() or 1) + 4)
         answer: dict = {}
 
         async def _run() -> None:

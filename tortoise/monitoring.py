@@ -4399,8 +4399,8 @@ CONTROL_PLANE_ABUSE_WORKER_NAME = "tortoise-abuse"
 CONTROL_PLANE_ABUSE_WORKERS = 4
 
 #: Hook backlog — the same size as ``telemetry``'s. A refusal here is a real
-#: drop, so it is REPORTED (``log_abuse_hook_refused``, three functions down)
-#: rather than swallowed.
+#: drop, so it is REPORTED (see ``log_abuse_hook_refused`` below) rather
+#: than swallowed.
 CONTROL_PLANE_ABUSE_BACKLOG = 256
 
 #: #3669: a THIRD pool, for the OAuth client-resolution lane. A CIMD fetch is
@@ -5469,14 +5469,25 @@ ABUSE_HOOK_OFFLOAD_TIMEOUT_S = 1.0
 #: against per-drop alert amplification (``operator_alert._log_shed``), so the
 #: line is shed-logged: one per window is enough to see it.
 ABUSE_REFUSED_LOG_INTERVAL_S = 60.0
-#: ``None`` = never logged (NOT ``0.0`` — ``time.monotonic()``'s reference point
-#: is undefined, so a fresh-boot clock would suppress every line).
-_LAST_ABUSE_REFUSED_LOG: float | None = None
+#: The floor is shed PER ``op`` — per SURFACE, not per process (#10720). A
+#: single process-global clock let whichever surface refused FIRST open the
+#: window and swallow the other surface's refusal for the next 60 s, which is
+#: exactly the attribution the ``op`` label exists to provide: with one clock, a
+#: saturated pool refuses ``/mcp`` and REST in the same instant and only ONE of
+#: them is ever named. Keyed by ``op``, each surface gets its own line per
+#: window, and the rule that matters (one line per window, never one per
+#: request — #4456/#10618) is unchanged.
+#:
+#: An absent (or non-positive-age) entry = never logged. ``time.monotonic()``'s
+#: reference point is undefined, so a fresh-boot clock must not suppress.
+#: Bounded by the closed set of ``op`` labels the hooks emit (a handful);
+#: entries older than the window are pruned on write.
+_LAST_ABUSE_REFUSED_LOG: dict[str, float] = {}
 _ABUSE_REFUSED_LOG_LOCK = threading.Lock()
 
 
 def log_abuse_hook_refused(op: str) -> None:
-    """The rate-limited ERROR floor for a REFUSED abuse hook.
+    """The rate-limited ERROR floor for a REFUSED abuse hook, shed per ``op``.
 
     Without it a refused submission is indistinguishable from routine
     best-effort telemetry noise — a WARNING at most, and
@@ -5484,22 +5495,30 @@ def log_abuse_hook_refused(op: str) -> None:
     outcome, neither of which says an abuse record was LOST for a request the
     caller got a 200 for. Never raises (a reporting path must not become the
     failure it reports).
+
+    ⛔ The window is PER ``op`` (#10720): REST and ``/mcp`` share the ``abuse``
+    pool, so a shared clock would let the first surface to refuse silence the
+    other's line — and a saturated pool refuses both at once. See
+    ``_LAST_ABUSE_REFUSED_LOG``.
     """
-    global _LAST_ABUSE_REFUSED_LOG
     with contextlib.suppress(Exception):
         now = time.monotonic()
         with _ABUSE_REFUSED_LOG_LOCK:
-            if (_LAST_ABUSE_REFUSED_LOG is not None
-                    and now - _LAST_ABUSE_REFUSED_LOG
-                    < ABUSE_REFUSED_LOG_INTERVAL_S):
+            last = _LAST_ABUSE_REFUSED_LOG.get(op)
+            if last is not None and now - last < ABUSE_REFUSED_LOG_INTERVAL_S:
                 return
-            _LAST_ABUSE_REFUSED_LOG = now
+            _LAST_ABUSE_REFUSED_LOG[op] = now
+            # Bounded memory: drop the entries whose window has already elapsed
+            # (they would log again anyway, so keeping them buys nothing).
+            for stale in [k for k, ts in _LAST_ABUSE_REFUSED_LOG.items()
+                          if now - ts >= ABUSE_REFUSED_LOG_INTERVAL_S]:
+                _LAST_ABUSE_REFUSED_LOG.pop(stale, None)
         logger.error(
             "ABUSE_OFFLOAD_REFUSED: %s was REFUSED by the control-plane "
             "offload seam — the abuse/activation record for this request was "
             "DROPPED (the abuse pool's backlog is full), so velocity "
             "accounting is missing a request it served. One line per %.0fs "
-            "window.",
+            "window per op.",
             op, ABUSE_REFUSED_LOG_INTERVAL_S)
 
 

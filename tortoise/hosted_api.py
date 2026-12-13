@@ -13285,10 +13285,10 @@ def _suspended_detail() -> dict:
 # rather than riding ``telemetry``: that pool also carries the UNRECOVERABLE
 # ``billing_notify`` (its ``WebhookEvent`` marker is already committed, so a
 # refused submission is a notification lost for good), and ``check_new_country``
-# holds a PROCESS-GLOBAL lock across a PostgREST round trip, so a cold geo cache
-# — the first request after every restart — could have offered that stall the
-# capacity a billing notify needs. On their own pool the hooks can only ever
-# starve themselves.
+# does a PostgREST round trip on a cold geo cache (its lookup USED to span a
+# PROCESS-GLOBAL lock — fixed in #10720), so a cold geo stall could have offered
+# that round trip the capacity a billing notify needs. On their own pool the
+# hooks can only ever starve themselves.
 #
 # Delivery is PRESERVED, not traded: ``cancel_on_timeout=False`` (#4456) makes
 # the bound abandon only the AWAIT, so a submission still QUEUED when the bound

@@ -2766,7 +2766,7 @@ class TestPerRequestHooksLeaveTheSharedPool:
                                                refused=False)
 
         monkeypatch.setattr(mon, "run_control_plane_call", _bound_miss)
-        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", None)
+        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", {})
         with caplog.at_level(logging.DEBUG):
             asyncio.run(mon.run_abuse_hook_off_loop(lambda: None,
                                                     op="abuse.post_auth"))
@@ -2796,7 +2796,7 @@ class TestPerRequestHooksLeaveTheSharedPool:
             raise mon.ControlPlaneOffloadError("hook refused", refused=True)
 
         monkeypatch.setattr(mon, "run_control_plane_call", _refuse)
-        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", None)
+        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", {})
         with caplog.at_level(logging.ERROR, logger="tortoise.monitoring"):
             asyncio.run(mon.run_abuse_hook_off_loop(lambda: None,
                                                     op="abuse.post_auth"))
@@ -2810,21 +2810,33 @@ class TestPerRequestHooksLeaveTheSharedPool:
     def test_the_refusal_line_is_shed_logged(self, monkeypatch, caplog):
         """#10618: one line per window, not one per request — a saturation of the
         ``abuse`` pool refuses a hook per request for EVERY tenant (the ``operator_alert._log_shed`` rule the #4456
-        billing floor already follows)."""
+        billing floor already follows).
+
+        #10720: the window is PER ``op`` — per surface — so a REST refusal can
+        no longer swallow the ``/mcp`` line. The shed property that matters is
+        unchanged: two refusals for ONE op inside the window emit one line.
+        """
         import logging
 
         import tortoise.monitoring as mon
 
-        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", None)
+        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", {})
         with caplog.at_level(logging.ERROR, logger="tortoise.monitoring"):
             mon.log_abuse_hook_refused("abuse.post_auth")
             mon.log_abuse_hook_refused("abuse.post_auth")
             mon.log_abuse_hook_refused("abuse.record_points")
-        hits = [r for r in caplog.records
+            mon.log_abuse_hook_refused("abuse.mcp_post_auth")
+        hits = [r.getMessage() for r in caplog.records
                 if "ABUSE_OFFLOAD_REFUSED" in r.getMessage()]
-        assert len(hits) == 1, (
-            f"the refusal floor must shed within its window; got {len(hits)} "
-            f"lines (#10618)")
+        assert len(hits) == 3, (
+            "the refusal floor must shed WITHIN an op's window but not ACROSS "
+            "ops: 2 same-op calls -> 1 line, and each other surface still "
+            f"names itself; got {len(hits)} lines: {hits} (#10720)")
+        for op in ("abuse.post_auth", "abuse.record_points",
+                   "abuse.mcp_post_auth"):
+            assert any(op in line for line in hits), (
+                f"no ABUSE_OFFLOAD_REFUSED line named {op!r} — a surface whose "
+                f"record was dropped is unattributable; got {hits}")
 
 
 # ── #10618 cycle-4: the pool must be QUIESCED between tests ─────────────────
