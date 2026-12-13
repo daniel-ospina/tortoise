@@ -31,7 +31,6 @@ import re
 import threading
 import time
 import unicodedata
-import uuid
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Hashable
 from concurrent.futures import ThreadPoolExecutor
@@ -264,7 +263,6 @@ from tortoise.sdk import (
     _capture_gate_window,  # #4897: strip synthetic markers before the empty/blank gate
     _capture_minted_ids,  # W5 Phase D (#2104): provenance-stamp gate (minted only)
     _capture_redaction_warning,  # #4911: the shared "a secret was redacted" receipt warning
-    _capture_resp_error_split,  # #2335 WI-2: customer error contract (headline/diagnostics)
     _capture_stamp_targets,  # #9350: the ids a guarded provenance stamp WOULD write
     _capture_turn_embeddings,  # #4194: batched local-embedder call for stored turn Points
     _capture_turn_id,  # #3551: the ONE offset-aware turn-id derivation
@@ -342,8 +340,14 @@ def _error_ref() -> str:
     line carries the SAME id beside the full text, so a report quoting it can
     be matched to the failure it describes. ``err_`` so an id pasted into a
     support ticket reads as a server-side reference, not a key or graph id.
+
+    #16026: the allocator lives in ``tortoise.hosted_errors`` now — the hosted
+    boundary owns it, so every surface (REST, hosted MCP, async jobs) mints ids
+    of ONE shape. This stays as the local name its ~20 call sites already use.
     """
-    return "err_" + uuid.uuid4().hex[:12]
+    from tortoise.hosted_errors import error_ref as _hosted_error_ref
+
+    return _hosted_error_ref()
 
 
 # Embedded-fallback keep-alive: one anchored SDK per namespace (the FIRST
@@ -14794,8 +14798,9 @@ def _capture_control_plane_unavailable() -> HTTPException:
 
     ⛔ That is a fact about THIS message, not a house rule — do not generalise it.
     Two existing strings in the same per-harness last-error slot keep an em dash
-    of their own: ``_capture_outcome_last_error``'s "session stored, extraction
-    failed — …" and the unexpected-500 arm's "internal capture error — …". They
+    of their own: ``hosted_errors.hosted_capture_last_error``'s "session stored,
+    extraction failed — …" and the unexpected-500 arm's "internal capture error —
+    …". They
     are deliberate and render as two separators on purpose; do NOT "fix" them to
     match this one.
     """
@@ -20143,7 +20148,12 @@ async def get_batch(batch_id: str,
     # customer-facing field that reports someone else's work is a leak of
     # activity at best and a false "nothing is running" at worst (review, NB9).
     body["worker"] = {"ceiling": _BATCH_WORKER.ceiling}
-    return body
+    # #16026: every item `reason` passes the hosted boundary — the runner records
+    # the indexer's/driver's own message there, and this is the surface a customer
+    # polls. Curated, actionable reasons pass through unchanged.
+    from tortoise.hosted_errors import sanitize_hosted_batch_body
+
+    return sanitize_hosted_batch_body(org["org_id"], batch_id, body)
 
 
 @app.post("/v1/batches/{batch_id}/cancel")
@@ -20175,6 +20185,12 @@ async def cancel_batch(batch_id: str,
         _logger.exception("batch cancel failed (batch %s)", batch_id)
         raise HTTPException(status_code=503, detail="Batch could not be stopped")  # noqa: B904
     body = _batch_ingest.status_body(batch, items)
+    # #16026: same boundary as the GET — the cancel response is a status payload
+    # too, and an item's reason crosses it exactly the same way (#16026 review
+    # cycle 2: the second door was missed by cycle 1).
+    from tortoise.hosted_errors import sanitize_hosted_batch_body
+
+    body = sanitize_hosted_batch_body(org["org_id"], batch_id, body)
     # ⛔ THE COPY MUST AGREE WITH THE PAYLOAD (#14415 review round 2, NB5). It
     # used to be set unconditionally, so cancelling a batch that had already
     # settled returned `status: completed`, an empty `cancelled_at` — beside the
@@ -24326,19 +24342,27 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                 logging.getLogger("tortoise.api").exception(
                     "capture last-error state write failed (non-fatal)")
         raise
-    except Exception:
+    except Exception as e:
         # Review PR #1827: an unexpected 500 inside the impl must not leave a
         # STALE last-error on the dashboard — record a generic detail, then
         # re-raise (never swallow).
-        logging.getLogger("tortoise.api").exception(
-            "session capture failed (unexpected error)")
+        # #16026: the exception's own text never reaches the dashboard sub-line
+        # (it is a public surface): it goes to the log/Sentry with a ref, and the
+        # customer gets the ref to quote.
+        from tortoise.hosted_errors import record_hosted_fault
+
+        _ref = record_hosted_fault(
+            surface="session_capture_unexpected", raw=e,
+            org_id=org.get("org_id"), session_id=body.session_id,
+            exc_info=True)
         try:
             _record_capture_last_error(
                 org["org_id"],
                 _observed_capture_harness(
                     org, body.harness,
                     await _stored_session_harness(org, body.session_id)),
-                "internal capture error — see server logs")
+                f"internal capture error ({_ref}) — quote this reference if "
+                f"you report this")
         except Exception:
             logging.getLogger("tortoise.api").exception(
                 "capture last-error state write failed (non-fatal)")
@@ -25002,7 +25026,19 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 lambda: count_org_usage(org["org_id"], "points", sdk=sdk),
                 op="count_org_usage")
         except QuotaCheckError as e:
-            raise HTTPException(status_code=500, detail=f"Quota check failed: {e}")  # noqa: B904
+            # #16026: a quota-COUNT failure is a server-side fault — the
+            # exception's own text can name the store, the query or the plan
+            # table. Fail closed with a ref the customer can quote; the text
+            # goes to the log/Sentry beside it.
+            from tortoise.hosted_errors import record_hosted_fault
+
+            _ref = record_hosted_fault(
+                surface="capture_quota_check", raw=e,
+                org_id=org.get("org_id"), session_id=body.session_id)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Quota check failed ({_ref}). Quote the reference if "
+                       f"you report this.") from e
         max_points = org.get("max_points")
         if max_points is None:
             # #1859 P3-2 review (P4): the dict builders now guarantee
@@ -25100,8 +25136,16 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             raise HTTPException(
                 status_code=402, detail=quota_refusal_payload(e)) from None
         except QuotaCheckError as e:
+            # #16026: same fail-closed shape as the points-count gate above.
+            from tortoise.hosted_errors import record_hosted_fault
+
+            _ref = record_hosted_fault(
+                surface="capture_cohort_cost_gate", raw=e,
+                org_id=org.get("org_id"), session_id=body.session_id)
             raise HTTPException(
-                status_code=500, detail=f"Quota check failed: {e}") from None
+                status_code=500,
+                detail=f"Quota check failed ({_ref}). Quote the reference if "
+                       f"you report this.") from None
 
     # ⚠️ #10133 — the SAME VACUOUS PROXY the commit lane lost in #4051: since
     # #4010 every resolver supplies `max_sessions: None`, so the COUNTING half
@@ -25818,7 +25862,20 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # 503 (mirrors the v2 branch below; belt-and-braces so an
                 # inner/outer drift never 500s, #1468). A keyless request never
                 # reaches here — it skips extraction entirely (#3892).
-                raise HTTPException(status_code=503, detail=str(e)) from e
+                # #16026: the ValueError's own text is the ADAPTER's provider
+                # message — it names DEEPSEEK_API_KEY / OPENROUTER_API_KEY and
+                # the switch that drifted, i.e. a server-config fact, not
+                # anything the tenant can act on. Fail closed with a ref.
+                from tortoise.hosted_errors import record_hosted_fault
+
+                _ref = record_hosted_fault(
+                    surface="capture_extract_m2", raw=e,
+                    org_id=org.get("org_id"), session_id=body.session_id)
+                raise HTTPException(
+                    status_code=503,
+                    detail=("Extraction service is temporarily unavailable "
+                            f"({_ref}). Please retry shortly or quote this "
+                            "reference if you report this.")) from e
         else:
             if state is not None:
                 state["attempted"] = True
@@ -25897,7 +25954,19 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     slot, sdk._extract_session_v2,
                     extraction, session_id, now, master=tenant_master)
             except ValueError as e:
-                raise HTTPException(status_code=503, detail=str(e)) from e
+                # #16026: fail closed (see the M2 twin above) — this ValueError
+                # is the extractor adapter's provider-gate drift, whose text
+                # names server-side key/switch state.
+                from tortoise.hosted_errors import record_hosted_fault
+
+                _ref = record_hosted_fault(
+                    surface="capture_extract_v2", raw=e,
+                    org_id=org.get("org_id"), session_id=body.session_id)
+                raise HTTPException(
+                    status_code=503,
+                    detail=("Extraction service is temporarily unavailable "
+                            f"({_ref}). Please retry shortly or quote this "
+                            "reference if you report this.")) from e
 
         # The lane's RESULT, handed to the report half. A dict rather than a
         # tuple because the three names are read by name everywhere below and a
@@ -25941,31 +26010,35 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # additive warnings are collected separately and folded into the same
         # fail-closed surface (never a silent drop).
         extraction_warnings.extend(_capture_source_warnings)
-        if not session_existed or retry_failed_capture:
-            # #2444: partial-extraction failures are the product's live error surface —
-            # surface them to Sentry (when enabled) with org/session context so an
-            # agent (or the inbound intake) can act on recurring signatures.
-            if extraction_errors:
-                try:
-                    from tortoise.sentry import capture_message as _sentry_msg
+        # #16026: the hosted boundary for this capture's errors. Computed ONCE
+        # here, from the raw list the extraction produced, because every consumer
+        # below (the receipt, the per-harness dashboard sub-line) must read the
+        # SAME sanitized answer — two independent sanitizations would let the
+        # receipt and the status line disagree about one fault. The raw text goes
+        # to the log/Sentry with the ref; the customer sees curated headlines, a
+        # ref, and `diagnostics: []`.
+        from tortoise.hosted_errors import (
+            hosted_capture_last_error,
+            sanitize_hosted_capture_errors,
+            sanitize_hosted_capture_warnings,
+        )
 
-                    _sentry_msg(
-                        f"capture extraction errors: {len(extraction_errors)} on session",
-                        level="warning",
-                        tags={
-                            "org_id": str(org.get("org_id", "")),
-                            "session_id": str(session_id or ""),
-                            "error_count": str(len(extraction_errors)),
-                        },
-                    )
-                except Exception:  # noqa: BLE001, RUF100 — capture must never break the API
-                    pass
-            # #2031 review: surface the tenant-vocab degradation as an additive
-            # capture warning (set by the v2 branch's fail-open path) — the
-            # default vocabulary produces no minted kinds to flag, so a log line
-            # alone would leave the degradation response-invisible.
-            if tenant_vocab_warning:
-                extraction_warnings.append(tenant_vocab_warning)
+        safe_errors, _safe_diagnostics, capture_error_ref = (
+            sanitize_hosted_capture_errors(
+                extraction_errors, org_id=org.get("org_id"),
+                session_id=session_id))
+        # #2444: partial-extraction failures are the product's live error
+        # surface. They reach Sentry (when enabled) from
+        # `sanitize_hosted_capture_errors` above — now WITH the raw text and the
+        # `error_ref` correlation, which the old `error_count`-only block here
+        # deliberately withheld (#16026).
+        # #2031 review: surface the tenant-vocab degradation as an additive
+        # capture warning (set by the v2 branch's fail-open path) — the default
+        # vocabulary produces no minted kinds to flag, so a log line alone would
+        # leave the degradation response-invisible.
+        if tenant_vocab_warning and (
+                not session_existed or retry_failed_capture):
+            extraction_warnings.append(tenant_vocab_warning)
 
         # Ontology v3.1 §4.5/§3.2 (#7882): also create an episodic :Event node
         # (eventKind: sessionCaptured) and stamp its eventId onto the extracted
@@ -27106,7 +27179,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         try:
             _record_capture_last_error(
                 org["org_id"], capture_harness,
-                _capture_outcome_last_error(extraction_errors, skipped)
+                hosted_capture_last_error(
+                    safe_errors, skipped, error_ref=capture_error_ref)
                 if (not _capture_ok and _attempted_extraction) else None)
         except Exception:
             import logging
@@ -27286,15 +27360,33 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             _capture_relations_dropped(meta), _capture_relations_stated(meta))
         if _capture_connection_nudge:
             extraction_warnings.append(_capture_connection_nudge)
+        # ⛔ #16026: the ONLY place the warnings are sanitized, and it is HERE —
+        # immediately before the receipt is built — because this tail appends
+        # warnings all the way down to the last block above (the tenant-vocab
+        # notice, the write-verb enrichment residue, the `capture_ok` state-write
+        # failure, the redaction/journal notices, the connection nudge).
+        # Sanitizing any earlier would leave every later append unscreened;
+        # sanitizing per-append would give one fault many refs.
+        extraction_warnings, _warning_ref = sanitize_hosted_capture_warnings(
+            extraction_warnings, org_id=org.get("org_id"),
+            session_id=session_id, ref=capture_error_ref)
+        if _warning_ref and not capture_error_ref:
+            capture_error_ref = _warning_ref
         resp = {"session_id": session_id, "turns": len(body.conversation),
                 "extracted": len(extracted), "points": extracted,
                 "surfaced": surfaced,
                 "extraction_mode": effective_mode,
-                # #2335 WI-2: customer error contract — headline errors + raw
-                # diagnostics (byte-parity with the sdk receipt).
-                "errors": _capture_resp_error_split(extraction_errors)[0],
+                # #2335 WI-2: customer error contract — curated headlines only on
+                # a hosted response. #16026: `diagnostics` stays PRESENT and is
+                # ALWAYS empty here — its raw strings are the leak (they ride the
+                # log/Sentry beside `error_ref` instead).
+                "errors": safe_errors,
                 "warnings": extraction_warnings,
-                "diagnostics": _capture_resp_error_split(extraction_errors)[1],
+                "diagnostics": [],
+                # #16026: the ref a customer can quote — published only when a
+                # fault actually happened, so a clean capture carries none.
+                **({"error_ref": capture_error_ref}
+                   if capture_error_ref else {}),
                 # #2335 WI-2: the report hook (bug_report.yml placeholder -> 2409).
                 **({"report_url": REPORT_HOOK_URL} if extraction_errors else {}),
                 # #2335 WI-1a: the hosted receipt carries the extractor
@@ -27643,32 +27735,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
 
 
 # ── #1727 Slice 2 (Task 11): per-harness receipt + last-error helpers ──────
-def _capture_outcome_last_error(extraction_errors: list, skipped: int) -> str:
-    """#3520: the descriptive per-harness `last_error` for a GENUINE attempt
-    whose extraction did not fully succeed.
-
-    Called from exactly ONE site — the 2xx handler, from the SAME variables that
-    derive the session's extraction status — so the two surfaces report one
-    fact. The text names the FIRST error verbatim (an operator reading the
-    dashboard gets the provider's own words, not a category) and counts the
-    rest, plus the post-write-verification shortfall when that is the cause.
-
-    `skipped` is the fail-soft enrichment case (a point the graph did not
-    return after the write). It is reported as a shortfall rather than an
-    error because nothing raised — but it is NOT "ok": a capture that claims
-    to have processed a point it cannot find is the false positive this issue
-    exists to remove.
-    """
-    parts: list[str] = []
-    if extraction_errors:
-        first = str(extraction_errors[0])
-        rest = len(extraction_errors) - 1
-        parts.append(first if rest <= 0 else f"{first} (+{rest} more)")
-    if skipped:
-        parts.append(
-            f"{skipped} extracted point(s) missing from the graph post-write")
-    detail = "; ".join(parts) or "extraction did not complete"
-    return f"session stored, extraction failed — {detail}"
+# #16026: the descriptive per-harness `last_error` text moved to
+# ``tortoise.hosted_errors.hosted_capture_last_error`` — it is the SAME sentence
+# it always was, but built from the SANITIZED errors (the dashboard renders this
+# string, so it is a public surface by another route). The reason it moved rather
+# than being re-pointed here: the receipt and this sub-line must read one
+# sanitized answer, and that answer belongs to one module.
 
 
 def _record_capture_last_error(org_id: str, harness: str | None,
@@ -27681,7 +27753,8 @@ def _record_capture_last_error(org_id: str, harness: str | None,
     #3520: the 2xx half is no longer unconditional. It is called ONCE per
     capture request, from the handler's single outcome point, with a detail
     ONLY for a genuine extraction attempt that did not fully succeed
-    (``_capture_outcome_last_error``) and ``None`` everywhere else — a clean
+    (``tortoise.hosted_errors.hosted_capture_last_error``) and ``None``
+    everywhere else — a clean
     success, a replay, or a store-only capture (#3892/#4258: nothing ran, so
     nothing failed). The clear-on-2xx site in the receipt block is gone; two
     writers of one fact is how a status surface came to read "processed" for a
@@ -51933,6 +52006,14 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     ``tests/test_read_routes_loop_responsiveness.py`` pins the exact remaining
     sites so this cannot drift back into a silent claim.
     """
+    # #16026: the hosted job boundary — this job's `error`/`errors` fields are a
+    # customer-polled surface (``GET /v1/index/github/{job_id}``), so a foreign
+    # exception's text is logged with a ref and never published.
+    from tortoise.hosted_errors import (
+        has_internal_error_markers,
+        hosted_index_item_errors,
+        hosted_job_failure,
+    )
     from tortoise.indexer.github_indexer import _INDEX_EXECUTOR, GitHubFetchError, GitHubIndexer
     # P2: generation/owner token stamped at mint. A liveness-evicted entry
     # (presumed-dead, replaced by a newer run) must not let THIS run keep
@@ -52085,7 +52166,8 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
             totals["statements_superseded"] += result["statements_superseded"]
             totals["events_minted"] += result["events_minted"]
             totals["issues_beyond_window"] += result["issues_beyond_window"]
-            totals["errors"].extend(result["errors"])
+            totals["errors"].extend(hosted_index_item_errors(
+                result["errors"], org_id=org_id, job_id=job_id))
             if result.get("cursor"):
                 cursors[repo_name] = result["cursor"]
             if result.get("quota_hit"):
@@ -52120,11 +52202,26 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         # items) — a re-run resumes without gaps/dupes (idempotent writes
         # make overlap harmless). The status itself is written in the
         # `finally`, AFTER the persist.
+        #
+        # #16026: a GitHubFetchError is CUSTOMER-ACTIONABLE when it describes
+        # their own connection (401/403/404/429 on their token, an org it cannot
+        # see) — those stay readable, byte-identical to before. It stops being
+        # customer-actionable when the indexer WRAPPED a server-side fault in it
+        # (`docs staging failed for …`) or when its text carries infra markers;
+        # then it fails closed through the shared job boundary.
         terminal_status = "failed"
-        terminal_error = str(e)
+        if ("docs staging failed for " in str(e)
+                or has_internal_error_markers(str(e))):
+            terminal_error = hosted_job_failure(
+                "index_job_fetch", e, org_id=org_id, job_id=job_id)
+        else:
+            terminal_error = str(e)
     except Exception as e:
+        # #16026: an UNEXPECTED exception is by definition not something we worded
+        # for the customer — fail closed with a ref the operator can correlate.
         terminal_status = "failed"
-        terminal_error = str(e)
+        terminal_error = hosted_job_failure(
+            "index_job_unexpected", e, org_id=org_id, job_id=job_id)
     finally:
         # ── #4709: THE single state persist, then the terminal status. ──
         #
@@ -52184,9 +52281,12 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 if terminal_status is not None:
                     if terminal_status == "completed":
                         terminal_status = "failed"
+                    _persist_failure = hosted_job_failure(
+                        "index_job_state_persist", e, org_id=org_id,
+                        job_id=job_id, prefix="state persist failed")
                     terminal_error = (
-                        f"state persist failed: {e}" if not terminal_error
-                        else f"{terminal_error}; state persist failed: {e}")
+                        _persist_failure if not terminal_error
+                        else f"{terminal_error}; {_persist_failure}")
                 _logger.warning(
                     "index state persist failed (team=%s): %s", org_id, e)
 
@@ -52527,6 +52627,12 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
     specific branch (branch-qualified). None/empty scopes = ALL repos with
     the default branch (the pre-#1845 org-wide behavior).
     """
+    # #16026: the hosted job boundary (see `_run_indexing`'s twin import).
+    from tortoise.hosted_errors import (
+        has_internal_error_markers,
+        hosted_job_failure,
+        record_hosted_fault,
+    )
     from tortoise.indexer.github_docs import GitHubDocsIndexer
     from tortoise.indexer.github_indexer import GitHubFetchError
     # P2: generation/owner token stamped at mint (see _run_indexing).
@@ -52568,9 +52674,21 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
     # ── Fail-closed sandbox check FIRST — no writes when unset (the tenant
     # path never falls through to the ingest_dir_is_safe unset-leniency). ──
     if not os.environ.get("TORTOISE_INGEST_BASE_DIR", "").strip():
+        # #16026: the SWITCH NAME is a server-configuration fact — a hosted tenant
+        # cannot set it, so naming it in the job body is an internals leak with no
+        # remedy attached (threat class 2). The operator gets the name via the log
+        # line beside the ref; the customer gets the actionable half.
+        _preflight_ref = record_hosted_fault(
+            surface="docs_index_preflight",
+            raw=("TORTOISE_INGEST_BASE_DIR is not set — docs indexing requires "
+                 "a server-owned ingest sandbox; no writes performed"),
+            org_id=org_id,
+            extra_tags={"job_id": job_id},
+        )
         _job(status="failed", error=(
-            "TORTOISE_INGEST_BASE_DIR is not set — docs indexing requires "
-            "a server-owned ingest sandbox; no writes performed"))
+            "Docs indexing is unavailable on this deployment "
+            f"({_preflight_ref}) — no writes were performed. Quote the "
+            "reference if you report this."))
         return
 
     totals = {"documents_indexed": 0, "documents_updated": 0,
@@ -52606,7 +52724,11 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             _job(status="failed", error=str(e))
             return
         except QuotaCheckError as e:
-            _job(status="failed", error=f"Quota check failed: {e}")
+            # #16026: a quota-COUNT failure names the store/plan internals — fail
+            # closed with a ref (the counting fault is logged beside it).
+            _job(status="failed", error=hosted_job_failure(
+                "docs_index_quota_check", e, org_id=org_id, job_id=job_id,
+                prefix="Quota check failed"))
             return
 
         indexer = GitHubDocsIndexer(token)
@@ -52697,7 +52819,19 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             except GitHubFetchError as e:
                 # Fix 4: a bad repo must not starve the others — record and
                 # continue; already-staged repos are ingested below.
-                totals["errors"].append(f"{repo_name}: {e}")
+                # #16026: customer-actionable unless the indexer WRAPPED a
+                # server-side fault in it — `github_docs.py` raises
+                # `GitHubFetchError(f"docs staging failed for {repo}: {e}")`
+                # around an ingest-sandbox/graph failure, which is what turns a
+                # customer-facing class into an internals carrier.
+                if ("docs staging failed for " in str(e)
+                        or has_internal_error_markers(str(e))):
+                    totals["errors"].append(
+                        f"{repo_name}: " + hosted_job_failure(
+                            "docs_index_stage", e, org_id=org_id,
+                            job_id=job_id))
+                else:
+                    totals["errors"].append(f"{repo_name}: {e}")
                 continue
 
             # Fix 3: re-check the DOCUMENTS gate immediately BEFORE each ingest
@@ -52714,7 +52848,11 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                     str(org_root), file_type="doc", extract_metadata=False,
                     corpus_name=f"{org}-docs")
             except Exception as e:
-                totals["errors"].append(f"corpus ingest: {e}")
+                # #16026: `corpus ingest` is OUR words for the step; the
+                # exception's own text is not (it is a graph/extractor message).
+                totals["errors"].append(hosted_job_failure(
+                    "docs_index_corpus_ingest", e, org_id=org_id,
+                    job_id=job_id, prefix="corpus ingest"))
             else:
                 totals["documents_indexed"] += ingest.get("indexed", 0)
                 totals["documents_updated"] += ingest.get("updated", 0)
@@ -52739,9 +52877,17 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
         # status with a readable error; the manifest was NOT advanced past
         # the failed run — a re-run resumes without gaps (idempotent
         # staging + file-hash dedup make overlap harmless).
-        _job(status="failed", error=str(e))
+        # #16026: readable only while it describes the CUSTOMER's connection.
+        if ("docs staging failed for " in str(e)
+                or has_internal_error_markers(str(e))):
+            _job(status="failed", error=hosted_job_failure(
+                "docs_index_fetch", e, org_id=org_id, job_id=job_id))
+        else:
+            _job(status="failed", error=str(e))
     except Exception as e:
-        _job(status="failed", error=str(e))
+        # #16026: unexpected ⇒ not worded for the customer — fail closed.
+        _job(status="failed", error=hosted_job_failure(
+            "docs_index_unexpected", e, org_id=org_id, job_id=job_id))
     finally:
         # github_docs_indexed flips True ONLY on real progress (>=1 repo
         # processed): a 0-repo failure (quota preflight, unset base) leaves

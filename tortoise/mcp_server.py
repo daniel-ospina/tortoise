@@ -4362,6 +4362,23 @@ class _SafeError(dict):
         _note_safe_failure(self)
 
 
+def _is_hosted_mcp() -> bool:
+    """True when this tool call is a HOSTED MULTI-TENANT request (#16026).
+
+    The boundary this module applies is hosted-only, and the test must be the
+    same three-way test the rest of the file uses for "is this a tenant
+    request": the HTTP transport, with a real org — stdio (local/dev), unset
+    context, and ``SELFHOST_ORG_ID`` are all NOT hosted, and every one of them
+    keeps the raw passthrough the SDK contract promises (#2335 WI-2).
+
+    ⛔ ``_transport_mode == "http"`` ALONE is not enough: the self-host daemon
+    also serves HTTP, and stamping ``SELFHOST_ORG_ID`` on it is exactly how it
+    says "no tenant boundary here".
+    """
+    return (_transport_mode.get() == "http"
+            and _current_org_id.get() not in (None, "", SELFHOST_ORG_ID))
+
+
 def _safe(fn, *args, **kwargs):
     """Call fn; return an _SafeError on exception instead of raising.
 
@@ -4428,7 +4445,24 @@ def _safe(fn, *args, **kwargs):
         if isinstance(e, BudgetExceededError):
             return _SafeError({"error": str(e), "code": ERR_QUOTA})
         if isinstance(e, QuotaCheckError):
-            return _SafeError({"error": str(e), "code": ERR_QUOTA_SERVER})
+            # #16026: the counting fault's own text names the store, the query or
+            # the plan table — a server-side fact. Hosted fails closed with a ref
+            # (the text goes to the log beside it); self-host/stdio keeps the raw
+            # message, which an operator there can act on.
+            if not _is_hosted_mcp():
+                return _SafeError({"error": str(e), "code": ERR_QUOTA_SERVER})
+            from tortoise.hosted_errors import record_hosted_fault
+
+            _ref = record_hosted_fault(
+                surface="mcp_quota_check", raw=e,
+                org_id=_current_org_id.get())
+            return _SafeError({
+                "error": ("The operation was not performed: this team's plan "
+                          f"limits could not be read ({_ref}). Try again in a "
+                          "moment, or quote the reference if you report this."),
+                "code": ERR_QUOTA_SERVER,
+                "error_ref": _ref,
+            })
         from tortoise.exceptions import Phase2Error
         if isinstance(e, Phase2Error):
             # A2: Phase-2 failure — {error, batch_id} with NO code (distinct
@@ -4444,7 +4478,12 @@ def _safe(fn, *args, **kwargs):
         # not, this branch changes nothing and the ImportError keeps reading as
         # the real code defect it is.
         hint = _code_freshness.staleness_hint(e)
-        if hint is not None:
+        # #16026: a symbol-drift hint names our own module/function — a
+        # server-side fact with no action a tenant can take. Hosted therefore
+        # falls through to the boundary below (which fails closed with a ref and
+        # logs the hint), while self-host/stdio keeps the full hint, which is
+        # written FOR them.
+        if hint is not None and not _is_hosted_mcp():
             return _SafeError({"error": f"{_scrub_error(str(e))}\n\n{hint}",
                                "stale_server": True})
         # #15761 Slice 3: the tabular parser raises a TYPED refusal carrying the
@@ -4473,6 +4512,34 @@ def _safe(fn, *args, **kwargs):
             if e.reason:
                 payload["reason"] = e.reason
             return _SafeError(payload)
+        # ── the hosted multi-tenant boundary (#16026) ─────────────────────────
+        # Everything above is a caller-actionable refusal we WORDED (a bundle
+        # violation, a quota, a parser's typed reason) — those keep their text on
+        # every transport. Everything below is a catch-all.
+        if _is_hosted_mcp():
+            from tortoise.hosted_errors import (
+                has_internal_error_markers,
+                record_hosted_fault,
+            )
+            # ⛔ The ``ValueError`` split is the one thing that must NOT be a
+            # blanket fail-closed: ``ValueError`` is how the SDK reports invalid
+            # USER INPUT (a malformed field, an unknown state, a bad enum) — 327
+            # call sites' worth. Those sentences are the agent's only route to
+            # fixing its call, so they stay readable. A ``ValueError`` that names
+            # our infrastructure or carries an exception-shaped message is a
+            # server-config fault wearing the same class, and THAT fails closed.
+            if isinstance(e, ValueError) and not has_internal_error_markers(
+                    str(e)):
+                return _SafeError({"error": _scrub_error(str(e))})
+            _ref = record_hosted_fault(
+                surface="mcp_tool_exception", raw=e,
+                org_id=_current_org_id.get(), exc_info=True)
+            return _SafeError({
+                "error": ("The operation could not be completed on the "
+                          f"server ({_ref}). Retry it — if this continues, "
+                          "quote the reference when you report it."),
+                "error_ref": _ref,
+            })
         msg = _scrub_error(str(e))
         return _SafeError({"error": msg})
 
@@ -7890,7 +7957,8 @@ def tortoise_ingest_knowledge(text: str | None = None,
         )
         if not isinstance(tabular, _SafeError) and int((tabular or {}).get("points") or 0) > 0:
             _maybe_onboarding_auto_complete()
-        return tabular
+        # #16026: hosted arm 1 of 3 — the receipt's warnings pass the boundary.
+        return _sanitize_hosted_ingest_result(tabular)
     if url is not None:
         # The `url=` arm (#15761 Slice 2). Everything security-relevant happens
         # BELOW this boundary, in `document_ingest.fetch_document` (one SSRF
@@ -7930,7 +7998,8 @@ def tortoise_ingest_knowledge(text: str | None = None,
         )
         if not isinstance(fetched, _SafeError) and int((fetched or {}).get("points") or 0) > 0:
             _maybe_onboarding_auto_complete()
-        return fetched
+        # #16026: hosted arm 2 of 3 (see arm 1).
+        return _sanitize_hosted_ingest_result(fetched)
     if text is not None:
         if not isinstance(text, str) or not text.strip():
             return _SafeError({"error": "text= must be a non-empty string",
@@ -7962,7 +8031,8 @@ def tortoise_ingest_knowledge(text: str | None = None,
         )
         if not isinstance(result, _SafeError) and int((result or {}).get("points") or 0) > 0:
             _maybe_onboarding_auto_complete()
-        return result
+        # #16026: hosted arm 3 of 3 (see arm 1).
+        return _sanitize_hosted_ingest_result(result)
     if items is not None:
         items = _parse(items)
         # #329 batch cap: one call must not create unbounded nodes
@@ -11548,6 +11618,9 @@ def tortoise_session_capture(conversation: list[dict],
         _stored_session_harness,
         _submit_off_loop,
     )
+    from tortoise.hosted_api import (
+        HTTPException as _HTTPException,
+    )
     limits = _current_org_limits.get() or {}
     org = {"org_id": org_id, "tier": limits.get("tier", "free"),
             "key_id": None}
@@ -11633,9 +11706,17 @@ def tortoise_session_capture(conversation: list[dict],
             raise
         finally:
             slot.release()
-    except Exception as e:
-        status = getattr(e, "status_code", 500)
-        detail = getattr(e, "detail", str(e))
+    except _HTTPException as e:
+        # ⛔ #16026 — THE SPLIT IS THE FIX. A `HTTPException` is a refusal WE
+        # raised, so its status and detail are ours, and only its 402 is a quota
+        # refusal. The `except Exception` arm below used to read `.status_code`
+        # off ANY exception, so an upstream provider's own 402 (DeepSeek
+        # "Payment Required", an OpenRouter-style balance refusal surfaced as
+        # `httpx.HTTPError(status_code=402)`) was reported to the customer as
+        # THEIR quota exhaustion (`ERR_QUOTA`) — a false billing statement with no
+        # action behind it. Foreign exceptions are no longer classifiable.
+        status = e.status_code
+        detail = e.detail
         # #3060: the capacity 429 is a SERVER condition, not an org capture
         # failure — never paint it on the dashboard (REST does the same).
         # #3129: likewise the in-flight 409.
@@ -11712,6 +11793,31 @@ def tortoise_session_capture(conversation: list[dict],
         if status == 402:
             out["code"] = ERR_QUOTA
         return out
+    except Exception as e:
+        # #16026: an UNEXPECTED exception is not one of our refusals — it is a
+        # server-side fault, and its text names our plumbing. Fail closed with a
+        # ref; the raw text (and traceback) go to the log/Sentry beside it. The
+        # dashboard sub-line gets the same ref, never the provider's words.
+        from tortoise.hosted_errors import record_hosted_fault
+
+        ref = record_hosted_fault(
+            surface="mcp_session_capture", raw=e, org_id=org_id,
+            session_id=session_id, exc_info=True)
+        with contextlib.suppress(Exception):
+            _record_capture_last_error(
+                org_id,
+                _observed_capture_harness(
+                    org, harness,
+                    asyncio.run(_stored_session_harness(org, session_id))),
+                f"internal capture error ({ref}) — quote this reference if "
+                f"you report this")
+        return _SafeError({
+            "error": ("The capture could not be completed on the server "
+                      f"({ref}). Retry it — if this continues, quote the "
+                      "reference when you report it."),
+            "status": 500,
+            "error_ref": ref,
+        })
 
 
 def tortoise_graph_set_recording(recording: bool | None,
@@ -11765,6 +11871,9 @@ def tortoise_graph_set_recording(recording: bool | None,
         GraphRecordingPatch,
         _apply_graph_recording_override,
     )
+    from tortoise.hosted_api import (
+        HTTPException as _HTTPException,
+    )
     key_ctx = {
         "org_id": org_id,
         "key_id": "mcp",
@@ -11782,13 +11891,99 @@ def tortoise_graph_set_recording(recording: bool | None,
         import asyncio
         return asyncio.run(
             _apply_graph_recording_override(gid, body, org_id, key_ctx))
-    except Exception as e:
-        status = getattr(e, "status_code", 500)
-        detail = getattr(e, "detail", str(e))
+    except _HTTPException as e:
+        # #16026: split from the catch-all below for the same reason as the
+        # capture tool — a refusal WE raised keeps its status/detail; a foreign
+        # exception carries neither and must not be classified by
+        # `.status_code` off an arbitrary object.
+        #
         # ⛔ RENDERED, NOT `str()` (#11231): a dict detail stringified to a Python
         # repr on an agent surface, and the typed facts (the class, the wait) were
         # dropped. One renderer for every `detail` this module surfaces.
-        return _SafeError(_detail_envelope(status, detail))
+        return _SafeError(_detail_envelope(e.status_code, e.detail))
+    except Exception as e:
+        # #16026: fail closed. The raw text is a control-plane/graph message.
+        from tortoise.hosted_errors import record_hosted_fault
+
+        ref = record_hosted_fault(
+            surface="mcp_graph_set_recording", raw=e, org_id=org_id,
+            exc_info=True)
+        return _SafeError({
+            "error": ("The recording setting could not be changed on the "
+                      f"server ({ref}). Retry it — if this continues, quote "
+                      "the reference when you report it."),
+            "status": 500,
+            "error_ref": ref,
+        })
+
+
+#: The SDK's BYOK notice on a keyless ingest receipt (``sdk.ingest_knowledge``,
+#: the ``stored_no_extractor`` status). Matched by PREFIX because the SDK builds it
+#: as a two-clause sentence and a tenant-visible paraphrase must not be what decides
+#: whether it is replaced. #16026: hosted replaces it — a tenant cannot set a server
+#: provider key, so the instruction is a deployment fact wearing customer words.
+_INGEST_NO_EXTRACTOR_WARNING_PREFIX = (
+    "document source registered, but no LLM extractor provider")
+
+
+def _sanitize_hosted_ingest_result(result):
+    """#16026: a hosted ``tortoise_ingest_knowledge`` result, customer-safe.
+
+    The SDK's ingest receipt is written for SELF-HOSTERS: when no extractor
+    provider is configured it says so by name ("set an extractor provider
+    key"), which is a server-side deployment task — a hosted tenant cannot
+    perform it, so the instruction is both useless and an internals disclosure.
+    The same applies to any warning an underlying write appended in
+    ``TypeName: …`` shape.
+
+    Returns the result UNCHANGED when it is not a plain dict success payload:
+    ``_SafeError`` must keep its identity (the onboarding observer gates on
+    ``isinstance``, #3926), and a non-dict is not ours to rewrite.
+    """
+    if not _is_hosted_mcp() or isinstance(result, _SafeError):
+        return result
+    if not isinstance(result, dict):
+        return result
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list) or not warnings:
+        return result
+    from tortoise.hosted_errors import (
+        has_internal_error_markers,
+        record_hosted_fault,
+    )
+
+    org_id = _current_org_id.get()
+    safe_warnings: list[str] = []
+    changed = False
+    seen: set[str] = set()
+    for raw in warnings:
+        text = str(raw)
+        if text.startswith(_INGEST_NO_EXTRACTOR_WARNING_PREFIX):
+            ref = record_hosted_fault(
+                surface="mcp_ingest_no_extractor", raw=text, org_id=org_id,
+                level="warning")
+            keep = ("The document was registered, but its claims could not be "
+                    f"extracted ({ref}) — extraction is not available for this "
+                    "team right now. Your document is searchable. Quote the "
+                    "reference if you report this.")
+            changed = True
+        elif has_internal_error_markers(text):
+            ref = record_hosted_fault(
+                surface="mcp_ingest_warning", raw=text, org_id=org_id,
+                level="warning")
+            keep = ("Part of this ingest did not complete "
+                    f"({ref}). Quote the reference if you report this.")
+            changed = True
+        else:
+            keep = text
+        if keep not in seen:
+            seen.add(keep)
+            safe_warnings.append(keep)
+    if not changed:
+        return result
+    out = dict(result)
+    out["warnings"] = safe_warnings
+    return out
 
 
 def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:

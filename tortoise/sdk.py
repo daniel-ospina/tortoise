@@ -12177,10 +12177,16 @@ _CAPTURE_ERROR_PREFIX_CONTRACT: list[tuple[str, str]] = [
 _S1_CHUNK_SUMMARY_SUFFIX = " S1 chunks failed"
 
 
-def _capture_error_to_human(raw: str) -> str:
-    """Map a raw capture error string to its human headline at the resp
-    boundary. Unmapped errors pass through unchanged (fail-safe — a new
-    extractor error must never be hidden)."""
+def _capture_error_to_known_headline(raw: str) -> str | None:
+    """The KNOWN human headline for a raw capture error, or ``None``.
+
+    The vocabulary half of the #2335 WI-2 contract, split out so a caller that
+    must fail CLOSED on an unmapped error can tell "we have words for this" from
+    "we do not" — the hosted multi-tenant boundary (#16026) replaces an unmapped
+    string with its own ref-carrying sentence, whereas this module's own
+    ``_capture_error_to_human`` passes it through (the SDK/self-host contract).
+    One table, two boundaries: neither restates the headlines.
+    """
     if raw.endswith(_S1_CHUNK_SUMMARY_SUFFIX):
         return ("Part of the extraction failed partway through. Retry the "
                 "capture — the retry will re-attempt it.")
@@ -12194,7 +12200,15 @@ def _capture_error_to_human(raw: str) -> str:
     for prefix, headline in _CAPTURE_ERROR_PREFIX_CONTRACT:
         if raw.startswith(prefix):
             return headline
-    return raw
+    return None
+
+
+def _capture_error_to_human(raw: str) -> str:
+    """Map a raw capture error string to its human headline at the resp
+    boundary. Unmapped errors pass through unchanged (fail-safe — a new
+    extractor error must never be hidden)."""
+    headline = _capture_error_to_known_headline(raw)
+    return raw if headline is None else headline
 
 
 def _capture_resp_error_split(errors: list[str]) -> tuple[list[str], list[str]]:
