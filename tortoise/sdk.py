@@ -50938,19 +50938,42 @@ class TortoiseSDK:
         with ``{repo}#``. The ``#`` terminator is load-bearing — without it
         ``acme/widget`` would also count ``acme/widgets``' issues.
 
-        ``open`` is the NOT-ended count on the shared ended-axis predicate
-        (``live._terminal_excluded``, #13034 — never a local re-spelling), plus
-        the indexer's own pre-S0 lifecycle word (``_STATUS_TO_STATE``: a row a
-        pre-S0 binary wrote as ``status='completed'`` with no position at all,
-        which the position predicate alone would count open). Both vocabularies
-        are IMPORTED, so this read cannot drift from the writer.
+        ``open`` composes TWO imported vocabularies and answers the producer's
+        own rule for each axis:
+
+        * the POSITION axis plus the terminal status words, through
+          ``live._terminal_excluded`` with its DEFAULT family — #13034's rule is
+          that a "not ended" read is the exact De Morgan dual of
+          ``ended.py``'s selector (``live._terminal_expression``), which uses
+          ``live.TERMINAL_EXCLUDED_STATUSES`` and the legacy ``outdated`` flag
+          for EVERY family. Passing the Object read-leg vocabulary
+          (``OBJECT_TERMINAL_STATUSES``, no ``outdated``) here was measured to
+          serve exactly the defect ``commitments.py`` records as a review
+          finding: a legacy ``status='outdated'`` Object was ended to the ended
+          read and OPEN to this one — the same record in both populations (#16155
+          review C/A). No Object writer mints ``outdated`` any more (#11824 S0),
+          but stored rows keep whatever they hold and are not backfilled
+          (``commit_ops.py``), which is the population a read decision serves;
+        * the pre-S0 LIFECYCLE WORD (``_STATUS_TO_STATE``), and ONLY for a row
+          with no position at all: the indexer's own reader
+          (``_object_state_to_issue_state``) answers a positioned row from the
+          POSITION, and a position-less row "`closed` unless the word maps to
+          `open`". So a leftover ``status='completed'`` on a reopened row does
+          not close it, while a position-less ``status='completed'`` IS closed.
+          A position-less word OUTSIDE the map (``outdated``) is closed too — by
+          the vocabulary above, which is the one owner of that answer; the legacy
+          arm therefore stays a deny-list of the CLOSED words rather than a second
+          vocabulary that could disagree with it.
 
         Both counts are Cypher ``count()`` aggregates: complete by construction
         (no `limit`, no window), so a zero here is a PROVEN zero — which is what
         licenses ``repo_not_indexed``. Any fault propagates (there is no
         try/except): a failed read can never be reported as an empty one.
         """
-        key = (repo or "").strip().rstrip("/")
+        # ⛔ The key is normalised by the CALLER (`_issue_insight`'s `repo_key`),
+        # which is the one owner of it; this helper re-checks only emptiness, so
+        # a second normalisation cannot drift from the first (#16155 review A).
+        key = repo or ""
         params: dict[str, Any] = {"kind": self._ISSUE_INSIGHT_REPO_OBJECT_KIND,
                                   "prefix": f"{key}#"}
         if not key:
@@ -50971,16 +50994,24 @@ class TortoiseSDK:
         rows = proj._ro_query(
             "MATCH (o:Object) WHERE o.objectKind = $kind "
             "AND o.name STARTS WITH $prefix AND "
-            + _terminal_excluded("o.status", _OBJECT_TERMINAL_STATUSES,
-                                 include_outdated_flag=False)
-            # ⛔ The legacy WORD is a FALLBACK, never an override: it applies
-            # only where the row carries NO position, mirroring the indexer's
-            # own reader (`_object_state_to_issue_state`: "Answered from the
-            # POSITION where the row has one … and, where it has NONE,
-            # "closed" unless the word maps to open"). ANDed unconditionally it
-            # counted a REOPENED pre-S0 row — `status='completed'` left behind,
-            # position since folded to `active` — as closed (#16155 review C).
-            + " AND (o.pipelineSlot IS NOT NULL OR o.isClosed IS NOT NULL "
+            # ⛔ DEFAULT family and flag: the De Morgan dual of `ended.py`'s
+            # selector, for EVERY family (#13034). This is what makes
+            # `status='outdated'` — a word the ended read hides, and one the
+            # producer's wide-term arm answers `closed` — unreachable below. See
+            # the docstring: the Object read-leg vocabulary was the measured
+            # defect `commitments.py` records.
+            + _terminal_excluded("o.status")
+            # ⛔ The legacy WORD is a FALLBACK, never an override: it applies only
+            # where the row carries NO position. ANDed unconditionally it counted
+            # a REOPENED pre-S0 row — `status='completed'` left behind, position
+            # since folded to `active` — as closed (#16155 review C).
+            # ⛔ The position test is the STAGE, never the `isClosed` marker: the
+            # indexer's own reader rejects the marker here, because a stored
+            # `False` (a props door relays `isClosed=0` verbatim) carries the SAME
+            # position answer as an absent value — an `isClosed IS NOT NULL`
+            # conjunct therefore answered OPEN for a row the producer answers
+            # `closed` (#16155 review C, P3).
+            + " AND (o.pipelineSlot IS NOT NULL OR o.pipelineStageId IS NOT NULL "
             "OR o.status IS NULL OR NOT (o.status IN $legacy_closed)) "
             "RETURN count(o)",
             params={**params, "legacy_closed": legacy_closed},

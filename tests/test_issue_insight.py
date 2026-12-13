@@ -130,14 +130,16 @@ def _seed_graph(sdk: TortoiseSDK, *, include_repo_a: bool = True) -> None:
     ])
     # Verify the preconditions this fixture is trusted for (#16155 review C): the
     # close must have folded onto the POSITION axis (`open` would otherwise count
-    # it open) and the IMPL edge must exist (it is the source of
-    # `ep.evidence.total > 0`, which the #3277 ranking predicate keys on).
-    closed_row = sdk._get_proj().g.ro_query(
-        "MATCH (o:Object {id:'github-issue-owner/a-101'}) "
-        "RETURN o.pipelineSlot, o.isClosed, o.status").result_set[0]
-    assert closed_row[0] == "terminal" and bool(closed_row[1]) is True, (
-        f"the fixture must fold the closed issue onto the POSITION axis, got "
-        f"{closed_row!r}")
+    # it open). ⛔ GUARDED: `owner/a`'s issue records are only imported when
+    # `include_repo_a` is set, so an unguarded probe made `include_repo_a=False`
+    # raise IndexError instead of seeding a repo-scoped absence (#16155 review A).
+    if include_repo_a:
+        closed_row = sdk._get_proj().g.ro_query(
+            "MATCH (o:Object {id:'github-issue-owner/a-101'}) "
+            "RETURN o.pipelineSlot, o.isClosed, o.status").result_set[0]
+        assert closed_row[0] == "terminal" and bool(closed_row[1]) is True, (
+            f"the fixture must fold the closed issue onto the POSITION axis, got "
+            f"{closed_row!r}")
     # cross-session decision (the semantic "aha" — non-GitHub-covered space)
     decision = sdk._create_point(
         kind="decision",
