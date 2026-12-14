@@ -1482,10 +1482,14 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # ⛔ THE COUNT MUST BE A LIVE MEASUREMENT, SO THIS TEST MUST CARRY SOMETHING TO
     # MEASURE (#16192 review, P2). `hosted_export_client` seeds CONTROL-PLANE rows
     # only, and `patched_tortoise_sdk` seeds no graph nodes: an unseeded run reports
-    # `redaction_total == 0` on all four arms, so `"0" == "0"` held even with the
-    # four `redactions=` kwargs DELETED (the helper defaults to 0) — the wiring the
-    # PR adds was uncovered. One credential-shaped value per graph makes the number
-    # non-zero, which is what gives the assertions below their teeth.
+    # `redaction_total == 0` on all four arms, which is why the wiring the PR adds was
+    # uncovered — with nothing seeded, the count assertions reduce to `"0" == "0"`.
+    # (At this head `redactions` is a REQUIRED keyword, so the pre-fix mutation shape is
+    # now "pass `redactions=0`" -> the count assertion reddens. Omitting the argument
+    # raises `TypeError` at the call site, which is the behaviour the REQUIRED argument
+    # BUYS: the fail-open defect it closes is the silent `0` a default would publish,
+    # and that default was removed in #16192.) One credential-shaped value per graph
+    # makes the number non-zero, which is what gives the assertions below their teeth.
     dirty_value = "dsn postgres://admin:supersecretpw@db.internal:5432/prod"
     sdk_def = TortoiseSDK(db_path=db_path, namespace=ORG_ID)
     sdk_def._create_point("statement", dirty_value)
@@ -1521,15 +1525,22 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # constant, so it reads identically on an export that rewrote credentials and on
     # one that rewrote nothing. The COUNT is the informative number — `0` means THIS
     # REDACTION PASS rewrote nothing (it is not a claim that the document is the
-    # stored bytes: the portable arms project out internal props, bookkeeping nodes
-    # and non-finite values before the count is taken), `N>0` means N credential
+    # stored bytes: the portable arms run a PROJECTION — `normalize_snapshot` /
+    # `_strip_and_redact_value` drop internal props (whatever `_is_internal_prop`
+    # names: `_`-prefixed keys AND the `INTERNAL_STRIP_PROPS` set), bookkeeping nodes,
+    # bytes, non-finite floats, null-valued props, and edges whose endpoints did not
+    # survive, all before the count is taken), `N>0` means N credential
     # spans were rewritten (`redact_secrets` counts rule MATCHES via `pattern.subn`,
     # so one value carrying two spans counts 2) — carried on every format, with the
     # same number in that arm's `tortoise` body summary.
     #
     # ALL FOUR call sites (org+graph × portable+tortoise) are exercised below, and
     # every one of them must report the seeded credential: that is what makes
-    # dropping any single `redactions=` kwarg RED rather than silently `0`.
+    # substituting `redactions=0` at any SINGLE call site RED. (Dropping the kwarg
+    # does not silently read `0` — the argument is REQUIRED, so it raises `TypeError`
+    # at that call site, which is the behaviour the REQUIRED argument BUYS: the
+    # fail-open defect it closes is the silent `0` a default would publish, and that
+    # default was removed in #16192, not here.)
     org_count = r_json.json()["summary"]["redaction_total"]
     assert org_count >= 1, r_json.json().get("summary")
     assert r_json.headers.get(count_header) == str(org_count), dict(r_json.headers)
@@ -1546,8 +1557,9 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # COUNT (#16192 review, P3). "Same graph, same number" is NOT a property of the
     # product, and asserting it would go RED on correct code: the two arms measure
     # DIFFERENT populations. The portable document is built by `normalize_snapshot`,
-    # which drops `_`-prefixed internal props BEFORE redacting
-    # (`export_formats.py:_strip_and_redact_value` → `_is_internal_prop`), while the
+    # which drops internal props (whatever `_is_internal_prop` names: `_`-prefixed
+    # keys AND the `INTERNAL_STRIP_PROPS` set) BEFORE redacting
+    # (`export_formats.py:_strip_and_redact_value`), while the
     # tortoise arm redacts the full property dict the export ships (including
     # `_searchText`); and the portable document carries no events at all, which the
     # tortoise body does. Measured on the same node with a credential in
@@ -1955,7 +1967,10 @@ def test_non_finite_doubles_never_reach_the_document():
     # The non-finite value SURVIVES — it is not silently dropped …
     nonfin = [o for o in jld_conf if str(o) == "nan"]
     assert len(nonfin) == 1, jld_conf
-    # … and it is NOT typed `xsd:double` (the assertion that fails pre-fix).
+    # … and it is NOT typed `xsd:double`. This row is ALSO false pre-fix, but it is
+    # never reached: reverting `_build_rdf_model`'s `isfinite` arm reddens the
+    # bare-token guard (`assert "NaN" not in jld_text`) above first — measured, and the
+    # reason this row is not the one that proves the guard.
     assert [o.datatype for o in nonfin] == [None], nonfin
     # … while the finite control is kept AND typed.
     fin = [o for o in jld_conf if str(o) == "0.75"]

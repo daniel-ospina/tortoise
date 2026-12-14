@@ -39910,7 +39910,7 @@ EXPORT_REDACTED_HEADER = "X-Export-Redacted"
 #: already existed — `stats["redaction_total"]` on the portable arms and the same
 #: sum over `_redact_export_value` on the `tortoise` arms — but it only reached the
 #: audit log, which the caller never sees. This header carries it to the CALLER, on
-#: every format, so `0` (byte-faithful: nothing was rewritten) is distinguishable
+#: every format, so `0` (this pass rewrote nothing) is distinguishable
 #: from `N>0` (redaction happened) — which is the whole point of the disclosure.
 #: `X-Export-Redacted` keeps its meaning as the POLICY statement ("this surface
 #: redacts, it cannot be turned off"); this one states the OUTCOME.
@@ -39921,13 +39921,15 @@ EXPORT_REDACTED_HEADER = "X-Export-Redacted"
 #: off by the extra matches.
 #:
 #: ⛔ AND `0` MEANS "THIS REDACTION PASS REWROTE NOTHING" — NOT "THE BYTES ARE YOUR
-#: STORED BYTES" (#16192 review, P3). The two portable arms run `normalize_snapshot`,
-#: which is a PROJECTION: it drops `_`-prefixed internal props and bookkeeping nodes
-#: (`GraphEvent` among them) and strips bytes and non-finite floats BEFORE this count
-#: is taken, so a portable document can lack whole events while reporting 0
-#: (measured: a credential inside `_searchText` gives portable 0, tortoise 1). The
-#: number is a redaction count; it is NOT a completeness guarantee, and nothing in
-#: this surface may imply one.
+#: STORED BYTES" (#16192 review, P3). The two portable arms run a PROJECTION:
+#: `normalize_snapshot` / `_strip_and_redact_value` drop internal props (whatever
+#: `_is_internal_prop` names: `_`-prefixed keys AND the `INTERNAL_STRIP_PROPS` set),
+#: bookkeeping nodes, bytes, non-finite floats, null-valued props, and edges whose
+#: endpoints did not survive: all BEFORE this count is taken. So a portable document
+#: can lack whole events while reporting 0 (measured: a credential inside
+#: `_searchText`, or in `embedding`, gives portable 0, tortoise 1). The number is a
+#: redaction count; it is NOT a completeness guarantee, and nothing in this surface
+#: may imply one.
 EXPORT_REDACTIONS_HEADER = "X-Export-Redactions"
 
 
@@ -39959,7 +39961,13 @@ def _redact_export_value(val, *, counts: dict[str, int] | None = None):
 
     `counts` is the caller's accumulator: `redact_secrets` is idempotent and returns
     per-kind counts only where a rule actually matched, so a zero after a full pass
-    means the export is byte-faithful — the claim `X-Export-Redactions: 0` makes.
+    means THIS PASS REWROTE NOTHING — the claim `X-Export-Redactions: 0` makes. It is
+    not a claim of byte-faithfulness (see `EXPORT_REDACTIONS_HEADER`): the portable
+    arms run a PROJECTION — `normalize_snapshot` / `_strip_and_redact_value` drop
+    internal props (whatever `_is_internal_prop` names: `_`-prefixed keys AND the
+    `INTERNAL_STRIP_PROPS` set), bookkeeping nodes, bytes, non-finite floats,
+    null-valued props, and edges whose endpoints did not survive, all before this
+    count is taken.
     """
     from tortoise.security import redact_secrets
 
