@@ -557,17 +557,24 @@ class TestDeprovisionOnDelete:
     def _purge_with(self, monkeypatch, *, acl_verdict, acl_ids=("g_1",)):
         """Drive the REAL sweep for one past-grace org with a fake control plane.
 
-        Returns ``(acl_drops, graph_drops, cascades)`` — what the purge actually
-        did — so a test can assert on the ORDER of its three irreversible halves
-        as well as on whether each happened.
+        Returns ``events`` — every irreversible effect the purge performed, in the
+        order it performed it — so ONE assertion can pin a CROSS-effect order.
+
+        ⛔ ONE list, not one list per effect (round-2 review): three separate
+        lists cannot express an order *between* the halves, so a mutant that
+        hoists the graph drop above the ACL gate left all three green while the
+        docstring, the test name and the PR body all claimed the order was
+        pinned. The single log is the shape this file already uses
+        (``test_a_custom_graph_drops_its_acl_user_before_the_graph``), and the
+        same reason ``unittest.mock`` records its children's calls in the one
+        ordered ``mock_calls`` list: order BETWEEN collaborators is only
+        expressible in a shared sequence.
         """
         from tortoise import hosted_api as ha
 
         rows = [{"id": "o1", "graph_name": "org_o1",
                  "deleted_at": "2000-01-01T00:00:00+00:00", "grace_hours": 0}]
-        acl_drops: list[str] = []
-        graph_drops: list[str] = []
-        cascades: list[str] = []
+        events: list[str] = []
 
         class _CP:
             def query(self, table, **kw):
@@ -583,13 +590,14 @@ class TestDeprovisionOnDelete:
                             lambda: True)
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
                             lambda: _CP())
-        monkeypatch.setattr(ha, "_acl_user_drop_hook", acl_drops.append)
+        monkeypatch.setattr(ha, "_acl_user_drop_hook",
+                            lambda gid: events.append(f"acl:{gid}"))
         monkeypatch.setattr(ha, "_drop_org_graphs_strict",
-                            lambda oid, gn=None: graph_drops.append(oid))
+                            lambda oid, gn=None: events.append(f"graph:{oid}"))
         monkeypatch.setattr("tortoise.supabase_control.purge_org_control_plane",
-                            lambda cp, oid: cascades.append(oid))
+                            lambda cp, oid: events.append(f"rows:{oid}"))
         ha._purge_deleted_orgs()
-        return acl_drops, graph_drops, cascades
+        return events
 
     def test_an_OUTAGE_in_the_acl_walk_refuses_the_graphs_and_the_cascade(self, monkeypatch):
         """⛔ THE ISSUE'S OWN FAILURE, END TO END, pinned (#13287).
@@ -606,17 +614,15 @@ class TestDeprovisionOnDelete:
         irreversible.
 
         Mutant: `return False` → `return True` in `_drop_org_acl_users` (or a
-        caller that ignores the verdict) — reds on BOTH the graph-drop and the
-        cascade assertion.
+        caller that ignores the verdict) — reds on the graph-drop AND the
+        cascade, both visible in the one ordered log.
         """
-        acl_drops, graph_drops, cascades = self._purge_with(
-            monkeypatch, acl_verdict=None)
-        assert acl_drops == [], acl_drops
-        assert graph_drops == [], (
-            "the graphs were dropped after an ACL enumeration that certified "
-            "nothing — their `tenant_<gid>` credentials are now orphaned with "
-            "the rows that named them cascaded away (#13287)")
-        assert cascades == [], cascades
+        events = self._purge_with(monkeypatch, acl_verdict=None)
+        assert events == [], (
+            "the graphs were dropped / the rows cascaded after an ACL "
+            "enumeration that certified nothing — those graphs' "
+            "`tenant_<gid>` credentials are now orphaned with the rows that "
+            "named them gone (#13287)")
 
     def test_an_UNCERTIFIED_acl_walk_refuses_the_graphs_and_the_cascade(self, monkeypatch):
         """⛔ #13287's second arm — the partial one (its comment (b)).
@@ -628,33 +634,44 @@ class TestDeprovisionOnDelete:
         graphs may not be deleted on a gid set that is missing some, because the
         row cascade then erases the only record of the missing ones.
 
-        Mutant: `return complete` → `return True` — reds on graph_drops/cascades
-        (the `acl_drops == ["g_1"]` assertion is unchanged by that mutant and
-        exists to keep the DROP policy honest).
+        Mutant: `return complete` → `return True` — reds on the graph-drop and
+        the cascade (the leading `acl:g_1` entry is unchanged by that mutant and
+        is there to keep the C4 best-effort DROP policy honest).
         """
-        acl_drops, graph_drops, cascades = self._purge_with(
-            monkeypatch, acl_verdict=False)
-        assert acl_drops == ["g_1"], acl_drops  # drops stay best-effort
-        assert graph_drops == [], graph_drops
-        assert cascades == [], cascades
+        events = self._purge_with(monkeypatch, acl_verdict=False)
+        # The users it DID see are still dropped (best-effort, `e2131c6847`) —
+        # and nothing irreversible follows them.
+        assert events == ["acl:g_1"], events
 
     def test_a_CERTIFIED_acl_walk_still_purges_org_acls_then_graphs_then_rows(self, monkeypatch):
         """NO OVER-BLOCK: the refusal above must not stall a healthy purge.
 
         The certified arm is the one every real purge takes, so the fix would be
-        worthless if it refused here — and the ORDER is the C4 contract (#2113):
-        the ACL users go BEFORE the graphs (the enumeration reads what the graph
-        drop removes), which go before the row cascade (#926: the org row is the
-        retry anchor, so it is deleted LAST).
+        worthless if it refused here — and the ORDER is load-bearing for a
+        reason that has to be stated precisely, because the round-1 wording was
+        wrong:
 
-        Mutant: refuse on the certified verdict too (e.g. `if not complete or
-        True:`) — reds here.
+        - The ACL pass comes before the ROW CASCADE because the walk READS the
+          control plane's `graphs` rows, and `purge_org_control_plane` is what
+          removes them. That is the half whose order this lane depends on.
+        - The row cascade is LAST: the org row is the #926 retry anchor.
+        - The graph drop sitting *between* them is **not** load-bearing here:
+          `_drop_org_graph_impl` deletes only the FalkorDB graph and never the
+          `graphs` rows the walk reads, so ordering it after the ACL pass is not
+          what protects the enumeration. (It IS load-bearing on the REGISTRY
+          lane, where the `Graph` nodes are where the namespaces are named —
+          that is the lane below, and its `queries == []` row.)
+
+        The single ordered log is what makes the sequence assertable at all.
+
+        Mutants, each with the row it reds: refuse on the certified verdict too
+        (`if not complete or True:`) → no events at all; hoist
+        `_drop_org_graphs_strict` above the ACL gate → `graph:o1` before
+        `acl:g_1`; move `purge_org_control_plane` above the ACL gate → `rows:o1`
+        first, which is the reversal that actually breaks the read.
         """
-        acl_drops, graph_drops, cascades = self._purge_with(
-            monkeypatch, acl_verdict=True)
-        assert acl_drops == ["g_1"], acl_drops
-        assert graph_drops == ["o1"], graph_drops
-        assert cascades == ["o1"], cascades
+        events = self._purge_with(monkeypatch, acl_verdict=True)
+        assert events == ["acl:g_1", "graph:o1", "rows:o1"], events
 
     def test_the_REGISTRY_lane_refuses_before_it_deletes_its_nodes(self, monkeypatch):
         """#13287 on the registry lane: the ``Graph`` nodes are the only place the
@@ -662,8 +679,19 @@ class TestDeprovisionOnDelete:
         BEFORE the ``DETACH DELETE``s — after them, both lists are gone and the
         cascade has committed.
 
-        Mutant: ignore the verdict in `_purge_registry_org` — reds on the
-        `RuntimeError` AND on `queries` (the nodes get deleted).
+        Mutant: ignore the verdict in `_purge_registry_org`, or move the gate
+        BELOW the four `DETACH DELETE`s — reds on the `RuntimeError` and on
+        `queries` respectively.
+
+        ⛔ `_org_graph_names` is patched to `[]` (round-2 review): without it the
+        `queries` row was not reachable by its mutant at all. `_org_graph_names`
+        builds its own SDK (`_make_sdk(namespace="registry")`), so it never sees
+        the injected `_SDK` double — whether it returned or raised depended on
+        the lane's real store, and an enumeration FAILURE would have reddened
+        this test on an unrelated row (the message does not match
+        "could not be certified"). Pinning it to `[]` makes the four deletes the
+        first thing the gate-lowered mutant reaches, so `queries == []` is the
+        row that reds.
         """
         from tortoise import hosted_api as ha
 
@@ -679,6 +707,7 @@ class TestDeprovisionOnDelete:
                 return _Reg()
 
         monkeypatch.setattr(ha, "_drop_org_acl_users", lambda oid: False)
+        monkeypatch.setattr(ha, "_org_graph_names", lambda *a, **k: [])
         with pytest.raises(RuntimeError, match="could not be certified"):
             ha._purge_registry_org(_SDK(), "o1", "org_o1")
         assert queries == [], (
