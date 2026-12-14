@@ -264,7 +264,7 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                 {"id": "cap-b", "content": "keel keel rigging rigging"},
                 {"id": "cap-c", "content": "rigging winch"},
                 {"id": "cap-d", "content": "winch"},
-                {"id": "cap-e", "content": "winch", "claimClass": "derived"},
+                {"id": "cap-e", "content": "winch winch", "claimClass": "derived"},
                 {"id": "sess_t0", "pointKind": "event", "content": "skiff skiff dinghy dinghy"},
                 {"id": "sess_t1", "content": "[user] skiff skiff"},
                 {"id": "sess_t2", "content": "skiff mooring ballast dinghy"},
@@ -320,15 +320,16 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         # The graph closed two Points after the record was written. A
         # one-row server cap must not turn omitted residents into cold hits.
         _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
-                       "pointKind:'claim', status:'live', isClosed:r.closed, claimClass:r.cls})", [
+                       "pointKind:'claim', status:'live', confidence:0.95, "
+                       "isClosed:r.closed, claimClass:r.cls})", [
             {"id": "cap-a", "content": "keel rigging", "closed": True, "cls": "asserted"},
             {"id": "cap-b", "content": "keel rigging", "closed": True, "cls": "asserted"},
             {"id": "cap-c", "content": "rigging winch resident", "closed": False, "cls": "derived"},
             {"id": "cap-d", "content": "winch resident", "closed": False, "cls": "derived"},
         ])
-        with monkeypatch.context() as capped:
-            dispatch = projection._dispatch_decided
+        dispatch = projection._dispatch_decided
 
+        with monkeypatch.context() as capped:
             def one_row(*args, **kwargs):
                 response = dispatch(*args, **kwargs)
                 if hasattr(response, "result_set"):
@@ -353,25 +354,65 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         assert sdk._tortoise_fts_query("keel", pool_size=1, limit=10, _lexical_only=True,
                                        _truncation_out=bounded) == []
         assert bounded["truncated"] and "total_available" not in bounded, bounded
+
+        resident_timeout = Event()
+
+        def fail_resident(graph, verb, statement, *args, **kwargs):
+            if "n.id, n.pointKind," in statement and "n.status" in statement:
+                resident_timeout.set()
+                raise TimeoutError("resident filters unavailable")
+            return dispatch(graph, verb, statement, *args, **kwargs)
+
         with monkeypatch.context() as hosted:
             hosted.setattr(hosted_api, "_data_sdk", lambda org: sdk)
             hosted.setattr(hosted_api, "_require_scope", lambda *args: None)
             hosted.setattr(sdk, "close", lambda: None)  # owned by the outer context
 
-            async def pages():
+            async def pages(*, stalled=False):
                 observed = {}
                 for term, size in (("keel", 1), ("keel", 10), ("rigging", 2),
                                    ("rigging", 10), ("winch", 1)):
+                    resident_timeout.clear()
                     body = await hosted_api.search(q=term, limit=size, org={})
+                    if stalled:
+                        assert resident_timeout.is_set(), (term, size)
+                        assert body["status"] == "degraded", body
+                    ids = [row["id"] for row in body["results"]]
+                    if term == "rigging":
+                        assert ids == ["cap-c"], body
+                    if term == "winch":
+                        assert len(ids) == 1 and ids[0] in {"cap-c", "cap-d", "cap-e"}, body
                     observed[term, size] = (body["count"], body["truncated"],
                                             body.get("total_available"))
                 return observed
 
-            assert asyncio.run(pages()) == {
+            expected_pages = {
                 ("keel", 1): (0, False, None), ("keel", 10): (0, False, None),
                 ("rigging", 2): (1, False, None), ("rigging", 10): (1, False, None),
                 ("winch", 1): (1, True, 3),
             }
+            assert asyncio.run(pages()) == expected_pages
+            # Hydration can still check every candidate after the resident
+            # query times out. Only the winch page actually drops a match.
+            hosted.setattr(projection, "_dispatch_decided", fail_resident)
+            assert asyncio.run(pages(stalled=True)) == expected_pages
+
+        # Three lexical hits and one distinct vector hit fill the union,
+        # but neither leg fills its window. Only cap-c and cap-d are live.
+        with monkeypatch.context() as hybrid:
+            hybrid.setenv("TORTOISE_EMBED_BACKING", "external")
+            hybrid.setattr("tortoise.embed_seam.encode_query", lambda text: [1.0])
+            hybrid.setattr("tortoise.sdk._record_vector_searcher",
+                           lambda *args, **kwargs: lambda *a: [("cap-d", 0.95)])
+            for lookup in (dispatch, fail_resident):
+                hybrid.setattr(projection, "_dispatch_decided", lookup)
+                resident_timeout.clear()
+                marker = {}
+                rows = sdk._tortoise_fts_query("rigging", limit=1, pool_size=4,
+                                               _truncation_out=marker)
+                assert resident_timeout.is_set() == (lookup is fail_resident)
+                assert len(rows) == 1 and rows[0]["id"] in {"cap-c", "cap-d"}, rows
+                assert marker["truncated"] and marker.get("total_available") == 2, marker
 
         # The graph can fill even the candidate pool with partial matches.
         warm = run_fts_query(proj.g, query, entity_type="point", limit=len(residents))
@@ -393,18 +434,11 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         priors = search_graph(sdk, {"points": [{"content": "skiff"}]}, "", session_id="sess")
         assert not priors["degraded"], priors
 
-        def first(text, **filters):
-            rows = sdk._tortoise_fts_query(text, limit=1, _lexical_only=True, **filters)
+        def first(text, limit=1, **filters):
+            rows = sdk._tortoise_fts_query(text, limit=limit, _lexical_only=True, **filters)
             return [row["id"] for row in rows]
 
         def stalled_page(text, **filters):
-            dispatch = projection._dispatch_decided
-
-            def fail_resident(graph, verb, statement, *args, **kwargs):
-                if "n.id, n.pointKind," in statement and "n.status" in statement:
-                    raise TimeoutError("resident filters unavailable")
-                return dispatch(graph, verb, statement, *args, **kwargs)
-
             with monkeypatch.context() as stalled:
                 stalled.setattr(projection, "_dispatch_decided", fail_resident)
                 status = {}
@@ -416,6 +450,21 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         assert stalled_page("canvas", kind="claim") == (["cold"], "degraded")
         # With many eligible hits, the ranked first page still has one row.
         assert stalled_page(query, kind="claim") == (["cold"], "degraded")
+
+        # The record-only leader lacks confidence. A timeout must not
+        # promote a confident runner-up from outside the ranked page.
+        assert first("winch") == ["cap-e"]
+        assert set(first("winch", limit=3, min_confidence=0.7)) == {"cap-c", "cap-d"}
+        for size in (1, 2):
+            healthy, timed_out = {}, {}
+            ids = first("winch", limit=size, min_confidence=0.7, _truncation_out=healthy)
+            assert len(ids) == size - 1 and "cap-e" not in ids, ids
+            resident_timeout.clear()
+            result = stalled_page("winch", limit=size, min_confidence=0.7,
+                                  _truncation_out=timed_out)
+            assert resident_timeout.is_set() and result == (ids, "degraded"), result
+            for marker in (healthy, timed_out):
+                assert marker["truncated"] and marker.get("total_available") == 3, marker
 
         assert first("mooring") == ["draft"]
         assert first("dinghy") == ["sess_t0"]
@@ -444,8 +493,6 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         # A filter timeout still leaves the SDK able to hydrate current graph
         # values. A newer draft turn must not leak through either exclusion.
         with monkeypatch.context() as stalled:
-            dispatch = projection._dispatch_decided
-
             def fail_filter(graph, verb, statement, *args, **kwargs):
                 if ("statuses" in (kwargs.get("params") or {})
                         or ("n.id, n.pointKind," in statement and "n.content" in statement)
@@ -516,17 +563,26 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                          h.get("isClosed", False), h.get("pipelineSlot")) for h in hits] == expected, (
                     key, filters, hits)
         with monkeypatch.context() as stalled:
+            content_dispatch = dispatch
+
             def fail_content(graph, verb, statement, *args, **kwargs):
                 if "OPTIONAL MATCH (sess:Session)" in statement:
                     raise TimeoutError("Point contents unavailable")
-                return dispatch(graph, verb, statement, *args, **kwargs)
+                return content_dispatch(graph, verb, statement, *args, **kwargs)
 
             stalled.setattr(projection, "_dispatch_decided", fail_content)
             for term, filters in (("quay", {"claim_class": "asserted"}),
                                   ("portside", {"kind": "claim"}), ("nungwi", {})):
                 status = {}
-                assert first(term, read_status_out=status, **filters) == []
+                unknown = {}
+                assert first(term, read_status_out=status, _truncation_out=unknown, **filters) == []
                 assert status["status"] == "degraded", (term, status)
+                assert unknown["truncated"] and "total_available" not in unknown, (term, unknown)
+            # With both reads unavailable, the empty page proves nothing.
+            content_dispatch = fail_resident
+            unknown = {}
+            assert first("rigging", _truncation_out=unknown) == []
+            assert unknown["truncated"] and "total_available" not in unknown, unknown
         assert {r["id"] for r in sdk.search_knowledge("charter")} == {"cold"}
         # Only one of two siblings is a transcript. Selecting a non-echo
         # must not depend on which row the graph returns first.
@@ -554,14 +610,16 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
             assert {r["id"] for r in sdk.search_knowledge("charter")} == {"cold"}
 
         # Isolate the keyword leg so a missing embedder cannot degrade an honest miss.
-        def keyword(text):
+        def keyword(text, **options):
             status = {}
-            rows = sdk._tortoise_fts_query(text, _lexical_only=True, read_status_out=status)
+            rows = sdk._tortoise_fts_query(text, _lexical_only=True, read_status_out=status, **options)
             return rows, status["status"]
 
         cold, status = keyword("nungwi")
         assert cold[0]["content"] == needle and status == "available"
-        assert keyword("absentword") == ([], "empty")
+        marker = {}
+        assert keyword("absentword", _truncation_out=marker) == ([], "empty")
+        assert not marker["truncated"], marker
         assert sdk.search_knowledge("absentword") == []
 
         # Losing the record after ranking must not cost a one-slot page.
@@ -593,6 +651,18 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         assert [(h["id"], h["isClosed"]) for h in allowed] == [("safe", False)]
         graph_page = stalled_page("marina moorage", claim_class="asserted", exclude_status=["draft"])
         assert graph_page == (["safe"], "degraded")
+
+        # The offline record holds cap-e and the only nungwi match. Even a
+        # fully hydrated graph page cannot establish coverage of either set.
+        unknown = {}
+        resident_timeout.clear()
+        ids, status = stalled_page("winch", _truncation_out=unknown)
+        assert resident_timeout.is_set() and status == "degraded"
+        assert len(ids) == 1 and ids[0] in {"cap-c", "cap-d"}, ids
+        assert unknown["truncated"] and "total_available" not in unknown, unknown
+        unknown = {}
+        assert first("nungwi", _truncation_out=unknown) == []
+        assert unknown["truncated"] and "total_available" not in unknown, unknown
 
         # A hung connection must leave room for the graph in the same read.
         blocked, release = Event(), Event()

@@ -54061,6 +54061,15 @@ class TortoiseSDK:
         from .truncation import lost_leg_owners as _lost_leg_owners
         _lost_legs = _lost_leg_owners(
             _asked_legs, status_trace, skip_from=_bm25_trace_start)
+        # A graph fallback can serve the FTS slot but cannot cover cold
+        # matches when the router required the record and it failed. An
+        # empty record answer, by contrast, leaves no cold matches unseen.
+        if _text_miss_marker and status_trace is not None and any(
+            entry.get("provenance") == "record_lexical"
+            and entry.get("reason") == "record_text_declined"
+            for entry in status_trace[_chain_start:_bm25_trace_start]
+        ):
+            _lost_legs.add("fts")
 
         if not raw_results:
             # #15546: the record found nothing or declined, then the graph
@@ -55384,11 +55393,6 @@ class TortoiseSDK:
         # relevance floor is likewise an answer (it recorded `degraded=False`),
         # so it never enters here.
         _trunc["candidates"] = len(result_ids)
-        _trunc["exact"] = (
-            (len(result_ids) < str_limit)
-            and _leg_peak < str_limit
-            and not _filters_shrank
-            and not _lost_legs)
         # A read is INCOMPLETE even when nothing was cut from the visible set, in
         # two cases — both of them "matches this read never saw, reachable by no
         # follow-up call":
@@ -55402,7 +55406,6 @@ class TortoiseSDK:
             # A failed filter leaves ineligible IDs in the ranked pool.
             # Keep the bounded pool for the batch read so an otherwise
             # valid runner-up can still fill the page.
-            _trunc["exact"] = False
             if status_trace is not None:
                 status_trace.append(_trace_entry(
                     "point_filters", ran=False, degraded=True, reason="query_failed", count=0))
@@ -55888,8 +55891,14 @@ class TortoiseSDK:
 
         # 8. Build SearchResult objects, filter, and order
         results = []
+        eligible_count = 0
         for pid in result_ids:
             pt = entity_data.get(pid)
+            if _record_points and (_graph_fetch_failed or (
+                    not pt and pid not in filtered_residents)):
+                # An unresolved ID is not a proven filter rejection.
+                _trunc["incomplete"] = True
+                continue
             if not pt:
                 continue
             content, pt_kind = pt["content"], pt["kind"]
@@ -55901,8 +55910,6 @@ class TortoiseSDK:
             state_status = lifecycle.get("status")
             hit_status = state_status or pt.get("status", "")
             if entity_type == "point":
-                if _record_points and _graph_fetch_failed:
-                    continue
                 if (_claim_class_applies and pt.get("residency") == "faulted-in"
                         and _claim_class.normalize(pt.get(_claim_class.PROP)) != claim_class):
                     continue
@@ -55911,6 +55918,20 @@ class TortoiseSDK:
                     continue
                 if turn_echo(pid, pt_kind, content):
                     continue
+                # Recheck the same hydrated row even if the resident lookup
+                # timed out. Count matches before downstream confidence cuts.
+                if _record_points and expanded_kinds and pt_kind not in expanded_kinds:
+                    continue
+                if (_record_points and not include_terminal and is_terminal_status(
+                        hit_status, bool(lifecycle.get("outdated")),
+                        is_closed=lifecycle.get("isClosed"), stage_slot=lifecycle.get("pipelineSlot"))):
+                    continue
+                if point_filter_failed:
+                    eligible_count += 1
+                    # Match the healthy page cut before min_confidence.
+                    # Keep counting later matches for total_available.
+                    if eligible_count > limit:
+                        continue
             ep = ep_breakdowns.get(pid) if entity_type == "point" else None
             # #125 capture metadata (document entity_type)
             cap_topics = pt.get("topics", [])
@@ -56071,20 +56092,17 @@ class TortoiseSDK:
                 # answer is COMPLETE.
                 residency=pt.get("residency", ""),
             )
-            # Catch a closure observed during hydration, including when the
-            # earlier resident check was unavailable.
-            if _record_points and expanded_kinds and pt_kind not in expanded_kinds:
-                continue
-            if (_record_points and not include_terminal and is_terminal_status(
-                    result.status, result.outdated, is_closed=result.is_closed,
-                    stage_slot=result.pipeline_slot)):
-                continue
             results.append(result)
 
         if point_filter_failed:
-            # Use the same ranked page boundary as a successful lookup,
-            # before any caller-selected ordering of the page.
-            results = results[:limit]
+            _trunc["candidates"] = eligible_count
+
+        # The fused pool can reach the window even when no leg filled it.
+        # Use the eligible count from whichever filter path completed.
+        _trunc["exact"] = (
+            _trunc["candidates"] < str_limit
+            and not _filters_shrank
+            and not _trunc["incomplete"])
 
         # #4889: make a structurally-empty Subject layer loud instead of
         # letting an absent ``subject`` key read as "these points have no
