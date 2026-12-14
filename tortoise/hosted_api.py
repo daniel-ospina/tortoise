@@ -33,7 +33,8 @@ import time
 import unicodedata
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Hashable
-from concurrent.futures import ThreadPoolExecutor, wait as _cf_wait
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as _cf_wait
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal
@@ -817,10 +818,8 @@ def _capture_unregister_work(loop, item) -> None:
             if not fut.done():
                 fut.set_result(None)
 
-    try:
+    with suppress(RuntimeError):
         loop.call_soon_threadsafe(_wake)
-    except RuntimeError:
-        pass
 
 
 def _capture_work_waiter(loop):
@@ -840,10 +839,8 @@ def _capture_remove_waiter(loop, waiter) -> None:
         bucket = _CAPTURE_WORK.get(loop)
         if bucket is None:
             return
-        try:
+        with suppress(ValueError):
             bucket["waiters"].remove(waiter)
-        except ValueError:
-            pass
         if not bucket["items"] and not bucket["waiters"]:
             _CAPTURE_WORK.pop(loop, None)
 
@@ -1299,10 +1296,8 @@ class _CaptureAttempt:
             self.status_futures.discard(cfut)
         _capture_unregister_work(self.loop, cfut)
         if not cfut.cancelled():
-            try:
+            with suppress(Exception):
                 cfut.exception()
-            except Exception:
-                pass
 
     # ── producer tasks ───────────────────────────────────────────────────
     def bind_task(self, task, *, role: str = "task") -> None:
@@ -1332,7 +1327,7 @@ class _CaptureAttempt:
                 exc = task.exception()
             except asyncio.CancelledError:
                 cancelled = True
-            except BaseException as e:  # noqa: BLE001 - recorded for cleanup
+            except BaseException as e:
                 exc = e
         other = None
         with self.lock:
@@ -1490,9 +1485,9 @@ class _CaptureSlot:
     """
 
     __slots__ = (
-        "_pending_holds",
         "_done",
         "_handed_off",
+        "_pending_holds",
         "_release_lock",
         "_request_done",
         "_session_key",
@@ -24792,11 +24787,10 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
         # the two, the Session would be left at `capture_ok=NULL`, which the
         # replay rule reads as "presumed captured" — a later same-session retry
         # would then be served 200 + a receipt with 0 turns extracted, forever.
-        _state: dict = {}
+        _state: dict = {"resolved_session_id": _resolved_session_id}
         try:
             return await _capture_session_impl(
-                body, request, org, slot=slot, state=_state,
-                resolved_session_id=_resolved_session_id)
+                body, request, org, slot=slot, state=_state)
         except asyncio.CancelledError:
             _attempt = _state.get("attempt")
             if _attempt is not None:
@@ -25179,8 +25173,7 @@ def _capture_connection_warning(relation_write: dict | None,
 async def _capture_session_impl(body: SessionRequest, request: Request | None,
                                 org: dict, slot: _CaptureSlot,
                                 state: dict | None = None,
-                                _graph_ops: GraphOpsCounter | None = None,
-                                resolved_session_id: str | None = None) -> dict:
+                                _graph_ops: GraphOpsCounter | None = None) -> dict:
     """The capture pipeline (gates + writes). Shared by the REST endpoint and
     the ``tortoise_session_capture`` MCP tool (mcp_server.py) so the two
     surfaces can never drift on gate order.
@@ -25397,6 +25390,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # site and `extractor_v2`'s were the two hand-copies the ids.py helper
     # subsumes. A blank `body.session_id` never reaches here: `SessionRequest`
     # refuses it at the boundary (`_non_blank_session_id`).
+    resolved_session_id = (
+        state.get("resolved_session_id") if state is not None else None)
     if resolved_session_id is not None:
         session_id = resolved_session_id
     else:

@@ -1238,6 +1238,11 @@ def test_a_completion_that_dies_before_submitting_still_returns_capacity(
 
     assert before == ha._CAPTURE_IN_FLIGHT, (
         f"capacity leaked on the no-dispatch arm: {before} -> {ha._CAPTURE_IN_FLIGHT}")
+    # #14280: the key stays held until the phase clear submitted by the
+    # completion boundary lands; wait for that cleanup before reading the key.
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and ha._CAPTURE_SESSIONS:
+        time.sleep(0.02)
     assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
     row = _session_row("s-14232-no-dispatch")
     assert row and row[0][1] is None, (

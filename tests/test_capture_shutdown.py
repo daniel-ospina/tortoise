@@ -12,24 +12,23 @@ import asyncio
 import threading
 import time
 from contextlib import suppress
-from datetime import UTC, datetime
 
 import pytest
 
 import tortoise.hosted_api as ha
 from tests.test_14232_ingest_ack_split import (
     _CONV,
-    _ParkedExtractor,
     _await_phase_gone,
     _drain_tails,
     _force_ack,
     _key_held,
     _non_turn_points,
+    _ParkedExtractor,
     _proj,
     _session_row,
 )
 from tests.test_hosted_api import TEST_ORG_ID
-from tests.test_hosted_api import client as client  # noqa: F401
+from tests.test_hosted_api import client as client
 
 
 @pytest.fixture(autouse=True)
@@ -328,7 +327,7 @@ def test_cancelled_attempt_waits_for_held_phase_write_and_clears_it(
                     "harness": "pi"}), timeout=10.0)
             release.set()
             for _ in range(600):
-                if (ha._CAPTURE_IN_FLIGHT == before_inflight
+                if (before_inflight == ha._CAPTURE_IN_FLIGHT
                         and not ha._CAPTURE_SESSIONS):
                     break
                 await asyncio.sleep(0.02)
@@ -423,7 +422,7 @@ def test_cancelled_terminal_success_survives_for_every_id_form(
             held = dict(ha._CAPTURE_SESSIONS)
             release.set()
             for _ in range(600):
-                if (ha._CAPTURE_IN_FLIGHT == before_inflight
+                if (before_inflight == ha._CAPTURE_IN_FLIGHT
                         and not ha._CAPTURE_SESSIONS):
                     break
                 await asyncio.sleep(0.02)
@@ -491,7 +490,7 @@ def test_cancelled_terminal_failure_records_marker_and_permits_retry(
                 await task
             release.set()
             for _ in range(600):
-                if (ha._CAPTURE_IN_FLIGHT == before_inflight
+                if (before_inflight == ha._CAPTURE_IN_FLIGHT
                         and not ha._CAPTURE_SESSIONS):
                     break
                 await asyncio.sleep(0.02)
@@ -1025,9 +1024,9 @@ def test_cleanup_submit_failure_does_not_strand_key_or_capacity(monkeypatch,
 @pytest.fixture
 def lifespan_app(tmp_path, monkeypatch):
     """Real hosted lifespan rig with a disposable DB and auth override."""
-    from tortoise.hosted_api import app, get_current_org
     from tests._http_fixtures import patched_tortoise_sdk
     from tests.test_hosted_api import TEST_TEAM
+    from tortoise.hosted_api import app, get_current_org
 
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     with patched_tortoise_sdk(str(tmp_path / "lifespan.db")):
@@ -1054,24 +1053,23 @@ def test_real_lifespan_repeats_and_keeps_capture_capacity(lifespan_app,
     async def _run():
         results = []
         for n, sid in enumerate(("s-14280-life-1", "s-14280-life-2")):
-            async with ha._lifespan(lifespan_app):
-                async with _verdict_async_client(
-                        lifespan_app, base_url="http://test") as ac:
-                    r = await ac.post("/v1/sessions", json={
-                        "conversation": _CONV, "session_id": sid,
-                        "harness": "pi"})
-                    assert r.status_code == 200, r.text[:300]
-                    deadline = time.monotonic() + 30.0
-                    detail = None
-                    while time.monotonic() < deadline:
-                        g = await ac.get(f"/v1/sessions/{sid}")
-                        if g.status_code == 200:
-                            detail = g.json()
-                            ex = detail.get("extraction") or {}
-                            if ex.get("outcome_known") is True and not ex.get("phase"):
-                                break
-                        await asyncio.sleep(0.05)
-                    results.append((n, detail))
+            async with ha._lifespan(lifespan_app), _verdict_async_client(
+                    lifespan_app, base_url="http://test") as ac:
+                r = await ac.post("/v1/sessions", json={
+                    "conversation": _CONV, "session_id": sid,
+                    "harness": "pi"})
+                assert r.status_code == 200, r.text[:300]
+                deadline = time.monotonic() + 30.0
+                detail = None
+                while time.monotonic() < deadline:
+                    g = await ac.get(f"/v1/sessions/{sid}")
+                    if g.status_code == 200:
+                        detail = g.json()
+                        ex = detail.get("extraction") or {}
+                        if ex.get("outcome_known") is True and not ex.get("phase"):
+                            break
+                    await asyncio.sleep(0.05)
+                results.append((n, detail))
         return results
 
     results = asyncio.run(_run())
@@ -1079,7 +1077,7 @@ def test_real_lifespan_repeats_and_keeps_capture_capacity(lifespan_app,
         assert detail is not None, n
         assert detail["extraction"]["outcome_known"] is True, (n, detail)
         assert detail["extraction"]["status"] == "stored-and-processed", (n, detail)
-    assert ha._CAPTURE_IN_FLIGHT == before_inflight
+    assert before_inflight == ha._CAPTURE_IN_FLIGHT
     assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
     assert ha._CAPTURE_EXECUTOR._max_workers == before_max
 

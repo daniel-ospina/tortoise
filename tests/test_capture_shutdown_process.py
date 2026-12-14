@@ -11,7 +11,6 @@ import uuid
 from pathlib import Path
 
 import httpx
-import pytest
 
 _WORKTREE = Path(__file__).resolve().parent.parent
 _CONV = [
@@ -146,7 +145,7 @@ def _start_server(tmp_path: Path, launcher: Path, *,
         "TEST_MODEL_RELEASE": str(model_release) if model_release else "",
     })
     log_path = tmp_path / log_name
-    log = open(log_path, "wb")
+    log = open(log_path, "wb")  # noqa: SIM115 - closed in _stop_server/finally
     proc = subprocess.Popen(
         [sys.executable, str(launcher)], env=env, cwd=str(_WORKTREE),
         stdout=log, stderr=subprocess.STDOUT)
@@ -169,7 +168,7 @@ def _start_server(tmp_path: Path, launcher: Path, *,
     log.close()
     raise AssertionError(
         f"server never answered /health\n"
-        f"{log_path.read_text(errors='replace')[-4000:]}")
+        f"{log_path.read_text(errors='replace')[-4000:]}") from None
 
 
 def _stop_server(proc, log, timeout: float = 15.0) -> float:
@@ -181,7 +180,7 @@ def _stop_server(proc, log, timeout: float = 15.0) -> float:
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait(timeout=5.0)
-        raise AssertionError("server did not exit after SIGTERM")
+        raise AssertionError("server did not exit after SIGTERM") from None
     finally:
         log.close()
     return time.monotonic() - t0
@@ -291,7 +290,7 @@ def _run_two_process_case(tmp_path: Path, *, delay_s: float, short: bool):
                 warn_lines)
 
         # Fresh process on the same database.
-        fresh, flog, fbase, flog_path = _start_server(
+        fresh, flog, fbase, _ = _start_server(
             tmp_path, launcher, delay_s=0.0,
             report_trigger=None, report_marker=None,
             model_trigger=None, model_entered=None, model_release=None,
