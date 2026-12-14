@@ -36,8 +36,10 @@ What this file pins, in order of what would break silently:
 from __future__ import annotations
 
 import ast
+import json
 import os
 import threading
+import time
 from pathlib import Path
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
@@ -48,7 +50,10 @@ from tortoise import read_stages as rs
 from tortoise.read_stages import (
     PRE_HANDLER_PART_SET,
     PRE_HANDLER_PARTS,
+    STAGE_CAPTURE_GATES,
+    STAGE_EMBED_ENCODE,
     STAGE_EMBED_GET,
+    STAGE_UNMARKED,
     begin,
     note,
     request_stages,
@@ -620,6 +625,365 @@ class _CountingLock:
 
     def __exit__(self, *exc):
         return self._inner.__exit__(*exc)
+
+
+# ── 5b. the MCP lane: dispatch is closed at the inner handoff (#14135) ─────
+
+#: The driven MCP lane's deterministic stage intervals. Distinct on purpose so
+#: a runtime placement error cannot hide behind equal numbers.
+_MCP_PREAMBLE_S = 0.007
+_MCP_DISPATCH_S = 0.121
+_MCP_OTHER_S = 0.053
+
+_MCP_TOOL_HEADERS = {
+    "Accept": "application/json, text/event-stream",
+    "Content-Type": "application/json",
+}
+
+
+def _parse_mcp_body(text: str):
+    """Parse an MCP Streamable-HTTP body, SSE-framed or plain JSON."""
+    if text.startswith("event:") or "\ndata: " in text:
+        for line in text.splitlines():
+            if line.startswith("data: "):
+                return json.loads(line[len("data: "):])
+        return None
+    return json.loads(text)
+
+
+def _post_mcp_tool(tc, key, tool, arguments):
+    r = tc.post(
+        "/mcp/",
+        headers={**_MCP_TOOL_HEADERS, "Authorization": f"Bearer {key}"},
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = _parse_mcp_body(r.text)
+    assert body is not None, r.text
+    return body
+
+
+def _wait_breach(seen, ha, tool_name, timeout=5.0):
+    """Wait for the breach event sink to publish this tool's row."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        breach = [p for e, p in list(seen)
+                  if e == ha._TRANSPORT_WAIT_BOUND_EVENT
+                  and p.get("tool_name") == tool_name]
+        if breach:
+            return breach
+        time.sleep(0.01)
+    return []
+
+
+def _drain_mcp_dispatch(ms, timeout=15.0):
+    """Wait for the abandoned MCP dispatch to finish after releasing a hold."""
+    deadline = time.monotonic() + timeout
+    while ms._pending_mcp_wait_bound and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not ms._pending_mcp_wait_bound, (
+        "the abandoned MCP dispatch did not finish after its hold was released: "
+        f"{ms._pending_mcp_wait_bound!r}")
+
+
+class _StageClock:
+    """A request-local read_stages clock; never mutates the process clock."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.anchored_at = None
+
+    def monotonic(self):
+        return self.now
+
+    def anchor(self, started_at):
+        self.anchored_at = started_at
+        self.now = started_at + _MCP_PREAMBLE_S
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+def _install_stage_clock(monkeypatch):
+    """Anchor a fake `read_stages` clock at transport arrival and mark two
+    deterministic intervals: immediately before the inner FastMCP callback and
+    on entry to the original core path."""
+    from tortoise import mcp_server as ms
+
+    clock = _StageClock()
+    timelines: list = []
+    real_begin = rs.begin
+
+    def _anchored_begin(started_at=None):
+        if started_at is None:
+            started_at = time.monotonic()
+        clock.anchor(started_at)
+        timeline = real_begin(started_at)
+        timelines.append(timeline)
+        return timeline
+
+    monkeypatch.setattr(rs, "time", clock)
+    monkeypatch.setattr(rs, "begin", _anchored_begin)
+
+    real_core = ms._original_call_tool
+
+    async def _core_spy(name, arguments=None, *, version=None,
+                        run_middleware=True):
+        if not run_middleware:
+            clock.advance(_MCP_OTHER_S)
+        return await real_core(name, arguments, version=version,
+                               run_middleware=run_middleware)
+
+    monkeypatch.setattr(ms, "_original_call_tool", _core_spy)
+
+    real_inner = ms.mcp.call_tool
+
+    async def _inner_spy(name, arguments=None, *, version=None,
+                         run_middleware=True):
+        if not run_middleware:
+            clock.advance(_MCP_DISPATCH_S)
+        return await real_inner(name, arguments, version=version,
+                                run_middleware=run_middleware)
+
+    monkeypatch.setattr(ms.mcp, "call_tool", _inner_spy)
+    return clock, timelines
+
+
+@pytest.fixture
+def authenticated_mcp(tmp_path, monkeypatch):
+    """Authenticated HTTP MCP over a disposable tenant and graph."""
+    import uuid
+    from contextlib import asynccontextmanager
+
+    from starlette.applications import Starlette
+    from starlette.routing import Mount
+    from starlette.testclient import TestClient
+
+    from tortoise import hosted_api as ha
+    from tortoise import mcp_server as ms
+    from tests.test_hosted_api import (
+        _patch_tortoise_sdk_init,
+        _pin_db_path,
+        _restore_db_path,
+        _restore_tortoise_sdk_init,
+    )
+
+    db_path = str(tmp_path / "issue-14135.db")
+    orig_init = _patch_tortoise_sdk_init(db_path)
+    prev_db = _pin_db_path(db_path)
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    try:
+        reg = ha._make_sdk(namespace="registry")
+        org = reg._org_create(f"issue14135-{uuid.uuid4().hex[:8]}")
+        key = reg._apikey_create(org["id"], "issue-14135")["api_key"]
+        mcp_app = ms.create_http_app(allowed_origins=[], _registry_sdk=reg)
+
+        @asynccontextmanager
+        async def _lifespan(_parent):
+            async with mcp_app.lifespan(mcp_app):
+                yield
+
+        parent = Starlette(lifespan=_lifespan,
+                           routes=[Mount("/mcp", app=mcp_app)])
+        parent.add_middleware(ha.WaitBoundMiddleware)
+        with TestClient(parent, raise_server_exceptions=False) as tc:
+            yield tc, org, key, ha, ms
+    finally:
+        _restore_db_path(prev_db)
+        _restore_tortoise_sdk_init(orig_init)
+
+
+def _assert_published_parts(parts):
+    assert set(parts) == {"middleware", "dispatch", "other"}, parts
+    assert parts["middleware"] == pytest.approx(_MCP_PREAMBLE_S * 1000.0, abs=0.2)
+    assert parts["dispatch"] == pytest.approx(_MCP_DISPATCH_S * 1000.0, abs=0.2)
+    assert parts["other"] == pytest.approx(_MCP_OTHER_S * 1000.0, abs=0.2)
+
+
+@pytest.mark.parametrize("extra_arguments", [{}, {"graph": "default"}],
+                         ids=["implicit-graph", "explicit-default"])
+def test_mcp_search_breach_attributes_dispatch_and_other(
+        authenticated_mcp, force_embedder_on, monkeypatch, extra_arguments):
+    """An authenticated MCP search breach names `dispatch` and `other`.
+
+    The request drives the real mounted MCP app through the real wait-bound
+    code. A bounded hold in query encoding makes the breach land while
+    `embed_encode` is open; the request-local clock gives the interval before
+    the inner handoff and the interval on entry to the original core path
+    different, known values. The wire refusal carries the stage and no parts.
+    """
+    import tortoise.embed_seam as es
+
+    tc, _org, key, ha, ms = authenticated_mcp
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    clock, timelines = _install_stage_clock(monkeypatch)
+    seen: list = []
+    monkeypatch.setattr(
+        ha, "_track_analytics_event",
+        lambda org_id, ev, props: seen.append((ev, dict(props))))
+
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    real_encode = es.encode_query
+
+    def _held_encode(text):
+        entered.set()
+        if not release.wait(15.0):
+            raise AssertionError("test never released the encode hold")
+        try:
+            return real_encode(text)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(es, "encode_query", _held_encode)
+    arguments = {"query": "pre handler timing", "limit": 3, **extra_arguments}
+    try:
+        body = _post_mcp_tool(tc, key, "tortoise_search_knowledge", arguments)
+        breaches = _wait_breach(seen, ha, "tortoise_search_knowledge")
+        assert body["result"]["isError"] is True, body
+        data = body["result"]["structuredContent"]["error"]["data"]
+        assert len(breaches) == 1, breaches
+        props = breaches[0]
+        stage = props.get("read_stage")
+        if stage in (STAGE_UNMARKED, STAGE_EMBED_GET):
+            pytest.skip(
+                "INCONCLUSIVE: the wait bound expired during setup before the "
+                f"encode stage (stage={stage!r}, props={props}) — not evidence "
+                "about the dispatch boundary")
+        assert stage == STAGE_EMBED_ENCODE, props
+        assert entered.is_set(), (
+            "the breach did not reach the held query encoding, so this row "
+            "cannot attribute the pre-handler interval")
+        parts = props.get("read_pre_handler_parts")
+        assert parts, f"the MCP breach published no pre_handler parts: {props}"
+        _assert_published_parts(parts)
+        total = (props.get("read_stages_ms") or {}).get("pre_handler")
+        assert total is not None, props
+        assert sum(parts.values()) == pytest.approx(total, abs=0.2)
+        assert data.get("stage") == STAGE_EMBED_ENCODE, data
+        assert "pre_handler_parts" not in data, data
+        assert "pre_handler_parts" not in json.dumps(body)
+        assert clock.anchored_at is not None
+        assert timelines[-1].snapshot()["pre_handler_parts"] == parts
+
+        # Serialized wire_snapshot() is identical with and without the note at
+        # identical stage times; the parts are telemetry only.
+        def _wire(with_note):
+            base = 5000.0
+            clock.now = base
+            stages = rs.ReadStages(started_at=base)
+            clock.now = base + _MCP_DISPATCH_S
+            if with_note:
+                stages.note("dispatch")
+            clock.now = base + _MCP_DISPATCH_S + _MCP_OTHER_S
+            stages.mark(STAGE_EMBED_ENCODE)
+            return json.dumps(stages.wire_snapshot(), sort_keys=True)
+
+        assert _wire(True) == _wire(False)
+    finally:
+        release.set()
+        assert finished.wait(15.0), "the held encode never finished"
+    _drain_mcp_dispatch(ms)
+
+    # A fresh unmarked request gets no decomposition.
+    plain = _post_mcp_tool(tc, key, "tortoise_health", {})
+    assert plain["result"].get("isError") is not True, plain
+    assert len(timelines) == 2, timelines
+    assert timelines[-1].snapshot().get("pre_handler_parts") is None
+    assert timelines[-1].wire_snapshot() is None
+
+
+def test_mcp_capture_breach_attributes_gates_without_storing_session(
+        authenticated_mcp, monkeypatch):
+    """A recording-disabled capture breach names `capture_gates`, publishes
+    the two controlled parts, leaks nothing to the refusal and stores no
+    Session even after the held policy check is released."""
+    import uuid
+
+    tc, org, key, ha, ms = authenticated_mcp
+    tid = org["id"]
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    ha._update_onboarding_state(tid, session_recording=False)
+    assert ha._get_onboarding_state(tid).get("session_recording") is False
+    clock, timelines = _install_stage_clock(monkeypatch)
+    seen: list = []
+    monkeypatch.setattr(
+        ha, "_track_analytics_event",
+        lambda org_id, ev, props: seen.append((ev, dict(props))))
+
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    async def _held_policy(_org):
+        entered.set()
+        if not release.wait(15.0):
+            raise AssertionError("test never released the policy hold")
+        try:
+            return (False, "team", {})
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(ha, "_session_recording_allowed_off_loop", _held_policy)
+    session_id = f"s-14135-{uuid.uuid4().hex[:8]}"
+    try:
+        body = _post_mcp_tool(
+            tc, key, "tortoise_ingest_knowledge",
+            {"conversation": [{"role": "user", "content": "timing"}],
+             "session_id": session_id})
+        breaches = _wait_breach(seen, ha, "tortoise_ingest_knowledge")
+        assert body["result"]["isError"] is True, body
+        data = body["result"]["structuredContent"]["error"]["data"]
+        assert len(breaches) == 1, breaches
+        props = breaches[0]
+        stage = props.get("read_stage")
+        if stage == STAGE_UNMARKED:
+            pytest.skip(
+                "INCONCLUSIVE: the wait bound expired during setup before "
+                f"capture_gates (props={props}) — not evidence")
+        assert stage == STAGE_CAPTURE_GATES, props
+        assert entered.is_set(), (
+            "the breach did not reach the held policy check, so this row "
+            "cannot attribute the capture gate")
+        parts = props.get("read_pre_handler_parts")
+        assert parts, f"the capture breach published no pre_handler parts: {props}"
+        _assert_published_parts(parts)
+        total = (props.get("read_stages_ms") or {}).get("pre_handler")
+        assert total is not None, props
+        assert sum(parts.values()) == pytest.approx(total, abs=0.2)
+        assert data.get("stage") == STAGE_CAPTURE_GATES, data
+        assert "pre_handler_parts" not in data, data
+        assert "pre_handler_parts" not in json.dumps(body)
+        assert clock.anchored_at is not None
+        assert timelines[-1].snapshot()["pre_handler_parts"] == parts
+    finally:
+        release.set()
+        assert finished.wait(15.0), "the held policy check never finished"
+    _drain_mcp_dispatch(ms)
+
+    # The disabled verdict raises before any Session write, even after release.
+    sdk = ha._make_sdk(namespace=tid)
+    try:
+        rows = sdk._get_proj().g.query(
+            "MATCH (s:Session {id:$sid}) RETURN count(s)",
+            params={"sid": session_id}).result_set
+    finally:
+        sdk.close()
+    assert rows and rows[0][0] == 0, (
+        f"a Session was stored for a recording-disabled capture: {rows}")
+
+    # A fresh unmarked request gets no decomposition.
+    plain = _post_mcp_tool(tc, key, "tortoise_health", {})
+    assert plain["result"].get("isError") is not True, plain
+    assert len(timelines) == 2, timelines
+    assert timelines[-1].snapshot().get("pre_handler_parts") is None
+    assert timelines[-1].wire_snapshot() is None
 
 
 def test_snapshot_is_one_lock_acquisition_and_one_consistent_observation(monkeypatch):
