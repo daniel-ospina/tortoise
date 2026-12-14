@@ -57,7 +57,17 @@ export interface TokenRow {
 
 export type TokenResult =
   | { ok: true; accessToken: string }
-  | { ok: false; reason: "no_session" }
+  | {
+      ok: false;
+      reason: "no_session";
+      /**
+       * Positive evidence that THIS lookup found the session row absent,
+       * revoked, or expired locally. Internal only — never serialize this into
+       * a response body. A provider-rejected refresh keeps `reason:
+       * "no_session"` without this marker because the local row is still live.
+       */
+      localInvalid?: true;
+    }
   | { ok: false; reason: "unavailable" };
 
 export async function ensureSchemaTokenColumns(db: D1Database): Promise<void> {
@@ -149,7 +159,7 @@ export async function getAccessTokenForSession(
     return { ok: false, reason: "unavailable" };
   }
 
-  if (!row) return { ok: false, reason: "no_session" };
+  if (!row) return { ok: false, reason: "no_session", localInvalid: true };
 
   // The session's own TTL must be enforced HERE, on the data path.
   //
@@ -160,7 +170,9 @@ export async function getAccessTokenForSession(
   // upstream data with a 200 while `/api/session` answered 401 for the same
   // cookie: the #3485 divergence again, with the proxy on the permissive side.
   // An expired session is a dead session, not a refreshable one.
-  if (row.expires_at <= Date.now()) return { ok: false, reason: "no_session" };
+  if (row.expires_at <= Date.now()) {
+    return { ok: false, reason: "no_session", localInvalid: true };
+  }
 
   const now = Date.now();
   if (row.access_token && row.access_token_expires_at && row.access_token_expires_at - REFRESH_SKEW_MS > now) {
