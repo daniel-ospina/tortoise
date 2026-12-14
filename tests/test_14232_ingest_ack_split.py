@@ -171,6 +171,24 @@ def _proj():
     return ha._make_sdk(namespace=TEST_ORG_ID)._get_proj()
 
 
+def _seed_failed_v2_session(session_id: str) -> None:
+    """Put a Session in the state a failed v2 attempt leaves (retryable)."""
+    _proj().g.query(
+        "MATCH (s:Session {id:$sid}) SET s.capture_ok=false, "
+        "s.capture_extractor='v2'", params={"sid": session_id})
+
+
+def _patch_graph_query(monkeypatch, handler) -> None:
+    """Patch the graph query door for one test through a typed helper."""
+    graph_cls = type(_proj().g)
+    real_query = graph_cls.query
+
+    def _query(graph_self, statement, *args, **kwargs):
+        return handler(real_query, graph_self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(graph_cls, "query", _query)
+
+
 def _session_row(session_id: str) -> list:
     return _proj().g.query(
         "MATCH (s:Session {id:$sid}) "
@@ -1280,10 +1298,8 @@ def test_a_failed_terminal_write_still_retires_the_phase(client, monkeypatch):
     """
     _force_ack(monkeypatch)
     session_id = "s-14232-terminal-write-fails"
-    graph_cls = type(_proj().g)
-    real_query = graph_cls.query
-
-    def _query_failing_the_terminal_set(graph_self, statement, *a, **kw):
+    def _query_failing_the_terminal_set(real_query, graph_self, statement,
+                                        *a, **kw):
         # ⛔ BOTH tokens: `s.capture_ok=$ok` alone also matches the SDK's
         # `_stamp_capture_attempt_state` (tortoise/sdk.py), so a future route through
         # that door would fail TWO statements and this row would still pass while its
@@ -1293,7 +1309,7 @@ def test_a_failed_terminal_write_still_retires_the_phase(client, monkeypatch):
             raise RuntimeError("terminal outcome write failed (simulated)")
         return real_query(graph_self, statement, *a, **kw)
 
-    monkeypatch.setattr(graph_cls, "query", _query_failing_the_terminal_set)
+    _patch_graph_query(monkeypatch, _query_failing_the_terminal_set)
 
     r = client.post("/v1/sessions", json={
         "conversation": _CONV, "session_id": session_id})
@@ -1498,9 +1514,7 @@ def test_a_retry_in_flight_says_so_on_the_ack_AND_on_the_status_url(
     _drain_tails()
     # Put the record in the state a FAILED v2 attempt leaves (`v2` is a
     # retry-eligible convergent lane, so the next POST is a TRUE retry).
-    _proj().g.query(
-        "MATCH (s:Session {id:$sid}) SET s.capture_ok=false, "
-        "s.capture_extractor='v2'", params={"sid": session_id})
+    _seed_failed_v2_session(session_id)
 
     _force_ack(monkeypatch)
     with _ParkedExtractor() as parked:
