@@ -561,6 +561,8 @@ class TestScoping:
         """#8447/#12378 — an unread store is never reported as "no issues"."""
         sdk = imported
 
+        real_helper = sdk._issue_insight_repo_issues
+
         def _boom(*args, **kwargs):
             raise RuntimeError("graph down")
 
@@ -578,6 +580,34 @@ class TestScoping:
             f"a failed read must surface as an error, not an absence claim: {result!r}")
         assert "repo_not_indexed" not in result
         assert "no_prior_knowledge" not in result
+
+        # ⛔ AND INSIDE the helper, at the retained query the #16172 union added:
+        # a fault there must propagate, never be caught into an empty retained
+        # population — which would report a legacy-only graph as `repo_not_indexed`
+        # and advise setup over a store it could not read.
+        monkeypatch.setattr(sdk, "_issue_insight_repo_issues", real_helper)
+        _legacy_observation(sdk, "acme/legacy", 1,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        proj = sdk._get_proj()
+        real_ro_query = proj._ro_query
+
+        def failing_retained(cypher, params=None):
+            if (params or {}).get("point_kind"):
+                raise RuntimeError("retained store down")
+            return real_ro_query(cypher, params=params)
+
+        monkeypatch.setattr(proj, "_ro_query", failing_retained)
+
+        with pytest.raises(RuntimeError):
+            sdk._issue_insight(title="anything", repo="acme/legacy")
+
+        monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
+        faulted = ms.tortoise_issue_insight(title="anything", repo="acme/legacy")
+        assert faulted.get("error"), (
+            "a failed RETAINED read must surface as an error, not an absence "
+            f"claim: {faulted!r}")
+        assert "repo_not_indexed" not in faulted
+        assert "tortoise_manage_sources" not in str(faulted.get("insight", ""))
 
 
 # ── #16172 — the pre-#1714 importer's observation Points ARE prior issues ────
@@ -883,6 +913,21 @@ class TestRetainedImportsArePriorIssues:
             sdk, "acme/oldest-first", 7, state=LEGACY_STATE_CLOSED,
             content="[acme/oldest-first] Issue 7" + closed_body, created_at="2025-01-02T00:00:00.000000+00:00")
 
+        # ⛔ BOTH POLARITIES of "the last unambiguous import time decides": a
+        # closed revision imported FIRST and an open one imported LATER must read
+        # OPEN. Without this an `any(revision is closed) -> closed` resolver passes
+        # every other fixture in this suite.
+        _legacy_observation(sdk, "acme/reopened", 9, state=LEGACY_STATE_CLOSED,
+                            content="[acme/reopened] Issue 9\n\nResolved by the "
+                                    "refresh patch.", created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/reopened", 9,
+                            content="[acme/reopened] Issue 9\n\nReopened: the "
+                                    "patch regressed on mobile.",
+                            created_at="2025-01-02T00:00:00.000000+00:00")
+        assert _live_observation_rows(sdk, "acme/reopened") == 2, (
+            "precondition: both revisions of #9 are live rows — a folded row "
+            "would hide the reopened polarity")
+
         # … and the ACROSS-FORMAT direction: the current record FIRST, the retained
         # revisions for the same number afterwards. The current record decides.
         _import_issues(sdk, "acme/current-first", [
@@ -906,6 +951,11 @@ class TestRetainedImportsArePriorIssues:
             "repo": "acme/current-first", "prior_issues": 1, "open": 1}, (
             "a current record written BEFORE the retained revisions still decides "
             "#7's status (the retained revision says closed)")
+
+        assert _repo_stats(sdk, "acme/reopened") == {
+            "repo": "acme/reopened", "prior_issues": 1, "open": 1}, (
+            "a CLOSED revision imported first and an OPEN one imported later must "
+            "read open — the last import decides, not any closed revision")
 
     def test_a_population_above_the_display_limit_is_counted_completely(self, sdk):
         """25 old-only issues — well past `limit` — are counted in full.
