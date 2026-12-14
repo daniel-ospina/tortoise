@@ -4539,6 +4539,28 @@ even when green, so the bound being approached is visible before it is crossed.
 - A *diverged* `deployed=` sha (not an ancestor) is a different failure from lag: the app is running a
   revision main does not contain — compare the sha against `git log` before assuming a deploy backlog.
 
+### Deploying the compatibility reader before the SKOS migration (#16210)
+
+The previous hosted reader rejects the new record columns. The application keeps serving during
+the backfill, so deploy the compatible reader before starting the migration. The squash of #16198
+contains the code but also inherits pending migrations from main. The pre-migration reader build is
+`6cd1eb6469ee7b08f9994be8832f83c8a3c40319`, based on `516d6417789f99efc1f675840e7ba4bd3d677ea0`.
+
+1. Refresh main and verify that the reader commit is an ancestor with `git merge-base --is-ancestor`.
+   Preserve this history with a merge commit. Check the serving build and the applied migration
+   ledger before selecting a release. Stop if the serving build has advanced past the reader or
+   the database has already started the upgrade.
+2. Run the standard hosted deployment on a branch pointing exactly to the reviewed reader. Keep
+   the migration drift check enabled. Verify the workflow SHA, the running build on every serving
+   machine and a successful record read with the current schema.
+3. Verify the record backup and scratch restore under §3.5. Compare the pending versions against
+   the reviewed sequence in #16194 and confirm the replaced timestamp is absent from the ledger.
+   Run the standard Supabase deployment on main only after review and CI pass. If it stops,
+   inspect committed versions and locks before retrying. Keep the compatible reader serving.
+4. Check the applied ledger independently of the image, verify the application switch and
+   confirm a new session wrote its journal and Point rows. After SQL starts, any rollback
+   target must understand the expanded schema.
+
 ## 9. Restore a lost cache graph from the record (#9556 / R8)
 
 If the graph is already refilled but still marked `partial`, use

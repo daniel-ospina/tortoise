@@ -633,6 +633,23 @@ def test_rerank_scores_the_text_returned_by_search(sdk, monkeypatch):
         assert [hit["content"] for hit in hits] == [expected], entity_type
         assert scorer.texts == [expected], entity_type
 
+    # Reverse the subjects so ranking those instead of the displayed names
+    # selects the wrong Event. The second row's legacy id must not replace
+    # the winning eventId after the page is cut. Include an id-only row too.
+    winner, other, legacy = sdk._ulid(), sdk._ulid(), sdk._ulid()
+    sdk._get_proj().g._query(
+        "CREATE (:Event {eventId:$a, name:'zebra research', subject:'antelope research', eventKind:'meeting'}), "
+        "(:Event {id:$a, eventId:$b, name:'antelope research', subject:'zebra research', eventKind:'meeting'}), "
+        "(:Event {id:$c, name:'giraffe research', eventKind:'meeting'})",
+        params={"a": winner, "b": other, "c": legacy},
+    )
+    _inject(rerank.FakeScorer(), monkeypatch)
+    trace: list[dict] = []
+    hits = sdk._tortoise_fts_query("zebra research", entity_type="event", limit=1,
+                                  _lexical_only=True, leg_trace=trace)
+    assert _rerank_entries(trace)[0][rerank.RERANK_SCORED_KEY] == 3
+    assert [(hit["id"], hit["content"]) for hit in hits] == [(winner, "zebra research")]
+
 
 def test_a_point_pool_scores_an_operator_on_its_LABEL(sdk):
     """An operator carries NO ``content``, so the point read used to hand the
@@ -1235,9 +1252,8 @@ def test_search_sessions_re_owns_the_order_and_does_NOT_pay_for_a_rerank(sdk, mo
     nonce = uuid.uuid4().hex[:8]
     q = f"zebra {nonce} session"
     for i in range(3):
-        # ``subject`` is the Event's TEXT column (``_RERANK_TEXT_FIELD_BY_LABEL``):
-        # without it the pool is textless, the load is skipped for that reason
-        # instead, and this test would pass over the missing opt-out (measured).
+        # Supply both name and subject so the pool can be scored if the
+        # session search ever loses its explicit opt-out.
         sdk._create_event(f"{q} probe {i}", "AgentSession",
                          subject=f"{q} body {i}",
                          keywords=[f"kw{i}"], eventStatus="completed")

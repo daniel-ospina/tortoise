@@ -5871,7 +5871,7 @@ def _rec_point_id(rec: dict):
     return pid
 
 
-#: #12297 — the ONE property a fused-candidate rerank may score, keyed by the
+#: #12297 — the primary property a fused-candidate rerank scores, keyed by the
 #: RESOLVED GRAPH LABEL (``read_ledger.label_for_entity_type``), with the two
 #: entity types that share a label and carry a different text split out below.
 #: ⛔ Keyed by label, not by the caller-facing ``entity_type``: ``document`` and
@@ -5880,7 +5880,7 @@ def _rec_point_id(rec: dict):
 #: alias table ``read_ledger`` owns.
 _RERANK_TEXT_FIELD_BY_LABEL: dict[str, str] = {
     "Point": "content",
-    "Event": "subject",
+    "Event": "name",
     "Subject": "name",
     "Object": "name",
     "Source": "title",
@@ -5923,8 +5923,17 @@ def _fetch_rerank_pool_texts(graph, entity_type: str, graph_label: str,
     field = _rerank_text_field(entity_type, graph_label)
     if not field or not ids:
         return {}
+    key_expr = f"n.{id_field}"
     if entity_type == "operator":
         match = "MATCH (n:Point {is_operator: true}) WHERE n.id IN $ids "
+    elif entity_type == "event":
+        # Match the retrieval key, including id-only Events. A secondary id
+        # must not supply the passage for another Event with that eventId.
+        from .search_engine import _id_expr
+
+        key_expr = _id_expr("n", entity_type, id_field)
+        match = ("MATCH (n:Event) WHERE n.eventId IN $ids "
+                 "OR (n.eventId IS NULL AND n.id IN $ids) ")
     elif entity_type == "document":
         # ⛔ NOT ``source``. Both spellings are a ``:Source`` read and both use
         # ``url`` for the id, which makes them look interchangeable here — they are
@@ -5949,12 +5958,16 @@ def _fetch_rerank_pool_texts(graph, entity_type: str, graph_label: str,
     # empty string for it scored the operator on ``""``, and a cross-encoder
     # ranks an empty passage ABOVE an unrelated real one, so the demotion ran
     # backwards. ``label`` is the operator's own text; coalescing gives it one.
-    text_expr = (f"coalesce(n.{field}, n.label, '')"
-                 if graph_label in (None, "Point") and field == "content"
-                 else f"n.{field}")
+    if graph_label in (None, "Point") and field == "content":
+        text_expr = f"coalesce(n.{field}, n.label, '')"
+    elif entity_type == "event":
+        # Step 7 displays the name when present, then the subject.
+        text_expr = f"coalesce(n.{field}, n.subject, '')"
+    else:
+        text_expr = f"n.{field}"
     try:
         rows = graph.query(
-            match + f"RETURN n.{id_field}, {text_expr}",
+            match + f"RETURN {key_expr}, {text_expr}",
             params={"ids": ids},
         ).result_set
     except Exception:  # noqa: BLE001, RUF100 — best-effort, degrade below
@@ -55699,6 +55712,11 @@ class TortoiseSDK:
                     if ev_id in _rid_set:
                         eid = ev_id
                     elif node_id in _rid_set:
+                        # Historical Events can share an id (#15734). Preserve
+                        # an alias-only lookup, but never let a different
+                        # eventId overwrite the winner after the page cut.
+                        if ev_id is not None and node_id in entity_data:
+                            continue
                         eid = node_id
                     else:
                         eid = ev_id or node_id
