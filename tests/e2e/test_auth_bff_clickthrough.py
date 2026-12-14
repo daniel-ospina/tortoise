@@ -118,16 +118,14 @@ def running_stack(tmp_path_factory):
     private_home = tmp_path_factory.mktemp("auth-bff-clickthrough-home")
     assert not list(persist.glob("**/*.sqlite")), "private D1 state must start empty"
 
-    child_env = os.environ.copy()
-    child_env.update(
-        {
-            "HOME": str(private_home),
-            "XDG_CONFIG_HOME": str(private_home / ".config"),
-            "XDG_CACHE_HOME": str(private_home / ".cache"),
-            "XDG_DATA_HOME": str(private_home / ".local" / "share"),
-            "WRANGLER_SEND_METRICS": "false",
-        }
-    )
+    child_env = {
+        **os.environ,
+        "HOME": str(private_home),
+        "XDG_CONFIG_HOME": str(private_home / ".config"),
+        "XDG_CACHE_HOME": str(private_home / ".cache"),
+        "XDG_DATA_HOME": str(private_home / ".local" / "share"),
+        "WRANGLER_SEND_METRICS": "false",
+    }
     mock_env = child_env.copy()
     mock_env["MOCK_PORT"] = str(MOCK_PORT)
     mock = subprocess.Popen(
