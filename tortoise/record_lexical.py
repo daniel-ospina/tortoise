@@ -580,6 +580,14 @@ def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str
         return future.result(timeout=timeout_ms / 1000)
 
 
+_KIND_COLUMNS = {
+    "point": "t.point_kind",
+    "event": "t.event_kind",
+    "source": "t.source_kind",
+    "document": "t.document_kind",
+}
+
+
 def text_statement(
     entity_type: str,
     scope: Any,
@@ -627,10 +635,9 @@ def text_statement(
         from .record_projection import _terminal_position_sql
 
         where = [*where, f"NOT ({_terminal_position_sql('t')})"]
-    # Filter the requested population before ranking. Otherwise a full
-    # window of stronger decisions can crowd out the only meeting.
-    if kinds and entity_type in ("point", "event"):
-        column = "t.point_kind" if entity_type == "point" else "t.event_kind"
+    # A full window of other kinds can displace every matching row.
+    # Each side of the Source/Document partition contains multiple kinds.
+    if kinds and (column := _KIND_COLUMNS.get(entity_type)):
         where = [*where, f"{column} = ANY(%s)"]
         key_params = (*key_params, list(kinds))
     if extra:

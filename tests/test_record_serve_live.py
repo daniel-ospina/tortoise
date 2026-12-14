@@ -339,6 +339,49 @@ def test_event_eviction_requires_one_consistent_identity(eviction_sdk, event_gra
         assert status["status"] == "degraded"
 
 
+@pytest.mark.parametrize(("family", "wanted", "other"), [
+    ("source", "conversation", "agentSession"),
+    ("document", "research", "meetingNotes"),
+])
+def test_kind_search_preserves_matches_across_eviction(eviction_sdk, tenant, monkeypatch, family, wanted, other):
+    """Stronger matches of another kind must not exhaust the record window."""
+    from tortoise.retrieval import DEFAULT_POOL_SIZE
+
+    monkeypatch.delenv("TORTOISE_POOL_FLOOR", raising=False)
+
+    def row(key, kind, text):
+        item = dict(id=key, url=f"https://example.org/{key}", title=text, _searchText=text)
+        if family == "document":
+            return dict(item, sourceKind="document", documentKind=kind)
+        return dict(item, sourceKind=kind)
+
+    target = row("guide", wanted, "windlass handbook")
+    # Newer, unrelated residents prevent a recency-only candidate from
+    # rescuing the target when the record text leg drops it.
+    residents = [dict(target, updatedAt="2023-01-01")]
+    residents.extend(dict(row(f"recent{i}", wanted, "rowing"), updatedAt="2025-01-01")
+                     for i in range(DEFAULT_POOL_SIZE + 10))
+    graph = eviction_sdk._get_proj().g
+    graph._query("UNWIND $rows AS row CREATE (n:Source) SET n = row", {"rows": residents})
+    records = [target]
+    records.extend(row(f"other{i}", other, "windlass windlass windlass") for i in range(DEFAULT_POOL_SIZE))
+    event_type = "DocumentCreated" if family == "document" else "SourceCreated"
+    events = [dict(type=event_type, **item) for item in records]
+
+    def search():
+        return eviction_sdk.search_knowledge("windlass", entity_type=family, kind=wanted,
+                                              scope="current", limit=5)
+
+    resident = []
+    report = _evict_batch(eviction_sdk, tenant, events, [("Source", target["id"])],
+                          before=lambda: resident.extend(search()))
+    assert report.removed == 1, report
+    for hits, residency in ((resident, None), (search(), "faulted-in")):
+        assert (target["url"], target["title"], residency) in {
+            (h["id"], h["content"], h.get("residency")) for h in hits}
+        assert all(h["point_kind"] == wanted for h in hits)
+
+
 def test_keyword_evidence_and_current_answer_survive_eviction(eviction_sdk, tenant, monkeypatch, tmp_path):
     from tortoise import projection_eviction, usage_signal
 
