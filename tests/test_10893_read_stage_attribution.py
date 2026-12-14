@@ -1274,6 +1274,68 @@ def test_encode_timing_omits_ambiguous_or_invalid_observations(monkeypatch):
 
 
 
+def test_encode_timing_finish_reconciles_reordered_callbacks(monkeypatch):
+    """Callback timestamps are read outside the timeline lock. Reordering a
+    callback relative to finish must give the same result either way: events
+    after finish are ignored/capped, and events before finish are applied."""
+    methods = {
+        "submitted": "on_submitted", "fired": "on_batch_fired",
+        "call_started": "on_call_started",
+        "call_finished": "on_call_finished",
+        "finished": "on_submission_finished",
+    }
+
+    def _run(events, visit_end):
+        clock = _fake_clock(monkeypatch)
+        timeline = begin(started_at=0.0)
+        with request_stages(timeline):
+            clock["t"] = 0.0
+            mark(STAGE_EMBED_ENCODE)
+            op = rs.current_encode_operation()
+            for kind, at in events:
+                getattr(op, methods[kind])(at)
+            clock["t"] = visit_end
+            mark(STAGE_RETRIEVAL)
+            return _timing(timeline.snapshot())
+
+    scenarios = [
+        # finish during factory; call starts after finish -> late call ignored.
+        ({"total_ms": 2.5, "queue_ms": 1.0, "call_ms": 0.0,
+          "other_ms": 1.5},
+         0.0025,
+         [("submitted", 0.0), ("fired", 0.001),
+          ("call_started", 0.002), ("finished", 0.0015)],
+         [("submitted", 0.0), ("fired", 0.001),
+          ("finished", 0.0015), ("call_started", 0.002)]),
+        # late call completion after finish must clamp to the finish instant.
+        ({"total_ms": 5.0, "queue_ms": 1.0, "call_ms": 1.0,
+          "other_ms": 3.0},
+         0.005,
+         [("submitted", 0.0), ("fired", 0.001), ("call_started", 0.002),
+          ("call_finished", 0.004), ("finished", 0.003)],
+         [("submitted", 0.0), ("fired", 0.001), ("call_started", 0.002),
+          ("finished", 0.003), ("call_finished", 0.004)]),
+        # a batch fire after finish closes the queue at finish, not at fire.
+        ({"total_ms": 3.0, "queue_ms": 1.5, "call_ms": 0.0,
+          "other_ms": 1.5},
+         0.003,
+         [("submitted", 0.0), ("fired", 0.002), ("finished", 0.0015)],
+         [("submitted", 0.0), ("finished", 0.0015), ("fired", 0.002)]),
+        # callbacks timestamped BEFORE finish still count when applied after it.
+        ({"total_ms": 2.0, "queue_ms": 1.0, "call_ms": 0.2,
+          "other_ms": 0.8},
+         0.002,
+         [("submitted", 0.0), ("fired", 0.001), ("call_started", 0.0012),
+          ("call_finished", 0.0014), ("finished", 0.0015)],
+         [("submitted", 0.0), ("fired", 0.001),
+          ("finished", 0.0015), ("call_started", 0.0012),
+          ("call_finished", 0.0014)]),
+    ]
+    for expected, visit_end, order_a, order_b in scenarios:
+        assert _run(order_a, visit_end) == pytest.approx(expected)
+        assert _run(order_b, visit_end) == pytest.approx(expected)
+
+
 def test_encode_timing_stage_transition_detaches_old_operation(monkeypatch):
     """A late callback from a closed visit cannot attach to the next visit on
     the same timeline."""

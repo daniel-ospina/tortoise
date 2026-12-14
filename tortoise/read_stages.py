@@ -301,8 +301,8 @@ class _EncodeOperation:
     """
 
     __slots__ = ("_ambiguous", "_call_end", "_call_start", "_closed",
-                 "_finished", "_queue_end", "_queue_start", "_started_at",
-                 "_submitted", "_timeline")
+                 "_finished", "_finished_at", "_queue_end", "_queue_start",
+                 "_started_at", "_submitted", "_timeline")
 
     def __init__(self, timeline: ReadStages, started_at: float) -> None:
         self._timeline = timeline
@@ -313,6 +313,7 @@ class _EncodeOperation:
         self._call_start: float | None = None
         self._call_end: float | None = None
         self._finished = False
+        self._finished_at: float | None = None
         self._closed = False
         self._ambiguous = False
 
@@ -545,6 +546,61 @@ class ReadStages:
                     self._encode_invalid = True
                     op._ambiguous = True
                     return
+                if op._finished and kind in ("fired", "call_started",
+                                             "call_finished"):
+                    # Timestamps are captured outside the timeline lock. A
+                    # callback that happened BEFORE the submitting call
+                    # finished may still arrive after the finish event; apply
+                    # it capped at `_finished_at`. A callback timestamped AFTER
+                    # the finish is a late callback and is ignored.
+                    if op._finished_at is None:
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                        return
+                    if at > op._finished_at + 1e-9:
+                        return
+                    if kind == "fired":
+                        if (not op._submitted or op._queue_start is None
+                                or at < op._queue_start - 1e-9
+                                or at < op._started_at - 1e-9):
+                            self._encode_invalid = True
+                            op._ambiguous = True
+                            return
+                        if op._queue_end is None or \
+                                at < op._queue_end - 1e-9:
+                            op._queue_end = at
+                        elif at > op._queue_end + 1e-9:
+                            self._encode_invalid = True
+                            op._ambiguous = True
+                        return
+                    if kind == "call_started":
+                        if (not op._submitted or op._queue_start is None
+                                or op._queue_end is None
+                                or op._call_start is not None
+                                or at < op._queue_end - 1e-9
+                                or at < op._started_at - 1e-9):
+                            self._encode_invalid = True
+                            op._ambiguous = True
+                            return
+                        op._call_start = at
+                        if op._call_end is None or \
+                                op._call_end > op._finished_at + 1e-9:
+                            op._call_end = op._finished_at
+                        return
+                    # call_finished after finish: cap at finish, reject a
+                    # second/contradictory end timestamp.
+                    if (op._call_start is None
+                            or at < op._call_start - 1e-9):
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                        return
+                    if op._call_end is None or \
+                            at < op._call_end - 1e-9:
+                        op._call_end = at
+                    elif at > op._call_end + 1e-9:
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                    return
                 if kind == "submitted":
                     if op._submitted or op._finished or \
                             at < op._started_at - 1e-9:
@@ -554,8 +610,6 @@ class ReadStages:
                     op._submitted = True
                     op._queue_start = at
                 elif kind == "fired":
-                    if op._finished:
-                        return
                     if (not op._submitted or op._queue_end is not None
                             or op._queue_start is None
                             or at < op._queue_start - 1e-9):
@@ -564,8 +618,6 @@ class ReadStages:
                         return
                     op._queue_end = at
                 elif kind == "call_started":
-                    if op._finished:
-                        return
                     if (not op._submitted or op._queue_end is None
                             or op._call_start is not None
                             or at < op._queue_end - 1e-9
@@ -575,8 +627,6 @@ class ReadStages:
                         return
                     op._call_start = at
                 elif kind == "call_finished":
-                    if op._finished:
-                        return
                     if (op._call_start is None or op._call_end is not None
                             or at < op._call_start - 1e-9):
                         self._encode_invalid = True
@@ -591,20 +641,39 @@ class ReadStages:
                         op._ambiguous = True
                         return
                     if op._submitted:
-                        if op._queue_start is not None and \
-                                op._queue_end is None:
-                            if at < op._queue_start - 1e-9:
-                                self._encode_invalid = True
-                                op._ambiguous = True
-                                return
+                        if op._queue_start is None or \
+                                at < op._queue_start - 1e-9:
+                            self._encode_invalid = True
+                            op._ambiguous = True
+                            return
+                        # Reconcile callbacks that were already applied with a
+                        # timestamp AFTER this finish: they are late relative
+                        # to the submitting call and cannot extend its waits.
+                        if op._queue_end is not None and \
+                                op._queue_end > at + 1e-9:
                             op._queue_end = at
-                        if op._call_start is not None and \
-                                op._call_end is None:
-                            if at < op._call_start - 1e-9:
-                                self._encode_invalid = True
-                                op._ambiguous = True
-                                return
-                            op._call_end = at
+                            op._call_start = None
+                            op._call_end = None
+                        elif op._queue_end is None:
+                            op._queue_end = at
+                        if op._call_start is not None:
+                            if op._call_start > at + 1e-9:
+                                op._call_start = None
+                                op._call_end = None
+                            elif op._call_end is None or \
+                                    op._call_end > at + 1e-9:
+                                op._call_end = at
+                        elif op._call_end is not None:
+                            self._encode_invalid = True
+                            op._ambiguous = True
+                            return
+                    elif (op._queue_end is not None
+                            or op._call_start is not None
+                            or op._call_end is not None):
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                        return
+                    op._finished_at = at
                     op._finished = True
         except Exception:  # pragma: no cover — defensive, never break a request
             try:
@@ -668,6 +737,13 @@ class ReadStages:
             call_ms = max(0.0, (call_end - op._call_start) * 1000.0)
         elif op._call_end is not None:
             return None
+        if op._finished and op._finished_at is not None:
+            if end < op._finished_at - 1e-9:
+                return None
+            for boundary in (op._queue_end, op._call_start, op._call_end):
+                if boundary is not None and \
+                        boundary > op._finished_at + 1e-9:
+                    return None
         total_ms = max(0.0, (end - op._started_at) * 1000.0)
         if queue_ms + call_ms > total_ms + 1e-6:
             return None
