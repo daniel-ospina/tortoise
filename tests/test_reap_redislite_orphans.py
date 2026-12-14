@@ -158,7 +158,7 @@ def _snapshot_for_row(reaper, row, **overrides):
         age_seconds=row["age_seconds"],
         evidence_error="",
     )
-    values.update(overrides)
+    values = {**values, **overrides}
     return reaper.CurrentProcessSnapshot(**values)
 
 
@@ -1616,7 +1616,7 @@ class _UnixSocketServer:
                 except OSError:
                     pass
 
-    def query(self) -> bytes:
+    def ping(self) -> bytes:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(2)
             client.connect(str(self.path))
@@ -1689,7 +1689,7 @@ def test_a_live_peer_behind_a_caller_relative_path_is_kept_and_answers(
     server = _UnixSocketServer(socket_path)
     child = None
     try:
-        assert server.query().startswith(b"+PONG")
+        assert server.ping().startswith(b"+PONG")
         child = _spawn_redis_fixture(
             tmp_path, f"/proc/self/cwd/{unique}/redis.socket", cwd=owner_parent
         )
@@ -1724,7 +1724,7 @@ def test_a_live_peer_behind_a_caller_relative_path_is_kept_and_answers(
         assert numeric_attempts == [], "no numeric signal may be attempted"
         assert descriptor_attempts == [], "an unproven caller-relative peer must be kept"
         assert Path(socket_path).exists()
-        assert server.query().startswith(b"+PONG")
+        assert server.ping().startswith(b"+PONG")
         # Even an old process behind the same unproven path must stay retained.
         reap, reason = reaper.classify(rows[0], max_age_s=0.0)
         assert reap is False, reason
@@ -1946,7 +1946,7 @@ def test_path_parser_and_component_walk_refuse_ambiguous_or_linked_paths(
                 root_fd, str(live)
             )
             assert (dir_state, final_state) == ("exists", "present"), reason
-            assert server.query().startswith(b"+PONG")
+            assert server.ping().startswith(b"+PONG")
         finally:
             server.close()
     finally:
