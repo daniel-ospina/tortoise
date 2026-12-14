@@ -75,6 +75,13 @@ DECLARE
     target text;
     cid text;
 BEGIN
+    -- The data-only record archive already contains the exact IDs and
+    -- provenance, including NULL for untouched history. The marker alone
+    -- confers no authority: the tenant writer remains subject to RLS.
+    IF TG_OP = 'INSERT' AND current_setting('app.record_restore', true) = 'on'
+       AND NOT row_security_active(TG_RELID) THEN
+        RETURN NEW;
+    END IF;
     IF genre THEN
         IF NEW.genre_concept_id IS NOT NULL AND
            (TG_OP = 'INSERT' OR NEW._skos_genre_auto IS NOT TRUE) THEN
@@ -548,6 +555,12 @@ DECLARE
     edge text := TG_ARGV[0];
     cid text;
 BEGIN
+    -- pg_restore copies relation itself, including edge IDs and metadata.
+    -- Synthesizing an edge here can consume the ID of an unrelated edge.
+    IF TG_OP = 'INSERT' AND current_setting('app.record_restore', true) = 'on'
+       AND NOT row_security_active(TG_RELID) THEN
+        RETURN NULL;
+    END IF;
     IF TG_TABLE_NAME = 'concept' THEN
         DELETE FROM public.relation
         WHERE org_id = OLD.org_id AND graph_id = OLD.graph_id
