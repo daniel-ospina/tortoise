@@ -1076,7 +1076,8 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
     from tortoise import embed_seam as es
     from tortoise import monitoring
 
-    tc, _org, key, ha, ms = authenticated_mcp
+    tc, org, key, ha, ms = authenticated_mcp
+    identity_sentinel = org["id"]
     monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
     seen: list = []
     monkeypatch.setattr(
@@ -1132,9 +1133,11 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
             assert body["result"]["isError"] is True, body
             data = body["result"]["structuredContent"]["error"]["data"]
             assert data.get("stage") == STAGE_EMBED_ENCODE, data
-            assert "encode_timing" not in json.dumps(body)
-            assert "pre_handler_parts" not in json.dumps(body)
-            assert "sentinel" not in json.dumps(data)
+            rendered_body = json.dumps(body)
+            assert "encode_timing" not in rendered_body
+            assert "pre_handler_parts" not in rendered_body
+            assert "sentinel" not in rendered_body
+            assert identity_sentinel not in rendered_body
 
             warnings = [r.getMessage() for r in caplog.records
                         if "transport wait bound" in r.getMessage()]
@@ -1143,6 +1146,8 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
                 f"{warnings}")
             warning = warnings[0]
             assert "encode_timing=" in warning, warning
+            assert "sentinel" not in warning
+            assert identity_sentinel not in warning
             match = re.search(
                 r"encode_timing=\{'total_ms': [0-9.]+, "
                 r"'queue_ms': ([0-9.]+), 'call_ms': ([0-9.]+), "
@@ -1154,7 +1159,9 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
             assert len(breaches) == 1, breaches
             props = breaches[0]
             assert "encode_timing" not in props
-            assert "sentinel" not in json.dumps(props)
+            rendered_props = json.dumps(props)
+            assert "sentinel" not in rendered_props
+            assert identity_sentinel not in rendered_props
             assert set(props) <= ha._ALLOWED_ANALYTICS_PROPS
             after_counts = monitoring.wait_bound_breach_counts()["total"]
             assert after_counts - baseline_counts == 1, (

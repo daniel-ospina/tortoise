@@ -1188,31 +1188,46 @@ def test_encode_timing_preexisting_stage_before_submission_is_other(monkeypatch)
 
 
 def test_encode_timing_rounding_preserves_valid_small_other(monkeypatch):
-    """Independent rounding drift must not drop a valid breakdown when `other`
-    is tiny (the review's 30.12 / 10.05 / 20.05 / 0.02 ms repro)."""
-    clock = _fake_clock(monkeypatch)
-    timeline = begin(started_at=0.0)
-    with request_stages(timeline):
-        clock["t"] = 0.0
-        mark(STAGE_EMBED_ENCODE)
-        op = rs.current_encode_operation()
-        op.on_submitted(0.0)
-        clock["t"] = 0.01005
-        op.on_batch_fired(0.01005)
-        op.on_call_started(0.01005)
-        clock["t"] = 0.03010
-        op.on_call_finished(0.03010)
-        op.on_submission_finished(0.03010)
-        clock["t"] = 0.03012
-        mark(STAGE_RETRIEVAL)
-        detail = _timing(timeline.snapshot())
-    assert detail["other_ms"] >= 0.0
-    assert abs(detail["total_ms"] - (
-        detail["queue_ms"] + detail["call_ms"] + detail["other_ms"])) < 1e-9
+    """Rounding must not drop a valid breakdown when a tiny drift would make
+    `other` negative (old independent rounding returns None for the 0.1 /
+    0.05 / 0.05 ms case), and must keep every part within display precision."""
+    def _observe(start, fired, call_end, visited_end):
+        clock = _fake_clock(monkeypatch)
+        timeline = begin(started_at=0.0)
+        with request_stages(timeline):
+            clock["t"] = 0.0
+            mark(STAGE_EMBED_ENCODE)
+            op = rs.current_encode_operation()
+            op.on_submitted(start)
+            clock["t"] = fired
+            op.on_batch_fired(fired)
+            op.on_call_started(fired)
+            clock["t"] = call_end
+            op.on_call_finished(call_end)
+            op.on_submission_finished(call_end)
+            clock["t"] = visited_end
+            mark(STAGE_RETRIEVAL)
+            return _timing(timeline.snapshot())
+
+    # Old code: total_pub=0.1, queue_pub=0.1, call_pub=0.1, drift=-0.1 ->
+    # other_pub=-0.1 -> omitted entirely. New code must return a valid detail.
+    tight = _observe(0.0, 0.00005, 0.0001, 0.0001)
+    assert abs(tight["total_ms"] - (
+        tight["queue_ms"] + tight["call_ms"] + tight["other_ms"])) < 1e-9
+    assert tight["other_ms"] >= 0.0
+    assert tight["total_ms"] == 0.1, tight
+
+    # The review's small-other example must also remain within display
+    # precision after reconciliation.
+    small_other = _observe(0.0, 0.01005, 0.03010, 0.03012)
+    assert small_other["other_ms"] >= 0.0
+    assert abs(small_other["total_ms"] - (
+        small_other["queue_ms"] + small_other["call_ms"]
+        + small_other["other_ms"])) < 1e-9
     raw = {"total_ms": 30.12, "queue_ms": 10.05, "call_ms": 20.05,
            "other_ms": 0.02}
     for key, expected in raw.items():
-        assert abs(detail[key] - expected) <= 0.1 + 1e-6, detail
+        assert abs(small_other[key] - expected) <= 0.1 + 1e-6, small_other
 
 
 def test_encode_timing_omits_ambiguous_or_invalid_observations(monkeypatch):
@@ -1475,8 +1490,11 @@ async def test_rest_refusal_distinguishes_queued_from_executing_encode(
             seen.clear()
             caplog.clear()
             with caplog.at_level("WARNING"):
+                scope = _scope("/v1/search", headers=(
+                    ("x-identity-sentinel", "identity-sentinel-rest"),))
+                scope["state"] = {"org_id": "org-sentinel-rest"}
                 drive = asyncio.ensure_future(
-                    _drive(ha.WaitBoundMiddleware(app), _scope("/v1/search")))
+                    _drive(ha.WaitBoundMiddleware(app), scope))
                 await asyncio.to_thread(encode_started.wait, 10.0)
                 if hold == "queued":
                     def _queued() -> bool:
@@ -1506,11 +1524,16 @@ async def test_rest_refusal_distinguishes_queued_from_executing_encode(
             assert match, f"warning lacks numeric encode timing: {warning}"
             queue_ms, call_ms = float(match.group(1)), float(match.group(2))
             assert f"stage={STAGE_EMBED_ENCODE}" in warning
+            assert "target-query-sentinel" not in warning
+            assert "identity-sentinel-rest" not in warning
+            assert "org-sentinel-rest" not in warning
             body = rec.json
             assert set(body) <= {"detail", "stage", "stages_ms"}
             assert body["stage"] == STAGE_EMBED_ENCODE
             assert "encode_timing" not in rec.body.decode()
             assert "target-query-sentinel" not in rec.body.decode()
+            assert "identity-sentinel-rest" not in rec.body.decode()
+            assert "org-sentinel-rest" not in rec.body.decode()
             assert "pre_handler_parts" not in rec.body.decode()
             breach = [props for ev, props in seen
                       if ev == ha._TRANSPORT_WAIT_BOUND_EVENT]
@@ -1518,6 +1541,8 @@ async def test_rest_refusal_distinguishes_queued_from_executing_encode(
             assert "encode_timing" not in breach[0]
             assert set(breach[0]) <= ha._ALLOWED_ANALYTICS_PROPS
             assert "target-query-sentinel" not in json.dumps(breach[0])
+            assert "identity-sentinel-rest" not in json.dumps(breach[0])
+            assert "org-sentinel-rest" not in json.dumps(breach[0])
             after_counts = monitoring.wait_bound_breach_counts()["total"]
             assert after_counts - baseline_counts == 1
 
