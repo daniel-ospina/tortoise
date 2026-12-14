@@ -2150,6 +2150,7 @@ def test_promoted_point_types_follow_the_surviving_lifetime(tmp_path: Path) -> N
     """A promotion can be the first, only or last snapshot of a Point."""
     from contextlib import closing
     from copy import deepcopy
+    from unittest.mock import patch
 
     log = EventLog(str(tmp_path / "events.jsonl"))
     goal = _cid("core:pointTypes", "core:goal")
@@ -2197,18 +2198,88 @@ def test_promoted_point_types_follow_the_surviving_lifetime(tmp_path: Path) -> N
                 "RETURN n.id, n.pointKind, n.kindConceptId, c.id ORDER BY n.id"
             ).result_set
 
-        for event in events:
+        def emit(event):
             log.append(event)
             proj.apply(deepcopy(event))
+
+        for event in events:
+            emit(event)
         assert types() == sorted(before)
         proj.rebuild(log, confirm_destructive=True)
         assert types() == sorted(before)
+
+        # Graph-only creations have no Add in the journal. A promotion
+        # copies the effective ID, including any earlier explicit assignment.
+        for entity in ("Point", "Operator"):
+            for case, assignment, cid, revised in (
+                ("inferred", None, statement, observation),
+                ("same", statement, statement, statement),
+                ("explicit", goal, goal, goal),
+                ("revised", None, goal, goal),
+            ):
+                key = f"{entity}_{case}"
+                payload: dict = {"id": key, "content": key, "pointKind": "statement"}
+                if entity == "Operator":
+                    payload["operator"] = {"op_type": "IMPL", "inputs": []}
+                if assignment:
+                    payload["kindConceptId"] = assignment
+                proj.apply({"type": entity + "Added", "point": deepcopy(payload)})
+                if case == "revised":
+                    emit({"type": "PointRevised", "id": key, "kindConceptId": goal})
+                if case in ("explicit", "revised"):
+                    emit({"type": entity + "Promoted", "_skos_inferred": ["kind"],
+                          "point": {**payload, "kindConceptId": goal}})
+                before.append([key, "statement", cid, cid])
+                after.append([key, "observation", revised, revised])
+        # Only a recognized legacy kind derives an ID. It stays revisable.
+        for key, raw, cid in (
+            ("legacy", "statement", statement), ("unknown", "custom:unmapped", None),
+        ):
+            proj.g.query("CREATE (:Point {id:$id, content:$id, pointKind:$kind})",
+                         params={"id": key, "kind": raw})
+            before.append([key, raw, cid, cid])
+            after.append([key, "observation", observation, observation])
         # A malformed promotion cannot suppress reconstruction of valid rows.
         log.append({"type": "PointPromoted", "point": {"id": ["invalid"]}})
-        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
-        assert types() == sorted(before)
+
+        def set_pin(value):
+            proj._exec_skos_cypher(
+                proj.g, "MATCH (m:Meta {key:'skos:Point:Point_same'}) SET m.kind=$value",
+                {"value": value},
+            )
+
+        intact = types()
+        set_pin(123)
+        with pytest.raises(RuntimeError, match="BEFORE"):
+            proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert types() == intact
+        set_pin(statement)
+
+        # Interrupt after a graph-only Point becomes visible but before its
+        # relationships are restored. A retry must preserve even an explicit
+        # assignment that currently equals the inferred one.
+        sync = proj._sync_entity_kind_concept_edges
+
+        def interrupt(label, field, key, **kwargs):
+            if label == "Point" and key == "Point_same":
+                raise InterruptedError("interrupted before linking Point")
+            return sync(label, field, key, **kwargs)
+
+        with (
+            patch.object(proj, "_sync_entity_kind_concept_edges", interrupt),
+            pytest.raises(InterruptedError, match="interrupted before linking Point"),
+        ):
+            proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert proj.g.ro_query(
+            "MATCH (n:Point {id:'Point_same'}) RETURN n.kindConceptId"
+        ).result_set == [[statement]]
+        for _ in range(2):
+            proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+            assert types() == sorted(before)
         for key, *_ in before:
-            proj.apply({"type": "PointRevised", "id": key, "pointKind": "observation"})
+            emit({"type": "PointRevised", "id": key, "pointKind": "observation"})
+        assert types() == sorted(after)
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
         assert types() == sorted(after)
 
 

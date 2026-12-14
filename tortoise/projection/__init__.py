@@ -30,6 +30,7 @@ import tempfile
 import threading
 import weakref
 from collections import defaultdict
+from collections.abc import Iterator
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15709,6 +15710,36 @@ class FalkorProjection(
             ensure_graph_type_schemes_seeded(self, only_if_entities=True)
             self._materialize_rebuild_kind_concept_edges()
 
+    def _prewipe_point_rows(self) -> Iterator[tuple[dict, str | None]]:
+        """Read each Point and its explicit assignment together, even under RESULTSET_SIZE."""
+        remaining = int(self.g.ro_query("MATCH (n:Point) RETURN count(n)").result_set[0][0])
+        cursor = 0
+        while remaining:
+            rows = self.g.ro_query(
+                "MATCH (n:Point) WHERE id(n) >= $cursor "
+                "WITH n ORDER BY id(n) LIMIT 1000 "
+                f"OPTIONAL MATCH (pin:Meta {{key:{self._type_pin_key('Point')}}}) "
+                # Group before the server clips replies. A second pin for
+                # the last Point on a page must never be silently skipped.
+                "WITH n, count(pin) AS assignments, collect(pin.kind) AS kinds "
+                "RETURN id(n), properties(n), assignments, kinds[0] ORDER BY id(n)",
+                params={"cursor": cursor},
+            ).result_set
+            # A short page can just be the server cap. Only the independent
+            # count proves completion before the destructive wipe.
+            if not rows or len(rows) > remaining:
+                raise RuntimeError("inconsistent pre-wipe Point count")
+            for node_id, props, assignments, pin in rows:
+                if node_id < cursor:
+                    raise RuntimeError("duplicate or out-of-order pre-wipe Point")
+                if assignments:
+                    if assignments != 1 or not isinstance(pin, str) or not pin.strip():
+                        raise RuntimeError("invalid explicit Point type assignment")
+                    pin = pin.strip()
+                cursor = node_id + 1
+                yield props, pin
+            remaining -= len(rows)
+
     def _prewipe_graph_identity(self) -> dict:
         """The graph a pre-wipe sidecar describes, stamped into its payload.
 
@@ -16030,16 +16061,15 @@ class FalkorProjection(
         synthetic_events: list[dict] = []
         capture_failed: list[str] = []
         try:
-            rows = self.g.query(
-                "MATCH (n:Point) RETURN properties(n)"
-            ).result_set
             existing_points = {}
+            kind_pins = {}
             non_str_ids = []
-            for r in rows:
-                props = r[0]
+            for props, pin in self._prewipe_point_rows():
                 pid = props.get("id")
                 if isinstance(pid, str):
                     existing_points[pid] = props
+                    if pin is not None:
+                        kind_pins[pid] = pin
                 elif pid is not None:
                     # A non-str id cannot round-trip the sidecar (the replay
                     # indexes by str, #331 r4) — pass 1a would skip the entry,
@@ -16057,20 +16087,16 @@ class FalkorProjection(
                 # Collect all JSONL events to find which IDs are already
                 # represented in the log.
                 log_point_ids: set[str] = set()
-                promoted_ids: set[str] = set()
                 for fname in sorted(os.listdir(log_dir)):
                     if fname.endswith('.jsonl'):
                         # #5612: salvage — a damaged line must not abort this
                         # pre-wipe probe over a graph that is still intact.
                         for ev in read_for_replay(EventLog(os.path.join(
                                 log_dir, fname))):
-                            if ev.get("type") in _JOURNAL_POINT_MATERIALIZATION_TYPES:
+                            if ev.get("type") in ("PointAdded", "OperatorAdded"):
                                 p = ev.get("point", {})
                                 if isinstance(p, dict) and _writable_id(p.get("id")):
-                                    if ev["type"] in ("PointAdded", "OperatorAdded"):
-                                        log_point_ids.add(p["id"])
-                                    else:
-                                        promoted_ids.add(p["id"])
+                                    log_point_ids.add(p["id"])
                 # Generate synthetic events for graph-only points
                 for pid, props in existing_points.items():
                     if pid in log_point_ids:
@@ -16141,14 +16167,15 @@ class FalkorProjection(
                     # Ensure pointKind is present (operators often lack it)
                     if "pointKind" not in clean:
                         clean["pointKind"] = ""
+                    # kindConceptId is a resolved value. Only the Meta pin
+                    # records an assignment, even when a promotion copied it.
+                    if pid in kind_pins:
+                        clean["kindConceptId"] = kind_pins[pid]
                     synthetic_events.append({
                         "type": ev_type,
                         "point": clean,
                         "projection_version": 2,
-                        # A promotion can be the only journal snapshot.
-                        # Keep graph-only properties, but let the journal
-                        # establish whether the current ID was explicit.
-                        **({"_skos_inferred": ["kind"]} if pid in promoted_ids else {}),
+                        "_skos_inferred": [] if pid in kind_pins else ["kind"],
                     })
         except Exception as e:
             # Graph may be corrupt — see the capture_failed gate below.

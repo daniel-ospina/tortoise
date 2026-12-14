@@ -3751,16 +3751,28 @@ class _EntityHandlers:
         # guard fires only when a real vector is written, so the CASE's
         # preserve-the-existing-value branch is unaffected and a `MERGE`-created
         # node simply has nothing to remove.
+        # A retry recaptures partially restored Points. Make the explicit
+        # assignment visible in the same statement as its graph-only Point
+        # so a retry cannot mistake a half-written assignment for inference.
+        restore_pin = ""
+        if from_prewipe_snapshot:
+            pin = explicit_type_ids(p, inferred).get("kind")
+            if pin is not None:
+                restore_pin = (
+                    f" WITH n, {self._type_pin_key('Point')} AS pinKey "
+                    "MERGE (pin:Meta {key:pinKey}) SET pin.kind=$restoredKind"
+                )
+                params["restoredKind"] = pin
         _pt_res = self.g.query(
             "MERGE (n:Point {id:$id}) " + clear_then_set_prefix("n")
-            + "SET " + ", ".join(set_clauses) + " RETURN n.kindConceptId",
+            + "SET " + ", ".join(set_clauses) + restore_pin + " RETURN n.kindConceptId",
             params=params,
         )
         _pt_rows = getattr(_pt_res, "result_set", None) or ()
         _eff_pk_cid = _pt_rows[0][0] if _pt_rows and _pt_rows[0] else _pk_cid
         self._sync_entity_kind_concept_edges(
             "Point", "id", p["id"], kind_concept_id=_eff_pk_cid,
-            supplied=p, inferred=inferred,
+            supplied=None if restore_pin else p, inferred=inferred,
         )
         # Ontology v2.1: also store extractedFrom as property for query convenience.
         # #3263: many-to-many — the EDGES are authoritative (see
