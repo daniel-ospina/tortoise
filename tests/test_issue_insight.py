@@ -55,9 +55,10 @@ def _dispatch_sdk(monkeypatch, sdk):
 def _seed_imported_issues(sdk: TortoiseSDK, repo: str, issues: list[dict]) -> None:
     """Seed the ISSUE RECORDS the GitHub indexer writes (#16155).
 
-    The repo stage reads `Object(objectKind='pm:issue')` rows named
-    `{repo}#{n}`, whose lifecycle state lives on the POSITION axis — so both
-    records the producer emits are applied, through the producer's own mapper:
+    The repo stage reads `Object(objectKind='pm:issue')` rows whose import ID is
+    `github-issue-{repo}-{n}` (shared by both GitHub producers), and whose
+    lifecycle state lives on the POSITION axis — so both records the producer
+    emits are applied, through the producer's own mapper:
     `issue_to_object` (`github_map.py:270`) and `issue_to_event`, whose fold
     writes `pipelineSlot`/`isClosed` (`projection/entities.py:7210`).  An
     Object-only seed cannot represent a CLOSED issue at all.
@@ -90,8 +91,9 @@ def _seed_graph(sdk: TortoiseSDK, *, include_repo_a: bool = True) -> None:
     """Seed prior knowledge the way each PRODUCER writes it.
 
     Two layers, because two producers own them (#16155):
-      * the repo stage reads the indexer's issue **Objects** — `pm:issue` named
-        `owner/a#101` etc., with the close folded onto the POSITION axis;
+      * the repo stage reads the indexer's issue **Objects** — `pm:issue` whose
+        import ID is `github-issue-owner/a-101` etc., with the close folded onto
+        the POSITION axis;
       * the semantic stage reads **Points** (pre-existing `observation` rows, the
         shape a graph built by an older SDK holds), which are also the source of
         the `IMPL` edge the #3277 ranking predicate keys on — replacing them with

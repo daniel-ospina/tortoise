@@ -51280,17 +51280,19 @@ class TortoiseSDK:
             predicate does not prove measurement).
           * Repo (when repo= given): the imported issue records that repository
             actually HAS. #16155: this counts `Object(objectKind='pm:issue')`
-            rows whose `name` is `{repo}#{n}` — the shape the GitHub indexer
-            writes since #1844 — NOT Points. The old stage asked for
+            rows — the shape the GitHub indexer writes since #1844 — NOT Points.
+            Since #16178 the current-record identity is the shared import ID
+            `github-issue-{repo}-{n}` from `github_map.issue_to_object`, never a
+            display name. The old stage asked for
             `kind='observation'`, which ONTOLOGY §5 removed for EXTRACTION but
             which remains a legacy write-compatible kind — so it could never
             match a real ingest of the CURRENT producer, though it did match the
             pre-#1714 GITHUB writer's population ("no producer ever wrote it" is
             false, and #16172's union is what makes that population count).
-            #16172: the
-            RETAINED pre-#1714 observation Points are a SECOND population and
-            are unioned in by issue identity, so a graph that only ever ran the
-            old importer is prior knowledge too — never `repo_not_indexed`.
+            #16172: the RETAINED pre-#1714 observation Points are a SECOND
+            population and are unioned in by issue identity, so a graph that
+            only ever ran the old importer is prior knowledge too — never
+            `repo_not_indexed`.
         Fail-closed: a graph with NO Points and NO Objects -> no_prior_knowledge;
         a proven-empty repo (a complete `count()` of 0) -> repo_not_indexed. An
         out-of-domain `limit` (not a positive int) is REFUSED with `ValueError`
@@ -51589,9 +51591,11 @@ class TortoiseSDK:
         })
 
     #: The Object kind the GitHub indexer mints for an issue
-    #: (`github_map.issue_to_object`: `object_kind='pm:issue'`, `name='{repo}#{n}'`).
+    #: (`github_map.issue_to_object`: `object_kind='pm:issue'`,
+    #: `id='github-issue-{repo}-{n}'`, `name='{repo}#{n}'`).
     #: #16155: the repo stage counts THESE — since #1844 an ingested issue is an
-    #: Object + lifecycle Events + a Source, with no Point at all.
+    #: Object + lifecycle Events + a Source, with no Point at all. #16178: the
+    #: current-record identity is the import ID, never the display name.
     _ISSUE_INSIGHT_REPO_OBJECT_KIND = "pm:issue"
 
     #: The RETAINED population the pre-#1725 indexer left: unkeyed
@@ -51635,9 +51639,14 @@ class TortoiseSDK:
         #16172 paragraph at the end of this docstring).
 
         The replacement reads the population the producer DOES write, on the
-        identity it writes: ``o.objectKind='pm:issue'`` and ``o.name`` prefixed
-        with ``{repo}#``. The ``#`` terminator is load-bearing — without it
-        ``acme/widget`` would also count ``acme/widgets``' issues.
+        identity it writes: ``o.objectKind='pm:issue'`` and the shared import ID
+        ``github-issue-{repo}-{number}`` (``github_map.issue_to_object``). The
+        repository is bound as data and the issue number is a canonical positive
+        ASCII decimal — no padding, sign or trailing text. A display name is
+        never consulted: #16178 measured a manual Object named like an issue
+        changing the count, and the owner chose the shared importer ID as the
+        current-record identity. The whole ID also excludes a prefixed sibling
+        repository (``acme/widget`` never counts ``acme/widget-2``'s imports).
 
         ``open`` composes TWO imported vocabularies and answers the producer's
         own rule for each axis:
@@ -51757,10 +51766,29 @@ class TortoiseSDK:
         # which is the one owner of it; this helper re-checks only emptiness, so
         # a second normalisation cannot drift from the first (#16155 review A).
         key = repo or ""
+        id_prefix = f"github-issue-{key}-"
         object_params: dict[str, Any] = {
-            "kind": self._ISSUE_INSIGHT_REPO_OBJECT_KIND, "prefix": f"{key}#"}
+            "kind": self._ISSUE_INSIGHT_REPO_OBJECT_KIND,
+            "id_prefix": id_prefix,
+        }
         if not key:
             return {"repo": key, "prior_issues": 0, "open": 0}
+
+        def _canonical_issue_number(value: Any) -> str | None:
+            """A canonical positive ASCII decimal issue number, as TEXT.
+
+            Kept as a string so no conversion can throw on an oversized suffix
+            (``int()`` refuses a >4300-digit decimal string) or alias a malformed
+            spelling (``"07"``, ``"+7"``, non-ASCII digits) onto another issue.
+            """
+            if isinstance(value, bool):
+                return None
+            if isinstance(value, int):
+                return str(value) if value > 0 else None
+            if (isinstance(value, str) and value and value[0] != "0"
+                    and all("0" <= ch <= "9" for ch in value)):
+                return value
+            return None
 
         # ── #16172: the retained pre-#1714 imports, as ISSUE IDENTITIES ───────
         # Read FIRST, because its emptiness is what decides how the rest is read.
@@ -51793,10 +51821,24 @@ class TortoiseSDK:
 
         def _read_objects(return_clause: str,
                           params: dict[str, Any]) -> list[Any]:
-            """One repository-scoped read of the CURRENT issue Objects."""
+            """One repository-scoped read of the CURRENT issue Objects.
+
+            Identity is the ENTIRE shared import ID (``github-issue-{repo}-{n}``):
+            the issue kind AND the bound repository prefix AND a canonical positive
+            ASCII decimal suffix — no padding, sign, non-ASCII digit or trailing
+            text. The display name is never consulted (#16178). ``toStringOrNull``
+            keeps a malformed non-string id from aborting the read.
+            """
             return proj._ro_query(
                 "MATCH (o:Object) WHERE o.objectKind = $kind "
-                "AND o.name STARTS WITH $prefix" + return_clause,
+                "AND toStringOrNull(o.id) STARTS WITH $id_prefix "
+                "WITH o, substring(toStringOrNull(o.id), "
+                "size($id_prefix)) AS issue_suffix "
+                "WHERE size(issue_suffix) > 0 "
+                "AND substring(issue_suffix, 0, 1) <> '0' "
+                "AND all(c IN split(issue_suffix, '') WHERE c IN "
+                "['0','1','2','3','4','5','6','7','8','9'])"
+                + return_clause,
                 params=params,
             ).result_set
 
@@ -51855,7 +51897,7 @@ class TortoiseSDK:
         if not retained:
             # ⛔ NO retained history for this repository, so the current records are
             # the WHOLE population and this read keeps the shipped aggregate shape —
-            # and its cost. Reading every name instead would make a graph that never
+            # and its cost. Reading every id instead would make a graph that never
             # ran the old importer pay a population-sized row TRANSFER for a
             # de-duplication it does not need; the measured comparison of the three
             # shapes is on the PR (#16206 comment 7689167156).
@@ -51876,17 +51918,24 @@ class TortoiseSDK:
         # projection holds one node per issue and this count and the `open`
         # aggregate can never disagree.
         object_rows = _read_objects(
-            " RETURN o.name, (" + open_clause + ") AS is_open",
+            " RETURN o.id, (" + open_clause + ") AS is_open",
             object_query_params)
-        object_names: list[str] = []
+        current_numbers: set[str] = set()
         open_issues = 0
+        prior = 0
         for row in object_rows:
-            if not row or row[0] is None:
+            if not row or not isinstance(row[0], str):
                 continue
-            object_names.append(str(row[0]))
+            obj_id = row[0]
+            if not obj_id.startswith(id_prefix):
+                continue
+            issue_number = _canonical_issue_number(obj_id[len(id_prefix):])
+            if issue_number is None or issue_number in current_numbers:
+                continue
+            current_numbers.add(issue_number)
+            prior += 1
             if len(row) > 1 and bool(row[1]):
                 open_issues += 1
-        prior = len(object_names)
         #: The issue numbers a CURRENT record already answers for. A current
         #: record is authoritative on overlap, so a retained row for one of these
         #: adds neither a second issue nor a status (`#16172` decision) — and, for
@@ -51895,15 +51944,6 @@ class TortoiseSDK:
         #: settles what a retained row numbered n is. (`test_issue_insight.py`'s
         #: legacy fixture is exactly this shape: observation rows written without a
         #: URL beside the current records for the same numbers.)
-        current_numbers = {
-            int(name[len(object_params["prefix"]):])
-            for name in object_names
-            # `isdecimal()` — NOT `isdigit()`, for the reason this module records
-            # elsewhere: `'²'.isdigit()` is True while `int('²')` raises, so an
-            # `isdigit()` guard would admit a suffix this parse cannot convert.
-            if name.startswith(object_params["prefix"])
-            and name[len(object_params["prefix"]):].isdecimal()
-        }
         #: The retained population's own import clock, parsed. A legacy row's
         #: ``createdAt`` is the ONLY clock it holds, so it must be compared as an
         #: INSTANT, never as a string: a malformed stamp sorts above every valid
@@ -51925,27 +51965,18 @@ class TortoiseSDK:
 
         #: (issue number -> [(import instant, state), …]) for the rows that ARE
         #: this repository's issues. Several entries per number are EDITS.
-        retained_revisions: dict[int, list[tuple[Any, str]]] = {}
+        retained_revisions: dict[str, list[tuple[Any, str]]] = {}
         unattributable = 0
         for row in retained:
             number = row[0] if len(row) > 0 else None
             url = str(row[1] or "") if len(row) > 1 else ""
             state = str(row[2] or "") if len(row) > 2 else ""
             imported_at = row[3] if len(row) > 3 else None
-            # ⛔ The identity is a POSITIVE INTEGER, taken as written. `int()` is
-            # lossy: `int(7.5) == 7`, `int(True) == 1`, `int(0) == 0` — each would
-            # mint an identity from a number that is not a GitHub issue number,
-            # and count the row whenever the URL happened to name the truncated
-            # integer. A decimal string is still accepted (a props door may store
-            # one), and its VALUE is what the URL must then spell.
-            if isinstance(number, bool):
-                issue_number = None
-            elif isinstance(number, int):
-                issue_number = number if number > 0 else None
-            elif isinstance(number, str) and number.isdecimal():
-                issue_number = int(number) if int(number) > 0 else None
-            else:
-                issue_number = None
+            # ⛔ The identity is a CANONICAL positive ASCII decimal, taken as
+            # written. `int()` is both lossy (`int(7.5) == 7`, `int(True) == 1`,
+            # `int(0) == 0`) and can throw on an oversized decimal string; helper
+            # keeps it text, rejects malformed spellings and never converts.
+            issue_number = _canonical_issue_number(number)
             if issue_number is None:
                 unattributable += 1
                 continue

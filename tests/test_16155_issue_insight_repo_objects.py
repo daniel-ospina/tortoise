@@ -17,7 +17,7 @@ transport) and asserts the READ contract, not the query text:
 * the repository's own `prior_issues`/`open` counts are right, and a closed issue
   is not counted open (the close folds onto the POSITION axis),
 * no cross-repo bleed — the two imported repos are deliberately `acme/widget` and
-  `acme/widgets`, the adjacency a prefix missing its `#` terminator would merge,
+  `acme/widgets`, the adjacency a name prefix without its terminator would merge,
 * a genuinely unindexed repo still fails closed, and a graph FAULT in the repo
   read surfaces as an error, never as an absence claim (#8447/#12378),
 * the response contract is unchanged (no new top-level field, `data_points`
@@ -523,7 +523,7 @@ class TestTheLedgerSeesOnlyRealReads:
 
 class TestScoping:
     def test_no_cross_repo_bleed(self, imported):
-        """`acme/widget` must not match `acme/widgets` (the prefix terminator)."""
+        """`acme/widget` must not match `acme/widgets` (the import-ID repository is bound whole)."""
         sdk = imported
 
         widget = sdk._issue_insight(title="anything", repo="acme/widget")
@@ -622,6 +622,30 @@ class TestScoping:
         assert "tortoise_manage_sources" not in str(faulted), (
             "the error envelope must not carry the setup advice either")
 
+        # ⛔ …and at the CURRENT-object read (the identity query, keyed by its
+        # `id_prefix` parameter). A fault there must propagate too, never be
+        # caught into a zero that advises setup.
+        monkeypatch.setattr(proj, "_ro_query", real_ro_query)
+        _import_issues(sdk, "acme/current-fault", [
+            gh_issue(1, title="Populated current repo", repo="acme/current-fault")])
+
+        def failing_current(cypher, params=None):
+            if (params or {}).get("id_prefix"):
+                raise RuntimeError("current-object store down")
+            return real_ro_query(cypher, params=params)
+
+        monkeypatch.setattr(proj, "_ro_query", failing_current)
+        with pytest.raises(RuntimeError):
+            sdk._issue_insight(title="anything", repo="acme/current-fault")
+        faulted_current = ms.tortoise_issue_insight(
+            title="anything", repo="acme/current-fault")
+        assert faulted_current.get("error"), (
+            "a failed CURRENT-object read must surface as an error, not an "
+            f"absence claim: {faulted_current!r}")
+        assert "repo_not_indexed" not in faulted_current
+        assert "tortoise_manage_sources" not in str(faulted_current), (
+            "the error envelope must not carry the setup advice either")
+
 
 # ── #16172 — the pre-#1714 importer's observation Points ARE prior issues ────
 #
@@ -647,14 +671,18 @@ def _legacy_observation(sdk, repo: str, number: int | str, *,
                         content: str | None = None,
                         url: str | None = None,
                         created_at: str | None = None,
-                        status: str | None = None) -> str:
+                        status: str | None = None,
+                        source: str = "github") -> str:
     """Store one row with the historical writer's exact property shape.
 
     `status` is the row's Point lifecycle status (a SUPERSEDED observation is a
-    retired revision of the same issue, not a second issue); `created_at` overrides
-    the import clock the writer stamped. `number` is deliberately not narrowed to
-    `int`: a props-door write can carry anything, and the read must treat a number
-    it cannot parse as uncertainty rather than drop the row.
+    retired revision of the same issue, not a second issue); `created_at` is
+    supplied in the CREATE property map (the Point helper accepts it — no
+    post-write mutation), and `source` likewise defaults to the historical
+    GitHub value but can be another producer for exclusion controls. `number`
+    is deliberately not narrowed to `int`: a props-door write can carry
+    anything, and the read must treat a number it cannot parse as uncertainty
+    rather than drop the row.
 
     Import times use the WRITER's format (`…+00:00`, `_now_iso`) for realistic
     stamps. The read PARSES each stamp into an instant (`datetime.fromisoformat`),
@@ -662,7 +690,7 @@ def _legacy_observation(sdk, repo: str, number: int | str, *,
     name — and two spellings of one instant are a tie, not an ordering.
     """
     props = {
-        "source": "github",
+        "source": source,
         "github_url": url or f"https://github.com/{repo}/issues/{number}",
         "github_repo": repo,
         "github_state": state,
@@ -670,15 +698,26 @@ def _legacy_observation(sdk, repo: str, number: int | str, *,
     }
     if status:
         props["status"] = status
+    if created_at is not None:
+        props["createdAt"] = created_at
     point = sdk._create_point(
         kind="observation",
         # the historical writer's content shape: ``[{repo}] {title}\n\n{body}``
         content=content or f"[{repo}] Issue {number}\n\n",
         authoredBy="github-indexer", props=props)
-    if created_at:
-        sdk._get_proj().g.query(
-            "MATCH (n:Point {id:$id}) SET n.createdAt = $ts",
-            params={"id": point["id"], "ts": created_at})
+    if created_at is not None or source != "github":
+        stored = sdk._get_proj().g.ro_query(
+            "MATCH (p:Point {id:$id}) RETURN p.createdAt, p.source",
+            params={"id": point["id"]}).result_set
+        assert stored, "precondition: the supplied observation must exist"
+        if created_at is not None:
+            assert stored[0][0] == created_at, (
+                "precondition: the supplied import clock must survive in the "
+                f"CREATE property map, got {stored[0][0]!r} for {created_at!r}")
+        if source != "github":
+            assert stored[0][1] == source, (
+                "precondition: the supplied non-GitHub source must survive in "
+                f"the CREATE property map, got {stored[0][1]!r} for {source!r}")
     return point["id"]
 
 
@@ -701,6 +740,37 @@ def _live_observation_rows(sdk, repo: str) -> int:
 
 def _repo_stats(sdk, repo: str) -> dict:
     return sdk._issue_insight(title="anything at all", repo=repo)["repo_stats"]
+
+
+def _manual_issue_lookalike(sdk, repo: str, number: int, *,
+                            name: str | None = None) -> dict:
+    """A MANUAL pm:issue Object with a display name like an imported issue.
+
+    Created through the public SDK door, so its id is minted by the entity
+    writer — never the GitHub importer's `github-issue-{repo}-{n}` id. Read-only
+    lookup must ignore it and leave it intact (#16178).
+    """
+    result = sdk.create_entity(
+        "object", name=name or f"{repo}#{number}", objectKind="pm:issue")
+    return result["node"]
+
+
+def _object_with_id(sdk, repo: str, number: int, obj_id: str, *,
+                    name: str | None = None, state: str = "open") -> dict:
+    """Store one pm:issue Object with a caller-supplied (possibly invalid) id.
+
+    Uses the producer's mapper + the projection fold (never a raw graph write) so
+    the fixture is a real Object of the same kind, differing only in its id.
+    """
+    from tortoise import github_map
+    obj = github_map.issue_to_object(
+        gh_issue(number, state=state, title=f"Object {obj_id}", repo=repo), repo)
+    assert obj is not None
+    obj["id"] = obj_id
+    if name is not None:
+        obj["name"] = name
+    sdk._get_proj().apply(obj)
+    return obj
 
 
 class TestRetainedImportsArePriorIssues:
@@ -1093,13 +1163,17 @@ class TestRetainedImportsArePriorIssues:
             props={"source": "github", "github_repo": "acme/big",
                    "github_url": "https://github.com/acme/big/issues/999",
                    "github_number": 999, "github_state": "open"})
-        _legacy_observation(              # right kind, wrong SOURCE (set below)
-            sdk, "acme/big", 998,
+        _legacy_observation(              # right kind, wrong SOURCE at creation
+            sdk, "acme/big", 998, source="slack",
             content="[acme/big] Issue 998\n\nPasted from a Slack thread.")
-        sdk._get_proj().g.query(
+        slack_row = sdk._get_proj().g.ro_query(
             "MATCH (p:Point) WHERE p.github_number = 998 "
-            "SET p.source = 'slack', p.pointKind = 'observation', "
-            "p.github_url = 'https://github.com/acme/big/issues/998'")
+            "RETURN p.source, p.pointKind, p.github_url").result_set
+        assert slack_row == [[
+            "slack", "observation",
+            "https://github.com/acme/big/issues/998"]], (
+            "precondition: the supplied non-GitHub source and GitHub URL must "
+            f"survive in the CREATE property map, got {slack_row!r}")
 
         assert _live_observation_rows(sdk, "acme/big") == 31, (
             "precondition: 25 issues + 4 edits + the pull request are live rows, "
@@ -1133,10 +1207,13 @@ class TestRetainedImportsArePriorIssues:
         def racing_ro_query(cypher, params=None):
             rows = real_ro_query(cypher, params=params)
             params = params or {}
-            # The OBJECT read is the one carrying a `prefix`; the retained read
-            # carries `repo`. Keying on the parameter keeps this seam independent of
-            # the query text (an alias rename is behaviour-preserving).
-            repo = str(params.get("prefix", "")).rstrip("#")
+            # The OBJECT read is the one carrying the bound import-ID prefix; the
+            # retained read carries `repo`. Keying on the parameter keeps this seam
+            # independent of the query text (an alias rename is behaviour-preserving).
+            id_prefix = str(params.get("id_prefix", ""))
+            repo = (id_prefix[len("github-issue-"):-1]
+                    if id_prefix.startswith("github-issue-")
+                    and id_prefix.endswith("-") else "")
             if repo and repo not in fired:
                 fired.add(repo)
                 # a current import of an OPEN issue lands right after this snapshot
@@ -1319,3 +1396,183 @@ class TestRetainedImportsArePriorIssues:
             "repo": "acme/unstamped", "prior_issues": 1, "open": 1}, (
             "one revision needs no ordering — an unusable stamp is not by itself "
             "an ambiguity")
+
+class TestCurrentIssueIdentity:
+    """#16178 identity amendment: a current issue is the shared import ID.
+
+    The earlier reader recognized a current record by its display name
+    (`{repo}#{n}`) and a hand-created Object could therefore change a genuine
+    count or suppress an older import. Owner decision: the current record is
+    identified by the import ID `github-issue-{repo}-{n}` with a canonical
+    positive ASCII decimal issue number; manual Objects stay untouched.
+    """
+
+    def test_manual_lookalikes_and_invalid_suffixes_are_not_imported_issues(
+            self, sdk, monkeypatch):
+        """Manual names and malformed id suffixes change neither count nor state.
+
+        A manual-only repository reports no imported issues (and setup advice is
+        legitimate over a PROVEN zero), while — beside a genuine closed current
+        or older issue 7 — manual twins and malformed import-id suffixes leave
+        the count and status untouched and the manual rows preserved. Real
+        reopen/close still move the genuine record.
+        """
+        _import_issues(sdk, "acme/neighbor", [
+            gh_issue(1, title="Neighbor issue", repo="acme/neighbor")])
+
+        manual_names = ("acme/manual#7", "acme/manual#07",
+                        "acme/manual#7-feedback", "acme/manual#pending")
+        manual_rows = [
+            _manual_issue_lookalike(sdk, "acme/manual", 7, name=name)
+            for name in manual_names
+        ]
+        assert sdk._issue_insight_repo_issues(sdk._get_proj(), "acme/manual") == {
+            "repo": "acme/manual", "prior_issues": 0, "open": 0}
+        import tortoise.mcp_server as ms
+        monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
+        manual_only = ms.tortoise_issue_insight(title="anything", repo="acme/manual")
+        assert manual_only["repo_not_indexed"] is True
+        assert manual_only["repo_stats"] is None
+        preserved = sdk._get_proj().g.ro_query(
+            "MATCH (o:Object) WHERE o.id IN $ids RETURN count(o)",
+            params={"ids": [row["id"] for row in manual_rows]}).result_set
+        assert preserved == [[len(manual_rows)]], (
+            "a manual lookalike must never be deleted or rewritten by the read")
+
+        # The same controls beside a GENUINE closed current issue and beside a
+        # GENUINE closed older retained issue.
+        _import_issues(sdk, "acme/current-genuine", [
+            gh_issue(7, state="closed", title="Genuine closed 7",
+                     repo="acme/current-genuine",
+                     closed_at="2026-12-01T00:00:00Z")])
+        assert _repo_stats(sdk, "acme/current-genuine") == {
+            "repo": "acme/current-genuine", "prior_issues": 1, "open": 0}
+        # Valid reopen and close on the genuine record (before the duplicate
+        # display names are introduced).
+        _import_issues(sdk, "acme/current-genuine", [
+            gh_issue(7, state="open", title="Genuine closed 7",
+                     repo="acme/current-genuine")])
+        assert _repo_stats(sdk, "acme/current-genuine") == {
+            "repo": "acme/current-genuine", "prior_issues": 1, "open": 1}
+        _import_issues(sdk, "acme/current-genuine", [
+            gh_issue(7, state="closed", title="Genuine closed 7",
+                     repo="acme/current-genuine",
+                     closed_at="2026-12-02T00:00:00Z")])
+        assert _repo_stats(sdk, "acme/current-genuine") == {
+            "repo": "acme/current-genuine", "prior_issues": 1, "open": 0}
+
+        _legacy_observation(
+            sdk, "acme/older-genuine", 7, state=LEGACY_STATE_CLOSED,
+            created_at="2025-01-01T00:00:00.000000+00:00")
+        assert _repo_stats(sdk, "acme/older-genuine") == {
+            "repo": "acme/older-genuine", "prior_issues": 1, "open": 0}
+
+        bad_suffixes = ("007", "+7", "0", "7-feedback", "7.0", "7_0", "7a",
+                        "0" + "9" * 5000)
+        for repo in ("acme/current-genuine", "acme/older-genuine"):
+            twins = [
+                _manual_issue_lookalike(sdk, repo, 7, name=f"{repo}#7"),
+                _manual_issue_lookalike(sdk, repo, 7, name=f"{repo}#07"),
+                _manual_issue_lookalike(sdk, repo, 7, name=f"{repo}#7-feedback"),
+                _manual_issue_lookalike(sdk, repo, 7, name=f"{repo}#pending"),
+            ]
+            for i, suffix in enumerate(bad_suffixes):
+                _object_with_id(
+                    sdk, repo, 7, f"github-issue-{repo}-{suffix}",
+                    name=f"{repo}#invalid-{i}", state="open")
+            assert _repo_stats(sdk, repo) == {
+                "repo": repo, "prior_issues": 1, "open": 0}, (
+                "manual lookalikes and malformed import-id suffixes must not "
+                f"change the genuine issue count/status for {repo}")
+            kept = sdk._get_proj().g.ro_query(
+                "MATCH (o:Object) WHERE o.id IN $ids RETURN count(o)",
+                params={"ids": [row["id"] for row in twins]}).result_set
+            assert kept == [[len(twins)]], (
+                "the manual Objects must be preserved after the lookup")
+
+    def test_reverse_order_scoping_and_lost_status_follow_persisted_truth(
+            self, sdk, tmp_path):
+        """Current authority holds in BOTH insertion orders; identity is scoped.
+
+        With both imports present the current record wins once regardless of
+        which format was inserted first. Similar repositories ending in digits or
+        dashes never bleed, independent graphs stay separate, and a current
+        writer whose lifecycle status was LOST (manual Object first) is read at
+        its ACTUAL persisted status — never inferred from the display name or
+        from the retained revision.
+        """
+        # Reverse insertion order: current CLOSED + older OPEN -> 1 prior, 0 open.
+        _legacy_observation(
+            sdk, "acme/order-retained-first", 7,
+            created_at="2025-01-01T00:00:00.000000+00:00")
+        _import_issues(sdk, "acme/order-retained-first", [
+            gh_issue(7, state="closed", title="Issue 7",
+                     repo="acme/order-retained-first",
+                     closed_at="2026-12-01T00:00:00Z")])
+        _import_issues(sdk, "acme/order-current-first", [
+            gh_issue(7, state="closed", title="Issue 7",
+                     repo="acme/order-current-first",
+                     closed_at="2026-12-01T00:00:00Z")])
+        _legacy_observation(
+            sdk, "acme/order-current-first", 7,
+            created_at="2025-01-01T00:00:00.000000+00:00")
+        for repo in ("acme/order-retained-first", "acme/order-current-first"):
+            assert _repo_stats(sdk, repo) == {
+                "repo": repo, "prior_issues": 1, "open": 0}, (
+                "the current record must win once in either insertion order")
+
+        # Repository scope: shared prefixes ending in digits or dashes.
+        variants = {
+            "acme/widget": ("closed", 0),
+            "acme/widget-2": ("open", 1),
+            "acme/widget2": ("closed", 0),
+            "acme/widget-": ("open", 1),
+        }
+        for repo, (state, _open) in variants.items():
+            _import_issues(sdk, repo, [
+                gh_issue(1, state=state, title=f"Issue 1 in {repo}",
+                         repo=repo,
+                         closed_at=("2026-12-01T00:00:00Z"
+                                    if state == "closed" else None))])
+        for repo, (_state, open_) in variants.items():
+            assert _repo_stats(sdk, repo) == {
+                "repo": repo, "prior_issues": 1, "open": open_}, (
+                f"identity leaked across similarly named repositories for {repo}")
+
+        # Independent graph: the same repository and number reads its own state.
+        other = _sdk(tmp_path)
+        _import_issues(other, "acme/widget", [
+            gh_issue(1, state="open", title="Issue 1 elsewhere",
+                     repo="acme/widget")])
+        assert _repo_stats(other, "acme/widget") == {
+            "repo": "acme/widget", "prior_issues": 1, "open": 1}
+        assert _repo_stats(sdk, "acme/widget") == {
+            "repo": "acme/widget", "prior_issues": 1, "open": 0}, (
+            "a second graph's history must not change this graph's answer")
+
+        # Writer-lost status: a manual Object created FIRST makes the lifecycle
+        # event unable to pick one `acme/lost-status#7` holder, so the genuine
+        # current Object's persisted row is LIVE (no terminal position/status).
+        # The reader must report that persisted state, not infer "closed" from
+        # the display name or from the closed upstream feed item.
+        repo = "acme/lost-status"
+        manual = _manual_issue_lookalike(sdk, repo, 7, name=f"{repo}#7")
+        _import_issues(sdk, repo, [
+            gh_issue(7, state="closed", title="Issue 7", repo=repo,
+                     closed_at="2026-12-01T00:00:00Z")])
+        current_id = f"github-issue-{repo}-7"
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (o:Object) WHERE o.id IN $ids RETURN o.id, o.name, "
+            "o.pipelineSlot, o.isClosed, o.status ORDER BY o.id",
+            params={"ids": [manual["id"], current_id]}).result_set
+        assert len(rows) == 2, "both the manual and import Objects must exist"
+        current = next(row for row in rows if row[0] == current_id)
+        assert current[2] is None and current[3] is None and current[4] is None, (
+            "precondition: the writer lost the closed status on this row — "
+            f"persisted state was {current!r}")
+        assert _repo_stats(sdk, repo) == {
+            "repo": repo, "prior_issues": 1, "open": 1}, (
+            "the reader must follow the ACTUAL persisted open state, not infer "
+            "closed from the matching display name or the upstream event")
+        assert any(row[0] == manual["id"] and row[1] == f"{repo}#7"
+                   for row in rows), "the manual Object must be preserved"
