@@ -1039,11 +1039,13 @@ class _MCPGateBacking:
         self.later_call = threading.Event()
         self._lock = threading.Lock()
         self._calls = 0
+        self.calls: list[list[str]] = []
 
     def encode(self, texts, *, timeout_s=None):
         with self._lock:
             n = self._calls
             self._calls += 1
+            self.calls.append(list(texts))
         if n == 0:
             self.first_entered.set()
             if not self.release_first.wait(15.0):
@@ -1092,6 +1094,26 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
         es.install_backing(backing)
         blocker = None
         response: dict = {}
+        late: dict = {"tasks": [], "done": threading.Event()}
+        real_hold = ms._hold_mcp_dispatch_after_request
+
+        def _observe_hold(task, *, _late=late, _real_hold=real_hold):
+            _late["tasks"].append(task)
+
+            def _completed(t):
+                _late["cancelled"] = t.cancelled()
+                try:
+                    _late["error"] = t.exception()
+                except BaseException as exc:  # pragma: no cover
+                    _late["error"] = exc
+                finally:
+                    _late["done"].set()
+
+            task.add_done_callback(_completed)
+            _real_hold(task)
+
+        monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
+                            _observe_hold)
         try:
             if hold == "queued":
                 blocker = threading.Thread(
@@ -1172,9 +1194,25 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
             backing.release_first.set()
             if blocker is not None:
                 blocker.join(timeout=10.0)
-                assert backing.later_call.wait(10.0)
+            # #16154: a final refusal that wins while the query was pending
+            # omits its model input. The abandoned dispatch still completes
+            # NORMALLY (no exception, not cancelled) and the refused text
+            # never reaches the backing.
+            assert late["done"].wait(15.0), (
+                f"the abandoned MCP dispatch never completed for {tool}/{hold}")
+            assert late["tasks"], "no abandoned MCP dispatch task was observed"
+            assert late.get("cancelled") is False, late
+            assert late.get("error") is None, late
             _drain_mcp_dispatch(ms)
+            if hold == "queued":
+                assert not backing.later_call.is_set(), (
+                    f"a finally-refused pending query reached the backing "
+                    f"for {tool}: {backing.calls}")
+                assert all("sentinel" not in " ".join(batch)
+                           for batch in backing.calls), backing.calls
         finally:
+            monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
+                                real_hold)
             backing.release_first.set()
             if blocker is not None:
                 blocker.join(timeout=10.0)
@@ -1199,3 +1237,339 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
     assert not [r for r in caplog.records
                 if "transport wait bound" in r.getMessage()]
     assert not [ev for ev, _ in seen if ev == ha._TRANSPORT_WAIT_BOUND_EVENT]
+
+
+def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
+        authenticated_mcp, force_embedder_on, monkeypatch):
+    """#16154: the recognized search tool's modes that submit a dense query
+    (sessions, entry_points, issue_insight) each omit only their own pending
+    input after a final inner timeout; the separately named recall tool still
+    reaches its queued encode and runs."""
+    from tortoise import embed_seam as es
+
+    tc, _org, key, ha, ms = authenticated_mcp
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    cases = [
+        ("tortoise_search_knowledge",
+         {"query": "sessions-mode-sentinel-16154", "mode": "sessions"},
+         "sessions-mode-sentinel-16154", True),
+        ("tortoise_search_knowledge",
+         {"query": "entry-points-sentinel-16154", "mode": "entry_points"},
+         "entry-points-sentinel-16154", True),
+        ("tortoise_search_knowledge",
+         {"title": "issue-mode-sentinel-16154", "mode": "issue_insight",
+          "limit": 2},
+         "issue-mode-sentinel-16154", True),
+        ("tortoise_recall",
+         {"query": "recall-live-sentinel-16154", "mode": "state"},
+         "recall-live-sentinel-16154", False),
+    ]
+    for tool, arguments, sentinel, eligible in cases:
+        backing = _MCPGateBacking()
+        es.install_backing(backing)
+        blocker = threading.Thread(
+            target=lambda: es.encode_query("mode-blocker"), daemon=True)
+        late: dict = {"tasks": [], "done": threading.Event()}
+        real_hold = ms._hold_mcp_dispatch_after_request
+
+        def _observe_hold(task, *, _late=late, _real_hold=real_hold):
+            _late["tasks"].append(task)
+
+            def _completed(t):
+                _late["cancelled"] = t.cancelled()
+                try:
+                    _late["error"] = t.exception()
+                except BaseException as exc:  # pragma: no cover
+                    _late["error"] = exc
+                finally:
+                    _late["done"].set()
+
+            task.add_done_callback(_completed)
+            _real_hold(task)
+
+        monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
+                            _observe_hold)
+        response: dict = {}
+        try:
+            blocker.start()
+            assert backing.first_entered.wait(10.0), (
+                "the mode blocker never entered the backing")
+
+            def _request(_response=response, _tool=tool,
+                         _arguments=arguments) -> None:
+                try:
+                    _response["body"] = _post_mcp_tool(
+                        tc, key, _tool, _arguments)
+                except BaseException as exc:
+                    _response["error"] = exc
+
+            request_thread = threading.Thread(target=_request, daemon=True)
+            request_thread.start()
+            def _queued() -> bool:
+                collector = es._collector
+                return collector is not None and len(collector._queue) >= 1
+            for _ in range(4000):
+                if _queued():
+                    break
+                threading.Event().wait(0.005)
+            assert _queued(), f"{tool} {arguments} never queued behind the blocker"
+            request_thread.join(timeout=15.0)
+            assert not request_thread.is_alive()
+            assert "error" not in response, response
+            body = response["body"]
+            assert body["result"]["isError"] is True, body
+
+            backing.release_first.set()
+            blocker.join(timeout=10.0)
+            assert late["done"].wait(15.0), (
+                f"the abandoned {tool} {arguments} dispatch never completed")
+            assert late.get("cancelled") is False, late
+            assert late.get("error") is None, late
+            _drain_mcp_dispatch(ms)
+            if eligible:
+                assert not backing.later_call.is_set(), (
+                    f"refused {tool} {arguments} still reached the backing: "
+                    f"{backing.calls}")
+                assert all(sentinel not in " ".join(batch)
+                           for batch in backing.calls), backing.calls
+            else:
+                assert backing.later_call.wait(10.0), (
+                    f"the separately named {tool} was suppressed: "
+                    f"{backing.calls}")
+                assert any(sentinel in " ".join(batch)
+                           for batch in backing.calls), backing.calls
+        finally:
+            monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
+                                real_hold)
+            backing.release_first.set()
+            if blocker.is_alive():
+                blocker.join(timeout=10.0)
+            es.install_backing(None)
+
+
+def test_safe_private_omission_does_not_record_an_error_or_fault(monkeypatch):
+    """#16154 R4: _safe re-raises the private omission without recording a
+    monitoring error or hosted fault; a live hosted exception and a live
+    required-backing refusal each keep recording both as before."""
+    from tortoise import hosted_errors
+    from tortoise import mcp_server as ms
+    from tortoise import query_refusal as qr
+    from tortoise.exceptions import EmbedderUnavailableError
+
+    recorded: list = []
+    faults: list = []
+    monkeypatch.setattr(ms.monitoring, "record_error",
+                        lambda *a, **k: recorded.append((a, k)))
+    monkeypatch.setattr(
+        hosted_errors, "record_hosted_fault",
+        lambda **kw: (faults.append(kw), "err_test_16154")[1])
+    token = ms._transport_mode.set("http")
+    org_token = ms._current_org_id.set("org-hosted-16154")
+    try:
+        with pytest.raises(qr.QueryOmitted):
+            ms._safe(lambda: (_ for _ in ()).throw(qr.QueryOmitted()))
+        assert recorded == [] and faults == [], (
+            "a private omission recorded a hosted fault/error",
+            recorded, faults)
+        res = ms._safe(lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+        assert isinstance(res, ms._SafeError), res
+        assert len(recorded) == 1, (
+            "the live hosted-exception error recording was lost")
+        assert len(faults) == 1 and faults[0]["surface"] == "mcp_tool_exception", (
+            "the live hosted-exception fault recording was lost", faults)
+        required = EmbedderUnavailableError(
+            failure_kind="model_unavailable", model="test-model",
+            context="test required backing")
+        res2 = ms._safe(lambda: (_ for _ in ()).throw(required))
+        assert isinstance(res2, ms._SafeError), res2
+        assert len(recorded) == 2, (
+            "the live required-backing error recording was lost")
+        assert len(faults) == 2 and faults[1]["surface"] == "mcp_tool_exception", (
+            "the live required-backing hosted-fault recording was lost", faults)
+        assert faults[1]["org_id"] == "org-hosted-16154", faults[1]
+    finally:
+        ms._current_org_id.reset(org_token)
+        ms._transport_mode.reset(token)
+
+
+def test_mcp_explicit_graph_queued_refusal_omits_and_late_completes(
+        authenticated_mcp, force_embedder_on, monkeypatch):
+    """#16154 R1/R2: the explicit graph dispatch path (`_scoped_dispatch`)
+    carries the eligible child signal too and omits a refused pending query."""
+    import tortoise.embed_seam as es
+
+    tc, _org, key, ha, ms = authenticated_mcp
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    backing = _MCPGateBacking()
+    es.install_backing(backing)
+    blocker = threading.Thread(
+        target=lambda: es.encode_query("graph-blocker"), daemon=True)
+    late: dict = {"done": threading.Event()}
+    real_hold = ms._hold_mcp_dispatch_after_request
+
+    def _observe_hold(task):
+        def _completed(t):
+            late["cancelled"] = t.cancelled()
+            try:
+                late["error"] = t.exception()
+            except BaseException as exc:  # pragma: no cover
+                late["error"] = exc
+            finally:
+                late["done"].set()
+
+        task.add_done_callback(_completed)
+        real_hold(task)
+
+    monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request", _observe_hold)
+    response: dict = {}
+    try:
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+
+        def _request():
+            try:
+                response["body"] = _post_mcp_tool(
+                    tc, key, "tortoise_search_knowledge",
+                    {"query": "explicit-graph-sentinel-16154", "limit": 3,
+                     "graph": "default"})
+            except BaseException as exc:
+                response["error"] = exc
+
+        request_thread = threading.Thread(target=_request, daemon=True)
+        request_thread.start()
+        for _ in range(4000):
+            collector = es._collector
+            if collector is not None and len(collector._queue) >= 1:
+                break
+            threading.Event().wait(0.005)
+        assert es._collector is not None and len(es._collector._queue) >= 1, (
+            "the explicit-graph MCP query never queued behind the blocker")
+        request_thread.join(timeout=15.0)
+        assert not request_thread.is_alive()
+        assert "error" not in response, response
+        assert response["body"]["result"]["isError"] is True, response
+        backing.release_first.set()
+        blocker.join(timeout=10.0)
+        assert late["done"].wait(15.0), (
+            "the abandoned explicit-graph MCP dispatch never completed")
+        assert late.get("cancelled") is False and late.get("error") is None, late
+        _drain_mcp_dispatch(ms)
+        assert not backing.later_call.is_set(), backing.calls
+        assert all("explicit-graph-sentinel-16154" not in " ".join(batch)
+                   for batch in backing.calls), backing.calls
+    finally:
+        monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request", real_hold)
+        backing.release_first.set()
+        if blocker.is_alive():
+            blocker.join(timeout=10.0)
+        es.install_backing(None)
+
+
+def test_mcp_two_organizations_identical_question_only_refused_org_omitted(
+        authenticated_mcp, force_embedder_on, monkeypatch):
+    """#16154 R2: two organizations send the identical question concurrently;
+    refusing only org A suppresses org A's pending input while org B's live
+    request still encodes and returns its own tenant's row."""
+    import uuid
+
+    import tortoise.embed_seam as es
+
+    tc, _org_a, key_a, ha, ms = authenticated_mcp
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 3.0)
+    reg = ha._make_sdk(namespace="registry")
+    org_b = reg._org_create(f"other16154-{uuid.uuid4().hex[:8]}")
+    key_b = reg._apikey_create(org_b["id"], "other-16154")["api_key"]
+    sdk_b = ha._make_sdk(namespace=org_b["id"])
+    marker = "B-marker-16154"
+    sdk_b._create_point(
+        "statement", f"shared-org-question-16154 {marker}",
+        id=f"pt-{uuid.uuid4().hex[:10]}", status="live")
+    question = "shared-org-question-16154"
+    backing = _MCPGateBacking()
+    es.install_backing(backing)
+    blocker = threading.Thread(
+        target=lambda: es.encode_query("org-blocker"), daemon=True)
+    res_a: dict = {}
+    res_b: dict = {}
+
+    def _call(key, out):
+        try:
+            out["body"] = _post_mcp_tool(
+                tc, key, "tortoise_search_knowledge",
+                {"query": question, "limit": 3})
+        except BaseException as exc:
+            out["error"] = exc
+
+    thread_a = threading.Thread(target=_call, args=(key_a, res_a), daemon=True)
+    thread_b = threading.Thread(target=_call, args=(key_b, res_b), daemon=True)
+    try:
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+        thread_a.start()
+        for _ in range(4000):
+            collector = es._collector
+            if collector is not None and len(collector._queue) >= 1:
+                break
+            threading.Event().wait(0.005)
+        assert es._collector is not None and len(es._collector._queue) >= 1
+        # Start org B late enough that org A's deadline expires first while the
+        # blocker is still held; org B then has time to run after release.
+        time.sleep(2.2)
+        thread_b.start()
+        for _ in range(4000):
+            collector = es._collector
+            if collector is not None and len(collector._queue) >= 2:
+                break
+            threading.Event().wait(0.005)
+        assert es._collector is not None and len(es._collector._queue) >= 2
+        thread_a.join(timeout=15.0)
+        assert not thread_a.is_alive()
+        assert "error" not in res_a, res_a
+        assert res_a["body"]["result"]["isError"] is True, res_a
+        backing.release_first.set()
+        blocker.join(timeout=10.0)
+        thread_b.join(timeout=15.0)
+        assert not thread_b.is_alive()
+        assert "error" not in res_b, res_b
+        body_b = res_b["body"]
+        assert body_b["result"].get("isError") is not True, body_b
+        assert marker in json.dumps(body_b), (
+            f"org B's own live row was lost/misrouted: {body_b}")
+        _drain_mcp_dispatch(ms)
+        rendered_calls = [" ".join(batch) for batch in backing.calls]
+        assert sum(question in text for text in rendered_calls) == 1, (
+            f"the refused org A query also reached the backing: {backing.calls}")
+    finally:
+        backing.release_first.set()
+        for thread in (blocker, thread_a, thread_b):
+            if thread.is_alive():
+                thread.join(timeout=10.0)
+        es.install_backing(None)
+
+
+@pytest.mark.asyncio
+async def test_mcp_seam_without_transport_parent_keeps_stdio_unmarked(monkeypatch):
+    """#16154 R1/R2: stdio/standalone MCP has no transport parent, so no child
+    refusal signal is bound and a tool call stays ordinary/live."""
+    from tortoise import mcp_server as ms
+    from tortoise import query_refusal as qr
+
+    seen: dict = {}
+
+    async def _fake_call_tool(name, arguments=None, *, version=None,
+                              run_middleware=True):
+        seen["signal"] = qr.current_read_signal()
+        seen["name"] = name
+        return {"ok": "stdio-live"}
+
+    monkeypatch.setattr(ms, "_original_call_tool", _fake_call_tool)
+    monkeypatch.setattr(ms._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 10.0)
+    result = await ms._await_under_mcp_wait_bound(
+        "tortoise_search_knowledge", {"query": "stdio-question"},
+        version=None)
+    assert result == {"ok": "stdio-live"}, result
+    assert seen.get("name") == "tortoise_search_knowledge"
+    assert seen.get("signal") is None, (
+        "stdio/standalone MCP bound an eligible refusal signal without a "
+        "trusted hosted exchange")
+

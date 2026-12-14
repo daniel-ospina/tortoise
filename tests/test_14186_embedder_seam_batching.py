@@ -4528,3 +4528,996 @@ def test_unmarked_and_direct_bulk_calls_keep_no_timing_detail(monkeypatch):
                               "call_ms": 0.0, "other_ms": 200.0}
     finally:
         embed_seam.reset_seam()
+
+
+# ── #16154: refused pending queries are omitted, never sent ──────────────────
+
+class _OrderedGateBacking:
+    """First encode blocks; later calls record their input texts/order."""
+
+    name = "ordered-gate"
+
+    def __init__(self, *, later_error: str | None = None) -> None:
+        self.first_entered = threading.Event()
+        self.release_first = threading.Event()
+        self.calls: list[list[str]] = []
+        self._lock = threading.Lock()
+        self._n = 0
+        self.later_error = later_error
+
+    def encode(self, texts, *, timeout_s=None):
+        with self._lock:
+            n = self._n
+            self._n += 1
+            self.calls.append(list(texts))
+        if n == 0:
+            self.first_entered.set()
+            if not self.release_first.wait(15.0):
+                raise AssertionError("test never released the held encode")
+        elif self.later_error == "raise":
+            raise RuntimeError("later-backing-error-sentinel")
+        elif self.later_error == "short":
+            return [[0.0, 0.0]] * max(0, len(texts) - 1)
+        return [[float(ord(t[0]) if t else 0), float(len(t))]
+                for t in texts]
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+def _bound_query(text, signal, out):
+    """Run encode_query under one refusal signal and capture its outcome."""
+    from tortoise import query_refusal as qr
+    try:
+        with qr.bind_read_refusal(signal):
+            out["value"] = embed_seam.encode_query(text)
+    except BaseException as exc:
+        out["error"] = exc
+
+
+def _wait_queue_at_least(n: int, timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        collector = embed_seam._collector
+        if collector is not None and len(collector._queue) >= n:
+            return True
+        threading.Event().wait(0.005)
+    return False
+
+
+def test_refused_pending_members_omitted_without_shifting_live_batch_order(
+        monkeypatch):
+    """#16154 R2: refused first/middle/last members leave the batch; live and
+    unmarked neighbors keep their order and receive their own vectors."""
+    from tortoise import query_refusal as qr
+
+    monkeypatch.setenv(embed_seam.ENV_MAX_WAIT_MS, "20")
+    embed_seam.reset_seam()
+    backing = _OrderedGateBacking()
+    embed_seam.install_backing(backing)
+    signals = {name: qr.new_refusal_signal()
+               for name in ("refused_first", "refused_mid", "refused_last")}
+    texts = {
+        "refused_first": "duplicate-question",
+        "live_mid": "duplicate-question",
+        "refused_mid": "refused-mid-16154",
+        "live_last": "live-last-16154",
+        "unmarked": "unmarked-16154",
+        "refused_last": "duplicate-question",
+    }
+    thread_specs = [
+        ("refused_first", signals["refused_first"]),
+        ("live_mid", qr.new_refusal_signal()),
+        ("refused_mid", signals["refused_mid"]),
+        ("live_last", qr.new_refusal_signal()),
+        ("unmarked", None),
+        ("refused_last", signals["refused_last"]),
+    ]
+    outs = {name: {} for name, _ in thread_specs}
+    blocker_out: dict = {}
+
+    def _blocker():
+        try:
+            blocker_out["value"] = embed_seam.encode_query("blocker")
+        except BaseException as exc:
+            blocker_out["error"] = exc
+
+    blocker = threading.Thread(target=_blocker, daemon=True)
+    threads = []
+    try:
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+        for name, signal in thread_specs:
+            thread = threading.Thread(
+                target=_bound_query,
+                args=(texts[name], signal, outs[name]), daemon=True)
+            threads.append(thread)
+            thread.start()
+            assert _wait_queue_at_least(len(threads)), (
+                f"{name} never queued behind the held batch")
+        assert not backing.calls[1:], "the held batch fired early"
+        before = embed_seam._collector.snapshot()
+        signals["refused_first"].publish()
+        signals["refused_mid"].publish()
+        signals["refused_last"].publish()
+        backing.release_first.set()
+        blocker.join(timeout=10.0)
+        _join(threads)
+        assert blocker_out.get("value") is not None, blocker_out
+        for name in ("refused_first", "refused_mid", "refused_last"):
+            assert isinstance(outs[name].get("error"), qr.QueryOmitted), outs[name]
+            assert "value" not in outs[name], outs[name]
+        for name in ("live_mid", "live_last", "unmarked"):
+            assert "error" not in outs[name], outs[name]
+            text = texts[name]
+            assert outs[name].get("value") == [
+                float(ord(text[0])), float(len(text))]
+        assert backing.calls == [
+            ["blocker"], [texts["live_mid"], texts["live_last"], texts["unmarked"]],
+        ], backing.calls
+        after = embed_seam._collector.snapshot()
+        assert after["declines"] == before["declines"] == 0
+        assert embed_seam.last_decline() is None
+        assert after["submissions"] - before["submissions"] == 0
+        assert after["batches"] == 2, after
+        assert after["coalesced"] == 2, after
+        assert after["batch_size"]["p95"] == 3.0, after
+        assert after["batch_size"]["p50"] == 1.0, after
+    finally:
+        backing.release_first.set()
+        _safe_join(blocker, *threads)
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+def test_all_refused_batch_skips_model_keeps_waits_and_later_query_recovers(
+        monkeypatch):
+    """#16154 R3: all-omitted batch does no model work and records no empty
+    batch/call metrics or decline, while real submissions/waits are preserved
+    and a later healthy query still recovers."""
+    from tortoise import query_refusal as qr
+
+    monkeypatch.setenv(embed_seam.ENV_MAX_WAIT_MS, "20")
+    embed_seam.reset_seam()
+    backing = _OrderedGateBacking()
+    embed_seam.install_backing(backing)
+    blocker = threading.Thread(
+        target=lambda: embed_seam.encode_query("blocker"), daemon=True)
+    sigs = [qr.new_refusal_signal(), qr.new_refusal_signal()]
+    outs = [{}, {}]
+    threads = []
+    try:
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+        for index in range(2):
+            thread = threading.Thread(
+                target=_bound_query,
+                args=(f"omitted-{index}", sigs[index], outs[index]), daemon=True)
+            threads.append(thread)
+            thread.start()
+            assert _wait_queue_at_least(index + 1)
+        for sig in sigs:
+            sig.publish()
+        collector = embed_seam._collector
+        before = collector.snapshot()
+        # A prior refusal wins even before submission: no queue entry and no
+        # submission observation.
+        pre = {}
+        _bound_query("pre-submission", sigs[0], pre)
+        assert isinstance(pre.get("error"), qr.QueryOmitted), pre
+        assert collector.snapshot()["submissions"] == before["submissions"] + 0
+        # Wait: the two queued tickets were admitted before the before snapshot.
+        assert collector.snapshot()["submissions"] == 3
+        backing.release_first.set()
+        blocker.join(timeout=10.0)
+        _join(threads)
+        for out in outs:
+            assert isinstance(out.get("error"), qr.QueryOmitted), out
+        assert backing.calls == [["blocker"]], backing.calls
+        snap = collector.snapshot()
+        assert snap["batches"] == 1, snap
+        assert snap["batch_size"]["n"] == 1, snap
+        assert snap["coalesced"] == 0, snap
+        assert snap["encode_ms"]["n"] == 1, snap
+        assert snap["declines"] == 0, snap
+        assert snap["submissions"] == 3, snap
+        assert snap["wait_ms"]["n"] >= 3, snap
+        assert snap["collect_ms"]["n"] >= 2, snap
+        assert embed_seam.last_decline() is None
+        # Recovery after the omitted batch: a normal query still encodes.
+        assert embed_seam.encode_query("recovery") == [
+            float(ord("r")), float(len("recovery"))]
+        assert backing.calls[-1] == ["recovery"]
+    finally:
+        backing.release_first.set()
+        _safe_join(blocker, *threads)
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+def test_local_waiter_expiry_refusal_order_and_removal_race(monkeypatch):
+    """#16154 R3: refusal wins over local waiter expiry when prior; a prior
+    local timeout keeps its existing TimeoutError/accounting; a dequeued item
+    whose removal loses a race is still omitted without an encode."""
+    from tortoise import query_refusal as qr
+
+    monkeypatch.setenv(embed_seam.ENV_MAX_WAIT_MS, "20")
+    for refusal_first in (True, False):
+        embed_seam.reset_seam()
+        backing = _OrderedGateBacking()
+        embed_seam.install_backing(backing)
+        blocker = threading.Thread(
+            target=lambda: embed_seam.encode_query("blocker"), daemon=True)
+        sig = qr.new_refusal_signal()
+        out: dict = {}
+        target_thread: dict = {"t": None}
+
+        def _wait_bound(*args, _target_thread=target_thread, **kwargs):
+            if threading.current_thread() is _target_thread["t"]:
+                return 0.15
+            return 30.0
+
+        monkeypatch.setattr(embed_seam, "resolve_ticket_wait_s", _wait_bound)
+        try:
+            blocker.start()
+            assert backing.first_entered.wait(10.0)
+            target = threading.Thread(
+                target=_bound_query,
+                args=("waiter-target", sig, out), daemon=True)
+            target_thread["t"] = target
+            target.start()
+            assert _wait_queue_at_least(1)
+            if refusal_first:
+                sig.publish()
+            target.join(timeout=10.0)
+            assert not target.is_alive()
+            if refusal_first:
+                assert isinstance(out.get("error"), qr.QueryOmitted), out
+                assert embed_seam.last_decline() is None
+            else:
+                assert isinstance(out.get("error"), TimeoutError), out
+                assert "no batch fired" in embed_seam.last_decline()
+                sig.publish()
+                assert isinstance(out.get("error"), TimeoutError), out
+            collector = embed_seam._collector
+            assert len(collector._queue) == 0, (
+                "the expired ticket was left in the queue")
+            backing.release_first.set()
+            blocker.join(timeout=10.0)
+            assert len(backing.calls) == 1, (
+                f"a queued local timeout/omission leaked into the backing: "
+                f"{backing.calls}")
+        finally:
+            backing.release_first.set()
+            _safe_join(blocker)
+            embed_seam.install_backing(None)
+            embed_seam.reset_seam()
+
+    # Removal loses a race: the ticket is already in the collector batch behind
+    # a held factory when the local waiter expires after a prior refusal.
+    embed_seam.reset_seam()
+    backing = _OrderedGateBacking()
+    factory_entered = threading.Event()
+    release_factory = threading.Event()
+    calls = {"n": 0}
+    real_active = embed_seam.active_backing
+
+    def _active():
+        calls["n"] += 1
+        if calls["n"] == 2:
+            factory_entered.set()
+            if not release_factory.wait(15.0):
+                raise AssertionError("test never released the factory hold")
+        return real_active()
+
+    monkeypatch.setattr(embed_seam, "active_backing", _active)
+    embed_seam.install_backing(backing)
+    sig = qr.new_refusal_signal()
+    out = {}
+    target_thread = {"t": None}
+
+    def _wait_bound_race(*args, **kwargs):
+        if threading.current_thread() is target_thread["t"]:
+            return 0.15
+        return 30.0
+
+    monkeypatch.setattr(embed_seam, "resolve_ticket_wait_s", _wait_bound_race)
+    try:
+        target = threading.Thread(
+            target=_bound_query,
+            args=("dequeued-race", sig, out), daemon=True)
+        target_thread["t"] = target
+        target.start()
+        assert factory_entered.wait(10.0), "the ticket never reached the factory"
+        assert len(embed_seam._collector._queue) == 0, (
+            "the ticket was not dequeued into the batch")
+        sig.publish()
+        target.join(timeout=10.0)
+        assert not target.is_alive()
+        assert isinstance(out.get("error"), qr.QueryOmitted), out
+        assert embed_seam.last_decline() is None
+        release_factory.set()
+        embed_seam._collector.join(timeout_s=10.0)
+        assert backing.calls == [], backing.calls
+        snap = embed_seam._collector.snapshot()
+        assert snap["batches"] == 0 and snap["declines"] == 0, snap
+    finally:
+        release_factory.set()
+        _safe_join(target)
+        monkeypatch.setattr(embed_seam, "active_backing", real_active)
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+def test_precommit_factory_and_budget_holds_omit_without_call(monkeypatch):
+    """#16154 R3: refusal published during factory/budget preparation wins at
+    the final commitment check: no model call and no empty batch metrics."""
+    from tortoise import query_refusal as qr
+
+    for hold_kind in ("factory", "budget", "dequeue_window"):
+        embed_seam.reset_seam()
+        backing = _OrderedGateBacking()
+        embed_seam.install_backing(backing)
+        sig = qr.new_refusal_signal()
+        out: dict = {}
+        entered = threading.Event()
+        release = threading.Event()
+        real_active = embed_seam.active_backing
+        real_budget = embed_seam.resolve_timeout_s
+        real_wait = embed_seam.resolve_max_wait_ms
+        state = {"active_calls": 0, "budget_calls": 0}
+        if hold_kind == "dequeue_window":
+            monkeypatch.setattr(embed_seam, "resolve_max_wait_ms",
+                                lambda *a, **k: 500.0)
+        elif hold_kind == "factory":
+            def _active(_state=state, _entered=entered,
+                        _release=release, _real=real_active):
+                _state["active_calls"] += 1
+                if _state["active_calls"] == 2:
+                    _entered.set()
+                    if not _release.wait(15.0):
+                        raise AssertionError("factory hold not released")
+                return _real()
+            monkeypatch.setattr(embed_seam, "active_backing", _active)
+        else:
+            def _budget(_state=state, _entered=entered,
+                        _release=release, _real=real_budget):
+                _state["budget_calls"] += 1
+                if _state["budget_calls"] == 2:
+                    _entered.set()
+                    if not _release.wait(15.0):
+                        raise AssertionError("budget hold not released")
+                return _real()
+            monkeypatch.setattr(embed_seam, "resolve_timeout_s", _budget)
+        target = threading.Thread(
+            target=_bound_query, args=(f"held-{hold_kind}", sig, out), daemon=True)
+        try:
+            target.start()
+            if hold_kind == "dequeue_window":
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    collector = embed_seam._collector
+                    if (collector is not None
+                            and collector._window_opened_at is not None):
+                        break
+                    threading.Event().wait(0.005)
+                collector = embed_seam._collector
+                assert collector is not None and \
+                    collector._window_opened_at is not None, (
+                        "the ticket was never dequeued into the collection window")
+            else:
+                assert entered.wait(10.0), (
+                    f"the ticket never reached the {hold_kind} hold")
+            sig.publish()
+            if release is not None:
+                release.set()
+            target.join(timeout=10.0)
+            assert not target.is_alive()
+            assert isinstance(out.get("error"), qr.QueryOmitted), (hold_kind, out)
+            assert backing.calls == [], (hold_kind, backing.calls)
+            snap = embed_seam._collector.snapshot()
+            assert snap["batches"] == 0, (hold_kind, snap)
+            assert snap["encode_ms"]["n"] == 0, (hold_kind, snap)
+            assert snap["declines"] == 0, (hold_kind, snap)
+            assert embed_seam.last_decline() is None, hold_kind
+            assert snap["submissions"] == 1, (hold_kind, snap)
+            assert snap["wait_ms"]["n"] >= 1, (hold_kind, snap)
+        finally:
+            release.set()
+            _safe_join(target)
+            monkeypatch.setattr(embed_seam, "active_backing", real_active)
+            monkeypatch.setattr(embed_seam, "resolve_timeout_s", real_budget)
+            monkeypatch.setattr(embed_seam, "resolve_max_wait_ms", real_wait)
+            embed_seam.install_backing(None)
+            embed_seam.reset_seam()
+
+
+def test_committed_call_keeps_running_and_returns_vector_after_refusal(
+        monkeypatch):
+    """#16154 R3: once committed, a later refusal keeps the call running and
+    the row mapping fixed (the waiter gets its live vector, not omission)."""
+    from tortoise import query_refusal as qr
+
+    embed_seam.reset_seam()
+    backing = _OrderedGateBacking()
+    embed_seam.install_backing(backing)
+    sig = qr.new_refusal_signal()
+    out: dict = {}
+    target = threading.Thread(
+        target=_bound_query, args=("committed", sig, out), daemon=True)
+    try:
+        target.start()
+        assert backing.first_entered.wait(10.0)
+        sig.publish()
+        backing.release_first.set()
+        target.join(timeout=10.0)
+        assert not target.is_alive()
+        assert "error" not in out, out
+        assert out.get("value") == [float(ord("c")), float(len("committed"))]
+        assert backing.calls == [["committed"]]
+        assert embed_seam._collector.snapshot()["batches"] == 1
+    finally:
+        backing.release_first.set()
+        _safe_join(target)
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+def test_stop_closed_retirement_and_fault_order_refusal_vs_local_exit(
+        monkeypatch):
+    """#16154 R3: prior refusal wins over queued/dequeued stop, closed
+    submission and retirement; an earlier local exit keeps its existing error
+    and accounting and is not relabelled by a later refusal."""
+    from tortoise import query_refusal as qr
+
+    monkeypatch.setattr(embed_seam, "_STOP_JOIN_S", 0.05)
+
+    # Queued stop: refusal first vs stop first.
+    for refusal_first in (True, False):
+        embed_seam.reset_seam()
+        backing = _OrderedGateBacking()
+        embed_seam.install_backing(backing)
+        blocker = threading.Thread(
+            target=lambda: embed_seam.encode_query("blocker"), daemon=True)
+        sig = qr.new_refusal_signal()
+        out: dict = {}
+        target = threading.Thread(
+            target=_bound_query, args=("stop-target", sig, out), daemon=True)
+        try:
+            blocker.start()
+            assert backing.first_entered.wait(10.0)
+            target.start()
+            assert _wait_queue_at_least(1)
+            collector = embed_seam._collector
+            if refusal_first:
+                sig.publish()
+                collector.stop(timeout_s=0.05)
+                target.join(timeout=10.0)
+                assert isinstance(out.get("error"), qr.QueryOmitted), out
+            else:
+                collector.stop(timeout_s=0.05)
+                target.join(timeout=10.0)
+                assert isinstance(out.get("error"), RuntimeError), out
+                assert "stopped" in str(out.get("error"))
+                sig.publish()
+                assert isinstance(out.get("error"), RuntimeError), out
+            assert len(backing.calls) == 1, backing.calls
+        finally:
+            backing.release_first.set()
+            _safe_join(blocker, target)
+            embed_seam.install_backing(None)
+            embed_seam.reset_seam()
+
+    # Dequeued stop (collection window open): prior refusal wins at the
+    # batch decline too.
+    embed_seam.reset_seam()
+    backing = _OrderedGateBacking()
+    embed_seam.install_backing(backing)
+    real_wait = embed_seam.resolve_max_wait_ms
+    monkeypatch.setattr(embed_seam, "resolve_max_wait_ms", lambda *a, **k: 300.0)
+    sig = qr.new_refusal_signal()
+    out = {}
+    target = threading.Thread(
+        target=_bound_query, args=("dequeued-stop", sig, out), daemon=True)
+    try:
+        target.start()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            collector = embed_seam._collector
+            if collector is not None and collector._window_opened_at is not None:
+                break
+            threading.Event().wait(0.005)
+        collector = embed_seam._collector
+        assert collector is not None and collector._window_opened_at is not None
+        sig.publish()
+        collector.stop(timeout_s=0.05)
+        target.join(timeout=10.0)
+        assert not target.is_alive()
+        assert isinstance(out.get("error"), qr.QueryOmitted), out
+        assert backing.calls == [], backing.calls
+    finally:
+        monkeypatch.setattr(embed_seam, "resolve_max_wait_ms", real_wait)
+        _safe_join(target)
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+    # Closed submission: prior refusal wins before submission; without a
+    # refusal the existing closed-collector error is preserved.
+    embed_seam.reset_seam()
+    backing = _OrderedGateBacking()
+    embed_seam.install_backing(backing)
+    collector = embed_seam._collector_for()
+    collector.stop(timeout_s=0.05)
+    refused = qr.new_refusal_signal()
+    refused.publish()
+    out = {}
+    _bound_query("closed-refused", refused, out)
+    assert isinstance(out.get("error"), qr.QueryOmitted), out
+    out = {}
+    _bound_query("closed-open", qr.new_refusal_signal(), out)
+    assert isinstance(out.get("error"), RuntimeError), out
+    assert "stopped" in str(out.get("error"))
+    embed_seam.install_backing(None)
+    embed_seam.reset_seam()
+
+    # Retirement: install_backing retires via stop, with the same ordering.
+    embed_seam.reset_seam()
+    backing = _OrderedGateBacking()
+    embed_seam.install_backing(backing)
+    blocker = threading.Thread(
+        target=lambda: embed_seam.encode_query("blocker"), daemon=True)
+    sig = qr.new_refusal_signal()
+    out = {}
+    target = threading.Thread(
+        target=_bound_query, args=("retire-target", sig, out), daemon=True)
+    try:
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+        target.start()
+        assert _wait_queue_at_least(1)
+        sig.publish()
+        embed_seam.install_backing(None)
+        target.join(timeout=10.0)
+        assert isinstance(out.get("error"), qr.QueryOmitted), out
+        assert backing.calls == [["blocker"]], backing.calls
+    finally:
+        backing.release_first.set()
+        _safe_join(blocker, target)
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+
+def test_backing_fault_and_row_mismatch_never_overwrite_omission(monkeypatch):
+    """#16154 R3/R4: in a mixed refused/live batch a backing error or wrong
+    row count fails only live participants, records once, and never overwrites
+    the omitted waiter or sends its text."""
+    from tortoise import query_refusal as qr
+
+    for later_error, exc_type in (("raise", RuntimeError), ("short", ValueError)):
+        embed_seam.reset_seam()
+        monkeypatch.setenv(embed_seam.ENV_MAX_WAIT_MS, "20")
+        backing = _OrderedGateBacking(later_error=later_error)
+        embed_seam.install_backing(backing)
+        blocker = threading.Thread(
+            target=lambda: embed_seam.encode_query("blocker"), daemon=True)
+        omitted_sig = qr.new_refusal_signal()
+        live_sig = qr.new_refusal_signal()
+        omitted_out, live_out = {}, {}
+        omitted_thread = threading.Thread(
+            target=_bound_query,
+            args=("omitted-in-failing-batch", omitted_sig, omitted_out),
+            daemon=True)
+        live_thread = threading.Thread(
+            target=_bound_query,
+            args=("live-in-failing-batch", live_sig, live_out), daemon=True)
+        try:
+            blocker.start()
+            assert backing.first_entered.wait(10.0)
+            omitted_thread.start()
+            assert _wait_queue_at_least(1)
+            live_thread.start()
+            assert _wait_queue_at_least(2)
+            omitted_sig.publish()
+            backing.release_first.set()
+            blocker.join(timeout=10.0)
+            _join([omitted_thread, live_thread])
+            assert isinstance(omitted_out.get("error"), qr.QueryOmitted), omitted_out
+            assert isinstance(live_out.get("error"), exc_type), live_out
+            assert backing.calls == [["blocker"], ["live-in-failing-batch"]], (
+                backing.calls)
+            snap = embed_seam._collector.snapshot()
+            assert snap["declines"] == 1, snap
+            assert snap["batches"] == 2, snap
+            assert snap["batch_size"]["n"] == 2, snap
+            assert snap["batch_size"]["p95"] == 1.0, snap
+            assert snap["coalesced"] == 0, snap
+            assert embed_seam.last_decline() is not None
+        finally:
+            backing.release_first.set()
+            _safe_join(blocker, omitted_thread, live_thread)
+            embed_seam.install_backing(None)
+            embed_seam.reset_seam()
+
+
+def test_outer_child_signal_isolation_and_unbound_default():
+    """#16154 R2: an inner child refusal never refuses its sibling or the
+    exchange parent; an outer refusal covers all children; unbound is None."""
+    from tortoise import query_refusal as qr
+
+    assert qr.current_transport_signal() is None
+    assert qr.current_read_signal() is None
+    outer = qr.new_refusal_signal()
+    child_a = outer.child()
+    child_b = outer.child()
+    child_a.publish()
+    assert child_a.refused() is True
+    assert child_b.refused() is False
+    assert outer.refused() is False
+    assert qr.RefusalChoice(child_b).cancel_if_refused() is False
+    outer.publish()
+    assert child_b.refused() is True
+    assert qr.RefusalChoice(child_b).cancel_if_refused() is True
+    with qr.bind_transport_refusal(outer):
+        assert qr.current_transport_signal() is outer
+        with qr.bind_read_refusal(child_b):
+            assert qr.current_read_signal() is child_b
+        assert qr.current_read_signal() is None
+    assert qr.current_transport_signal() is None
+
+
+def test_refused_signal_does_not_suppress_a_direct_bulk_write(monkeypatch):
+    """#16154 R2: encode_texts (the write path) bypasses the collector and is
+    unaffected by an eligible read's refused signal."""
+    from tortoise import query_refusal as qr
+
+    embed_seam.reset_seam()
+    backing = _RecordingBacking(dim=4)
+    embed_seam.install_backing(backing)
+    sig = qr.new_refusal_signal()
+    sig.publish()
+    try:
+        with qr.bind_read_refusal(sig):
+            rows = embed_seam.encode_texts(["bulk-write"], timeout_s=1.0)
+        assert rows == [[10.0, float(ord("b")), 0.0, 0.0]], rows
+        assert backing.batches == [["bulk-write"]], backing.batches
+    finally:
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+def test_preparation_skip_and_no_fired_timing_for_refused_pending(monkeypatch):
+    """#16154 R3/R4: a refused pending ticket is omitted BEFORE the backing
+    factory/budget are resolved and receives no batch-fired/call timing; a
+    waiter-only fix fails this oracle."""
+    from tortoise import query_refusal as qr
+
+    class _Timing:
+        def __init__(self):
+            self.events: list[str] = []
+
+        def on_submitted(self, _at):
+            self.events.append("submitted")
+
+        def on_batch_fired(self, _at):
+            self.events.append("fired")
+
+        def on_call_started(self, _at):
+            self.events.append("call_started")
+
+        def on_call_finished(self, _at):
+            self.events.append("call_finished")
+
+        def on_submission_finished(self, _at):
+            self.events.append("finished")
+
+    class _NeverBacking:
+        name = "never"
+
+        def __init__(self):
+            self.encoded = []
+
+        def encode(self, texts, *, timeout_s=None):
+            self.encoded.append(list(texts))
+            return [[0.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    embed_seam.reset_seam()
+    monkeypatch.setattr(embed_seam, "resolve_max_wait_ms",
+                        lambda *a, **k: 200.0)
+    backing = _NeverBacking()
+    called = {"factory": 0}
+
+    def _factory():
+        called["factory"] += 1
+        return backing
+
+    collector = embed_seam._Collector(_factory)
+    sig = qr.new_refusal_signal()
+    timing = _Timing()
+    out: dict = {}
+
+    def _worker():
+        try:
+            out["value"] = collector.submit(
+                "skip-before-prepare", timeout_s=30.0, timing=timing,
+                refusal=sig)
+        except BaseException as exc:
+            out["error"] = exc
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    try:
+        worker.start()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if collector._window_opened_at is not None:
+                break
+            threading.Event().wait(0.005)
+        assert collector._window_opened_at is not None, (
+            "the ticket was never dequeued into the collection window")
+        sig.publish()
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert isinstance(out.get("error"), qr.QueryOmitted), out
+        assert called["factory"] == 0, (
+            "the backing factory was resolved for an all-refused batch")
+        assert backing.encoded == [], backing.encoded
+        assert "submitted" in timing.events and "finished" in timing.events, (
+            timing.events)
+        assert "fired" not in timing.events, (
+            f"refused ticket observed on_batch_fired: {timing.events}")
+        assert "call_started" not in timing.events, timing.events
+        snap = collector.snapshot()
+        assert snap["batches"] == 0 and snap["declines"] == 0, snap
+    finally:
+        sig.publish()
+        collector.stop(timeout_s=0.05)
+        _safe_join(worker)
+        embed_seam.reset_seam()
+
+
+def test_admission_and_closed_submission_reach_their_ordered_refusal_branch(
+        monkeypatch):
+    """#16154 R3: refusal published after encode_query's early checks wins at
+    ticket admission (no submission) and at closed submission (omission once,
+    not the closed-collector error)."""
+    from tortoise import query_refusal as qr
+
+    # Admission path: publish after encode_query's checks, before collector
+    # lookup/submit -> ticket.choice.admit() must see the refusal.
+    embed_seam.reset_seam()
+    backing = _RecordingBacking(dim=4)
+    embed_seam.install_backing(backing)
+    sig = qr.new_refusal_signal()
+    real_collector_for = embed_seam._collector_for
+
+    def _late_collector():
+        sig.publish()
+        return real_collector_for()
+
+    monkeypatch.setattr(embed_seam, "_collector_for", _late_collector)
+    out: dict = {}
+    try:
+        _bound_query("admission-race", sig, out)
+        assert isinstance(out.get("error"), qr.QueryOmitted), out
+        collector = embed_seam._collector
+        assert collector is not None
+        snap = collector.snapshot()
+        assert snap["submissions"] == 0 and snap["batches"] == 0, snap
+        assert backing.batches == [], backing.batches
+        assert snap["declines"] == 0, snap
+    finally:
+        monkeypatch.setattr(embed_seam, "_collector_for", real_collector_for)
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+    # Closed submission path: admit returns True, then refusal publishes before
+    # the closed branch's local_exit decision -> QueryOmitted wins.
+    embed_seam.reset_seam()
+    backing = _RecordingBacking(dim=4)
+    collector = embed_seam._Collector(lambda: backing)
+    collector.stop(timeout_s=0.05)
+    sig = qr.new_refusal_signal()
+    real_admit = qr.RefusalChoice.admit
+
+    def _admit_then_publish(self, *, _sig=sig, _real=real_admit):
+        admitted = _real(self)
+        _sig.publish()
+        return admitted
+
+    monkeypatch.setattr(qr.RefusalChoice, "admit", _admit_then_publish)
+    closed_out: dict = {}
+    try:
+        try:
+            collector.submit("closed-race", timeout_s=1.0, refusal=sig)
+        except BaseException as exc:
+            closed_out["error"] = exc
+        assert isinstance(closed_out.get("error"), qr.QueryOmitted), closed_out
+        assert collector.snapshot()["submissions"] == 0
+        assert backing.batches == []
+    finally:
+        monkeypatch.setattr(qr.RefusalChoice, "admit", real_admit)
+        embed_seam.reset_seam()
+
+
+@pytest.mark.parametrize("failure_kind", ["factory", "budget"])
+def test_setup_budget_failure_order_with_refusal_and_mixed_live(
+        monkeypatch, failure_kind):
+    """#16154 R3: refusal before a factory/budget failure omits only refused
+    waiters (no false decline); an earlier setup failure keeps its existing
+    error/accounting and is not relabelled by a later refusal."""
+    from tortoise import query_refusal as qr
+
+    for scenario in ("refusal_first", "failure_first", "mixed"):
+        embed_seam.reset_seam()
+        monkeypatch.setattr(embed_seam, "resolve_max_wait_ms",
+                            lambda *a, **k: 300.0)
+        backing = _OrderedGateBacking()
+        embed_seam.install_backing(backing)
+        entered = threading.Event()
+        release = threading.Event()
+        real_active = embed_seam.active_backing
+        real_budget = embed_seam.resolve_timeout_s
+        state = {"n": 0}
+
+        def _blocked_failure(_state=state, _entered=entered,
+                             _release=release, _real_active=real_active,
+                             _real_budget=real_budget):
+            if threading.current_thread().name != "embed-seam-collector":
+                return (_real_active() if failure_kind == "factory"
+                        else _real_budget())
+            _state["n"] += 1
+            if _state["n"] == 1:
+                _entered.set()
+                if not _release.wait(15.0):
+                    raise AssertionError("failure hold not released")
+                raise RuntimeError("setup-failure-sentinel")
+            return (_real_active() if failure_kind == "factory"
+                    else _real_budget())
+
+        if failure_kind == "factory":
+            monkeypatch.setattr(embed_seam, "active_backing", _blocked_failure)
+        else:
+            monkeypatch.setattr(embed_seam, "resolve_timeout_s",
+                                _blocked_failure)
+        sig_a = qr.new_refusal_signal()
+        sig_b = qr.new_refusal_signal()
+        out_a: dict = {}
+        out_b: dict = {}
+        if scenario == "mixed":
+            threads = [
+                threading.Thread(
+                    target=_bound_query,
+                    args=("mixed-refused", sig_a, out_a), daemon=True),
+                threading.Thread(
+                    target=_bound_query,
+                    args=("mixed-live", sig_b, out_b), daemon=True),
+            ]
+            try:
+                collector = embed_seam._collector_for()
+                threads[0].start()
+                assert _wait_until(
+                    lambda _collector=collector:
+                    _collector.snapshot()["submissions"] >= 1), (
+                    "the mixed refused ticket was not admitted")
+                threads[1].start()
+                assert _wait_until(
+                    lambda _collector=collector:
+                    _collector.snapshot()["submissions"] >= 2), (
+                    "the mixed live ticket was not admitted before the batch")
+                assert entered.wait(10.0), "failure preparation never held"
+                sig_a.publish()
+                release.set()
+                _join(threads)
+                assert isinstance(out_a.get("error"), qr.QueryOmitted), out_a
+                assert isinstance(out_b.get("error"), RuntimeError), out_b
+                assert "setup-failure-sentinel" in str(out_b["error"])
+                assert backing.calls == [], backing.calls
+                snap = embed_seam._collector.snapshot()
+                assert snap["declines"] == 1, snap
+                assert snap["batches"] == 1, snap
+                assert snap["batch_size"]["n"] == 1, snap
+                assert snap["batch_size"]["p95"] == 1.0, snap
+                assert snap["coalesced"] == 0, snap
+                assert "setup-failure-sentinel" in (
+                    embed_seam.last_decline() or "")
+            finally:
+                release.set()
+                _safe_join(*threads)
+                monkeypatch.setattr(embed_seam, "active_backing", real_active)
+                monkeypatch.setattr(embed_seam, "resolve_timeout_s", real_budget)
+                embed_seam.install_backing(None)
+                embed_seam.reset_seam()
+            continue
+
+        target = threading.Thread(
+            target=_bound_query, args=(scenario, sig_a, out_a), daemon=True)
+        try:
+            target.start()
+            assert entered.wait(10.0), "failure preparation never held"
+            if scenario == "refusal_first":
+                sig_a.publish()
+            release.set()
+            target.join(timeout=10.0)
+            assert not target.is_alive()
+            if scenario == "refusal_first":
+                assert isinstance(out_a.get("error"), qr.QueryOmitted), out_a
+                assert backing.calls == []
+                snap = embed_seam._collector.snapshot()
+                assert snap["declines"] == 0 and snap["batches"] == 0, snap
+                assert embed_seam.last_decline() is None
+            else:
+                assert isinstance(out_a.get("error"), RuntimeError), out_a
+                assert "setup-failure-sentinel" in str(out_a["error"])
+                sig_a.publish()
+                assert isinstance(out_a.get("error"), RuntimeError), out_a
+                snap = embed_seam._collector.snapshot()
+                assert snap["declines"] == 1 and snap["batches"] == 1, snap
+                assert snap["batch_size"]["p95"] == 1.0, snap
+                assert snap["coalesced"] == 0, snap
+                assert "setup-failure-sentinel" in (
+                    embed_seam.last_decline() or "")
+        finally:
+            release.set()
+            _safe_join(target)
+            monkeypatch.setattr(embed_seam, "active_backing", real_active)
+            monkeypatch.setattr(embed_seam, "resolve_timeout_s", real_budget)
+            embed_seam.install_backing(None)
+            embed_seam.reset_seam()
+
+
+def test_unexpected_collector_fault_orders_with_refusal(monkeypatch):
+    """#16154 R3: an unexpected collector fault declines live work with
+    BATCH_FAULTED, while a prior refusal wins and delivers omission once."""
+    from tortoise import query_refusal as qr
+
+    for refusal_first in (True, False):
+        embed_seam.reset_seam()
+        backing = _OrderedGateBacking()
+        embed_seam.install_backing(backing)
+        entered = threading.Event()
+        release = threading.Event()
+        real_fire = embed_seam._Collector._fire
+
+        def _explode(_self, _batch, _entered=entered, _release=release):
+            _entered.set()
+            if not _release.wait(15.0):
+                raise AssertionError("fault hold not released")
+            raise RuntimeError("unexpected-collector-fault-sentinel")
+
+        monkeypatch.setattr(embed_seam._Collector, "_fire", _explode)
+        sig = qr.new_refusal_signal()
+        out: dict = {}
+        target = threading.Thread(
+            target=_bound_query, args=("fault-target", sig, out), daemon=True)
+        try:
+            target.start()
+            assert entered.wait(10.0), "collector _fire did not start"
+            if refusal_first:
+                sig.publish()
+            release.set()
+            target.join(timeout=10.0)
+            assert not target.is_alive()
+            if refusal_first:
+                assert isinstance(out.get("error"), qr.QueryOmitted), out
+                assert embed_seam.last_decline() is None
+            else:
+                assert isinstance(out.get("error"), RuntimeError), out
+                assert "batch failed" in str(out["error"]), out
+                sig.publish()
+                assert isinstance(out.get("error"), RuntimeError), out
+            assert backing.calls == [], backing.calls
+        finally:
+            release.set()
+            monkeypatch.setattr(embed_seam._Collector, "_fire", real_fire)
+            _safe_join(target)
+            embed_seam.install_backing(None)
+            embed_seam.reset_seam()
