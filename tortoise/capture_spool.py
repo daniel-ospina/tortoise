@@ -2116,9 +2116,33 @@ def _quarantine_log(log: Path) -> Path | None:
     target = _link_log_orphan(log)
     if target is None:
         return None
-    if _same_inode(log, target):
+    # ⛔ A stat-then-unlink on the LIVE name is a TOCTOU: a log another writer
+    # lands between the check and the unlink is unlinked from its only name.
+    # Retire the live name ATOMICALLY into a private probe first, so the unlink
+    # below can only ever remove what this call moved there (#14374).
+    probe = log.with_name(
+        f"{log.name}.orphan.retire.{os.getpid()}.{time.time_ns()}")
+    try:
+        os.rename(log, probe)
+    except OSError:
+        # the live name is already gone (or un-renameable): the old bytes are
+        # still preserved in the orphan we just linked
+        return target
+    if not _same_inode(probe, target):
+        # Another writer landed a DIFFERENT log at the live name after our
+        # link: put those bytes back under their name (a hard link never
+        # clobbers) and drop the probe. If the name was taken again the probe
+        # stays — an orphan-class name, so its bytes are never lost.
+        restored = False
         with contextlib.suppress(OSError):
-            log.unlink()
+            os.link(probe, log)
+            restored = True
+        if restored:
+            with contextlib.suppress(OSError):
+                probe.unlink()
+        return target
+    with contextlib.suppress(OSError):
+        probe.unlink()
     return target
 
 
@@ -3876,13 +3900,28 @@ def write_spool_entry(
         # The stored log is described by BOTH its bytes and its parsed turns: the
         # gate is the bytes, so a byte-bearing/zero-parse log must not report
         # "the stored 0 turn(s) were quarantined" about 22 bytes of transcript.
-        quarantine_note = (
-            f"this snapshot diverges from the stored log, so the stored turn"
-            f" log ({divergent_bytes} byte(s), {divergent_turns} parsed turn(s))"
-            f" was QUARANTINED to {orphaned_log.name}"
-            " — preserved on disk for forensics and still counted against"
-            " the byte ceiling — and the entry was rewritten from this"
-            " snapshot; the retry/filing state could not be carried forward")
+        # ⛔ THE NOTE MAY NOT LIE IN EITHER DIRECTION (#14374). Only the
+        # unreadable-meta arm loses the retry/filing state (it lived in the
+        # unreadable meta); a READABLE meta is carried forward by the meta write
+        # above, so the note must not claim otherwise.
+        if unusable:
+            quarantine_note = (
+                f"this snapshot diverges from the stored log, so the stored turn"
+                f" log ({divergent_bytes} byte(s), {divergent_turns} parsed turn(s))"
+                f" was QUARANTINED to {orphaned_log.name}"
+                " — preserved on disk for forensics and still counted against"
+                " the byte ceiling — and the entry was rewritten from this"
+                " snapshot; the retry/filing state could not be carried forward")
+        else:
+            quarantine_note = (
+                f"the stored turn log ({divergent_bytes} byte(s),"
+                f" {divergent_turns} parsed turn(s)) could not be used by this"
+                f" write, so it was QUARANTINED to {orphaned_log.name}"
+                " — preserved on disk for forensics and still counted against"
+                " the byte ceiling — and the entry was rewritten from this"
+                " snapshot; the readable meta's retry/filing state was carried"
+                " forward")
+
 
     try:
         if extends:
@@ -3896,24 +3935,39 @@ def write_spool_entry(
             _atomic_write(log_path, log_text)
         _atomic_write(meta_path, meta_text)
     except OSError as exc:
-        if orphaned_log is not None and _same_inode(orphaned_log, log_path):
-            # The live log is still the SAME inode, so the replace never landed
-            # and the orphan is only a second name for bytes that remain
-            # addressable at the live name; drop the extra link. If the replace
-            # DID land, the orphan is the only copy of the old bytes and stays.
-            with contextlib.suppress(OSError):
-                orphaned_log.unlink()
+        # ⛔ THE FAILURE RECORD DESCRIBES WHAT ACTUALLY REMAINS ON DISK (#14374):
+        # reusing the success note would claim the orphan is preserved even
+        # after the cleanup just below unlinked it.
+        orphan_note: str | None = None
+        if orphaned_log is not None:
+            if _same_inode(orphaned_log, log_path):
+                # The live log is still the SAME inode, so the replace never
+                # landed and the orphan is only a second name for bytes that
+                # remain addressable at the live name; drop the extra link.
+                with contextlib.suppress(OSError):
+                    orphaned_log.unlink()
+                orphan_note = (
+                    f"the stored turn log was linked aside to {orphaned_log.name}"
+                    " and then re-collapsed onto the live name because the"
+                    " replace never landed — the entry still holds its stored"
+                    " bytes")
+            else:
+                # The replace DID land (or the live name is gone): the orphan is
+                # the only copy of the OLD bytes and stays.
+                orphan_note = (
+                    f"the stored turn log ({divergent_bytes} byte(s)) was"
+                    f" QUARANTINED to {orphaned_log.name} — preserved on disk for"
+                    " forensics and still counted against the byte ceiling")
         # A filesystem failure (full disk, read-only home) is a LOSS — record
         # it with a reason rather than returning an empty discard list.
-        # When the link already ran, its bytes are STILL PRESERVED — that
-        # fact must survive into the ledger too, or the only visible record of a
-        # failed write is one that says nothing about the transcript that left
-        # the live queue moments earlier.
+        # When the link already ran, its bytes' disposition is stated in the
+        # ledger too, or the only visible record of a failed write says nothing
+        # about the transcript that left the live queue moments earlier.
         discards.append(record_discard(root, {
             "session_id": snapshot.session_id,
             "capture_key": meta["capture_key"],
             "reason": DISCARD_WRITE_FAILED,
-            "detail": (f"{exc}; {quarantine_note}" if quarantine_note is not None
+            "detail": (f"{exc}; {orphan_note}" if orphan_note is not None
                        else str(exc)),
         }))
         return {"written": False, "bytes": 0, "discards": discards}

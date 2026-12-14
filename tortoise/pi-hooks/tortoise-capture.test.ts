@@ -4696,6 +4696,11 @@ test("a corrupt meta QUARANTINES its intact turn log (never unlinks)", () => {
     "the turn log must no longer be addressable as the live log");
   assert.equal(readFileSync(join(spool, "entries", "dead.turns.jsonl.orphan"), "utf8"), turns,
     "the intact transcript must be QUARANTINED, not deleted");
+  assert.equal(
+    readdirSync(join(spool, "entries")).filter((n) => n.includes(".retire.")).length,
+    0,
+    "the atomic retire probe is unlinked — no `.retire.` litter remains (#14374)",
+  );
 });
 
 test("a meta with no usable session_id is corrupt, not a crash", () => {
@@ -10760,6 +10765,11 @@ test("#14374: a readable meta over a zero-turn log links the bytes aside, then r
   assert.match(detail, /QUARANTINED/);
   assert.match(detail, /is readable/);
   assert.doesNotMatch(detail, /could not be read/, "the meta was readable; the record may not lie");
+  assert.doesNotMatch(
+    detail,
+    /could not be carried forward/,
+    "a READABLE meta is carried forward by the meta write; the note may not claim otherwise",
+  );
   assert.equal(readSpoolTurns(spool, sid).length, 2);
 });
 

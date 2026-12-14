@@ -2686,12 +2686,39 @@ function quarantineLog(log: string): string | undefined {
   }
   const target = linkLogOrphan(log);
   if (target === undefined) return undefined;
-  if (sameInode(log, target)) {
+  // ⛔ A stat-then-unlink on the LIVE name is a TOCTOU: a log another writer
+  // lands between the check and the unlink is unlinked from its only name.
+  // Retire the live name ATOMICALLY into a private probe first, so the unlink
+  // below can only ever remove what this call moved there (#14374).
+  const probe = `${log}.orphan.retire.${process.pid}.${Date.now()}`;
+  try {
+    renameSync(log, probe);
+  } catch {
+    // the live name is already gone (or un-renameable): the old bytes are still
+    // preserved in the orphan we just linked
+    return target;
+  }
+  if (!sameInode(probe, target)) {
+    // Another writer landed a DIFFERENT log at the live name after our link:
+    // put those bytes back under their name (a hard link never clobbers) and
+    // drop the probe. If the name was taken again the probe stays — an
+    // orphan-class name, so its bytes are never lost.
     try {
-      unlinkSync(log);
+      linkSync(probe, log);
+      try {
+        unlinkSync(probe);
+      } catch {
+        // best effort
+      }
     } catch {
-      // leave it linked; the bytes are preserved either way
+      // name taken again — keep the probe (orphan-class) rather than unlink it
     }
+    return target;
+  }
+  try {
+    unlinkSync(probe);
+  } catch {
+    // best effort; the orphan still holds the bytes
   }
   // ⛔ THE SUCCESS PATH MUST RETURN THE TARGET (#14347 review, cycle 2,
   // finding 5). Without it this function returned `undefined` on SUCCESS too, so
@@ -3762,13 +3789,22 @@ export function writeSpoolEntry(
     // queue). The stored log is described by BOTH its bytes and its parsed
     // turns: the gate is the bytes, so a byte-bearing/zero-parse log must not
     // report "the stored 0 turn(s) were quarantined" about 22 bytes.
-    quarantineNote =
-      `this snapshot diverges from the stored log, so the stored turn log` +
-      ` (${divergentBytes} byte(s), ${divergentTurns} parsed turn(s)) was QUARANTINED to` +
-      ` ${basename(orphanedLog)}` +
-      " — preserved on disk for forensics and still counted against the byte" +
-      " ceiling — and the entry was rewritten from this snapshot; the" +
-      " retry/filing state could not be carried forward";
+    // ⛔ THE NOTE MAY NOT LIE IN EITHER DIRECTION (#14374). Only the
+    // unreadable-meta arm loses the retry/filing state (it lived in the
+    // unreadable meta); a READABLE meta is carried forward by the meta write
+    // above, so the note must not claim otherwise.
+    quarantineNote = unusablePrior
+      ? `this snapshot diverges from the stored log, so the stored turn log` +
+        ` (${divergentBytes} byte(s), ${divergentTurns} parsed turn(s)) was QUARANTINED to` +
+        ` ${basename(orphanedLog)}` +
+        " — preserved on disk for forensics and still counted against the byte" +
+        " ceiling — and the entry was rewritten from this snapshot; the" +
+        " retry/filing state could not be carried forward"
+      : `the stored turn log (${divergentBytes} byte(s), ${divergentTurns} parsed turn(s))` +
+        ` could not be used by this write, so it was QUARANTINED to ${basename(orphanedLog)}` +
+        " — preserved on disk for forensics and still counted against the byte" +
+        " ceiling — and the entry was rewritten from this snapshot; the readable" +
+        " meta's retry/filing state was carried forward";
   }
 
   try {
@@ -3789,28 +3825,44 @@ export function writeSpoolEntry(
     atomicWrite(metaPath, metaText);
     sweepStaleTempFiles(dir);
   } catch (err) {
-    if (orphanedLog !== undefined && sameInode(orphanedLog, logPath)) {
-      // The live log is still the SAME inode, so the replace never landed and
-      // the orphan is only a second name for bytes still addressable at the
-      // live name; drop the extra link. If the replace DID land, the orphan is
-      // the only copy of the old bytes and stays.
-      try {
-        unlinkSync(orphanedLog);
-      } catch {
-        // best effort
+    // ⛔ THE FAILURE RECORD DESCRIBES WHAT ACTUALLY REMAINS ON DISK (#14374):
+    // reusing the success note would claim the orphan is preserved even after
+    // the cleanup just below unlinked it.
+    let orphanNote: string | undefined;
+    if (orphanedLog !== undefined) {
+      if (sameInode(orphanedLog, logPath)) {
+        // The live log is still the SAME inode, so the replace never landed and
+        // the orphan is only a second name for bytes still addressable at the
+        // live name; drop the extra link.
+        try {
+          unlinkSync(orphanedLog);
+        } catch {
+          // best effort
+        }
+        orphanNote =
+          `the stored turn log was linked aside to ${basename(orphanedLog)}` +
+          " and then re-collapsed onto the live name because the replace never" +
+          " landed — the entry still holds its stored bytes";
+      } else {
+        // The replace DID land (or the live name is gone): the orphan is the
+        // only copy of the OLD bytes and stays.
+        orphanNote =
+          `the stored turn log (${divergentBytes} byte(s)) was QUARANTINED to` +
+          ` ${basename(orphanedLog)} — preserved on disk for forensics and` +
+          " still counted against the byte ceiling";
       }
     }
     // A filesystem failure (full disk, read-only home) is a LOSS — record it
     // with a reason rather than returning an empty discard list (the silent
-    // drop this issue exists to remove). When the link already ran its bytes are
-    // STILL PRESERVED, and that fact must survive into the ledger too.
+    // drop this issue exists to remove). When the link already ran its bytes'
+    // disposition is stated in the ledger too.
     const errText = err instanceof Error ? err.message : String(err);
     discards.push(
       recordDiscard(dir, {
         session_id: snapshot.sessionId,
         capture_key: meta.capture_key,
         reason: DISCARD_WRITE_FAILED,
-        detail: quarantineNote === undefined ? errText : `${errText}; ${quarantineNote}`,
+        detail: orphanNote === undefined ? errText : `${errText}; ${orphanNote}`,
       }),
     );
     return { written: false, bytes: 0, discards };

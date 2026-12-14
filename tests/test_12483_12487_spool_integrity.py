@@ -1421,6 +1421,9 @@ def test_a_readable_meta_with_a_zero_turn_log_is_linked_as_an_orphan(tmp_path):
     assert "QUARANTINED" in detail
     assert "is readable" in detail
     assert "could not be read" not in detail, "the meta was readable; the record may not lie"
+    assert "could not be carried forward" not in detail, (
+        "a READABLE meta is carried forward by the meta write; the note may not"
+        " claim the retry/filing state was lost")
     assert len(log.read_text(encoding="utf-8").splitlines()) == len(TURNS)
 
 
@@ -1535,3 +1538,44 @@ def test_quarantine_log_never_unlinks_a_log_that_landed_after_the_link(tmp_path,
     assert target.read_bytes() == old_bytes, "the OLD bytes are preserved in the orphan"
     assert old_log.exists(), "the log another writer landed must NOT be unlinked"
     assert b"NEW" in old_log.read_bytes()
+
+
+def test_quarantine_log_retires_the_live_name_atomically_not_unlinks_after_a_stat(
+        tmp_path, monkeypatch):
+    """#14374 — a stat-then-unlink is a TOCTOU; retiring the name into a private
+    probe is not.
+
+    A writer lands a NEW log between the retire and the inode decision. The new
+    bytes stay at the live name and the old bytes stay in the orphan; the probe
+    is the only name this call can unlink.
+
+    MUTATION THAT REDS THIS: revert to `_same_inode(log, target)` then
+    `log.unlink()` — no retire rename happens (the monkeypatch never fires) and,
+    when the writer lands between the stat and the unlink, its bytes are lost.
+    """
+    import tortoise.capture_spool as spool_mod
+
+    old_log = _write_turns(tmp_path, "sess-retire",
+                           [{"role": "user", "content": "old"}])
+    old_bytes = old_log.read_bytes()
+    real_rename = spool_mod.os.rename
+    retired: list[str] = []
+
+    def racing_rename(src, dst, *a, **kw):
+        real_rename(src, dst, *a, **kw)
+        if ".retire." in str(dst):
+            retired.append(str(dst))
+            tmp = old_log.with_name(old_log.name + ".new")
+            tmp.write_bytes(b'{"role": "user", "content": "NEW2"}\n')
+            spool_mod.os.replace(tmp, old_log)
+
+    monkeypatch.setattr(spool_mod.os, "rename", racing_rename)
+    try:
+        target = spool_mod._quarantine_log(old_log)
+    finally:
+        monkeypatch.setattr(spool_mod.os, "rename", real_rename)
+
+    assert retired, "the live name must be retired atomically (rename), not unlinked after a stat"
+    assert target is not None and target.read_bytes() == old_bytes
+    assert old_log.exists() and b"NEW2" in old_log.read_bytes(), (
+        "the log the other writer landed mid-retire must survive at the live name")
