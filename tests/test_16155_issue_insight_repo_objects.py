@@ -576,3 +576,189 @@ class TestScoping:
             f"a failed read must surface as an error, not an absence claim: {result!r}")
         assert "repo_not_indexed" not in result
         assert "no_prior_knowledge" not in result
+
+
+# ── #16172 — the pre-#1714 importer's observation Points ARE prior issues ────
+#
+# The old importer (#1725's "unkeyed observation" population) minted a
+# `Point(pointKind='observation')` per fetched item with
+# `{source:'github', github_url, github_repo, github_state, github_number}` — it
+# stored EDITS as distinct rows and, because GitHub's issues feed embeds pull
+# requests, it stored those too.  #16155's replacement read counts `:Object`
+# rows only, so a graph holding just that history reads as unindexed and is told
+# to run whole-source setup that was already satisfied.
+#
+# Owner decision (#16172): ONE result per imported GitHub issue, per repository
+# and graph, from the union of the current Objects and the RETAINED older
+# imports.  A current record is authoritative on overlap; an old-only issue
+# supplies its own last unambiguous imported state.  History is never rewritten.
+
+LEGACY_STATE_OPEN = "open"
+LEGACY_STATE_CLOSED = "closed"
+
+
+def _legacy_observation(sdk, repo: str, number: int, *,
+                        state: str = LEGACY_STATE_OPEN,
+                        content: str | None = None,
+                        url: str | None = None,
+                        created_at: str | None = None,
+                        status: str | None = None) -> str:
+    """Store one row with the historical writer's exact property shape.
+
+    `status` is the row's Point lifecycle status (a SUPERSEDED observation is a
+    retired revision of the same issue, not a second issue); `created_at` stamps
+    the import time the old importer could not record beyond its own clock.
+    """
+    props = {
+        "source": "github",
+        "github_url": url or f"https://github.com/{repo}/issues/{number}",
+        "github_repo": repo,
+        "github_state": state,
+        "github_number": number,
+    }
+    if status:
+        props["status"] = status
+    point = sdk._create_point(
+        kind="observation",
+        content=content or f"[{repo}] Issue {number}",
+        authoredBy="github-indexer", props=props)
+    if created_at:
+        sdk._get_proj().g.query(
+            "MATCH (n:Point {id:$id}) SET n.createdAt = $ts",
+            params={"id": point["id"], "ts": created_at})
+    return point["id"]
+
+
+def _repo_stats(sdk, repo: str) -> dict:
+    return sdk._issue_insight(title="anything at all", repo=repo)["repo_stats"]
+
+
+class TestRetainedImportsArePriorIssues:
+    def test_a_graph_holding_only_retained_imports_is_recognized(self, sdk):
+        """The field state: two old issues (one edited) and nothing else.
+
+        The population is the one the OLD importer left — an edited issue is two
+        rows for one number, a retired row is a revision rather than an issue,
+        and the issues feed's pull requests are not issues at all.
+        """
+        _legacy_observation(sdk, "acme/legacy", 101, created_at="2025-01-01T00:00:00Z")
+        _legacy_observation(  # the same issue, edited: a second row, same identity
+            sdk, "acme/legacy", 101, content="[acme/legacy] Issue 101 (retitled)",
+            created_at="2025-01-02T00:00:00Z")
+        _legacy_observation(sdk, "acme/legacy", 102, created_at="2025-01-01T00:00:00Z")
+        _legacy_observation(  # a later revision the graph RETIRED (superseded)
+            sdk, "acme/legacy", 102, state=LEGACY_STATE_CLOSED,
+            content="[acme/legacy] Issue 102 (closed)", status="superseded",
+            created_at="2025-01-03T00:00:00Z")
+        _legacy_observation(  # the issues feed embeds pull requests
+            sdk, "acme/legacy", 104,
+            url="https://github.com/acme/legacy/pull/104",
+            created_at="2025-01-01T00:00:00Z")
+
+        result = sdk._issue_insight(title="anything at all", repo="acme/legacy")
+
+        _assert_recognized(result, "acme/legacy", prior=2, open_=2)
+
+    def test_the_current_record_is_authoritative_on_overlap(self, sdk):
+        """Close → reopen → add, over the same retained history.
+
+        Before the current import: two prior, two open.  Closing #101 with the
+        CURRENT importer must not add a second result for it — the current record
+        decides its own status — and the surviving old-only issue is still
+        counted.  A reopen and a genuinely new current issue then move both counts.
+        """
+        _legacy_observation(sdk, "acme/legacy", 101, created_at="2025-01-01T00:00:00Z")
+        _legacy_observation(sdk, "acme/legacy", 102, created_at="2025-01-01T00:00:00Z")
+        assert _repo_stats(sdk, "acme/legacy") == {
+            "repo": "acme/legacy", "prior_issues": 2, "open": 2}
+
+        _import_issues(sdk, "acme/legacy", [
+            gh_issue(101, state="closed", title="Old issue 101",
+                     repo="acme/legacy", closed_at="2026-12-01T00:00:00Z")])
+
+        assert _repo_stats(sdk, "acme/legacy") == {
+            "repo": "acme/legacy", "prior_issues": 2, "open": 1}, (
+            "the current closed copy must decide #101's status AND not be "
+            "counted as a second issue")
+
+        _import_issues(sdk, "acme/legacy", [
+            gh_issue(101, state="open", title="Old issue 101",
+                     repo="acme/legacy")])
+
+        assert _repo_stats(sdk, "acme/legacy") == {
+            "repo": "acme/legacy", "prior_issues": 2, "open": 2}, (
+            "a reopened current record must read open")
+
+        _import_issues(sdk, "acme/legacy", [
+            gh_issue(101, title="Old issue 101", repo="acme/legacy"),
+            gh_issue(103, title="A brand new issue", repo="acme/legacy")])
+
+        assert _repo_stats(sdk, "acme/legacy") == {
+            "repo": "acme/legacy", "prior_issues": 3, "open": 3}
+
+    def test_retained_imports_do_not_bleed_across_repositories_or_graphs(
+            self, sdk, tmp_path):
+        """Identity is (graph, repository, number) — never the number alone."""
+        _legacy_observation(sdk, "acme/legacy", 101, created_at="2025-01-01T00:00:00Z")
+        _legacy_observation(sdk, "acme/legacy", 102, created_at="2025-01-01T00:00:00Z")
+        _legacy_observation(sdk, "acme/legacy2", 101, created_at="2025-01-01T00:00:00Z")
+
+        assert _repo_stats(sdk, "acme/legacy") == {
+            "repo": "acme/legacy", "prior_issues": 2, "open": 2}
+        assert _repo_stats(sdk, "acme/legacy2") == {
+            "repo": "acme/legacy2", "prior_issues": 1, "open": 1}, (
+            "a prefix of another repository's name must not donate its issues")
+
+        other = _sdk(tmp_path)          # a different GRAPH, same store
+        other_result = other._issue_insight(title="anything at all",
+                                            repo="acme/legacy")
+        assert other_result["repo_stats"] is None, (
+            "another graph holds no history for this repository: "
+            f"{other_result!r}")
+        assert other_result["no_prior_knowledge"] is True
+
+    def test_unattributable_retained_imports_are_not_an_absence_claim(
+            self, sdk, monkeypatch):
+        """A row this repo owns but cannot attribute is UNCERTAINTY, not zero.
+
+        The repository property matches but the URL names a different issue, so
+        the row is neither an issue nor a pull request for this repository. The
+        answer it might change is the count, so the read must take the existing
+        unavailable path rather than report a proven zero and advise setup.
+        """
+        _legacy_observation(sdk, "acme/legacy", 105,
+                            url="https://github.com/acme/legacy/issues/106",
+                            created_at="2025-01-01T00:00:00Z")
+
+        with pytest.raises(RuntimeError):
+            sdk._issue_insight(title="anything at all", repo="acme/legacy")
+
+        import tortoise.mcp_server as ms
+        monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
+        result = ms.tortoise_issue_insight(title="anything at all", repo="acme/legacy")
+        assert result.get("error"), (
+            "an attributable-but-inconsistent import must surface as an error, "
+            f"never as setup advice: {result!r}")
+        assert "repo_not_indexed" not in result
+
+    def test_conflicting_retained_states_are_uncertainty_only_when_uncovered(
+            self, sdk):
+        """A tie in import time with disagreeing states cannot be resolved —
+        unless a CURRENT record covers that identity, which resolves it.
+        """
+        for state in (LEGACY_STATE_OPEN, LEGACY_STATE_CLOSED):
+            _legacy_observation(
+                sdk, "acme/legacy", 107, state=state,
+                content=f"[acme/legacy] Issue 107 ({state})",
+                created_at="2025-01-01T00:00:00Z")
+
+        with pytest.raises(RuntimeError):
+            sdk._issue_insight(title="anything at all", repo="acme/legacy")
+
+        _import_issues(sdk, "acme/legacy", [
+            gh_issue(107, state="closed", title="Old issue 107",
+                     repo="acme/legacy", closed_at="2026-12-01T00:00:00Z")])
+
+        assert _repo_stats(sdk, "acme/legacy") == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
+            "a current record resolves old state ambiguity for its own identity")

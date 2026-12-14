@@ -51283,7 +51283,10 @@ class TortoiseSDK:
             rows whose `name` is `{repo}#{n}` — the shape the GitHub indexer
             writes since #1844 — NOT Points. The old stage asked for
             `kind='observation'`, a kind ONTOLOGY §5 removed that no producer
-            ever wrote, so it could never match a real ingest.
+            ever wrote, so it could never match a real ingest. #16172: the
+            RETAINED pre-#1714 observation Points are a SECOND population and
+            are unioned in by issue identity, so a graph that only ever ran the
+            old importer is prior knowledge too — never `repo_not_indexed`.
         Fail-closed: a graph with NO Points and NO Objects -> no_prior_knowledge;
         a proven-empty repo (a complete `count()` of 0) -> repo_not_indexed. An
         out-of-domain `limit` (not a positive int) is REFUSED with `ValueError`
@@ -51586,6 +51589,15 @@ class TortoiseSDK:
     #: Object + lifecycle Events + a Source, with no Point at all.
     _ISSUE_INSIGHT_REPO_OBJECT_KIND = "pm:issue"
 
+    #: The RETAINED population the pre-#1725 indexer left: unkeyed
+    #: `Point(pointKind='observation')` rows with `source='github'` and the issue's
+    #: `github_*` properties. `observation` is a kind ONTOLOGY §5 REMOVED and NO
+    #: writer mints one — the names are read, never written, because the recorded
+    #: decision on those nodes is LEAVE-AS-IS for live graphs
+    #: (`graph-scripts/1714_dedup_observation.py`). #16172.
+    _ISSUE_INSIGHT_REPO_LEGACY_KIND = "observation"
+    _ISSUE_INSIGHT_REPO_LEGACY_SOURCE = "github"
+
     def _issue_insight_repo_issues(self, proj, repo: str) -> dict:
         """Count the issue records ``repo`` actually has — the repo stage's read.
 
@@ -51608,8 +51620,11 @@ class TortoiseSDK:
         ``repo_not_indexed: false`` on a graph with no Points at all (that arm
         keys on ``total_points == 0``, so an ingestion-only graph takes it), and
         ``repo_stats: None`` with ``repo_not_indexed: true`` once the graph held
-        Points that were not that repo's. This read counts the OBJECT population
-        only; the legacy count is #16172.
+        Points that were not that repo's. The read that replaced it counted the
+        OBJECT population ONLY, so the pre-#1714 observation Points the old
+        importer left were still invisible and a legacy-only graph still advised
+        setup — #16172, closed by the union this helper now computes (see the
+        #16172 paragraph at the end of this docstring).
 
         The replacement reads the population the producer DOES write, on the
         identity it writes: ``o.objectKind='pm:issue'`` and ``o.name`` prefixed
@@ -51666,12 +51681,57 @@ class TortoiseSDK:
         nothing it emitted no ``open`` key at all (``repo_stats: None``), never
         ``open: 0``.
 
-        Both counts are Cypher ``count()`` aggregates: complete by construction
-        (no `limit`, no window), so a zero here is a PROVEN zero — which is what
-        licenses ``repo_not_indexed``, over the OBJECT population. A repo whose
-        only records are the legacy nodes described above still reads as
-        unindexed here (#16172). Any fault propagates (there is no
-        try/except): a failed read can never be reported as an empty one.
+        ⛔ #16172 — the count is a UNION of two populations, not the Object
+        population alone. The reader above shipped counting current `:Object` rows
+        only, so a graph holding the pre-#1714 importer's history answered
+        ``repo_not_indexed`` and advised whole-source setup that was already
+        satisfied. The owner ruling on #16172 (comment 7687382960) is ONE result
+        per imported GitHub issue, per repository and graph, from BOTH the current
+        records and the retained older imports; a current record is authoritative
+        on overlap, and an old-only issue supplies its own last unambiguous
+        imported state. So this read now returns identities rather than a bare
+        count, de-duplicates by ``(repository, number)`` BEFORE counting (adding
+        two aggregates double-counts every issue the old importer also left an
+        observation for), and treats an identity or state it cannot attribute as
+        UNCERTAINTY — never as a zero that licenses setup advice.
+
+        The retained population is the one ``graph-scripts/1714_dedup_observation.py``
+        documents: unkeyed ``Point(pointKind='observation')`` rows carrying
+        ``source='github'``, ``github_repo``, ``github_url``, ``github_number``
+        and ``github_state``. That script's recorded decision is LEAVE-AS-IS for
+        live graphs, so those rows are still there and are read here, unchanged.
+        Three properties of that population are load-bearing:
+
+        * a row must carry CONSISTENT evidence to participate — the GitHub
+          source, the observation kind, this repository, and an issue URL for
+          the same repository and number. The URL is the discriminator that
+          makes the second point safe. It is required only for an OLD-ONLY
+          identity: a number a current `pm:issue` Object already answers for is
+          settled by that record (GitHub issue and pull-request numbers share
+          ONE sequence per repository), so such a row contributes nothing and
+          needs no further evidence;
+        * the old importer walked GitHub's ISSUES feed, which embeds PULL
+          REQUESTS, and stored one row per fetched item — so a PR row (its URL
+          is ``/pull/{n}``) is EXCLUDED, and it is excluded by a positive
+          identification, not lumped in with an unattributable row;
+        * it stored EDITS as distinct rows for one issue, so a number can hold
+          several live revisions. The last unambiguous IMPORT time
+          (``createdAt``) decides; a tie with disagreeing states is
+          irreconcilable and takes the unavailable path. Import order is not a
+          claim about live GitHub state — it is the best evidence a legacy row
+          holds, and a current record overrides it for its own identity only.
+
+        Both populations are read as ROWS with compact projections and no limit,
+        so the answer is complete by construction and CONSTANT in database round
+        trips — three, whatever either population's size: no per-issue query, no
+        cross-product, no page cutoff.
+        A zero here is still a PROVEN zero, so ``repo_not_indexed`` keeps its
+        meaning — it is reached only when both populations are completely read
+        and both are empty for this repository. Any fault, and any uncertainty
+        this read cannot resolve (an unattributable row, or conflicting retained
+        states with no current record to settle them), PROPAGATES: there is no
+        try/except, and a failed or incomplete read can never be reported as an
+        empty one.
         """
         # ⛔ The key is normalised by the CALLER (`_issue_insight`'s `repo_key`),
         # which is the one owner of it; this helper re-checks only emptiness, so
@@ -51681,14 +51741,25 @@ class TortoiseSDK:
                                   "prefix": f"{key}#"}
         if not key:
             return {"repo": key, "prior_issues": 0, "open": 0}
+        # The IDENTITIES, not a count: the union below is de-duplicated on
+        # `(repository, number)` BEFORE anything is counted (#16172). The read is
+        # still complete — every matching row is returned, no `limit`, no window.
         rows = proj._ro_query(
             "MATCH (o:Object) WHERE o.objectKind = $kind "
-            "AND o.name STARTS WITH $prefix RETURN count(o)",
+            "AND o.name STARTS WITH $prefix RETURN o.name",
             params=params,
         ).result_set
-        prior = int(rows[0][0]) if rows else 0
-        if not prior:
-            return {"repo": key, "prior_issues": 0, "open": 0}
+        object_names = [str(row[0]) for row in rows if row and row[0] is not None]
+        prior = len(object_names)
+        #: The issue numbers a CURRENT record already answers for. A current
+        #: record is authoritative on overlap, so a retained row for one of these
+        #: adds neither a second issue nor a status (`#16172` decision).
+        current_numbers = {
+            int(name[len(params["prefix"]):])
+            for name in object_names
+            if name.startswith(params["prefix"])
+            and name[len(params["prefix"]):].isdigit()
+        }
         # `github_indexer` imports `tortoise.sdk` at module scope, so this import
         # MUST stay function-local: at `sdk.py` module scope it is a cycle.
         from .indexer.github_indexer import _STATUS_TO_STATE
@@ -51739,6 +51810,86 @@ class TortoiseSDK:
             params={**params, "legacy_closed": legacy_closed},
         ).result_set
         open_issues = int(rows[0][0]) if rows else 0
+
+        # ── #16172: the retained pre-#1714 imports, as ISSUE IDENTITIES ──────
+        # One row per retained observation of THIS repository, compact and
+        # un-limited (complete by construction). The URL, number and state are
+        # CLASSIFIED in Python rather than filtered in Cypher precisely so a row
+        # this repository owns but cannot attribute is counted as UNCERTAINTY
+        # instead of silently dropping out of a population whose emptiness
+        # licenses setup advice.
+        retained = proj._ro_query(
+            "MATCH (p:Point) WHERE p.pointKind = $point_kind "
+            "AND p.source = $source AND p.github_repo = $repo AND "
+            # The canonical Point predicate (live.py's DEFAULT family: the status
+            # vocabulary PLUS the legacy `outdated` flag, and the position arm) —
+            # a RETIRED revision is not evidence about the issue's live state.
+            # `supersede_point` is what #1714's merge writes on a duplicate.
+            + _terminal_excluded("p.status")
+            + " RETURN p.github_number, p.github_url, p.github_state, "
+            "p.createdAt",
+            params={"point_kind": self._ISSUE_INSIGHT_REPO_LEGACY_KIND,
+                    "source": self._ISSUE_INSIGHT_REPO_LEGACY_SOURCE,
+                    "repo": key},
+        ).result_set
+        #: (issue number -> [(import time, state), …]) for the rows that ARE this
+        #: repository's issues. Several entries per number are EDITS.
+        retained_revisions: dict[int, list[tuple[str, str]]] = {}
+        unattributable = 0
+        for row in retained:
+            number = row[0] if len(row) > 0 else None
+            url = str(row[1] or "") if len(row) > 1 else ""
+            state = str(row[2] or "") if len(row) > 2 else ""
+            imported_at = str(row[3] or "") if len(row) > 3 else ""
+            try:
+                issue_number = int(number)
+            except (TypeError, ValueError):
+                unattributable += 1
+                continue
+            # ⛔ A CURRENT record answers this identity, so this row adds no issue
+            # and no status — and needs no URL evidence to be judged: GitHub
+            # issue and pull-request numbers share ONE sequence per repository,
+            # so a current `pm:issue` #n settles what a retained row numbered n
+            # is. (`test_issue_insight.py`'s legacy fixture is exactly this
+            # shape: observation rows written without a URL beside the current
+            # records for the same numbers.)
+            if issue_number in current_numbers:
+                continue
+            # A PR is identified POSITIVELY (the issues feed embeds pull
+            # requests, and the old importer stored them under their own URL) —
+            # it is not an issue, and it is not an unattributable row either.
+            if url == f"https://github.com/{key}/pull/{issue_number}":
+                continue
+            if url != f"https://github.com/{key}/issues/{issue_number}":
+                unattributable += 1
+                continue
+            retained_revisions.setdefault(issue_number, []).append(
+                (imported_at, state))
+        irreconcilable = 0
+        for revisions in retained_revisions.values():
+            latest = max(stamp for stamp, _ in revisions)
+            states = {state for stamp, state in revisions if stamp == latest}
+            state = states.pop() if len(states) == 1 else ""
+            if state not in ("open", "closed"):
+                # An unrecorded state word, or a tie at the last import time with
+                # disagreeing states. Import order is the only clock a legacy row
+                # holds, so a tie is genuinely undecidable here.
+                irreconcilable += 1
+                continue
+            prior += 1
+            if state == "open":
+                open_issues += 1
+
+        if unattributable or irreconcilable:
+            # The EXISTING unavailable path: raise, so the boundary reports a
+            # failed read (`_safe`/REST 500). Never a fabricated zero, and never
+            # setup advice over a population this read could not complete.
+            raise RuntimeError(
+                "issue_insight: the retained GitHub imports for "
+                f"{key!r} could not be resolved to issue identities "
+                f"({unattributable} unattributable row(s), "
+                f"{irreconcilable} with irreconcilable state) — refusing to "
+                "report a count that may be a fabricated zero")
         return {"repo": key, "prior_issues": prior, "open": open_issues}
 
     def _issue_insight_relevant(self, hit: dict, query_text: str) -> bool:
