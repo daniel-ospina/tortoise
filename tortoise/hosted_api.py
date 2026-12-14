@@ -39924,7 +39924,7 @@ EXPORT_REDACTED_HEADER = "X-Export-Redacted"
 #: STORED BYTES" (#16192 review, P3). The two portable arms run a PROJECTION:
 #: `normalize_snapshot` / `_strip_and_redact_value` drop internal props (whatever
 #: `_is_internal_prop` names: `_`-prefixed keys AND the `INTERNAL_STRIP_PROPS` set),
-#: bookkeeping nodes, bytes, non-finite values, null-valued props, and edges whose
+#: bookkeeping nodes, bytes, non-finite floats, null-valued props, and edges whose
 #: endpoints did not survive: all BEFORE this count is taken. So a portable document
 #: can lack whole events while reporting 0 (measured: a credential inside
 #: `_searchText`, or in `embedding`, gives portable 0, tortoise 1). The number is a
@@ -39965,7 +39965,7 @@ def _redact_export_value(val, *, counts: dict[str, int] | None = None):
     not a claim of byte-faithfulness (see `EXPORT_REDACTIONS_HEADER`): the portable
     arms run a PROJECTION — `normalize_snapshot` / `_strip_and_redact_value` drop
     internal props (whatever `_is_internal_prop` names: `_`-prefixed keys AND the
-    `INTERNAL_STRIP_PROPS` set), bookkeeping nodes, bytes, non-finite values,
+    `INTERNAL_STRIP_PROPS` set), bookkeeping nodes, bytes, non-finite floats,
     null-valued props, and edges whose endpoints did not survive, all before this
     count is taken.
     """

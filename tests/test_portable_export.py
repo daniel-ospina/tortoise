@@ -1528,7 +1528,7 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # stored bytes: the portable arms run a PROJECTION — `normalize_snapshot` /
     # `_strip_and_redact_value` drop internal props (whatever `_is_internal_prop`
     # names: `_`-prefixed keys AND the `INTERNAL_STRIP_PROPS` set), bookkeeping nodes,
-    # bytes, non-finite values, null-valued props, and edges whose endpoints did not
+    # bytes, non-finite floats, null-valued props, and edges whose endpoints did not
     # survive, all before the count is taken), `N>0` means N credential
     # spans were rewritten (`redact_secrets` counts rule MATCHES via `pattern.subn`,
     # so one value carrying two spans counts 2) — carried on every format, with the
