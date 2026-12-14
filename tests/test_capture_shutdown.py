@@ -137,6 +137,7 @@ def test_rest_padded_real_id_keeps_exact_id_and_is_refused_while_held(
         client, monkeypatch):
     """Padded real IDs are preserved verbatim (no trim/reject), #9599 untouched."""
     _force_ack(monkeypatch)
+    before_inflight = ha._CAPTURE_IN_FLIGHT
     padded = "  s-14280-padded  "
     with _ParkedExtractor() as parked:
         first = client.post("/v1/sessions", json={
@@ -158,6 +159,15 @@ def test_rest_padded_real_id_keeps_exact_id_and_is_refused_while_held(
     after = client.post("/v1/sessions", json={
         "conversation": _CONV, "session_id": padded})
     assert after.status_code == 200, after.text[:300]
+    _drain_tails()
+    for _ in range(600):
+        if (not ha._CAPTURE_SESSIONS
+                and before_inflight == ha._CAPTURE_IN_FLIGHT):
+            break
+        time.sleep(0.02)
+    assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
+    assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
+        before_inflight, ha._CAPTURE_IN_FLIGHT)
 
 
 # ── R2: ordered retry, delayed cleanup and live retry visibility ───────────
