@@ -2660,7 +2660,15 @@ function linkLogOrphan(log: string): string | undefined {
  *  the session id) is REMOVED, so no verb can rebuild the session id the server
  *  needs. The bytes are kept FOR FORENSICS, not for a retry. (The wording here
  *  once said "recoverable", which overstated what the name can deliver.) */
-function quarantineLog(log: string): string | undefined {
+export function quarantineLog(
+  log: string,
+  deps: {
+    /** Test seam: runs AFTER the atomic retire of the live name and BEFORE the
+     *  inode decision, so a test can land a writer's log at the live name in
+     *  that window and assert it is never the name this call unlinks (#14374). */
+    afterRetire?: (probe: string, log: string) => void;
+  } = {},
+): string | undefined {
   let size = 0;
   try {
     size = statSync(log).size;
@@ -2689,6 +2697,7 @@ function quarantineLog(log: string): string | undefined {
     // preserved in the orphan we just linked
     return target;
   }
+  deps.afterRetire?.(probe, log);
   if (!sameInode(probe, target)) {
     // Another writer landed a DIFFERENT log at the live name after our link:
     // put those bytes back under their name (a hard link never clobbers) and

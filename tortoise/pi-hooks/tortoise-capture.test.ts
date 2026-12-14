@@ -110,6 +110,7 @@ import {
   DRAIN_CLAIM_VERSION,
   claimIsStale,
   quarantineEntry,
+  quarantineLog,
   readCaptureStatus,
   writeCaptureStatus,
   readDrainClaim,
@@ -10841,4 +10842,118 @@ test("#14374: an older orphan of the same session is reclaimable on the next wri
   assert.equal(existsSync(old), false, "an OLDER orphan of the same session is reclaimable");
   const name = old.slice(old.lastIndexOf("/") + 1);
   assert.deepEqual(out.map((d) => d.session_id), [`orphan:${name}`]);
+});
+
+test("#14374: quarantineLog retires the live name atomically; a writer's log survives it", () => {
+  // A stat-then-unlink on the LIVE name is a TOCTOU: a log another writer lands
+  // between the check and the unlink is deleted from its only name. The live
+  // name is retired into a private probe first; the inode decision is on the
+  // probe, and the unlink can only ever remove the probe. Mirrors the Python
+  // pin `test_quarantine_log_retires_the_live_name_atomically_not_unlinks_after_a_stat`.
+  //
+  // MUTATION THAT REDS THIS: revert to `sameInode(log, target)` then
+  // `unlinkSync(log)` — the retire seam never fires (or `unlinkSync(log)`
+  // deletes the NEW log that landed after the retire).
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const sid = "sess-retire";
+  const oldLog = join(dir, `${entryKey(sid)}.turns.jsonl`);
+  const oldBytes = '{"role":"user","content":"old"}\n';
+  const newBytes = '{"role":"user","content":"NEW2"}\n';
+  writeFileSync(oldLog, oldBytes);
+  let retired = false;
+
+  const target = quarantineLog(oldLog, {
+    afterRetire: (_probe, log) => {
+      retired = true;
+      const tmp = join(dir, "landing.tmp");
+      writeFileSync(tmp, newBytes);
+      renameSync(tmp, log);
+    },
+  });
+
+  assert.equal(retired, true, "the live name must be retired atomically (rename), not unlinked after a stat");
+  assert.ok(target !== undefined);
+  assert.equal(readFileSync(target!, "utf8"), oldBytes, "the OLD bytes are preserved in the orphan");
+  assert.equal(existsSync(oldLog), true, "the log another writer landed must survive at the live name");
+  assert.equal(readFileSync(oldLog, "utf8"), newBytes);
+  assert.equal(
+    readdirSync(dir).filter((n) => n.includes(".retire.")).length,
+    0,
+    "the probe is unlinked — no `.retire.` litter remains",
+  );
+});
+
+test("#14374: the write-failure record states what actually remains on disk", () => {
+  // Reusing the SUCCESS quarantine note in the failure record claims an orphan
+  // was preserved even after the cleanup just unlinked it. Each arm states the
+  // real disposition. Mirrors the Python pin.
+  //
+  // MUTATION THAT REDS THIS: detail the failure record with `quarantineNote` —
+  // the re-collapsed arm then claims `QUARANTINED to …` about an orphan that no
+  // longer exists.
+  // (a) the replace LANDED and the META write failed -> the orphan is the only
+  // copy of the old bytes and stays.
+  {
+    const spool = tmpSpool();
+    const dir = join(spool, "entries");
+    mkdirSync(dir, { recursive: true });
+    const sid = "sess-fail-meta";
+    const metaPath = join(dir, `${entryKey(sid)}.meta.json`);
+    const logPath = join(dir, `${entryKey(sid)}.turns.jsonl`);
+    writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+    const old = '{"note":"torn"}\n';
+    writeFileSync(logPath, old);
+    let res: ReturnType<typeof writeSpoolEntry>;
+    try {
+      res = writeSpoolEntry(spool, snapshot(sid), undefined, {
+        afterLinkLogOrphan: () => {
+          // Make the META write fail after the log replace landed: a directory
+          // at the meta path is an EISDIR for the atomic rename.
+          rmSync(metaPath, { force: true });
+          mkdirSync(metaPath);
+        },
+      });
+    } finally {
+      rmSync(metaPath, { recursive: true, force: true });
+    }
+    assert.equal(res.written, false);
+    const detail = res.discards.at(-1)?.detail ?? "";
+    assert.match(detail, /QUARANTINED to/, detail);
+    assert.doesNotMatch(detail, /re-collapsed/, detail);
+    const orphans = readdirSync(dir).filter((n) => n.includes(".orphan"));
+    assert.equal(orphans.length, 1, JSON.stringify(orphans));
+    assert.equal(readFileSync(join(dir, orphans[0]!), "utf8"), old);
+  }
+  // (b) the replace NEVER landed -> the orphan is only a second name for bytes
+  // still at the live name: it is dropped and the record says so.
+  {
+    const spool = tmpSpool();
+    const dir = join(spool, "entries");
+    mkdirSync(dir, { recursive: true });
+    const sid = "sess-fail-log";
+    const metaPath = join(dir, `${entryKey(sid)}.meta.json`);
+    const logPath = join(dir, `${entryKey(sid)}.turns.jsonl`);
+    writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+    const old = '{"note":"torn2"}\n';
+    writeFileSync(logPath, old);
+    let res: ReturnType<typeof writeSpoolEntry>;
+    try {
+      res = writeSpoolEntry(spool, snapshot(sid), undefined, {
+        afterLinkLogOrphan: () => {
+          // A read-only entries dir fails the log's tmp creation (the replace
+          // never lands).
+          chmodSync(dir, 0o500);
+        },
+      });
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    assert.equal(res.written, false);
+    const detail = res.discards.at(-1)?.detail ?? "";
+    assert.match(detail, /re-collapsed onto the live name/, detail);
+    assert.doesNotMatch(detail, /QUARANTINED to/, detail);
+    assert.equal(readFileSync(logPath, "utf8"), old, "the entry still holds its stored bytes");
+  }
 });

@@ -1579,3 +1579,70 @@ def test_quarantine_log_retires_the_live_name_atomically_not_unlinks_after_a_sta
     assert target is not None and target.read_bytes() == old_bytes
     assert old_log.exists() and b"NEW2" in old_log.read_bytes(), (
         "the log the other writer landed mid-retire must survive at the live name")
+
+
+def test_the_write_failure_record_states_what_actually_remains_on_disk(tmp_path, monkeypatch):
+    """#14374 — the write-failure record describes the real disposition.
+
+    Reusing the SUCCESS quarantine note in the failure record claimed an orphan
+    was preserved even after the cleanup had just unlinked it (only a second
+    name for bytes still at the live name).
+
+    MUTATION THAT REDS THIS: detail the failure record with `quarantine_note` —
+    the re-collapsed arm then claims `QUARANTINED to …` about an orphan that no
+    longer exists.
+    """
+    import tortoise.capture_spool as spool_mod
+
+    real_atomic = spool_mod._atomic_write
+
+    # (a) the replace LANDED and the META write failed -> the orphan is the only
+    # copy of the old bytes and stays.
+    _write_meta(tmp_path, "sess-fail-meta")
+    log = _log_path(tmp_path, "sess-fail-meta")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    old = '{"note":"torn"}\n'
+    log.write_text(old, encoding="utf-8")
+    meta_path = _meta_path(tmp_path, "sess-fail-meta")
+
+    def fail_meta(path, text):
+        if Path(path) == meta_path:
+            raise OSError(28, "No space left on device", str(path))
+        return real_atomic(path, text)
+
+    monkeypatch.setattr(spool_mod, "_atomic_write", fail_meta)
+    try:
+        res = write_spool_entry(tmp_path, _snapshot("sess-fail-meta"), ROOMY)
+    finally:
+        monkeypatch.setattr(spool_mod, "_atomic_write", real_atomic)
+    assert res["written"] is False
+    detail = res["discards"][-1]["detail"]
+    assert "QUARANTINED to" in detail, detail
+    assert "re-collapsed" not in detail, detail
+    orphans = list(_entries(tmp_path).glob("*.orphan*"))
+    assert len(orphans) == 1 and orphans[0].read_text(encoding="utf-8") == old
+
+    # (b) the replace NEVER landed -> the orphan is only a second name for bytes
+    # still at the live name: it is dropped and the record says so.
+    _write_meta(tmp_path, "sess-fail-log")
+    log = _log_path(tmp_path, "sess-fail-log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log_bytes = b'{"note":"torn2"}\n'
+    log.write_bytes(log_bytes)
+    meta_path = _meta_path(tmp_path, "sess-fail-log")
+
+    def fail_log(path, text):
+        if Path(path) == log:
+            raise OSError(28, "No space left on device", str(path))
+        return real_atomic(path, text)
+
+    monkeypatch.setattr(spool_mod, "_atomic_write", fail_log)
+    try:
+        res = write_spool_entry(tmp_path, _snapshot("sess-fail-log"), ROOMY)
+    finally:
+        monkeypatch.setattr(spool_mod, "_atomic_write", real_atomic)
+    assert res["written"] is False
+    detail = res["discards"][-1]["detail"]
+    assert "re-collapsed onto the live name" in detail, detail
+    assert "QUARANTINED to" not in detail, detail
+    assert log.read_bytes() == log_bytes, "the entry still holds its stored bytes"
