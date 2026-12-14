@@ -628,7 +628,8 @@ def _legacy_observation(sdk, repo: str, number: int | str, *,
         props["status"] = status
     point = sdk._create_point(
         kind="observation",
-        content=content or f"[{repo}] Issue {number}",
+        # the historical writer's content shape: ``[{repo}] {title}\n\n{body}``
+        content=content or f"[{repo}] Issue {number}\n\n",
         authoredBy="github-indexer", props=props)
     if created_at:
         sdk._get_proj().g.query(
@@ -907,6 +908,31 @@ class TestRetainedImportsArePriorIssues:
         that must not perturb the count: four edits (still open), a retired closed
         revision (must not close its issue) and a pull request (not an issue).
         """
+        # ⛔ ORDER MATTERS HERE. Every row that is NOT a new identity (the pull
+        # request, the retired revision, the edits) is written FIRST, so the 25
+        # identity rows are the LAST rows of the population, so a store-side cap
+        # that truncates the identity block loses an IDENTITY and `prior_issues`
+        # drops. (Written the other way round, a cap at exactly 25 — a plausible
+        # page size — truncated only rows de-duplication had already collapsed,
+        # returned the correct answer, and the test passed over the very defect it
+        # names; measured.) The two non-participating rows below are written after
+        # the identities and cost nothing: they are excluded by their own conjuncts,
+        # so no cap can use them to hide an identity.
+        _legacy_observation(              # a pull request the feed embedded
+            sdk, "acme/big", 104, url="https://github.com/acme/big/pull/104",
+            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(              # a retired closed revision of an open issue
+            sdk, "acme/big", 5, state=LEGACY_STATE_CLOSED,
+            content="[acme/big] Issue 5\n\nResolved upstream by the retry patch.",
+            status="superseded", created_at="2025-01-02T00:00:00.000000+00:00")
+        for number in (1, 2, 3, 4):        # edits, still open (a body change)
+            _legacy_observation(
+                sdk, "acme/big", number,
+                content=f"[acme/big] Issue {number}\n\nRetitled: the report now "
+                        f"names the endpoint that failed.",
+                created_at="2025-01-02T00:00:00.000000+00:00")
+        # …and the identities, plus two rows that must NOT participate: a Decision
+        # that carries github_* properties, and an observation from another SOURCE.
         closed_numbers = {21, 22, 23, 24, 25}
         for number in range(1, 26):
             _legacy_observation(
@@ -914,27 +940,27 @@ class TestRetainedImportsArePriorIssues:
                 state=(LEGACY_STATE_CLOSED if number in closed_numbers
                        else LEGACY_STATE_OPEN),
                 created_at="2025-01-01T00:00:00.000000+00:00")
-        for number in (1, 2, 3, 4):        # edits, still open (a body change)
-            _legacy_observation(
-                sdk, "acme/big", number,
-                content=f"[acme/big] Issue {number}\n\nRetitled: the report now "
-                        f"names the endpoint that failed.",
-                created_at="2025-01-02T00:00:00.000000+00:00")
-        _legacy_observation(              # a retired closed revision of an open issue
-            sdk, "acme/big", 5, state=LEGACY_STATE_CLOSED,
-            content="[acme/big] Issue 5\n\nResolved upstream by the retry patch.",
-            status="superseded", created_at="2025-01-02T00:00:00.000000+00:00")
-        _legacy_observation(              # a pull request the feed embedded
-            sdk, "acme/big", 104, url="https://github.com/acme/big/pull/104",
-            created_at="2025-01-01T00:00:00.000000+00:00")
+        sdk._create_point(                # wrong KIND: not a retained observation
+            kind="decision", content="Ship the retry patch on Friday.",
+            props={"source": "github", "github_repo": "acme/big",
+                   "github_url": "https://github.com/acme/big/issues/999",
+                   "github_number": 999, "github_state": "open"})
+        _legacy_observation(              # right kind, wrong SOURCE (set below)
+            sdk, "acme/big", 998,
+            content="[acme/big] Issue 998\n\nPasted from a Slack thread.")
+        sdk._get_proj().g.query(
+            "MATCH (p:Point) WHERE p.github_number = 998 "
+            "SET p.source = 'slack', p.pointKind = 'observation', "
+            "p.github_url = 'https://github.com/acme/big/issues/998'")
 
-        assert _live_observation_rows(sdk, "acme/big") == 30, (
-            "precondition: 25 issues + 4 edits + the pull request are live rows; "
-            "the retired revision is not")
+        assert _live_observation_rows(sdk, "acme/big") == 31, (
+            "precondition: 25 issues + 4 edits + the pull request are live rows, "
+            "plus the other-source observation; the retired revision is not")
         assert _repo_stats(sdk, "acme/big") == {
             "repo": "acme/big", "prior_issues": 25, "open": 20}, (
-            "every distinct old issue counted once; edits, the retired revision "
-            "and the pull request must not move either count")
+            "every distinct old issue counted once; edits, the retired revision, "
+            "the pull request, a Decision carrying github_* properties and an "
+            "observation from another source must not move either count")
 
     def test_a_concurrent_import_cannot_split_the_counts(self, sdk, monkeypatch):
         """An import landing mid-read must not split the population's two answers.
@@ -959,9 +985,11 @@ class TestRetainedImportsArePriorIssues:
         def racing_ro_query(cypher, params=None):
             rows = real_ro_query(cypher, params=params)
             params = params or {}
-            repo = str(params.get("prefix", "")).rstrip("#") or str(
-                params.get("repo", ""))
-            if "o.objectKind" in cypher and repo and repo not in fired:
+            # The OBJECT read is the one carrying a `prefix`; the retained read
+            # carries `repo`. Keying on the parameter keeps this seam independent of
+            # the query text (an alias rename is behaviour-preserving).
+            repo = str(params.get("prefix", "")).rstrip("#")
+            if repo and repo not in fired:
                 fired.add(repo)
                 # a current import of an OPEN issue lands right after this snapshot
                 _import_issues(sdk, repo, [
