@@ -37,7 +37,7 @@ def _offline_extractor(monkeypatch):
 
 
 def _session_ids() -> list[str]:
-    rows = _proj().g.query("MATCH (s:Session) RETURN s.id").result_set
+    rows = _proj().g.ro_query("MATCH (s:Session) RETURN s.id").result_set
     return [r[0] for r in rows]
 
 
@@ -187,9 +187,9 @@ def test_ordered_retry_holds_key_through_cleanup_and_preserves_live_retry(
         "conversation": _CONV, "session_id": sid})
     assert seed.status_code == 200, seed.text
     _drain_tails()
-    _proj().g.query(
+    _proj().g._query(
         "MATCH (s:Session {id:$sid}) SET s.capture_ok=false, "
-        "s.capture_extractor='v2'", params={"sid": sid})
+        "s.capture_extractor='v2'", params={"sid": sid}, read_only=False)
 
     cleanup_entered = threading.Event()
     cleanup_release = threading.Event()
@@ -214,21 +214,19 @@ def test_ordered_retry_holds_key_through_cleanup_and_preserves_live_retry(
             assert extraction_release.wait(30.0), "test never released model"
         return orig_extract(sdk_self, *args, **kwargs)
 
-    graph_cls = type(_proj().g)
-    real_query = graph_cls.query
+    real_terminal = ha._run_capture_terminal_write
 
-    def _query(graph_self, statement, *args, **kwargs):
-        params = kwargs.get("params") or {}
-        if (controls["fail_terminal"]
-                and "s.capture_ok=$ok" in statement
-                and params.get("sid") == sid):
+    def _terminal(proj, session_id, ok, extractor, diag, sdk, diag_text,
+                  attempt):
+        if controls["fail_terminal"] and session_id == sid:
             controls["fail_terminal"] = False
             raise RuntimeError("simulated terminal failure")
-        return real_query(graph_self, statement, *args, **kwargs)
+        return real_terminal(
+            proj, session_id, ok, extractor, diag, sdk, diag_text, attempt)
 
     monkeypatch.setattr(ha, "_clear_capture_phase", _park_clear)
     monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", _extract)
-    monkeypatch.setattr(graph_cls, "query", _query)
+    monkeypatch.setattr(ha, "_run_capture_terminal_write", _terminal)
     try:
         # Retry A: its terminal write fails; its cleanup parks.
         first = client.post("/v1/sessions", json={
@@ -389,21 +387,20 @@ def test_cancelled_terminal_success_survives_for_every_id_form(
     parked = threading.Event()
     release = threading.Event()
     target = {"sid": supplied_sid if id_form == "supplied" else None}
-    graph_cls = type(_proj().g)
-    real_query = graph_cls.query
+    real_terminal = ha._run_capture_terminal_write
     pushed = []
 
-    def _query(graph_self, statement, *args, **kwargs):
-        params = kwargs.get("params") or {}
-        if "s.capture_ok=$ok" in statement:
-            sid = params.get("sid")
-            if (id_form == "supplied" and sid == supplied_sid) or (
-                    id_form != "supplied" and target["sid"] is None
-                    and sid not in before_ids):
-                target["sid"] = sid
-                parked.set()
-                assert release.wait(30.0)
-        return real_query(graph_self, statement, *args, **kwargs)
+    def _terminal(proj, session_id, ok, extractor, diag, sdk, diag_text,
+                  attempt):
+        sid = session_id
+        if (id_form == "supplied" and sid == supplied_sid) or (
+                id_form != "supplied" and target["sid"] is None
+                and sid not in before_ids):
+            target["sid"] = sid
+            parked.set()
+            assert release.wait(30.0)
+        return real_terminal(
+            proj, session_id, ok, extractor, diag, sdk, diag_text, attempt)
 
     from tortoise.sdk import TortoiseSDK
     orig_emit = TortoiseSDK._emit_event
@@ -413,7 +410,7 @@ def test_cancelled_terminal_success_survives_for_every_id_form(
             pushed.append(kwargs.get("capture_diagnostics"))
         return orig_emit(sdk_self, event, *args, **kwargs)
 
-    monkeypatch.setattr(graph_cls, "query", _query)
+    monkeypatch.setattr(ha, "_run_capture_terminal_write", _terminal)
     monkeypatch.setattr(TortoiseSDK, "_emit_event", _emit)
     monkeypatch.setattr(ha, "_capture_diagnostics_stored",
                         lambda collected: "diag-14280-terminal")
@@ -490,24 +487,24 @@ def test_cancelled_terminal_failure_records_marker_and_permits_retry(
     release = threading.Event()
     marker_release = threading.Event()
     target = {"sid": supplied_sid if id_form == "supplied" else None}
-    graph_cls = type(_proj().g)
-    real_query = graph_cls.query
+    real_terminal = ha._run_capture_terminal_write
     controls = {"fail_once": True}
     real_marker = ha._capture_abandoned_marker
 
-    def _query(graph_self, statement, *args, **kwargs):
-        params = kwargs.get("params") or {}
-        if controls["fail_once"] and "s.capture_ok=$ok" in statement:
-            sid = params.get("sid")
-            if (id_form == "supplied" and sid == supplied_sid) or (
+    def _terminal(proj, session_id, ok, extractor, diag, sdk, diag_text,
+                  attempt):
+        sid = session_id
+        if controls["fail_once"] and (
+                (id_form == "supplied" and sid == supplied_sid) or (
                     id_form != "supplied" and target["sid"] is None
-                    and sid not in before_ids):
-                target["sid"] = sid
-                controls["fail_once"] = False
-                parked.set()
-                assert release.wait(30.0)
-                raise RuntimeError("simulated terminal failure")
-        return real_query(graph_self, statement, *args, **kwargs)
+                    and sid not in before_ids)):
+            target["sid"] = sid
+            controls["fail_once"] = False
+            parked.set()
+            assert release.wait(30.0)
+            raise RuntimeError("simulated terminal failure")
+        return real_terminal(
+            proj, session_id, ok, extractor, diag, sdk, diag_text, attempt)
 
     def _parked_marker(proj, session_id, lane):
         if session_id == target["sid"]:
@@ -515,7 +512,7 @@ def test_cancelled_terminal_failure_records_marker_and_permits_retry(
             assert marker_release.wait(30.0)
         return real_marker(proj, session_id, lane)
 
-    monkeypatch.setattr(graph_cls, "query", _query)
+    monkeypatch.setattr(ha, "_run_capture_terminal_write", _terminal)
     monkeypatch.setattr(ha, "_capture_abandoned_marker", _parked_marker)
     monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 5.0)
 
@@ -811,9 +808,10 @@ def test_store_only_recapture_cancellation_never_degrades_prior(
             "conversation": _CONV, "session_id": failed_id, "harness": "pi"})
         assert seed.status_code == 200
         _drain_tails()
-        _proj().g.query(
+        _proj().g._query(
             "MATCH (s:Session {id:$sid}) SET s.capture_ok=false, "
-            "s.capture_extractor='v2'", params={"sid": failed_id})
+            "s.capture_extractor='v2'", params={"sid": failed_id},
+            read_only=False)
         try:
             asyncio.run(_cancel({"conversation": _CONV,
                                  "session_id": failed_id, "harness": "pi"}))
@@ -1221,16 +1219,15 @@ def test_marker_submit_failure_does_not_misreport_parked_terminal(
     sid = "s-14280-marker-submit-pending"
     parked = threading.Event()
     release = threading.Event()
-    graph_cls = type(_proj().g)
-    real_query = graph_cls.query
+    real_terminal = ha._run_capture_terminal_write
 
-    def _query(graph_self, statement, *args, **kwargs):
-        params = kwargs.get("params") or {}
-        if ("s.capture_ok=$ok" in statement
-                and params.get("sid") == sid):
+    def _terminal(proj, session_id, ok, extractor, diag, sdk, diag_text,
+                  attempt):
+        if session_id == sid:
             parked.set()
             assert release.wait(30.0)
-        return real_query(graph_self, statement, *args, **kwargs)
+        return real_terminal(
+            proj, session_id, ok, extractor, diag, sdk, diag_text, attempt)
 
     real_submit = ha._submit_off_loop
 
@@ -1239,7 +1236,7 @@ def test_marker_submit_failure_does_not_misreport_parked_terminal(
             raise RuntimeError("marker pool shut down (simulated)")
         return real_submit(executor, fn, *args, **kwargs)
 
-    monkeypatch.setattr(graph_cls, "query", _query)
+    monkeypatch.setattr(ha, "_run_capture_terminal_write", _terminal)
     monkeypatch.setattr(ha, "_submit_off_loop", _submit)
     monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 5.0)
 
@@ -1293,9 +1290,9 @@ def lifespan_app(tmp_path, monkeypatch):
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     with patched_tortoise_sdk(str(tmp_path / "lifespan.db")):
         app.dependency_overrides[get_current_org] = lambda: dict(TEST_TEAM)
-        ha._make_sdk(namespace="registry")._get_registry().query(
+        ha._make_sdk(namespace="registry")._get_registry()._query(
             "CREATE (t:Team {id:$id, onboarding_state:$st})",
-            params={"id": TEST_ORG_ID, "st": "{}"})
+            params={"id": TEST_ORG_ID, "st": "{}"}, read_only=False)
         ha._update_onboarding_state(TEST_ORG_ID, session_recording=True)
         try:
             yield app
@@ -1864,3 +1861,46 @@ def test_shutdown_drain_waits_for_cleanup_submitted_by_concurrent_cancel(
             marker_release.set()
 
     assert asyncio.run(_run()) is True
+
+
+def test_unexpected_capture_error_attributes_resolved_id(monkeypatch):
+    """The generic 500 arm reads the stored harness for the RESOLVED id.
+
+    MUTATION THAT REDS THIS: pass `body.session_id` (None for an omitted id)
+    into `_stored_session_harness` at the generic `except Exception` arm of
+    `capture_session` -> the recorded session id is None instead of the minted
+    id the request was actually admitted under.
+    """
+    import tortoise.hosted_errors as hosted_errors
+
+    org = {
+        "org_id": "org-14280-resolved-error",
+        "key_id": None,
+        "legacy_full_access": True,
+        "tier": "free",
+        "max_points": 100000,
+        "max_sessions": None,
+    }
+    body = ha.SessionRequest(
+        conversation=[{"role": "user", "content": "hi"}])
+    seen: list = []
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("unexpected capture failure")
+
+    async def _stored(_org, session_id):
+        seen.append(session_id)
+        return "pi"
+
+    monkeypatch.setattr(ha, "_capture_session_impl", _boom)
+    monkeypatch.setattr(ha, "_stored_session_harness", _stored)
+    monkeypatch.setattr(ha, "_record_capture_last_error",
+                        lambda *args, **kwargs: None)
+    monkeypatch.setattr(hosted_errors, "record_hosted_fault",
+                        lambda **kwargs: "ref-14280")
+
+    with pytest.raises(RuntimeError, match="unexpected capture failure"):
+        asyncio.run(ha.capture_session(body, None, org))
+
+    assert len(seen) == 1, seen
+    assert isinstance(seen[0], str) and seen[0].startswith("session_"), seen

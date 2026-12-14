@@ -73,24 +73,25 @@ def _seed_database(tmp_path: Path, org: str) -> str:
         "import tortoise.hosted_api as ha\n"
         "org = os.environ['TEST_ORG_ID']\n"
         "sdk = ha._make_sdk(namespace='registry')\n"
-        "sdk._get_registry().query(\n"
+        "sdk._get_registry()._query(\n"
         "    'CREATE (t:Team {id:$id, tier:$tier, max_graphs:$mg, '\n"
         "    'max_api_keys:$mak, graph_name:$gn, onboarding_state:$st})',\n"
         "    params={'id': org, 'tier': 'pro', 'mg': 20, 'mak': 20,\n"
         "            'gn': f'org_{org}',\n"
-        "            'st': json.dumps({'session_recording': True})})\n"
+        "            'st': json.dumps({'session_recording': True})},\n"
+        "    read_only=False)\n"
         "sdk._graph_create(org, 'default', kind='default')\n"
         "key = sdk._apikey_create(org, 'owner-test')\n"
         "with open(os.environ['TEST_KEY_FILE'], 'w') as fh:\n"
         "    json.dump({'api_key': key['api_key']}, fh)\n"
     )
     key_file = tmp_path / "key.json"
-    env = _base_env(_private_home(tmp_path, "seed"))
-    env.update({
+    env = {
+        **_base_env(_private_home(tmp_path, "seed")),
         "TORTOISE_DB_URI": os.environ["TORTOISE_DB_URI"],
         "TEST_ORG_ID": org,
         "TEST_KEY_FILE": str(key_file),
-    })
+    }
     res = subprocess.run(
         [sys.executable, str(script)], env=env, cwd=str(_WORKTREE),
         capture_output=True, text=True, timeout=120)
@@ -157,8 +158,8 @@ def _start_server(tmp_path: Path, launcher: Path, *, home: Path,
                   model_entered: Path | None, model_release: Path | None,
                   log_name: str):
     port = _free_port()
-    env = _base_env(home)
-    env.update({
+    env = {
+        **_base_env(home),
         "TORTOISE_DB_URI": os.environ["TORTOISE_DB_URI"],
         "TORTOISE_HEALTHZ_PORT": str(_free_port()),
         "TEST_PORT": str(port),
@@ -168,7 +169,7 @@ def _start_server(tmp_path: Path, launcher: Path, *, home: Path,
         "TEST_MODEL_PARK_TRIGGER": str(model_trigger) if model_trigger else "",
         "TEST_MODEL_ENTERED": str(model_entered) if model_entered else "",
         "TEST_MODEL_RELEASE": str(model_release) if model_release else "",
-    })
+    }
     log_path = tmp_path / log_name
     log = open(log_path, "wb")  # noqa: SIM115 - closed in _stop_server/finally
     proc = subprocess.Popen(
