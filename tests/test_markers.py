@@ -264,6 +264,14 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     "test_one_free_org_entitlement.py": {"registry": "entitlement-gate"},  # #2789/#2822: same registry-resolve seeding via _make_sdk(namespace="registry") — declared with the manifest drift fix
     "test_github_index_lifecycle.py": {"registry": "prod-coupled"},
     "test_hosted_auth.py": {"registry": "prod-coupled"},   # C2 #2111 TestTkPrefixAuth mirrors test_hosted_api's registry-resolve pattern
+    # #14135: the authenticated MCP fixture mints its disposable org + API key
+    # through `ha._make_sdk(namespace="registry")`, mirroring `test_hosted_api`'s
+    # `client` fixture — the literal IS the namespace the hosted auth resolver
+    # reads, so a `test_*` rename would seed a registry graph the resolver never
+    # opens and every request would 401 over an empty control plane. `db_path` is
+    # `tmp_path`-bound via `_pin_db_path`, so the shared-graph hazard is closed by
+    # the redirect's per-path derivation, not by a rename.
+    "test_10893_pre_handler_parts.py": {"registry": "prod-coupled"},
     "test_hosted_api.py": {"registry": "prod-coupled",
                            "team-002": "team-identity"},
     "test_acl_graph_users.py": {"registry": "prod-coupled"},   # C4 #2113 — team seeding via _make_sdk(namespace="registry")

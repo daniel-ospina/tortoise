@@ -3372,6 +3372,8 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
     wrap rather than keep a parameter nothing can supply.
     """
     if not run_middleware:
+        from tortoise.read_stages import note as _note_stage
+        _note_stage("dispatch")
         return await _original_call_tool(name, arguments, version=version,
                                          run_middleware=False)
     org_id = _current_org_id.get() or ""
