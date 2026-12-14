@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
-import logging
 import sys
 from pathlib import Path
 
@@ -332,151 +331,237 @@ class TestDeprovisionOnDelete:
         with pytest.raises(RuntimeError, match="could not be certified complete"):
             ha._org_graph_names("o1", "org_o1")
 
-    def test_the_acl_user_walk_reads_EVERY_page_of_graphs(self, monkeypatch):
-        """⛔ Review round 7: `_drop_org_acl_users` read ONE PostgREST page.
+    def test_a_failed_enumeration_leaves_every_credential_named_and_the_row_retriable(self, monkeypatch):
+        """⛔ THE FALSIFIER for #13287 — the reported sequence, not a hypothetical.
 
-        `query` is capped at the deployment's `max_rows` (1000) and cannot report
-        its own truncation, so an org past one page (reachable:
-        `max_graphs_per_team` is `null` on pro and team, #10743) keeps the TAIL of its gids — and a gid names
-        a GLOBAL `tenant_<gid>` ACL user, i.e. a LIVE CREDENTIAL, in the very
-        purge that then deletes the graphs and the rows naming them. The walk is
-        `query_all` (cursor in `select`), which is what drops the second page's
-        user here — the class `_org_graph_names` refuses one function up, one step
-        earlier in the same purge.
+        The defect was not that a walk could fail. It was that the ACL pass walked
+        ``public.graphs`` on its OWN, and its ``except`` arm logged "best-effort"
+        and RETURNED while the sibling ``_org_graph_names`` walk — a SECOND read
+        over changing state, one statement later — certified. ``query_all`` raises
+        on an outage by contract (``supabase_control``: "Failures RAISE … an
+        outage is not an incomplete result"), so an ordinary 5xx was enough.
 
-        Mutant: restore `rows = cp.query("graphs", select=["id"], ...)` — `g_2`
-        is never enumerated and this reds on `dropped`.
+        This store reproduces exactly that: the FIRST graphs walk raises, every
+        later walk certifies. Pre-#13287 the purge then dropped every graph and
+        ``purge_org_control_plane`` cascaded away the rows that named their gids —
+        every ``tenant_<gid>`` credential of the org orphaned, with no resolver
+        left able to derive the name and no #926 retry (the purge committed).
+
+        After #13287 there is ONE enumeration, so "the first read failed and a
+        later one succeeded" cannot happen: the single read raises, the per-org
+        handler skips the org, and the row survives as the retry anchor.
+
+        Mutant: give the ACL pass its own read back (a second ``query_all`` here)
+        — this reds on ``dropped`` and ``purged``, because that second walk
+        certifies.
         """
         from tortoise import hosted_api as ha
 
         dropped: list[str] = []
-        monkeypatch.setattr(ha, "_acl_user_drop_hook", dropped.append)
-        monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
-                            lambda: True)
+        purged: list[str] = []
+        users: list[str] = []
 
-        class _CP:
-            """Page 1 only through `query`; the WHOLE set through `query_all`."""
+        class _SplitStore:
+            """Walk 1 RAISES, every later walk certifies — two reads disagree."""
+
+            def __init__(self):
+                self.graph_walks = 0
 
             def query(self, table, **kw):
-                return [{"id": "g_1"}] if table == "graphs" else []
+                if table == "organizations":
+                    return [{"id": "o1", "graph_name": "org_o1", "grace_hours": 0,
+                             "deleted_at": "2000-01-01T00:00:00+00:00"}]
+                return []
 
             def query_all(self, table, **kw):
-                assert kw.get("cursor") == "id", "the walk must key on `id`"
+                self.graph_walks += 1
+                if self.graph_walks == 1:
+                    raise RuntimeError("postgrest 503 on the graphs walk")
+                return [{"id": "g_1", "namespace": "org_o1_g_1"}], True
+
+        store = _SplitStore()
+        monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                            lambda: True)
+        monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
+                            lambda: store)
+        monkeypatch.setattr(ha, "_drop_org_graph_strict",
+                            lambda org_id, graph_name=None: dropped.append(graph_name))
+        monkeypatch.setattr(ha, "_acl_user_drop_hook", users.append)
+        monkeypatch.setattr("tortoise.supabase_control.purge_org_control_plane",
+                            lambda cp, oid: purged.append(oid))
+        ha._purge_deleted_orgs()
+        assert dropped == [], (
+            "the org's graphs were dropped although the enumeration that names its "
+            "`tenant_*` users FAILED — those credentials are orphaned forever now")
+        assert purged == [], (
+            "the control-plane rows were cascaded away after a failed enumeration: "
+            "the gids exist nowhere now, so no retry can ever name them")
+        assert users == [], users
+        assert store.graph_walks == 1, (
+            "a SECOND graphs read ran after the first failed — that second read is "
+            "the divergence #13287 closes (one enumeration, one failure arm)")
+
+    def test_an_uncertified_walk_stops_the_purge_before_any_drop(self, monkeypatch):
+        """An UNCERTIFIED walk is a LOWER BOUND on BOTH lists, and a lower bound
+        must never drive an irreversible erasure (#13287).
+
+        This replaces the pre-#13287 ``LOWER BOUND`` announcement test, which
+        pinned a warning about dropping the users the truncated walk happened to
+        see, and then letting the SIBLING walk decide the graphs. There is no
+        second walk to disagree any more: the walk that cannot certify stops the
+        purge, so ``complete=False`` reaches the same #926 anchor a raise does.
+
+        ⛔ The user drop must not precede the certificate: a `tenant_<gid>` user
+        dropped for a graph that then SURVIVES is a live tenant losing its own
+        credential, which is its own defect and not a harmless no-op.
+        """
+        from tortoise import hosted_api as ha
+
+        dropped: list[str] = []
+        purged: list[str] = []
+        users: list[str] = []
+
+        class _Truncated:
+            def query(self, table, **kw):
+                if table == "organizations":
+                    return [{"id": "o1", "graph_name": "org_o1", "grace_hours": 0,
+                             "deleted_at": "2000-01-01T00:00:00+00:00"}]
+                return []
+
+            def query_all(self, table, **kw):
+                return [{"id": "g_1", "namespace": "org_o1_g_1"}], False
+
+        monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                            lambda: True)
+        monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
+                            lambda: _Truncated())
+        monkeypatch.setattr(ha, "_drop_org_graph_strict",
+                            lambda org_id, graph_name=None: dropped.append(graph_name))
+        monkeypatch.setattr(ha, "_acl_user_drop_hook", users.append)
+        monkeypatch.setattr("tortoise.supabase_control.purge_org_control_plane",
+                            lambda cp, oid: purged.append(oid))
+        ha._purge_deleted_orgs()
+        assert dropped == [] and purged == [] and users == [], (
+            dropped, purged, users)
+
+    def test_the_purge_takes_ONE_enumeration_and_drops_every_page_from_it(self, monkeypatch):
+        """Every row of the SINGLE walk reaches BOTH consumers — the whole set,
+        not one page, and not a narrower set for the users than for the graphs.
+
+        ⛔ ``tenant_<gid>`` is keyed on the ROW ID, not on the namespace: the
+        pre-#13287 ACL pass dropped a user for EVERY row of the org, including a
+        row whose stored namespace is foreign or malformed (which
+        ``_org_graph_names`` refuses to drop as a GRAPH). Deriving the ids from
+        namespaces instead would silently narrow the user list to the rows whose
+        names happen to parse — so the ids come from the same rows, and this row
+        pins that parity (``g_9`` below).
+
+        Mutant: revert either consumer to its own read — ``graph_walks`` becomes
+        2 and one of the two lists loses a row.
+        """
+        from tortoise import hosted_api as ha
+
+        dropped: list[str] = []
+        purged: list[str] = []
+        users: list[str] = []
+
+        class _Store:
+            def __init__(self):
+                self.graph_walks = 0
+
+            def query(self, table, **kw):
+                if table == "organizations":
+                    return [{"id": "o1", "graph_name": "org_o1", "grace_hours": 0,
+                             "deleted_at": "2000-01-01T00:00:00+00:00"}]
+                return []
+
+            def query_all(self, table, **kw):
+                assert kw.get("cursor") == "id", kw.get("cursor")
                 assert "id" in (kw.get("select") or []), kw.get("select")
-                return [{"id": "g_1"}, {"id": "g_2"}], True
+                self.graph_walks += 1
+                return [{"id": "g_1", "namespace": "org_o1_g_1"},
+                        {"id": "g_2", "namespace": "org_o1_g_2"},
+                        # a control-plane defect the OWNERSHIP filter refuses as a
+                        # graph, whose user is still the org's to drop
+                        {"id": "g_9", "namespace": "org_o2"}], True
 
+        store = _Store()
+        monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                            lambda: True)
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
-                            lambda: _CP())
-        ha._drop_org_acl_users("o1")
-        assert dropped == ["g_1", "g_2"], (
-            "the tail of the org's gids was never enumerated — their live ACL "
-            "users outlive the purge that deletes the graphs")
+                            lambda: store)
+        monkeypatch.setattr(ha, "_drop_org_graph_strict",
+                            lambda org_id, graph_name=None: dropped.append(graph_name))
+        monkeypatch.setattr(ha, "_acl_user_drop_hook", users.append)
+        monkeypatch.setattr("tortoise.supabase_control.purge_org_control_plane",
+                            lambda cp, oid: purged.append(oid))
+        ha._purge_deleted_orgs()
+        assert store.graph_walks == 1, (
+            f"the purge walked the graphs table {store.graph_walks} times — the "
+            "two lists can disagree again")
+        assert users == ["g_1", "g_2", "g_9"], users
+        assert "org_o1_g_1" in dropped and "org_o1_g_2" in dropped, dropped
+        assert dropped[-1] == "org_o1", dropped      # the bind target, LAST
+        assert "org_o2" not in dropped, dropped      # never another tenant's graph
+        assert "team_o1" in dropped, dropped         # pre-#3543 spelling
+        assert purged == ["o1"], purged
 
-    def test_an_uncertified_acl_walk_DROPS_what_it_saw_and_says_SO(self, monkeypatch, caplog):
-        """The policy is best-effort — recorded by C4 in `e2131c6847`, "Best-effort per
-        graph (a committed purge never fails on a drop)" — so an uncertified walk
-        must NOT raise. It must be LOUD instead: the ids it saw are a LOWER
-        BOUND, and the credential on any graph past it outlives every way to name
-        it (the operator can only drop it by hand if the bound is announced).
+    def test_the_registry_lane_refuses_on_a_failed_enumeration_too(self, monkeypatch):
+        """The registry lane has the SAME shape, which nothing had recorded: the
+        ACL pass's own docstring said the Supabase lane was "The ONE site that
+        reaches this read", while ``_purge_registry_org`` enumerates too. No test
+        on ``main`` drove its failure arm, so the fail-open there was unpinned.
 
-        Mutant: delete the `if not complete:` block — the drop still happens, so
-        this reds on the LOG assertion, which is why the assertion is the log and
-        not the exception: making this raise would reverse that policy (`e2131c6847`),
-        which is a docstring review finding, NOT a decision stated on #2113 (see the
-        function's own docstring).
+        One enumeration per lane, so a registry outage raises before the node
+        cascade and the ``Team`` node survives as the #926 retry anchor.
         """
         from tortoise import hosted_api as ha
 
         dropped: list[str] = []
-        monkeypatch.setattr(ha, "_acl_user_drop_hook", dropped.append)
-        monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
-                            lambda: True)
-
-        class _CP:
-            def query(self, table, **kw):
-                return []
-
-            def query_all(self, table, **kw):
-                return [{"id": "g_1"}], False
-
-        monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
-                            lambda: _CP())
-        caplog.set_level(logging.WARNING, logger="tortoise.hosted_api")
-        ha._drop_org_acl_users("o1")           # must NOT raise (`e2131c6847`)
-        assert dropped == ["g_1"], dropped     # best-effort still drops what it saw
-        text = " ".join(r.getMessage() for r in caplog.records)
-        assert "LOWER BOUND" in text and "o1" in text, text
-
-    def test_a_seam_without_query_all_is_ANNOUNCED_not_silent(self, monkeypatch, caplog):
-        """⛔ THE FAILURE MODE THE DELETED `getattr` SEAM INTRODUCED (#13205
-        review round 9, finding 2). Both reads of this table now use ONE bare
-        `query_all` shape — deliberately not a `getattr` fallback. A seam that
-        predates the walk therefore raises `AttributeError` into the best-effort
-        handler below, which logs and returns having dropped NO user.
-
-        Continuing is correct per the policy C4 recorded in `e2131c6847` ("Best-effort
-        per graph (a committed purge never fails on a drop)"), but only while it
-        is ANNOUNCED: `tenant_<gid>` users are GLOBAL state that nothing else
-        names, so the operator can only drop them by hand if the failure is said
-        out loud. `test_a_seam_double_without_query_all_still_enumerates` pinned
-        the old fallback until it was deleted with the seam; this pins the log
-        that replaced it, which is all that stands between the removal and
-        silence.
-
-        Mutant: delete the `_logger.warning` in the handler (keep the `return`)
-        — reds on the log assertion here, while the sweep still does not raise
-        (`e2131c6847`; not a decision stated on #2113).
-        """
-        from tortoise import hosted_api as ha
-
-        dropped: list[str] = []
-        monkeypatch.setattr(ha, "_acl_user_drop_hook", dropped.append)
-        monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
-                            lambda: True)
-
-        class _NoWalker:
-            """A control-plane seam from BEFORE the `query_all` walk: `query` only."""
-
-            def query(self, table, **kw):
-                return []
-
-        monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
-                            lambda: _NoWalker())
-        caplog.set_level(logging.WARNING, logger="tortoise.hosted_api")
-        ha._drop_org_acl_users("o1")       # must NOT raise (`e2131c6847`)
-        assert dropped == [], dropped      # nothing was named, nothing dropped
-        text = " ".join(r.getMessage() for r in caplog.records)
-        assert "ACL-user enumeration failed" in text and "o1" in text, text
-        assert "query_all" in text, text   # names the seam that cannot walk
-
-    def test_a_FAILED_acl_enumeration_is_ANNOUNCED_and_not_silent(self, monkeypatch, caplog):
-        """⛔ The `except` arm is a fail-open that #13287 owns, and it is the
-        WORSE of the two: `query_all` RAISES on an outage by contract, so this arm
-        returns with `ids == []` and the caller still drops EVERY graph and
-        cascades the naming rows. It cannot refuse (`e2131c6847`, best-effort), so the
-        least it must do is SAY so — and it never reaches the `LOWER BOUND`
-        warning below, so without a sentence of its own the total loss of every
-        `tenant_<gid>` credential is completely silent.
-
-        Mutant: restore the bare `"team ACL-user enumeration failed … : %s"`
-        message — this reds on the missing clause.
-        """
-        from tortoise import hosted_api as ha
+        users: list[str] = []
+        cascaded: list[str] = []
 
         class _Broken:
-            def query_all(self, *a, **k):
-                raise RuntimeError("postgrest 503 on the graphs walk")
+            def query(self, *a, **k):
+                if "Graph" in (a[0] if a else ""):
+                    raise RuntimeError("registry unreachable")
+                cascaded.append(k.get("params", {}).get("tid", "?"))
+                return type("R", (), {"result_set": []})()
+
+        class _Sdk:
+            def _get_registry(self):
+                return _Broken()
 
         monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
-                            lambda: True)
-        monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
-                            lambda: _Broken())
-        caplog.set_level(logging.WARNING, logger="tortoise.hosted_api")
-        assert ha._drop_org_acl_users("o1") is None   # must not raise (`e2131c6847`)
-        text = " ".join(r.getMessage() for r in caplog.records)
-        assert "NOT blocked" in text, text
-        assert "tenant_*" in text and "13287" in text, text
+                            lambda: False)
+        monkeypatch.setattr(ha, "_make_sdk", lambda **kw: _Sdk())
+        monkeypatch.setattr(ha, "_drop_org_graph",
+                            lambda org_id, graph_name=None: dropped.append(graph_name))
+        monkeypatch.setattr(ha, "_acl_user_drop_hook", users.append)
+        with pytest.raises(RuntimeError, match="refusing to deprovision a SUBSET"):
+            ha._purge_registry_org(_Sdk(), "o1", "org_o1")
+        assert dropped == [] and users == [] and cascaded == [], (
+            dropped, users, cascaded)
 
+    def test_a_failing_drop_is_still_best_effort(self, monkeypatch):
+        """``e2131c6847``'s policy is about the DROP, and this change deliberately
+        keeps it: the enumeration is the arm that had to become fatal, because a
+        failed READ left nothing named while a failed DROP leaves the credential
+        named (Redis ignores `ACL DELUSER` for an absent user and reports 0, so a
+        re-run converges). An id-less row names no user at all.
+        """
+        from tortoise import hosted_api as ha
+
+        seen: list[str] = []
+
+        def _raise_for_g_1(graph_id):
+            seen.append(graph_id)
+            if graph_id == "g_1":
+                raise RuntimeError("ACL SAVE refused")
+
+        monkeypatch.setattr(ha, "_acl_user_drop_hook", _raise_for_g_1)
+        assert ha._drop_graph_acl_users(["g_1", None, "", "g_2"]) is None
+        assert seen == ["g_1", "g_2"], seen
 
     def test_an_unreadable_enumeration_REFUSES_rather_than_erasing_a_subset(self, monkeypatch):
         """⛔ A failure to ask is not an answer (review round 4, P1).
@@ -517,15 +602,23 @@ class TestDeprovisionOnDelete:
             "the refusal must carry the STORE's error — an AttributeError here "
             "would mean the double is dead again")
 
-    def test_a_failed_enumeration_keeps_the_org_row_as_the_retry_anchor(self, monkeypatch):
-        """The #926 anchor, end to end: the sweep logs and skips the org, so the
-        row (and therefore the retry) survives an enumeration failure."""
+    def test_a_failed_GRAPH_DROP_keeps_the_org_row_as_the_retry_anchor(self, monkeypatch):
+        """The #926 anchor for the OTHER arm: the enumeration certified, so the
+        users were dropped, but a graph DROP then failed (auth, dead connection —
+        a real failure, not an absent graph). The control-plane rows must survive
+        so the next sweep retries: cascading them away would leave a live graph
+        nothing can name.
+
+        The ACL users already dropped are not re-created, which is why the re-run
+        converges rather than compounding — `ACL DELUSER` on an absent user is a
+        0-reply no-op (`https://redis.io/docs/latest/commands/acl-deluser/`).
+        """
         from tortoise import hosted_api as ha
 
         def _boom(org_id, graph_name=None):
-            raise RuntimeError("graph enumeration failed for org o1: postgrest down")
+            raise RuntimeError("auth refused the drop")
 
-        monkeypatch.setattr(ha, "_drop_org_graphs_strict", _boom)
+        monkeypatch.setattr(ha, "_drop_org_graph_strict", _boom)
         rows = [{"id": "o1", "graph_name": "org_o1", "deleted_at": "2000-01-01T00:00:00+00:00",
                  "grace_hours": 0}]
         purged: list[str] = []
@@ -536,17 +629,20 @@ class TestDeprovisionOnDelete:
                     return rows
                 return []
 
+            def query_all(self, table, **kw):
+                return [{"id": "g_1", "namespace": "org_o1_g_1"}], True
+
         monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
                             lambda: True)
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
                             lambda: _CP())
-        monkeypatch.setattr(ha, "_drop_org_acl_users", lambda oid: None)
+        monkeypatch.setattr(ha, "_acl_user_drop_hook", lambda gid: None)
         monkeypatch.setattr("tortoise.supabase_control.purge_org_control_plane",
                             lambda cp, oid: purged.append(oid))
         ha._purge_deleted_orgs()
         assert purged == [], (
-            "the control-plane rows were deleted after a failed enumeration — "
-            "the custom graphs are now unrecoverable")
+            "the control-plane rows were deleted after a failed graph drop — the "
+            "graph is now unrecoverable and unnameable")
 
     def test_the_whole_org_is_ACTUALLY_GONE_from_a_live_store(self, monkeypatch):
         """THE FALSIFIER for the ordering rule — a live store, the real seam.

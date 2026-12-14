@@ -446,9 +446,15 @@ def test_open_default_strict_provision_503(acl_env, monkeypatch):
 
 
 def test_team_purge_drops_custom_graph_users(acl_env):
-    """Second-model S1 pin: _drop_team_acl_users enumerates the team's
-    custom graphs and drops their ACL users (team-delete purge path) — no
-    orphaned tenant users when a team is cascade-deleted."""
+    """Second-model S1 pin: the purge's ACL pass drops the `tenant_<gid>` user of
+    every custom graph the org minted (team-delete purge path) — no orphaned
+    tenant users when a team is cascade-deleted.
+
+    #13287: the pass no longer enumerates `public.graphs` itself. It drops the ids
+    from `hosted_api._org_graph_rows`, the SAME certified read the graph drop list
+    is built from, so the user list and the drop list cannot disagree. This drives
+    those two seams in sequence, exactly as `_purge_registry_org` does.
+    """
     ha, tid, gid = acl_env["ha"], acl_env["tid"], acl_env["gid"]
     acl.create_acl_user(gid, tid)
     g2 = acl_env["sdk"]._graph_create(tid, f"g2-{uuid.uuid4().hex[:8]}",
@@ -456,6 +462,7 @@ def test_team_purge_drops_custom_graph_users(acl_env):
     acl.create_acl_user(g2["graph_id"], tid)
     assert acl.acl_user_exists(gid)
     assert acl.acl_user_exists(g2["graph_id"])
-    ha._drop_org_acl_users(tid)
+    rows = ha._org_graph_rows(tid)
+    ha._drop_graph_acl_users([row_gid for row_gid, _ns in rows if row_gid])
     assert not acl.acl_user_exists(gid)
     assert not acl.acl_user_exists(g2["graph_id"])

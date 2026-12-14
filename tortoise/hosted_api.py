@@ -42392,7 +42392,96 @@ def _drop_org_graph_strict(org_id: str, graph_name: str | None = None) -> None:
     _drop_org_graph_impl(org_id, graph_name)
 
 
-def _org_graph_names(org_id: str, graph_name: str | None = None) -> list[str]:
+def _org_graph_rows(org_id: str) -> list[tuple[str | None, str | None]]:
+    """THE ONE enumeration of an org's graph rows — ``(id, namespace)`` pairs.
+
+    #13287. Two statements of the org purge read `public.graphs` before this:
+    the ACL pass took `id` (to drop `tenant_<gid>`) and `_org_graph_names` took
+    `namespace` (to build the drop list). Two walks over CHANGING state can
+    disagree, and the consequence was not symmetric: `query_all` RAISES on an
+    outage by contract (`supabase_control`: "Failures RAISE … an outage is not
+    an incomplete result"), so the ACL walk's `except` arm returned with
+    `ids == []` while the sibling walk — re-reading a moment later — certified,
+    and the purge then deleted EVERY graph and cascaded away the rows that named
+    its gids. Every `tenant_<gid>` credential of the org was orphaned, and after
+    `purge_org_control_plane` no resolver can derive those names: the erasure
+    neither fails nor can be repaired.
+
+    So there is ONE read, and BOTH consumers take their list from it:
+    :func:`_org_graph_names` the namespaces, :func:`_drop_graph_acl_users` the
+    ids. Nothing can disagree with anything, and a store that cannot certify
+    stops the purge instead of half-performing it (the #926 retry anchor —
+    `_purge_deleted_orgs_locked` wraps each org in its own try/except).
+
+    ⛔ BOTH COLUMNS, and the ID is the one the ACL username is keyed on
+    (`tenant_<gid>`, `acl_graph_users`), not a gid parsed back out of a
+    namespace. A stored namespace that embeds no id — or a different one — is a
+    control-plane defect (`graph_identity.accepts_as_namespace`), and deriving
+    the drop set from it would silently narrow the user list to the rows whose
+    names happen to parse. The ids are what was minted, so the ids are what is
+    dropped.
+
+    ⛔ A FAILURE TO ASK IS NOT AN ANSWER, and this is the one place that says so
+    for both consumers. Raising keeps the org row as the #926 retry anchor, and
+    the next sweep completes the erasure. `complete=False` is refused for the
+    same reason `_org_graph_names` has always refused it: a truncated page is a
+    SUBSET, and the rows it omits are exactly the ones nothing can name once
+    they are cascaded away.
+    """
+    try:
+        from tortoise.supabase_control import (
+            get_control_plane,
+            is_supabase_enabled,
+        )
+        if is_supabase_enabled():
+            # ⛔ `query_all`, not `query`: a single page is silently capped at
+            # the deployment's `max_rows` (1000) and cannot report its own
+            # truncation, so an org owning more graphs than one page —
+            # reachable: `max_graphs_per_team` is `null`, i.e. UNLIMITED, on pro
+            # and team, and ONLY those two (free/solo/anon cap at 1/2/1; #10743
+            # measures that table) — would lose the tail of BOTH its graphs and
+            # its live credentials. The cursor column must ride in `select`.
+            rows, complete = get_control_plane().query_all(
+                "graphs", select=["id", "namespace"],
+                filters=[("org_id", "eq", org_id)], cursor="id",
+            )
+        else:
+            rows = [tuple(r) for r in _make_sdk(namespace="registry")
+                    ._get_registry().query(
+                        "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.namespace",
+                        params={"tid": org_id},
+                    ).result_set]
+            complete = True
+    except Exception as e:
+        # ⛔ Degrading to "the derived names only" would commit an erasure that
+        # leaves every custom `org_{org_id}_{gid}` graph resident with its
+        # control-plane row gone — unnameable, unreapable, permanent — while
+        # every `tenant_<gid>` user of the org stays behind. Raising keeps the
+        # org row as the #926 retry anchor, which is the whole point of it.
+        raise RuntimeError(
+            f"graph enumeration failed for org {org_id}: {e} — refusing to "
+            f"deprovision a SUBSET of the org's graphs (the custom "
+            f"`org_{{id}}_{{gid}}` namespaces exist nowhere once the org rows "
+            f"are deleted); the org row stays so the next sweep retries"
+        ) from e
+    if not complete:
+        raise RuntimeError(
+            f"the graphs walk for org {org_id} could not be certified "
+            f"complete — a truncated page would silently omit custom "
+            f"graphs from the deprovision list")
+    out: list[tuple[str | None, str | None]] = []
+    for r in rows:
+        if isinstance(r, dict):
+            out.append((r.get("id"), r.get("namespace")))
+        else:
+            out.append((r[0] if len(r) > 0 else None,
+                        r[1] if len(r) > 1 else None))
+    return out
+
+
+def _org_graph_names(org_id: str, graph_name: str | None = None, *,
+                     rows: list[tuple[str | None, str | None]] | None = None,
+                     ) -> list[str]:
     """EVERY data-plane graph name this org owns — the deprovision list (#13205).
 
     Why this exists. An org's data plane is not one graph. The default graph is
@@ -42444,6 +42533,16 @@ def _org_graph_names(org_id: str, graph_name: str | None = None) -> list[str]:
     `record_projection` states about a failed cutover probe: a failure to ask is
     not an answer.
 
+    ⛔ THE READ IS SHARED, NOT REPEATED (#13287). The enumeration itself lives in
+    :func:`_org_graph_rows`, which the purge calls ONCE and hands to both this
+    function (``rows=``) and :func:`_drop_graph_acl_users`. It used to be two
+    independent walks with two failure arms, and the ACL one was fail-open: a
+    raised walk there returned with nothing while the sibling certified a moment
+    later, so the purge deleted every graph and cascaded the rows that named them
+    while dropping no `tenant_<gid>` user. One read, one failure arm, no
+    divergence — and a store that cannot certify now stops the purge instead of
+    half-performing it.
+
     ⚠️ Residual, stated rather than hidden: the bind still TRANSIENTLY
     materialises ``org_{org_id}`` on a legacy org whose only other graph is
     ``team_{org_id}`` — the empty graph is created by the first iteration's bind
@@ -42457,53 +42556,11 @@ def _org_graph_names(org_id: str, graph_name: str | None = None) -> list[str]:
     if graph_name:
         own_defaults.add(str(graph_name))
     bind_target = canonical_org_graph_name(org_id)
+    if rows is None:
+        rows = _org_graph_rows(org_id)
     candidates: list[str] = [str(graph_name)] if graph_name else []
     candidates.append(f"team_{org_id}")  # pre-#3543 spelling; no migration rewrote it
-    try:
-        from tortoise.supabase_control import (
-            get_control_plane,
-            is_supabase_enabled,
-        )
-        if is_supabase_enabled():
-            # ⛔ `query_all`, not `query` (review round 6). A single page is
-            # silently capped at the deployment's `max_rows` (1000) and cannot
-            # report its own truncation, so an org owning more graphs than one
-            # page — which is reachable: `max_graphs_per_team` is `null`, i.e.
-            # UNLIMITED, on pro and team, and ONLY those two (free/solo/anon
-            # cap at 1/2/1; #10743 measures that table) — would have its tail
-            # of custom graphs dropped from the
-            # deprovision list, and `purge_org_control_plane` would then delete
-            # the rows that named them: unnameable, unreapable, permanently
-            # resident. Exactly the partial erasure this function's raise exists
-            # to prevent. The cursor column must ride in `select`.
-            rows, complete = get_control_plane().query_all(
-                "graphs", select=["id", "namespace"],
-                filters=[("org_id", "eq", org_id)], cursor="id",
-            )
-            if not complete:
-                raise RuntimeError(
-                    f"the graphs walk for org {org_id} could not be certified "
-                    f"complete — a truncated page would silently omit custom "
-                    f"graphs from the deprovision list")
-            candidates += [r.get("namespace") for r in rows]
-        else:
-            nodes = _make_sdk(namespace="registry")._get_registry().query(
-                "MATCH (g:Graph {org_id:$tid}) RETURN g.namespace",
-                params={"tid": org_id},
-            ).result_set
-            candidates += [r[0] for r in nodes]
-    except Exception as e:
-        # ⛔ A FAILURE TO ASK IS NOT AN ANSWER (review round 4, P1). Degrading to
-        # "the derived names only" would commit an erasure that leaves every
-        # custom `org_{org_id}_{gid}` graph resident with its control-plane row
-        # gone — unnameable, unreapable, permanent. Raising keeps the org row as
-        # the #926 retry anchor, which is the whole point of that anchor.
-        raise RuntimeError(
-            f"graph enumeration failed for org {org_id}: {e} — refusing to "
-            f"deprovision a SUBSET of the org's graphs (the custom "
-            f"`org_{{id}}_{{gid}}` namespaces exist nowhere once the org rows "
-            f"are deleted); the org row stays so the next sweep retries"
-        ) from e
+    candidates += [namespace for _gid, namespace in rows]
     out: list[str] = []
     for name in candidates:
         if not name or not isinstance(name, str):
@@ -42518,7 +42575,8 @@ def _org_graph_names(org_id: str, graph_name: str | None = None) -> list[str]:
     return out
 
 
-def _drop_org_graphs_strict(org_id: str, graph_name: str | None = None) -> list[str]:
+def _drop_org_graphs_strict(org_id: str, graph_name: str | None = None, *,
+                           names: list[str] | None = None) -> list[str]:
     """STRICT drop of every graph this org owns — the deprovision seam (#13205).
 
     Same retry-anchor contract as :func:`_drop_org_graph_strict`, widened from
@@ -42535,8 +42593,14 @@ def _drop_org_graphs_strict(org_id: str, graph_name: str | None = None) -> list[
 
     ⛔ The list's LAST name is the one the drop seam BINDS, which is why the
     canonical name is ordered last — see :func:`_org_graph_names`.
+
+    ``names=`` (#13287) lets the org purge hand in the list built from the ONE
+    enumeration it already made, so the ACL pass and the drop list cannot come
+    from two different reads. Omitting it keeps the historical behaviour: ask
+    :func:`_org_graph_names`, which does its own (certified) read.
     """
-    names = _org_graph_names(org_id, graph_name)
+    if names is None:
+        names = _org_graph_names(org_id, graph_name)
     for name in names:
         _drop_org_graph_strict(org_id, name)
     return names
@@ -42570,122 +42634,35 @@ def _drop_org_graph_impl(org_id: str, graph_name: str | None = None) -> None:
             raise
 
 
-def _drop_org_acl_users(org_id: str) -> None:
-    """C4 (#2113, second-model S1): an org-delete purge must drop the ACL
-    users of EVERY custom graph the org minted (the per-graph tenant users
-    are GLOBAL FalkorDB state — leaving them orphans the live credentials
-    forever). Registry: enumerate Graph nodes by org_id (incl. the default
-    node's gid — its drop hook is a harmless no-op, the default graph has
-    no ACL user). Supabase: the graphs table holds custom rows only.
-    Best-effort per graph (a committed purge never fails on a drop).
+def _drop_graph_acl_users(graph_ids: list[str]) -> None:
+    """C4 (#2113): drop one `tenant_<gid>` ACL user per graph id — no enumeration.
 
-    ⛔ THE ENUMERATION MUST BE COMPLETE, and it was ONE page (#13205 review
-    round 7). `_org_graph_names` refuses a subset of this same table one
-    function up, but this SECOND read was still a single `cp.query` — capped at
-    the deployment's `max_rows` with no truncation signal. An org past one page
-    (reachable: `max_graphs_per_team` is `null` — unlimited — on pro and team,
-    and only on those two tiers; free/solo/anon cap at 1/2/1, which is what
-    #10743 measures) then lost the TAIL of its graphs' `tenant_<gid>` users,
-    while `_drop_org_graphs_strict` deleted those graphs and
-    `purge_org_control_plane` cascaded away the rows that carried the gids: orphaned GLOBAL credentials nothing can name or reap — what this
-    docstring calls orphaning "the live credentials forever". So the read is a
-    certified `query_all` walk (cursor `id`, which must ride in `select`).
+    The ids come from :func:`_org_graph_rows`, the SAME certified read the graph
+    drop list is built from (#13287), so the user list and the drop list cannot
+    disagree about which graphs the org owns.
 
-    ⛔ AN UNCERTIFIED WALK IS NOT PROMOTED TO A FAILURE HERE. This function has
-    carried the policy "Best-effort per graph (a committed purge never fails on
-    a drop)" since C4 landed it (`e2131c6847`, PR #2220) — it is a REVIEW
-    FINDING RECORDED IN THIS DOCSTRING, not an issue-level decision: it is not
-    stated on #2113 or in the C4 plan, so cite THE COMMIT when this policy is
-    argued, and do not claim an issue said it. Its job is to drop users, not to
-    adjudicate the purge. The ONE site that reaches this read (the supabase lane
-    of `_purge_deleted_orgs_locked`) calls `_drop_org_graphs_strict` immediately
-    after, whose `_org_graph_names` walk certifies the SAME table with the SAME
-    filter, cursor and page bounds and RAISES when it cannot — so when the two
-    walks refuse TOGETHER, the graph drops and the row cascade never run and the
-    org row stays as the #926 retry anchor.
+    ⛔ THIS FUNCTION DOES NOT READ ANYTHING, AND THAT IS THE FIX. It used to
+    enumerate `public.graphs` itself and, on failure, log "best-effort" and
+    RETURN — a fail-open: the caller then dropped every graph and cascaded away
+    the rows that named the gids, orphaning every `tenant_<gid>` credential of
+    the org with nothing left able to derive its name. A failed ENUMERATION is
+    not a failed DROP, and only the second one is best-effort; the read now
+    raises in :func:`_org_graph_rows` and the org row survives as the #926
+    retry anchor.
 
-    ⛔ THEY ARE TWO INDEPENDENT WALKS OVER CHANGING STATE, so "refuse together"
-    is not a guarantee: a transient anomaly the client detects (a page that is
-    not strictly ascending, or a filter the server did not apply — both of which
-    make `query_all` refuse to certify) can leave `complete=False` HERE while the
-    sibling, re-reading a moment later, certifies. That purge DOES drop graphs
-    whose gids were never enumerated, and the credential is orphaned with no #926
-    retry — the residual #13287 owns. This warning therefore does not claim the
-    tail is safe; it announces the bound so the credential can be found and
-    dropped by hand, which is the one thing silence would prevent.
-
-    ⛔ THE SAME DIVERGENCE EXISTS WITHOUT `complete=False` AT ALL, and it is the
-    WORSE arm — do not read the paragraph above as the whole residual.
-    `query_all` RAISES on an outage by contract (`supabase_control.query_all`:
-    "Failures RAISE … an outage is not an incomplete result"), so an ordinary
-    5xx or timeout on this ONE request takes the `except` below, which logs
-    "enumeration failed (best-effort)" and RETURNS — with `ids == []`, before the
-    `LOWER BOUND` warning can fire. The sibling walk one statement later can
-    still certify on its own retry, and then `_drop_org_graphs_strict` deletes
-    EVERY graph and `purge_org_control_plane` cascades the rows away: every
-    `tenant_<gid>` credential of the org is orphaned. The only announcement is
-    that arm's own hedge that they "may be orphaned" — emitted before it can
-    know whether the sibling will certify — so nothing announces the LOSS once
-    it has happened.
-    Same #13287, and WORSE than the partial case rather than "ten times" it: the
-    partial arm loses only the rows past one page (`PAGE_READ_SIZE` = 1000 — so
-    ZERO for an org within a page, and a fraction that GROWS TOWARD THE WHOLE SET
-    as the org grows, since it is `1 - 1000/N`), while this arm loses the whole
-    set at every size — and it is the likelier trigger, an ordinary 5xx rather
-    than a store anomaly. One enumeration (deriving the gids
-    from the certified namespace list) closes both arms; until then the `except`
-    arm is a fail-open and is recorded as such.
+    ⛔ WHAT REMAINS BEST-EFFORT IS THE DROP, and that is the policy C4 recorded
+    in `e2131c6847` ("Best-effort per graph (a committed purge never fails on a
+    drop)") — a REVIEW FINDING IN THE COMMIT, not a decision stated on #2113.
+    It is also safe: Redis documents that `ACL DELUSER` ignores a username that
+    does not exist and reports 0 with no error
+    (`https://redis.io/docs/latest/commands/acl-deluser/`), so a re-run after a
+    partial purge converges instead of failing on an already-dropped user.
     """
-    from tortoise.supabase_control import (
-        get_control_plane,
-        is_supabase_enabled,
-    )
-    complete = True
-    ids: list = []
-    try:
-        if is_supabase_enabled():
-            # The same bare `query_all` the sibling `_org_graph_names` uses —
-            # deliberately NOT a `getattr` fallback: two reads of this table in
-            # one purge must have one shape, or a seam that lacks the walk gets a
-            # FALSE "lower bound" here and a refusing raise one call later.
-            rows, complete = get_control_plane().query_all(
-                "graphs", select=["id"],
-                filters=[("org_id", "eq", org_id)], cursor="id",
-            )
-            ids = [r["id"] for r in rows]
-        else:
-            rows = _make_sdk(namespace="registry")._get_registry().query(
-                "MATCH (g:Graph {org_id:$tid}) RETURN g.id",
-                params={"tid": org_id},
-            ).result_set
-            ids = [r[0] for r in rows]
-    except Exception as e:
-        # ⛔ A fail-open arm, recorded above and owned by #13287: this RETURN
-        # does not stop the caller, which drops every graph and cascades the rows
-        # naming them while NO `tenant_<gid>` user was dropped. Nag loudly enough
-        # that the operator can act, since this arm emits no `LOWER BOUND` above.
-        _logger.warning(
-            "team ACL-user enumeration failed for %s (best-effort): %s — the "
-            "graph drops that follow are NOT blocked, so this org's `tenant_*` "
-            "ACL users may be orphaned; check them by hand (#13287)",
-            org_id, e)
-        return
-    if not complete:
-        # Not fatal — the policy this docstring records (`e2131c6847`) — and not
-        # silent, which is the failure mode.
-        _logger.warning(
-            "team ACL-user enumeration for %s is a LOWER BOUND (%d gid(s), walk "
-            "UNCERTIFIED): only the enumerated graphs' `tenant_<gid>` users are "
-            "dropped here. `_org_graph_names` walks the same table with the same "
-            "bounds and refuses this purge on the same condition, so this stays "
-            "best-effort (the `e2131c6847` policy) — but that is a SECOND walk, "
-            "not a derivation, "
-            "so a transient anomaly visible only here still orphans credentials "
-            "(#13287): check this org's `tenant_*` users by hand",
-            org_id, len(ids))
-    for gid in ids:
+    for graph_id in graph_ids:
+        if not graph_id or not isinstance(graph_id, str):
+            continue  # an id-less row names no user (the graph drop list decides it)
         try:  # noqa: SIM105
-            _acl_user_drop_hook(gid)
+            _acl_user_drop_hook(graph_id)
         except Exception:
             pass
 
@@ -42697,11 +42674,19 @@ def _purge_registry_org(sdk, org_id: str, graph_name: str | None = None) -> None
     nodes go — the registry ``Graph`` nodes are where the custom graphs'
     namespaces live, so a drop list built after the ``DETACH DELETE`` would be
     the default graph alone and the custom ones would leak.
+
+    #13287: ONE enumeration feeds both the ``tenant_<gid>`` user drops (the row
+    ids) and the graph drop list (the namespaces), so a store fault raises
+    BEFORE anything is dropped and the org node survives as the #926 retry
+    anchor. The ACL pass used to enumerate separately and return on failure,
+    after which this lane dropped the graphs and cascade-deleted the nodes that
+    named their gids: orphaned credentials, no retry.
     """
     # C4 (#2113): drop the custom graphs' ACL users BEFORE the nodes go
-    # (the enumeration reads the nodes).
-    _drop_org_acl_users(org_id)
-    graph_names = _org_graph_names(org_id, graph_name)
+    # (the enumeration reads the nodes). #13287: that enumeration is THIS one.
+    rows = _org_graph_rows(org_id)
+    graph_names = _org_graph_names(org_id, graph_name, rows=rows)
+    _drop_graph_acl_users([gid for gid, _ns in rows if gid])
     reg = sdk._get_registry()
     reg.query(
         "MATCH (m:Membership {org_id:$tid}) DETACH DELETE m",
@@ -42910,8 +42895,22 @@ def _purge_deleted_orgs_locked() -> None:
                         # default name alone left every custom
                         # `org_{org_id}_{gid}` graph on the instance after the
                         # row was gone, permanently.
-                        _drop_org_acl_users(org_id)
-                        _drop_org_graphs_strict(org_id, row.get("graph_name"))
+                        # ⛔ #13287: ONE enumeration, taken HERE, and both
+                        # consumers read it. A store fault now raises before a
+                        # single drop or cascade, so the org row below stays as
+                        # the #926 retry anchor. The ACL pass used to enumerate
+                        # on its own and RETURN on failure — this lane then
+                        # dropped every graph and `purge_org_control_plane`
+                        # cascaded away the rows naming their gids: every
+                        # `tenant_<gid>` credential of the org orphaned, with no
+                        # resolver left to name them and no retry.
+                        rows = _org_graph_rows(org_id)
+                        names = _org_graph_names(org_id, row.get("graph_name"),
+                                                 rows=rows)
+                        _drop_graph_acl_users(
+                            [gid for gid, _ns in rows if gid])
+                        _drop_org_graphs_strict(org_id, row.get("graph_name"),
+                                                names=names)
                     purge_org_control_plane(cp, org_id)
                     _audit_logger.append(
                         org_id, None, "team_delete_purged",
