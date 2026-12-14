@@ -2724,30 +2724,50 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
                     skip: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Project a record row's columns + `props` tail into graph properties.
 
-    FIVE destinations, and no sixth. The first three were the contract before
-    §9.1/D1; the fourth is #10853's declared NARROWING and the fifth is
-    #10394's declared NON-PROJECTABILITY. Both of the last two are destinations
-    rather than absences ON PURPOSE — a name either one refuses must be nameable
-    here, or the next reader takes "no further destination" as proof that a
-    property cannot be lost on this door:
+    SEVEN destinations, and no eighth. The first three were the contract before
+    §9.1/D1; the fourth is #10853's declared NARROWING, the fifth is #10394's
+    declared NON-PROJECTABILITY, and the sixth and seventh are #16197's
+    upgrade-window pair. Every one of the last four is a destination rather than
+    an absence ON PURPOSE — a name any of them refuses must be nameable here, or
+    the next reader takes "no further destination" as proof that a property
+    cannot be lost on this door:
 
     * a column the placement table spells → that property, under its name —
       **unless** the row is an EPISODIC Source and the column is in
       :data:`_EPISODIC_SOURCE_PROSE_COLUMNS`, which is the fourth destination
       below (`episodic_source_declined_properties()` is its declared set);
+    * a column the PACKAGED placement table PREDATES but the database already
+      serves — the SKOS type IDs of #16197 (sixth destination) → its canonical
+      property, from :data:`_SKOS_TYPE_COLUMNS`. This is a NARROWING and not a
+      widening: the mapping is declared per OWNING table, so a type ID on a
+      table that has no such column still reaches the raise below;
     * a column the schema REFUSES (the EP carve-out, the projection caches) →
       dropped, by name — never stored as authority (S3's contract clause);
+    * a MIGRATION-ONLY or MIXED-WRITER SKOS provenance column of #16197 (seventh
+      destination) → dropped, by name and per OWNING table, from
+      :data:`_SKOS_PROVENANCE`: `_skos_old_kind` / `_skos_old_genre` are the
+      backfill's snapshots and `_skos_kind_auto` / `_skos_genre_auto` are the
+      inference flags the mixed-version writer hands off. Postgres owns all four,
+      none may reach a node, and a table that does not OWN one still reaches the
+      raise below — which is why the column door reads `_SKOS_PROVENANCE`
+      (per-table) while only the open-set tail reads :data:`SKOS_PRIVATE_PROPS`
+      (the union, because a tail key has no owning table; `_skos_inferred` is
+      there with no column at all). `SKOS_PRIVATE_PROPS` is also subtracted from
+      the GENERATED branch below, so a globally listed writer flag cannot
+      authorise a wrong-table column by joining that set;
     * a column `CACHE_FORBIDDEN_COLUMNS` names → dropped, by name, and for the
       OPPOSITE reason to the line above: it IS authority in the record and the
       cache is the one place it must not land (§9.1/D1, `#10394` door 2);
     * the `props` tail → the open-set surface, unmapped. ⚠️ It is not written
       "verbatim" any more, and the order matters: the tail is seeded **first**
       and a column value **overwrites** it (the row-ordering collision resolved
-      once — see the seed comment below). TWO name sets are filtered out of that
-      seed: for an EPISODIC Source the declined names, in both spellings, and
-      the not-projectable set in every spelling the placement table declares
-      (#10394 — the tail is an open set keyed by GRAPH names, so a column-name
-      deny alone would leave the back door open);
+      once — see the seed comment below). `tail_denied` filters that seed: the
+      not-projectable set in every spelling the placement table declares (#10394
+      — the tail is an open set keyed by GRAPH names, so a column-name deny alone
+      would leave the back door open), :data:`SKOS_PRIVATE_PROPS` (label-
+      independent for the reason above), and the caller's own `skip`. An EPISODIC
+      Source's declined names are popped immediately after the seed, before the
+      column loop, so they too never reach the node;
     * an EPISODIC Source's §9.1/D1 turn prose (`summary`, `_search_text` /
       `_searchText`) → **declined**, whatever build wrote the row, from the
       column door AND from the tail door;
