@@ -1446,60 +1446,60 @@ def test_a_deliberate_window_shift_rewrite_keeps_no_orphan(tmp_path):
         "a deliberate rewrite of a complete parsed log must not litter an orphan")
 
 
-def test_prune_and_the_saturation_predicate_agree_on_the_kept_orphan(tmp_path):
-    """The orphan of the session being written is USAGE, never CREDIT.
+def test_prune_and_the_saturation_predicate_agree_on_the_pending_orphan(tmp_path):
+    """The orphan this write is ABOUT to link is USAGE, never CREDIT.
 
-    `prune_spool(keep_session_id=S)` refuses to reclaim S's orphan; if the
-    saturation predicate still credited it, the write would be admitted over a
-    ceiling the prune cannot relieve (#14370 P1: six rewrites grew the spool to
-    7372 bytes past a 1674-byte ceiling with six orphans and no record). Both
-    must agree on the same hand-built state.
+    Admission counts `pending_orphan_bytes` in the total and never credits it,
+    and the same write's `prune_spool(keep_orphan=…)` refuses to reap that exact
+    path. On a hand-built state the two must agree: every EXISTING orphan is
+    credited because the prune can reap it, and the pending one is not.
 
-    MUTATION THAT REDS THIS: credit every orphan in `_saturated_for_metas`
-    regardless of `keep_session_id` -> the predicate answers False where the
-    prune refuses to make room.
+    MUTATION THAT REDS THIS: credit `pending_orphan_bytes` too (the #14370 P1
+    split, re-created) -> the predicate answers False where the prune refuses to
+    make room.
     """
     entries = _entries(tmp_path)
     entries.mkdir(parents=True, exist_ok=True)
     log = _log_path(tmp_path, "sess-own")
     own = log.with_name(log.name + ".orphan")
-    own.write_bytes(b"o" * 500)
-    bounds = Bounds(max_entries=1000, max_total_bytes=400, max_entry_bytes=1 << 20)
+    own.write_bytes(b"o" * 300)
+    bounds = Bounds(max_entries=1000, max_total_bytes=200, max_entry_bytes=1 << 20)
 
-    assert spool_saturated(tmp_path, bounds, keep_session_id="sess-own") is True, (
-        "the kept orphan is counted in total and cannot be credited")
-    assert prune_spool(tmp_path, keep_session_id="sess-own", bounds=bounds) == []
-    assert own.exists(), "the prune keeps the orphan of the session being written"
-
-    # Without the keep witness the same orphan IS reclaimable room, so the
-    # predicate admits and prune is entitled to reap it.
     assert spool_saturated(tmp_path, bounds) is False
-    out = prune_spool(tmp_path, None, bounds)
-    assert not own.exists(), "an unkept orphan is reaped under the byte ceiling"
-    assert [d["session_id"] for d in out] == [f"orphan:{own.name}"]
+    assert spool_saturated(tmp_path, bounds, pending_orphan_bytes=300) is True, (
+        "the pending orphan is counted in total and cannot be credited")
+    assert prune_spool(tmp_path, keep_session_id="sess-own", bounds=bounds,
+                       keep_orphan=own) == []
+    assert own.exists(), "the orphan this write just linked is kept"
 
 
-def test_prune_reaps_another_sessions_orphan_while_keeping_the_written_one(tmp_path):
-    """The keep witness is PER SESSION, not 'keep every orphan'.
+def test_an_older_orphan_of_the_same_session_is_reclaimable_next_write(tmp_path):
+    """#14374 review P2 — the keep witness is the CURRENT orphan, not a session.
 
-    MUTATION THAT REDS THIS: skip ALL orphans in the prune whenever
-    `keep_session_id` is set -> `other` is never reaped.
+    Keeping EVERY orphan of a session made its own `.orphan` un-reclaimable by
+    any later write of that session (prune's only production caller always
+    passes the session being written), so the session's captures stayed refused
+    `spool_saturated` forever. Older orphans of the same session are evictable;
+    the orphan this write just linked is the one kept.
+
+    MUTATION THAT REDS THIS: skip all orphans of `keep_session_id` -> `old`
+    survives and the spool stays over its ceiling.
     """
     entries = _entries(tmp_path)
     entries.mkdir(parents=True, exist_ok=True)
-    own_log = _log_path(tmp_path, "sess-own")
-    other_log = _log_path(tmp_path, "sess-other")
-    own = own_log.with_name(own_log.name + ".orphan")
-    other = other_log.with_name(other_log.name + ".orphan")
-    own.write_bytes(b"o" * 500)
-    other.write_bytes(b"x" * 500)
-    bounds = Bounds(max_entries=1000, max_total_bytes=800, max_entry_bytes=1 << 20)
+    log = _log_path(tmp_path, "sess-own")
+    old = log.with_name(log.name + ".orphan")
+    current = log.with_name(log.name + ".orphan2")
+    old.write_bytes(b"o" * 500)
+    current.write_bytes(b"n" * 100)
+    bounds = Bounds(max_entries=1000, max_total_bytes=550, max_entry_bytes=1 << 20)
 
-    out = prune_spool(tmp_path, keep_session_id="sess-own", bounds=bounds)
+    out = prune_spool(tmp_path, keep_session_id="sess-own", bounds=bounds,
+                      keep_orphan=current)
 
-    assert own.exists(), "the session being written keeps its orphan"
-    assert not other.exists(), "another session's orphan is still evictable"
-    assert [d["session_id"] for d in out] == [f"orphan:{other.name}"]
+    assert current.exists(), "the orphan THIS write linked is kept"
+    assert not old.exists(), "an OLDER orphan of the same session is reclaimable"
+    assert [d["session_id"] for d in out] == [f"orphan:{old.name}"]
 
 
 def test_quarantine_log_never_unlinks_a_log_that_landed_after_the_link(tmp_path, monkeypatch):

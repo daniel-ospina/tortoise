@@ -10792,53 +10792,53 @@ test("#14374: a deliberate window-shift rewrite keeps no orphan", () => {
   );
 });
 
-test("#14374: prune and spoolSaturated agree on the kept orphan", () => {
-  // The orphan of the session being written is USAGE, never CREDIT: the prune
-  // keeps it, so the predicate must not count it as reclaimable room.
+test("#14374: prune and spoolSaturated agree on the pending orphan", () => {
+  // The orphan this write is ABOUT to link is USAGE, never CREDIT: admission
+  // counts `pendingOrphanBytes` in total and never credits it, and the same
+  // write's `pruneSpool(keepOrphan=…)` refuses to reap that exact path. Every
+  // EXISTING orphan is credited because the prune can reap it. Mirrors the
+  // Python pin `test_prune_and_the_saturation_predicate_agree_on_the_pending_orphan`.
   //
-  // MUTATION THAT REDS THIS: credit every orphan in `saturatedForMetas`
-  // regardless of `keepSessionId` -> the predicate answers false where the
-  // prune refuses to make room.
+  // MUTATION THAT REDS THIS: credit `pendingOrphanBytes` too -> the predicate
+  // answers false where the prune refuses to make room.
   const spool = tmpSpool();
   const dir = join(spool, "entries");
   mkdirSync(dir, { recursive: true });
   const own = join(dir, `${entryKey("sess-own")}.turns.jsonl.orphan`);
-  writeFileSync(own, "o".repeat(500));
-  const bounds = { maxEntries: 1000, maxTotalBytes: 400, maxEntryBytes: 1 << 20 };
-
-  assert.equal(
-    spoolSaturated(spool, bounds, { keepSessionId: "sess-own" }),
-    true,
-    "the kept orphan is counted in total and cannot be credited",
-  );
-  assert.deepEqual(pruneSpool(spool, "sess-own", bounds), []);
-  assert.equal(existsSync(own), true, "the prune keeps the orphan of the session being written");
+  writeFileSync(own, "o".repeat(300));
+  const bounds = { maxEntries: 1000, maxTotalBytes: 200, maxEntryBytes: 1 << 20 };
 
   assert.equal(spoolSaturated(spool, bounds), false);
-  const out = pruneSpool(spool, undefined, bounds);
-  assert.equal(existsSync(own), false, "an unkept orphan is reaped under the byte ceiling");
-  const name = own.slice(own.lastIndexOf("/") + 1);
-  assert.deepEqual(out.map((d) => d.session_id), [`orphan:${name}`]);
+  assert.equal(
+    spoolSaturated(spool, bounds, { pendingOrphanBytes: 300 }),
+    true,
+    "the pending orphan is counted in total and cannot be credited",
+  );
+  assert.deepEqual(pruneSpool(spool, "sess-own", bounds, own), []);
+  assert.equal(existsSync(own), true, "the orphan this write just linked is kept");
 });
 
-test("#14374: prune reaps another session's orphan while keeping the written one", () => {
-  // The keep witness is PER SESSION, not "keep every orphan".
+test("#14374: an older orphan of the same session is reclaimable on the next write", () => {
+  // #14374 review P2 — the keep witness is the CURRENT orphan, not a session.
+  // Skipping every orphan of `keepSessionId` made a session's own `.orphan`
+  // un-reclaimable forever (prune's only production caller always passes the
+  // session being written), so its captures stayed refused `spool_saturated`.
   //
-  // MUTATION THAT REDS THIS: skip ALL orphans whenever `keepSessionId` is set
-  // -> `other` is never reaped.
+  // MUTATION THAT REDS THIS: skip all orphans of `keepSessionId` -> `old`
+  // survives and the spool stays over its ceiling.
   const spool = tmpSpool();
   const dir = join(spool, "entries");
   mkdirSync(dir, { recursive: true });
-  const own = join(dir, `${entryKey("sess-own")}.turns.jsonl.orphan`);
-  const other = join(dir, `${entryKey("sess-other")}.turns.jsonl.orphan`);
-  writeFileSync(own, "o".repeat(500));
-  writeFileSync(other, "x".repeat(500));
-  const bounds = { maxEntries: 1000, maxTotalBytes: 800, maxEntryBytes: 1 << 20 };
+  const old = join(dir, `${entryKey("sess-own")}.turns.jsonl.orphan`);
+  const current = join(dir, `${entryKey("sess-own")}.turns.jsonl.orphan2`);
+  writeFileSync(old, "o".repeat(500));
+  writeFileSync(current, "n".repeat(100));
+  const bounds = { maxEntries: 1000, maxTotalBytes: 550, maxEntryBytes: 1 << 20 };
 
-  const out = pruneSpool(spool, "sess-own", bounds);
+  const out = pruneSpool(spool, "sess-own", bounds, current);
 
-  assert.equal(existsSync(own), true, "the session being written keeps its orphan");
-  assert.equal(existsSync(other), false, "another session's orphan is still evictable");
-  const name = other.slice(other.lastIndexOf("/") + 1);
+  assert.equal(existsSync(current), true, "the orphan THIS write linked is kept");
+  assert.equal(existsSync(old), false, "an OLDER orphan of the same session is reclaimable");
+  const name = old.slice(old.lastIndexOf("/") + 1);
   assert.deepEqual(out.map((d) => d.session_id), [`orphan:${name}`]);
 });

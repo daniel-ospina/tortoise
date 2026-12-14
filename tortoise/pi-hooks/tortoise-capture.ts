@@ -2646,15 +2646,6 @@ function linkLogOrphan(log: string): string | undefined {
   }
 }
 
-/** Whether `orphan` is the quarantined log of `sessionId` (an orphan's name is
- *  `<entry_key(sessionId)>.turns.jsonl.orphan[N]`). Used by BOTH the prune (kept)
- *  and the saturation predicate (not credited) so the two agree about the bytes
- *  a write may not reclaim (#14374). */
-function orphanBelongsTo(orphan: string, sessionId: string | undefined): boolean {
-  if (!sessionId) return false;
-  return basename(orphan).startsWith(`${entryKey(sessionId)}.turns.jsonl.orphan`);
-}
-
 /** Move a turn log ASIDE instead of unlinking it — kept FOR FORENSICS.
  *  Used when the META is corrupt and the transcript (which the corruption never
  *  touched, and which is the only copy) must survive (#7708). An empty/absent
@@ -3932,7 +3923,7 @@ export function writeSpoolEntry(
 
   // Post-write prune: keep the spool inside BOTH ceilings, oldest first. Never
   // evict the entry just written. Each eviction is recorded.
-  discards.push(...pruneSpool(dir, snapshot.sessionId, bounds));
+  discards.push(...pruneSpool(dir, snapshot.sessionId, bounds, orphanedLog));
   return { written: true, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
 }
 
@@ -3997,15 +3988,18 @@ export function pruneSpool(
   dir: string,
   keepSessionId: string | undefined,
   bounds: SpoolBounds = DEFAULT_BOUNDS,
+  keepOrphan?: string,
 ): DiscardRecord[] {
   const discards: DiscardRecord[] = [];
   const { metas, unreadable } = listSpoolEntries(dir);
   const orphans = orphanPaths(dir);
-  // The orphan of the session being WRITTEN is kept exactly like its entry: a
-  // rewrite just linked the old bytes there, and the prune on the same call
-  // must not reap what it preserved (#14374). Every other orphan stays
-  // evictable; the saturation predicate applies the SAME keep witness.
-  const evictableOrphans = orphans.filter((path) => !orphanBelongsTo(path, keepSessionId));
+  // The orphan THIS WRITE just linked (`keepOrphan`, by exact path) is kept:
+  // the prune on the same call must not reap the bytes it just preserved
+  // (#14374). Every OLDER orphan stays evictable — including another orphan of
+  // the same session — so a session can clear its own old orphans on its next
+  // write and the health line (which credits every existing orphan) agrees with
+  // the writer (#14374 review P2).
+  const evictableOrphans = orphans.filter((path) => keepOrphan === undefined || path !== keepOrphan);
   const ranked = metas
     .filter((m) => m.session_id !== keepSessionId)
     .map((m) => ({ meta: m, bytes: spoolEntryBytes(dir, m.session_id) }))
@@ -4206,7 +4200,6 @@ export function spoolSaturated(
     replacesSessionId?: string;
     addsEntry?: boolean;
     pendingOrphanBytes?: number;
-    keepSessionId?: string;
   } = {},
   opts: { repair?: boolean } = {},
 ): boolean {
@@ -4310,9 +4303,6 @@ export function admissionSaturated(
       replacesSessionId,
       addsEntry,
       pendingOrphanBytes,
-      // The prune runs with `keepSessionId=sessionId`, so the saturation
-      // predicate must refuse to credit that session's orphan too (#14374).
-      keepSessionId: sessionId,
     },
     { repair: false },
   );
@@ -4337,22 +4327,19 @@ function saturatedForMetas(
     replacesSessionId?: string;
     addsEntry?: boolean;
     pendingOrphanBytes?: number;
-    keepSessionId?: string;
   } = {},
   unreadableBytes = 0,
   unreadableCount = 0,
 ): boolean {
   // Bytes `pruneSpool` may reclaim WITHOUT spending an undelivered entry: the
-  // orphan class is byte-evictable only (see below) — EXCEPT the orphan of the
-  // session being written, which `pruneSpool(keepSessionId=…)` refuses to
-  // reclaim. Counting that one in the TOTAL and never in the CREDIT is what
-  // makes this predicate and the prune agree: a predicate that credits bytes the
-  // prune refuses would admit a write the prune cannot make room for (#14374).
+  // orphan class is byte-evictable only (see below). Every orphan that EXISTS
+  // is reclaimable credit — the one this write is ABOUT to create is
+  // `pendingOrphanBytes`, which is added to the total and NOT to the credit
+  // below, and which the write's own prune keeps by exact path. That is the
+  // agreement: this predicate never credits bytes the prune refuses (#14374).
   const orphans = orphanPaths(dir);
   const orphanTotalBytes = orphans.reduce((sum, path) => sum + fileSize(path), 0);
-  const reclaimableOrphanBytes = orphans
-    .filter((path) => !orphanBelongsTo(path, projection.keepSessionId))
-    .reduce((sum, path) => sum + fileSize(path), 0);
+  const reclaimableOrphanBytes = orphanTotalBytes;
   let total =
     metas.reduce((sum, m) => sum + spoolEntryBytes(dir, m.session_id), 0) +
     // #12483: a RETAINED-UNREADABLE entry occupies bytes and can never be

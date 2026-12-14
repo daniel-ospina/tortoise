@@ -2077,19 +2077,6 @@ def _link_log_orphan(log: Path) -> Path | None:
             return None
 
 
-def _orphan_belongs_to(orphan: Path, session_id: str | None) -> bool:
-    """Whether ``orphan`` is the quarantined log of ``session_id``.
-
-    An orphan's name is ``<entry_key(session_id)>.turns.jsonl.orphan[N]``, so
-    the stem before the suffix is the key the owning session's entry uses.
-    Used by BOTH the prune (kept) and the saturation predicate (not credited)
-    so the two agree about the bytes a write may not reclaim (#14374).
-    """
-    if not session_id:
-        return False
-    return orphan.name.startswith(f"{entry_key(session_id)}.turns.jsonl.orphan")
-
-
 def _quarantine_log(log: Path) -> Path | None:
     """Move a turn log ASIDE instead of unlinking it — kept FOR FORENSICS.
 
@@ -4012,7 +3999,8 @@ def write_spool_entry(
             "detail": f"{quarantine_desc}; {quarantine_note}",
         }, stamp=f"{quarantine_arm}-diverge:{snapshot.session_id}"))
 
-    discards.extend(prune_spool(root, snapshot.session_id, bounds))
+    discards.extend(prune_spool(root, snapshot.session_id, bounds,
+                                keep_orphan=orphaned_log))
     _sweep_stale_temp_files(root)
     return {"written": True, "bytes": _entry_bytes(root, snapshot.session_id), "discards": discards}
 
@@ -4158,7 +4146,6 @@ def spool_saturated(
     replaces_session_id: str | None = None,
     adds_entry: bool | None = None,
     pending_orphan_bytes: int = 0,
-    keep_session_id: str | None = None,
     repair: bool = True,
 ) -> bool:
     """Is the spool at a ceiling with NOTHING EVICTABLE left to reclaim?
@@ -4219,7 +4206,6 @@ def spool_saturated(
         replaces_session_id=replaces_session_id,
         adds_entry=adds_entry,
         pending_orphan_bytes=pending_orphan_bytes,
-        keep_session_id=keep_session_id,
         unreadable_bytes=_unreadable_entry_bytes(root, unreadable),
         # The COUNT population is filtered by what the scan left on disk; the BYTES
         # are not, because a stem whose meta is still present must still weigh.
@@ -4237,7 +4223,6 @@ def _saturated_for_metas(
     replaces_session_id: str | None = None,
     adds_entry: bool | None = None,
     pending_orphan_bytes: int = 0,
-    keep_session_id: str | None = None,
     unreadable_bytes: int = 0,
     unreadable_count: int = 0,
 ) -> bool:
@@ -4254,16 +4239,13 @@ def _saturated_for_metas(
     """
     orphans = _orphan_paths(root)
     # Bytes prune may reclaim WITHOUT spending an undelivered entry: the orphan
-    # class is byte-evictable only (see the docstring above) — EXCEPT the orphan
-    # of the session being written, which `prune_spool(keep_session_id=…)`
-    # refuses to reclaim. Counting that one in the TOTAL and never in the
-    # CREDIT is what makes this predicate and the prune agree: a predicate that
-    # credits bytes the prune refuses would admit a write the prune cannot make
-    # room for (#14374).
+    # class is byte-evictable only (see the docstring above). Every orphan that
+    # EXISTS is reclaimable credit — the one this write is ABOUT to create is
+    # `pending_orphan_bytes`, which is added to the total and NOT to the credit
+    # below, and which the write's own prune keeps by exact path. That is the
+    # agreement: this predicate never credits bytes the prune refuses (#14374).
     orphan_total_bytes = sum(_file_size(p) for p in orphans)
-    reclaimable_orphan_bytes = sum(
-        _file_size(p) for p in orphans
-        if not _orphan_belongs_to(p, keep_session_id))
+    reclaimable_orphan_bytes = orphan_total_bytes
     total = sum(_entry_bytes(root, m["session_id"]) for m in metas)
     # #12483: a RETAINED-UNREADABLE entry occupies bytes and can never be
     # evicted, so it is added to the total and NOT to the reclaimable credit
@@ -4372,7 +4354,6 @@ def _admission_saturated(
     replaces_session_id: str | None = None,
     adds_entry: bool | None = None,
     pending_orphan_bytes: int = 0,
-    keep_session_id: str | None = None,
 ) -> bool:
     """Is THIS write refused? The write path's entry point to ``spool_saturated``.
 
@@ -4437,16 +4418,15 @@ def _admission_saturated(
         replaces_session_id=replaces_session_id,
         adds_entry=adds_entry,
         pending_orphan_bytes=pending_orphan_bytes,
-        # The prune runs with `keep_session_id=session_id`, so the saturation
-        # predicate must refuse to credit that session's orphan too (#14374).
-        keep_session_id=keep_session_id if keep_session_id is not None else session_id,
         repair=False)
 
 
-def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAULT_BOUNDS) -> list[dict]:
+def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAULT_BOUNDS,
+                keep_orphan: Path | None = None) -> list[dict]:
     """Enforce COUNT and BYTE ceilings, evicting the SAFEST loss first.
 
-    Never evicts ``keep_session_id`` (the entry just written). One discard
+    Never evicts ``keep_session_id`` (the entry just written) or ``keep_orphan``
+    (the orphan this write just linked, by exact path). One discard
     record per eviction, naming the ceiling and which CLASS of loss it was.
 
     #6388: the spool is a DELIVERY QUEUE, not an age-ordered cache, so the two
@@ -4483,12 +4463,13 @@ def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAUL
     discards: list[dict] = []
     metas, _, unreadable = _scan_spool(root)
     orphans = _orphan_paths(root)
-    # The orphan of the session being WRITTEN is kept exactly like its entry: a
-    # rewrite just linked the old bytes there, and the prune on the same call
-    # must not reap what it preserved (#14374). Every other orphan stays
-    # evictable; the saturation predicate applies the SAME keep witness.
-    evictable_orphans = [p for p in orphans
-                         if not _orphan_belongs_to(p, keep_session_id)]
+    # The orphan THIS WRITE just linked (`keep_orphan`, by exact path) is kept:
+    # the prune on the same call must not reap the bytes it just preserved
+    # (#14374). Every OLDER orphan stays evictable — including another orphan
+    # of the same session — so a session can clear its own old orphans on its
+    # next write and the health line (which credits every existing orphan)
+    # agrees with the writer (#14374 review P2).
+    evictable_orphans = [p for p in orphans if keep_orphan is None or p != keep_orphan]
     ranked = sorted(
         (m for m in metas if m.get("session_id") != keep_session_id),
         key=lambda m: (0 if _entry_is_filed(m) else 1, *_age_key(m)),
