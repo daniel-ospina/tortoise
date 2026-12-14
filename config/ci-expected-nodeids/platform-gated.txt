@@ -47,21 +47,23 @@ tests/test_fork_safety_3845.py::test_without_the_fix_the_same_race_hangs_a_child
 # is documented "Only used for auto-generated IDs (not explicit ids=[...] or
 # pytest.param(id=...))".
 #
-# #10502: the reaper's decision-table pins. The file is registered in
-# tests/test_markers.py::PLATFORM_GATED_TESTS (THREE of its tests carry a
-# `sys.platform` skipif — two read `/proc/<pid>/comm` from a REAL child, and the
-# third needs a plain-ELF shell because `_argv0_stand_in_source()` accepts only
-# `b"\x7fELF"` candidates and macOS ships Mach-O), so the registry's runtime half
-# must observe it (#4215): the file is routed to
+# #10502/#16275: the reaper's decision-table and same-view proof pins. The file
+# is registered in tests/test_markers.py::PLATFORM_GATED_TESTS (SEVEN of its tests
+# carry a `sys.platform` skipif: the original real-child `/proc/<pid>/comm` and
+# plain-ELF-shell tests, plus the #16275 Linux `/proc` namespace/root/path-walk
+# fixtures and the caller-relative live-socket regression), so the registry's
+# runtime half must observe it (#4215): the file is routed to
 # the URI-unset carve-out lane (`config/ci-surfaces.yml:carve_out:`) and the
 # nodeids below are that lane's `--collect-only` for THIS file.
-# No `allow-skipped` budget: on the ubuntu runners all three gated tests RUN, so a
+# No `allow-skipped` budget: on the ubuntu runners all seven gated tests RUN, so a
 # skip here is a gate evasion and must red rather than be absorbed.
 # PROVENANCE: `pytest tests/test_reap_redislite_orphans.py --collect-only -q
 #   -m 'not track_b and not live and not integration'` (the carve-out job's own
-#   marker filter, .github/workflows/python-ci.yml) at this head; 59 nodeids.
+#   marker filter, .github/workflows/python-ci.yml) at this head; 68 nodeids.
 tests/test_reap_redislite_orphans.py::test_a_census_the_inventory_cannot_account_for_is_exit_3
 tests/test_reap_redislite_orphans.py::test_a_dry_run_never_signals
+tests/test_reap_redislite_orphans.py::test_a_link_inserted_between_decision_and_action_blocks_delivery
+tests/test_reap_redislite_orphans.py::test_a_live_peer_behind_a_caller_relative_path_is_kept_and_answers
 tests/test_reap_redislite_orphans.py::test_a_live_peers_young_server_is_kept
 tests/test_reap_redislite_orphans.py::test_a_measured_empty_host_is_still_exit_0
 tests/test_reap_redislite_orphans.py::test_a_non_utf8_process_name_cannot_kill_the_run
@@ -75,6 +77,7 @@ tests/test_reap_redislite_orphans.py::test_a_wrapper_execd_server_is_enumerated[
 tests/test_reap_redislite_orphans.py::test_a_wrapper_execd_server_is_enumerated[renamed-comm]
 tests/test_reap_redislite_orphans.py::test_a_wrapper_execd_server_is_enumerated[renamed-exe]
 tests/test_reap_redislite_orphans.py::test_a_wrapper_execd_server_is_enumerated[wrapper-comm]
+tests/test_reap_redislite_orphans.py::test_action_revalidation_retains_changed_proof_or_failed_delivery
 tests/test_reap_redislite_orphans.py::test_an_accounted_census_is_not_a_gap
 tests/test_reap_redislite_orphans.py::test_an_aged_server_is_reaped
 tests/test_reap_redislite_orphans.py::test_an_expression_valued_carve_out_is_admitted
@@ -83,14 +86,19 @@ tests/test_reap_redislite_orphans.py::test_an_unmeasurable_age_on_a_live_dir_is_
 tests/test_reap_redislite_orphans.py::test_an_unreadable_inventory_is_exit_2_not_a_silent_zero
 tests/test_reap_redislite_orphans.py::test_apply_signals_exactly_the_reapable_rows
 tests/test_reap_redislite_orphans.py::test_argv0_stand_in_selection_rejects_both_hazards
+tests/test_reap_redislite_orphans.py::test_cli_apply_reaps_only_proven_local_fixture_with_inert_sink
 tests/test_reap_redislite_orphans.py::test_every_cleaning_job_invokes_the_scoped_reaper
 tests/test_reap_redislite_orphans.py::test_every_embedded_leg_invokes_the_scoped_reaper[test-carve-out]
 tests/test_reap_redislite_orphans.py::test_every_embedded_leg_invokes_the_scoped_reaper[test-concurrency-falkor]
 tests/test_reap_redislite_orphans.py::test_every_embedded_leg_invokes_the_scoped_reaper[test-slow]
 tests/test_reap_redislite_orphans.py::test_every_embedded_leg_invokes_the_scoped_reaper[test]
 tests/test_reap_redislite_orphans.py::test_every_reaper_call_site_states_the_real_population
+tests/test_reap_redislite_orphans.py::test_fixture_and_platform_limitations_refuse_untrusted_or_unavailable_apply
+tests/test_reap_redislite_orphans.py::test_inventory_drops_evidence_when_generation_changes_mid_scan
+tests/test_reap_redislite_orphans.py::test_legitimate_same_view_reap_actions_use_descriptor_sink_selectively
 tests/test_reap_redislite_orphans.py::test_no_ci_step_duplicates_its_tempdir_cleanup
 tests/test_reap_redislite_orphans.py::test_no_ci_step_reaps_embedded_redis_by_process_name
+tests/test_reap_redislite_orphans.py::test_path_parser_and_component_walk_refuse_ambiguous_or_linked_paths
 tests/test_reap_redislite_orphans.py::test_socket_dir_from_argv_covers_every_emitter_shape[argv0-/tmp/tt_ab/tmpcd]
 tests/test_reap_redislite_orphans.py::test_socket_dir_from_argv_covers_every_emitter_shape[argv1-/tmp/tt_ab/tmpcd]
 tests/test_reap_redislite_orphans.py::test_socket_dir_from_argv_covers_every_emitter_shape[argv2-/tmp/tt_ab/tmpcd]
@@ -119,4 +127,5 @@ tests/test_reap_redislite_orphans.py::test_the_pre_fix_identity_filter_is_what_d
 tests/test_reap_redislite_orphans.py::test_the_ps_branch_identifies_by_comm_and_parses_every_shape
 tests/test_reap_redislite_orphans.py::test_the_seeded_wrapper_row_reaches_the_decision_table
 tests/test_reap_redislite_orphans.py::test_undeterminable_ownership_is_kept
+tests/test_reap_redislite_orphans.py::test_view_evidence_rejects_unproven_identity_mount_and_pid_mapping_cases
 

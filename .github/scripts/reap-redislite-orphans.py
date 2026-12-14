@@ -65,7 +65,38 @@ stated exclusion, the run says so and exits 3.
 
 ## What it does instead
 
-It kills a redislite server only when the server is provably nobody's:
+It kills a redislite server only when the server is provably nobody's, and only
+when the caller can prove it shares the candidate's filesystem view and that the
+proof still holds at the moment of action (#16275):
+
+- **Same-view proof first, ahead of BOTH arms.** For a live Linux candidate the
+  tool checks that /proc and the caller agree on the PID mapping (a single
+  `NStgid` equal to our PID and a matching `/proc/self` link, with no access to
+  PID 1 required), that the PID namespace, mount namespace and opened-root
+  device/inode/mount-ID tuples match the caller's (mount IDs parsed as one
+  well-formed positive integer from the opened handle's fdinfo), and that a
+  plain canonical absolute socket path resolves from the verified opened root
+  one component at a time without following any link (relative `openat` with
+  `O_NOFOLLOW`, final component with `O_PATH|O_NOFOLLOW`). Missing, unreadable,
+  ambiguous, mismatched or changing identity/view/path keeps the candidate.
+- **Only a definite ENOENT in a proven parent proves absence.** A missing config
+  parent alone never proves a missing socket, an ambiguous config+distinct-socket
+  combination or an unsupported/relative/dot/lossy path is kept, and a symlink
+  or magic link in any component (including caller-relative `/proc/self/...`)
+  is unprovable. The walk records the component/root evidence and is revalidated
+  before delivery, so a changed basename, replaced component, inserted link,
+  changed mount ID or changed process generation blocks the action.
+- **Descriptor-only delivery, revalidated from the kernel.** Eligibility is
+  re-established from a fresh kernel sample against a stable process descriptor
+  (`pidfd_open` or an opened `/proc/<pid>` directory): same start tick, PID
+  mapping, view, Redis identity, argv, full socket path and recomputed age. The
+  signal goes ONLY through the checked descriptor via `pidfd_send_signal` —
+  there is no numeric `os.kill` fallback — and the descriptor is always closed.
+  A failed or unsupported delivery never increments the reaped count and exits
+  nonzero; `--proc-json` is a dry-run fixture only and refuses `--apply`.
+
+Within that gate, it kills a redislite server only when the server is provably
+nobody's:
 
 1. **The socket directory is gone.** The instance can serve nothing, and a live
    suite's directory is never removed (the session teardown refuses while a
@@ -100,24 +131,30 @@ Usage:
     python3 .github/scripts/reap-redislite-orphans.py --max-age-minutes 95 --apply
 
 Exit codes: 0 = ran (dry or apply) — INCLUDING when it MEASURED the host and
-found no litter; 2 = something this tool was told to read could not be read
-(`--proc-json`, or the process inventory itself: neither `/proc` nor `ps`
-answered — `ps` missing AND `ps` exiting non-zero are the same fact — so NOTHING
-was measured and nothing was reaped); 3 = the census and the inventory disagree:
+found no litter; 1 = apply could not deliver a signal (unsupported action
+mechanism, failed descriptor delivery or platform limitation), so the run is
+NOT reported as a successful cleanup; 2 = something this tool was told to read
+could not be read (`--proc-json`, or the process inventory itself: neither
+`/proc` nor `ps` answered — `ps` missing AND `ps` exiting non-zero are the same
+fact — so NOTHING was measured and nothing was reaped), or `--proc-json --apply`
+was refused before any action; 3 = the census and the inventory disagree:
 processes are NAMED `redis-server` by the kernel but were neither enumerated as
 candidates nor excluded with a stated reason, so this run did not see the
 population it reported on. Exit 3 is the #10502 signal — a parse/filter gap must
 never read as a measured zero. Every other unmeasurable case is per-row and
-KEEPS its process with a printed reason, which is still exit 0.
+KEEPS its process with a printed reason.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
 import json
 import os
 import re
 import signal
+import stat
 import sys
 from typing import NamedTuple
 
@@ -293,32 +330,47 @@ def _read_proc_uptime() -> float | None:
         return None
 
 
-def _age_from_proc(pid: int) -> float | None:
-    """Seconds since the process started, from /proc/<pid>/stat field 22."""
-    uptime = _read_proc_uptime()
-    if uptime is None:
-        return None
+def _proc_start_ticks(pid: int) -> int | None:
+    """Field 22 of /proc/<pid>/stat: the process generation start tick.
+
+    Shared by the age calculation and by the identity/generation window around
+    every candidate sample, so a recycled PID cannot inherit the previous
+    occupant's evidence.
+    """
     try:
         # `errors="replace"`: field 2 is `comm`, which any process can set to
         # arbitrary non-UTF-8 bytes (`prctl(PR_SET_NAME)`). A decode failure here
         # would abort the whole run — exit 1, nothing classified — which is the
-        # "cleanup that fails is a leak" outcome this file exists to avoid. The
-        # age is then simply unmeasurable, and an unmeasurable age is KEPT.
+        # "cleanup that fails is a leak" outcome this file exists to avoid. An
+        # unreadable generation is simply unmeasurable, and is KEPT.
         with open(f"/proc/{pid}/stat", errors="replace") as fh:
             raw = fh.read()
-    except OSError:
-        return None
-    # `comm` is parenthesised and may contain spaces, so split on the LAST ')'.
-    try:
+        # `comm` is parenthesised and may contain spaces, so split on the LAST ')'.
         fields = raw[raw.rindex(")") + 2 :].split()
-        start_ticks = int(fields[19])  # field 22 overall; 20th after comm+state
+        return int(fields[19])  # field 22 overall; 20th after comm+state
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _age_from_start_ticks(start_ticks: int | None) -> float | None:
+    if start_ticks is None:
+        return None
+    uptime = _read_proc_uptime()
+    if uptime is None:
+        return None
+    try:
         hz = os.sysconf("SC_CLK_TCK")
-    except (ValueError, IndexError, OSError):
+    except (ValueError, OSError):
         return None
     if hz <= 0:
         return None
     age = uptime - (start_ticks / float(hz))
     return age if age >= 0 else None
+
+
+def _age_from_proc(pid: int) -> float | None:
+    """Seconds since the process started, from /proc/<pid>/stat field 22."""
+    return _age_from_start_ticks(_proc_start_ticks(pid))
 
 
 def _age_from_ps(pid: int) -> float | None:
@@ -341,6 +393,123 @@ def _age_from_ps(pid: int) -> float | None:
 def _process_age(pid: int) -> float | None:
     age = _age_from_proc(pid)
     return age if age is not None else _age_from_ps(pid)
+
+
+class SocketTarget(NamedTuple):
+    """The full socket path an invocation unambiguously proves, or why not."""
+
+    path: str | None
+    kind: str | None
+    error: str | None
+
+
+def _plain_absolute_path(path: str) -> tuple[bool, str]:
+    """A canonical absolute path with no dot/empty components or lossy text.
+
+    Deliberately does NOT normalize the path to make it valid: reducing dot
+    components or resolving a link would erase evidence that the invocation was
+    caller-relative or ambiguous. Anything not already plain is refused.
+    """
+    if not isinstance(path, str) or not path:
+        return False, "empty path"
+    if "\x00" in path or "\ufffd" in path:
+        return False, "malformed or lossy path text"
+    if path != path.strip():
+        return False, "leading or trailing whitespace"
+    if not path.startswith("/"):
+        return False, "relative path"
+    if path.endswith("/"):
+        return False, "trailing separator"
+    components = path[1:].split("/")
+    if any(comp in ("", ".", "..") for comp in components):
+        return False, "dot or empty path component"
+    if os.path.normpath(path) != path:
+        return False, "non-canonical path"
+    return True, ""
+
+
+def socket_target_from_argv(argv: list[str]) -> SocketTarget:
+    """The single unambiguous absolute socket path a supported argv proves.
+
+    Preserves the scanner's existing extraction in `socket_dir_from_argv` for
+    display, but action/evidence need the full path including basename: an
+    ambiguous combination of a config path and a distinct explicit socket,
+    conflicting or incomplete arguments, relative/dot/trailing-slash/lossy
+    paths, and wrapper forms that cannot be resolved are all refused (KEEP).
+    """
+    tokens = list(argv)
+    single_wrapper = False
+    target_end: int | None = None
+    if len(tokens) == 1 and _has_whitespace(tokens[0]):
+        if tokens[0] != tokens[0].strip():
+            return SocketTarget(
+                None, None, "single-element wrapper line has leading or trailing whitespace"
+            )
+        parts = tokens[0].split()
+        if len(parts) < 2:
+            return SocketTarget(None, None, "single-element wrapper line is ambiguous or lossy")
+        tokens = parts
+        single_wrapper = True
+    explicit: list[str] = []
+    configs: list[str] = []
+    consumed: set[int] = set()
+    raw_target_hits: list[tuple[int, str]] = []
+    for i, arg in enumerate(tokens):
+        if i in consumed or not arg:
+            continue
+        if arg.startswith(_SOCKET_FLAG + ":"):
+            value = arg.split(":", 1)[1]
+            if not value:
+                return SocketTarget(None, None, "incomplete unixsocket argument")
+            explicit.append(value)
+            target_end = i
+            raw_target_hits.append((i, "socket"))
+        elif arg in ("--" + _SOCKET_FLAG, _SOCKET_FLAG):
+            if i + 1 >= len(tokens) or not tokens[i + 1]:
+                return SocketTarget(None, None, f"incomplete {arg} argument")
+            explicit.append(tokens[i + 1])
+            consumed.add(i + 1)
+            target_end = i + 1
+            raw_target_hits.append((i + 1, "socket"))
+        elif arg.endswith(".config"):
+            configs.append(arg)
+            target_end = i
+            raw_target_hits.append((i, "config"))
+    if single_wrapper:
+        if len(raw_target_hits) != 1:
+            return SocketTarget(
+                None,
+                None,
+                "single-element wrapper line has multiple or conflicting socket path tokens (ambiguous or lossy)",
+            )
+        if target_end is not None and target_end != len(tokens) - 1:
+            return SocketTarget(
+                None,
+                None,
+                "single-element wrapper line has tokens after the socket path (ambiguous or lossy)",
+            )
+    explicit = list(dict.fromkeys(explicit))
+    configs = list(dict.fromkeys(configs))
+    if len(explicit) > 1:
+        return SocketTarget(None, "socket", "multiple explicit unixsocket paths conflict")
+    if len(configs) > 1:
+        return SocketTarget(None, "config", "multiple config paths conflict")
+    if explicit and configs:
+        if os.path.dirname(explicit[0]) != os.path.dirname(configs[0]):
+            return SocketTarget(
+                None, None, "conflicting config path and explicit socket path"
+            )
+        path, kind = explicit[0], "socket"
+    elif explicit:
+        path, kind = explicit[0], "socket"
+    elif configs:
+        path, kind = configs[0], "config"
+    else:
+        return SocketTarget(None, None, "argv names no unambiguous absolute socket path")
+    ok, why = _plain_absolute_path(path)
+    if not ok:
+        return SocketTarget(None, kind, f"{why}: {path!r}")
+    return SocketTarget(path, kind, None)
 
 
 def _has_whitespace(token: str) -> bool:
@@ -445,6 +614,364 @@ def _redis_identity(pid: int, argv: list[str] | None, comm: str | None = None) -
     return None
 
 
+class ViewEvidence(NamedTuple):
+    """Kernel evidence that candidate and caller share one filesystem view.
+
+    Every tuple is taken from a kernel handle, and the path states come from a
+    component-wise no-follow walk starting at the candidate's opened root. Any
+    missing piece fails closed in `_evidence_proven`; nothing here is ever taken
+    from the JSON fixture.
+    """
+
+    pid_namespace_self: tuple[int, int]
+    pid_namespace_peer: tuple[int, int]
+    mount_namespace_self: tuple[int, int]
+    mount_namespace_peer: tuple[int, int]
+    root_self: tuple[int, int, int]
+    root_peer: tuple[int, int, int]
+    socket_path: str
+    path_kind: str
+    dir_state: str
+    final_state: str
+    walk_signature: tuple[str, ...]
+
+
+class CurrentProcessSnapshot(NamedTuple):
+    """One fresh revalidation sample of a candidate immediately before action."""
+
+    start_ticks: int | None
+    argv: tuple[str, ...] | None
+    identity_source: str | None
+    socket_path: str | None
+    socket_path_kind: str | None
+    evidence: ViewEvidence | None
+    age_seconds: float | None
+    evidence_error: str
+
+
+def _pid_mapping_from(status_text: str, self_link: str, pid: int) -> bool:
+    lines = [
+        line for line in status_text.splitlines() if line.startswith("NStgid:")
+    ]
+    if len(lines) != 1:
+        return False
+    values = lines[0].split(":", 1)[1].split()
+    if len(values) != 1 or not values[0].isdigit() or int(values[0]) != pid:
+        return False
+    return self_link in (str(pid), f"/proc/{pid}")
+
+
+def _pid_mapping_ok() -> bool:
+    """True only when /proc and this caller agree on the PID mapping.
+
+    An inherited procfs can show another namespace's numbers. NStgid must have
+    ONE value equal to our PID and /proc/self must resolve to the same PID; a
+    nested mapping, unreadable field or mismatch cannot establish ownership.
+    Access to PID 1 is deliberately NOT required.
+    """
+    try:
+        with open("/proc/self/status", errors="replace") as fh:
+            status_text = fh.read()
+        self_link = os.readlink("/proc/self")
+    except (OSError, ValueError):
+        return False
+    return _pid_mapping_from(status_text, self_link, os.getpid())
+
+
+def _ns_identity(path: str) -> tuple[int, int] | None:
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _parse_fdinfo_mount_id(text: str) -> int | None:
+    """One well-formed mount ID, or None (missing, malformed or multiple)."""
+    values: list[int] = []
+    for line in text.splitlines():
+        if not line.startswith("mnt_id:"):
+            continue
+        raw = line.split(":", 1)[1].strip()
+        if not raw or not raw.isdigit():
+            return None
+        values.append(int(raw))
+    if len(values) != 1 or values[0] <= 0:
+        return None
+    return values[0]
+
+
+def _fdinfo_mount_id(fd: int) -> int | None:
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    return _parse_fdinfo_mount_id(text)
+
+
+def _fd_root_identity(fd: int) -> tuple[int, int, int] | None:
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(st.st_mode):
+        return None
+    mnt_id = _fdinfo_mount_id(fd)
+    if mnt_id is None:
+        return None
+    return (st.st_dev, st.st_ino, mnt_id)
+
+
+def _open_root_handle(path: str) -> tuple[int | None, tuple[int, int, int] | None]:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None, None
+    ident = _fd_root_identity(fd)
+    if ident is None:
+        os.close(fd)
+        return None, None
+    return fd, ident
+
+
+def _walk_path_from_root(root_fd: int, path: str) -> tuple[str, str, tuple[str, ...], str]:
+    """Resolve every component from a verified root without following links.
+
+    Returns `(dir_state, final_state, signature, reason)`. Intermediate
+    components must be real directories opened with O_NOFOLLOW; the final
+    component is opened with O_PATH|O_NOFOLLOW so a symlink/magic link is seen
+    as a link and kept, not followed. Only a definite ENOENT on an ordinary
+    lookup in a proven parent establishes absence (dir_state == "missing"); any
+    permission error or non-directory parent is `unprovable`.
+    """
+    components = path[1:].split("/")
+    signature: list[str] = []
+    flags_dir = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    o_path = getattr(os, "O_PATH", None)
+    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+    current_fd: int | None = None
+    try:
+        try:
+            current_fd = os.dup(root_fd)
+        except OSError as exc:
+            return "unprovable", "unprovable", (), f"root descriptor could not be duplicated: {exc}"
+        for idx, comp in enumerate(components[:-1]):
+            try:
+                child_fd = os.open(comp, flags_dir, dir_fd=current_fd)
+            except FileNotFoundError:
+                signature.append(f"missing:{idx}:{comp}")
+                return (
+                    "missing",
+                    "not_checked",
+                    tuple(signature),
+                    f"component {comp!r} is missing in a proven parent",
+                )
+            except NotADirectoryError:
+                signature.append(f"notdir:{idx}:{comp}")
+                return (
+                    "unprovable",
+                    "unprovable",
+                    tuple(signature),
+                    f"component {comp!r} has a non-directory parent or is not a directory",
+                )
+            except OSError as exc:
+                signature.append(f"error:{idx}:{comp}:{exc.errno}")
+                return (
+                    "unprovable",
+                    "unprovable",
+                    tuple(signature),
+                    f"component {comp!r} could not be opened without links: {exc}",
+                )
+            try:
+                st = os.fstat(child_fd)
+                if not stat.S_ISDIR(st.st_mode):
+                    os.close(child_fd)
+                    signature.append(f"notdir:{idx}:{comp}")
+                    return (
+                        "unprovable",
+                        "unprovable",
+                        tuple(signature),
+                        f"component {comp!r} is not a directory",
+                    )
+                signature.append(f"dir:{comp}:{st.st_dev}:{st.st_ino}")
+            except OSError as exc:
+                os.close(child_fd)
+                signature.append(f"error:{idx}:{comp}:{exc.errno}")
+                return (
+                    "unprovable",
+                    "unprovable",
+                    tuple(signature),
+                    f"component {comp!r} could not be inspected: {exc}",
+                )
+            os.close(current_fd)
+            current_fd = child_fd
+        final_comp = components[-1]
+        if o_path is None:
+            signature.append(f"final:unsupported:{final_comp}")
+            return (
+                "exists",
+                "unprovable",
+                tuple(signature),
+                "O_PATH is unavailable for a no-follow final component",
+            )
+        try:
+            final_fd = os.open(final_comp, o_path | o_nofollow, dir_fd=current_fd)
+        except FileNotFoundError:
+            signature.append(f"final:missing:{final_comp}")
+            return "exists", "missing", tuple(signature), ""
+        except OSError as exc:
+            signature.append(f"final:error:{final_comp}:{exc.errno}")
+            return (
+                "exists",
+                "unprovable",
+                tuple(signature),
+                f"final component {final_comp!r} could not be opened without links: {exc}",
+            )
+        try:
+            fst = os.fstat(final_fd)
+        except OSError as exc:
+            signature.append(f"final:error:{final_comp}:{exc.errno}")
+            return (
+                "exists",
+                "unprovable",
+                tuple(signature),
+                f"final component {final_comp!r} could not be inspected: {exc}",
+            )
+        finally:
+            os.close(final_fd)
+        if stat.S_ISLNK(fst.st_mode):
+            signature.append(f"final:link:{final_comp}")
+            return (
+                "exists",
+                "unprovable",
+                tuple(signature),
+                f"final component {final_comp!r} is a symlink or magic link",
+            )
+        kind = (
+            "dir"
+            if stat.S_ISDIR(fst.st_mode)
+            else "sock"
+            if stat.S_ISSOCK(fst.st_mode)
+            else "file"
+        )
+        signature.append(
+            f"final:present:{kind}:{final_comp}:{fst.st_dev}:{fst.st_ino}"
+        )
+        return "exists", "present", tuple(signature), ""
+    finally:
+        if current_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(current_fd)
+
+
+def _collect_view_evidence(
+    pid: int, socket_path: str, path_kind: str
+) -> tuple[ViewEvidence | None, str]:
+    """Collect the same-view proof for one candidate, or refuse with a reason."""
+    if not _pid_mapping_ok():
+        return None, "proc filesystem and caller PID mapping is ambiguous or unreadable"
+    self_pid_ns = _ns_identity("/proc/self/ns/pid")
+    peer_pid_ns = _ns_identity(f"/proc/{pid}/ns/pid")
+    self_mnt_ns = _ns_identity("/proc/self/ns/mnt")
+    peer_mnt_ns = _ns_identity(f"/proc/{pid}/ns/mnt")
+    if (
+        self_pid_ns is None
+        or peer_pid_ns is None
+        or self_mnt_ns is None
+        or peer_mnt_ns is None
+    ):
+        return None, "process namespace identity is unreadable"
+    if self_pid_ns != peer_pid_ns:
+        return None, "candidate is in a different PID namespace"
+    if self_mnt_ns != peer_mnt_ns:
+        return None, "candidate is in a different mount namespace"
+    self_fd, self_root = _open_root_handle("/proc/self/root")
+    if self_fd is None or self_root is None:
+        return None, "local filesystem root identity is unreadable"
+    try:
+        peer_fd, peer_root = _open_root_handle(f"/proc/{pid}/root")
+        if peer_fd is None or peer_root is None:
+            return None, "candidate filesystem root identity is unreadable"
+        try:
+            if self_root != peer_root:
+                return (
+                    None,
+                    f"filesystem root identity differs (self={self_root!r}, peer={peer_root!r})",
+                )
+            dir_state, final_state, signature, reason = _walk_path_from_root(
+                peer_fd, socket_path
+            )
+            if dir_state == "unprovable" or final_state == "unprovable":
+                return None, reason or "socket path components are not provably link-free"
+            return (
+                ViewEvidence(
+                    self_pid_ns,
+                    peer_pid_ns,
+                    self_mnt_ns,
+                    peer_mnt_ns,
+                    self_root,
+                    peer_root,
+                    socket_path,
+                    path_kind,
+                    dir_state,
+                    final_state,
+                    signature,
+                ),
+                "",
+            )
+        finally:
+            os.close(peer_fd)
+    finally:
+        os.close(self_fd)
+
+
+def _probe_current_process(pid: int) -> CurrentProcessSnapshot:
+    """Fresh generation/identity/view/age sample for the action revalidation."""
+    t0 = _proc_start_ticks(pid)
+    comm = _read_proc_name(pid)
+    raw_argv = _read_proc_cmdline(pid)
+    if raw_argv is None:
+        return CurrentProcessSnapshot(
+            t0, None, None, None, None, None, None, "process cmdline unreadable or exited"
+        )
+    identity_argv = _split_one_arg_line(raw_argv)
+    source = _redis_identity(pid, identity_argv, comm)
+    target = socket_target_from_argv(raw_argv)
+    evidence = None
+    evidence_error = target.error or ""
+    if source is not None and target.path is not None and not target.error:
+        evidence, evidence_error = _collect_view_evidence(pid, target.path, target.kind)
+    t1 = _proc_start_ticks(pid)
+    if t0 is None or t1 is None or t0 != t1:
+        return CurrentProcessSnapshot(
+            None,
+            tuple(raw_argv),
+            source,
+            target.path,
+            target.kind,
+            None,
+            None,
+            "process generation changed or was unreadable during revalidation",
+        )
+    return CurrentProcessSnapshot(
+        t1,
+        tuple(raw_argv),
+        source,
+        target.path,
+        target.kind,
+        evidence,
+        _age_from_start_ticks(t1),
+        evidence_error,
+    )
+
+
 class ProcInventory(NamedTuple):
     """What one pass over the process table measured.
 
@@ -519,6 +1046,7 @@ def _iter_proc_inventory() -> ProcInventory | None:
             if not entry.isdigit():
                 continue
             pid = int(entry)
+            ticks_before = _proc_start_ticks(pid)
             # ONE read of the kernel's name, and the CENSUS is taken from it
             # before any filter: the count of processes named `redis-server`
             # must not depend on the code that decides whether to enumerate one
@@ -528,9 +1056,8 @@ def _iter_proc_inventory() -> ProcInventory | None:
             if is_census:
                 census += 1
             argv = _read_proc_cmdline(pid)
-            if argv is not None:
-                argv = _split_one_arg_line(argv)
-            source = _redis_identity(pid, argv, comm)
+            identity_argv = _split_one_arg_line(argv) if argv is not None else None
+            source = _redis_identity(pid, identity_argv, comm)
             if source is None:
                 # A census member can only land here if the identity gate has
                 # stopped matching the kernel's name — it stays UNACCOUNTED, and
@@ -548,6 +1075,12 @@ def _iter_proc_inventory() -> ProcInventory | None:
                         "socket_dir": None,
                         "age_seconds": _process_age(pid),
                         "identified_by": source,
+                        "socket_path": None,
+                        "socket_path_kind": None,
+                        "socket_path_error": "argv unreadable or empty",
+                        "start_ticks": None,
+                        "evidence": None,
+                        "evidence_error": "argv unreadable or empty",
                     }
                 )
                 census_accounted += int(is_census)
@@ -557,6 +1090,32 @@ def _iter_proc_inventory() -> ProcInventory | None:
                 # is none of this tool's business. Stated, counted, never silent.
                 census_excluded += int(is_census)
                 continue
+            ticks_after = _proc_start_ticks(pid)
+            stable_ticks = (
+                ticks_after
+                if ticks_before is not None and ticks_before == ticks_after
+                else None
+            )
+            target = socket_target_from_argv(argv)
+            evidence = None
+            evidence_error = ""
+            if stable_ticks is None:
+                evidence_error = (
+                    "process generation changed or was unreadable during scanning"
+                )
+            elif target.path is None or target.error:
+                evidence_error = target.error or "socket path unproven"
+            else:
+                evidence, evidence_error = _collect_view_evidence(
+                    pid, target.path, target.kind
+                )
+                ticks_verify = _proc_start_ticks(pid)
+                if ticks_verify != stable_ticks:
+                    evidence = None
+                    stable_ticks = None
+                    evidence_error = (
+                        "process generation changed while collecting view evidence"
+                    )
             rows.append(
                 {
                     "pid": pid,
@@ -564,6 +1123,12 @@ def _iter_proc_inventory() -> ProcInventory | None:
                     "socket_dir": socket_dir_from_argv(argv),
                     "age_seconds": _process_age(pid),
                     "identified_by": source,
+                    "socket_path": target.path,
+                    "socket_path_kind": target.kind,
+                    "socket_path_error": target.error,
+                    "start_ticks": stable_ticks,
+                    "evidence": evidence,
+                    "evidence_error": evidence_error,
                 }
             )
             census_accounted += int(is_census)
@@ -628,6 +1193,12 @@ def _iter_proc_inventory() -> ProcInventory | None:
                     "socket_dir": None,
                     "age_seconds": _process_age(pid),
                     "identified_by": source,
+                    "socket_path": None,
+                    "socket_path_kind": None,
+                    "socket_path_error": "argv unreadable or empty",
+                    "start_ticks": None,
+                    "evidence": None,
+                    "evidence_error": "non-/proc inventory carries no kernel view proof",
                 }
             )
             census_accounted += int(is_census)
@@ -635,6 +1206,7 @@ def _iter_proc_inventory() -> ProcInventory | None:
         if not any(_SOCKET_FLAG in a for a in argv):
             census_excluded += int(is_census)
             continue
+        target = socket_target_from_argv(argv)
         rows.append(
             {
                 "pid": pid,
@@ -642,26 +1214,133 @@ def _iter_proc_inventory() -> ProcInventory | None:
                 "socket_dir": socket_dir_from_argv(argv),
                 "age_seconds": _process_age(pid),
                 "identified_by": source,
+                "socket_path": target.path,
+                "socket_path_kind": target.kind,
+                "socket_path_error": target.error,
+                "start_ticks": None,
+                "evidence": None,
+                "evidence_error": "non-/proc inventory carries no kernel view proof",
             }
         )
         census_accounted += int(is_census)
     return ProcInventory(rows, census, census_accounted, census_excluded, "ps")
 
 
-def classify(row: dict, max_age_s: float) -> tuple[bool, str]:
+def _evidence_proven(evidence: object, row: dict) -> tuple[bool, str]:
+    """Validate the whole same-view tuple; any missing or malformed piece fails."""
+
+    def _ns_ok(value: object) -> bool:
+        return (
+            isinstance(value, tuple)
+            and len(value) == 2
+            and all(isinstance(x, int) and not isinstance(x, bool) for x in value)
+        )
+
+    def _root_ok(value: object) -> bool:
+        return (
+            isinstance(value, tuple)
+            and len(value) == 3
+            and all(isinstance(x, int) and not isinstance(x, bool) for x in value)
+            and value[2] > 0
+        )
+
+    if not isinstance(evidence, ViewEvidence):
+        return False, "no kernel view evidence recorded"
+    if not (_ns_ok(evidence.pid_namespace_self) and _ns_ok(evidence.pid_namespace_peer)):
+        return False, "PID namespace identity is malformed"
+    if evidence.pid_namespace_self != evidence.pid_namespace_peer:
+        return False, "PID namespace differs between caller and candidate"
+    if not (
+        _ns_ok(evidence.mount_namespace_self) and _ns_ok(evidence.mount_namespace_peer)
+    ):
+        return False, "mount namespace identity is malformed"
+    if evidence.mount_namespace_self != evidence.mount_namespace_peer:
+        return False, "mount namespace differs between caller and candidate"
+    if not (_root_ok(evidence.root_self) and _root_ok(evidence.root_peer)):
+        return False, "filesystem root identity or mount ID is malformed"
+    if evidence.root_self != evidence.root_peer:
+        return False, "filesystem root identity or mount ID differs between caller and candidate"
+    if evidence.socket_path != row.get("socket_path") or evidence.path_kind != row.get(
+        "socket_path_kind"
+    ):
+        return False, "path evidence does not match the candidate row"
+    ok, why = _plain_absolute_path(evidence.socket_path)
+    if not ok:
+        return False, f"path is not a plain absolute path: {why}"
+    if (
+        row.get("socket_dir") is not None
+        and os.path.dirname(evidence.socket_path) != row.get("socket_dir")
+    ):
+        return False, "socket directory does not match the full socket path"
+    if not isinstance(evidence.walk_signature, tuple):
+        return False, "path walk signature is malformed"
+    if evidence.dir_state == "unprovable" or evidence.final_state == "unprovable":
+        return False, "socket path components are not provably link-free"
+    if evidence.dir_state not in ("exists", "missing"):
+        return False, "socket directory proof state is malformed"
+    if evidence.dir_state == "exists" and evidence.final_state not in (
+        "present",
+        "missing",
+    ):
+        return False, "final component proof state is malformed"
+    if evidence.dir_state == "missing" and evidence.final_state != "not_checked":
+        return False, "missing directory evidence has an unexpected final state"
+    return True, ""
+
+
+def classify(
+    row: dict, max_age_s: float, require_evidence: bool = True
+) -> tuple[bool, str]:
     """(should_reap, reason) for one inventory row — the whole decision table.
 
     Two arms may reap, and each is a PROOF that no running leg can own this
-    server. Every other case keeps the process, including every case this
-    function cannot measure: an unreadable age on a live socket is not evidence
-    of abandonment, and killing on it is the exact defect #3653 records.
+    server. Both sit BEHIND the same-view gate: the caller must have proven
+    the candidate's PID mapping, namespaces, opened-root identity (including
+    mount ID), and a link-free component walk of the plain absolute socket
+    path. Every unproven case KEEPS the process, including an unreadable age on
+    a live socket — killing on it is the exact defect #3653 records.
+
+    `require_evidence=False` is ONLY the `--proc-json` dry-run fixture seam (its
+    supplied fields are never kernel proof and `--apply` with it is refused).
     """
     socket_dir = row.get("socket_dir")
     if socket_dir is None:
         return False, "argv names no socket directory — ownership undeterminable"
-    if not os.path.isdir(socket_dir):
-        # The running instance keeps its (now unlinked) socket; nobody can
-        # reach it. This is the #1005 residue, and it needs no age argument.
+    if not require_evidence:
+        if not os.path.isdir(socket_dir):
+            return True, f"socket dir {socket_dir} is gone — the instance can serve nothing"
+        age = row.get("age_seconds")
+        if age is None:
+            return False, f"age unmeasurable and {socket_dir} still exists — fail closed"
+        if age >= max_age_s:
+            return True, (
+                f"age {int(age)}s >= {int(max_age_s)}s — older than every leg's outer "
+                "cancel bound, so no running leg can own it"
+            )
+        return False, (
+            f"age {int(age)}s < {int(max_age_s)}s — could be a concurrent leg's live instance"
+        )
+    socket_path = row.get("socket_path")
+    if socket_path is None:
+        why = (
+            row.get("socket_path_error")
+            or "no unambiguous absolute socket path from a supported invocation"
+        )
+        return False, f"socket path for {socket_dir} unproven — {why} — keeping"
+    ok, why = _plain_absolute_path(socket_path)
+    if not ok:
+        return False, f"socket path {socket_path!r} unproven — {why} — keeping"
+    ev_ok, ev_why = _evidence_proven(row.get("evidence"), row)
+    if not ev_ok:
+        detail = row.get("evidence_error") or ev_why
+        return False, f"filesystem view unproven for {socket_dir} — {detail} — keeping"
+    evidence = row["evidence"]
+    if evidence.dir_state == "missing":
+        if evidence.path_kind == "config":
+            return False, (
+                f"socket dir {socket_dir} is not visible via config path {socket_path} — "
+                "a missing config parent alone cannot prove the socket is gone — keeping"
+            )
         return True, f"socket dir {socket_dir} is gone — the instance can serve nothing"
     age = row.get("age_seconds")
     if age is None:
@@ -676,23 +1355,157 @@ def classify(row: dict, max_age_s: float) -> tuple[bool, str]:
     )
 
 
-def run(rows: list[dict], max_age_s: float, apply: bool) -> int:
-    reaped = 0
-    for row in rows:
-        reap, reason = classify(row, max_age_s)
-        tag = "REAP" if reap else "KEEP"
-        print(f"{tag} pid={row.get('pid')}  {reason}")
-        if not reap or not apply:
-            continue
+def _action_mechanism_error() -> str | None:
+    """Why live descriptor delivery cannot be used here, or None if usable."""
+    if not sys.platform.startswith("linux"):
+        return "pidfd_send_signal delivery is Linux-only"
+    try:
+        import ctypes  # noqa: F401
+    except Exception as exc:  # pragma: no cover - stdlib is expected to exist
+        return f"ctypes unavailable: {exc}"
+    if not hasattr(os, "O_PATH"):
+        return "O_PATH is unavailable for a no-follow path proof"
+    if not _pid_mapping_ok():
+        return "proc filesystem PID mapping is not verifiable"
+    if _ns_identity("/proc/self/ns/pid") is None or _ns_identity("/proc/self/ns/mnt") is None:
+        return "namespace identity metadata is unavailable"
+    self_fd, self_root = _open_root_handle("/proc/self/root")
+    if self_fd is None or self_root is None:
+        return "opened-root mount ID metadata is unavailable"
+    os.close(self_fd)
+    return None
+
+
+def _open_process_descriptor(pid: int) -> int:
+    """Stable process descriptor: pidfd_open, else opening /proc/<pid>."""
+    if hasattr(os, "pidfd_open"):
         try:
-            os.kill(int(row["pid"]), signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError) as exc:
-            print(f"  could not signal pid={row.get('pid')}: {exc}")
+            return os.pidfd_open(pid, 0)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOSYS, errno.EINVAL):
+                raise
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    return os.open(f"/proc/{pid}", flags)
+
+
+def _send_signal_fd(pidfd: int, sig: int) -> None:
+    """Send a signal ONLY through the checked process descriptor (no numeric fallback)."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    rc = libc.syscall(
+        ctypes.c_long(424),  # __NR_pidfd_send_signal (Linux generic + x86_64)
+        ctypes.c_int(pidfd),
+        ctypes.c_int(sig),
+        ctypes.c_void_p(0),
+        ctypes.c_uint(0),
+    )
+    if rc != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+
+
+def _deliver_reap(row: dict, max_age_s: float) -> tuple[str, str]:
+    """Revalidate one pending action against fresh kernel evidence, then signal."""
+    pid = row.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return "kept", "candidate PID invalid"
+    expected_ticks = row.get("start_ticks")
+    if expected_ticks is None:
+        return "kept", "process generation was not established"
+    try:
+        pidfd = _open_process_descriptor(pid)
+    except OSError as exc:
+        if exc.errno == errno.ESRCH:
+            return "kept", "candidate exited before action"
+        return "failed", f"process descriptor unavailable: {exc}"
+    try:
+        snapshot = _probe_current_process(pid)
+        if snapshot.start_ticks is None:
+            return "kept", (
+                snapshot.evidence_error or "candidate exited or generation unreadable"
+            )
+        if snapshot.start_ticks != expected_ticks:
+            return "kept", "process generation changed before action"
+        if snapshot.argv is None:
+            return "kept", "candidate cmdline unreadable or exited"
+        if snapshot.identity_source is None or snapshot.identity_source != row.get(
+            "identified_by"
+        ):
+            return "kept", "Redis identity changed before action"
+        if snapshot.argv != tuple(row.get("argv") or ()):
+            return "kept", "process argv changed before action"
+        if (
+            snapshot.socket_path != row.get("socket_path")
+            or snapshot.socket_path_kind != row.get("socket_path_kind")
+        ):
+            return "kept", "full socket path changed before action"
+        if snapshot.evidence is None:
+            return "kept", (
+                "filesystem view could not be re-established: "
+                + (snapshot.evidence_error or "no evidence")
+            )
+        if snapshot.evidence != row.get("evidence"):
+            return "kept", "filesystem view or path components changed before action"
+        current = dict(row)
+        current["age_seconds"] = snapshot.age_seconds
+        current["evidence"] = snapshot.evidence
+        current["start_ticks"] = snapshot.start_ticks
+        reap, reason = classify(current, max_age_s, require_evidence=True)
+        if not reap:
+            return "kept", f"no longer eligible at action: {reason}"
+        try:
+            _send_signal_fd(pidfd, signal.SIGTERM)
+        except OSError as exc:
+            if exc.errno == errno.ESRCH:
+                return "kept", "candidate exited before signal delivery"
+            return "failed", f"signal delivery failed: {exc}"
+        return "reaped", ""
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(pidfd)
+
+
+def run(
+    rows: list[dict], max_age_s: float, apply: bool, require_evidence: bool = True
+) -> int:
+    reaped = 0
+    failures = 0
+    if apply and not require_evidence:
+        print(
+            "--proc-json inventory is a fixture, not kernel proof — refusing --apply before any action",
+            file=sys.stderr,
+        )
+        return 2
+    mechanism_error = _action_mechanism_error() if (apply and require_evidence) else None
+    if apply and mechanism_error is not None:
+        print(
+            f"apply mechanism unavailable: {mechanism_error} — no live signal can be delivered",
+            file=sys.stderr,
+        )
+        failures = 1
+    for row in rows:
+        reap, reason = classify(row, max_age_s, require_evidence=require_evidence)
+        if not reap or not apply:
+            tag = "REAP" if reap else "KEEP"
+            print(f"{tag} pid={row.get('pid')}  {reason}")
             continue
-        reaped += 1
+        if mechanism_error is not None:
+            print(f"KEEP pid={row.get('pid')}  apply mechanism unavailable: {mechanism_error}")
+            continue
+        status, detail = _deliver_reap(row, max_age_s)
+        if status == "reaped":
+            print(f"REAP pid={row.get('pid')}  {reason}")
+            reaped += 1
+        elif status == "failed":
+            print(f"KEEP pid={row.get('pid')}  action failed: {detail}")
+            failures += 1
+        else:
+            print(f"KEEP pid={row.get('pid')}  retained before action: {detail}")
     verb = "applied" if apply else "dry-run"
     print(f"{verb}: {len(rows)} candidate(s), {reaped} reaped")
-    return 0
+    return 1 if failures else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -713,8 +1526,15 @@ def main(argv: list[str] | None = None) -> int:
         "of the host (test seam; same schema the tool prints)",
     )
     args = parser.parse_args(argv)
-
-    if args.proc_json:
+    if args.proc_json is not None and args.apply:
+        print(
+            "--proc-json cannot authorize --apply: supplied fields are a fixture, never kernel proof",
+            file=sys.stderr,
+        )
+        return 2
+    require_evidence = True
+    if args.proc_json is not None:
+        require_evidence = False
         try:
             with open(args.proc_json) as fh:
                 rows = json.load(fh)
@@ -759,7 +1579,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 3
 
-    return run(rows, args.max_age_minutes * 60.0, args.apply)
+    return run(
+        rows,
+        args.max_age_minutes * 60.0,
+        args.apply,
+        require_evidence=require_evidence,
+    )
 
 
 if __name__ == "__main__":

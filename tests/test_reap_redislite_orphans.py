@@ -22,12 +22,17 @@ Two things are pinned here:
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import importlib.util
 import json
 import os
 import re
+import signal
+import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -70,12 +75,99 @@ def _age_bound_s(reaper) -> float:
     return reaper.DEFAULT_MAX_AGE_MINUTES * 60.0
 
 
+def _view_evidence(
+    reaper,
+    socket_path,
+    *,
+    kind="socket",
+    dir_state="exists",
+    final_state=None,
+    pid_self=(1, 1),
+    pid_peer=None,
+    mnt_self=(2, 2),
+    mnt_peer=None,
+    root_self=(100, 200, 7),
+    root_peer=None,
+    walk=None,
+):
+    """Explicit matching local evidence for a unit-level decision/action row."""
+    if final_state is None:
+        final_state = "present" if dir_state == "exists" else "not_checked"
+    if walk is None:
+        walk = ("dir:/:1:2",) if dir_state == "exists" else ("missing:0:gone",)
+    return reaper.ViewEvidence(
+        pid_self,
+        pid_self if pid_peer is None else pid_peer,
+        mnt_self,
+        mnt_self if mnt_peer is None else mnt_peer,
+        root_self,
+        root_self if root_peer is None else root_peer,
+        str(socket_path),
+        kind,
+        dir_state,
+        final_state,
+        tuple(walk),
+    )
+
+
+def _row_for(
+    reaper,
+    pid,
+    path,
+    age_seconds,
+    *,
+    kind="socket",
+    dir_state="exists",
+    final_state=None,
+    evidence=None,
+    socket_dir=None,
+    argv=None,
+    start_ticks=12345,
+    identified_by="comm",
+    evidence_error="",
+    socket_path_error=None,
+):
+    path = str(path)
+    return {
+        "pid": pid,
+        "argv": argv if argv is not None else ["redis-server", f"unixsocket:{path}"],
+        "socket_dir": socket_dir if socket_dir is not None else os.path.dirname(path),
+        "age_seconds": age_seconds,
+        "identified_by": identified_by,
+        "socket_path": path,
+        "socket_path_kind": kind,
+        "socket_path_error": socket_path_error,
+        "start_ticks": start_ticks,
+        "evidence": evidence
+        if evidence is not None
+        else _view_evidence(
+            reaper, path, kind=kind, dir_state=dir_state, final_state=final_state
+        ),
+        "evidence_error": evidence_error,
+    }
+
+
+def _snapshot_for_row(reaper, row, **overrides):
+    values = dict(
+        start_ticks=row["start_ticks"],
+        argv=tuple(row["argv"]),
+        identity_source=row["identified_by"],
+        socket_path=row["socket_path"],
+        socket_path_kind=row["socket_path_kind"],
+        evidence=row["evidence"],
+        age_seconds=row["age_seconds"],
+        evidence_error="",
+    )
+    values.update(overrides)
+    return reaper.CurrentProcessSnapshot(**values)
+
+
 # ── the decision table ────────────────────────────────────────────────────
 
 
 def test_a_live_peers_young_server_is_kept(reaper, tmp_path):
     """THE #3653 REGRESSION: a young server with a live socket dir is a peer's."""
-    row = {"pid": 1, "socket_dir": str(tmp_path), "age_seconds": 90}
+    row = _row_for(reaper, 1, tmp_path / "redis.socket", 90)
     reap, reason = reaper.classify(row, max_age_s=_age_bound_s(reaper))
     assert reap is False, reason
     assert "concurrent leg" in reason
@@ -84,7 +176,7 @@ def test_a_live_peers_young_server_is_kept(reaper, tmp_path):
 def test_an_aged_server_is_reaped(reaper, tmp_path):
     """Past the widest OUTER cancel bound nothing running can own it."""
     bound = _age_bound_s(reaper)
-    row = {"pid": 1, "socket_dir": str(tmp_path), "age_seconds": bound + 60}
+    row = _row_for(reaper, 1, tmp_path / "redis.socket", bound + 60)
     reap, reason = reaper.classify(row, max_age_s=bound)
     assert reap is True, reason
     assert "no running leg can own it" in reason
@@ -93,7 +185,7 @@ def test_an_aged_server_is_reaped(reaper, tmp_path):
 def test_a_server_whose_socket_dir_is_gone_is_reaped(reaper, tmp_path):
     """The #1005 residue: the dir is gone, so the instance can serve nothing."""
     gone = tmp_path / "vanished"
-    row = {"pid": 1, "socket_dir": str(gone), "age_seconds": 1}
+    row = _row_for(reaper, 1, gone / "redis.socket", 1, dir_state="missing")
     reap, reason = reaper.classify(row, max_age_s=_age_bound_s(reaper))
     assert reap is True, reason
     assert "is gone" in reason
@@ -101,7 +193,7 @@ def test_a_server_whose_socket_dir_is_gone_is_reaped(reaper, tmp_path):
 
 def test_an_unmeasurable_age_on_a_live_dir_is_kept(reaper, tmp_path):
     """Fail CLOSED: no age is not evidence of abandonment."""
-    row = {"pid": 1, "socket_dir": str(tmp_path), "age_seconds": None}
+    row = _row_for(reaper, 1, tmp_path / "redis.socket", None)
     reap, reason = reaper.classify(row, max_age_s=_age_bound_s(reaper))
     assert reap is False, reason
     assert "fail closed" in reason
@@ -499,23 +591,56 @@ def test_socket_dir_from_argv_covers_every_emitter_shape(reaper, argv, expected)
 
 def test_a_dry_run_never_signals(reaper, tmp_path, monkeypatch):
     killed: list[int] = []
+    delivered: list[tuple[int, int]] = []
     monkeypatch.setattr(reaper.os, "kill", lambda pid, sig: killed.append(pid))
-    rows = [{"pid": 4242, "socket_dir": str(tmp_path / "gone"), "age_seconds": 1}]
+    monkeypatch.setattr(
+        reaper, "_send_signal_fd", lambda fd, sig: delivered.append((fd, sig))
+    )
+    rows = [
+        _row_for(reaper, 4242, tmp_path / "gone" / "redis.socket", 1, dir_state="missing")
+    ]
     assert reaper.run(rows, max_age_s=_age_bound_s(reaper), apply=False) == 0
     assert killed == [], "a dry run must never signal"
+    assert delivered == [], "a dry run must never reach the descriptor sink"
 
 
-def test_apply_signals_exactly_the_reapable_rows(reaper, tmp_path, monkeypatch):
-    killed: list[int] = []
-    monkeypatch.setattr(reaper.os, "kill", lambda pid, sig: killed.append(pid))
+def test_apply_signals_exactly_the_reapable_rows(reaper, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(reaper, "_action_mechanism_error", lambda: None)
     bound = _age_bound_s(reaper)
     rows = [
-        {"pid": 11, "socket_dir": str(tmp_path), "age_seconds": 60},  # live peer
-        {"pid": 22, "socket_dir": str(tmp_path / "gone"), "age_seconds": 60},  # litter
-        {"pid": 33, "socket_dir": str(tmp_path), "age_seconds": bound + 60},  # aged
+        _row_for(reaper, 11, tmp_path / "redis.socket", 60),  # live peer
+        _row_for(
+            reaper, 22, tmp_path / "gone" / "redis.socket", 60, dir_state="missing"
+        ),  # litter
+        _row_for(reaper, 33, tmp_path / "redis.socket", bound + 60),  # aged
     ]
+    snapshots = {row["pid"]: _snapshot_for_row(reaper, row) for row in rows}
+    numeric: list[tuple[int, int]] = []
+    signals: list[tuple[int, int]] = []
+    fd_pid: dict[int, int] = {}
+    fds: list[int] = []
+    monkeypatch.setattr(reaper.os, "kill", lambda pid, sig: numeric.append((pid, sig)))
+    monkeypatch.setattr(reaper, "_probe_current_process", lambda pid: snapshots[pid])
+
+    def _open(pid):
+        fd = os.open(os.devnull, os.O_RDONLY)
+        fd_pid[fd] = pid
+        fds.append(fd)
+        return fd
+
+    monkeypatch.setattr(reaper, "_open_process_descriptor", _open)
+
+    def _send(fd, sig):
+        signals.append((fd_pid[fd], sig))
+
+    monkeypatch.setattr(reaper, "_send_signal_fd", _send)
     assert reaper.run(rows, max_age_s=bound, apply=True) == 0
-    assert killed == [22, 33], killed
+    assert signals == [(22, signal.SIGTERM), (33, signal.SIGTERM)], signals
+    assert numeric == [], "no numeric kill fallback"
+    assert "applied: 3 candidate(s), 2 reaped" in capsys.readouterr().out
+    for fd in fds:
+        with pytest.raises(OSError):
+            os.fstat(fd), "the action descriptor must be closed on every path"
 
 
 def test_the_cli_reads_its_inventory_from_the_proc_json_seam(tmp_path):
@@ -608,6 +733,37 @@ def test_a_ps_that_runs_and_fails_is_exit_2_too(reaper, monkeypatch):
     assert reaper.main([]) == 2, "the documented failure signal must reach the exit code"
 
 
+def test_inventory_drops_evidence_when_generation_changes_mid_scan(
+    reaper, tmp_path, monkeypatch
+):
+    """R1/T2: a candidate whose start tick changes during scanning gets no evidence."""
+    path = "/nonexistent-tt-16275-generation/redis.socket"
+    _seed_proc_scan(
+        reaper,
+        monkeypatch,
+        {4242: ([f"{REDIS_BIN} unixsocket:{path}"], "redis-server", None)},
+    )
+    ticks = iter([100, 200, 300, 400])
+    monkeypatch.setattr(reaper, "_proc_start_ticks", lambda _pid: next(ticks, 500))
+    inventory = reaper._iter_proc_inventory()
+    assert inventory is not None and len(inventory.rows) == 1
+    row = inventory.rows[0]
+    assert row["start_ticks"] is None
+    assert row["evidence"] is None
+    assert "generation changed" in row["evidence_error"]
+    bound = _age_bound_s(reaper)
+    reap, reason = reaper.classify(row, max_age_s=bound)
+    assert reap is False and "unproven" in reason, reason
+    delivered = []
+    monkeypatch.setattr(reaper, "_action_mechanism_error", lambda: None)
+    monkeypatch.setattr(reaper.os, "kill", lambda pid, sig: delivered.append((pid, sig)))
+    monkeypatch.setattr(
+        reaper, "_send_signal_fd", lambda fd, sig: delivered.append((fd, sig))
+    )
+    assert reaper.run([row], max_age_s=bound, apply=True) == 0
+    assert delivered == []
+
+
 def test_the_ps_branch_identifies_by_comm_and_parses_every_shape(reaper, monkeypatch):
     """The non-`/proc` branch (macOS) has the SAME identity rule and the same census.
 
@@ -673,13 +829,30 @@ def test_the_ps_branch_identifies_by_comm_and_parses_every_shape(reaper, monkeyp
         "every census member must be a row or a stated exclusion — a non-zero here "
         "on a well-formed snapshot would be a false census gap"
     )
+    assert all(
+        row["evidence"] is None and row["evidence_error"] for row in inventory.rows
+    ), inventory.rows
+    bound = _age_bound_s(reaper)
+    aged_ps = dict(rows[101], age_seconds=bound + 60)
+    reap, reason = reaper.classify(aged_ps, max_age_s=bound)
+    assert reap is False and "unproven" in reason, reason
+    delivered = []
+    monkeypatch.setattr(reaper.os, "kill", lambda pid, sig: delivered.append((pid, sig)))
+    monkeypatch.setattr(
+        reaper, "_send_signal_fd", lambda fd, sig: delivered.append((fd, sig))
+    )
+    with monkeypatch.context() as m:
+        m.setattr(reaper, "_action_mechanism_error", lambda: None)
+        assert reaper.run([aged_ps], max_age_s=bound, apply=True) == 0
+    assert delivered == []
 
 
-def test_a_measured_empty_host_is_still_exit_0(reaper, tmp_path):
+def test_a_measured_empty_host_is_still_exit_0(reaper, tmp_path, monkeypatch):
     """The other direction: an inventory that WAS read and held no litter is exit 0."""
     inventory = tmp_path / "proc.json"
     inventory.write_text("[]")
     assert reaper.main(["--proc-json", str(inventory)]) == 0
+    monkeypatch.setattr(reaper, "_action_mechanism_error", lambda: None)
     assert reaper.run([], max_age_s=_age_bound_s(reaper), apply=True) == 0
 
 
@@ -833,19 +1006,31 @@ def test_a_wrapper_execd_server_is_enumerated(
     )
 
 
-def test_the_seeded_wrapper_row_reaches_the_decision_table(reaper, monkeypatch, capsys):
+def test_the_seeded_wrapper_row_reaches_the_decision_table(reaper, tmp_path, monkeypatch, capsys):
     """End-to-end: enumeration → classify → a printed REAP line, not a silent zero."""
     # `socket_dir` names a directory that does not exist, i.e. the #1005 residue.
+    path = "/nonexistent-tt-10502/redis.socket"
     _seed_proc_scan(
         reaper,
         monkeypatch,
         {
             4242: (
-                [f"{REDIS_BIN} unixsocket:/nonexistent-tt-10502/redis.socket"],
+                [f"{REDIS_BIN} unixsocket:{path}"],
                 "redis-server",
                 None,
             )
         },
+    )
+    monkeypatch.setattr(reaper, "_proc_start_ticks", lambda _pid: 999)
+    monkeypatch.setattr(
+        reaper,
+        "_collect_view_evidence",
+        lambda _pid, socket_path, kind: (
+            _view_evidence(
+                reaper, socket_path, kind=kind, dir_state="missing", final_state="not_checked"
+            ),
+            "",
+        ),
     )
     assert reaper.main([]) == 0
     out = capsys.readouterr().out
@@ -1401,6 +1586,834 @@ def test_argv0_stand_in_selection_rejects_both_hazards(monkeypatch, tmp_path):
     )
     with pytest.raises(AssertionError, match="refusing here is deliberate"):
         _argv0_stand_in_source()
+
+
+class _UnixSocketServer:
+    """A tiny responding service on a Unix socket for the peer-visibility pins."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._stop = threading.Event()
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._sock.bind(str(path))
+        self._sock.listen(5)
+        self._sock.settimeout(0.2)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn:
+                try:
+                    conn.recv(1024)
+                    conn.sendall(b"+PONG\r\n")
+                except OSError:
+                    pass
+
+    def query(self) -> bytes:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(2)
+            client.connect(str(self.path))
+            client.sendall(b"*1\r\n$4\r\nPING\r\n")
+            return client.recv(64)
+
+    def close(self) -> None:
+        self._stop.set()
+        with contextlib.suppress(OSError):
+            self._sock.close()
+        self._thread.join(timeout=2)
+
+
+def _spawn_redis_fixture(tmp_path: Path, socket_arg: str, cwd: Path | None = None):
+    """An owned live process named `redis-server` with an absolute socket argv."""
+    binary = tmp_path / "redis-server"
+    binary.write_bytes(_argv0_stand_in_source().read_bytes())
+    binary.chmod(0o755)
+    line = f"{tmp_path / 'launcher'} redis-server unixsocket:{socket_arg}"
+    child = subprocess.Popen(
+        [line],
+        executable=str(binary),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        cwd=str(cwd) if cwd is not None else None,
+    )
+    for _ in range(200):
+        try:
+            with open(f"/proc/{child.pid}/comm") as fh:
+                if fh.read().strip() == "redis-server":
+                    return child
+        except OSError:
+            pass
+        time.sleep(0.02)
+    child.kill()
+    child.wait(timeout=30)
+    raise AssertionError("fixture process never came up named redis-server")
+
+
+def _stop_fixture(child) -> None:
+    try:
+        if child.stdin is not None:
+            child.stdin.close()
+    except OSError:
+        pass
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait(timeout=30)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc is Linux-only")
+def test_a_live_peer_behind_a_caller_relative_path_is_kept_and_answers(
+    reaper, tmp_path, monkeypatch
+):
+    """R1/T1: a live socket reached through a caller-relative link is never reaped.
+
+    The same absolute text resolves in the owning process's working directory and
+    differs in the cleanup process's. On the pre-fix tree `os.path.isdir` followed
+    the magic link in the CLEANUP process, saw no directory, and attempted a
+    numeric SIGTERM; the live socket answered a real request before and after.
+    """
+    unique = f"u{os.getpid()}"
+    owner_parent = tmp_path
+    owner_dir = owner_parent / unique
+    owner_dir.mkdir(parents=True)
+    socket_path = owner_dir / "redis.socket"
+    server = _UnixSocketServer(socket_path)
+    child = None
+    try:
+        assert server.query().startswith(b"+PONG")
+        child = _spawn_redis_fixture(
+            tmp_path, f"/proc/self/cwd/{unique}/redis.socket", cwd=owner_parent
+        )
+        real_listdir = os.listdir
+
+        def _proc_only_fixture(path):
+            if str(path) == "/proc":
+                return [str(child.pid)]
+            return real_listdir(path)
+
+        monkeypatch.setattr(reaper.os, "listdir", _proc_only_fixture)
+        numeric_attempts = []
+        descriptor_attempts = []
+        monkeypatch.setattr(
+            reaper.os, "kill", lambda pid, sig: numeric_attempts.append((pid, sig))
+        )
+        monkeypatch.setattr(
+            reaper,
+            "_send_signal_fd",
+            lambda fd, sig: descriptor_attempts.append((fd, sig)),
+            raising=False,
+        )
+
+        inventory = reaper._iter_proc_inventory()
+        assert inventory is not None
+        rows = [row for row in inventory.rows if row["pid"] == child.pid]
+        assert len(rows) == 1, rows
+        assert inventory.census >= 1
+        assert reaper.run(
+            rows, max_age_s=reaper.DEFAULT_MAX_AGE_MINUTES * 60.0, apply=True
+        ) == 0
+        assert numeric_attempts == [], "no numeric signal may be attempted"
+        assert descriptor_attempts == [], "an unproven caller-relative peer must be kept"
+        assert Path(socket_path).exists()
+        assert server.query().startswith(b"+PONG")
+        # Even an old process behind the same unproven path must stay retained.
+        reap, reason = reaper.classify(rows[0], max_age_s=0.0)
+        assert reap is False, reason
+    finally:
+        if child is not None:
+            _stop_fixture(child)
+        server.close()
+
+
+def test_view_evidence_rejects_unproven_identity_mount_and_pid_mapping_cases(
+    reaper, tmp_path, monkeypatch
+):
+    """R1/T1: every unproven identity, mount-ID or PID-mapping case stays KEPT."""
+    path = tmp_path / "redis.socket"
+    bound = _age_bound_s(reaper)
+    assert reaper.classify(_row_for(reaper, 1, path, 10), max_age_s=bound)[0] is False
+    assert reaper.classify(_row_for(reaper, 1, path, bound + 60), max_age_s=bound)[0] is True
+    assert reaper.classify(_row_for(reaper, 1, path, bound), max_age_s=bound)[0] is True
+    assert reaper.classify(_row_for(reaper, 1, path, bound - 1), max_age_s=bound)[0] is False
+    gone = _row_for(
+        reaper, 1, tmp_path / "gone" / "redis.socket", 10, dir_state="missing"
+    )
+    assert reaper.classify(gone, max_age_s=bound)[0] is True
+
+    for root_peer in [(100, 200, 8), (100, 200, 0), (101, 200, 7), (100, 201, 7), (100, 200, None)]:
+        ev = _view_evidence(reaper, path, root_peer=root_peer)
+        row = _row_for(reaper, 1, path, bound + 60, evidence=ev)
+        reap, reason = reaper.classify(row, max_age_s=bound)
+        assert reap is False, (root_peer, reason)
+    for kwargs in ({"mnt_peer": (3, 3)}, {"pid_peer": (4, 4)}):
+        ev = _view_evidence(reaper, path, **kwargs)
+        row = _row_for(reaper, 1, path, bound + 60, evidence=ev)
+        assert reaper.classify(row, max_age_s=bound)[0] is False, kwargs
+    row = _row_for(reaper, 1, path, bound + 60)
+    row["evidence"] = None
+    reap, reason = reaper.classify(row, max_age_s=bound)
+    assert reap is False and "unproven" in reason
+
+    # The SAME evidence gate must sit ahead of the missing-directory arm too.
+    gone_path = tmp_path / "gone" / "redis.socket"
+    for bad_ev in (
+        _view_evidence(reaper, gone_path, dir_state="missing", root_peer=(100, 200, 8)),
+        _view_evidence(reaper, gone_path, dir_state="missing", root_peer=(100, 200, 0)),
+        _view_evidence(reaper, gone_path, dir_state="missing", mnt_peer=(3, 3)),
+        _view_evidence(reaper, gone_path, dir_state="missing", pid_peer=(4, 4)),
+    ):
+        row = _row_for(
+            reaper, 1, gone_path, 10, dir_state="missing", evidence=bad_ev
+        )
+        reap, reason = reaper.classify(row, max_age_s=bound)
+        assert reap is False and "unproven" in reason, (bad_ev, reason)
+    with monkeypatch.context() as m:
+        delivered = []
+        m.setattr(reaper.os, "kill", lambda pid, sig: delivered.append((pid, sig)))
+        m.setattr(reaper, "_send_signal_fd", lambda fd, sig: delivered.append((fd, sig)))
+        m.setattr(reaper, "_action_mechanism_error", lambda: None)
+        bad_row = _row_for(
+            reaper,
+            1,
+            gone_path,
+            10,
+            dir_state="missing",
+            evidence=_view_evidence(
+                reaper, gone_path, dir_state="missing", root_peer=(100, 200, 8)
+            ),
+        )
+        assert reaper.run([bad_row], max_age_s=bound, apply=True) == 0
+        assert delivered == []
+
+    # Permission denial / non-directory parent is never absence; root open failure
+    # refuses evidence rather than treating it as matching self.
+    if sys.platform.startswith("linux"):
+        with monkeypatch.context() as m:
+            m.setattr(reaper, "_open_root_handle", lambda _path: (None, None))
+            ev, why = reaper._collect_view_evidence(os.getpid(), str(path), "socket")
+            assert ev is None and why, why
+
+    assert reaper._pid_mapping_from("NStgid:\t123\n", "123", 123) is True
+    assert reaper._pid_mapping_from("NStgid:\t123\t456\n", "123", 123) is False
+    assert reaper._pid_mapping_from("NStgid:\t124\n", "123", 123) is False
+    assert reaper._pid_mapping_from("Name:\tx\n", "123", 123) is False
+    assert reaper._pid_mapping_from("NStgid:\t123\n", "999", 123) is False
+    with monkeypatch.context() as m:
+        m.setattr(reaper, "_pid_mapping_ok", lambda: False)
+        ev, why = reaper._collect_view_evidence(os.getpid(), str(path), "socket")
+        assert ev is None and "PID mapping" in why, why
+
+    assert (
+        reaper._parse_fdinfo_mount_id("pos:\t0\nflags:\t02300000\nmnt_id:\t20\nino:\t2\n")
+        == 20
+    )
+    for bad in (
+        "pos:\t0\n",
+        "pos:\t0\nmnt_id:\tabc\n",
+        "mnt_id:\t0\n",
+        "mnt_id:\t1\nmnt_id:\t2\n",
+        "mnt_id:\t-1\n",
+        "mnt_id:\t\n",
+    ):
+        assert reaper._parse_fdinfo_mount_id(bad) is None, bad
+
+    cfg = tmp_path / "gone" / "redis.config"
+    ev = _view_evidence(reaper, cfg, kind="config", dir_state="missing")
+    row = _row_for(reaper, 1, cfg, bound + 60, kind="config", evidence=ev)
+    reap, reason = reaper.classify(row, max_age_s=bound)
+    assert reap is False and "config" in reason, reason
+
+
+def test_path_parser_and_component_walk_refuse_ambiguous_or_linked_paths(
+    reaper, tmp_path, monkeypatch
+):
+    """R1/T1: ambiguous/malformed paths and link components are refused."""
+    good = [
+        (["redis-server", "unixsocket:/tmp/a/redis.socket"], "/tmp/a/redis.socket", "socket"),
+        (["redis-server", "--unixsocket", "/tmp/a/redis.socket"], "/tmp/a/redis.socket", "socket"),
+        (["redis-server", "unixsocket", "/tmp/a/redis.socket"], "/tmp/a/redis.socket", "socket"),
+        (["redis-server", "/tmp/a/redis.config"], "/tmp/a/redis.config", "config"),
+        (
+            ["redis-server", "/tmp/a/redis.config", "unixsocket:/tmp/a/redis.socket"],
+            "/tmp/a/redis.socket",
+            "socket",
+        ),
+    ]
+    for argv, path, kind in good:
+        target = reaper.socket_target_from_argv(argv)
+        assert (target.path, target.kind, target.error) == (path, kind, None), (argv, target)
+    bad = [
+        ["redis-server", "/tmp/a/redis.config", "unixsocket:/tmp/b/redis.socket"],
+        [
+            "redis-server",
+            "unixsocket:/tmp/a/redis.socket",
+            "unixsocket:/tmp/b/redis.socket",
+        ],
+        ["redis-server", "/tmp/a/one.config", "/tmp/a/two.config"],
+        ["redis-server", "unixsocket:rel/redis.socket"],
+        ["redis-server", "unixsocket:/tmp/a/../redis.socket"],
+        ["redis-server", "unixsocket:/tmp/./redis.socket"],
+        ["redis-server", "unixsocket:/tmp//redis.socket"],
+        ["redis-server", "unixsocket:/tmp/a/redis.socket/"],
+        ["redis-server", "--unixsocket"],
+        ["redis-server", "--unixsocket", ""],
+        ["redis-server", "unixsocket:/tmp/a/\ufffd.socket"],
+        ["redis-server", "-c", "redis-server unixsocket:/tmp/a/redis.socket"],
+    ]
+    for argv in bad:
+        target = reaper.socket_target_from_argv(argv)
+        assert target.path is None and target.error, (argv, target)
+
+    # Single-element wrapper lines with whitespace paths / suffix tokens are
+    # ambiguous or lossy: never silently split/trim them into a truncation.
+    whitespace_and_suffix = [
+        [f"redis-server unixsocket:{tmp_path}/my link/redis.socket"],
+        [f"redis-server unixsocket:{tmp_path}/link/redis.socket extra"],
+        [f"redis-server unixsocket:{tmp_path}/a unixsocket:{tmp_path}/a"],
+        [f"redis-server unixsocket {tmp_path}/a unixsocket:{tmp_path}/a"],
+        [f"redis-server --unixsocket {tmp_path}/a unixsocket:{tmp_path}/a"],
+        [f"redis-server unixsocket:{tmp_path}/a {tmp_path}/a.config"],
+        [f" redis-server unixsocket:{tmp_path}/redis.socket"],
+        ["redis-server", "unixsocket:/tmp/a/redis.socket "],
+    ]
+    bound = _age_bound_s(reaper)
+    for argv in whitespace_and_suffix:
+        target = reaper.socket_target_from_argv(argv)
+        assert target.path is None and target.error, (argv, target)
+        for age in (1, bound + 60):
+            bad_row = {
+                "pid": 1,
+                "argv": argv,
+                "socket_dir": f"{tmp_path}/gone-for-wrapper",
+                "age_seconds": age,
+                "identified_by": "comm",
+                "socket_path": target.path,
+                "socket_path_kind": target.kind,
+                "socket_path_error": target.error,
+                "start_ticks": None,
+                "evidence": None,
+                "evidence_error": target.error or "",
+            }
+            reap, reason = reaper.classify(bad_row, max_age_s=bound)
+            assert reap is False and "unproven" in reason, (argv, age, reason)
+    ok_multi = reaper.socket_target_from_argv(
+        ["redis-server", f"unixsocket:{tmp_path}/my link/redis.socket"]
+    )
+    assert ok_multi.path == f"{tmp_path}/my link/redis.socket", ok_multi
+
+    if not sys.platform.startswith("linux"):
+        return
+    root_fd, _ = reaper._open_root_handle("/proc/self/root")
+    assert root_fd is not None
+    try:
+        real = tmp_path / "real"
+        real.mkdir()
+        dir_state, final_state, _, _ = reaper._walk_path_from_root(
+            root_fd, str(real / "redis.socket")
+        )
+        assert (dir_state, final_state) == ("exists", "missing")
+        dir_state, final_state, _, _ = reaper._walk_path_from_root(
+            root_fd, str(tmp_path / "gone" / "redis.socket")
+        )
+        assert (dir_state, final_state) == ("missing", "not_checked")
+        link = tmp_path / "link"
+        link.symlink_to(real, target_is_directory=True)
+        dir_state, final_state, _, reason = reaper._walk_path_from_root(
+            root_fd, str(link / "redis.socket")
+        )
+        assert dir_state == "unprovable" or final_state == "unprovable", reason
+        sock_link = real / "socklink"
+        sock_link.symlink_to(real / "other")
+        dir_state, final_state, _, reason = reaper._walk_path_from_root(root_fd, str(sock_link))
+        assert final_state == "unprovable", reason
+        dir_state, final_state, _, reason = reaper._walk_path_from_root(
+            root_fd, "/proc/self/cwd/redis.socket"
+        )
+        assert dir_state == "unprovable" or final_state == "unprovable", reason
+        live = real / "live.socket"
+        server = _UnixSocketServer(live)
+        try:
+            dir_state, final_state, _, reason = reaper._walk_path_from_root(
+                root_fd, str(live)
+            )
+            assert (dir_state, final_state) == ("exists", "present"), reason
+            assert server.query().startswith(b"+PONG")
+        finally:
+            server.close()
+    finally:
+        os.close(root_fd)
+
+    if sys.platform.startswith("linux"):
+        ok_root, _ = reaper._open_root_handle("/proc/self/root")
+        assert ok_root is not None
+        try:
+            real = tmp_path / "perm_real"
+            real.mkdir()
+            notdir = tmp_path / "notdir"
+            notdir.write_text("not a directory")
+            dir_state, final_state, _, reason = reaper._walk_path_from_root(
+                ok_root, str(notdir / "redis.socket")
+            )
+            assert dir_state == "unprovable" or final_state == "unprovable", reason
+
+            real_open = reaper.os.open
+
+            def _deny(name, *args, **kwargs):
+                if name == "deny_me":
+                    raise PermissionError(errno.EACCES, "denied")
+                return real_open(name, *args, **kwargs)
+
+            with monkeypatch.context() as m:
+                m.setattr(reaper.os, "open", _deny)
+                dir_state, final_state, _, reason = reaper._walk_path_from_root(
+                    ok_root, f"{tmp_path}/deny_me/redis.socket"
+                )
+                assert dir_state == "unprovable" or final_state == "unprovable", reason
+                dir_state, final_state, _, reason = reaper._walk_path_from_root(
+                    ok_root, str(tmp_path / "deny_me")
+                )
+                assert dir_state == "exists" and final_state == "unprovable", reason
+        finally:
+            os.close(ok_root)
+
+    # Real kernel view: local existing dir (aged) vs missing dir vs config-only.
+    real = tmp_path / "real"
+    sock = real / "redis.socket"
+    ev, why = reaper._collect_view_evidence(os.getpid(), str(sock), "socket")
+    assert ev is not None and ev.dir_state == "exists" and ev.final_state == "missing", why
+    assert reaper.classify(
+        _row_for(reaper, 1, sock, _age_bound_s(reaper) + 60, evidence=ev),
+        max_age_s=_age_bound_s(reaper),
+    )[0] is True
+    gone_sock = tmp_path / "gone" / "redis.socket"
+    ev, why = reaper._collect_view_evidence(os.getpid(), str(gone_sock), "socket")
+    assert ev is not None and ev.dir_state == "missing", why
+    assert reaper.classify(
+        _row_for(reaper, 1, gone_sock, 1, dir_state="missing", evidence=ev),
+        max_age_s=_age_bound_s(reaper),
+    )[0] is True
+    cfg = tmp_path / "gone" / "redis.config"
+    ev, why = reaper._collect_view_evidence(os.getpid(), str(cfg), "config")
+    assert ev is not None and ev.dir_state == "missing", why
+    assert reaper.classify(
+        _row_for(reaper, 1, cfg, _age_bound_s(reaper) + 60, kind="config", evidence=ev),
+        max_age_s=_age_bound_s(reaper),
+    )[0] is False
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc is Linux-only")
+def test_legitimate_same_view_reap_actions_use_descriptor_sink_selectively(
+    reaper, tmp_path, monkeypatch, capsys
+):
+    """R2/T2: both legitimate reasons still select only proven local fixtures."""
+    children = []
+    try:
+        gone_dir = tmp_path / "case_gone"
+        aged_dir = tmp_path / "case_aged"
+        peer_dir = tmp_path / "case_peer"
+        for d in (aged_dir, peer_dir):
+            d.mkdir()
+        fixtures = {}
+        for name, sock in (
+            ("gone", gone_dir / "redis.socket"),
+            ("aged", aged_dir / "redis.socket"),
+            ("peer", peer_dir / "redis.socket"),
+        ):
+            case_dir = tmp_path / f"fixture_{name}"
+            case_dir.mkdir()
+            child = _spawn_redis_fixture(case_dir, str(sock))
+            children.append(child)
+            fixtures[name] = child
+        real_listdir = os.listdir
+        pids = [child.pid for child in children]
+        monkeypatch.setattr(
+            reaper.os,
+            "listdir",
+            lambda p: [str(pid) for pid in pids]
+            if str(p) == "/proc"
+            else real_listdir(p),
+        )
+        numeric = []
+        signals = []
+        fd_pid = {}
+        fds = []
+        real_open = reaper._open_process_descriptor
+
+        def _open(pid):
+            fd = real_open(pid)
+            fd_pid[fd] = pid
+            fds.append(fd)
+            return fd
+
+        monkeypatch.setattr(reaper.os, "kill", lambda pid, sig: numeric.append((pid, sig)))
+        monkeypatch.setattr(reaper, "_open_process_descriptor", _open)
+        monkeypatch.setattr(
+            reaper, "_send_signal_fd", lambda fd, sig: signals.append((fd_pid[fd], sig))
+        )
+        inventory = reaper._iter_proc_inventory()
+        assert inventory is not None
+        rows = {row["pid"]: row for row in inventory.rows}
+        assert set(rows) == set(pids), sorted(rows)
+        assert inventory.census == 3, inventory.census
+        bound = _age_bound_s(reaper)
+
+        capsys.readouterr()
+        assert reaper.run(list(rows.values()), max_age_s=bound, apply=False) == 0
+        out = capsys.readouterr().out
+        assert re.search(rf"^REAP pid={fixtures['gone'].pid}\b", out, re.M), out
+        assert re.search(rf"^KEEP pid={fixtures['aged'].pid}\b", out, re.M), out
+        assert re.search(rf"^KEEP pid={fixtures['peer'].pid}\b", out, re.M), out
+        assert signals == [] and numeric == [] and fds == []
+
+        capsys.readouterr()
+        assert reaper.run([rows[fixtures["gone"].pid]], max_age_s=bound, apply=True) == 0
+        assert "applied: 1 candidate(s), 1 reaped" in capsys.readouterr().out
+        assert signals == [(fixtures["gone"].pid, signal.SIGTERM)], signals
+        assert reaper.run([rows[fixtures["aged"].pid]], max_age_s=0.0, apply=True) == 0
+        assert "applied: 1 candidate(s), 1 reaped" in capsys.readouterr().out
+        assert signals == [
+            (fixtures["gone"].pid, signal.SIGTERM),
+            (fixtures["aged"].pid, signal.SIGTERM),
+        ], signals
+        assert reaper.run([rows[fixtures["peer"].pid]], max_age_s=bound, apply=True) == 0
+        assert "applied: 1 candidate(s), 0 reaped" in capsys.readouterr().out
+        assert len(signals) == 2
+        assert numeric == [], "descriptor action must never fall back to numeric kill"
+        for fd in fds:
+            with pytest.raises(OSError):
+                os.fstat(fd)
+        assert all(child.poll() is None for child in children)
+    finally:
+        for child in children:
+            _stop_fixture(child)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc is Linux-only")
+def test_a_link_inserted_between_decision_and_action_blocks_delivery(
+    reaper, tmp_path, monkeypatch, capsys
+):
+    """R3/T2: a component link appearing after classification stops action."""
+    case_dir = tmp_path / "fixture_link"
+    case_dir.mkdir()
+    sock_dir = tmp_path / "case_link"
+    sock_dir.mkdir()
+    sock = sock_dir / "redis.socket"
+    child = _spawn_redis_fixture(case_dir, str(sock))
+    try:
+        real_listdir = os.listdir
+        monkeypatch.setattr(
+            reaper.os,
+            "listdir",
+            lambda p: [str(child.pid)] if str(p) == "/proc" else real_listdir(p),
+        )
+        inventory = reaper._iter_proc_inventory()
+        assert inventory is not None and len(inventory.rows) == 1
+        row = inventory.rows[0]
+        assert row["evidence"] is not None
+        signals = []
+        monkeypatch.setattr(reaper.os, "kill", lambda pid, sig: signals.append((pid, sig)))
+        monkeypatch.setattr(
+            reaper, "_send_signal_fd", lambda fd, sig: signals.append((fd, sig))
+        )
+        sock.symlink_to(sock_dir / "other")
+        capsys.readouterr()
+        assert reaper.run([row], max_age_s=0.0, apply=True) == 0
+        out = capsys.readouterr().out
+        assert f"KEEP pid={child.pid}" in out and "1 candidate(s), 0 reaped" in out, out
+        assert signals == [], "a link inserted before action must prevent delivery"
+        assert child.poll() is None
+    finally:
+        _stop_fixture(child)
+
+
+def test_action_revalidation_retains_changed_proof_or_failed_delivery(
+    reaper, tmp_path, monkeypatch, capsys
+):
+    """R3/T2: every revalidation/delivery failure keeps the recipient inert."""
+    monkeypatch.setattr(reaper, "_action_mechanism_error", lambda: None)
+    numeric: list[tuple[int, int]] = []
+    monkeypatch.setattr(reaper.os, "kill", lambda pid, sig: numeric.append((pid, sig)))
+    bound = _age_bound_s(reaper)
+    path = tmp_path / "redis.socket"
+    row = _row_for(reaper, 55, path, bound + 60)
+    base_snapshot = _snapshot_for_row(reaper, row)
+    cases = [
+        ("changed generation", {"start_ticks": 99999}),
+        ("missing generation", {"start_ticks": None, "argv": None}),
+        ("missing redis identity", {"identity_source": None}),
+        ("changed redis identity", {"identity_source": "argv[0]"}),
+        ("age unmeasurable at action", {"age_seconds": None}),
+        ("age below bound at action", {"age_seconds": 0.0}),
+        (
+            "pid mapping unverifiable at action",
+            {
+                "evidence": None,
+                "evidence_error": "proc filesystem and caller PID mapping is ambiguous or unreadable",
+            },
+        ),
+        ("changed argv", {"argv": ("redis-server", "unixsocket:/tmp/other.socket")}),
+        (
+            "changed socket path basename",
+            {"socket_path": str(path.parent / "other.socket")},
+        ),
+        (
+            "changed root mount id",
+            {"evidence": _view_evidence(reaper, path, root_peer=(100, 200, 9))},
+        ),
+        (
+            "changed component walk",
+            {"evidence": _view_evidence(reaper, path, walk=("dir:/:1:99",))},
+        ),
+        (
+            "newly inserted link",
+            {
+                "evidence": None,
+                "evidence_error": "final component 'redis.socket' is a symlink or magic link",
+            },
+        ),
+    ]
+    for label, overrides in cases:
+        snapshot = base_snapshot._replace(**overrides)
+        signals = []
+        fd_pid = {}
+        fds = []
+
+        def _open(pid, fd_pid=fd_pid, fds=fds):
+            fd = os.open(os.devnull, os.O_RDONLY)
+            fd_pid[fd] = pid
+            fds.append(fd)
+            return fd
+
+        def _send(fd, sig, signals=signals, fd_pid=fd_pid):
+            signals.append((fd_pid[fd], sig))
+
+        with monkeypatch.context() as m:
+            m.setattr(reaper, "_probe_current_process", lambda _pid, s=snapshot: s)
+            m.setattr(reaper, "_open_process_descriptor", _open)
+            m.setattr(reaper, "_send_signal_fd", _send)
+            capsys.readouterr()
+            assert reaper.run([row], max_age_s=bound, apply=True) == 0, label
+            out = capsys.readouterr().out
+            assert "KEEP pid=55" in out and "1 candidate(s), 0 reaped" in out, (label, out)
+            assert signals == [], (label, signals)
+            assert numeric == [], (label, numeric)
+            for fd in fds:
+                with pytest.raises(OSError):
+                    os.fstat(fd)
+
+    # Candidate disappeared before the descriptor could be opened: kept.
+    with monkeypatch.context() as m:
+        m.setattr(
+            reaper,
+            "_open_process_descriptor",
+            lambda _pid: (_ for _ in ()).throw(OSError(errno.ESRCH, "gone")),
+        )
+        m.setattr(reaper, "_send_signal_fd", lambda fd, sig: (_ for _ in ()).throw(AssertionError()))
+        capsys.readouterr()
+        assert reaper.run([row], max_age_s=bound, apply=True) == 0
+        out = capsys.readouterr().out
+        assert "KEEP pid=55" in out and "1 candidate(s), 0 reaped" in out, out
+        assert numeric == []
+
+    # Unsupported descriptor mechanism and failed delivery: nonzero, 0 reaped.
+    for label, excuse in (("descriptor unsupported", errno.ENOSYS), ("signal denied", errno.EPERM)):
+        fds = []
+        deliveries = []
+
+        def _open(pid, fds=fds):
+            fd = os.open(os.devnull, os.O_RDONLY)
+            fds.append(fd)
+            return fd
+
+        def _raise_descriptor(_pid, code=excuse):
+            raise OSError(code, "unsupported")
+
+        def _raise_delivery(_fd, _sig, code=excuse, deliveries=deliveries):
+            deliveries.append(code)
+            raise OSError(code, "denied")
+
+        with monkeypatch.context() as m:
+            m.setattr(reaper, "_probe_current_process", lambda _pid: base_snapshot)
+            m.setattr(reaper, "_open_process_descriptor", _open)
+            m.setattr(reaper, "_send_signal_fd", _raise_delivery)
+            if label == "descriptor unsupported":
+                m.setattr(reaper, "_open_process_descriptor", _raise_descriptor)
+            capsys.readouterr()
+            assert reaper.run([row], max_age_s=bound, apply=True) == 1, label
+            out = capsys.readouterr().out
+            assert "1 candidate(s), 0 reaped" in out, (label, out)
+            assert numeric == [], (label, numeric)
+            if label == "descriptor unsupported":
+                assert deliveries == [], deliveries
+            else:
+                assert deliveries == [excuse], deliveries
+            for fd in fds:
+                with pytest.raises(OSError):
+                    os.fstat(fd)
+
+    # Success path releases the descriptor too.
+    signals = []
+    fds = []
+
+    def _open(pid):
+        fd = os.open(os.devnull, os.O_RDONLY)
+        fds.append(fd)
+        return fd
+
+    with monkeypatch.context() as m:
+        m.setattr(reaper, "_probe_current_process", lambda _pid: base_snapshot)
+        m.setattr(reaper, "_open_process_descriptor", _open)
+        m.setattr(reaper, "_send_signal_fd", lambda fd, sig: signals.append(sig))
+        capsys.readouterr()
+        assert reaper.run([row], max_age_s=bound, apply=True) == 0
+        assert "applied: 1 candidate(s), 1 reaped" in capsys.readouterr().out
+    assert signals == [signal.SIGTERM]
+    assert numeric == []
+    for fd in fds:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+
+
+def test_fixture_and_platform_limitations_refuse_untrusted_or_unavailable_apply(
+    reaper, tmp_path, monkeypatch, capsys
+):
+    """R4/T3: fixture input, unverified rows and missing mechanisms cannot act."""
+    inventory = tmp_path / "proc.json"
+    gone_dir = tmp_path / "gone"
+    inventory.write_text(
+        json.dumps(
+            [
+                {
+                    "pid": 8,
+                    "socket_dir": str(gone_dir),
+                    "age_seconds": 60,
+                    "evidence": {"root": [1, 2, 3]},
+                }
+            ]
+        )
+    )
+    signals = []
+    monkeypatch.setattr(reaper.os, "kill", lambda pid, sig: signals.append((pid, sig)))
+    monkeypatch.setattr(
+        reaper, "_send_signal_fd", lambda fd, sig: signals.append((fd, sig))
+    )
+    monkeypatch.setattr(
+        reaper,
+        "_open_process_descriptor",
+        lambda _pid: (_ for _ in ()).throw(AssertionError("no descriptor may be opened")),
+    )
+    assert reaper.main(["--proc-json", str(inventory), "--apply"]) == 2
+    assert signals == []
+    assert "cannot authorize --apply" in capsys.readouterr().err
+    assert reaper.run([{}], max_age_s=60.0, apply=True, require_evidence=False) == 2
+
+    # An unverified live row is counted and kept, never acted on.
+    path = tmp_path / "redis.socket"
+    row = _row_for(reaper, 3, path, _age_bound_s(reaper) + 60)
+    row["evidence"] = None
+    row["evidence_error"] = "non-/proc inventory carries no kernel view proof"
+    with monkeypatch.context() as m:
+        m.setattr(reaper, "_action_mechanism_error", lambda: None)
+        capsys.readouterr()
+        assert reaper.run([row], max_age_s=_age_bound_s(reaper), apply=True) == 0
+        out = capsys.readouterr().out
+        assert "KEEP pid=3" in out and "1 candidate(s), 0 reaped" in out
+        assert signals == []
+
+    # Missing proc/evidence metadata is itself a platform limitation for apply.
+    eligible = _row_for(reaper, 3, path, _age_bound_s(reaper) + 60)
+    with monkeypatch.context() as m:
+        m.setattr(reaper, "_pid_mapping_ok", lambda: False)
+        mechanism_error = reaper._action_mechanism_error() or ""
+        if sys.platform.startswith("linux"):
+            assert "PID mapping" in mechanism_error
+        else:
+            assert "Linux-only" in mechanism_error
+        capsys.readouterr()
+        assert reaper.run([eligible], max_age_s=_age_bound_s(reaper), apply=True) == 1
+        captured = capsys.readouterr()
+        assert "apply mechanism unavailable" in captured.err
+        assert "KEEP pid=3" in captured.out and "0 reaped" in captured.out
+        assert signals == []
+
+    # A platform without a usable live action mechanism reports it and exits nonzero
+    # even for an otherwise proven, eligible row.
+    with monkeypatch.context() as m:
+        m.setattr(reaper, "_action_mechanism_error", lambda: "simulated unsupported platform")
+        capsys.readouterr()
+        assert reaper.run([eligible], max_age_s=_age_bound_s(reaper), apply=True) == 1
+        captured = capsys.readouterr()
+        assert "apply mechanism unavailable" in captured.err
+        assert "KEEP pid=3" in captured.out and "0 reaped" in captured.out
+        assert signals == []
+        assert reaper.run([], max_age_s=_age_bound_s(reaper), apply=True) == 1
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc is Linux-only")
+def test_cli_apply_reaps_only_proven_local_fixture_with_inert_sink(
+    reaper, tmp_path, monkeypatch, capsys
+):
+    """R2/R3: main(--apply) wires inventory -> decision -> intercepted delivery."""
+    children = []
+    try:
+        gone_sock = tmp_path / "cli_gone" / "redis.socket"
+        peer_dir = tmp_path / "cli_peer"
+        peer_dir.mkdir()
+        fixtures = {}
+        for name, sock in (("gone", gone_sock), ("peer", peer_dir / "redis.socket")):
+            case_dir = tmp_path / f"cli_fixture_{name}"
+            case_dir.mkdir()
+            child = _spawn_redis_fixture(case_dir, str(sock))
+            children.append(child)
+            fixtures[name] = child
+        pids = [child.pid for child in children]
+        real_listdir = os.listdir
+        monkeypatch.setattr(
+            reaper.os,
+            "listdir",
+            lambda p: [str(pid) for pid in pids] if str(p) == "/proc" else real_listdir(p),
+        )
+        numeric = []
+        signals = []
+        fds = []
+        fd_pid = {}
+        real_open = reaper._open_process_descriptor
+
+        def _open(pid):
+            fd = real_open(pid)
+            fd_pid[fd] = pid
+            fds.append(fd)
+            return fd
+
+        monkeypatch.setattr(reaper.os, "kill", lambda pid, sig: numeric.append((pid, sig)))
+        monkeypatch.setattr(reaper, "_open_process_descriptor", _open)
+        monkeypatch.setattr(
+            reaper, "_send_signal_fd", lambda fd, sig: signals.append((fd_pid[fd], sig))
+        )
+        capsys.readouterr()
+        assert reaper.main(["--apply"]) == 0
+        out = capsys.readouterr().out
+        assert signals == [(fixtures["gone"].pid, signal.SIGTERM)], signals
+        assert numeric == [], "CLI apply must not fall back to numeric kill"
+        assert f"REAP pid={fixtures['gone'].pid}" in out, out
+        assert f"KEEP pid={fixtures['peer'].pid}" in out, out
+        assert "applied: 2 candidate(s), 1 reaped" in out, out
+        for fd in fds:
+            with pytest.raises(OSError):
+                os.fstat(fd)
+        assert all(child.poll() is None for child in children)
+    finally:
+        for child in children:
+            _stop_fixture(child)
 
 
 # ── the workflow shape: the blind, host-global reap must not come back ──────
