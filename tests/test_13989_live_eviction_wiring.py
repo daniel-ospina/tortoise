@@ -1903,8 +1903,9 @@ def _hosted_rows(monkeypatch, rows):
                 raise RuntimeError("custom graphs unavailable")
             return [{**row, "name": row["id"]} for row in rows if row["kind"] == kind]
 
-        def query_with_total(self, table, **kwargs):
-            return rows, len(rows) + int(self.truncated)
+        def query_with_total(self, table, *, count_exact=False, **kwargs):
+            # PostgREST normally sends a wildcard total unless asked to count.
+            return rows, (len(rows) + int(self.truncated) if count_exact else None)
 
     monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(supabase_control, "get_control_plane", Control)
@@ -1916,7 +1917,11 @@ def _hosted_rows(monkeypatch, rows):
 def test_incomplete_eviction_refresh_cannot_admit_a_write_or_poison_the_meter(
         monkeypatch, default_nodes):
     """A default-only answer would look either below target or just below stop."""
-    from tortoise.graph_storage import peek_org_live_storage
+    from tortoise.graph_storage import (
+        invalidate_live_storage_cache,
+        measure_org_live_storage,
+        peek_org_live_storage,
+    )
     from tortoise.quota import QuotaExceededError
 
     rows = [dict(org_id=ORG, id=gid, kind="custom" if i else "default",
@@ -1934,6 +1939,20 @@ def test_incomplete_eviction_refresh_cannot_admit_a_write_or_poison_the_meter(
                         lambda _db, name, **kw: db.graphs[name].reading())
     meter = make_live_graph_storage_meter(sdk)
     hook = build_production_make_room(sdk, org_id=ORG)
+    # No warm snapshot exists on a new worker. The dashboard's optional
+    # custom lookup can fail while the exact active census still succeeds.
+    control.truncated = True
+    assert measure_org_live_storage(ORG, sdk=sdk) == (None, {})
+    assert peek_org_live_storage(ORG)[0] is None
+    control.truncated = False
+    control.custom_unavailable = True
+    assert peek_org_live_storage(ORG)[0] is None
+    with pytest.raises(QuotaExceededError) as cold:
+        enforce_allowances(_limits(max_graph_storage_mb=70), resource="points",
+                           meters={"graph_storage": meter}, make_room=hook)
+    assert (cold.value.used, cold.value.limit) == (110, 105)
+    assert peek_org_live_storage(ORG)[0].total_mb == 110
+    control.custom_unavailable = False
     assert meter(ORG).used == 110
     control.custom_unavailable = True
     with pytest.raises(QuotaExceededError) as refused:
@@ -1971,6 +1990,26 @@ def test_incomplete_eviction_refresh_cannot_admit_a_write_or_poison_the_meter(
     enforce_allowances(_limits(max_graph_storage_mb=70), resource="points",
                        meters={"graph_storage": meter}, make_room=hook)
     assert meter(ORG).used == default_nodes * MB_PER_NODE
+
+    # Legacy hosted names can be measured even when they cannot be bound
+    # safely enough for deletion. Keep counting the custom sibling too.
+    invalidate_live_storage_cache(ORG)
+    legacy = "team_myapp"
+    db.graphs[legacy] = db.graphs.pop(default.name)
+    default.name = sdk._proj.graph_name = rows[0]["namespace"] = legacy
+    sibling.nodes["Point"] = [str(k) for k in range(11 - default_nodes)]
+    monkeypatch.setattr("tortoise.usage_signal.refresh", lambda **kw: _usage(("Point", "hot")))
+    monkeypatch.setattr("tortoise.resident_pin.read", lambda *a, **kw: _Pins(set()))
+    monkeypatch.setattr("tortoise.projection_eviction._open_record_probe",
+                        lambda *_: (_RecordProbe(lambda _: True, lambda: None), lambda: None))
+    monkeypatch.setattr("tortoise.fallback_snapshot.invalidate_graph", lambda name: 1)
+    monkeypatch.setenv("TORTOISE_CACHE_MAX_NODES", "4096")
+    hook = build_production_make_room(sdk, org_id=ORG)
+    with pytest.raises(QuotaExceededError) as legacy_stop:
+        enforce_allowances(_limits(max_graph_storage_mb=70), resource="points",
+                           meters={"graph_storage": meter}, make_room=hook)
+    assert (legacy_stop.value.used, legacy_stop.value.limit) == (110, 105)
+    assert not default.deleted and not sibling.deleted
 
 
 def test_invalid_identity_and_a_held_graph_do_not_license_other_deletes(wiring, monkeypatch):

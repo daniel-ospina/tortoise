@@ -1425,6 +1425,7 @@ def _record_graphs(sdk: Any, org_id: str, graph_name: str, graph_id: str | None,
                    measured: Mapping[str, float], deadline: float) -> dict[str, str]:
     """Bind measured names to actual record IDs, never the sweep's default alias."""
     from .graph_identity import accepts_as_namespace, is_graph_id_shaped
+    from .graph_storage import _active_record_rows
     from .record_writer import is_usable_tenant, record_tenant_effective
     from .supabase_control import get_control_plane, is_supabase_enabled
 
@@ -1446,26 +1447,18 @@ def _record_graphs(sdk: Any, org_id: str, graph_name: str, graph_id: str | None,
     timeout = deadline - time.monotonic()
     if timeout <= 0:
         return {}
-    rows, total = get_control_plane().query_with_total(
-        "graphs", select=["id", "org_id", "namespace", "status", "kind"],
-        filters=[("org_id", "eq", org_id), ("status", "eq", "active")],
-        count_exact=True, timeout=timeout)
-    if total != len(rows) or len(rows) != len(measured):
+    rows = _active_record_rows(get_control_plane(), org_id, timeout=timeout)
+    if len(rows) != len(measured):
         return {}
     result: dict[str, str] = {}
-    seen: set[str] = set()
     defaults = 0
     for row in rows:
         gid, name = row.get("id"), row.get("namespace")
-        if (row.get("org_id") != org_id or row.get("status") != "active"
-                or row.get("kind") not in ("default", "custom")
-                or not is_graph_id_shaped(gid) or gid in seen
-                or not accepts_as_namespace(org_id, gid, name)
+        if (not is_graph_id_shaped(gid) or not accepts_as_namespace(org_id, gid, name)
                 or name not in measured or name in result):
             return {}
         defaults += int(row["kind"] == "default")
         result[name] = gid
-        seen.add(gid)
     if defaults != 1 or result.get(graph_name) != graph_id:
         return {}
     return result

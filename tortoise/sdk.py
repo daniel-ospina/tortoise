@@ -54575,10 +54575,28 @@ class TortoiseSDK:
             except Exception as e:
                 _logger.warning("recency weighting failed (%s) — plain RRF", e)
 
+        # A FalkorDB RESULTSET_SIZE limit can silently omit a resident.
+        # Pack the bounded candidate lookup into one row whenever absence
+        # authorizes use of the (possibly older) record. A missing aggregate
+        # is a failed read, whereas a returned empty list proves absence.
+        def point_columns(columns):
+            return f"collect([{columns}])" if _record_points else columns
+
+        def point_rows(reply):
+            if not _record_points:
+                return reply
+            if len(reply) != 1 or len(reply[0]) != 1 or not isinstance(reply[0][0], list):
+                raise ValueError("Incomplete Point lookup")
+            return reply[0][0]
+
+        def turn_echo(pid, point_kind, text):
+            return bool(exclude_turn_echo_session) and is_turn_echo_row(
+                exclude_turn_echo_session, {"id": pid, "point_kind": point_kind, "content": text})
+
         checked_residents: set[str] | None = None
         point_filter_failed = False
         if (_record_points and result_ids
-                and (expanded_kinds or (len(result_ids) > limit
+                and (expanded_kinds or exclude_turn_echo_session or (len(result_ids) > limit
                                         and (not include_terminal or claim_class is not None
                                              or exclude_status)))):
             # An update to a resident Point may be newer than the journal.
@@ -54586,11 +54604,13 @@ class TortoiseSDK:
             # Only missing IDs keep the record's own kind verdict.
             try:
                 class_column = ", n.claimClass" if claim_class is not None else ""
+                echo_column = ", n.content" if exclude_turn_echo_session else ""
                 resident_rows = graph.ro_query(
-                    "MATCH (n:Point) WHERE n.id IN $ids RETURN n.id, n.pointKind, "
-                    f"{_terminal_expression('n.status')}, n.status{class_column}",
+                    "MATCH (n:Point) WHERE n.id IN $ids RETURN collect([n.id, n.pointKind, "
+                    f"{_terminal_expression('n.status')}, n.status{class_column}{echo_column}])",
                     params={"ids": result_ids}, timeout=_leg_budget_ms,
                 ).result_set
+                resident_rows = point_rows(resident_rows)
                 resident = {row[0] for row in resident_rows}
                 # The same node has to satisfy every filter. Different nodes
                 # sharing an ID can carry different kinds and claim classes.
@@ -54600,6 +54620,7 @@ class TortoiseSDK:
                     and (include_terminal or not row[2])
                     and (not exclude_status or row[3] not in exclude_status)
                     and (claim_class is None or _claim_class.normalize(row[4]) == claim_class)
+                    and not turn_echo(row[0], row[1], row[-1])
                 }
                 result_ids = [pid for pid in result_ids if pid in allowed or (
                     pid not in resident and (not expanded_kinds or pid in _record_point_ids))]
@@ -54700,11 +54721,13 @@ class TortoiseSDK:
                 else:
                     status_rows = graph.query(
                         f"MATCH (n:{graph_label}) WHERE n.id IN $ids "
-                        "AND ($all_residents OR n.status IN $statuses) RETURN n.id, n.status",
+                        "AND ($all_residents OR n.status IN $statuses) RETURN "
+                        + point_columns("n.id, n.status"),
                         params={"ids": result_ids, "statuses": sorted(excluded),
                                 "all_residents": bool(_record_points)},
                     ).result_set
                 if _record_points:
+                    status_rows = point_rows(status_rows)
                     # An excluded sibling does not disqualify a live row.
                     status_excluded_ids = {row[0] for row in status_rows} - {
                         pid for pid, status in status_rows if status not in excluded
@@ -54786,22 +54809,23 @@ class TortoiseSDK:
         if (exclude_turn_echo_session and result_ids
                 and graph_label == "Point"):
             try:
-                echo_rows = graph.query(
-                    "MATCH (n:Point) WHERE n.id IN $ids "
-                    "RETURN n.id, n.pointKind, n.content",
-                    params={"ids": result_ids},
-                ).result_set
-                echo_rows = [*echo_rows, *(
-                    (pid, props.get("pointKind"), props.get("content"))
-                    for pid, props in cold_point_rows(row[0] for row in echo_rows)
-                )]
+                if _record_points:
+                    # Residents were checked per node above. On a failed
+                    # lookup, defer both stores to hydration before paging.
+                    echo_rows = [] if checked_residents is None else [
+                        (pid, props.get("pointKind"), props.get("content"))
+                        for pid, props in cold_point_rows(checked_residents)
+                    ]
+                else:
+                    echo_rows = graph.query(
+                        "MATCH (n:Point) WHERE n.id IN $ids "
+                        "RETURN n.id, n.pointKind, n.content",
+                        params={"ids": result_ids},
+                    ).result_set
                 echo_ids = {
                     row[0] for row in echo_rows
-                    if is_turn_echo_row(exclude_turn_echo_session, {
-                        "id": row[0],
-                        "point_kind": row[1] if len(row) > 1 else None,
-                        "content": row[2] if len(row) > 2 else None,
-                    })
+                    if turn_echo(row[0], row[1] if len(row) > 1 else None,
+                                 row[2] if len(row) > 2 else None)
                 }
                 if echo_ids:
                     result_ids = [pid for pid in result_ids if pid not in echo_ids]
@@ -55503,13 +55527,15 @@ class TortoiseSDK:
                 rows = _gq(
                     "MATCH (n:Point) WHERE n.id IN $ids "
                     "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(n) "
-                    "RETURN n.id, n.content, n.pointKind, "
-                    "       coalesce(n.has_answer, false), n.sessionId, "
-                    "       n.session_id, sess.id" + _prov_cols
-                    + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
-                    + _lifecycle_cols,
+                    "RETURN " + point_columns(
+                        "n.id, n.content, n.pointKind, "
+                        "coalesce(n.has_answer, false), n.sessionId, "
+                        "n.session_id, sess.id" + _prov_cols
+                        + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
+                        + _lifecycle_cols),
                     params={"ids": result_ids},
                 ).result_set
+                rows = point_rows(rows)
                 # A Point contained by MORE THAN ONE :Session yields one row
                 # per Session and the engine's row order is unspecified, so
                 # the edge ids are collected and a deterministic minimum is
@@ -55527,6 +55553,7 @@ class TortoiseSDK:
                         if ((check_hydrated_class
                              and _claim_class.normalize(row[_prov_q + 8]) != claim_class)
                                 or (expanded_kinds and row[2] not in expanded_kinds)
+                                or turn_echo(pid, row[2], row[1])
                                 or (exclude_status and status in exclude_status)
                                 or (not include_terminal and is_terminal_status(
                                     status, outdated, is_closed=closed, stage_slot=slot))):
@@ -55887,9 +55914,7 @@ class TortoiseSDK:
                 if exclude_status and (state_status in exclude_status
                                        or pt.get("status") in exclude_status):
                     continue
-                if exclude_turn_echo_session and is_turn_echo_row(exclude_turn_echo_session, {
-                    "id": pid, "point_kind": pt_kind, "content": content,
-                }):
+                if turn_echo(pid, pt_kind, content):
                     continue
             ep = ep_breakdowns.get(pid) if entity_type == "point" else None
             # #125 capture metadata (document entity_type)

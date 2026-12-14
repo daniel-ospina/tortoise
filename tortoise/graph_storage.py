@@ -910,8 +910,9 @@ def _live_storage_source(sdk: Any) -> Any:
 
         if is_supabase_enabled():
             return get_control_plane()
-    except Exception:  # noqa: BLE001, RUF100 — fall through to the registry lane
+    except Exception:
         _logger.debug("live storage: supabase control plane unavailable", exc_info=True)
+        return None
     getter = getattr(sdk, "_get_registry", None)
     if not callable(getter):
         return None
@@ -929,7 +930,38 @@ def _live_storage_source(sdk: Any) -> Any:
         return None
 
 
-def _active_graph_names(source: Any, org_id: str) -> list[str]:
+def _active_record_rows(
+        source: Any, org_id: str, *, timeout: float | None = None) -> list[dict]:
+    """Read the complete active hosted population, including legacy names.
+
+    A dashboard lookup can return only the default on a custom-graph error.
+    Neither the first quota sample nor eviction may treat that as a census.
+    """
+    rows, total = source.query_with_total(
+        "graphs", select=["id", "org_id", "namespace", "status", "kind"],
+        filters=[("org_id", "eq", org_id), ("status", "eq", "active")],
+        count_exact=True, timeout=timeout)
+    if type(total) is not int or total != len(rows):
+        raise ValueError("Incomplete active graph census")
+    seen: set[str] = set()
+    defaults = 0
+    for row in rows:
+        gid = row.get("id")
+        if (row.get("org_id") != org_id or row.get("status") != "active"
+                or row.get("kind") not in ("default", "custom")
+                or not isinstance(gid, str) or not gid.strip() or gid in seen):
+            raise ValueError("Invalid active graph census")
+        defaults += int(row["kind"] == "default")
+        seen.add(gid)
+    # Older organizations may have only organizations.graph_name. Eviction
+    # separately requires a unique, strictly bound default record ID.
+    if defaults > 1:
+        raise ValueError("Ambiguous default graph")
+    return rows
+
+
+def _active_graph_names(source: Any, org_id: str, *,
+                        active_rows: list[dict] | None = None) -> list[str]:
     """ACTIVE graph NAMES of *org_id*, default first (never retired/trashed).
 
     ``_sweep_graph_list`` is the one seam that owns this list: it filters
@@ -944,7 +976,12 @@ def _active_graph_names(source: Any, org_id: str) -> list[str]:
 
     names: list[str] = []
     seen: set[str] = set()
-    for row in _sweep_graph_list(source, org_id):
+    if active_rows is None:
+        targets = _sweep_graph_list(source, org_id)
+    else:
+        targets = _sweep_graph_list(source, org_id, active_rows=[
+            {**row, "graph_id": row["id"]} for row in active_rows])
+    for row in targets:
         if row.get("_invalid"):
             # A row defect is a REFUSAL, not a zero: skipping it silently would
             # drop the graph from the org total and understate the cap input.
@@ -953,6 +990,8 @@ def _active_graph_names(source: Any, org_id: str) -> list[str]:
                 f"storage name ({row.get('_invalid_reason') or 'invalid row'})")
         name = row.get("graph_name") or row.get("namespace") or ""
         name = str(name)
+        if active_rows is not None and name in seen:
+            raise ValueError("Duplicate active graph namespace")
         if not name or name in seen:
             continue
         seen.add(name)
@@ -1157,7 +1196,17 @@ def measure_org_live_storage(
                 source = _live_storage_source(sdk)
                 if source is None:
                     return None, {}
-                names = _active_graph_names(source, org)
+                from .supabase_control import is_supabase_enabled
+
+                # During eviction the sweep and exact identity census must
+                # agree. On a cold ordinary read require an exact census too.
+                if validate_refresh is None and is_supabase_enabled():
+                    names = _active_graph_names(
+                        source, org, active_rows=_active_record_rows(source, org))
+                else:
+                    names = _active_graph_names(source, org)
+                if not names:
+                    return None, {}
                 if validate_refresh is None:
                     with _live_cache_lock:
                         _live_names_cache[org] = (time.monotonic(), tuple(names))

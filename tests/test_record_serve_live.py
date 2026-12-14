@@ -259,6 +259,11 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
             older = {**changed, "content": "[user] canvas canvas quay", "status": "draft",
                      "claimClass": "derived", "session_id": "stale"}
             cold_hits = [
+                {"id": "cap-a", "content": "keel keel keel rigging rigging rigging"},
+                {"id": "cap-b", "content": "keel keel rigging rigging"},
+                {"id": "cap-c", "content": "rigging winch"},
+                {"id": "cap-d", "content": "winch"},
+                {"id": "cap-e", "content": "winch", "claimClass": "derived"},
                 {"id": "sess_t0", "pointKind": "event", "content": "skiff skiff dinghy dinghy"},
                 {"id": "sess_t1", "content": "[user] skiff skiff"},
                 {"id": "sess_t2", "content": "skiff mooring ballast dinghy"},
@@ -311,6 +316,35 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         assert claim_hits("quay", "asserted") == [("sess_t7", "asserted", "")]
         assert claim_hits("quay", "derived") == []
 
+        # The graph closed two Points after the record was written. A
+        # one-row server cap must not turn omitted residents into cold hits.
+        _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                       "pointKind:'claim', status:'live', isClosed:r.closed, claimClass:r.cls})", [
+            {"id": "cap-a", "content": "keel rigging", "closed": True, "cls": "asserted"},
+            {"id": "cap-b", "content": "keel rigging", "closed": True, "cls": "asserted"},
+            {"id": "cap-c", "content": "rigging winch resident", "closed": False, "cls": "derived"},
+            {"id": "cap-d", "content": "winch resident", "closed": False, "cls": "derived"},
+        ])
+        with monkeypatch.context() as capped:
+            dispatch = projection._dispatch_decided
+
+            def one_row(*args, **kwargs):
+                response = dispatch(*args, **kwargs)
+                if hasattr(response, "result_set"):
+                    response.result_set[:] = response.result_set[:1]
+                return response
+
+            capped.setattr(projection, "_dispatch_decided", one_row)
+            closed_hits = sdk.search_knowledge("keel")
+            single = sdk.search_knowledge("rigging", limit=1)
+            # Two resident claims changed class. A third is record-only.
+            derived = sdk._tortoise_fts_query("winch", claim_class="derived", limit=3,
+                                               _lexical_only=True)
+            observed = (closed_hits, [(r["id"], r["content"]) for r in single],
+                        sorted((r["id"], r.get("claim_class")) for r in derived))
+            assert observed == ([], [("cap-c", "rigging winch resident")],
+                                [("cap-c", "derived"), ("cap-d", "derived"), ("cap-e", "derived")])
+
         # The graph can fill even the candidate pool with partial matches.
         warm = run_fts_query(proj.g, query, entity_type="point", limit=len(residents))
         assert len(warm) == len(residents) and all(pid != "cold" for pid, _ in warm)
@@ -339,7 +373,7 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
             dispatch = projection._dispatch_decided
 
             def fail_resident(graph, verb, statement, *args, **kwargs):
-                if "RETURN n.id, n.pointKind," in statement and "n.status" in statement:
+                if "n.id, n.pointKind," in statement and "n.status" in statement:
                     raise TimeoutError("resident filters unavailable")
                 return dispatch(graph, verb, statement, *args, **kwargs)
 
@@ -386,7 +420,8 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
 
             def fail_filter(graph, verb, statement, *args, **kwargs):
                 if ("statuses" in (kwargs.get("params") or {})
-                        or "n.pointKind, n.content" in statement or "coalesce(n.claimClass" in statement):
+                        or ("n.id, n.pointKind," in statement and "n.content" in statement)
+                        or "coalesce(n.claimClass" in statement):
                     raise TimeoutError("filter read unavailable")
                 return dispatch(graph, verb, statement, *args, **kwargs)
 
@@ -465,6 +500,18 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                 assert first(term, read_status_out=status, **filters) == []
                 assert status["status"] == "degraded", (term, status)
         assert {r["id"] for r in sdk.search_knowledge("charter")} == {"cold"}
+        # Only one of two siblings is a transcript. Selecting a non-echo
+        # must not depend on which row the graph returns first.
+        for index, kinds in enumerate((("event", "decision"), ("decision", "event"))):
+            token = ("binnacle", "halliard")[index]
+            key = f"sess_t{90 + index}"
+            _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                           "pointKind:r.kind, status:'live'})", [
+                {"id": key, "kind": k, "content": ("[user] " if k == "event" else "") + token}
+                for k in kinds])
+            selected = sdk._tortoise_fts_query(token, kind="decision", limit=1,
+                                               exclude_turn_echo_session="sess", _lexical_only=True)
+            assert [(r["id"], r["content"]) for r in selected] == [(key, token)]
         assert [r["id"] for r in sdk.search_knowledge("charter", limit=1)] == ["cold"]
         history = {r["id"]: r for r in sdk.search_knowledge("charter", scope="all")}
         assert list(history).index("cold") < list(history).index("prior")
