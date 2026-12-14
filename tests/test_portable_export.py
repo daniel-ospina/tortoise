@@ -1520,8 +1520,10 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # ⛔ THE BOOLEAN HEADER ALONE DISCLOSES NOTHING (#16186 review, P3): it is a
     # constant, so it reads identically on an export that rewrote credentials and on
     # one that rewrote nothing. The COUNT is the informative number — `0` means the
-    # bytes are the stored bytes, `N>0` means N values were changed — carried on every
-    # format, with the same number in the `tortoise` body's summary.
+    # bytes are the stored bytes, `N>0` means N credential spans were rewritten
+    # (`redact_secrets` counts rule MATCHES via `pattern.subn`, so one value carrying
+    # two spans counts 2) — carried on every format, with the same number in the
+    # `tortoise` body's summary.
     #
     # ALL FOUR call sites (org+graph × portable+tortoise) are exercised below, and
     # every one of them must report the seeded credential: that is what makes
@@ -1529,9 +1531,6 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     org_count = r_json.json()["summary"]["redaction_total"]
     assert org_count >= 1, r_json.json().get("summary")
     assert r_json.headers.get(count_header) == str(org_count), dict(r_json.headers)
-    # The same graph, on the format whose body IS the document, is told the same
-    # number — the count is a property of the export, not of one channel.
-    assert r_jld.headers.get(count_header) == str(org_count), dict(r_jld.headers)
 
     r_graph_json = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=tortoise")
     assert r_graph_json.status_code == 200, r_graph_json.text
@@ -1540,7 +1539,25 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     assert r_graph_json.headers.get(count_header) == str(graph_count), dict(
         r_graph_json.headers
     )
-    assert r_graph.headers.get(count_header) == str(graph_count), dict(r_graph.headers)
+
+    # ⛔ THE PORTABLE ARMS ARE ASSERTED AGAINST THEMSELVES, NOT AGAINST THE TORTOISE
+    # COUNT (#16192 review, P3). "Same graph, same number" is NOT a property of the
+    # product, and asserting it would go RED on correct code: the two arms measure
+    # DIFFERENT populations. The portable document is built by `normalize_snapshot`,
+    # which drops `_`-prefixed internal props BEFORE redacting
+    # (`export_formats.py:_strip_and_redact_value` → `_is_internal_prop`), while the
+    # tortoise arm redacts the full property dict the export ships (including
+    # `_searchText`); and the portable document carries no events at all, which the
+    # tortoise body does. Measured on the same node with a credential in
+    # `_searchText`: portable 0, tortoise 1. This fixture happens to produce the same
+    # number on both (no `_searchText`, no events), so the equality would pass — and
+    # would then red on the first event-bearing or FalkorDB-derived fixture. What is
+    # owed here is that each arm's header is its OWN digit-shaped measurement.
+    for r_portable in (r_jld, r_graph):
+        assert r_portable.headers.get(count_header, "").isdigit(), dict(
+            r_portable.headers
+        )
+        assert int(r_portable.headers[count_header]) >= 1, dict(r_portable.headers)
 
     # A repeat export reports the same number (it is measured from the same graph, not
     # accumulated somewhere global).

@@ -39911,9 +39911,14 @@ EXPORT_REDACTED_HEADER = "X-Export-Redacted"
 #: sum over `_redact_export_value` on the `tortoise` arms — but it only reached the
 #: audit log, which the caller never sees. This header carries it to the CALLER, on
 #: every format, so `0` (byte-faithful: nothing was rewritten) is distinguishable
-#: from `N>0` (redaction happened, N values changed) — which is the whole point of
-#: the disclosure. `X-Export-Redacted` keeps its meaning as the POLICY statement
-#: ("this surface redacts, it cannot be turned off"); this one states the OUTCOME.
+#: from `N>0` (redaction happened) — which is the whole point of the disclosure.
+#: `X-Export-Redacted` keeps its meaning as the POLICY statement ("this surface
+#: redacts, it cannot be turned off"); this one states the OUTCOME.
+#:
+#: ⛔ AND THE UNIT IS CREDENTIAL SPANS, NOT VALUES (#16192 review, P3):
+#: `redact_secrets` tallies `pattern.subn` per rule, so ONE value carrying two
+#: credential spans counts 2. A caller reading this as "N values changed" would be
+#: off by the extra matches.
 EXPORT_REDACTIONS_HEADER = "X-Export-Redactions"
 
 
@@ -39966,7 +39971,9 @@ def _filter_tortoise_export_snapshot(
     from tortoise.export_formats import _is_episodic_node, _is_non_live_node
 
     #: One accumulator for the whole export, so the count the caller is told is the
-    #: number of values this response actually rewrote (see EXPORT_REDACTIONS_HEADER).
+    #: number of credential spans this response actually rewrote (see
+    #: EXPORT_REDACTIONS_HEADER; a span is a rule MATCH, so one value carrying two
+    #: credentials contributes 2).
     redaction_counts: dict[str, int] = {}
 
     def _keep_node(labels: list[str], props: dict) -> bool:
