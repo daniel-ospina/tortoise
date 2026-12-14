@@ -2693,6 +2693,7 @@ def test_attempt_cleanup_waits_for_all_statuses_and_preserves_context(
             time.sleep(0.01)
         raise AssertionError(f"attempt {attempt.session_id} never completed")
 
+    loop = asyncio.new_event_loop()
     token = ctx.set("original")
     try:
         # (A) status already finished BEFORE close; duplicate close.
@@ -2719,21 +2720,27 @@ def test_attempt_cleanup_waits_for_all_statuses_and_preserves_context(
         f3, f4 = Future(), Future()
         f5 = Future()
         controlled.extend([f1, f2, f3, f4, f5])
+        marker_before = len(marker_submits)
         a1 = ha._CaptureAttempt(
-            None, None, object(), "s-ctx-two",
+            loop, None, object(), "s-ctx-two",
             {"attempted": True, "lane": "v2"})
         a1.mark_cancelled()
         a1.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
         a1.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
         a1.finish_inline()
         a1.finish_inline()
-        assert effects == [], effects
+        assert not a1.done(), "attempt must stay visible across transition"
+        assert a1 in ha._capture_pending_for_loop(loop)
+        assert effects == [] and len(marker_submits) == marker_before
         synthetic.run(f2.set_exception, RuntimeError("status failed"))
         assert effects == [] and not a1.done(), (
             "cleanup ran before the other status future settled")
+        assert len(marker_submits) == marker_before, (
+            "cleanup was submitted before every status future settled")
         synthetic.run(f1.set_result, None)
         _wait_done(a1)
         assert effects == [("abandon", "original", "s-ctx-two", "v2")], effects
+        assert a1 not in ha._capture_pending_for_loop(loop)
         effects.clear()
 
         # (C) a cancelled status future completed after close.
@@ -2777,6 +2784,7 @@ def test_attempt_cleanup_waits_for_all_statuses_and_preserves_context(
         assert marker_submits[-1] == "_finalize", marker_submits
     finally:
         ctx.reset(token)
+        loop.close()
 
 
 def test_deferred_cleanup_after_private_loop_closed_and_submit_failure(
