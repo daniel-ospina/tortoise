@@ -1557,8 +1557,9 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # COUNT (#16192 review, P3). "Same graph, same number" is NOT a property of the
     # product, and asserting it would go RED on correct code: the two arms measure
     # DIFFERENT populations. The portable document is built by `normalize_snapshot`,
-    # which drops `_`-prefixed internal props BEFORE redacting
-    # (`export_formats.py:_strip_and_redact_value` → `_is_internal_prop`), while the
+    # which drops internal props (whatever `_is_internal_prop` names: `_`-prefixed
+    # keys AND the `INTERNAL_STRIP_PROPS` set) BEFORE redacting
+    # (`export_formats.py:_strip_and_redact_value`), while the
     # tortoise arm redacts the full property dict the export ships (including
     # `_searchText`); and the portable document carries no events at all, which the
     # tortoise body does. Measured on the same node with a credential in
