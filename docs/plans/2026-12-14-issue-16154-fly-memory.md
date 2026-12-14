@@ -1,3 +1,15 @@
+---
+title: "Hosted API memory and release checks (#16154)"
+type: engineering
+domain: platform
+doc_status: live
+created: 2026-12-14
+subjects.team: epistemic-team
+ownedBy: epistemic-team
+aboutSubjects: tortoise-infra, hosted availability
+aboutObjects: tortoise, fly.toml, hosted API
+---
+
 <!-- research-path: https://github.com/daniel-ospina/tortoise/issues/16154#issuecomment-7712185602 -->
 <!-- plan-review: cycles=1, status=clean, version=2.3.0 -->
 <!-- doc_status: live -->
@@ -14,9 +26,9 @@ If a fresh machine event check contradicts the memory exits, the same CPU preset
 
 ### Alternatives considered
 
-- [Owner decision](https://github.com/daniel-ospina/tortoise/issues/16154#issuecomment-7711934874). Keep four shared CPUs, current region, writer, volume and deployment process. Raise only declared memory from 4096 to 8192 MB. IAD continuous list estimate goes from $26.78 to $50.78 per month before unrelated charges. A draft incurs no machine charge.
-- 6144 MB adds $12 per month. It halves the extra headroom and would still need a release. Both sizes are unproven under load.
-- A dedicated 8 GB machine adds a CPU change and costs about $90 total monthly. [CPU sequencing](https://github.com/daniel-ospina/tortoise/issues/16154#issuecomment-7711193351) stays separate. Database scaling leaves application allocations unchanged. A [provider migration](https://github.com/daniel-ospina/tortoise/issues/16154#issuecomment-7703978517) requires a recovery rehearsal and would confound this comparison. A manual resize risks drift on the next deploy (fly.toml, #13665 history).
+- [Owner decision](https://github.com/daniel-ospina/tortoise/issues/16154#issuecomment-7711934874). Keep four shared CPUs, current region, writer, volume and deployment process. Raise only declared memory from 4096 to 8192 MB. See the [private comparison](https://github.com/daniel-ospina/premise-labs/issues/646) for the cost calculation.
+- 6144 MB halves the extra headroom and would still need a release. Both sizes are unproven under load.
+- A dedicated 8 GB machine also changes CPU allocation. [CPU sequencing](https://github.com/daniel-ospina/tortoise/issues/16154#issuecomment-7711193351) stays separate. Database scaling leaves application allocations unchanged. A [provider migration](https://github.com/daniel-ospina/tortoise/issues/16154#issuecomment-7703978517) requires a recovery rehearsal and would confound this comparison. A manual resize risks drift on the next deploy (fly.toml, #13665 history).
 
 ### Complexity and domains
 
@@ -38,7 +50,7 @@ The parent is complex. This is one standard change to runtime configuration with
 
 | Consumer | Role and check |
 | --- | --- |
-| `fly.toml` 274–277, 321–323 | One VM declaration, four shared CPUs and one data mount. Update only memory. Add a short dated comment on this memory step and cost. Leave historical CPU calculations and earlier cost sheets at 60–73 and 307–319 dated and intact. |
+| `fly.toml` 274–277, 321–323 | One VM declaration, four shared CPUs and one data mount. Update only memory. Describe the reason for the memory step and keep calculations private. Preserve the dated CPU and memory decisions. |
 | `tests/test_fly_secret_drift.py` 4778–4805 | The real TOML reader and existing allocation test protect the resource and billing contract. Revise only its memory expectation and diagnostic. |
 | `.github/actions/install-cpu-torch/action.yml` 14–18 | The description cites 4096 as current. Preserve the CPU explanation and remove the allocation number. No change to inputs, outputs or steps. |
 | `.github/workflows/deploy-hosted.yml` 59–62, 92, 1451 | A main push changing fly.toml can run the Fly deploy. No workflow edit, merge, manual provisioning, deploy or release action in this task. |
@@ -65,7 +77,7 @@ The parent is complex. This is one standard change to runtime configuration with
 
 **Threat classes:** (not adversarial).
 
-**Out of scope:** optimizing encoding, changing CPU or timeout, moving provider, patching storage or secret drift, rewriting historical cost data, enabling release, moving real customer data, adding tests of prose, and incidental refactors.
+**Out of scope:** optimizing encoding, changing CPU or timeout, moving provider, patching storage or secret drift, changing the historical engineering decisions, enabling release, moving real customer data, adding tests of prose, and incidental refactors.
 
 **Acceptance:** Independent plan, code and test review, evidence for R1–R4 on the relevant revision, CI state recorded and one held draft. No production or billing claim from the draft.
 
