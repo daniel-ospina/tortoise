@@ -1532,7 +1532,9 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     #
     # ALL FOUR call sites (org+graph × portable+tortoise) are exercised below, and
     # every one of them must report the seeded credential: that is what makes
-    # dropping any single `redactions=` kwarg RED rather than silently `0`.
+    # substituting `redactions=0` at any SINGLE call site RED. (Dropping the kwarg
+    # does not silently read `0` — the argument is REQUIRED, so it raises `TypeError`
+    # at that call site, which is the fail-open defect the default's removal closed.)
     org_count = r_json.json()["summary"]["redaction_total"]
     assert org_count >= 1, r_json.json().get("summary")
     assert r_json.headers.get(count_header) == str(org_count), dict(r_json.headers)

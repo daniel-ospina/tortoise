@@ -39961,8 +39961,8 @@ def _redact_export_value(val, *, counts: dict[str, int] | None = None):
     per-kind counts only where a rule actually matched, so a zero after a full pass
     means THIS PASS REWROTE NOTHING — the claim `X-Export-Redactions: 0` makes. It is
     not a claim of byte-faithfulness (see `EXPORT_REDACTIONS_HEADER`: the portable
-    arms project out internal props, bookkeeping nodes and non-finite values before
-    this count is taken).
+    arms project out internal props, bookkeeping nodes, bytes and non-finite values
+    before this count is taken).
     """
     from tortoise.security import redact_secrets
 
