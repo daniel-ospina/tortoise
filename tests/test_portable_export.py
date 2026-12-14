@@ -1479,6 +1479,7 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # The header NAME is asserted literally (and the module constant with it), so this
     # arm fails on the BEHAVIOUR on pre-fix code instead of on a missing attribute.
     header = "x-export-redacted"
+    count_header = "x-export-redactions"
 
     r_json = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise")
     assert r_json.status_code == 200, r_json.text
@@ -1496,6 +1497,38 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
 
     # …and the constant that produces it is the one consumers were pointed at.
     assert ha_mod.EXPORT_REDACTED_HEADER.lower() == header
+    assert ha_mod.EXPORT_REDACTIONS_HEADER.lower() == count_header
+
+    # ⛔ THE BOOLEAN HEADER ALONE DISCLOSES NOTHING (#16186 review, P3): it is a
+    # constant, so it reads identically on an export that rewrote credentials and on
+    # one that rewrote nothing. The COUNT is the informative number — `0` means the
+    # bytes are the stored bytes, `N>0` means N values were changed — carried on every
+    # format, with the same number in the `tortoise` body's summary.
+    assert r_json.headers.get(count_header) == str(
+        r_json.json()["summary"]["redaction_total"]
+    ), dict(r_json.headers)
+    for r in (r_jld, r_graph):
+        assert r.headers.get(count_header, "").isdigit(), dict(r.headers)
+    # A repeat export reports the same number (it is measured from the same graph, not
+    # accumulated somewhere global).
+    assert r_json.headers[count_header] == tc.get(
+        f"/v1/organizations/{ORG_ID}/export?format=tortoise"
+    ).headers[count_header]
+
+    # …and the number is a live MEASUREMENT of what the export rewrote, driven through
+    # the exact helper the four branches use: a credential-shaped value in the graph
+    # counts, a clean one does not.
+    _pts, _entities, _events, _edges, clean = ha_mod._filter_tortoise_export_snapshot(
+        [{"id": "p-clean", "content": "nothing secret here"}], [], [], [],
+    )
+    assert clean["redaction_total"] == 0, clean
+    _pts, _entities, _events, _edges, dirty = ha_mod._filter_tortoise_export_snapshot(
+        [{
+            "id": "p-dirty",
+            "content": "dsn postgres://admin:supersecretpw@db.internal:5432/prod",
+        }], [], [], [],
+    )
+    assert dirty["redaction_total"] >= 1, dirty
 
 
 def test_jsonld_keeps_a_literal_that_shares_a_predicate_with_a_link():
@@ -1745,29 +1778,74 @@ def test_record_export_serializes_a_real_postgres_column_type(monkeypatch):
 
 
 def test_non_finite_doubles_never_reach_the_document():
-    """`NaN`/`Infinity` are not JSON tokens and `nan` is not an `xsd:double` lexical."""
+    """A NON-FINITE edge score must not break the document, and must not be TYPED.
+
+    Behaviour defended — the two product promises the guard exists for, and nothing
+    else: (1) the JSON-LD document is strict RFC 8259, which has no `NaN`/`Infinity`
+    tokens, so a bare one makes the whole artifact unreadable for every consumer that
+    is not Python's (lenient) `json.loads`; (2) `xsd:double`'s lexical space is the
+    case-sensitive `NaN`/`INF`, so a non-finite value must never carry that datatype —
+    a conformant parser is entitled to reject the whole document over one ill-typed
+    literal.
+
+    ⛔ THIS ARM WAS VACUOUS *AND* IT ASSERTED THE OPPOSITE OF THE MODULE (review P2 at
+    `f160c648c706`). Its nodes carried no `dump_id` and its edge was spelled
+    `relType`/`from`/`to`, while `normalize_snapshot` resolves an edge only through
+    `dump_id` -> `src`/`dst` (`export_formats.py:530,538-539`), so the edge was
+    dropped before serialization: `len(g) > 0` was satisfied by the two nodes and the
+    `math.isfinite` arms never ran. And the assertion
+    `not any(str(o).lower() in ("nan", "inf", "-inf") ...)` was not the product's
+    promise — the module's stated behaviour (and the policy it shares with `idx`:
+    "coercion is BEST-EFFORT, never terminal") is that a non-finite value is KEPT as
+    the plain literal it is, untagged. So with the fixture corrected the old test
+    would have gone RED on correct code. Fixed at the promise, not at the literal:
+    the datatype is what is asserted, and the value is asserted to survive.
+
+    The fixture now uses the shape `normalize_snapshot` actually reads, so reverting
+    either `math.isfinite` arm (`export_formats.py:_build_rdf_model` and the JSON-LD
+    `xsd:double` arm) makes this RED. Note `weight` is a FLOAT `inf`: a non-finite
+    FLOAT is stripped before the serializer ever sees it (`_strip_and_redact_value`),
+    which is the other half of the same promise — it is asserted to be ABSENT.
+    """
     snapshot = {
         "nodes": [
-            {"labels": ["Point"], "props": {"id": "p1", "content": "a"}},
-            {"labels": ["Subject"], "props": {"id": "s1", "name": "n"}},
+            {"dump_id": 1, "labels": ["Point"], "props": {"id": "p1", "content": "a"}},
+            {"dump_id": 2, "labels": ["Subject"], "props": {"id": "s1", "name": "n"}},
         ],
         "edges": [
             {
-                "relType": "INPUT",
-                "from": "p1",
-                "to": "s1",
+                "src": 1,
+                "dst": 2,
+                "type": "INPUT",
                 "props": {"confidence": "nan", "weight": 1e999},
             }
         ],
     }
     jld_text = serialize_jsonld(snapshot)
-    json.loads(jld_text)  # a strict JSON parser must accept the document
+    json.loads(jld_text)  # a strict-JSON consumer must accept the document
+    # A bare token is what breaks every non-Python parser; `"nan"` (a string) is fine.
     assert "NaN" not in jld_text
     assert "Infinity" not in jld_text
+
+    confidence = rdflib.URIRef(TORTOISE_NS + "confidence")
+    weight = rdflib.URIRef(TORTOISE_NS + "weight")
+
+    g_jld = rdflib.Graph().parse(data=jld_text, format="json-ld")
+    jld_conf = list(g_jld.objects(None, confidence))
+    # The value survives — it is not silently dropped …
+    assert [str(o) for o in jld_conf] == ["nan"], jld_conf
+    # … and it is NOT typed `xsd:double` (the assertion that fails pre-fix).
+    assert [o.datatype for o in jld_conf] == [None], jld_conf
+    assert list(g_jld.objects(None, weight)) == []
+
     ttl_text = serialize_turtle_star(snapshot)
-    g = rdflib.Graph().parse(data=ttl_text, format="turtle")
-    assert len(g) > 0
-    assert not any(str(o).lower() in ("nan", "inf", "-inf") for o in g.objects())
+    g_ttl = rdflib.Graph().parse(data=ttl_text, format="turtle")
+    ttl_conf = list(g_ttl.objects(None, confidence))
+    assert [str(o) for o in ttl_conf] == ["nan"], ttl_conf
+    assert [o.datatype for o in ttl_conf] == [None], ttl_conf
+    assert [str(o) for o in g_ttl.objects(None, weight)] == []
+    # The two published formats still describe the same graph.
+    assert g_jld.isomorphic(g_ttl)
 
 
 def test_hosted_portable_export_refuses_an_uncovered_graph(
