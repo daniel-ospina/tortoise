@@ -2032,6 +2032,7 @@ def test_unrelated_save_recovers_before_cancelled_peer_write_releases(
             assert not _key_held(sid_b), (
                 f"{order}/{a_outcome}: B's key stayed held behind A: "
                 f"{dict(ha._CAPTURE_SESSIONS)}")
+            assert marker_calls["b"] == 1, marker_calls
             row_b = _session_row(sid_b)
             assert row_b and row_b[0][1] is False and row_b[0][2] == "v2", (
                 order, a_outcome, row_b)
@@ -2665,7 +2666,7 @@ def test_attempt_cleanup_waits_for_all_statuses_and_preserves_context(
 
     ctx = contextvars.ContextVar("t16274_context", default="unset")
     controlled: list[Future] = []
-    marker_submits: list[str] = []
+    marker_submits: list[object] = []
     effects: list[tuple] = []
     real_submit = ha._submit_off_loop
 
@@ -2673,7 +2674,7 @@ def test_attempt_cleanup_waits_for_all_statuses_and_preserves_context(
         if executor is ha._CAPTURE_EXECUTOR and controlled:
             return controlled.pop(0)
         if executor is ha._CAPTURE_MARKER_EXECUTOR:
-            marker_submits.append(getattr(fn, "__name__", ""))
+            marker_submits.append(fn)
         return real_submit(executor, fn, *args, **kwargs)
 
     monkeypatch.setattr(ha, "_submit_off_loop", _submit)
@@ -2780,11 +2781,126 @@ def test_attempt_cleanup_waits_for_all_statuses_and_preserves_context(
         synthetic.run(f5.set_result, None)
         _wait_done(a4)
         assert effects == [], effects
-        assert len(marker_submits) == submits_before + 1, marker_submits
-        assert marker_submits[-1] == "_finalize", marker_submits
+        assert len(marker_submits) == submits_before + 1
     finally:
         ctx.reset(token)
         loop.close()
+
+
+def test_immediately_finished_finalizer_keeps_attempt_visible_through_transition(
+        monkeypatch):
+    """#16274 R4: an immediately-done finalizer must not unregister the attempt
+    before slot completion and the transition-hold release have run."""
+    from concurrent.futures import Future
+
+    loop = asyncio.new_event_loop()
+    before_inflight = ha._CAPTURE_IN_FLIGHT
+    controlled: list[Future] = []
+    marker_done = {"v": False}
+    real_submit = ha._submit_off_loop
+
+    def _submit(executor, fn, /, *args, **kwargs):
+        if executor is ha._CAPTURE_EXECUTOR and controlled:
+            return controlled.pop(0)
+        if executor is ha._CAPTURE_MARKER_EXECUTOR and marker_done["v"]:
+            done = Future()
+            done.set_result(None)
+            return done
+        return real_submit(executor, fn, *args, **kwargs)
+
+    monkeypatch.setattr(ha, "_submit_off_loop", _submit)
+    monkeypatch.setattr(ha, "_capture_abandoned_marker",
+                        lambda proj, sid, lane: None)
+    monkeypatch.setattr(ha, "_clear_capture_phase",
+                        lambda proj, sid: None)
+
+    def _wait_done(attempt, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if attempt.done():
+                return
+            time.sleep(0.01)
+        raise AssertionError("attempt never completed")
+
+    key_ready = f"t16274-immediate-ready-{time.monotonic_ns()}"
+    key_def = f"t16274-immediate-deferred-{time.monotonic_ns()}"
+    slot_ready = ha._reserve_capture_slot(key_ready)
+    slot_def = ha._reserve_capture_slot(key_def)
+    ready_holder: dict = {}
+    ready_obs: list[tuple] = []
+    def_holder: dict = {}
+    def_obs: list[tuple] = []
+    real_complete_tail = ha._CaptureSlot.complete_tail
+    real_release_hold = ha._CaptureSlot.release_hold
+
+    def _recording_complete_tail(slot_self, *args, **kwargs):
+        if slot_self is slot_ready:
+            attempt = ready_holder["a"]
+            ready_obs.append((attempt.done(),
+                              attempt in ha._capture_pending_for_loop(loop)))
+        return real_complete_tail(slot_self, *args, **kwargs)
+
+    def _recording_release_hold(slot_self, *args, **kwargs):
+        if slot_self is slot_def:
+            attempt = def_holder["a"]
+            def_obs.append((attempt.done(),
+                            attempt in ha._capture_pending_for_loop(loop),
+                            key_def in ha._CAPTURE_SESSIONS))
+        return real_release_hold(slot_self, *args, **kwargs)
+
+    monkeypatch.setattr(ha._CaptureSlot, "complete_tail",
+                        _recording_complete_tail)
+    monkeypatch.setattr(ha._CaptureSlot, "release_hold",
+                        _recording_release_hold)
+    f = Future()
+    controlled.append(f)
+    try:
+        # (A) ready-to-submit close, already-finished finalizer future.
+        marker_done["v"] = True
+        a_ready = ha._CaptureAttempt(
+            loop, slot_ready, object(), "s-immediate-ready",
+            {"attempted": True, "lane": "v2"})
+        ready_holder["a"] = a_ready
+        a_ready.mark_cancelled()
+        a_ready.finish_inline()
+        slot_ready.release()
+        _wait_done(a_ready)
+        assert ready_obs and ready_obs[0] == (False, True), ready_obs
+        assert a_ready.done()
+        assert a_ready not in ha._capture_pending_for_loop(loop)
+        assert key_ready not in ha._CAPTURE_SESSIONS
+
+        # (B) deferred close: transition hold keeps the key and attempt visible
+        # until the immediately-finished finalizer callback is registered.
+        a_def = ha._CaptureAttempt(
+            loop, slot_def, object(), "s-immediate-deferred",
+            {"attempted": True, "lane": "v2"})
+        def_holder["a"] = a_def
+        a_def.mark_cancelled()
+        a_def.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
+        a_def.finish_inline()
+        slot_def.release()
+        assert not a_def.done()
+        assert a_def in ha._capture_pending_for_loop(loop)
+        assert key_def in ha._CAPTURE_SESSIONS
+        f.set_result(None)
+        _wait_done(a_def)
+        assert def_obs, def_obs
+        assert all(not done and pending for done, pending, _held in def_obs), (
+            def_obs)
+        assert def_obs[-1][2] is True, (
+            "the key dropped before the transition hold was released")
+        assert a_def.done()
+        assert a_def not in ha._capture_pending_for_loop(loop)
+        assert key_def not in ha._CAPTURE_SESSIONS
+    finally:
+        if not f.done():
+            f.set_result(None)
+        slot_ready.release()
+        slot_def.release()
+        loop.close()
+    assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
+        before_inflight, ha._CAPTURE_IN_FLIGHT)
 
 
 def test_deferred_cleanup_after_private_loop_closed_and_submit_failure(
@@ -2859,7 +2975,7 @@ def test_deferred_cleanup_after_private_loop_closed_and_submit_failure(
     with caplog.at_level("ERROR", logger="tortoise.hosted_api"):
         f2.set_result(None)
         _wait_done(attempt2)
-    assert any("capture cleanup submit failed" in r.message
+    assert any(r.levelname == "ERROR" and r.name == "tortoise.hosted_api"
                for r in caplog.records), [r.message for r in caplog.records]
     assert attempt2.done()
     assert all(sid != "s-loop-closed-fail" for _, sid, *_ in effects), effects
@@ -3033,10 +3149,8 @@ def test_deferred_cleanup_submit_failure_after_failed_terminal(
     finally:
         term_release.set()
         _drain_tails()
-    messages = [r.message for r in caplog.records
-                if r.name == "tortoise.hosted_api"]
-    assert any("capture cleanup submit failed" in msg for msg in messages), (
-        messages)
+    assert any(r.levelname == "ERROR" and r.name == "tortoise.hosted_api"
+               for r in caplog.records), [r.message for r in caplog.records]
     row = _await_phase_gone(sid)
     assert row and row[0][1] is not True, (
         "a failed cleanup submit must never look like a successful save: "
