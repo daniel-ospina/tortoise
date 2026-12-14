@@ -2863,7 +2863,11 @@ def test_skos_sdk_journal_keeps_inferred_types_revisable_by_legacy_writers(
         from tortoise.hosted_backup import restore_graph
 
         dump, _ = serialize_export(export_snapshot_from_record(app, org, graph), redact=False)
-    with contextlib.closing(FalkorProjection(str(path.parent / "restored.db"))) as restored:
+    # Embedded databases recover adjacent journals on open. Restore into
+    # a separate directory so the dump is the only source of these rows.
+    restore_dir = path.parent / "restore"
+    restore_dir.mkdir()
+    with contextlib.closing(FalkorProjection(str(restore_dir / "restored.db"))) as restored:
         restore_graph(restored.g, json.loads(dump))
         for key in (point, pinned):
             restored.apply({"type": "PointRevised", "id": key, "pointKind": "decision"})
