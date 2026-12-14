@@ -3928,10 +3928,12 @@ class _FactoryDeliveryBacking:
         return [[1.0] for _ in texts]
 
     def last_startup_ms(self):
+        # Nonzero startup is INSIDE the backing call; the private call
+        # interval must include it (never subtract it like encode_ms does).
         self.delivery_entered.set()
         if not self.release_delivery.wait(15.0):
             raise AssertionError("test never released post-return delivery")
-        return 0.0
+        return 250.0
 
     def close(self) -> None:
         return None
@@ -3987,6 +3989,11 @@ def test_encode_timing_factory_and_delivery_stay_outside_call(monkeypatch):
         release_factory.set()
         assert backing.call_entered.wait(10.0), (
             "the backing call never started after factory release")
+        clock["t"] = 1000.6
+        held_call = timeline.snapshot()
+        assert _timing_detail(held_call) == {
+            "total_ms": 600.0, "queue_ms": 0.0,
+            "call_ms": 100.0, "other_ms": 500.0}
         clock["t"] = 1000.7
         backing.release_call.set()
         assert backing.delivery_entered.wait(10.0), (
@@ -3995,7 +4002,8 @@ def test_encode_timing_factory_and_delivery_stay_outside_call(monkeypatch):
         during_delivery = timeline.snapshot()
         detail = _timing_detail(during_delivery)
         # The call returned at 1000.7 (200 ms after its 1000.5 start); the
-        # 500 ms delivery hold must NOT grow call_ms.
+        # 500 ms delivery hold and the 250 ms reported startup must NOT grow
+        # or shrink call_ms.
         assert detail == {"total_ms": 1200.0, "queue_ms": 0.0,
                           "call_ms": 200.0, "other_ms": 1000.0}
         assert json.loads(json.dumps(held_factory)) == frozen
@@ -4173,11 +4181,12 @@ def test_shared_batch_keeps_own_queue_shared_call_and_distinct_vectors(
 class _TwoCallBacking:
     name = "two-call"
 
-    def __init__(self) -> None:
+    def __init__(self, *, on_first_enter=None) -> None:
         self.first_entered = threading.Event()
         self.release_first = threading.Event()
         self.second_entered = threading.Event()
         self.release_second = threading.Event()
+        self._on_first_enter = on_first_enter
         self._lock = threading.Lock()
         self._calls = 0
 
@@ -4186,6 +4195,8 @@ class _TwoCallBacking:
             n = self._calls
             self._calls += 1
         if n == 0:
+            if self._on_first_enter is not None:
+                self._on_first_enter()
             self.first_entered.set()
             if not self.release_first.wait(15.0):
                 raise AssertionError("test never released the first call")
@@ -4209,10 +4220,22 @@ def test_local_wait_expiry_and_late_completion_do_not_affect_next_visit(
     queues behind A, runs, and delivers. A's late finish cannot alter B."""
     clock = _fake_seam_clock(monkeypatch)
     embed_seam.reset_seam()
-    backing = _TwoCallBacking()
+    # Only A gets the short local wait; B keeps the ordinary bound so a held
+    # backing call cannot race its own submit timeout. The backing records A's
+    # expiry instant INSIDE the call (before first_entered is signalled), so
+    # the clock cannot be set late by a scheduling stall.
+    def _on_first_enter():
+        clock["t"] = 10.3
+
+    backing = _TwoCallBacking(on_first_enter=_on_first_enter)
     embed_seam.install_backing(backing)
-    monkeypatch.setattr(embed_seam, "resolve_ticket_wait_s",
-                        lambda *args, **kwargs: 0.05)
+    expire_thread = {"worker": None}
+
+    def _wait_bound(*args, **kwargs):
+        return (0.2 if threading.current_thread() is expire_thread["worker"]
+                else 30.0)
+
+    monkeypatch.setattr(embed_seam, "resolve_ticket_wait_s", _wait_bound)
     timeline = rs.begin(started_at=10.0)
     out_a: dict = {}
 
@@ -4225,6 +4248,7 @@ def test_local_wait_expiry_and_late_completion_do_not_affect_next_visit(
             out_a["error"] = exc
 
     worker_a = threading.Thread(target=_worker_a, daemon=True)
+    expire_thread["worker"] = worker_a
     out_b: dict = {}
 
     def _worker_b():
@@ -4239,7 +4263,7 @@ def test_local_wait_expiry_and_late_completion_do_not_affect_next_visit(
         clock["t"] = 10.0
         worker_a.start()
         assert backing.first_entered.wait(10.0)
-        clock["t"] = 10.3
+        assert clock["t"] == 10.3, "the backing did not record A's expiry cut"
         worker_a.join(timeout=10.0)
         assert not worker_a.is_alive()
         assert isinstance(out_a.get("error"), TimeoutError), out_a
@@ -4316,6 +4340,63 @@ class _HoldThenRaiseBacking:
 
     def describe(self) -> dict:
         return {"backing": self.name}
+
+
+def test_pre_call_acquisition_hold_is_other_and_queue_starts_at_submission(
+        monkeypatch):
+    """Holding `active_backing()` at encode_query entry (before submission) is
+    pre-ticket `other`; the queue interval must not start at the stage mark."""
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    backing = _RecordingBacking(dim=4)
+    acquire_entered = threading.Event()
+    release_acquire = threading.Event()
+    calls = {"n": 0}
+
+    def _active():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            acquire_entered.set()
+            if not release_acquire.wait(15.0):
+                raise AssertionError("test never released pre-call acquisition")
+        return backing
+
+    monkeypatch.setattr(embed_seam, "active_backing", _active)
+    clock["t"] = 2000.0
+    timeline = rs.begin(started_at=2000.0)
+    outcome: dict = {}
+
+    def _worker():
+        try:
+            with rs.request_stages(timeline):
+                rs.mark(rs.STAGE_EMBED_ENCODE)
+                outcome["value"] = embed_seam.encode_query("q")
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    try:
+        worker.start()
+        assert acquire_entered.wait(10.0)
+        clock["t"] = 2000.4
+        held = _timing_detail(timeline.snapshot())
+        assert held == {"total_ms": 400.0, "queue_ms": 0.0,
+                        "call_ms": 0.0, "other_ms": 400.0}
+        release_acquire.set()
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert outcome.get("value") == [1.0, 113.0, 0.0, 0.0]
+        clock["t"] = 2000.6
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        final = _timing_detail(timeline.snapshot())
+        # Submission and batch fire happen together at 2000.4, so queue is 0
+        # even though the stage has been open since 2000.0.
+        assert final == {"total_ms": 600.0, "queue_ms": 0.0,
+                         "call_ms": 0.0, "other_ms": 600.0}
+    finally:
+        release_acquire.set()
+        worker.join(timeout=10.0)
+        embed_seam.reset_seam()
 
 
 def test_failed_backing_call_records_timing_without_leaking_exception(

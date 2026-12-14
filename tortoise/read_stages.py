@@ -725,21 +725,32 @@ class ReadStages:
         if other_ms < -1e-6:
             return None
         other_ms = max(0.0, other_ms)
-        # Round for publication, then absorb half-tenth drift into `other` so
-        # the displayed parts sum to the displayed total exactly. `other` was
-        # still derived from the same total before rounding.
-        total_pub = round(total_ms, 1)
-        queue_pub = round(queue_ms, 1)
-        call_pub = round(call_ms, 1)
-        other_pub = round(other_ms, 1)
-        drift = round(total_pub - (queue_pub + call_pub + other_pub), 1)
-        if drift:
-            other_pub = round(other_pub + drift, 1)
-        if other_pub < 0.0 or abs(
-                total_pub - (queue_pub + call_pub + other_pub)) > 1e-9:
+        # Round for publication in tenths with exact sum reconciliation.
+        # Independent rounding can mismatch by up to 0.2 ms and a naive drift
+        # fold into `other` can make it negative (dropping a valid detail).
+        # Distribute whole tenths by largest remainder so every part stays
+        # within display precision of its raw value and the displayed parts
+        # sum exactly to the displayed total.
+        raw_parts = (queue_ms, call_ms, other_ms)
+        scaled = [v * 10.0 for v in raw_parts]
+        floors = [math.floor(v + 1e-9) for v in scaled]
+        target = math.floor(total_ms * 10.0 + 0.5 + 1e-9)
+        if target < sum(floors):
+            target = sum(floors)
+        remain = target - sum(floors)
+        order = sorted(range(3), key=lambda i: scaled[i] - floors[i],
+                       reverse=True)
+        tenths = list(floors)
+        for index in range(remain):
+            tenths[order[index % 3]] += 1
+        total_pub = target / 10.0
+        queue_pub, call_pub, other_pub = (v / 10.0 for v in tenths)
+        pairs = ((total_pub, total_ms), (queue_pub, queue_ms),
+                 (call_pub, call_ms), (other_pub, other_ms))
+        if any(not math.isfinite(pub) or pub < 0.0
+               or abs(pub - raw) > 0.1 + 1e-9 for pub, raw in pairs):
             return None
-        values = (total_pub, queue_pub, call_pub, other_pub)
-        if any(not math.isfinite(v) or v < 0.0 for v in values):
+        if abs(total_pub - (queue_pub + call_pub + other_pub)) > 1e-9:
             return None
         return {"total_ms": total_pub, "queue_ms": queue_pub,
                 "call_ms": call_pub, "other_ms": other_pub}

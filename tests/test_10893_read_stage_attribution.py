@@ -1187,6 +1187,34 @@ def test_encode_timing_preexisting_stage_before_submission_is_other(monkeypatch)
                           "call_ms": 0.0, "other_ms": 300.0}
 
 
+def test_encode_timing_rounding_preserves_valid_small_other(monkeypatch):
+    """Independent rounding drift must not drop a valid breakdown when `other`
+    is tiny (the review's 30.12 / 10.05 / 20.05 / 0.02 ms repro)."""
+    clock = _fake_clock(monkeypatch)
+    timeline = begin(started_at=0.0)
+    with request_stages(timeline):
+        clock["t"] = 0.0
+        mark(STAGE_EMBED_ENCODE)
+        op = rs.current_encode_operation()
+        op.on_submitted(0.0)
+        clock["t"] = 0.01005
+        op.on_batch_fired(0.01005)
+        op.on_call_started(0.01005)
+        clock["t"] = 0.03010
+        op.on_call_finished(0.03010)
+        op.on_submission_finished(0.03010)
+        clock["t"] = 0.03012
+        mark(STAGE_RETRIEVAL)
+        detail = _timing(timeline.snapshot())
+    assert detail["other_ms"] >= 0.0
+    assert abs(detail["total_ms"] - (
+        detail["queue_ms"] + detail["call_ms"] + detail["other_ms"])) < 1e-9
+    raw = {"total_ms": 30.12, "queue_ms": 10.05, "call_ms": 20.05,
+           "other_ms": 0.02}
+    for key, expected in raw.items():
+        assert abs(detail[key] - expected) <= 0.1 + 1e-6, detail
+
+
 def test_encode_timing_omits_ambiguous_or_invalid_observations(monkeypatch):
     """Concurrent/submitted-twice, contradictory boundaries and clock
     regression withhold the whole detail rather than double counting."""
@@ -1469,8 +1497,8 @@ async def test_rest_refusal_distinguishes_queued_from_executing_encode(
                 rec = await drive
             logs = [r.getMessage() for r in caplog.records
                     if "transport wait bound" in r.getMessage()]
-            assert logs, "the breach warning was not logged"
-            warning = logs[-1]
+            assert len(logs) == 1, f"expected one breach warning, got {logs}"
+            warning = logs[0]
             match = re.search(
                 r"encode_timing=\{'total_ms': [0-9.]+, "
                 r"'queue_ms': ([0-9.]+), 'call_ms': ([0-9.]+), "
@@ -1510,3 +1538,86 @@ async def test_rest_refusal_distinguishes_queued_from_executing_encode(
     r_queue, r_call = observed["running"]
     assert q_queue > 100.0 and q_call < 50.0, observed
     assert r_call > 100.0 and r_queue < 50.0, observed
+
+
+@pytest.mark.asyncio
+async def test_reverse_order_breach_with_timing_detail_counts_once_and_logs_once(
+        monkeypatch, caplog):
+    """An MCP-first refusal followed by outer transport expiry keeps the
+    documented #10602 two emissions / one counter behavior while carrying the
+    private timing detail only on the warning, in one warning line."""
+    from test_transport_wait_bound import _drive, _scope
+
+    from tortoise import mcp_server as ms
+
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 0.05)
+    shared_state: dict = {}
+    monkeypatch.setattr(ms, "_wait_bound_state", lambda: shared_state)
+    seen: list = []
+    monkeypatch.setattr(
+        ha, "_track_analytics_event",
+        lambda org, ev, props: seen.append((ev, dict(props))))
+    monkeypatch.setattr(
+        "tortoise.monitoring.control_plane_worker",
+        lambda _name: type("W", (), {"submit": staticmethod(
+            lambda fn: (fn(), _Done())[1])})())
+    baseline = monitoring.wait_bound_breach_counts()
+
+    async def seam_first_app(scope, receive, send):
+        mark(STAGE_EMBED_ENCODE)
+        timeline = rs.current_stages()
+        assert timeline is not None
+        op = rs.current_encode_operation()
+        assert op is not None
+        now = rs.time.monotonic()
+        op.on_submitted(now)
+        op.on_batch_fired(now)
+        op.on_call_started(now)
+        op.on_call_finished(now)
+        op.on_submission_finished(now)
+        snapshot = timeline.snapshot()
+        assert rs.ENCODE_TIMING_KEY in snapshot
+        ms._emit_mcp_wait_bound_breach_off_loop(
+            "org-1", 1, "probe-tool", stages=snapshot)
+        await asyncio.sleep(0.25)
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    mw = ha.WaitBoundMiddleware(seam_first_app)
+    scope = _scope("/mcp/", method="POST")
+    scope["state"] = shared_state
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        rec = await _drive(mw, scope)
+    try:
+        assert rec.status == 504
+        body = rec.json
+        if "error" in body:
+            assert set(body) <= {"jsonrpc", "id", "error"}, body
+            data = body["error"]["data"]
+            assert set(data) <= {"retry_after", "stage", "stages_ms"}, data
+            assert data.get("stage") == STAGE_EMBED_ENCODE, data
+        else:
+            assert set(body) <= {"detail", "stage", "stages_ms"}, body
+        assert "encode_timing" not in rec.body.decode()
+        assert "pre_handler_parts" not in rec.body.decode()
+        warnings = [r.getMessage() for r in caplog.records
+                    if "transport wait bound" in r.getMessage()]
+        assert len(warnings) == 1, warnings
+        assert "encode_timing=" in warnings[0]
+        # #10602: the seam emission and the outer middleware's emission both
+        # survive; analytics selection omits the private detail on both.
+        assert len(seen) == 2, seen
+        for ev, props in seen:
+            assert ev == ha._TRANSPORT_WAIT_BOUND_EVENT
+            assert "encode_timing" not in props
+            assert set(props) <= ha._ALLOWED_ANALYTICS_PROPS
+        now_counts = monitoring.wait_bound_breach_counts()
+        assert now_counts["total"] - baseline["total"] == 1
+        assert (now_counts["by_surface"].get("mcp", 0)
+                - baseline["by_surface"].get("mcp", 0)) == 1
+        assert (now_counts["by_surface"].get("rest", 0)
+                - baseline["by_surface"].get("rest", 0)) == 0
+    finally:
+        ms._pending_mcp_wait_bound_telemetry.clear()

@@ -1138,9 +1138,11 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
 
             warnings = [r.getMessage() for r in caplog.records
                         if "transport wait bound" in r.getMessage()]
-            assert warnings, f"no wait-bound warning logged for {tool}/{hold}"
-            warning = next((w for w in warnings if "encode_timing" in w), None)
-            assert warning is not None, warnings
+            assert len(warnings) == 1, (
+                f"expected one wait-bound warning for {tool}/{hold}, got "
+                f"{warnings}")
+            warning = warnings[0]
+            assert "encode_timing=" in warning, warning
             match = re.search(
                 r"encode_timing=\{'total_ms': [0-9.]+, "
                 r"'queue_ms': ([0-9.]+), 'call_ms': ([0-9.]+), "
@@ -1175,3 +1177,18 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
     r_queue, r_call = observed["running"]
     assert q_queue > 100.0 and q_call < 50.0, observed
     assert r_call > 100.0 and r_queue < 50.0, observed
+
+    # Success control: the same MCP method with no hold answers normally, with
+    # its JSON-RPC id intact and no private timing fields or breach warnings.
+    caplog.clear()
+    seen.clear()
+    with caplog.at_level("WARNING"):
+        body = _post_mcp_tool(tc, key, tool, arguments)
+    assert body.get("id") == 1, body
+    assert body["result"].get("isError") is not True, body
+    rendered = json.dumps(body)
+    assert "encode_timing" not in rendered
+    assert "pre_handler_parts" not in rendered
+    assert not [r for r in caplog.records
+                if "transport wait bound" in r.getMessage()]
+    assert not [ev for ev, _ in seen if ev == ha._TRANSPORT_WAIT_BOUND_EVENT]
