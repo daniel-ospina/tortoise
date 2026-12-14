@@ -559,6 +559,58 @@ def test_the_COUNTED_refusal_names_the_failing_class_and_sqlstate(armed, counts)
         f"the cause map did not record the class: {causes}")
 
 
+def test_the_CALLER_facing_refusal_carries_the_same_cause(armed):
+    """The per-call outcome names WHY this write failed (#12822/#15094).
+
+    The ``/health`` aggregate counters cannot attribute ONE failed operation, so
+    a caller that only sees ``refusal='write_failed'`` cannot tell a statement
+    fault from a constraint violation or a connect fault. The cause the counter
+    records on the refusal must ride the outcome the door hands back, and the
+    ``WriteNotLandedError`` detail renders it for the caller.
+    """
+    from tortoise import record_projection as rp
+    from tortoise.live_write import not_landed_arm_detail
+
+    class SyntaxError(Exception):
+        def __init__(self, message: str, pgcode: str) -> None:
+            super().__init__(message)
+            self.pgcode = pgcode
+
+    def _seam(*_a, **_kw):
+        try:
+            raise SyntaxError("syntax error at or near \"when\"", "42601")
+        except SyntaxError as driver_exc:
+            try:
+                raise rp.RecordStatementError("statement 1/3 failed") \
+                    from driver_exc
+            except rp.RecordStatementError as statement_exc:
+                raise rw.RecordWriteError(
+                    "the record write failed after 1 journal record(s)") \
+                    from statement_exc
+
+    armed.setattr(rw, "write_records", _seam)
+    result = rw.write_live_record(_record(), tenant=TENANT, seq=None,
+                                  allocate=True, journal_skipped=True)
+
+    assert result is not None and result.refusal == "write_failed", result
+    assert result.cause == "SyntaxError/42601", (
+        f"the refused outcome did not carry the failing class: {result.cause!r}")
+
+    class _Live:
+        appended = False
+        refusal = result.refusal
+        record = result
+
+    detail = not_landed_arm_detail([_Live()])
+    assert "cause='SyntaxError/42601'" in detail, detail
+    # A cause-less arm keeps the old wording (no empty ``cause=None`` clause).
+    class _CauseLess(_Live):
+        record = rw.RecordWrite(
+            outcome=rw.RecordWriteOutcome.REFUSED, refusal="write_failed")
+
+    assert "cause=" not in not_landed_arm_detail([_CauseLess()])
+
+
 def test_the_INNERMOST_coded_frame_wins_over_an_outer_wrap_carrying_a_code(
         armed, counts):
     """⛔ The leg that can actually FAIL if the frame ORDERING is removed.
