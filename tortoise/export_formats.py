@@ -1191,11 +1191,20 @@ def _build_rdf_model(normalized: Mapping[str, Any]) -> dict[str, Any]:
                 if pv is None:
                     continue
                 if pk == "idx":
-                    stmt_lits.append(("tortoise:inputIndex", int(pv), "xsd:integer"))
-                elif pk == "confidence":
-                    stmt_lits.append(("tortoise:confidence", float(pv), "xsd:double"))
-                elif pk == "weight":
-                    stmt_lits.append(("tortoise:weight", float(pv), "xsd:double"))
+                    # ⛔ Coercion is BEST-EFFORT, never terminal (review P2): an edge's
+                    # property tail is free-form JSON, so one non-numeric `idx` must
+                    # not make the whole graph unexportable. An uncoercible value is
+                    # kept as the plain literal it is.
+                    try:
+                        stmt_lits.append(("tortoise:inputIndex", int(pv), "xsd:integer"))
+                    except (TypeError, ValueError):
+                        stmt_lits.append(("tortoise:inputIndex", str(pv), None))
+                elif pk in ("confidence", "weight"):
+                    pred = "tortoise:confidence" if pk == "confidence" else "tortoise:weight"
+                    try:
+                        stmt_lits.append((pred, float(pv), "xsd:double"))
+                    except (TypeError, ValueError):
+                        stmt_lits.append((pred, str(pv), None))
                 elif pk == "direction":
                     stmt_lits.append(("tortoise:direction", str(pv), None))
                 elif pk == "label":
@@ -1309,9 +1318,19 @@ def _jsonld_from_normalized(normalized: Mapping[str, Any]) -> str:
             if dt in ("xsd:dateTime", "xsd:date"):
                 lit_val: Any = {"@value": val, "@type": dt}
             elif dt == "xsd:double":
-                lit_val = {"@value": float(val), "@type": "xsd:double"}
+                # ⛔ A malformed value must not abort the WHOLE export (review P2):
+                # the property tail is free-form, so an uncoercible number is kept
+                # as the plain literal it is rather than raising `ValueError` out
+                # of the serializer.
+                try:
+                    lit_val = {"@value": float(val), "@type": "xsd:double"}
+                except (TypeError, ValueError):
+                    lit_val = val
             elif dt == "xsd:integer":
-                lit_val = int(val)
+                try:
+                    lit_val = int(val)
+                except (TypeError, ValueError):
+                    lit_val = val
             elif dt == "xsd:boolean":
                 lit_val = bool(val)
             else:
@@ -1333,6 +1352,9 @@ def _jsonld_from_normalized(normalized: Mapping[str, Any]) -> str:
                 seen_t.add(t)
                 value_map.setdefault(pred, []).append({"@id": t})
 
+        # Two lanes fixed this independently (the peer commit appended the link values
+        # onto `obj[pred]` after the fact); this shape is the same guarantee with ONE map:
+        # literals and links accumulate in `value_map`, so neither can overwrite the other.
         for pred in sorted(value_map.keys()):
             vals = value_map[pred]
             obj[pred] = vals[0] if len(vals) == 1 else vals

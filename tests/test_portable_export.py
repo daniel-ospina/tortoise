@@ -1310,9 +1310,12 @@ def test_hosted_portable_export_does_not_fall_back_to_the_graph(
 
     monkeypatch.setattr(sc, "default_graph_id_for", _control_plane_down)
 
+    # A control-plane TRANSPORT outage is classified, not generic: the fault is a 503
+    # `control_plane_unavailable` (#2380), never a 200 with graph data.
     app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
     r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
-    assert r.status_code == 500, r.text
+    assert r.status_code == 503, r.text  # typed, not a generic 500
+    assert "control_plane_unavailable" in r.text
 
 
 def test_hosted_export_keeps_truncation_on_a_filtered_export(
@@ -1481,3 +1484,130 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     r_graph = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
     assert r_graph.status_code == 200, r_graph.text
     assert r_graph.headers.get(ha_mod.EXPORT_REDACTED_HEADER.lower()) == "true"
+
+
+def test_jsonld_keeps_a_literal_that_shares_a_predicate_with_a_link():
+    """`topics` (a literal) and `TAGGED` (a link) both map to `dcterms:subject`.
+
+    The literal group was assigned first and the link group overwrote it, so the
+    JSON-LD document silently dropped the user's literals while Turtle kept them —
+    the two published formats were not RDF-isomorphic and the JSON-LD was lossy
+    (review P1).
+    """
+    snapshot = {
+        "nodes": [
+            {
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-1",
+                    "url": "https://ex.com/a",
+                    "topics": ["onboarding", "pricing"],
+                },
+            },
+            {"labels": ["Concept"], "props": {"id": "concept-1", "prefLabel": "Onboarding"}},
+        ],
+        "edges": [
+            {"relType": "TAGGED", "from": "src-1", "to": "concept-1"},
+        ],
+    }
+    jld = rdflib.Graph().parse(data=serialize_jsonld(snapshot), format="json-ld")
+    ttl = rdflib.Graph().parse(data=serialize_turtle_star(snapshot), format="turtle")
+    assert jld.isomorphic(ttl)
+    subjects = {
+        str(o) for o in jld.objects(None, rdflib.URIRef("http://purl.org/dc/terms/subject"))
+        if isinstance(o, rdflib.Literal)
+    }
+    assert subjects == {"onboarding", "pricing"}
+
+
+def test_a_malformed_edge_property_does_not_abort_the_export():
+    """`props` is free-form JSON: one bad number must not make the graph unexportable."""
+    snapshot = {
+        "nodes": [
+            {"labels": ["Point"], "props": {"id": "p1", "content": "a"}},
+            {"labels": ["Subject"], "props": {"id": "s1", "name": "n"}},
+        ],
+        "edges": [
+            {
+                "relType": "INPUT",
+                "from": "p1",
+                "to": "s1",
+                "props": {"confidence": "high", "idx": "n/a", "weight": "n/a"},
+            }
+        ],
+    }
+    for text, fmt in (
+        (serialize_jsonld(snapshot), "json-ld"),
+        (serialize_turtle_star(snapshot), "turtle"),
+    ):
+        g = rdflib.Graph().parse(data=text, format=fmt)
+        assert len(g) > 0
+
+
+def test_hosted_portable_export_resolves_the_tenant_without_a_supabase_control_plane(
+    hosted_export_client, monkeypatch
+):
+    """A record-armed box whose control plane is NOT Supabase must still export.
+
+    Refusing on `_resolve_default_record_graph_id_sync() is None` alone 500'd a
+    healthy single-tenant record deployment; the tenant is resolved the way every
+    other default-graph lane does it (#10047, review P1).
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    conn = _init_record_sqlite()
+    conn.execute("INSERT INTO node_identity VALUES (?, 'g-custom-2', 'Point', 'pt-sor-9')", (ORG_ID,))
+    conn.execute(
+        "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
+        "VALUES (?, 'g-custom-2', 'pt-sor-9', 'pt-sor-9', 'Resolved without Supabase', 'statement', 'live', 'graph')",
+        (ORG_ID,),
+    )
+    conn.commit()
+
+    # ⛔ ARMED BY THE DECLARED RUNG, NOT BY A DSN (#15704 review P2): a configured DSN
+    # says a record EXISTS, while `event_record.reads_from_record()` says the record is
+    # what SERVES — and only the second one makes the graph non-authoritative.
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_read")
+    # The Supabase-only resolution finds nothing (the shape that used to 500) …
+    monkeypatch.setattr(ha_mod, "_resolve_default_record_graph_id_sync", lambda _org: None)
+    # … while the default-graph lane's own resolution finds the tenant.
+    monkeypatch.setattr(
+        "tortoise.event_record.resolve_tenant_for_proj",
+        lambda _proj: (ORG_ID, "g-custom-2"),
+    )
+    monkeypatch.setattr("tortoise.event_record.open_record_for_read", lambda: _PgLikeConn(conn))
+    monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
+
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r.status_code == 200, r.text
+    assert "Resolved without Supabase" in r.text
+
+
+def test_hosted_filtered_export_still_reports_a_truncated_event_feed(
+    hosted_export_client, monkeypatch
+):
+    """A filter swap of the summary must not hide that the event feed was capped."""
+    tc, _fake, db_path, _audit = hosted_export_client
+    sdk = TortoiseSDK(db_path=db_path, namespace=ORG_ID)
+    try:
+        proj = sdk._get_proj()
+        for i in (1, 2, 3):
+            proj.g.query(
+                "CREATE (:GraphEvent {id: $id, sequence: $seq, eventKind: 'test'})",
+                params={"id": f"ge-{i}", "seq": i},
+            )
+        sdk._create_point("statement", "kept point")
+    finally:
+        sdk.close()
+
+    monkeypatch.setattr(ha_mod, "_EXPORT_MAX_EVENTS", 1)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    unfiltered = json.loads(
+        tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise").text
+    )["summary"]
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise&exclude_episodic=true")
+    assert r.status_code == 200, r.text
+    summary = json.loads(r.text)["summary"]
+    assert summary["events_total"] == unfiltered["events_total"]
+    assert summary["events_total"] > 1, summary
+    assert summary.get("events_truncated") is True, summary

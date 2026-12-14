@@ -40003,10 +40003,14 @@ def _resolve_default_record_graph_id_sync(org_id: str) -> str | None:
         if not is_supabase_enabled():
             return None
         return default_graph_id_for(get_control_plane(), org_id)
-    except Exception:
+    except Exception as exc:
         from tortoise import event_record as _event_record
 
         if _event_record.reads_from_record():
+            # A control-plane TRANSPORT outage is a typed 503 (#2380) rather than a
+            # generic 500; anything else stays loud and is classified 500 by the
+            # endpoint. Either way it is NOT swallowed into a graph fallback here.
+            _raise_503_if_cp_outage(exc)
             raise
         return None
 
@@ -40020,61 +40024,84 @@ def _export_portable_payload_sync(
     live_only: bool,
     exclude_episodic: bool,
 ) -> tuple[bytes, dict]:
-    """Read authoritative snapshot (Postgres SOR when armed, else FalkorDB) and serialize.
+    """Read the authoritative snapshot (Postgres SOR when armed, else FalkorDB) and serialize.
 
-    ⛔ THE READ RUNG IS THE DECLARED RUNG, NOT THE PRESENCE OF A DSN. This used to
-    branch on ``record_dsn() and record_graph_id``, which is a different question
-    from "where is the authority?": on ``record_read``/``record_only`` a
+    ⛔ THE READ RUNG IS THE DECLARED RUNG, NOT THE PRESENCE OF A DSN (#15704 review).
+    This branched on ``record_dsn() and record_graph_id``, which answers a different
+    question from "where is the authority?": on ``record_read``/``record_only`` a
     control-plane fault that resolves ``record_graph_id`` to ``None`` (or a DSN that
     is configured but rejected) silently produced a FALKORDB read — a 200 whose
     artifact looks complete and is not the thing a restore would copy. The sibling
     ``_export_graph_snapshot`` reads the record whenever
-    ``event_record.reads_from_record()`` holds and REFUSES when the tenant cannot be
-    resolved; this path now does the same, so the two formats of one endpoint agree
-    on which store answered.
+    ``event_record.reads_from_record()`` holds, so the two formats of one endpoint
+    now agree on which store answered.
+
+    ⛔ AND A MISSING TENANT IS RESOLVED BEFORE IT IS REFUSED (#15704 review P1). The
+    Supabase control plane is not the only resolver a record-armed box has: on a
+    registry control plane it legitimately answers ``None`` for a tenant that IS
+    resolvable, and refusing there would 500 a healthy deployment. The tenant is
+    therefore resolved the way every other default-graph lane resolves it (#10047) —
+    ``resolve_tenant_for_proj``, then ``_bind_default_graph_record_tenant`` — and only
+    a tenant BOTH resolutions miss is refused: serving the FalkorDB cache instead
+    would ship a document claiming to be the System-of-Record snapshot (#13094).
     """
     from tortoise import event_record as _event_record
     from tortoise.export import export_snapshot, serialize_export
 
-    if _event_record.reads_from_record():
-        if not record_graph_id:
-            # ⛔ REFUSED, NOT FALLEN THROUGH (see `_resolve_default_record_graph_id_sync`
-            # — on this rung it raises; this is the belt for a caller that resolved it
-            # to None some other way). `export_org`/`export_graph` map a raise to 500
-            # and log it, so a fault is a fault instead of an empty-looking artifact.
-            raise RuntimeError(
-                "this deployment reads the System of Record "
-                f"({_event_record.MODE_ENV}={_event_record.event_store_mode()}) and no "
-                "record graph id could be resolved for the export — refusing to fall "
-                "back to the graph, whose rows are not authoritative on this rung and "
-                "may hold nothing (#15704)"
-            )
-    # ⛔ THE REFUSAL BELOW IS THE PEER COMMIT'S INTENT, KEPT AND WIDENED: the
-    # guard that matters is the DECLARED RUNG, not `record_dsn()` — a DSN says a
-    # record exists, while `reads_from_record()` says the record is what serves,
-    # and only the second makes the graph non-authoritative.
-        from tortoise.event_record import open_record_for_read
+    sdk = None
+    try:
+        if _event_record.reads_from_record():
+            proj_for_pack = None
+            if not record_graph_id:
+                sdk = _make_sdk(graph_name=graph_name)
+                proj = sdk._get_proj()
+                try:
+                    tenant = _event_record.resolve_tenant_for_proj(proj)
+                    if tenant is None and org_id:
+                        _bind_default_graph_record_tenant(sdk, org_id)
+                        tenant = _event_record.resolve_tenant_for_proj(proj)
+                except Exception as exc:
+                    _raise_503_if_cp_outage(exc)
+                    raise
+                if tenant is None:
+                    raise RuntimeError(
+                        "this deployment reads the System of Record "
+                        f"({_event_record.MODE_ENV}={_event_record.event_store_mode()}) "
+                        f"and no (org_id, graph_id) tenant is resolvable for this "
+                        f"{fmt} export of org {org_id!r} — exporting the graph instead "
+                        "would ship a document that claims to be the System-of-Record "
+                        "snapshot (#15704)"
+                    )
+                org_id, record_graph_id = tenant
+                # The projection is already open and its tenant is bound, so it can
+                # also answer `pack_config` — the SOR holds no pack-install rows.
+                proj_for_pack = sdk._get_proj()
+            from tortoise.event_record import open_record_for_read
 
-        conn = open_record_for_read()
-        try:
+            conn = open_record_for_read()
+            try:
+                snapshot = export_snapshot(
+                    conn=conn,
+                    org_id=org_id,
+                    graph_id=record_graph_id,
+                    proj=proj_for_pack,
+                    graph_name=graph_name,
+                )
+            finally:
+                with suppress(Exception):
+                    conn.close()
+        else:
+            sdk = _make_sdk(graph_name=graph_name)
             snapshot = export_snapshot(
-                conn=conn,
+                proj=sdk._get_proj(),
                 org_id=org_id,
-                graph_id=record_graph_id,
+                graph_id=record_graph_id or "default",
                 graph_name=graph_name,
             )
-        finally:
+    finally:
+        if sdk is not None:
             with suppress(Exception):
-                conn.close()
-    else:
-        sdk = _make_sdk(graph_name=graph_name)
-        proj = sdk._get_proj()
-        snapshot = export_snapshot(
-            proj=proj,
-            org_id=org_id,
-            graph_id=record_graph_id or "default",
-            graph_name=graph_name,
-        )
+                sdk.close()
 
     return serialize_export(
         snapshot,
@@ -40204,7 +40231,7 @@ async def export_org(
         live_only=live_only,
         exclude_episodic=exclude_episodic,
     )
-    # ⛔ THE TRUNCATION RECORD SURVIVES A FILTERED EXPORT (#15704 review, P3).
+    # ⛔ THE TRUNCATION RECORD SURVIVES A FILTERED EXPORT (#15704 review, P2/P3).
     # Replacing `summary` with `filtered_summary` wholesale on `live_only` /
     # `exclude_episodic` dropped `events_total`/`events_truncated` — keys the
     # truncation pass above had just set — so a TRUNCATED filtered export reported
@@ -40366,7 +40393,7 @@ async def export_graph(
         exclude_episodic=exclude_episodic,
     )
     # ⛔ THE TRUNCATION RECORD SURVIVES A FILTERED EXPORT — see the twin block in
-    # `export_org` for the reasoning (#15704 review, P3).
+    # `export_org` for the reasoning (#15704 review, P2/P3).
     if "events_total" in summary:
         filtered_summary["events_total"] = summary["events_total"]
         if summary.get("events_truncated"):
