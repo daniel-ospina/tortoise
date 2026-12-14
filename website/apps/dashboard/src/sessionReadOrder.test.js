@@ -96,6 +96,7 @@ function createDb(initialRow, opts = {}) {
             if (/^UPDATE sessions SET revoked = 1 WHERE handle = \?1 AND revoked = 0$/.test(sql)) {
               state.revokeAttempts += 1
               if (opts.failRevoke) throw new Error('D1 revoke write failed')
+              if (opts.revokeNoChange) return { meta: { changes: 0 } }
               const row = state.row
               if (row && row.handle === args[0] && row.revoked === 0) {
                 row.revoked = 1
@@ -161,6 +162,16 @@ function envFor(db) {
   }
 }
 
+async function readResponse(res) {
+  const text = await res.text()
+  return {
+    status: res.status,
+    setCookie: res.headers.get('Set-Cookie'),
+    cacheControl: res.headers.get('Cache-Control') ?? '',
+    body: JSON.parse(text),
+  }
+}
+
 async function callSessionGet(db, path = '/api/session') {
   const { onRequestGet } = await sessionApi()
   const res = await onRequestGet({
@@ -169,13 +180,23 @@ async function callSessionGet(db, path = '/api/session') {
     }),
     env: envFor(db),
   })
-  const text = await res.text()
-  return {
-    status: res.status,
-    setCookie: res.headers.get('Set-Cookie'),
-    cacheControl: res.headers.get('Cache-Control') ?? '',
-    body: JSON.parse(text),
-  }
+  return readResponse(res)
+}
+
+async function callSessionPost(db) {
+  const { onRequestPost } = await sessionApi()
+  const res = await onRequestPost({
+    request: new Request(`${APP}/api/session`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: APP,
+        Cookie: `__Host-session=${HANDLE}`,
+      },
+    }),
+    env: envFor(db),
+  })
+  return readResponse(res)
 }
 
 function assertLocalRejection(res, expectedError) {
@@ -324,6 +345,23 @@ test('provider rejection still clears the cookie while store and provider faults
     assert.equal(res.status, 200)
     assert.equal(res.body.user.id, 'user-1')
     assert.equal(res.setCookie, null)
+  }
+})
+
+test('a failed logout revocation stays 503 and leaves the cookie and live row intact', async () => {
+  const cases = [
+    ['revoke write throws', { failRevoke: true }, 'session_store_unavailable'],
+    ['revoke CAS misses a live row', { revokeNoChange: true }, 'revocation_failed'],
+  ]
+  for (const [label, opts, expectedError] of cases) {
+    const { db, state } = createDb(liveRow(), opts)
+    const res = await callSessionPost(db)
+    assert.equal(res.status, 503, `${label}: sign-out failure must be 503`)
+    assert.equal(res.body.error, expectedError, `${label}: unexpected error body`)
+    assert.equal(res.setCookie, null, `${label}: failed sign-out must not clear the cookie`)
+    assert.match(res.cacheControl, /no-store/)
+    assert.equal(state.revokeAttempts, 1, `${label}: revocation must have been attempted`)
+    assert.equal(state.row.revoked, 0, `${label}: the live session row must stay live`)
   }
 })
 

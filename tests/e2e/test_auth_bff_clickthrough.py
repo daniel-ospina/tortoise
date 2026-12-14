@@ -26,10 +26,15 @@ import sqlite3
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
-from tests.e2e.auth.bff_test_helpers import ensure_dashboard_dist, pick_free_port
+from tests.e2e.auth.bff_test_helpers import (
+    d1_sqlite_files,
+    ensure_dashboard_dist,
+    pick_free_port,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # #4054: the BFF moved to the `tortoise-dashboard` project. These suites
@@ -220,13 +225,6 @@ def test_browser_clickthrough_session_is_httponly_and_invisible_to_js(running_st
         browser.close()
 
 
-def _d1_sqlite_files(persist: Path) -> list[Path]:
-    return [
-        p for p in persist.glob("v3/d1/**/*.sqlite")
-        if p.name != "metadata.sqlite"
-    ]
-
-
 def _session_cookie_value(ctx) -> str:
     for cookie in ctx.cookies():
         if cookie["name"] == "__Host-session":
@@ -245,6 +243,23 @@ def _read_session(page):
             try { body = await r.json(); } catch (e) { body = null; }
             return { status: r.status, body };
         }"""
+    )
+
+
+def _email_confirm_sign_in(page) -> None:
+    """Complete the real email-confirmation GET + explicit POST for identity 1."""
+    page.goto(
+        f"{APP}/auth/confirm?token_hash=first-identity&type=email",
+        wait_until="load",
+        timeout=45_000,
+    )
+    assert "Confirm it's you" in page.content()
+    assert "user-456@example.test" in page.content()
+    page.click("#continue")
+    page.wait_for_url(
+        lambda url: url.startswith(APP) and "/auth/confirm" not in url and "/welcome" not in url,
+        timeout=45_000,
+        wait_until="load",
     )
 
 
@@ -293,22 +308,10 @@ def test_delayed_local_session_rejection_keeps_a_newer_sign_in(running_stack, de
         old_api = None
         try:
             # First synthetic identity: the real email-confirmation GET + POST.
-            page.goto(
-                f"{APP}/auth/confirm?token_hash=first-identity&type=email",
-                wait_until="load",
-                timeout=45_000,
-            )
-            assert "Confirm it's you" in page.content()
-            assert "user-456@example.test" in page.content()
-            page.click("#continue")
-            page.wait_for_url(
-                lambda url: url.startswith(APP) and "/auth/confirm" not in url and "/welcome" not in url,
-                timeout=45_000,
-                wait_until="load",
-            )
+            _email_confirm_sign_in(page)
 
             # The private D1 must hold this synthetic account, with no prior data.
-            d1_files = _d1_sqlite_files(persist)
+            d1_files = d1_sqlite_files(persist)
             assert d1_files, "D1 state must land under this module's private --persist-to path"
             con = sqlite3.connect(max(d1_files, key=lambda p: p.stat().st_mtime))
             try:
@@ -372,6 +375,71 @@ def test_delayed_local_session_rejection_keeps_a_newer_sign_in(running_stack, de
             )
             assert after["body"]["user"]["id"] == "user-123", after.get("body")
             assert any(c["name"] == "__Host-session" for c in ctx.cookies())
+        finally:
+            if old_api is not None:
+                old_api.dispose()
+            ctx.close()
+            browser.close()
+
+
+def test_retained_invalid_cookie_keeps_signin_card_usable_and_fresh_login_replaces_it(
+    running_stack,
+):
+    """#16270 R4: the sign-in card stays usable with a retained invalid handle."""
+    import playwright.sync_api as playwright_sync
+
+    with playwright_sync.sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        ctx = browser.new_context()
+        page = ctx.new_page()
+        old_api = None
+        try:
+            _email_confirm_sign_in(page)
+            first = _read_session(page)
+            assert first["status"] == 200
+            assert first["body"]["user"]["id"] == "user-456"
+            old_handle = _session_cookie_value(ctx)
+
+            # Revoke the row from a STANDALONE context so the browser keeps the
+            # now-invalid cookie — the retained-invalid-handle state under test.
+            old_api = pw.request.new_context(base_url=APP)
+            revoked = old_api.post(
+                "/api/session",
+                headers={
+                    "Cookie": f"__Host-session={old_handle}",
+                    "Content-Type": "application/json",
+                },
+            )
+            assert revoked.status == 200
+            assert _session_cookie_value(ctx) == old_handle
+
+            # Two visits to the sign-in card: the real /api/session probe must
+            # reject the invalid handle, keep the cookie, and leave the email
+            # form usable without redirecting to an old account or looping.
+            for _visit in range(2):
+                with page.expect_response(
+                    lambda r: urlparse(r.url).path == "/api/session", timeout=15_000
+                ) as probe:
+                    page.goto(f"{APP}/auth", wait_until="load", timeout=45_000)
+                assert probe.value.status == 401
+                assert urlparse(page.url).path.startswith("/auth"), page.url
+                assert _session_cookie_value(ctx) == old_handle
+                page.click("#btn-email")
+                page.wait_for_selector("#email-form", state="visible", timeout=5_000)
+                assert page.locator("#email").is_enabled()
+                page.click("#btn-email-cancel")
+
+            # A fresh sign-in from the card replaces the retained invalid handle.
+            page.click("#btn-github")
+            page.wait_for_url(
+                lambda url: url.startswith(APP) and "/auth" not in url and "/welcome" not in url,
+                timeout=45_000,
+                wait_until="load",
+            )
+            replacement = _read_session(page)
+            assert replacement["status"] == 200
+            assert replacement["body"]["user"]["id"] == "user-123"
+            assert _session_cookie_value(ctx) != old_handle
         finally:
             if old_api is not None:
                 old_api.dispose()
