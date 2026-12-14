@@ -2781,6 +2781,7 @@ surfaces:
   - test_10180_promote_default_graph.py
   - test_export_cli.py
   - test_export_pack_config.py
+  - test_portable_export.py
   - test_failure_contract.py
   # #3039: percent-decoding of URI userinfo — api-surface consumers
   # (tortoise/acl_graph_users.py::_admin_client, tortoise/__main__.py doctor
@@ -10427,6 +10428,7 @@ surfaces:
   - test_9451_pre_existing_stub_ingest_instant.py
   - test_connection_url_redaction_5326.py  # #5326: the password-bearing connection URL (`postgres://user:pw@host`) — the `connection_url` rule in tortoise/security.py: the closed scheme allow-list anchor, the URL-grammar confirmation, each removed #4911 revision answered (no-password class, no dotted-host gate, no greedy span), and the documented residuals. NOT dual-registered under `api`: it asserts nothing about hosted_api.py, and its end-to-end capture half is the DUAL-REGISTERED #4911 file
   - test_security.py
+  - test_portable_export.py
   - test_semantic_extractor.py
   - test_ship_test_onboarding.py   # #3806: the ship-test probe's guard (classifier + page-wide claim sweep + DOM/server readers + RED/GREEN mutation evidence); the browser half is tests/e2e/test_ship_test_onboarding.py, run by the dashboard-e2e job
   - test_skip_guard.py
@@ -15618,6 +15620,7 @@ durations:
   test_divergence_conformance.py: 5.5  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 4.9
   test_from_uri_userinfo.py: 8.3  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 4.7
   test_export_cli.py: 15.6  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 17.5
+  test_portable_export.py: 2.0  # new in #15704 (DEFAULT_FAST_WEIGHT until ci_timing refresh)
   # #2961: newly-declared fast file. Originally placed at its value-ordered slot
   # (the map was value-ordered then); main's #3400 refresh re-wrote the block, so
   # the slot is kept adjacent to the nearest 13.x neighbour rather than at the
