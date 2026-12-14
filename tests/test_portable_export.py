@@ -1484,11 +1484,12 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # only, and `patched_tortoise_sdk` seeds no graph nodes: an unseeded run reports
     # `redaction_total == 0` on all four arms, which is why the wiring the PR adds was
     # uncovered — with nothing seeded, the count assertions reduce to `"0" == "0"`.
-    # (At this head `redactions` is a REQUIRED keyword, so the pre-fix mutation shape
-    # is now "pass `redactions=0`" -> the count assertion reddens; omitting it raises
-    # `TypeError` at the call site, which is the earlier fail-open defect this PR
-    # closed by removing the default.) One credential-shaped value per graph makes the
-    # number non-zero, which is what gives the assertions below their teeth.
+    # (At this head `redactions` is a REQUIRED keyword, so the pre-fix mutation shape is
+    # now "pass `redactions=0`" -> the count assertion reddens. Omitting the argument
+    # raises `TypeError` at the call site, which is the behaviour the REQUIRED argument
+    # BUYS: the fail-open defect it closes is the silent `0` a default would publish,
+    # and that default was removed in #16192.) One credential-shaped value per graph
+    # makes the number non-zero, which is what gives the assertions below their teeth.
     dirty_value = "dsn postgres://admin:supersecretpw@db.internal:5432/prod"
     sdk_def = TortoiseSDK(db_path=db_path, namespace=ORG_ID)
     sdk_def._create_point("statement", dirty_value)
@@ -1524,8 +1525,10 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # constant, so it reads identically on an export that rewrote credentials and on
     # one that rewrote nothing. The COUNT is the informative number — `0` means THIS
     # REDACTION PASS rewrote nothing (it is not a claim that the document is the
-    # stored bytes: the portable arms project out internal props, bookkeeping nodes
-    # and non-finite values before the count is taken), `N>0` means N credential
+    # stored bytes: the portable arms run a PROJECTION — `normalize_snapshot` /
+    # `_strip_and_redact_value` drop internal (`_`-prefixed) props, bookkeeping nodes,
+    # bytes, non-finite values, null-valued props, and edges whose endpoints did not
+    # survive, all before the count is taken), `N>0` means N credential
     # spans were rewritten (`redact_secrets` counts rule MATCHES via `pattern.subn`,
     # so one value carrying two spans counts 2) — carried on every format, with the
     # same number in that arm's `tortoise` body summary.
@@ -1534,7 +1537,9 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # every one of them must report the seeded credential: that is what makes
     # substituting `redactions=0` at any SINGLE call site RED. (Dropping the kwarg
     # does not silently read `0` — the argument is REQUIRED, so it raises `TypeError`
-    # at that call site, which is the fail-open defect the default's removal closed.)
+    # at that call site, which is the behaviour the REQUIRED argument BUYS: the
+    # fail-open defect it closes is the silent `0` a default would publish, and that
+    # default was removed in #16192, not here.)
     org_count = r_json.json()["summary"]["redaction_total"]
     assert org_count >= 1, r_json.json().get("summary")
     assert r_json.headers.get(count_header) == str(org_count), dict(r_json.headers)
