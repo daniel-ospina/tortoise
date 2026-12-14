@@ -372,7 +372,7 @@ to say which labels the one derive-and-encode rule spans, i.e. prose that names
 the retired label to state a rule about it, in a file this population had not
 previously reached, so it lifts the FILE count as well as the line count
 (like #10976 and #11729 before it). The tenth is #14592's
-`tortoise/entity_reads.py`, the REST read layer: its `_RELATION_ENDPOINT_NAME`
+`tortoise/entity_reads.py`, the REST read layer: its `_endpoint_name`
 comment names the retired label to say why a bare `(:Document {id})` left behind
 by an interrupted `relabel_legacy_documents` must not answer a name from its
 stored `content` — prose that names the retired label to state a rule about it,
