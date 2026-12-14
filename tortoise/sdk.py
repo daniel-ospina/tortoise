@@ -51282,8 +51282,12 @@ class TortoiseSDK:
             actually HAS. #16155: this counts `Object(objectKind='pm:issue')`
             rows whose `name` is `{repo}#{n}` — the shape the GitHub indexer
             writes since #1844 — NOT Points. The old stage asked for
-            `kind='observation'`, a kind ONTOLOGY §5 removed that no producer
-            ever wrote, so it could never match a real ingest. #16172: the
+            `kind='observation'`, which ONTOLOGY §5 removed for EXTRACTION but
+            which remains a legacy write-compatible kind — so it could never
+            match a real ingest of the CURRENT producer, though it did match the
+            pre-#1714 GITHUB writer's population ("no producer ever wrote it" is
+            false, and #16172's union is what makes that population count).
+            #16172: the
             RETAINED pre-#1714 observation Points are a SECOND population and
             are unioned in by issue identity, so a graph that only ever ran the
             old importer is prior knowledge too — never `repo_not_indexed`.
@@ -51735,8 +51739,9 @@ class TortoiseSDK:
         block deliberately declines kind-field indexes, #522), so its cost is
         proportional to the `observation` population of the graph, not to its
         total size. That is why the retained population is read FIRST: when it is
-        empty for the repository this helper keeps the shipped aggregate form, so a
-        graph that never ran the old importer pays what it always paid. The
+        empty for the repository this helper keeps the shipped aggregate form — and
+        its row-transfer cost — so a graph that never ran the old importer pays for
+        no transfer it does not need. The
         measured comparison (base / no retained rows / 20k retained rows) is
         recorded on the PR (#16206 comment 7689167156) rather than guessed here.
         A zero here is still a PROVEN zero, so ``repo_not_indexed`` keeps its
