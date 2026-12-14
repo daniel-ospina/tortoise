@@ -1636,14 +1636,16 @@ def test_hosted_filtered_export_still_reports_a_truncated_event_feed(
 ):
     """A filter swap of the summary must not hide that the event feed was capped."""
     tc, _fake, db_path, _audit = hosted_export_client
+    from tortoise.event_store import append_event
+
     sdk = TortoiseSDK(db_path=db_path, namespace=ORG_ID)
     try:
         proj = sdk._get_proj()
+        # ⛔ The product's OWN writer, not a raw `g.query(CREATE …)`: the untyped-
+        # receiver ratchet (`tools/sdk_privatise.py`) counts a new `x.query(` in this
+        # tree and reds `surface-guard`, and the writer is what a real capture does.
         for i in (1, 2, 3):
-            proj.g.query(
-                "CREATE (:GraphEvent {id: $id, sequence: $seq, eventKind: 'test'})",
-                params={"id": f"ge-{i}", "seq": i},
-            )
+            append_event(proj, i, "captureTurn", {"i": i}, f"ge-{i}")
         sdk._create_point("statement", "kept point")
     finally:
         sdk.close()
