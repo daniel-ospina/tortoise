@@ -1309,25 +1309,19 @@ def test_a_failed_terminal_write_still_retires_the_phase(client, monkeypatch):
 
 def test_a_cancelled_request_during_the_join_returns_capacity_and_the_key(
         client, monkeypatch):
-    """P1 — a cancel BEFORE the extraction is submitted must not leak the slot.
+    """#14280: cancellation must keep the key while an earlier write lands.
 
     The deferred extraction has TWO awaits before it reaches
     `_run_capture_bounded`: the `extracting` phase write and the tenant-vocabulary
-    compile. A cancellation in that window kills the task with no pool future to
-    report, and the request's own `hand_off()`/`tail_pending()` already retired its
-    claim — so before the review fix nothing ever released capacity or the session
-    key: `_CAPTURE_IN_FLIGHT` stayed at its reserved value and the session id 409'd
-    for the life of the process (silent in the one direction nobody can see:
-    capacity ratchets to the ceiling and every later capture 429s).
-
-    ⛔ Asserted on the ACCOUNTING, not on a response: the request is cancelled, so
-    there is no response to read. `_CAPTURE_SESSIONS` is the same registry the 409
-    reads.
+    compile. Cancelling the request there used to release the key and capacity
+    while the real phase write was still parked in its worker — a same-session
+    retry then slipped into the replay window. This corrected row asserts the
+    caller returns promptly, the key is still held (typed 409), an unrelated
+    session progresses, and releasing the parked writer eventually releases the
+    key and capacity with the abandoned marker clearing the phase.
     """
     import asyncio
 
-    # The shared async seam (#8582/#5049): a wait-bound refusal reaching THIS
-    # client is a non-answer (INCONCLUSIVE), never an assertion about the code.
     from tests.test_capture_loop_responsiveness import (
         _verdict_async_client,
     )
@@ -1337,29 +1331,25 @@ def test_a_cancelled_request_during_the_join_returns_capacity_and_the_key(
     before = ha._CAPTURE_IN_FLIGHT
     parked = threading.Event()          # the phase write is IN FLIGHT
     release = threading.Event()         # …and stays there until we say so
+    target = "s-14232-cancel-pre-submit"
 
     def _parked_phase(_proj, _session_id, phase, _at):
-        """Park ONLY the `extracting` write — the one the EXTRACTION task makes.
-
-        ⛔ Not every phase write: the footer writes `queued` from the REQUEST,
-        before the task exists and before `hand_off()`. Parking that one too makes
-        the cancellation land before the split point, where the endpoint's own
-        teardown releases everything — which is how the first version of this test
-        passed against a build with the leak still in it (mutation-checked).
-        """
-        if phase != "extracting":
+        """Park ONLY the target's `extracting` write."""
+        if phase != "extracting" or _session_id != target:
             return None
         parked.set()
         assert release.wait(30.0), "test never released the phase writer"
         return None
 
     monkeypatch.setattr(ha, "_write_capture_phase", _parked_phase)
-    # A positive window, so the handler really is inside the join when the
-    # cancellation lands (the default path patches it to 0 for the ack tests).
     monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 5.0)
 
-    payload = {"conversation": _CONV, "session_id": "s-14232-cancel-pre-submit",
-               "harness": "pi"}
+    payload = {"conversation": _CONV, "session_id": target, "harness": "pi"}
+    other_payload = {
+        "conversation": _CONV,
+        "session_id": "s-14232-cancel-unrelated",
+        "harness": "pi",
+    }
 
     async def _run():
         async with _verdict_async_client(app, base_url="http://test") as ac:
@@ -1378,25 +1368,45 @@ def test_a_cancelled_request_during_the_join_returns_capacity_and_the_key(
                 pass
             except Exception:  # the request may surface it
                 pass
-            for _ in range(400):  # the abandoned task's callback settles
+            held = dict(ha._CAPTURE_SESSIONS)
+            retry = await asyncio.wait_for(
+                ac.post("/v1/sessions", json=payload), timeout=10.0)
+            other = await asyncio.wait_for(
+                ac.post("/v1/sessions", json=other_payload), timeout=30.0)
+            release.set()
+            for _ in range(600):
                 if before == ha._CAPTURE_IN_FLIGHT and not ha._CAPTURE_SESSIONS:
                     break
                 await asyncio.sleep(0.02)
-            return ha._CAPTURE_IN_FLIGHT, dict(ha._CAPTURE_SESSIONS)
+            return (held, retry, other, ha._CAPTURE_IN_FLIGHT,
+                    dict(ha._CAPTURE_SESSIONS))
 
     try:
-        after_in_flight, after_sessions = asyncio.run(_run())
+        held, retry, other, after_in_flight, after_sessions = asyncio.run(_run())
     finally:
         release.set()
         _drain_tails()
 
+    assert any(k.endswith(":" + target) for k in held), (
+        f"the session key was released while the phase writer was parked: {held}")
+    assert retry.status_code == 409, (
+        f"a same-session retry while the old write was still parked returned "
+        f"{retry.status_code}: {retry.text[:300]}")
+    detail = retry.json()["detail"]
+    assert detail["code"] == ha._CAPTURE_SESSION_IN_FLIGHT_CODE, detail
+    assert detail["retry_after"] > 0, detail
+    assert detail["retry_after"] == int(retry.headers["retry-after"]), (
+        detail, retry.headers)
+    assert other.status_code == 200, other.text[:300]
     assert after_in_flight == before, (
         f"capacity leaked on a cancel BEFORE the extraction was submitted: "
         f"{before} -> {after_in_flight} — every later capture in this process "
         f"now 429s, silently")
     assert not after_sessions, (
-        f"the in-flight session key was never released: {after_sessions} — that "
-        f"session id 409s forever")
+        f"the in-flight session key was never released after the parked writer "
+        f"settled: {after_sessions} — that session id 409s forever")
+    row = _await_phase_gone(target)
+    assert row and row[0][1] is False and row[0][3] is None, row
     assert TEST_TEAM  # the router auth override this client inherits
 
 

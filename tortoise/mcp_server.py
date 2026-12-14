@@ -11717,7 +11717,13 @@ def tortoise_session_capture(conversation: list[dict],
             # review). Kept because the cost is nil and a future async tool or
             # a cancellation-capable dispatcher would need it — see the
             # residual sentinel issue for real MCP abandonment coverage.
-            if _state.get("attempted") and not _state.get("finalized"):
+            _attempt = _state.get("attempt")
+            if _attempt is not None:
+                # #14280: the attempt's completion boundary sequences pending
+                # status writes before cleanup and holds the session key.
+                _attempt.mark_cancelled()
+                _attempt.finish_inline()
+            elif _state.get("attempted") and not _state.get("finalized"):
                 # Off-loop, key held until it lands (see the REST endpoint and
                 # hosted_api._CaptureSlot.hold_until).
                 try:
