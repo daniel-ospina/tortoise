@@ -100,7 +100,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -1080,6 +1080,7 @@ def measure_org_live_storage(
         active_graphs: Any = None,
         force_refresh_graph: str | None = None,
         ttl_seconds: float = LIVE_STORAGE_CACHE_TTL_S,
+        validate_refresh: Callable[[Mapping[str, float]], bool] | None = None,
 ) -> tuple[GraphStorageReading | None, dict[str, float]]:
     """Measure the org's ACTIVE graphs LIVE and combine them org-wide (#15822).
 
@@ -1098,6 +1099,10 @@ def measure_org_live_storage(
     ``force_refresh_graph`` re-measures ONE graph even while its cache entry is
     fresh — the post-eviction read. Its siblings are served from the cache, so a
     pass pays one round trip rather than one per graph.
+
+    With ``validate_refresh``, sample the entire enumerated population privately.
+    Publish names and readings together only if the caller confirms completeness.
+    A failed eviction refresh must leave the gate's previous reading intact.
 
     FAIL-SOFT, like every measurement here: a missing SDK/handle, an
     enumeration fault or any raise returns ``(None, {})`` and the caller falls
@@ -1144,7 +1149,8 @@ def measure_org_live_storage(
         else:
             if sdk is None:
                 return None, {}
-            cached_names = _cached_active_graph_names(org, time.monotonic(), ttl)
+            cached_names = (None if validate_refresh is not None else
+                            _cached_active_graph_names(org, time.monotonic(), ttl))
             if cached_names is not None:
                 names = cached_names
             else:
@@ -1152,8 +1158,9 @@ def measure_org_live_storage(
                 if source is None:
                     return None, {}
                 names = _active_graph_names(source, org)
-                with _live_cache_lock:
-                    _live_names_cache[org] = (time.monotonic(), tuple(names))
+                if validate_refresh is None:
+                    with _live_cache_lock:
+                        _live_names_cache[org] = (time.monotonic(), tuple(names))
     except Exception:
         _logger.debug(
             "live storage: cannot enumerate the active graphs of %s", org,
@@ -1188,7 +1195,9 @@ def measure_org_live_storage(
     # NOTHING still falls back to the ledger: the claim above is about a
     # POPULATION THAT EXISTS and leaves out the live graph, not about an
     # enumeration that failed to answer.
-    if active_graphs is None:
+    # Eviction validates the enumerated set itself. Adding an omitted write
+    # graph could conceal a broken enumeration from its identity check.
+    if active_graphs is None and validate_refresh is None:
         live_graph = str(getattr(proj, "graph_name", "") or "")
         if live_graph and live_graph not in names:
             if (org, live_graph) not in _unlisted_live_graph_logged:
@@ -1232,13 +1241,14 @@ def measure_org_live_storage(
 
     now = time.monotonic()
     readings: dict[str, GraphStorageReading] = {}
-    with _live_cache_lock:
-        for name in names:
-            if name == force_refresh_graph:
-                continue
-            entry = _live_cache.get((org, name))
-            if entry is not None and entry[0] + ttl > now:
-                readings[name] = entry[1]
+    if validate_refresh is None:
+        with _live_cache_lock:
+            for name in names:
+                if name == force_refresh_graph:
+                    continue
+                entry = _live_cache.get((org, name))
+                if entry is not None and entry[0] + ttl > now:
+                    readings[name] = entry[1]
 
     for name in names:
         if name in readings:
@@ -1276,9 +1286,10 @@ def measure_org_live_storage(
                     org, name, getattr(reading, "error", ""))
             reading = _zero_reading(name)
         readings[name] = reading
-        with _live_cache_lock:
-            _live_cache[(org, name)] = (time.monotonic(), reading)
-            _prune_live_cache_locked(time.monotonic(), ttl)
+        if validate_refresh is None:
+            with _live_cache_lock:
+                _live_cache[(org, name)] = (time.monotonic(), reading)
+                _prune_live_cache_locked(time.monotonic(), ttl)
 
     ordered = [readings[name] for name in names]
     combined = combine_graph_storage_readings(ordered, graph_name=org)
@@ -1290,4 +1301,18 @@ def measure_org_live_storage(
                     per_graph_mb[str(reading.graph_name)] = float(reading.total_mb)
                 except (TypeError, ValueError):
                     continue
+    if validate_refresh is not None:
+        if (combined is None or not combined.ok
+                or any(readings[name].graph_name != name for name in names)
+                or per_graph_mb.keys() != readings.keys()
+                or any(not math.isfinite(v) or v < 0 for v in per_graph_mb.values())
+                or not math.isfinite(combined.total_mb)
+                or not math.isclose(sum(per_graph_mb.values()), combined.total_mb)
+                or not validate_refresh(per_graph_mb)):
+            return None, {}
+        with _live_cache_lock:
+            _live_names_cache[org] = (now, tuple(names))
+            for name, reading in readings.items():
+                _live_cache[(org, name)] = (now, reading)
+            _prune_live_cache_locked(time.monotonic(), LIVE_STORAGE_CACHE_TTL_S)
     return combined, per_graph_mb

@@ -151,8 +151,8 @@ def graph_label(label: Any) -> str:
 def key_prop_for(label: Any) -> str:
     """The RECORD's key property for *label* — `#7955`'s identity contract.
 
-    ⛔ NOT always ``id``: ``Source`` keys on ``url`` and ``Event`` on ``eventId``
-    (``read_ledger.KEY_FIELDS``). Resolving by one property and deleting by
+    The five production labels currently use stable IDs, including Source
+    and Event (``read_ledger.KEY_FIELDS``). Resolving by one property and deleting by
     another is the two halves of the identity disagreeing, which is why this is
     read from the same map the ledger and the record projection use rather than
     defaulted per call site.
@@ -368,6 +368,8 @@ class MakeRoomReport:
     after_mb: float | None = None
     target_mb: float | None = None
     removed: int = 0
+    delete_unverified: bool = False
+    examined: int = 0
     considered: int = 0
     skipped_unclassified: int = 0
     passes: int = 0
@@ -576,8 +578,9 @@ PRODUCTION_TARGET_HEADROOM = 0.90
 #: The labels `rank_from_usage_signal` scans. ⛔ The graph's REAL labels, not the
 #: ledger families — a family interpolated into Cypher matches nothing.
 EVICTABLE_LABELS: tuple[str, ...] = (
-    "Point", "Operator", "Event", "Document", "GraphEvent",
-    "Source", "Object", "Subject",
+    # read_node has no table for Operator or Document. GraphEvent has
+    # its own cutover (#13094). Never license any of them by a parent key.
+    "Point", "Event", "Source", "Object", "Subject",
 )
 
 
@@ -639,17 +642,16 @@ def _eviction_write_scope(reason: str):
     return _scope(reason)
 
 
+class _ResidencyUnavailable(Exception):
+    """A projection batch could not establish safe miss routing."""
+
+
 def _declare_partial_residency(graph: Any) -> None:
-    """Re-declare the `:Meta` marker PARTIAL after an eviction deleted nodes.
+    """Prepare safe misses before the first eligible deletion (#16165).
 
-    `#15546`: a node missing from the projection must FAULT IN from the record
-    instead of being served as absent. That conversion is keyed on the
-    declaration, so a pass that removed nodes without re-declaring leaves the
-    marker claiming COMPLETE coverage over a store that no longer is — the
-    read-side defect `#15546` exists to prevent, reached from the write side.
-
-    Best-effort: a failed declaration is logged (the pass's deletions already
-    happened and cannot be un-done by it), never raised into the write door.
+    A crash after preparation is conservative. There may be an extra record
+    lookup, but a missing cache key will never prove absence on this account.
+    Never infer success from read_declaration's permissive defaults.
 
     ⚠️ THE DECLARED CONSEQUENCE, because it outlives the pass: ``hot_keys=None``
     claims NO key (`ResidencyDeclaration.covers` is False for every key once the
@@ -672,35 +674,33 @@ def _declare_partial_residency(graph: Any) -> None:
     ⛔ A REBUILD IS NOT THE WAY BACK. `rebuild_all` deliberately CARRIES this
     declaration (the config-preservation registry in `projection/__init__.py`,
     #7952/§17.2 — `tests/test_rebuild_config_preservation.py::
-    test_rebuild_all_preserves_residency_declaration`), and
-    `residency.clear_residency` — the reset that does work, on any graph — has NO
-    production caller. A record projection DOES re-declare COMPLETE
+    test_rebuild_all_preserves_residency_declaration`). After a full refill,
+    operators can use offline `record-reconcile --confirm-complete` to verify
+    the nodes and reset the marker (infra-runbook §9a, #16070).
+    A record projection DOES re-declare COMPLETE
     (`cache_projection.declaration_for`), but the bulk path to it
     (`record-restore` / `rebuild_from_record`) refuses a graph whose name is not
     `test_*`/`tortoise_test` (`rebuild_from_record` calls the projection's
-    `_assert_test_graph`). So a swept production graph stays PARTIAL. An earlier
-    revision of this docstring named the rebuild as a restore path, which is
-    exactly the repair that leaves the store PARTIAL.
+    `_assert_test_graph`).
     """
-    try:
-        from .residency import (
-            COVERAGE_PARTIAL,
-            ResidencyDeclaration,
-            declare_residency,
-        )
+    from .residency import (
+        COVERAGE_PARTIAL,
+        DECLARATION_META_KEY,
+        ResidencyDeclaration,
+        declare_residency,
+    )
 
+    try:
         declare_residency(graph, ResidencyDeclaration(
-            coverage=COVERAGE_PARTIAL,
-            hot_keys=None,
-            source="eviction:make_room",
-        ))
-    except Exception:
-        _logger.warning(
-            "projection eviction: failed to re-declare the :Meta residency "
-            "marker PARTIAL after deleting nodes — a read may now serve a "
-            "false 'absent' instead of faulting the node in (#15546)",
-            exc_info=True,
-        )
+            coverage=COVERAGE_PARTIAL, source="eviction:make_room"))
+        rows = _graph_query(
+            graph, "MATCH (n:Meta {key:$key}) " + _UNIQUE_NODE + "RETURN n.coverage, n.hot_keys",
+            {"key": DECLARATION_META_KEY},
+        ).result_set
+    except Exception as exc:
+        raise _ResidencyUnavailable(type(exc).__name__) from exc
+    if rows != [[COVERAGE_PARTIAL, []]]:
+        raise _ResidencyUnavailable("missing, ambiguous or inconsistent marker")
 
 
 #: The default per-pass batch. Small on purpose: this runs on a WRITE door, and a
@@ -728,6 +728,9 @@ def make_room(
     hot_floor: float = 0.0,
     key_prop: str | None = None,
     time_budget_s: float | None = None,
+    before_delete: Callable[[], None] | None = None,
+    deletion_deadline: float | None = None,
+    request_refresh: Callable[[], None] | None = None,
     dry_run: bool = True,
 ) -> MakeRoomReport:
     """Evict cold keys until the projection measures at or under *target_mb*.
@@ -825,31 +828,17 @@ def make_room(
 
     attempted: set[tuple[str, str]] = set()
     prev_mb = report.before_mb
-    #: ⛔ A DELETE THAT RAISED MAY ALREADY HAVE REMOVED ROWS (#15546, review P1).
-    #: `report.removed` is built from `outcome.deleted`, which is EMPTY on the
-    #: `UNVERIFIED` verdict (`cache_evictor` says so in its own comment: "a
-    #: raising delete may already have removed rows"), while `#13123`'s snapshot
-    #: invalidation DOES fire on that path. Gating the PARTIAL declaration on
-    #: `removed > 0` alone therefore left the two halves of a recorded MUST
-    #: diverging: the snapshot was invalidated, the `:Meta` marker still claimed
-    #: COMPLETE coverage, and a later read could serve `absent` for a node the
-    #: record holds. Tracked separately and declared from a `finally` so an
-    #: exception thrown AFTER a pass that already deleted cannot skip it either.
     unverified_delete = False
-    #: ⛔ THE MARKER IS DECLARED THE MOMENT A PASS HAS DELETED, not only after the
-    #: last one (review P2). The `finally` below is the SAFETY NET — it covers an
-    #: exception raised after a delete, which is why it must stay — but it is not
-    #: the declaration's moment: `measure()` between passes is a 100-sample
-    #: `GRAPH.MEMORY USAGE` fold and each pass is followed by another batch, so a
-    #: `finally`-only declaration left a window in which the graph had lost nodes
-    #: while `:Meta` still claimed COMPLETE coverage. A concurrent reader in that
-    #: window is served `absent` for a node the RECORD holds — the `#15546`
-    #: read-side defect this declaration exists to prevent. `partial_declared`
-    #: makes the two sites ONE declaration, so the marker is written once and the
-    #: `finally` stays the net for the paths that never reach the in-loop site.
     partial_declared = False
+
+    def prepare_partial() -> None:
+        nonlocal partial_declared
+        if not partial_declared:
+            _declare_partial_residency(raw_graph)
+            partial_declared = True
+
     try:
-          for pass_no in range(1, max_passes + 1):
+        for pass_no in range(1, max_passes + 1):
             # ⛔ THE WALL-TIME BOUND IS CHECKED BETWEEN PASSES, and pass 1 always runs
             # (it is the pass whose measurement the caller is waiting for).
             if pass_no > 1 and time.monotonic() >= deadline:
@@ -866,11 +855,7 @@ def make_room(
                 )
                 break
             report.passes = pass_no
-            # ⛔ GROUPED BY KEY PROPERTY, not one batch-wide `key_prop`. A batch that
-            # mixes `:Point` (keyed by `id`) with `:Source` (keyed by `url`) cannot be
-            # deleted by one statement: `_delete_nodes` binds `n.{key_prop} = r.key`,
-            # so a single property would silently match zero rows for the other
-            # labels — a pass that reports "still over target" while deleting nothing.
+            # Each statement binds a single property, n.{key_prop} = r.key.
             # The executor's contract stays one key property per call; the caller
             # supplies it per label.
             by_prop: dict[str, list[ScoredKey]] = {}
@@ -878,7 +863,7 @@ def make_room(
                 by_prop.setdefault(key_prop or key_prop_for(item.label), []).append(item)
             removed_before_pass = report.removed
             # ⛔ THE DECLARED WRITE LANE (#9124/#15822) surrounds BOTH the executor's
-            # DELETEs and the `:Meta` re-declaration below: a journal-backed graph
+            # DELETEs and the `:Meta` preparation: a journal-backed graph
             # refuses an undeclared mutating statement at the handle, so a pass
             # without this scope deletes NOTHING and reports "still over target".
             with _eviction_write_scope(f"make_room pass {pass_no}"):
@@ -898,12 +883,24 @@ def make_room(
                         record_probe=record_probe,
                         key_prop=prop,
                         pinned=pinned,
-                        resolve=_resolver(raw_graph, group),
+                        resolve=_resolver(raw_graph, group, strict=before_delete is not None),
+                        before_delete=before_delete,
+                        prepare_partial=prepare_partial,
+                        deadline=deletion_deadline,
                         dry_run=dry_run,
                     )
-                    report.removed += len(getattr(outcome, "deleted", ()) or ())
+                    removed = len(getattr(outcome, "deleted", ()) or ())
+                    report.removed += removed
+                    deferred = getattr(outcome, "deferred", 0)
+                    report.examined += len(group) - deferred
                     if getattr(outcome, "delete_unverified", False):
                         unverified_delete = True
+                        report.delete_unverified = True
+                    # Lost replies and failed survivor reads may hide a
+                    # committed shrink. Request a fresh meter reading without
+                    # crediting any unconfirmed removal.
+                    if (removed or unverified_delete) and request_refresh is not None:
+                        request_refresh()
                     # ⛔ THE EXECUTOR'S OWN DIAGNOSIS IS CARRIED, not dropped. "held (the
                     # record cannot serve it)" and "N unresolvable" need OPPOSITE operator
                     # responses, and a bare "no candidates left" would send them to a
@@ -913,15 +910,16 @@ def make_room(
                         report.errors.append(
                             f"pass {pass_no} [{prop}]: {verdict} — "
                             f"{(getattr(outcome, 'reason', '') or '').strip()}")
+                    if deferred or unverified_delete:
+                        break
             for item in chosen:
                 attempted.add((item.label, item.key))
-            if not dry_run and not partial_declared and (
-                    report.removed > removed_before_pass or unverified_delete):
-                with _eviction_write_scope(f"make_room residency (pass {pass_no})"):
-                    _declare_partial_residency(raw_graph)
-                partial_declared = True
             if dry_run:
                 report.reason = "dry run: candidates selected, nothing deleted"
+                break
+            if unverified_delete:
+                after_ok = False
+                report.reason = "delete outcome unverified"
                 break
             current = measure()
             after_ok = bool(getattr(current, "ok", False))
@@ -932,6 +930,9 @@ def make_room(
                 )
                 break
             if current.total_mb is not None and current.total_mb <= target_mb:
+                break
+            if deferred:
+                report.reason = "time-limited batch stopped before examining all keys"
                 break
             # ⛔ THE PLATEAU GUARD. A pass that removed nodes and measures no smaller
             # is not making progress, and another batch deletes more of the graph for
@@ -952,22 +953,12 @@ def make_room(
             if current.total_mb is not None:
                 prev_mb = current.total_mb
 
-    finally:
-        # ⛔ THE PARTIAL RESIDENCY MARKER (#15546), written ONCE — at the first pass
-        # that removed anything (or whose delete was UNVERIFIED), and otherwise
-        # here, however the loop exited. A `finally` because an exception raised
-        # after a pass that already deleted must not skip the declaration. Without
-        # it a journal-backed projection still claims COMPLETE coverage over a
-        # store that no longer is, so a later read serves "absent" for a node the
-        # RECORD holds instead of faulting it in. `partial_declared` is what keeps
-        # this single: the in-loop site writes the marker the moment the pass that
-        # deleted completes, and this one covers every path that never got there.
-        # Best-effort: a failure here is logged by the helper and never aborts
-        # the pass (the deletions already happened).
-        if not dry_run and not partial_declared and (
-                report.removed > 0 or unverified_delete):
-            with _eviction_write_scope("make_room residency"):
-                _declare_partial_residency(raw_graph)
+    except _ResidencyUnavailable as exc:
+        # No delete was issued for this batch. Do not retry it on this pass.
+        after_ok = False
+        report.reason = f"partial residency could not be verified ({exc})"
+        report.errors.append(report.reason)
+        _logger.warning("projection eviction: %s", report.reason)
 
     #: ⛔ A FAILED RE-READ YIELDS NO FIGURE (see ``after_ok``): a broken instrument
     #: must not be able to report "freed N MB" and have a door act on it.
@@ -1001,7 +992,16 @@ def _graph_query(graph: Any, cypher: str, params: dict[str, Any] | None = None) 
     return graph.query(cypher, params or {})
 
 
-def _resolver(graph: Any, chosen: Sequence[ScoredKey]) -> Callable[[Candidate], int | None]:
+# RESULTSET_SIZE can clip a two-row reply to a convincing singleton.
+# Reject ambiguity inside FalkorDB, before the result reaches the client.
+_UNIQUE_NODE = (
+    "WITH n LIMIT 2 WITH collect(n) AS matches WHERE size(matches)=1 "
+    "WITH matches[0] AS n "
+)
+
+
+def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
+              strict: bool = False) -> Callable[[Candidate], int | None]:
     """Resolve ``(label, key)`` to the graph's internal node id, once.
 
     ⛔ The policy ranks from the LEDGER, which knows keys but not internal ids
@@ -1023,13 +1023,14 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey]) -> Callable[[Candidate], 
         if item is None or candidate.key is None:
             return None
         label = _quote_identifier(graph_label(item.label))
-        # ⛔ The label's OWN key property, not a batch-wide default: `Source` keys
-        # on `url`, so binding this to `id` would resolve nothing for it.
         quoted = _quote_identifier(key_prop_for(item.label))
+        # Reject ambiguous keys before probing. Filtering out multi-label
+        # nodes in WHERE would hide a duplicate beside a single-label node.
+        projection = _UNIQUE_NODE + "RETURN id(n), size(labels(n))" if strict else "RETURN id(n) LIMIT 1"
         try:
             result = _graph_query(
                 graph,
-                f"MATCH (n:{label}) WHERE n.{quoted} = $key RETURN id(n) LIMIT 1",
+                f"MATCH (n:{label}) WHERE n.{quoted} = $key {projection}",
                 {"key": candidate.key},
             )
         except Exception:
@@ -1038,7 +1039,7 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey]) -> Callable[[Candidate], 
                 item.label, item.key, exc_info=True)
             return None
         rows = getattr(result, "result_set", None) or []
-        if not rows:
+        if len(rows) != 1 or (strict and rows[0][1:] != [1]):
             return None
         try:
             return int(rows[0][0])
@@ -1083,11 +1084,11 @@ def _effective_signal_tenant(reading: Any, tenant: str | None) -> str | None:
     return None
 
 
-def _scan_label(graph: Any, label: str, limit: int) -> list[str]:
+def _scan_label(graph: Any, label: str, limit: int, offsets: dict[str, int]) -> tuple[list[str], int]:
     """A BOUNDED read of the resident keys of ONE graph label.
 
     ⛔ ``label`` is the graph's REAL label; ``key_prop_for`` resolves the label's
-    own identity property (``Source`` keys on ``url``, ``Event`` on ``eventId``),
+    own identity property,
     because reading one property and deleting on another is the two halves of the
     identity disagreeing.
     """
@@ -1095,27 +1096,35 @@ def _scan_label(graph: Any, label: str, limit: int) -> list[str]:
 
     quoted_label = _quote_identifier(graph_label(label))
     quoted_prop = _quote_identifier(key_prop_for(label))
+    start = offsets.get(label, 0)
     result = _graph_query(
         graph,
         f"MATCH (n:{quoted_label}) WHERE n.{quoted_prop} IS NOT NULL "
-        f"RETURN n.{quoted_prop} LIMIT $limit",
-        {"limit": int(limit)},
+        f"WITH n SKIP $start LIMIT $limit RETURN collect(n.{quoted_prop})",
+        {"start": start, "limit": int(limit)},
     )
     rows = getattr(result, "result_set", None) or []
+    # Keep the page intact under RESULTSET_SIZE. A truncated short page
+    # would continually reset the scan ahead of an eligible tail.
+    if len(rows) != 1 or not rows[0] or not isinstance(rows[0][0], list):
+        raise ProjectionPolicyError("missing resident scan page")
+    page = rows[0][0]
     keys: list[str] = []
-    for row in rows:
-        if not row:
-            continue
-        value = row[0]
+    for value in page:
         if value is None:
             continue
         # A node key is a string in the record's identity contract. A non-string
         # is a shape nothing here can order or delete by, so it is skipped rather
         # than coerced into a key that matches nothing.
         if isinstance(value, (bytes, bytearray)):
-            value = value.decode("utf-8", "replace")
-        keys.append(str(value))
-    return keys
+            try:
+                value = value.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+        if isinstance(value, str) and value:
+            keys.append(value)
+    offsets[label] = start + len(page) if len(page) == limit else 0
+    return keys, len(page)
 
 
 def rank_from_usage_signal(
@@ -1127,6 +1136,7 @@ def rank_from_usage_signal(
     half_life_days: float = HALF_LIFE_DAYS,
     scan_limit: int = 5000,
     deadline: float | None = None,
+    scan_offsets: dict[str, int] | None = None,
 ) -> list[ScoredKey]:
     """Rank the RESIDENT keys of *graph* by the sanctioned usage signal.
 
@@ -1227,8 +1237,9 @@ def rank_from_usage_signal(
 
     scored: list[ScoredKey] = []
     remaining = int(scan_limit)
+    offsets = {} if scan_offsets is None else scan_offsets.copy()
     try:
-        for label in EVICTABLE_LABELS:
+        for i, label in enumerate(EVICTABLE_LABELS):
             if remaining <= 0:
                 break
             if deadline is not None and time.monotonic() >= deadline:
@@ -1236,8 +1247,10 @@ def rank_from_usage_signal(
                     "projection eviction: the wall-time budget expired while "
                     "scanning resident keys — ranking what was read so far")
                 break
-            keys = _scan_label(graph, label, remaining)
-            remaining -= len(keys)
+            # Reserve a share for every later label. Unused slots flow on.
+            share = math.ceil(remaining / (len(EVICTABLE_LABELS) - i))
+            keys, count = _scan_label(graph, label, share, offsets)
+            remaining -= count
             family = _family(label)
             boost, classified = booster_for(family)
             for key in keys:
@@ -1274,6 +1287,9 @@ def rank_from_usage_signal(
             exc_info=True)
         return []
     scored.sort(key=lambda c: c.sort_key)
+    if scan_offsets is not None:
+        for label, start in offsets.items():
+            scan_offsets[label] = start
     return scored
 
 
@@ -1298,6 +1314,9 @@ _EVICTION_LOCKS_GUARD = threading.Lock()
 #: still stamps, and an org-wide stamp would then refuse a SIBLING graph's pass
 #: for the whole window on an un-refreshed figure.
 _EVICTION_LAST_ATTEMPT: dict[tuple[str, str], float] = {}
+# Cursors are hints only. Every visit revalidates identity, pins, heat and record.
+_NEXT_GRAPH: dict[str, int] = {}
+_NEXT_CANDIDATE: dict[tuple[str, str], tuple[int, dict[str, int]]] = {}
 
 
 def _lock_for(key: tuple[str, str]) -> threading.Lock:
@@ -1342,83 +1361,114 @@ def reset_production_state_for_tests() -> None:
     with _EVICTION_LOCKS_GUARD:
         _EVICTION_LOCKS.clear()
         _EVICTION_LAST_ATTEMPT.clear()
+        _NEXT_GRAPH.clear()
+        _NEXT_CANDIDATE.clear()
 
 
-def _open_record_probe(org_id: str, graph_id: str | None):
-    """``(probe, close)`` over ONE record connection, or ``(None, no-op)``.
+@dataclass(frozen=True)
+class _RecordProbe:
+    read: Callable[[Candidate], bool]
+    verify: Callable[[], None]
 
-    ⛔ THE PROBE IS THE LICENCE, not a formality: `#10976` says a node whose only
-    copy is the graph must never be deleted, and the executor asks this about
-    this EXACT key immediately before the delete. ``None`` (no record door, no
-    graph id) means the pass must not run at all — a sweep with no answer is the
-    refusal the executor's own contract names.
+
+def _open_record_probe(org_id: str, graph_id: str, deadline: float | None = None):
+    """Hold the org's eviction lock on the scoped record transaction.
+
+    Competing processes must decline without waiting. Roll back explicitly:
+    close() alone returns a pooled connection with the transaction still open.
     """
-    if not graph_id:
-        _logger.warning(
-            "projection eviction: no record graph id for %s — refusing to sweep "
-            "(a node whose only copy is the graph may not be deleted)", org_id)
-        return None, (lambda: None)
-    try:
-        from .record_projection import scope_connection
-        from .record_serve import open_record, read_node
-    except Exception:  # pragma: no cover — a broken install must not sweep
-        return None, (lambda: None)
-    conn = None
-    try:
-        conn = open_record()
-        scope_connection(conn, org_id)
-    except Exception:
-        # ⛔ A connection OPENED and then failed its scope prologue is still
-        # open. Leaking it would leak one per attempt (once per cooldown, per
-        # org) on the write door.
-        if conn is not None:
-            with contextlib.suppress(Exception):
-                conn.close()
-        _logger.warning(
-            "projection eviction: the record door did not open for %s — "
-            "refusing to sweep", org_id, exc_info=True)
-        return None, (lambda: None)
+    from .record_projection import scope_connection
+    from .record_serve import open_record, read_node
 
-    def probe(candidate: Candidate) -> bool:
-        label = candidate.population or ""
-        key = candidate.key
-        if not label or not key:
-            return False
-        try:
-            props = read_node(conn, org_id=org_id, graph_id=graph_id,
-                              label=label, key=key)
-        except Exception:
-            # Unanswerable is NOT servable: the executor holds the node.
-            return False
-        return props is not None
+    conn = open_record()
 
     def close() -> None:
-        with contextlib.suppress(Exception):
+        try:
+            conn.rollback()
+        finally:
             conn.close()
 
-    return probe, close
-
-
-def _resolve_record_graph_id(sdk: Any, graph_id: str | None) -> str | None:
-    """The record's graph id for the SDK's write graph.
-
-    Precedence ``explicit > carried > env pair`` — the same resolution the record
-    write seam uses (`record_writer.record_tenant_effective`), so the probe asks
-    about the graph the write is filed under rather than one inferred here.
-    """
-    if graph_id:
-        return str(graph_id)
     try:
-        from .record_writer import record_tenant_effective
-
-        tenant = record_tenant_effective(getattr(sdk, "_record_tenant", None))
+        with scope_connection(conn, org_id) as cur:
+            locked = False
+            if deadline is None or time.monotonic() < deadline:
+                cur.execute(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)), "
+                    "transaction_timestamp()", ("tortoise:eviction:" + org_id,))
+                locked, started = cur.fetchone()
     except Exception:
-        return None
-    if isinstance(tenant, tuple) and len(tenant) == 2:
-        _org, gid = tenant
-        if isinstance(gid, str) and gid:
-            return gid
-    return None
+        close()
+        raise
+    if locked is not True:
+        close()
+        return None, lambda: None
+
+    def verify() -> None:
+        with conn.cursor() as cur:
+            cur.execute("SELECT transaction_timestamp()")
+            if cur.fetchone()[0] != started:
+                raise ProjectionPolicyError("record transaction changed during eviction")
+
+    def probe(candidate: Candidate) -> bool:
+        label, key = candidate.population, candidate.key
+        if label not in EVICTABLE_LABELS or not key:
+            return False
+        # A miss holds one key. An error can abort the lock transaction and
+        # must invalidate the whole pending batch, including earlier successes.
+        props = read_node(conn, org_id=org_id, graph_id=graph_id, label=label, key=key)
+        return props is not None and props.get(key_prop_for(label)) == key
+
+    return _RecordProbe(probe, verify), close
+
+
+def _record_graphs(sdk: Any, org_id: str, graph_name: str, graph_id: str | None,
+                   measured: Mapping[str, float], deadline: float) -> dict[str, str]:
+    """Bind measured names to actual record IDs, never the sweep's default alias."""
+    from .graph_identity import accepts_as_namespace, is_graph_id_shaped
+    from .record_writer import is_usable_tenant, record_tenant_effective
+    from .supabase_control import get_control_plane, is_supabase_enabled
+
+    tenant = record_tenant_effective(getattr(sdk, "_record_tenant", None))
+    if tenant is not None:
+        if not is_usable_tenant(tenant) or tenant[0] != org_id:
+            return {}
+        if graph_id is not None and graph_id != tenant[1]:
+            return {}
+        graph_id = tenant[1]
+    if (not isinstance(graph_id, str) or not graph_id.strip() or graph_id == "default"
+            or graph_name not in measured):
+        return {}
+    if not is_supabase_enabled():
+        # Registry graph IDs do not reference public.graphs. Only the SDK's
+        # explicitly bound write graph is eligible on a single-tenant store.
+        return {graph_name: graph_id}
+
+    timeout = deadline - time.monotonic()
+    if timeout <= 0:
+        return {}
+    rows, total = get_control_plane().query_with_total(
+        "graphs", select=["id", "org_id", "namespace", "status", "kind"],
+        filters=[("org_id", "eq", org_id), ("status", "eq", "active")],
+        count_exact=True, timeout=timeout)
+    if total != len(rows) or len(rows) != len(measured):
+        return {}
+    result: dict[str, str] = {}
+    seen: set[str] = set()
+    defaults = 0
+    for row in rows:
+        gid, name = row.get("id"), row.get("namespace")
+        if (row.get("org_id") != org_id or row.get("status") != "active"
+                or row.get("kind") not in ("default", "custom")
+                or not is_graph_id_shaped(gid) or gid in seen
+                or not accepts_as_namespace(org_id, gid, name)
+                or name not in measured or name in result):
+            return {}
+        defaults += int(row["kind"] == "default")
+        result[name] = gid
+        seen.add(gid)
+    if defaults != 1 or result.get(graph_name) != graph_id:
+        return {}
+    return result
 
 
 def build_production_make_room(
@@ -1445,9 +1495,8 @@ def build_production_make_room(
        computes ``org_target_mb = min(allowance, refuse_at * target_headroom)`` —
        ⛔ STRICTLY below the stop, because the gate admits only while
        ``used < refuse_at``;
-    4. bridges the per-ORG target to this GRAPH's target with ``shed_target_mb``,
-       and **short-circuits on ``None``** — a graph that cannot bring the org
-       under the target alone is not swept (the #13989 production shape);
+    4. distributes one pass budget across active, measured graph identities.
+       Each graph may contribute part of the remaining excess (#15914);
     5. ranks from the SANCTIONED usage signal (``rank_from_usage_signal``) and
        refuses to run when it cannot order (fail-closed);
     6. reads ``resident_pin.read(proj.g)`` and refuses when the pin gate refuses;
@@ -1457,8 +1506,8 @@ def build_production_make_room(
     7. runs ``make_room`` on the UNWRAPPED handle, then invalidates the live
        cache for that graph and re-measures it (best-effort).
 
-    Returns ``True`` when the pass measured this graph at or under its target,
-    OR when it removed anything at all — a partially successful pass may still
+    Returns ``True`` when a fresh reading puts the org below its admission stop,
+    OR when a delete removed or may have removed nodes — a partial pass may still
     have brought the ORG under its stop, and the gate's own contained re-read is
     the authority (`allowance_gate._make_room`: the hook's word never authorises
     a write). Returning ``False`` on a real shrink would skip that re-read and
@@ -1476,7 +1525,7 @@ def build_production_make_room(
     def hook(dimension: Any, hook_org: str, allowance: float,
              refuse_at: float) -> bool:
         org = str(org_id or hook_org or "")
-        if not org:
+        if not org or hook_org != org:
             return False
         if getattr(dimension, "dimension", None) not in (None, "graph_storage"):
             # The hook moves GRAPH bytes; it must never be consulted for a
@@ -1501,7 +1550,8 @@ def build_production_make_room(
         graph_name = str(getattr(proj, "graph_name", "") or "")
         raw_graph = getattr(proj, "g", None)
         db = getattr(proj, "db", None)
-        if raw_graph is None or not graph_name or db is None:
+        if (raw_graph is None or not graph_name or db is None
+                or getattr(raw_graph, "name", None) != graph_name):
             _logger.warning(
                 "projection eviction: the projection for %s has no handle/name/"
                 "db — refusing to sweep (a pass that cannot name its graph "
@@ -1536,6 +1586,14 @@ def build_production_make_room(
                 "projection eviction: a pass is already live for %s/%s — "
                 "declining rather than queueing on a write door", org, graph_name)
             return False
+        # Keep the refresh request across later graph, batch or cleanup
+        # failures. Only the allowance gate can authorize a write.
+        refresh_needed = False
+
+        def request_refresh() -> None:
+            nonlocal refresh_needed
+            refresh_needed = True
+
         try:
             cooldown = _env_seconds(EVICTION_COOLDOWN_ENV, DEFAULT_COOLDOWN_S)
             cooldown_key = (org, graph_name)
@@ -1548,19 +1606,20 @@ def build_production_make_room(
                     moment - started, cooldown)
                 return False
             _note_attempt(cooldown_key, moment, cooldown)
-            return _run_production_pass(
+            _run_production_pass(
                 sdk=sdk, org_id=org, graph_id=graph_id, graph_name=graph_name,
-                raw_graph=raw_graph, db=db, allowance=allowance,
+                proj=proj, allowance=allowance,
                 refuse_at=refuse_at, target_headroom=headroom,
-                dimension=dimension,
+                request_refresh=request_refresh,
             )
+            return refresh_needed
         except Exception:
             # An eviction fault must never become the refusal a tenant sees.
             _logger.warning(
-                "projection eviction: the production pass failed for %s/%s — "
-                "enforcing on the un-refreshed reading", org, graph_name,
+                "projection eviction: the production pass failed for %s/%s "
+                "(meter refresh needed=%s)", org, graph_name, refresh_needed,
                 exc_info=True)
-            return False
+            return refresh_needed
         finally:
             lock.release()
 
@@ -1573,13 +1632,12 @@ def _run_production_pass(
     org_id: str,
     graph_id: str | None,
     graph_name: str,
-    raw_graph: Any,
-    db: Any,
+    proj: Any,
     allowance: float,
     refuse_at: float,
     target_headroom: float,
-    dimension: Any,
-) -> bool:
+    request_refresh: Callable[[], None],
+) -> None:
     from .graph_storage import (
         invalidate_live_storage_cache,
         measure_org_live_storage,
@@ -1602,9 +1660,9 @@ def _run_production_pass(
         allowance_mb = float(allowance)
         stop_mb = float(refuse_at)
     except (TypeError, ValueError):
-        return False
+        return
     if not (math.isfinite(allowance_mb) and math.isfinite(stop_mb)) or stop_mb <= 0:
-        return False
+        return
     org_target_mb = min(allowance_mb, stop_mb * target_headroom)
     if not math.isfinite(org_target_mb) or org_target_mb >= stop_mb:
         # ⛔ The stop is a BOUNDARY, never a target: a target that lands ON it is
@@ -1612,101 +1670,141 @@ def _run_production_pass(
         _logger.warning(
             "projection eviction: computed org target %r is not strictly below "
             "the stop %r — refusing to sweep", org_target_mb, stop_mb)
-        return False
+        return
 
-    combined, per_graph = measure_org_live_storage(
-        org_id, sdk=sdk, force_refresh_graph=graph_name)
-    if combined is None or not getattr(combined, "ok", False):
-        _logger.warning(
-            "projection eviction: the org's LIVE storage is unmeasurable for %s "
-            "(%s) — refusing to sweep on a figure nobody measured",
-            org_id, getattr(combined, "error", None) or "no reading")
-        return False
-    org_used_mb = float(combined.total_mb)
-    graph_mb = per_graph.get(graph_name)
-    if graph_mb is None:
-        _logger.warning(
-            "projection eviction: %s/%s has no per-graph attribution in the live "
-            "reading — refusing to sweep", org_id, graph_name)
-        return False
-    if org_used_mb <= org_target_mb:
-        # ⛔ NO SWEEP FOR A BUDGET NOBODY EXCEEDED (review P2). This is reachable
-        # in the production state this PR exists to create: the GATE's figure and
-        # this hook's own re-measurement are different reads, so an org the gate
-        # refuses can be measured UNDER its target here. `shed_target_mb` answers
-        # the graph's own `size` for `excess <= 0` (its docstring: "Nothing to
-        # shed"), and `make_room`'s early return compares a FRESHLY taken
-        # `measure_graph_storage` sample against that size — a different
-        # computation from the live `GRAPH.MEMORY USAGE` fold that produced
-        # `size`, so sampling noise alone can make `before > target` and delete a
-        # batch on an org that is already under its target. The refusal belongs
-        # HERE rather than in `shed_target_mb`, whose `size` answer is pinned by
-        # its own unit tests.
-        _logger.info(
-            "projection eviction: the org holds %0.1f MB against its own target "
-            "%0.1f MB — nothing to shed for %s/%s",
-            org_used_mb, org_target_mb, org_id, graph_name)
-        # ⛔ ``True`` HERE MEANS "THE RE-READ IS WORTH TAKING", NOT "I FREED
-        # SOMETHING" (review cycle 6, P2). The hook's own word never authorises a
-        # write — the gate re-reads the meter and decides on that figure — but a
-        # ``False`` return means the gate's contained re-read NEVER RUNS
-        # (`allowance_gate._make_room` returns ``None`` for anything but ``True``),
-        # so the gate would refuse on the very figure this hook just proved stale.
-        # That state is reachable in production and is the premise of the branch
-        # above: the gate's read is ``measure_org_live_storage`` WITHOUT a forced
-        # refresh (``allowance_gate.py``), so it can serve a per-graph cache entry
-        # up to ``LIVE_STORAGE_CACHE_TTL_S`` old while this hook forced a refresh
-        # of the target graph — and the force-refresh has just REPLACED that cache
-        # entry (`graph_storage._live_cache`), so the gate's re-read is guaranteed
-        # to see this measurement rather than the stale one. Nothing was deleted,
-        # which is exactly what the re-read will show.
+    from . import usage_signal
+    from .graph_storage import measure_graph_storage
+    from .projection import guarded_write_handle
+
+    if org_target_mb < 0 or time.monotonic() >= deadline:
+        return
+
+    bindings: dict[str, str] = {}
+
+    def validate_population(measured: Mapping[str, float]) -> bool:
+        # The sweep may degrade to a default-only list on a custom graph
+        # lookup failure. Cross-check every sample, including a peer shrink,
+        # before the meter publishes it or the gate is asked to read it.
+        nonlocal bindings
+        current = _record_graphs(sdk, org_id, graph_name, graph_id, measured, deadline)
+        if not current or (bindings and current != bindings):
+            return False
+        bindings = current
         return True
-    target_mb = shed_target_mb(graph_mb, org_used_mb, org_target_mb)
-    if target_mb is None:
-        _logger.info(
-            "projection eviction: %s/%s holds %0.1f MB against an org excess the "
-            "graph cannot absorb alone (used=%0.1f target=%0.1f) — nothing to "
-            "gain by sweeping it", org_id, graph_name, graph_mb, org_used_mb,
-            org_target_mb)
-        return False
 
-    try:
-        from . import resident_pin, usage_signal
-        from .graph_storage import measure_graph_storage
-    except Exception:  # pragma: no cover — a broken install must not sweep
-        _logger.warning(
-            "projection eviction: its seams are unavailable — refusing to sweep",
-            exc_info=True)
-        return False
+    def measure_org() -> dict[str, float]:
+        # A peer process may have evicted a sibling while this worker's TTL
+        # was live. Refresh the entire population, including active names.
+        combined, sizes = measure_org_live_storage(
+            org_id, sdk=sdk, validate_refresh=validate_population)
+        if combined is None or not combined.ok:
+            raise ProjectionPolicyError("incomplete org storage reading")
+        if combined.total_mb < stop_mb:
+            request_refresh()
+        return sizes
 
-    if time.monotonic() >= deadline:
-        _logger.warning(
-            "projection eviction: the wall-time budget (%gs) was spent before "
-            "ranking for %s — refusing to sweep", budget_s, org_id)
-        return False
-    try:
-        # ⛔ TENANT-SCOPED, not `reading()`: the latter folds ALL_TENANTS, so on
-        # the one-file-per-store stream the hosted cell writes, two tenants make
-        # `pooled=True` and the ranking refuses for ever — the "inert in
-        # production" defect relocated (`#15822` review cycle 2, P1). The
-        # checkpoint is partition-keyed, so the scoped fold does not replay.
-        usage = usage_signal.refresh(tenant=org_id)
-    except Exception:
-        _logger.warning(
-            "projection eviction: the usage signal is unreadable for %s — "
-            "refusing to sweep (a pass with no order is a random delete)",
-            org_id, exc_info=True)
-        usage = None
-    ranked = rank_from_usage_signal(
-        raw_graph, usage, tenant=org_id, now=None,
-        deadline=deadline) if usage is not None else []
-    if not ranked:
-        # ⛔ NO LEDGER FALLBACK. `SEARCH-ARCHITECTURE.md` §7 forbids the ledger as
-        # a product decision input, so "no orderable signal" means NO PASS.
-        _logger.warning(
-            "projection eviction: no orderable usage signal for %s — refusing "
-            "to sweep without an order", org_id)
-        return False
+    sizes = measure_org()
+    if sum(sizes.values()) <= org_target_mb:
+        return
+    names = sorted(name for name in bindings if sizes[name] > 0)
+    if not names or time.monotonic() >= deadline:
+        return
+
+    usage = usage_signal.refresh(tenant=org_id)
+    # Rotate even when the first graph is entirely held or spends the budget.
+    # Always re-rank. No candidate or permission survives an attempt.
+    start = _NEXT_GRAPH.get(org_id, 0) % len(names)
+    _NEXT_GRAPH[org_id] = start + 1
+    names = (names[start:] + names[:start])[:DEFAULT_PASSES]
+    for index, name in enumerate(names):
+        if time.monotonic() >= deadline:
+            break
+        handle = proj.g if name == graph_name else guarded_write_handle(proj, name)
+        if getattr(handle, "name", None) != name:
+            raise ProjectionPolicyError("selected graph does not match its measured name")
+        key = (org_id, name)
+        offset, pages = _NEXT_CANDIDATE.get(key, (0, {}))
+        next_pages = pages.copy()
+        ranked = rank_from_usage_signal(
+            handle, usage, tenant=org_id, scan_limit=5000 // len(names),
+            deadline=deadline, scan_offsets=next_pages)
+        if not ranked:
+            # A successful page may contain only malformed keys. A refused
+            # ranking or a failed scan publishes no new offsets.
+            if next_pages != pages:
+                if any(next_pages.values()):
+                    _NEXT_CANDIDATE[key] = (0, next_pages)
+                else:
+                    _NEXT_CANDIDATE.pop(key, None)
+            continue
+        if time.monotonic() >= deadline:
+            _logger.warning("projection eviction: time budget was spent before the pass")
+            break
+        pins = _read_pins(handle, org_id)
+        if pins is None or time.monotonic() >= deadline:
+            continue
+        probe, close_probe = _open_record_probe(org_id, bindings[name], deadline)
+        if probe is None:
+            break
+        try:
+            if time.monotonic() >= deadline:
+                break
+            sizes = measure_org()
+            excess = sum(sizes.values()) - org_target_mb
+            if excess <= 0:
+                return
+            if sizes[name] <= 0 or time.monotonic() >= deadline:
+                continue
+            # One org budget. Distribute any leftover batches to earlier
+            # slots. No individual graph needs to absorb the entire excess.
+            passes = DEFAULT_PASSES // len(names) + int(index < DEFAULT_PASSES % len(names))
+            target = max(0.0, sizes[name] - excess)
+            cold = [c for c in ranked if c.heat <= PRODUCTION_HOT_FLOOR]
+            if offset >= len(cold):
+                offset = 0
+            # A peer may have shrunk this graph since the org sample. The
+            # gate needs a new reading even if we are still above the lower
+            # eviction target and a subsequent probe refuses or fails.
+            other_mb = sum(sizes.values()) - sizes[name]
+
+            def measure_candidate(name=name, others=other_mb):
+                reading = measure_graph_storage(proj.db, name)
+                if reading.ok and others + reading.total_mb < stop_mb:
+                    request_refresh()
+                return reading
+
+            try:
+                report = make_room(
+                    handle, target_mb=target,
+                    measure=measure_candidate,
+                    record_probe=probe.read, before_delete=probe.verify,
+                    deletion_deadline=deadline, pinned=pins.gate(), request_refresh=request_refresh,
+                    ranked=cold[offset:], tenant=org_id, hot_floor=PRODUCTION_HOT_FLOOR,
+                    max_passes=passes, time_budget_s=max(0.0, deadline - time.monotonic()),
+                    dry_run=False)
+            finally:
+                invalidate_live_storage_cache(org_id, name)
+            _logger.info("projection eviction %s/%s: %s", org_id, name, report.as_dict())
+            if report.delete_unverified or report.after_mb is None:
+                break
+            # A held prefix must not hide either the tail of the current
+            # ranking or later pages of a dense label. Restart after deletion
+            # because the scan positions may have shifted.
+            _NEXT_CANDIDATE.pop(key, None)
+            if not report.removed:
+                end = offset + report.examined
+                if end < len(cold):
+                    _NEXT_CANDIDATE[key] = (end, pages)
+                elif any(next_pages.values()):
+                    _NEXT_CANDIDATE[key] = (0, next_pages)
+            if report.after_mb <= target and sizes[name] >= excess:
+                return
+        finally:
+            close_probe()
+
+
+def _read_pins(raw_graph: Any, org_id: str) -> Any:
+    from . import resident_pin
 
     # ⛔ THE BUDGET ARM MUST BE ARMED, OR `gate_reason` CANNOT SEE IT (review P2).
     # `PinReading.over_budget()` returns ``None`` when no budget was supplied, so
@@ -1733,7 +1831,7 @@ def _run_production_pass(
             "projection eviction: the pin declaration could not be read for %s "
             "— refusing to sweep (a sweep that cannot see the pins deletes "
             "them)", org_id, exc_info=True)
-        return False
+        return None
     if pins.keys:
         # ⛔ THE WINDOW IS `TORTOISE_CACHE_MAX_NODES` — the SAME knob the cache-
         # eviction EXECUTOR bounds the fast layer with (`tortoise/cache_evictor.py`
@@ -1801,80 +1899,21 @@ def _run_production_pass(
                     "— refusing to sweep (honouring an over-budget claim lets "
                     "pins take over the fast layer)", org_id, window,
                     exc_info=True)
-                return False
+                return None
     gate_reason = pins.gate_reason()
     if gate_reason:
         _logger.warning(
             "projection eviction: the pin gate refuses a sweep of %s (%s)",
             org_id, gate_reason)
-        return False
+        return None
 
-    # ⛔ THE BUDGET IS CHECKED BEFORE ANY RESOURCE IS OPENED (review cycle 15,
-    # P2). This arm used to sit AFTER `_open_record_probe`, and `_open_record_probe`
-    # returns a REAL connection: returning here leaked one connection per attempt
-    # (once per cooldown, per org) on the write door — the same leak the sibling
-    # arm's own comment forbids ("A connection OPENED and then failed its scope
-    # prologue is still open"). Measured: OPENED=1 CLOSED=0. Nothing below needs
-    # the probe until `make_room`, so the check moves to the top of that stretch
-    # and the connection is never opened on a spent budget (this arm is not
-    # exotic: the resident scan between the two checks runs to the same deadline).
-    remaining_s = max(0.0, deadline - time.monotonic())
-    if remaining_s <= 0:
-        # `make_room` always runs pass 1 (it is the pass whose measurement the
-        # caller waits for), so a spent budget would still pay a full batch of
-        # deletes + record probes past the bound. Refuse before that.
+    # Legacy declarations can protect URLs or names while the record
+    # now addresses those same nodes by ID. A key-only comparison would
+    # silently drop the protection for both the pin and its neighbours.
+    if pins.keys and pins.key_prop != key_prop_for(pins.label):
         _logger.warning(
-            "projection eviction: the wall-time budget (%gs) was spent before "
-            "the pass for %s/%s — refusing to sweep", budget_s, org_id,
-            graph_name)
-        return False
+            "projection eviction: pin property differs from the record key "
+            "for %s — skipping this graph", org_id)
+        return None
 
-    record_graph_id = _resolve_record_graph_id(sdk, graph_id)
-    probe, close_probe = _open_record_probe(org_id, record_graph_id)
-    if probe is None:
-        return False
-    try:
-        report = make_room(
-            raw_graph,
-            target_mb=float(target_mb),
-            measure=lambda: measure_graph_storage(db, graph_name),
-            record_probe=probe,
-            pinned=pins.gate(),
-            ranked=ranked,
-            now=None,
-            tenant=org_id,
-            hot_floor=PRODUCTION_HOT_FLOOR,
-            time_budget_s=remaining_s,
-            dry_run=False,
-        )
-    finally:
-        close_probe()
-
-    _logger.warning(
-        "projection eviction[%s]: %s/%s target=%0.1f MB (org used=%0.1f "
-        "target=%0.1f stop=%0.1f) -> %s",
-        getattr(dimension, "dimension", "graph_storage"), org_id, graph_name,
-        target_mb, org_used_mb, org_target_mb, stop_mb, report.as_dict())
-
-    # ⛔ THE GATE'S RE-READ MUST SEE THE SHRINK: without this invalidation the
-    # 60 s TTL would answer the pre-eviction figure and the pass would look like
-    # it freed nothing.
-    invalidate_live_storage_cache(org_id, graph_name)
-    try:
-        refreshed, _ = measure_org_live_storage(
-            org_id, sdk=sdk, force_refresh_graph=graph_name)
-        if refreshed is not None and getattr(refreshed, "ok", False):
-            _logger.info(
-                "projection eviction: %s re-measured at %0.1f MB after the pass",
-                org_id, float(refreshed.total_mb))
-    except Exception:
-        _logger.debug(
-            "projection eviction: the post-pass re-measure failed for %s",
-            org_id, exc_info=True)
-
-    return bool(
-        (report.after_mb is not None
-         and float(report.after_mb) <= float(target_mb))
-        # A partial pass may still have brought the ORG under its stop; let the
-        # gate's own re-read decide (its word can never authorise a write).
-        or report.removed > 0)
+    return pins

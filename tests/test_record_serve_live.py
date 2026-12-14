@@ -292,8 +292,10 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         assert claim_hits("nungwi", "asserted") == []
         probe, close = _open_record_probe(*tenant)
         try:
+            assert probe is not None, "the test tenant's eviction lock is unavailable"
             sweep = make_room(proj, target_mb=len(residents) + 3, measure=_by_node_count(proj, 1),
-                              record_probe=probe, folded=_fold(["cold"]), dry_run=False)
+                              record_probe=probe.read, before_delete=probe.verify,
+                              folded=_fold(["cold"]), dry_run=False)
             assert sweep.removed == 1, sweep.as_dict()
         finally:
             close()

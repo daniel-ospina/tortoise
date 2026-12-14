@@ -349,6 +349,10 @@ class TestStoredVectorForm:
 
     def test_a_non_numeric_value_under_a_vector_name_compares_exactly(self):
         """`narrow_to_stored_width` is TOTAL — it degrades, it never raises."""
+        for value in (True, "1"):
+            report = self._one({"id": "p1", "embedding": [value]},
+                               {"id": "p1", "embedding": [1.0]})
+            assert report.field_mismatches == 1
         report = self._one({"id": "p1", "embedding": ["a", "b"]},
                            {"id": "p1", "embedding": ["a", "c"]})
         assert report.field_mismatches == 1
