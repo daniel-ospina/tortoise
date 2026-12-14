@@ -1425,8 +1425,11 @@ def test_encode_timing_is_log_only_and_public_contracts_unchanged(monkeypatch):
 
     def _capture(stages):
         cap: dict = {}
-        monkeypatch.setattr(ha, "_track_analytics_event",
-                            lambda org, ev, props: cap.update(props=dict(props)))
+
+        def _record_props(org, ev, props):
+            cap["props"] = dict(props)
+
+        monkeypatch.setattr(ha, "_track_analytics_event", _record_props)
         monkeypatch.setattr(
             "tortoise.monitoring.control_plane_worker",
             lambda _name: type("W", (), {"submit": staticmethod(
