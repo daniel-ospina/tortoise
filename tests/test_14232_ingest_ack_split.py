@@ -806,20 +806,32 @@ def test_a_same_session_repost_during_the_REPORT_half_is_refused(
     identical POST replays 200 as `replayed` without the unrecorded-outcome
     marker. Delete `slot.tail_pending()` and the key is gone before the report
     half starts, so that duplicate returns 200 replay while the outcome is
-    unknown.
+    unknown. Extraction completion is recorded too, so the hold is proven to be
+    in that post-extraction report window rather than the earlier extraction
+    window.
     """
     from tests._verdict import inconclusive, wait_for
+    from tortoise.sdk import TortoiseSDK
 
     _force_ack(monkeypatch)
     session_id = "s-14232-report-window"
     payload = {"conversation": _CONV, "session_id": session_id}
     real_audit = ha._async_audit
+    extraction_returned = threading.Event()
+    real_extract = TortoiseSDK._extract_session_v2
+
+    def _tracked_extract(sdk_self, *args, **kwargs):
+        result = real_extract(sdk_self, *args, **kwargs)
+        extraction_returned.set()
+        return result
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", _tracked_extract)
     entered = threading.Event()
     release = threading.Event()
     ENTRY_TIMEOUT_S = 30.0
     HOLD_TIMEOUT_S = 30.0
     DRAIN_TIMEOUT_S = 30.0
-    hold = {"matched": False, "entered": False,
+    hold = {"matched": False, "entered": False, "extraction_returned": False,
             "outcome": None, "error": None}
 
     async def _paused_audit(request, org_id, operation, *args, **kwargs):
@@ -829,6 +841,7 @@ def test_a_same_session_repost_during_the_REPORT_half_is_refused(
                 and kwargs.get("resource_id") == session_id):
             hold["matched"] = True
             hold["entered"] = True
+            hold["extraction_returned"] = extraction_returned.is_set()
             entered.set()
             try:
                 released = await asyncio.to_thread(
@@ -912,6 +925,9 @@ def test_a_same_session_repost_during_the_REPORT_half_is_refused(
     assert paused_through_responses, (
         "the REPORT half pause ended before both mid-report responses arrived "
         f"(outcome={outcome!r}); the suspension was not sustained through the retry")
+    assert hold["extraction_returned"], (
+        "the REPORT half pause must fire after the extraction has returned — "
+        "this row covers the tail_pending-only report window, not extraction")
 
     assert during_get is not None and during_get.status_code == 200, (
         "GET during the REPORT half must answer 200: "
