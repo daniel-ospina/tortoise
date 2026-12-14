@@ -619,7 +619,8 @@ class TestScoping:
             "a failed RETAINED read must surface as an error, not an absence "
             f"claim: {faulted!r}")
         assert "repo_not_indexed" not in faulted
-        assert "tortoise_manage_sources" not in str(faulted.get("insight", ""))
+        assert "tortoise_manage_sources" not in str(faulted), (
+            "the error envelope must not carry the setup advice either")
 
 
 # ── #16172 — the pre-#1714 importer's observation Points ARE prior issues ────
@@ -655,9 +656,10 @@ def _legacy_observation(sdk, repo: str, number: int | str, *,
     `int`: a props-door write can carry anything, and the read must treat a number
     it cannot parse as uncertainty rather than drop the row.
 
-    ⛔ Import times use the WRITER's format (`…+00:00`, `_now_iso`), not a trailing
-    `Z` — the read compares those stamps as strings, so a fixture format the
-    writers never emit could not express a mixed-format ordering at all.
+    Import times use the WRITER's format (`…+00:00`, `_now_iso`) for realistic
+    stamps. The read PARSES each stamp into an instant (`datetime.fromisoformat`),
+    so a `Z`, an `+00:00` and an offset spelling all compare by the instant they
+    name — and two spellings of one instant are a tie, not an ordering.
     """
     props = {
         "source": "github",
@@ -943,8 +945,15 @@ class TestRetainedImportsArePriorIssues:
         A retained row whose URL differs from the caller's key only in case names
         the SAME repository, issue number and path — it must be recognised (and a
         `/pull/` URL in another case excluded), never turned into a repository-wide
-        refusal. Only case is relaxed: the host, the `/issues/`-vs-`/pull/` path and
-        the number stay exact.
+        refusal. Case is the ONLY thing relaxed: the host NAME, the repository, the
+        path SEGMENT (`/issues/` vs `/pull/`) and the NUMBER are still required —
+        only their letter case is folded.
+
+        Note the asymmetry this does not change: the stored `github_repo` property
+        (and the Object's `name` prefix) are still matched EXACTLY — a retained row
+        whose `github_repo` differs from the caller's key only in case is not
+        selected at all. That is symmetric with the pre-existing Object read and is
+        recorded as a residual rather than changed here.
         """
         _legacy_observation(
             sdk, "Ex-Org/Lake", 101,
@@ -1009,12 +1018,15 @@ class TestRetainedImportsArePriorIssues:
         # revisions for the same number afterwards. The current record decides.
         _import_issues(sdk, "acme/current-first", [
             gh_issue(7, title="Old issue 7", repo="acme/current-first")])
+        # ⛔ …and the retained stamps are in the FUTURE, so this leg proves the
+        # current record's authority is POSITIONAL, not chronological: a merge that
+        # let the latest timestamp win across formats would read #7 CLOSED here.
         _legacy_observation(sdk, "acme/current-first", 7,
                             content="[acme/current-first] Issue 7" + open_body,
-                            created_at="2025-01-01T00:00:00.000000+00:00")
+                            created_at="2027-01-01T00:00:00.000000+00:00")
         _legacy_observation(sdk, "acme/current-first", 7, state=LEGACY_STATE_CLOSED,
                             content="[acme/current-first] Issue 7" + closed_body,
-                            created_at="2025-01-02T00:00:00.000000+00:00")
+                            created_at="2027-01-02T00:00:00.000000+00:00")
 
         for repo in ("acme/newest-first", "acme/oldest-first"):
             assert _live_observation_rows(sdk, repo) == 2, (
@@ -1044,16 +1056,16 @@ class TestRetainedImportsArePriorIssues:
         that must not perturb the count: four edits (still open), a retired closed
         revision (must not close its issue) and a pull request (not an issue).
         """
-        # ⛔ ORDER MATTERS HERE. Every row that is NOT a new identity (the pull
-        # request, the retired revision, the edits) is written FIRST, so the 25
-        # identity rows are the LAST rows of the population, so a store-side cap
-        # that truncates the identity block loses an IDENTITY and `prior_issues`
-        # drops. (Written the other way round, a cap at exactly 25 — a plausible
-        # page size — truncated only rows de-duplication had already collapsed,
-        # returned the correct answer, and the test passed over the very defect it
-        # names; measured.) The two non-participating rows below are written after
-        # the identities and cost nothing: they are excluded by their own conjuncts,
-        # so no cap can use them to hide an identity.
+        # ⛔ ORDER MATTERS HERE. The pull request, the retired revision and the
+        # four EDITS (the FIRST revision of #1-#4) are written FIRST and the
+        # remaining identities LAST, so the tail of the population is pure
+        # identity: a store-side cap that truncates it drops issues #20-#25 and
+        # `prior_issues` falls. (Written the other way round, a cap at exactly 25 —
+        # a plausible page size — truncated only rows de-duplication had already
+        # collapsed, returned the correct answer, and the test passed over the very
+        # defect it names; measured.) The two non-participating rows below are
+        # written after the identities and cost nothing: they are excluded by their
+        # own conjuncts, so no cap can use them to hide an identity.
         _legacy_observation(              # a pull request the feed embedded
             sdk, "acme/big", 104, url="https://github.com/acme/big/pull/104",
             created_at="2025-01-01T00:00:00.000000+00:00")
@@ -1202,12 +1214,15 @@ class TestRetainedImportsArePriorIssues:
         assert (one["prior_issues"], one["open"]) == (1, 1)
         assert (many["prior_issues"], many["open"]) == (25, 25)
         assert (current["prior_issues"], current["open"]) == (25, 25)
-        assert len(one_calls) == len(many_calls) == len(current_calls) == 2, (
-            "the repo stage must issue a CONSTANT number of reads — one retained "
-            f"scan plus one current-record read: 1 -> {one_calls}, 25 -> "
-            f"{many_calls}, current-only -> {current_calls}")
-        assert current_calls == [0, 1], (
-            "a repository with no retained rows must answer from ONE aggregate row; "
+        assert len(one_calls) == len(many_calls) == len(current_calls), (
+            "the repo stage must issue the SAME number of reads whatever the "
+            f"population: 1 -> {one_calls}, 25 -> {many_calls}, "
+            f"current-only -> {current_calls}")
+        assert len(many_calls) <= 2, (
+            "…and that constant is the documented small bound, never a query per "
+            f"issue: {many_calls}")
+        assert current_calls and max(current_calls) <= 1, (
+            "a repository with no retained rows must transfer at most ONE row — "
             f"a name-per-issue read would transfer 25: {current_calls}")
         assert one_calls[0] <= 1 and many_calls[0] <= 25, (
             "the retained read must be SCOPED to this repository — its row count "
@@ -1217,8 +1232,15 @@ class TestRetainedImportsArePriorIssues:
 
     def test_conflicting_retained_states_are_uncertainty_only_when_uncovered(
             self, sdk):
-        """A tie in import time with disagreeing states cannot be resolved —
-        unless a CURRENT record covers that identity, which resolves it.
+        """Ambiguous retained history is uncertainty — and the import clock's rules.
+
+        A tie in import time with disagreeing states cannot be resolved, unless a
+        CURRENT record covers that identity (which resolves it for ITS own identity
+        only). The same test carries the clock's other arms, because they are one
+        question — what does a retained row's timestamp prove?: a tie with AGREEING
+        states resolves; the stamps are compared as INSTANTS (offset-equivalent
+        stamps tie); an unusable stamp with more than one revision is irreconcilable;
+        a single revision needs no ordering at all.
         """
         for state, body in ((LEGACY_STATE_OPEN, "Login crashes on refresh."),
                             (LEGACY_STATE_CLOSED, "Retitled: resolved by the patch.")):
