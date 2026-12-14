@@ -29,7 +29,7 @@ def _free_port() -> int:
 
 def _base_env() -> dict[str, str]:
     home = str(Path.home())
-    return {
+    env = {
         "HOME": home,
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "TMPDIR": os.environ.get("TMPDIR", str(Path(home) / "tmp")),
@@ -40,6 +40,9 @@ def _base_env() -> dict[str, str]:
         "TORTOISE_SESSION_LLM_MOCK": "1",
         "TORTOISE_LOOP_STALL_EXIT_S": "0",
     }
+    if os.environ.get("PYTHONPATH"):
+        env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+    return env
 
 
 def _seed_database(tmp_path: Path, org: str) -> str:
