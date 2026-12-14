@@ -3261,13 +3261,18 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
         assert shaped.value.token == strip.REFUSE_TARGET_UNPARSEABLE
         assert "hunter2" not in str(shaped.value)
     # ⛔ AN AUTHORITY THAT NAMES NO HOST IS REFUSED UNIFORMLY — with or without a
-    # `?`/`#`: each of these dials `localhost` via the resolver's default, so a
-    # fingerprint carrying the URI's own text would name a target the run does not dial.
-    for hostless in ("docker://:6379", "docker://user@:6379", "docker://user@",
-                     "docker://admin:1234@:pa"):
+    # `?`/`#`: each has `hostname is None` (though its port casts), so the resolver
+    # would substitute `localhost`; a fingerprint carrying the URI's own text would
+    # name a target the run does not dial.
+    for hostless in ("docker://:6379", "docker://user@:6379", "docker://user@"):
         with pytest.raises(strip.Refusal) as hostless_ref:
             strip.uri_fingerprint(hostless)
         assert hostless_ref.value.token == strip.REFUSE_TARGET_UNPARSEABLE
+    # ⛔ NOT the no-host arm: the port cast raises FIRST (`pa`), the same ValueError arm
+    # as `docker://:pa/ss@host:6379/g` — the resolver's own `parsed.port` raises here too.
+    with pytest.raises(strip.Refusal) as bad_port:
+        strip.uri_fingerprint("docker://admin:1234@:pa")
+    assert bad_port.value.token == strip.REFUSE_TARGET_UNPARSEABLE
     # the recognised shapes still fingerprint, so the arm is not a blanket refusal
     assert strip.uri_fingerprint("docker://h:6379") == "docker://h:6379"
     # …and the port-less form names the effective port the resolver dials (16379)

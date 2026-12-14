@@ -155,15 +155,19 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     * an authority that is not a dialable ``host[:port]`` — its port does not cast to a
       number (``docker://:pa/ss@host:6379/g``, a raw ``/`` in the password, which the
       resolver's own port cast also raises on; ``docker://:hunter2``;
-      ``docker://:hunter2:6379``), the port is out of range, or the authority is
-      malformed. Percent-encode the credential (``/`` → ``%2F``, ``?`` → ``%3F``,
-      ``#`` → ``%23``, ``@`` → ``%40``);
+      ``docker://:hunter2:6379``; ``docker://admin:1234@:pa``), the port is out of range,
+      or the authority is malformed. If the credential contains a raw delimiter,
+      percent-encode it (``/`` → ``%2F``, ``?`` → ``%3F``, ``#`` → ``%23``, ``@`` →
+      ``%40``); otherwise correct the authority so it parses as ``host[:port]``;
     * an authority that names NO host (``docker://``, ``docker://?x``, ``docker://:6379``,
-      ``docker://user@:6379``, ``docker://user@``) — the resolver substitutes
-      ``localhost``, so returning the URI's own text would name a target the run does
-      not dial. Pass a real host (or a bare ``--db-path``);
+      ``docker://user@:6379``, ``docker://user@``) — its port casts, but ``hostname`` is
+      None, so the resolver substitutes ``localhost`` and returning the URI's own text
+      would name a target the run does not dial. Pass a real host (or a bare
+      ``--db-path``);
     * userinfo on a target written without a scheme separator (``docker::pw@host:6379/g``),
-      which would otherwise be passed through verbatim as a db path.
+      which would otherwise be passed through verbatim as a db path. Write the target with
+      its scheme separator (or pass a bare ``--db-path``) so a credential-free fingerprint
+      can be derived.
 ``REFUSE_WRITE_FAILED``
     A removal statement raised AFTER at least one batch had already been stripped. Exit is
     ``6``, not ``2``: the graph is PART-STRIPPED, and the only correct next action is to
