@@ -22,13 +22,14 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
 
-from tests.e2e.auth.bff_test_helpers import ensure_dashboard_dist
+from tests.e2e.auth.bff_test_helpers import ensure_dashboard_dist, pick_free_port
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # #4054: the BFF moved to the `tortoise-dashboard` project. These suites
@@ -81,7 +82,7 @@ def _wait(port: int, timeout: float = 90.0) -> bool:
 
 
 @pytest.fixture(scope="module")
-def running_stack():
+def running_stack(tmp_path_factory):
     for binary in ("node", "wrangler"):
         if not shutil.which(binary):
             if os.environ.get("AUTH_ALLOW_NO_TOOLCHAIN") == "1":
@@ -97,7 +98,32 @@ def running_stack():
     # on `tests/e2e/auth/` having run first in the same job.
     ensure_dashboard_dist()
 
-    mock_env = os.environ.copy()
+    global APP_PORT, MOCK_PORT, APP, MOCK_URL
+    claimed: set[int] = set()
+    APP_PORT = pick_free_port(APP_PORT, claimed)
+    MOCK_PORT = pick_free_port(MOCK_PORT, claimed)
+    inspector_port = pick_free_port(9300, claimed)
+    assert len({APP_PORT, MOCK_PORT, inspector_port}) == 3
+    APP = f"http://localhost:{APP_PORT}"
+    MOCK_URL = f"http://localhost:{MOCK_PORT}"
+
+    # This module owns a fresh, private D1 root and private child homes. The
+    # state must start with no account data, and sibling suites cannot see it.
+    persist = tmp_path_factory.mktemp("auth-bff-clickthrough-d1")
+    private_home = tmp_path_factory.mktemp("auth-bff-clickthrough-home")
+    assert not list(persist.glob("**/*.sqlite")), "private D1 state must start empty"
+
+    child_env = os.environ.copy()
+    child_env.update(
+        {
+            "HOME": str(private_home),
+            "XDG_CONFIG_HOME": str(private_home / ".config"),
+            "XDG_CACHE_HOME": str(private_home / ".cache"),
+            "XDG_DATA_HOME": str(private_home / ".local" / "share"),
+            "WRANGLER_SEND_METRICS": "false",
+        }
+    )
+    mock_env = child_env.copy()
     mock_env["MOCK_PORT"] = str(MOCK_PORT)
     mock = subprocess.Popen(
         [shutil.which("node"), str(MOCK)], cwd=str(MOCK.parent), env=mock_env,
@@ -109,7 +135,9 @@ def running_stack():
         [
             shutil.which("wrangler"), "pages", "dev", "dist",
             "--port", str(APP_PORT), "--ip", "127.0.0.1",
+            "--inspector-port", str(inspector_port),
             "--d1", "SESSIONS",
+            "--persist-to", str(persist),
             "-b", f"SUPABASE_URL={MOCK_URL}",
             "-b", "SUPABASE_ANON_KEY=mock-anon-key",
             "-b", f"AUTH_CALLBACK_URL={APP}/auth/callback",
@@ -120,16 +148,17 @@ def running_stack():
         "-b", f"APP_ORIGIN={APP}",
         ],
         cwd=str(DASHBOARD_DIR),
+        env=child_env,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
     )
     ok = _wait(APP_PORT)
     if not ok:
-        os.killpg(os.getpgid(app.pid), signal.SIGTERM)
-        os.killpg(os.getpgid(mock.pid), signal.SIGTERM)
+        _stop(app)
+        _stop(mock)
         pytest.fail("wrangler pages dev failed to start")
     time.sleep(2.5)
 
-    yield {"app": APP, "mock": MOCK_URL}
+    yield {"app": APP, "mock": MOCK_URL, "persist": persist, "home": private_home}
 
     for p in (app, mock):
         _stop(p)
@@ -189,6 +218,165 @@ def test_browser_clickthrough_session_is_httponly_and_invisible_to_js(running_st
         assert body.get("user", {}).get("id"), body
 
         browser.close()
+
+
+def _d1_sqlite_files(persist: Path) -> list[Path]:
+    return [
+        p for p in persist.glob("v3/d1/**/*.sqlite")
+        if p.name != "metadata.sqlite"
+    ]
+
+
+def _session_cookie_value(ctx) -> str:
+    for cookie in ctx.cookies():
+        if cookie["name"] == "__Host-session":
+            return cookie["value"]
+    raise AssertionError("expected a __Host-session cookie")
+
+
+def _read_session(page):
+    return page.evaluate(
+        """async () => {
+            const r = await fetch('/api/session', {
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json' },
+            });
+            let body = null;
+            try { body = await r.json(); } catch (e) { body = null; }
+            return { status: r.status, body };
+        }"""
+    )
+
+
+def _deliver_old_response(page, old_response) -> dict:
+    """Deliver the unmodified saved 401 to one live browser read."""
+    delivered = {"count": 0}
+    exact_url = f"{APP}/api/session"
+
+    def handler(route):
+        if route.request.method == "GET" and route.request.url == exact_url:
+            delivered["count"] += 1
+            route.fulfill(response=old_response)
+        else:
+            route.fallback()
+
+    page.route(exact_url, handler)
+    try:
+        result = page.evaluate(
+            """async () => {
+                const r = await fetch('/api/session', {
+                    credentials: 'same-origin',
+                    headers: { Accept: 'application/json' },
+                });
+                let body = null;
+                try { body = await r.json(); } catch (e) { body = null; }
+                return { status: r.status, body };
+            }"""
+        )
+    finally:
+        page.unroute(exact_url, handler)
+    assert delivered["count"] == 1, "the saved response must be delivered exactly once"
+    assert result["status"] == old_response.status
+    return result
+
+
+@pytest.mark.parametrize("delivery_order", ["early", "late"])
+def test_delayed_local_session_rejection_keeps_a_newer_sign_in(running_stack, delivery_order):
+    """#16270: browser cookie processing must not erase the newer account."""
+    import playwright.sync_api as playwright_sync
+
+    persist = running_stack["persist"]
+    with playwright_sync.sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        ctx = browser.new_context()
+        page = ctx.new_page()
+        old_api = None
+        try:
+            # First synthetic identity: the real email-confirmation GET + POST.
+            page.goto(
+                f"{APP}/auth/confirm?token_hash=first-identity&type=email",
+                wait_until="load",
+                timeout=45_000,
+            )
+            assert "Confirm it's you" in page.content()
+            assert "user-456@example.test" in page.content()
+            page.click("#continue")
+            page.wait_for_url(
+                lambda url: url.startswith(APP) and "/auth/confirm" not in url and "/welcome" not in url,
+                timeout=45_000,
+                wait_until="load",
+            )
+
+            # The private D1 must hold this synthetic account, with no prior data.
+            d1_files = _d1_sqlite_files(persist)
+            assert d1_files, "D1 state must land under this module's private --persist-to path"
+            con = sqlite3.connect(max(d1_files, key=lambda p: p.stat().st_mtime))
+            try:
+                users = {row[0] for row in con.execute("SELECT DISTINCT user_id FROM sessions")}
+            finally:
+                con.close()
+            assert "user-456" in users, "private D1 must hold this test's confirmed account"
+            assert users <= {"user-456", "user-123"}, "private D1 must hold only synthetic accounts"
+
+            first = _read_session(page)
+            assert first["status"] == 200, f"first identity read failed: {first['status']}"
+            assert first["body"]["user"]["id"] == "user-456"
+            old_handle = _session_cookie_value(ctx)
+
+            # Guarded explicit sign-out, then prove the cookie disappears BEFORE
+            # any subsequent GET and the old handle is rejected server-side.
+            logout_status = page.evaluate(
+                """async () => (await fetch('/api/session', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                })).status"""
+            )
+            assert logout_status == 200, f"guarded logout failed: {logout_status}"
+            assert all(c["name"] != "__Host-session" for c in ctx.cookies()), (
+                "explicit logout must remove the browser's HttpOnly session cookie"
+            )
+
+            old_api = pw.request.new_context(base_url=APP)
+            old_response = old_api.get(
+                "/api/session",
+                headers={"Cookie": f"__Host-session={old_handle}"},
+            )
+            assert old_response.status == 401, "the revoked handle must still be rejected"
+
+            if delivery_order == "early":
+                # Neutral same-origin document with no scripts; then deliver the
+                # old response before the replacement sign-in.
+                page.goto(f"{APP}/api/session", wait_until="load", timeout=30_000)
+                _deliver_old_response(page, old_response)
+
+            # Second synthetic identity: the real OAuth flow.
+            page.goto(f"{APP}/auth/start", wait_until="load", timeout=45_000)
+            page.wait_for_url(
+                lambda url: url.startswith(APP) and "/auth" not in url and "/welcome" not in url,
+                timeout=45_000,
+                wait_until="load",
+            )
+            second = _read_session(page)
+            assert second["status"] == 200, f"replacement sign-in lost: {second['status']}"
+            assert second["body"]["user"]["id"] == "user-123"
+
+            page.goto(f"{APP}/api/session", wait_until="load", timeout=30_000)
+            if delivery_order == "late":
+                # Deliver the old 401 only AFTER the replacement sign-in.
+                _deliver_old_response(page, old_response)
+
+            after = _read_session(page)
+            assert after["status"] == 200, (
+                f"{delivery_order}: the delayed 401 erased the newer sign-in ({after['status']})"
+            )
+            assert after["body"]["user"]["id"] == "user-123", after.get("body")
+            assert any(c["name"] == "__Host-session" for c in ctx.cookies())
+        finally:
+            if old_api is not None:
+                old_api.dispose()
+            ctx.close()
+            browser.close()
 
 
 def test_browser_cross_host_credential_gets_interstitial(running_stack):
