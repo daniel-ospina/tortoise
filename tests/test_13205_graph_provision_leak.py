@@ -1469,6 +1469,66 @@ class TestReaperRefusesRatherThanGuesses:
         assert bucket == reaper.BUCKET_REFUSED_UNRESOLVED, bucket
         assert "disagrees" in reason, reason
 
+    @pytest.mark.parametrize("spelling", ["org_{}_g_x", "team_{}_g_x"])
+    def test_a_foreign_graph_name_never_makes_a_customer_graph_reapable(
+            self, spelling):
+        """⛔ #13306 — a CUSTOMER's graph deleted, with its credential left live.
+
+        `organizations.graph_name` was indexed verbatim with `gid: None`, so a
+        test/agent org pointing its own pointer at `org_{customer}_g_x` made the
+        CUSTOMER's graph `reapable`: `reap()` deleted it and skipped the `DELUSER`
+        because it had no gid. Both invariants at once, on the rowless estate this
+        tool is run against (the customer's `graphs` row is GONE — ``graphs=[]``).
+
+        Driven end to end on purpose (`build_report` → `reap`), because the
+        defect is only visible as a DELETION: an index-only assertion would pass
+        on a classification that still reached `reap()`. The emptiness read is
+        faked at the store, not at the classifier, so 0 nodes is real evidence.
+        """
+        customer_ns = spelling.format("cust-1")
+        cp = _FakeCP(
+            orgs=[{"id": "agent-1", "name": "agent-signup", "email": None,
+                   "graph_name": customer_ns},
+                  {"id": "cust-1", "name": "Daylight Computer Co",
+                   "email": None, "graph_name": "org_cust-1"}],
+            graphs=[])
+        proj = _EmptyStore([customer_ns])
+
+        report = reaper.build_report(cp=cp, proj=proj)
+        row = next(r for r in report["graphs"] if r["graph"] == customer_ns)
+        assert row["bucket"] == reaper.BUCKET_REFUSED_UNRESOLVED, row
+        assert "ANOTHER org" in row["reason"], row
+
+        assert reaper.reap(report, proj=proj) == [], "a customer graph was reaped"
+        assert proj.deleted == [], proj.deleted
+
+        # The independent gate is prefix-AGNOSTIC too, so the safety does not rest
+        # on this one claim path staying the only way in (#13306).
+        assert reaper._looks_custom(
+            customer_ns, _org("agent-1", "agent-signup")) is True
+
+    def test_a_foreign_pointer_cannot_get_the_real_tenants_graph_refused(self):
+        """The other direction of #13306: refusing the CUSTOMER instead would be a
+        false refusal, and a false refusal is a leak left running.
+
+        `org_cust-1_g_x` is claimed by two orgs — the customer, whose `graphs` row
+        says it is theirs, and a test org whose `graph_name` names it foreignly.
+        Only the owner's claim survives, so the graph is filed as a customer's
+        (`kept-not-test-org`) rather than as nobody's. Before #13306 the foreign
+        row's presence made the name AMBIGUOUS and it read as an orphan.
+        """
+        cp = _FakeCP(
+            orgs=[{"id": "agent-1", "name": "agent-signup", "email": None,
+                   "graph_name": "org_cust-1_g_x"},
+                  {"id": "cust-1", "name": "Daylight Computer Co",
+                   "email": None, "graph_name": "org_cust-1"}],
+            graphs=[{"id": "g_x", "org_id": "cust-1",
+                     "namespace": "org_cust-1_g_x", "status": "active"}])
+        report = reaper.build_report(cp=cp, proj=_EmptyStore(["org_cust-1_g_x"]))
+        row = report["graphs"][0]
+        assert row["org_id"] == "cust-1", row
+        assert row["bucket"] == reaper.BUCKET_KEPT_NOT_TEST_ORG, row
+
     def test_a_registry_lane_graph_name_is_not_over_refused(self):
         """`organizations.graph_name` is authoritative VERBATIM, and for an SDK-lane
         org it is `org_{name}` with name != id (#2023). That namespace embeds no
@@ -1552,6 +1612,41 @@ class TestReaperRefusesRatherThanGuesses:
 
 def _boom(*a, **k):
     raise AssertionError("dry run must not construct the data-plane SDK")
+
+
+def _EmptyStore(names):
+    """A projection over graphs that all hold ZERO nodes, so `build_report`'s
+    emptiness read is exercised at the store boundary rather than stubbed out at
+    the classifier — a stubbed `node_count` proves nothing about a deletion."""
+
+    class _Graph:
+        def __init__(self, name):
+            self.name = name
+
+        def query(self, _cypher):
+            return type("R", (), {"result_set": [[0]]})()
+
+        def delete(self):
+            self.owner.deleted.append(self.name)
+
+    class _DB:
+        def __init__(self, owner):
+            self.owner = owner
+
+        def list_graphs(self):
+            return list(names)
+
+        def select_graph(self, name):
+            g = _Graph(name)
+            g.owner = self.owner
+            return g
+
+    class _Proj:
+        def __init__(self):
+            self.deleted: list[str] = []
+            self.db = _DB(self)
+
+    return _Proj()
 
 
 def _real_report(proj):
