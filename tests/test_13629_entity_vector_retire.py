@@ -3114,11 +3114,20 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
         strip.uri_fingerprint("docker://:pa/ss@falkordb.internal:6379/tortoise")
     assert ambiguous.value.token == strip.REFUSE_TARGET_UNPARSEABLE
     assert "pa/ss" not in str(ambiguous.value)
-    # An `@` in the PATH is not userinfo: urlparse puts it in the path (the graph name),
-    # the host is the netloc, and the two deployments remain distinct — never folded.
-    assert strip.uri_fingerprint("docker://prod:6379/a@b") == "docker://prod:6379/a@b"
-    assert strip.uri_fingerprint("docker://prod:6379/a@b") != \
-        strip.uri_fingerprint("docker://staging:6379/a@b")
+    # ⛔ AN `@` IN THE PATH IS REFUSED: urlparse cannot tell an `@` in the graph name
+    # (`docker://prod:6379/a@b`) from the tail of a raw `/` password whose pre-slash head
+    # parses as host:port (`docker://u:12/ss@prod:6379/g` → netloc `u:12`, path
+    # `ss@prod:6379/g`). Rendering the parsed fields reproduces the credential, so both
+    # the leak shape and its look-alike are refused rather than echoed.
+    for at_in_path in ("docker://prod:6379/a@b", "docker://staging:6379/a@b",
+                       "docker://u:12/ss@prod:6379/g",
+                       "docker://default:1234/secret@prod:6379/g"):
+        with pytest.raises(strip.Refusal) as at_ref:
+            strip.uri_fingerprint(at_in_path)
+        assert at_ref.value.token == strip.REFUSE_TARGET_UNPARSEABLE
+    with pytest.raises(strip.Refusal) as leak_ref:
+        strip.uri_fingerprint("docker://u:12/ss@prod:6379/g")
+    assert "12/ss" not in str(leak_ref.value)
     # ⛔ A PATH-LESS target: urlparse's authority ends at the `?`/`#` (RFC 3986 §3.2), so
     # the query/fragment is dropped rather than surviving inside the host — on the
     # previous revision it was returned verbatim into the plan, `--json` and the drift
