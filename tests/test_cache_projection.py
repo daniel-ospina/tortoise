@@ -40,6 +40,7 @@ reachable rather than passing vacuously.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -461,6 +462,27 @@ def test_the_unclassified_column_set_is_exactly_the_declared_four():
         f"{sorted(unclassified)}"
     )
     assert declared, "the declaration itself vanished"
+
+
+def test_type_upgrade_preserves_cached_properties_across_reader_versions():
+    """A reader can receive expanded rows before its schema package changes."""
+    for label in ("Point", "Subject", "Object", "Event", "Source"):
+        base = {"props": {"openSetProp": "kept"}}
+        before = _node(label, base)
+        fields = {"kind_concept_id": "kind-1", "_skos_kind_auto": True}
+        expected = {"kindConceptId": "kind-1"}
+        if label == "Source":
+            fields |= {"genre_concept_id": "genre-1", "_skos_genre_auto": False}
+            expected["genreConceptId"] = "genre-1"
+        assert _node(label, base | dict.fromkeys(fields)) == before
+        tail = {**base["props"], "_skos_kind_auto": True, "_skos_genre_auto": True}
+        expanded = _node(label, {"props": tail, **fields})
+        assert expanded == replace(before, props=before.props | expected)
+
+    for label, column in (("Point", "genre_concept_id"), ("Point", "_skos_genre_auto"),
+                          ("Session", "kind_concept_id"), ("Subject", "_skos_unknown")):
+        with pytest.raises(cp.UnknownRecordColumn):
+            _node(label, {"props": {}, column: "unexpected"})
 
 
 def test_an_unclassified_column_fails_loudly():

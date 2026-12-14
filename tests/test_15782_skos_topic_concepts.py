@@ -597,10 +597,14 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
         "object": [{"id": "obj-1", "name": "Widget", "object_kind": "other", "props": {}}],
         "subject": [],
         "event": [],
-        "source": [],
+        "source": [{"id": "src-1", "url": "https://example.test/article", "props": {}}],
         "session": [],
         "journal_event": [],
         "relation": [
+            {"rel_type": "HAS_KIND", "src_label": "Point", "src_key": "pt-1",
+             "tgt_label": "Concept", "tgt_key": "kind-1", "idx": 0, "props": {}},
+            {"rel_type": "HAS_GENRE", "src_label": "Source", "src_key": "src-1",
+             "tgt_label": "Concept", "tgt_key": "genre-1", "idx": 0, "props": {}},
             {"rel_type": "aboutObject", "src_label": "Point", "src_key": "pt-1",
              "tgt_label": "Object", "tgt_key": "obj-1", "idx": 0, "props": {}},
             {"rel_type": "TAGGED", "src_label": "Point", "src_key": "pt-1",
@@ -620,6 +624,17 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
              "props": {"scope_note": "Use for X"}},
         ],
     }
+
+    for slug in ("kind", "genre"):
+        scheme = f"scheme-{slug}"
+        cid = f"{slug}-1"
+        fake_tables["concept_scheme"].append({
+            "id": scheme, "slug": slug, "role": "kind", "governance_mode": "open", "title": slug,
+        })
+        fake_tables["concept"].append({
+            "id": cid, "node_key": cid, "scheme_id": scheme, "slug": cid,
+            "pref_label": cid, "status": "live", "props": {},
+        })
 
     class _FakeCur:
         def __init__(self) -> None:
@@ -661,15 +676,20 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
             return _FakeCur()
 
     skos_view = cp.read_skos_view(_FakeConn(), org_id="org-1", graph_id="graph-1")
-    assert len(skos_view["relations"]) == 2
-    assert {r["src_label"] for r in skos_view["relations"]} == {"Point", "Object"}
+    assert sorted(r["src_label"] for r in skos_view["relations"] if r["rel_type"] == "TAGGED") == [
+        "Object", "Point",
+    ]
 
     rec_view = cp.read_record_view(_FakeConn(), org_id="org-1", graph_id="graph-1")
     assert len(rec_view.relations) == 1
-    assert len(rec_view.skos_relations) == 2
+    assert sum(r["rel_type"] == "TAGGED" for r in rec_view.skos_relations) == 2
 
     p_restore = _proj("restore.db")
     p_restore.rebuild_from_record(rec_view, confirm_destructive=True)
+    assert p_restore.g.ro_query(
+        "MATCH (e)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+        "RETURN e.id, type(r), c.id ORDER BY e.id"
+    ).result_set == [["pt-1", "HAS_KIND", "kind-1"], ["src-1", "HAS_GENRE", "genre-1"]]
     restored_tags = p_restore.g.ro_query(
         "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}) RETURN labels(e), c.scopeNote, keys(c), properties(r)",
         params={"cid": c_topic},

@@ -244,6 +244,12 @@ from .stored_form import STORED_VECTOR_PROPS, VERBATIM_MARKER, is_verbatim
 #: record row read would raise on the first row after the migration applied.
 _GENERATED_COLUMNS = _rp.GENERATED_COLUMNS
 
+# #16197: a running reader can see the expanded rows before its packaged
+# placement table knows these IDs. Only Source has a genre. The private
+# provenance flags belong to Postgres, never to the reconstructed node.
+_SKOS_KIND_TABLES = frozenset({"point", "subject", "object", "event", "source"})
+_SKOS_PROVENANCE = frozenset({"_skos_kind_auto", "_skos_genre_auto"})
+
 _logger = logging.getLogger(__name__)
 #: The same object under its public name, so a caller outside this module reads
 #: the ONE declaration rather than a copy (`tests/test_cache_projection.py`'s
@@ -2844,7 +2850,7 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
         # would let a forbidden AMBIGUOUS column walk through the tail while the
         # column door stayed shut — a deny that stops denying without reddening.
         # Both spellings, derived from the same table the column door reads.
-        tail_denied = forbidden | {
+        tail_denied = forbidden | _SKOS_PROVENANCE | {
             spelled for column in forbidden
             for spelled in placement_spellings().get(table, {}).get(column, ())
         }
@@ -2922,7 +2928,15 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
         if column in placed:
             # A placed column the schema does NOT authorise: DERIVED/VOLATILE.
             continue
-        if column in _GENERATED_COLUMNS:
+        if table in _SKOS_KIND_TABLES and column in {"kind_concept_id", "_skos_kind_auto"}:
+            if column == "kind_concept_id" and value is not None:
+                out["kindConceptId"] = _scalar(value)
+            continue
+        if table == "source" and column in {"genre_concept_id", "_skos_genre_auto"}:
+            if column == "genre_concept_id" and value is not None:
+                out["genreConceptId"] = _scalar(value)
+            continue
+        if column in _GENERATED_COLUMNS and column not in _SKOS_PROVENANCE:
             # #11642 — a GENERATED column is DERIVED, and Postgres owns it.
             # `public.point/source/event.embedding_vec` is
             # `GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED`,
