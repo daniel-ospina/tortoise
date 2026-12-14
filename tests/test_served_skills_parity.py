@@ -3601,8 +3601,7 @@ def test_8748_invalid_or_inconsistent_result_never_reports(raw, outcome):
     if isinstance(raw, dict):
         result = dict(ok=True, checked_upstream=True, checked_local=False,
                       problems=[], cannot_verify=[])
-        result.update(raw)
-        raw = json.dumps(result)
+        raw = json.dumps(result | raw)
     proc = subprocess.run(
         [sys.executable, ".github/scripts/skills-parity-result.py", outcome],
         cwd=REPO, env={}, input=raw, capture_output=True, text=True)
