@@ -65,16 +65,14 @@ MARKER = "RUNNER-TOOL-CONTRACT-UNSATISFIED"
 #: bottom of this file (a job that shells out to `gh` and asks for a label the pool has
 #: served). Each reaches `gh` one of two ways, and which one is not obvious from the
 #: entry, so: INLINE in the workflow's own `run:` blocks (`canary-streak`,
-#: `finding-provenance`, `ci-timing`, `supabase-deploy`, `mergify-guard-recut`'s digest
-#: step), or THROUGH a helper — `ci_check_repair.py` (`ci-check-repair`),
+#: `finding-provenance`, `ci-timing`, `injection-eval-ladder`, `supabase-deploy`,
+#: `mergify-guard-recut`'s digest step), or THROUGH a helper — `ci_check_repair.py` (`ci-check-repair`),
 #: `ci_queue_health.py` (`ci-queue-health`), `ci_timing.py` (`ci-timing`),
 #: `availability-watchdog.sh` / `availability-liveness.sh` / `availability-record.sh`,
 #: `auto-file-issue.sh` (`e2e-live-reconcile`, `prod-csp-monitor`,
 #: `tenant-provision-monitor`), `welcome-e2e-monitor.sh` (`welcome-e2e-monitor`),
 #: `mergify_config_guard.py` (`mergify-guard-recut`), `inbound_relay_sweep.py`
 #: (`inbound-relay-sweep`), `partial_close_guard.py` (`partial-close-guard`, #13946's WRITER).
-#: The set is 20 jobs across 18 workflows; count it from
-#: the literal, not from this sentence.
 GH_JOBS = {
     "python-ci.yml": ["canary-streak"],
     "finding-provenance.yml": ["classify", "provenance"],
@@ -83,6 +81,7 @@ GH_JOBS = {
     "ci-check-repair.yml": ["repair"],
     "ci-queue-health.yml": ["queue-health"],
     "ci-timing.yml": ["measure", "refresh"],
+    "injection-eval-ladder.yml": ["speed2-counterfactual-and-reopen-gate"],
     "mergify-guard-recut.yml": ["recut"],
     "availability-record.yml": ["record"],
     "welcome-e2e-monitor.yml": ["welcome-e2e"],
