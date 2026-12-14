@@ -3899,6 +3899,13 @@ def _wait_until(predicate, timeout_s: float = 10.0) -> bool:
     return predicate()
 
 
+def _safe_join(*threads, timeout: float = 10.0) -> None:
+    """Teardown join that skips a thread an early failure never started."""
+    for thread in threads:
+        if thread.ident is not None:
+            thread.join(timeout=timeout)
+
+
 def _queue_at_least(n: int) -> bool:
     collector = embed_seam._collector
     return collector is not None and len(collector._queue) >= n
@@ -4021,7 +4028,7 @@ def test_encode_timing_factory_and_delivery_stay_outside_call(monkeypatch):
         release_factory.set()
         backing.release_call.set()
         backing.release_delivery.set()
-        worker.join(timeout=10.0)
+        _safe_join(worker)
         embed_seam.reset_seam()
 
 
@@ -4173,8 +4180,7 @@ def test_shared_batch_keeps_own_queue_shared_call_and_distinct_vectors(
     finally:
         backing.release_first.set()
         backing.release_second.set()
-        for thread in (blocker, thread_a, thread_b):
-            thread.join(timeout=10.0)
+        _safe_join(blocker, thread_a, thread_b)
         embed_seam.reset_seam()
 
 
@@ -4317,8 +4323,7 @@ def test_local_wait_expiry_and_late_completion_do_not_affect_next_visit(
     finally:
         backing.release_first.set()
         backing.release_second.set()
-        worker_a.join(timeout=10.0)
-        worker_b.join(timeout=10.0)
+        _safe_join(worker_a, worker_b)
         embed_seam.reset_seam()
 
 
@@ -4395,7 +4400,7 @@ def test_pre_call_acquisition_hold_is_other_and_queue_starts_at_submission(
                          "call_ms": 0.0, "other_ms": 600.0}
     finally:
         release_acquire.set()
-        worker.join(timeout=10.0)
+        _safe_join(worker)
         embed_seam.reset_seam()
 
 
@@ -4442,7 +4447,7 @@ def test_failed_backing_call_records_timing_without_leaking_exception(
         assert rs.ENCODE_TIMING_KEY not in wire
     finally:
         backing.release.set()
-        worker.join(timeout=10.0)
+        _safe_join(worker)
         embed_seam.reset_seam()
 
 
@@ -4487,8 +4492,7 @@ def test_stopped_collector_closes_queued_timing_at_refusal(monkeypatch):
     finally:
         backing.release_first.set()
         backing.release_second.set()
-        blocker.join(timeout=10.0)
-        worker.join(timeout=10.0)
+        _safe_join(blocker, worker)
         embed_seam.reset_seam()
 
 
