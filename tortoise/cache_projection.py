@@ -52,7 +52,15 @@ THE FOUR PROPERTIES, AND WHERE EACH LIVES
    The property→column
    decision is **read from disk** — the schema (#7968) and the placement table
    (#7955) — never restated here, so a new column is a loud failure rather than
-   a silent drop. ⛔ **A declared NARROWING, one of TWO (#10853, narrowed again
+   a silent drop. ⛔ **THE ONE DECLARED EXCEPTION to "never restated here" is
+   #16197's version-skew shim** — :data:`_SKOS_TYPE_COLUMNS` (column→property)
+   and :data:`_SKOS_PROVENANCE` (the rollout's migration-only columns) restate
+   two facts the disk CANNOT supply to a reader whose *packaged* placement table
+   predates the SKOS columns, which is the whole point of that build. It is
+   bounded on purpose: BOTH maps are keyed by the table that OWNS each column,
+   so every other table still reaches the loud raise in `_props_from_row`, and
+   both must be DELETED once the placement table declares `kindConceptId` /
+   `genreConceptId` — the `placed` branch then needs no list at all. ⛔ **A declared NARROWING, one of TWO (#10853, narrowed again
    by #10965; the second is :data:`CACHE_FORBIDDEN_COLUMNS`, stated as
    exception (5) under point 3 below):** an EPISODIC Source — EITHER identity arm,
    `_EPISODIC_SOURCE_URL_PREFIX` or `_EPISODIC_SOURCE_KIND` — never carries the
@@ -2722,12 +2730,13 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
                     skip: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Project a record row's columns + `props` tail into graph properties.
 
-    FIVE destinations, and no sixth. The first three were the contract before
-    §9.1/D1; the fourth is #10853's declared NARROWING and the fifth is
-    #10394's declared NON-PROJECTABILITY. Both of the last two are destinations
-    rather than absences ON PURPOSE — a name either one refuses must be nameable
-    here, or the next reader takes "no further destination" as proof that a
-    property cannot be lost on this door:
+    SEVEN destinations, and no eighth. Destinations 1-3 were the contract before
+    §9.1/D1; 4 is #10853's declared NARROWING, 5 is #10394's declared
+    NON-PROJECTABILITY, and 6-7 are #16197's version-skew shim
+    (:data:`_SKOS_TYPE_COLUMNS` and :data:`_SKOS_PROVENANCE`). The last four are
+    destinations rather than absences ON PURPOSE — a name any of them refuses
+    must be nameable here, or the next reader takes "no further destination" as
+    proof that a property cannot be lost on this door:
 
     * a column the placement table spells → that property, under its name —
       **unless** the row is an EPISODIC Source and the column is in
@@ -2749,6 +2758,21 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
     * an EPISODIC Source's §9.1/D1 turn prose (`summary`, `_search_text` /
       `_searchText`) → **declined**, whatever build wrote the row, from the
       column door AND from the tail door;
+    * a type column :data:`_SKOS_TYPE_COLUMNS` names for its OWNING table →
+      projected under the canonical property the map declares. #16197's
+      version-skew shim (declared as the exception at contract point 2): the
+      row carries `kind_concept_id` / `genre_concept_id`, the RUNNING build's
+      packaged placement table does not spell them, and refusing here is what
+      made every record read raise during the rollout;
+    * a migration-only provenance column :data:`_SKOS_PROVENANCE` names for that
+      SAME owning table (`_skos_old_kind` on the five entities, `_skos_old_genre`
+      on `source`) → dropped, by name, and for a THIRD reason to the two drop
+      classes above: it is neither authority the record keeps nor a payload the
+      schema refuses — it is Postgres' own upgrade bookkeeping, which the
+      rollout creates at its first step and drops again at its last. It is
+      therefore reachable on EVERY row of the window (all these reads are
+      `SELECT *`), and it must not reach the node. A table that does not OWN the
+      column is not covered by the map and still reaches the raise below;
     * anything else → :class:`UnknownRecordColumn`, loudly.
     """
     placed = placement_columns().get(table, {})
