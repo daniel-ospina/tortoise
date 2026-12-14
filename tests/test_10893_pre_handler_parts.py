@@ -53,7 +53,6 @@ from tortoise.read_stages import (
     STAGE_CAPTURE_GATES,
     STAGE_EMBED_ENCODE,
     STAGE_EMBED_GET,
-    STAGE_UNMARKED,
     begin,
     note,
     request_stages,
@@ -764,14 +763,14 @@ def authenticated_mcp(tmp_path, monkeypatch):
     from starlette.routing import Mount
     from starlette.testclient import TestClient
 
-    from tortoise import hosted_api as ha
-    from tortoise import mcp_server as ms
     from tests.test_hosted_api import (
         _patch_tortoise_sdk_init,
         _pin_db_path,
         _restore_db_path,
         _restore_tortoise_sdk_init,
     )
+    from tortoise import hosted_api as ha
+    from tortoise import mcp_server as ms
 
     db_path = str(tmp_path / "issue-14135.db")
     orig_init = _patch_tortoise_sdk_init(db_path)
@@ -851,14 +850,9 @@ def test_mcp_search_breach_attributes_dispatch_and_other(
         assert len(breaches) == 1, breaches
         props = breaches[0]
         stage = props.get("read_stage")
-        if not entered.is_set() and stage in (STAGE_UNMARKED, STAGE_EMBED_GET):
-            pytest.skip(
-                "INCONCLUSIVE: the wait bound expired during setup before the "
-                f"encode stage (stage={stage!r}, props={props}) — not evidence "
-                "about the dispatch boundary")
         assert entered.is_set(), (
-            "the breach did not reach the held query encoding, so this row "
-            "cannot attribute the pre-handler interval")
+            "the breach did not reach the held query encoding (setup timeout "
+            f"or wrong handoff — not evidence for the dispatch boundary): {props}")
         assert stage == STAGE_EMBED_ENCODE, props
         parts = props.get("read_pre_handler_parts")
         assert parts, f"the MCP breach published no pre_handler parts: {props}"
@@ -944,13 +938,9 @@ def test_mcp_capture_breach_attributes_gates_without_storing_session(
         assert len(breaches) == 1, breaches
         props = breaches[0]
         stage = props.get("read_stage")
-        if not entered.is_set() and stage == STAGE_UNMARKED:
-            pytest.skip(
-                "INCONCLUSIVE: the wait bound expired during setup before "
-                f"capture_gates (props={props}) — not evidence")
         assert entered.is_set(), (
-            "the breach did not reach the held policy check, so this row "
-            "cannot attribute the capture gate")
+            "the breach did not reach the held policy check (setup timeout "
+            f"or wrong capture gate — not evidence): {props}")
         assert stage == STAGE_CAPTURE_GATES, props
         parts = props.get("read_pre_handler_parts")
         assert parts, f"the capture breach published no pre_handler parts: {props}"
