@@ -250,6 +250,14 @@ routes:
     path: /v1/graphs/{graph_id}
     class: tenant
   - method: GET
+    # #15704 — per-graph portable export (tortoise logical dump, JSON-LD 1.1, or
+    # Turtle). Owner-only, `(org_id, graph_id)`-scoped: the org comes from the query
+    # string and is authZ-checked first, so declaring it here does not widen the
+    # tenant surface — it is the REST destination of the same capability the org
+    # route already exposes at `/v1/organizations/{org_id}/export`.
+    path: /v1/graphs/{graph_id}/export
+    class: tenant
+  - method: GET
     path: /v1/graphs/{graph_id}/packs
     class: tenant
   - method: PUT
