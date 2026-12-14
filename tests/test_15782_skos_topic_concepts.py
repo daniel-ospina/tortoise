@@ -740,6 +740,45 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
         "RETURN s.id, s.extra, s._skos_inferred, c.id, properties(r)"
     ).result_set == [["src-1", "kept", None, "genre-1", {"idx": 4, "weight": 3}]]
 
+    # Typed edges can also reference Concepts from the dedicated SKOS rows.
+    # Limiting ordinary nodes keeps the Source and both of its type targets.
+    mixed = cp.RecordView(
+        nodes=direct.nodes[:1],
+        skos_schemes=rec_view.skos_schemes,
+        skos_concepts=rec_view.skos_concepts,
+        relations=(
+            *direct.relations,
+            cp.RecordRelation("HAS_KIND", "Source", "src-1", "Concept", "kind-1", idx=2),
+        ),
+    )
+    for limit in (None, 1):
+        p_restore.rebuild_from_record(mixed, confirm_destructive=True, limit=limit)
+        assert p_restore.g.ro_query(
+            "MATCH (s:Source)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+            "RETURN s.id, type(r), c.id, r.idx, r.weight ORDER BY type(r)"
+        ).result_set == [
+            ["src-1", "HAS_GENRE", "genre-1", 4, 3],
+            ["src-1", "HAS_KIND", "kind-1", 2, None],
+        ]
+
+    # A hierarchy split between the two collections is still one graph.
+    # Refuse a cycle before replacing the previously restored type edges.
+    from dataclasses import replace
+
+    from tortoise.concept_cache import BroaderCycleError
+
+    cyclic = replace(
+        mixed,
+        relations=(cp.RecordRelation("BROADER", "Concept", "kind-1", "Concept", "genre-1"),),
+        skos_relations=({"rel_type": "BROADER", "src_label": "Concept", "src_key": "genre-1",
+                         "tgt_label": "Concept", "tgt_key": "kind-1", "idx": 0, "props": {}},),
+    )
+    with pytest.raises(BroaderCycleError):
+        p_restore.rebuild_from_record(cyclic, confirm_destructive=True)
+    assert p_restore.g.ro_query(
+        "MATCH (:Source)-[r:HAS_KIND|HAS_GENRE]->(:Concept) RETURN count(r)"
+    ).result_set == [[2]]
+
 
 # ── 6. EP inertness ──────────────────────────────────────────────────────────
 
