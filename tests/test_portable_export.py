@@ -1476,19 +1476,26 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     tc, _fake, _db_path, _audit = hosted_export_client
     app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
 
+    # The header NAME is asserted literally (and the module constant with it), so this
+    # arm fails on the BEHAVIOUR on pre-fix code instead of on a missing attribute.
+    header = "x-export-redacted"
+
     r_json = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise")
     assert r_json.status_code == 200, r_json.text
-    assert r_json.headers.get(ha_mod.EXPORT_REDACTED_HEADER.lower()) == "true"
+    assert r_json.headers.get(header) == "true", dict(r_json.headers)
     assert r_json.json()["redacted"] is True
 
     # The portable formats' body IS the document, so the header is the disclosure.
     r_jld = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
     assert r_jld.status_code == 200, r_jld.text
-    assert r_jld.headers.get(ha_mod.EXPORT_REDACTED_HEADER.lower()) == "true"
+    assert r_jld.headers.get(header) == "true", dict(r_jld.headers)
 
     r_graph = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
     assert r_graph.status_code == 200, r_graph.text
-    assert r_graph.headers.get(ha_mod.EXPORT_REDACTED_HEADER.lower()) == "true"
+    assert r_graph.headers.get(header) == "true", dict(r_graph.headers)
+
+    # …and the constant that produces it is the one consumers were pointed at.
+    assert ha_mod.EXPORT_REDACTED_HEADER.lower() == header
 
 
 def test_jsonld_keeps_a_literal_that_shares_a_predicate_with_a_link():
