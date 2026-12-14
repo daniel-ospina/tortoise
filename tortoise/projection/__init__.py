@@ -10787,6 +10787,14 @@ def _pack_concept_cache():
         return None
 
 
+class _FoldPacks:
+    """Load one registry snapshot per batch, only if a raw kind needs it."""
+
+    @functools.cached_property
+    def concepts(self):
+        return _pack_concept_cache()
+
+
 _CURRENT_PACKS = object()
 
 
@@ -10799,6 +10807,8 @@ def _fold_point_kind(raw: object, concept_cache) -> str | None:
     # cache (including a batch where the registry was unavailable).
     if concept_cache is _CURRENT_PACKS:
         concept_cache = _pack_concept_cache()
+    elif isinstance(concept_cache, _FoldPacks):
+        concept_cache = concept_cache.concepts
     return resolve_kind_concept_id(
         raw, table="point", concept_cache=concept_cache, fallback_to_other=False,
     )
@@ -11773,7 +11783,7 @@ def fold_with_entities(events: list[dict], *,
     # and drops it on a real delete→recreate — exactly as the graph writer does.
     recreate_seqs = journal_recreate_seqs(events)
     pinned_kinds = set() if _pinned_kinds is None else _pinned_kinds
-    concept_cache = _pack_concept_cache()
+    concept_cache = _FoldPacks()
     for seq, ev in enumerate(events):
         _apply_one(points, ev,
                    journal_first_materialized=first_materialized,

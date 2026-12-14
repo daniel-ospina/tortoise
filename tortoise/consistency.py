@@ -71,13 +71,13 @@ from .projection import (
     _apply_one,
     _creation_entity_id_from_record,
     _fold_point_kind,
+    _FoldPacks,
     _hard_deleted_any,
     _journal_forward_reference,
     _load_prewipe_snapshot,
     _norm,
     _object_hard_deleted_ids,
     _object_supersede_miss_detail,
-    _pack_concept_cache,
     _promotion_point_with_operator,
     _replay_write_scope,  # #7951 §17.1: replay folds are authorized, live ones are not
     _writable_id,
@@ -1655,7 +1655,7 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None,
     # and drops it on a real delete→recreate — the writer's own MERGE-vs-wipe
     # semantics.
     _recreate_seqs = journal_recreate_seqs(events)
-    concept_cache = _pack_concept_cache()
+    concept_cache = _FoldPacks()
     pinned_kinds: set[str] = set()
     by_id: dict = {}
     for seq, ev in enumerate(events):
