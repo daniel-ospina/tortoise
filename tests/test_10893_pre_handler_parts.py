@@ -851,15 +851,15 @@ def test_mcp_search_breach_attributes_dispatch_and_other(
         assert len(breaches) == 1, breaches
         props = breaches[0]
         stage = props.get("read_stage")
-        if stage in (STAGE_UNMARKED, STAGE_EMBED_GET):
+        if not entered.is_set() and stage in (STAGE_UNMARKED, STAGE_EMBED_GET):
             pytest.skip(
                 "INCONCLUSIVE: the wait bound expired during setup before the "
                 f"encode stage (stage={stage!r}, props={props}) — not evidence "
                 "about the dispatch boundary")
-        assert stage == STAGE_EMBED_ENCODE, props
         assert entered.is_set(), (
             "the breach did not reach the held query encoding, so this row "
             "cannot attribute the pre-handler interval")
+        assert stage == STAGE_EMBED_ENCODE, props
         parts = props.get("read_pre_handler_parts")
         assert parts, f"the MCP breach published no pre_handler parts: {props}"
         _assert_published_parts(parts)
@@ -888,7 +888,8 @@ def test_mcp_search_breach_attributes_dispatch_and_other(
         assert _wire(True) == _wire(False)
     finally:
         release.set()
-        assert finished.wait(15.0), "the held encode never finished"
+        if entered.is_set():
+            assert finished.wait(15.0), "the held encode never finished"
     _drain_mcp_dispatch(ms)
 
     # A fresh unmarked request gets no decomposition.
@@ -943,14 +944,14 @@ def test_mcp_capture_breach_attributes_gates_without_storing_session(
         assert len(breaches) == 1, breaches
         props = breaches[0]
         stage = props.get("read_stage")
-        if stage == STAGE_UNMARKED:
+        if not entered.is_set() and stage == STAGE_UNMARKED:
             pytest.skip(
                 "INCONCLUSIVE: the wait bound expired during setup before "
                 f"capture_gates (props={props}) — not evidence")
-        assert stage == STAGE_CAPTURE_GATES, props
         assert entered.is_set(), (
             "the breach did not reach the held policy check, so this row "
             "cannot attribute the capture gate")
+        assert stage == STAGE_CAPTURE_GATES, props
         parts = props.get("read_pre_handler_parts")
         assert parts, f"the capture breach published no pre_handler parts: {props}"
         _assert_published_parts(parts)
@@ -964,7 +965,8 @@ def test_mcp_capture_breach_attributes_gates_without_storing_session(
         assert timelines[-1].snapshot()["pre_handler_parts"] == parts
     finally:
         release.set()
-        assert finished.wait(15.0), "the held policy check never finished"
+        if entered.is_set():
+            assert finished.wait(15.0), "the held policy check never finished"
     _drain_mcp_dispatch(ms)
 
     # The disabled verdict raises before any Session write, even after release.
