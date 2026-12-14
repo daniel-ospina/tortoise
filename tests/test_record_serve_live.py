@@ -585,6 +585,16 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                          claim_class="derived") == [key]
         _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:'tack', "
                        "pointKind:'claim', status:'live', confidence:0.55})", [{"id": "middle"}])
+        # A server row limit must not hide eligible siblings from either
+        # the confidence floor or ranking. The fourth hit is record-only.
+        with monkeypatch.context() as capped:
+            capped.setattr(projection, "_dispatch_decided", one_row)
+            ranked = sdk.search_knowledge("tack", limit=4, order_by="confidence")
+            filtered = sdk.search_knowledge("tack", limit=4, order_by="graph", min_confidence=0.05)
+            assert [r["ep"]["confidence_mean"] for r in ranked] == [0.55, 0.1, 0.1, None]
+            assert {r["id"]: r["graph_ranking"].get("confidence") for r in filtered} == {
+                "middle": 0.55, "portside": 0.1, "starboard": 0.1,
+            }
         from tortoise.ranking import GraphRanker
 
         class BeliefBoost(GraphRanker):

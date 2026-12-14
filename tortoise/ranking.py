@@ -38,6 +38,8 @@ from .search_engine import (  # noqa: E402, RUF100
     belief_mirror_cypher,
     _beta_variance,
     _exclude_status_clause,
+    _point_signal_return,
+    _selected_point_rows,
     CONTESTED_VARIANCE_THRESHOLD,
     EP_STATE_ABSENT,  # #11702: the absent belief state has a NAME and no value
     EP_STATE_BASELINE,
@@ -2002,7 +2004,7 @@ class GraphRanker:
             # stays :Point: every operator is a Point, `create_operator`).
             "OPTIONAL MATCH (n)-[r:IMPL|NAND]-(:Point {is_operator: true}) "
             "WITH n, count(r) AS degree "
-            "RETURN n.id, "
+            "WITH n, "
             # #11702: ABSENT is `null`, never a coalesced number. When nothing
             # is persisted there is no belief to report and none to order on;
             # the old trailing `0.5` fallback (and the α/β `coalesce(…, 1.0)`
@@ -2064,7 +2066,6 @@ class GraphRanker:
             # #3276: has_ep == a non-baseline α persisted, less the #2490 terminal gate — a #2199
             # baseline prior alone is prior-only, NOT measured.
             f"  {ep_measured_cypher('n')} AS has_ep, "
-            "  n.status, coalesce(n.outdated, false), "
             # #10137 review rounds 6-12: a row is a MEASUREMENT when the node
             # carries a persisted belief — the α/β columns OR the
             # `n.confidence` flush-mirror. #11702 makes that the ONE shared
@@ -2076,7 +2077,11 @@ class GraphRanker:
             # narrower "a non-baseline α persisted", less the #2490 gate (not "EP ran");
             # a #2199 prior is
             # prior-only but IS a belief value the score multiplies in.
-            f"  {ep_has_belief_cypher('n')} AS has_prior, "
+            f"  {ep_has_belief_cypher('n')} AS has_prior "
+        )
+        columns = (
+            "n.id, conf, degree, created, alpha, beta, has_ep, "
+            "n.status, coalesce(n.outdated, false), has_prior, "
             # #11702: the RAW pair rides the TAIL (10..13) so the VARIANCE is
             # only a posterior statistic when the pair is stored — the 1.0
             # defaults above otherwise answer the Beta(1,1) maximum 1/12 for a
@@ -2092,18 +2097,12 @@ class GraphRanker:
             # under the len guards.
             "  coalesce(n.isClosed, false), n.pipelineSlot"
         )
-        if snapshots:
-            # Only the selected Point may inform confidence order. Preserve
-            # the full stored precision independently of EP decoration.
-            cypher += (", [id(n), n.status, n.outdated, n.isClosed, n.pipelineSlot, n.claimClass], "
-                       "n.content, n.pointKind")
+        cypher += _point_signal_return(columns, snapshots)
         rows = epistemic_sweep(
             self.projection.g, cypher, {"ids": ids}, labels=("Point",) if snapshots else None)
         out = {}
-        for row in rows:
+        for row in _selected_point_rows(rows, snapshots):
             pid = row[0]
-            if snapshots and tuple(row[16:19]) != snapshots.get(pid):
-                continue
             # #11702: `ep_pair_stored` decides whether that width is a
             # statistic at all — a half pair or a never-measured claim is
             # `absent`, and an absent claim cannot be WIDE.

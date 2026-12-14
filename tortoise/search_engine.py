@@ -6908,6 +6908,27 @@ def _beta_mean(alpha: float, beta: float) -> float:
     return alpha / s if s > 0 else 0.5
 
 
+def _point_signal_return(columns: str, snapshots: dict[str, tuple] | None) -> str:
+    """Pack a search page into one row before RESULTSET_SIZE can clip siblings."""
+    if not snapshots:
+        return "RETURN " + columns
+    return ("RETURN count(n), collect([" + columns + ", "
+            "[id(n), n.status, n.outdated, n.isClosed, n.pipelineSlot, n.claimClass], "
+            "n.content, n.pointKind])")
+
+
+def _selected_point_rows(rows: list, snapshots: dict[str, tuple] | None) -> list:
+    if not snapshots:
+        return rows
+    # A missing aggregate is a failed read. An empty batch proves absence.
+    ((count, batch),) = rows
+    if not isinstance(batch, list) or len(batch) != count:
+        raise ValueError("Incomplete Point signal lookup")
+    # Include the body and lifecycle in case the physical node ID was reused.
+    return [row for row in batch
+            if row[0] not in snapshots or tuple(row[-3:]) == snapshots[row[0]]]
+
+
 def annotate_ep_batch(graph, point_ids: list[str], *,
                       snapshots: dict[str, tuple] | None = None) -> dict[str, EpBreakdown]:
     """Fetch EP confidence breakdown for a batch of Point IDs.
@@ -7002,7 +7023,7 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
             "WITH n, count(r) AS impl_count "
             "OPTIONAL MATCH (n)<-[r2:NAND]-(:Point) "
             "WITH n, impl_count, count(r2) AS nand_count "
-            "RETURN n.id, impl_count, nand_count, "
+            "WITH n, impl_count, nand_count, "
             "  CASE WHEN impl_count + nand_count > 0 "
             "    THEN toFloat(nand_count) / (impl_count + nand_count) "
             "    ELSE 0.0 "
@@ -7013,8 +7034,11 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
             # `update_point` sets it too. baseline_set plumbs the prior-only
             # distinction to Python.
             f"  {ep_measured_cypher('n')} AS has_ep, "
-            "  n.status, coalesce(n.outdated, false), "
-            f"  {ep_baseline_cypher('n')} AS baseline_set, "
+            f"  {ep_baseline_cypher('n')} AS baseline_set "
+        )
+        columns = (
+            "n.id, impl_count, nand_count, contention, alpha, beta, has_ep, "
+            "n.status, coalesce(n.outdated, false), baseline_set, "
             # #11702: the RAW presence columns ride the tail (10/11/12) so the
             # state is derived from what is PERSISTED, not from the coalesced
             # 1.0 defaults above — `coalesce(n.posterior_alpha, …, 1.0)`
@@ -7034,11 +7058,7 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
             # under the len guards that tolerate the pre-#14796 row shape.
             "  coalesce(n.isClosed, false), n.pipelineSlot "
         )
-        if snapshots:
-            # A logical ID can have multiple resident rows. Tie evidence to
-            # the selected node and body, including when a node ID was reused.
-            cypher += (", [id(n), n.status, n.outdated, n.isClosed, n.pipelineSlot, n.claimClass], "
-                       "n.content, n.pointKind")
+        cypher += _point_signal_return(columns, snapshots)
         rows = graph.query(cypher, params={"ids": point_ids}).result_set
 
         breakdowns: dict[str, EpBreakdown] = {}
@@ -7052,10 +7072,8 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
         # (measured on `sdk.recall_state`).
         _f = numeric_operand
 
-        for row in rows:
+        for row in _selected_point_rows(rows, snapshots):
             pid, impl, nand, contention = row[0], int(row[1]), int(row[2]), float(row[3])
-            if snapshots and pid in snapshots and tuple(row[17:20]) != snapshots[pid]:
-                continue
             alpha_num, beta_num = _f(row[4]), _f(row[5])
             alpha = alpha_num if alpha_num is not None else 1.0
             beta = beta_num if beta_num is not None else 1.0
