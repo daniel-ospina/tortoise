@@ -455,11 +455,15 @@ _ENDPOINT_NAME_MAX = 200
 #: SAME response withheld it. A ``CASE`` in Cypher can only test label
 #: MEMBERSHIP, never run the shared allow-list, so the rule lives in
 #: ``_endpoint_name`` beside ``_root_preview``'s own call; the query returns the
-#: candidate properties and the two sides cannot diverge.
+#: candidate properties, and both sides grade through the same
+#: ``publishable_payload`` so neither can publish a property the other withholds
+#: (their *selection* still differs — see ``_root_preview``).
 _ENDPOINT_NAME_KEYS = ("url", "name", "content", "id", "eventId")
 
-#: The row shape ``entity_relations``' query returns, in order — one position per
-#: index so ``_endpoint_preview`` and the relation loop cannot drift apart:
+#: The row shape ``entity_relations``' query returns, in order —
+#: ``_endpoint_preview`` pins the candidate slice with ``zip(..., strict=True)``
+#: (slice length only); the relation loop reads the positions below, so
+#: reordering the inner ``RETURN`` must update both:
 #: 0 ``oid`` · 1 ``labels`` · 2 ``url`` · 3 ``name`` · 4 ``content`` ·
 #: 5 ``nid`` · 6 ``eid`` · 7 ``mechanism`` · 8 ``declared`` · 9 ``idx`` ·
 #: 10 ``direction`` · 11 ``rid``.
@@ -479,7 +483,7 @@ def _root_preview(entity_id: str, root_label: str, root: dict,
     not), "the asymmetry is SOURCE-SHAPED" (wrong: it is not layer-specific), and
     a per-layer restatement that gave ``:Point → content`` while the arm is
     ``coalesce(m.content, m.name)``. The rule has ONE home — the code:
-    ``_endpoint_name`` ABOVE (the neighbour side, per layer, graded by the whole
+    ``_endpoint_name`` BELOW (the neighbour side, per layer, graded by the whole
     label set) and ``raw = …`` BELOW (the root side, one ``or``-chain over the
     published map). Read those two sites.
 
