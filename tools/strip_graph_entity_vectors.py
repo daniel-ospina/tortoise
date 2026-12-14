@@ -150,7 +150,7 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     the SAME ``urlparse`` fields ``resolve_db_endpoint`` /
     ``FalkorProjection.from_uri`` use (host, port, path), so two distinct targets never
     compare equal and a rotated credential on
-    the same address is still the same target. THREE SHAPES reach it:
+    the same address is still the same target. FOUR SHAPES reach it:
 
     * an authority that is not a dialable ``host[:port]`` — its port does not cast to a
       number (``docker://:pa/ss@host:6379/g``, a raw ``/`` in the password, which the
@@ -167,7 +167,14 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     * userinfo on a target written without a scheme separator (``docker::pw@host:6379/g``),
       which would otherwise be passed through verbatim as a db path. Write the target with
       its scheme separator (or pass a bare ``--db-path``) so a credential-free fingerprint
-      can be derived.
+      can be derived;
+    * an ``@`` in the path (``docker://prod:6379/a@b``,
+      ``docker://u:12/ss@prod:6379/g``) — it is either an ``@`` inside the graph name or
+      the tail of a raw ``/`` password whose pre-slash head casts as a port, and nothing
+      in the URI distinguishes the readings; rendering the parsed fields would echo the
+      credential. Percent-encode an ``@`` in a graph name (``@`` → ``%40``), or the
+      credential (``/`` → ``%2F``, ``?`` → ``%3F``, ``#`` → ``%23``, ``@`` → ``%40``) so
+      the target becomes parseable.
 ``REFUSE_WRITE_FAILED``
     A removal statement raised AFTER at least one batch had already been stripped. Exit is
     ``6``, not ``2``: the graph is PART-STRIPPED, and the only correct next action is to
