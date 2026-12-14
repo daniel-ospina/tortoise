@@ -496,13 +496,15 @@ class TestTheLedgerSeesOnlyRealReads:
                     if event.get("event") == "read"]
 
         # (a) A query that matches NO Point still runs BOTH internal stages: the
-        # repo aggregate (2 imported issues) and the candidate pool. Neither is
-        # usage, so the ledger must record no read — the aggregate counts Objects
-        # and the pool opted out (`_record_reads=False`).
+        # repo aggregate (2 imported issues) and the candidate pool — plus, after
+        # #16172, the RETAINED-observation scan, which is the other internal
+        # population read. None is usage, so the ledger must record no read.
+        _legacy_observation(sdk, "acme/widget", 99,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
         unrelated = sdk._issue_insight(title="xylophone quokka", repo="acme/widget")
-        assert unrelated["repo_stats"]["prior_issues"] == 2, (
-            "precondition: the repo aggregate RAN — "
-            f"got {unrelated['repo_stats']!r}")
+        assert unrelated["repo_stats"]["prior_issues"] == 3, (
+            "precondition: the repo aggregate AND the retained scan RAN (2 current "
+            f"+ 1 retained) — got {unrelated['repo_stats']!r}")
         assert read_events() == [], (
             "an internal population scan is not a read of the caller's rows: "
             f"{read_events()!r}")
@@ -871,6 +873,17 @@ class TestRetainedImportsArePriorIssues:
             sdk, "acme/oldest-first", 7, state=LEGACY_STATE_CLOSED,
             content="[acme/oldest-first] Issue 7" + closed_body, created_at="2025-01-02T00:00:00.000000+00:00")
 
+        # … and the ACROSS-FORMAT direction: the current record FIRST, the retained
+        # revisions for the same number afterwards. The current record decides.
+        _import_issues(sdk, "acme/current-first", [
+            gh_issue(7, title="Old issue 7", repo="acme/current-first")])
+        _legacy_observation(sdk, "acme/current-first", 7,
+                            content="[acme/current-first] Issue 7" + open_body,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/current-first", 7, state=LEGACY_STATE_CLOSED,
+                            content="[acme/current-first] Issue 7" + closed_body,
+                            created_at="2025-01-02T00:00:00.000000+00:00")
+
         for repo in ("acme/newest-first", "acme/oldest-first"):
             assert _live_observation_rows(sdk, repo) == 2, (
                 f"precondition: both revisions of #7 are live rows in {repo} — a "
@@ -878,6 +891,11 @@ class TestRetainedImportsArePriorIssues:
             assert _repo_stats(sdk, repo) == {
                 "repo": repo, "prior_issues": 1, "open": 0}, (
                 f"the later import decides #7 in either insertion order: {repo}")
+
+        assert _repo_stats(sdk, "acme/current-first") == {
+            "repo": "acme/current-first", "prior_issues": 1, "open": 1}, (
+            "a current record written BEFORE the retained revisions still decides "
+            "#7's status (the retained revision says closed)")
 
     def test_a_population_above_the_display_limit_is_counted_completely(self, sdk):
         """25 old-only issues — well past `limit` — are counted in full.
@@ -918,6 +936,52 @@ class TestRetainedImportsArePriorIssues:
             "every distinct old issue counted once; edits, the retired revision "
             "and the pull request must not move either count")
 
+    def test_a_concurrent_import_cannot_split_the_counts(self, sdk, monkeypatch):
+        """An import landing mid-read must not split the population's two answers.
+
+        The plan's third surface names "a timed repository read under a changing
+        fixture". Both counts must come from ONE read: two reads are two SNAPSHOTS,
+        and an import between them counts one issue as prior and again as open
+        (`open > prior`) — or drops a population a live issue just joined, and
+        `repo_not_indexed` then advises whole-source setup over a live issue. Both
+        shapes are covered here: a repository read through the union (retained rows
+        present) and one read through the aggregate shortcut (none).
+        """
+        _legacy_observation(sdk, "acme/race", 1,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _import_issues(sdk, "acme/race-current", [
+            gh_issue(1, title="Already here", repo="acme/race-current")])
+
+        proj = sdk._get_proj()
+        real_ro_query = proj._ro_query
+        fired: set[str] = set()
+
+        def racing_ro_query(cypher, params=None):
+            rows = real_ro_query(cypher, params=params)
+            params = params or {}
+            repo = str(params.get("prefix", "")).rstrip("#") or str(
+                params.get("repo", ""))
+            if "o.objectKind" in cypher and repo and repo not in fired:
+                fired.add(repo)
+                # a current import of an OPEN issue lands right after this snapshot
+                _import_issues(sdk, repo, [
+                    gh_issue(2, title="Arrives mid-read", repo=repo)])
+            return rows
+
+        monkeypatch.setattr(proj, "_ro_query", racing_ro_query)
+
+        for repo in ("acme/race", "acme/race-current"):
+            stats = sdk._issue_insight_repo_issues(proj, repo)
+            assert repo in fired, (
+                f"the injected import never fired for {repo} — the interleaving "
+                "this test exists to probe did not happen")
+            assert stats["open"] <= stats["prior_issues"], (
+                "one issue was counted open twice — the identities and the open "
+                f"answer came from different snapshots: {stats}")
+            assert stats == {"repo": repo, "prior_issues": 1, "open": 1}, (
+                "the answer is the snapshot this read took; the concurrent import "
+                f"is the next read's business: {stats}")
+
     def test_conflicting_retained_states_are_uncertainty_only_when_uncovered(
             self, sdk):
         """A tie in import time with disagreeing states cannot be resolved —
@@ -943,3 +1007,17 @@ class TestRetainedImportsArePriorIssues:
         assert _repo_stats(sdk, "acme/legacy") == {
             "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
             "a current record resolves old state ambiguity for its own identity")
+
+        # The OTHER half of the same rule: a tie whose states AGREE is not
+        # ambiguous — two imports of one open issue at the same instant are one
+        # open issue, not an unavailable read.
+        for body in ("Login crashes on refresh.",
+                     "Retitled: same bug, clearer title."):
+            _legacy_observation(
+                sdk, "acme/agreeing-tie", 31,
+                content=f"[acme/agreeing-tie] Issue 31\n\n{body}",
+                created_at="2025-01-01T00:00:00.000000+00:00")
+        assert _live_observation_rows(sdk, "acme/agreeing-tie") == 2
+        assert _repo_stats(sdk, "acme/agreeing-tie") == {
+            "repo": "acme/agreeing-tie", "prior_issues": 1, "open": 1}, (
+            "a tie with agreeing states resolves to one issue in that state")
