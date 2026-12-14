@@ -168,13 +168,13 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
       which would otherwise be passed through verbatim as a db path. Write the target with
       its scheme separator (or pass a bare ``--db-path``) so a credential-free fingerprint
       can be derived;
-    * an ``@`` in the path (``docker://prod:6379/a@b``,
-      ``docker://u:12/ss@prod:6379/g``) — it is either an ``@`` inside the graph name or
-      the tail of a raw ``/`` password whose pre-slash head casts as a port, and nothing
-      in the URI distinguishes the readings; rendering the parsed fields would echo the
-      credential. Percent-encode an ``@`` in a graph name (``@`` → ``%40``), or the
-      credential (``/`` → ``%2F``, ``?`` → ``%3F``, ``#`` → ``%23``, ``@`` → ``%40``) so
-      the target becomes parseable.
+    * an ``@`` after the first ``/`` (``docker://prod:6379/a@b``,
+      ``docker://u:12/ss@prod:6379/g``, ``docker://user:12/TOPSECRET?@prod:6379/g``) —
+      it is either an ``@`` inside the graph name/query or the tail of a raw ``/``
+      password whose pre-slash head casts as a port, and nothing in the URI distinguishes
+      the readings; rendering the parsed fields would echo the credential. Percent-encode
+      an ``@`` in a graph name (``@`` → ``%40``), or the credential (``/`` → ``%2F``,
+      ``?`` → ``%3F``, ``#`` → ``%23``, ``@`` → ``%40``) so the target becomes parseable.
 ``REFUSE_WRITE_FAILED``
     A removal statement raised AFTER at least one batch had already been stripped. Exit is
     ``6``, not ``2``: the graph is PART-STRIPPED, and the only correct next action is to
@@ -7036,16 +7036,19 @@ def uri_fingerprint(uri: str) -> str:
       its prefix does not cast as a port (measured: `docker://:pa/ss@host:6379/g` parses
       to netloc `:pa`, whose port cast raises — exactly what the resolver does). When
       the prefix DOES cast (`docker://u:12/ss@prod:6379/g` → netloc `u:12`, path
-      `ss@prod:6379/g`), rendering the parsed fields would reproduce the raw credential
-      — so an `@` anywhere in the path is refused below (see the `@`-in-path bullet);
+      `ss@prod:6379/g`; `docker://user:12/TOPSECRET?@prod:6379/g` → path `TOPSECRET`),
+      rendering the parsed fields would reproduce the raw credential — so an `@` after
+      the first `/` (path, query or fragment alike) is refused below (see the
+      `@`-after-`/` bullet);
     * `hostname` is the userinfo-free, lowercased host, so a rotated password (a raw
       `@` in it included: urllib splits userinfo at the LAST `@` of the netloc) is the
       SAME target and never reaches the result;
     * `port` is the numeric port or the resolver's default (`16379`), and an absent
       host is not a host[:port] at all;
-    * `path` is the graph-name component; a query/fragment is neither identity nor safe
-      (`?api_key=…` can carry a credential), so both come from urlparse and the
-      query/fragment is never re-emitted.
+    * `path` is the graph-name component — an empty path is the resolver's default graph
+      (`tortoise`), so `docker://h:6379` and `docker://h:6379/tortoise` name the SAME
+      target; a query/fragment is neither identity nor safe (`?api_key=…` can carry a
+      credential), so both come from urlparse and the query/fragment is never re-emitted.
 
     ⛔ A FINGERPRINT IS A COMPARISON KEY, NOT A DISPLAY. `_mask_uri_userinfo` in
     `tortoise/__main__.py` may over-reach at the last `@` because its output is only
@@ -7070,12 +7073,13 @@ def uri_fingerprint(uri: str) -> str:
     * userinfo on a target written without a scheme separator
       (`docker::pw@host:6379/g`), which would otherwise be passed through verbatim as a
       db path;
-    * an `@` in the path (`docker://prod:6379/a@b`, `docker://u:12/ss@prod:6379/g`) — it
-      is either an `@` inside the graph name or the tail of a raw `/` password whose
-      prefix parses as `host:port`, and nothing in the URI distinguishes the readings.
-      Rendering the parsed fields reproduces the raw credential verbatim, so the shape
-      is refused. Percent-encode the `@` in a graph name (`@` → `%40`) or the credential
-      so the target becomes parseable.
+    * an `@` AFTER THE FIRST `/` (`docker://prod:6379/a@b`, `docker://u:12/ss@prod:6379/g`,
+      `docker://user:12/TOPSECRET?@prod:6379/g`) — it is either an `@` inside the graph
+      name/query or the tail of a raw `/` password whose prefix parses as `host:port`,
+      and nothing in the URI distinguishes the readings. Rendering the parsed fields
+      reproduces the raw credential verbatim, so the shape is refused. Percent-encode
+      the `@` in a graph name (`@` → `%40`) or the credential so the target becomes
+      parseable.
 
     A raw `/` inside a password is therefore REFUSED rather than matched — in the
     `docker://:pa/ss@…` form because the port cast fails (the resolver cannot parse it
@@ -7134,29 +7138,33 @@ def uri_fingerprint(uri: str) -> str:
             f"{label} cannot be fingerprinted: the authority names no host, so the "
             "address this run would dial is not the one the URI names. Pass a real host "
             "(or a bare --db-path) and percent-encode any credential.")
-    # ⛔ AN `@` IN THE PATH IS THE AMBIGUOUS SHAPE. It is either an `@` inside the graph
-    # name (`docker://prod:6379/a@b`) or the tail of a raw `/` password whose pre-slash
-    # head parses as host:port (`docker://u:12/ss@prod:6379/g` parses to netloc `u:12` and
-    # path `ss@prod:6379/g`). Rendering those parsed fields reproduces the raw credential
-    # verbatim into the plan, `--json` and the drift message — and nothing in the URI
-    # distinguishes the two readings. Refuse rather than echo credential material.
-    if "@" in (parsed.path or ""):
+    # ⛔ AN `@` AFTER THE FIRST `/` IS THE AMBIGUOUS SHAPE. It is either an `@` inside
+    # the graph name/query (`docker://prod:6379/a@b`, `docker://prod:6379/g?api_key=x@y`)
+    # or the tail of a raw `/` password whose pre-slash head parses as host:port
+    # (`docker://u:12/ss@prod:6379/g` → netloc `u:12`, path `ss@prod:6379/g`;
+    # `docker://user:12/TOPSECRET?@prod:6379/g` → path `TOPSECRET`). Rendering the parsed
+    # fields reproduces the raw credential verbatim into the plan, `--json` and the drift
+    # message — and nothing in the URI distinguishes the two readings. Refuse rather
+    # than echo credential material.
+    rest = uri.split("://", 1)[1]
+    if rest.rfind("@") > rest.find("/") >= 0:
         raise Refusal(
             REFUSE_TARGET_UNPARSEABLE,
-            f"{label} cannot be fingerprinted: an '@' appears in the path, so the target "
-            "is either a graph name containing '@' or a raw '/' in an unencoded password "
-            "whose tail looks like '@host'. Rendering the parsed address would echo the "
-            "credential. Percent-encode an '@' in the graph name ('@' → '%40'), or "
-            "percent-encode the credential ('/' → '%2F', '?' → '%3F', '#' → '%23', "
-            "'@' → '%40') so the target becomes parseable.")
-    # ⛔ THE RESOLVER'S OWN DEFAULTS, mirrored: `resolve_db_endpoint` dials `hostname` and
-    # `port or 16379`, so a port-less URI names its effective port too. The string must be
-    # the address bound to, not merely a readable rendering of the authority text.
+            f"{label} cannot be fingerprinted: an '@' appears after the first '/', so the "
+            "target is either a graph name/query containing '@' or a raw '/' in an "
+            "unencoded password whose tail looks like '@host'. Rendering the parsed "
+            "address would echo the credential. Percent-encode an '@' in the graph name "
+            "('@' → '%40'), or percent-encode the credential ('/' → '%2F', '?' → '%3F', "
+            "'#' → '%23', '@' → '%40') so the target becomes parseable.")
+    # ⛔ THE RESOLVER'S OWN DEFAULTS, mirrored: `resolve_db_endpoint` dials `hostname`,
+    # `port or 16379` and `path.lstrip('/') or 'tortoise'`, so a port-less URI names its
+    # effective port and an empty path names the default graph. The string must be the
+    # address bound to, not merely a readable rendering of the authority text.
     dialed_port = port or 16379
     host_part = f"[{host}]" if ":" in host else host
-    graph_path = (parsed.path or "").lstrip("/")
+    graph_path = (parsed.path or "").lstrip("/") or "tortoise"
     base = f"{(parsed.scheme or '').lower()}://{host_part}:{dialed_port}"
-    return f"{base}/{graph_path}" if graph_path else base
+    return f"{base}/{graph_path}"
 
 
 def _unexpected_failure(exc: BaseException) -> str:
