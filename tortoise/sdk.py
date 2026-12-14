@@ -1634,7 +1634,11 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
             if entity_type == "point":
                 entry = point_entry(props)
             else:
-                entry = {"content": props.get("name") or "",
+                content = props.get("name")
+                if entity_type == "event" and content is None:
+                    # Match the resident Event's coalesce(name, subject, '').
+                    content = props.get("subject")
+                entry = {"content": content or "",
                          "kind": props.get(f"{entity_type}Kind") or "",
                          "status": props.get("status") or "",
                          "superseded_by": props.get("supersededBy") or ""}

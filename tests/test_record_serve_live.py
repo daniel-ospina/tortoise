@@ -293,6 +293,13 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                       for p in [*points, lag, older, revised, *ended, prior, *cold_hits]]
             events.append({"type": "PointSuperseded", "ts": "2026-12-13T00:01:00Z",
                            "id": "prior", "new_id": "cold"})
+            events.extend([
+                {"type": "EventRecorded", "ts": "2026-12-13T00:02:00Z",
+                 "id": "untitled", "eventKind": "meeting", "subject": "windlass inspection"},
+                {"type": "EventRecorded", "ts": "2026-12-13T00:03:00Z",
+                 "id": "titled", "eventKind": "meeting", "subject": "windlass repair",
+                 "name": "deck maintenance"},
+            ])
             replay(events, conn, org_id=tenant[0], graph_id=tenant[1])
             conn.commit()
 
@@ -317,6 +324,12 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         # Explicit identity and provenance survive eviction. A higher-ranked
         # hit of the other class must not consume the only slot.
         assert (claim_hits("nungwi", "derived"), claim_hits("nungwi", "asserted")) == (before, [])
+        # Record-only Events match either field and display the name when present.
+        event_hits = sdk._tortoise_fts_query("windlass", entity_type="event", _lexical_only=True)
+        assert {row["id"]: (row["content"], row["residency"]) for row in event_hits} == {
+            "untitled": ("windlass inspection", "faulted-in"),
+            "titled": ("deck maintenance", "faulted-in"),
+        }
         top = sdk._tortoise_fts_query("logbook", limit=1, _lexical_only=True)
         assert top[0]["id"] == "logbook" and "claim_class" not in top[0]
         assert claim_hits("logbook", "derived") == [("logbook", "derived", "SS12")]
