@@ -1886,3 +1886,57 @@ def test_cli_export_decrypt_reads_the_key_from_the_environment(
     dec_bare = tmp_path / "plain_bare.jsonld"
     assert cli_main(["export", "decrypt", str(enc_out), "--output", str(dec_bare)]) == 1
     assert not dec_bare.exists()
+
+
+def test_hosted_graph_export_defaults_to_the_tortoise_format(hosted_export_client):
+    """`/v1/graphs/{gid}/export` with NO `format` answers the default payload.
+
+    Behaviour defended: the route's declared default is ``format=tortoise`` and the
+    body is the tortoise JSON envelope, not a portable document. ⛔ NO ARM COVERED THE
+    DEFAULT: every existing call passed an explicit `format=jsonld|turtle`, so a
+    branch that assigned `record_graph_id` only inside the portable arm left the
+    default path raising `UnboundLocalError` and answering 500 — the format most
+    callers use (review P3, found while fixing the resolver scope, not by a test).
+    """
+    tc, _fake, db_path, _audit = hosted_export_client
+
+    sdk_custom = TortoiseSDK(db_path=db_path, namespace=f"{ORG_ID}_g-custom-2")
+    custom_pt = sdk_custom._create_point("statement", "Default format knowledge")
+    sdk_custom.close()
+
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["schema_version"] == 1
+    assert body["graph_id"] == "g-custom-2"
+    assert any(p.get("id") == custom_pt["id"] for p in body["points"]), body["points"]
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_hosted_graph_export_classifies_a_resolver_fault(hosted_export_client, monkeypatch):
+    """A resolver fault on the portable arm is the endpoint's TYPED 500, not the framework's.
+
+    Behaviour defended: the endpoint owns its failure surface. On a record-reading
+    rung `_resolve_default_record_graph_id_sync` RAISES rather than answering None,
+    and awaiting it outside the classifying `try` let the fault escape unclassified
+    (dumped traceback, no typed detail, no log line, no audit). The sibling
+    ``export_org`` wraps the same call for exactly this reason.
+    """
+    tc, _fake, _db_path, audit_events = hosted_export_client
+
+    def _boom(_org_id):
+        # A NON-transport fault: `_raise_503_if_cp_outage` deliberately maps only
+        # RuntimeError / the redis outage family to 503, so anything else must reach
+        # this endpoint's own typed 500 and be logged rather than masquerading as an
+        # outage (or as the framework's unclassified answer).
+        raise ValueError("namespace registry answered an unexpected row")
+
+    monkeypatch.setattr(ha_mod, "_resolve_default_record_graph_id_sync", _boom)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    before = len(audit_events)
+    r = tc.get(f"/v1/graphs/default/export?org_id={ORG_ID}&format=jsonld")
+    assert r.status_code == 500, r.text
+    assert r.json().get("detail") == "Export failed", r.text
+    assert len(audit_events) == before  # a failed export is not audited as one
