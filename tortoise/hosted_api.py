@@ -40146,6 +40146,32 @@ def _export_portable_payload_sync(
     )
 
 
+def _export_failure(exc: BaseException, *, what: str) -> HTTPException:
+    """Classify an export failure ONCE, for every format of both export routes.
+
+    ⛔ ONE STATUS PER CONDITION, NOT ONE PER FORMAT (review P2). A
+    `ChangeFeedDegraded` (the record does not provably cover the graph, #15857) is a
+    DEGRADED STORE, not a bad request: `GET /v1/events` answers 503 for it, so the
+    export routes do too — on `format=tortoise` exactly as on `jsonld`/`turtle`.
+    ⛔ And a `RuntimeError` is NOT a control-plane outage: the portable path raises it
+    for two PERMANENT refusals (no resolvable tenant, cross-tenant), so mapping every
+    `RuntimeError` to `control_plane_unavailable` told the caller to retry something
+    that can never succeed. Transport faults are already classified where they are
+    raised (`_resolve_default_record_graph_id_sync` → `_raise_503_if_cp_outage`), so
+    they arrive here as `HTTPException`.
+    """
+    from tortoise.event_store import ChangeFeedDegraded
+
+    if isinstance(exc, ChangeFeedDegraded):
+        logging.getLogger("tortoise.api").warning("%s refused: %s", what, exc)
+        return HTTPException(
+            status_code=503,
+            detail="Export unavailable: the record does not cover this graph yet",
+        )
+    logging.getLogger("tortoise.api").exception(what)
+    return HTTPException(status_code=500, detail="Export failed")
+
+
 @app.get("/v1/organizations/{org_id}/export")
 @_deferred_sensitive_op("export")
 async def export_org(
@@ -40204,9 +40230,8 @@ async def export_org(
             )
         except HTTPException:
             raise
-        except Exception:
-            logging.getLogger("tortoise.api").exception("team portable export failed")
-            raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
+        except Exception as exc:
+            raise _export_failure(exc, what="team portable export failed") from None
 
         await _async_audit(
             request, org_id, "team_export",
@@ -40240,9 +40265,8 @@ async def export_org(
         )
     except HTTPException:
         raise
-    except Exception:
-        logging.getLogger("tortoise.api").exception("team export failed")
-        raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
+    except Exception as exc:
+        raise _export_failure(exc, what="team export failed") from None
 
     # #13094 PR 1: the record arm may have read only its newest window, so the
     # TOTAL comes from the summary it derived in one snapshot; the graph arm sets
@@ -40377,9 +40401,7 @@ async def export_graph(
         except HTTPException:
             raise
         except Exception as exc:
-            _raise_503_if_cp_outage(exc)
-            logging.getLogger("tortoise.api").exception("graph portable export failed")
-            raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
+            raise _export_failure(exc, what="graph portable export failed") from None
         await _async_audit(
             request, org_id, "graph_export",
             resource_type="graph", resource_id=graph_id,
@@ -40413,9 +40435,8 @@ async def export_graph(
         )
     except HTTPException:
         raise
-    except Exception:
-        logging.getLogger("tortoise.api").exception("graph export failed")
-        raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
+    except Exception as exc:
+        raise _export_failure(exc, what="graph export failed") from None
 
     total_events = int(summary.get("events_total") or len(events))
     if total_events > _EXPORT_MAX_EVENTS:

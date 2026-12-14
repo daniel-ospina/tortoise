@@ -1795,10 +1795,14 @@ def test_hosted_portable_export_refuses_an_uncovered_graph(
     app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
 
     r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=jsonld")
-    # A degraded STORE, not a bad request: the same transport answer the events
-    # route gives a `RecordCoverageRefused` (503), and never a document.
-    assert r.status_code in (500, 503), r.text
+    # A degraded STORE, not a bad request: 503 — the same answer the events route
+    # gives a `RecordCoverageRefused`. ⛔ PINNED, not `in (500, 503)`: the loose form
+    # passes whichever way the classification regresses, including its removal.
+    assert r.status_code == 503, r.text
     assert "@graph" not in r.text
+    # …and the SAME condition answers the same status on the default format.
+    r_t = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}")
+    assert r_t.status_code == 503, r_t.text
 
 
 def test_hosted_tortoise_export_keeps_edges_into_a_surviving_event(

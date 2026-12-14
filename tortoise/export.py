@@ -34,7 +34,6 @@ import json
 import os
 import secrets
 from collections.abc import Mapping
-from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -328,27 +327,18 @@ def open_payload(artifact: dict, key: bytes | None = None) -> dict:
 
 
 def write_secure_bytes(path: Path | str, data: bytes) -> None:
-    """Write ``data`` to ``path`` with strict owner-only ``0o600`` permissions."""
-    target = os.fspath(path)
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        # ⛔ `fchmod` BEFORE the first byte (review P2): the mode passed to
-        # `os.open` applies only on CREATION, so re-writing a pre-existing `0o644`
-        # path left the plaintext graph world-readable for the whole write and only
-        # `os.chmod`-ed it afterwards. The post-close chmod below stays: it is the
-        # read-back the tests assert and the fallback for an `fchmod` refusal.
-        with suppress(OSError):
-            os.fchmod(fd, 0o600)
-        view = memoryview(data)
-        total = 0
-        while total < len(view):
-            written = os.write(fd, view[total:])
-            if written <= 0:
-                raise OSError(f"Short write to {target}")
-            total += written
-    finally:
-        os.close(fd)
-    os.chmod(target, 0o600)
+    """Write ``data`` to ``path`` with strict owner-only ``0o600`` permissions.
+
+    ⛔ ATOMIC REPLACE, never a write-through (review P2). `os.open(..., O_TRUNC)` on
+    the target follows a planted symlink or hard link and truncates the LINKED
+    inode in place before the `0o600` ever lands — the class this repo already
+    resolves with `capture_install._atomic_bytes` ("it replaces the directory entry
+    rather than writing through a planted symlink or hard link"). Reusing that
+    helper also means a crash mid-write cannot leave a half-written artifact.
+    """
+    from tortoise.capture_install import _atomic_bytes
+
+    _atomic_bytes(Path(os.fspath(path)), data, 0o600)
 
 
 def build_portable_artifact(
