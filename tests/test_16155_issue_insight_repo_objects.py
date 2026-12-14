@@ -546,6 +546,18 @@ class TestScoping:
         assert result["has_prior"] is False
         assert "no prior knowledge" in result["insight"]
 
+    def test_a_trailing_slash_repo_is_normalised_not_an_absence_claim(
+            self, imported):
+        """The caller's normalisation is part of the contract.
+
+        `repo_key = (repo or "").strip().rstrip("/")` — named in the plan's Wiring
+        row ("Preserve caller normalization … blank repository behavior"). Without
+        the trailing-slash strip an indexed repository reads as unindexed.
+        """
+        _assert_recognized(
+            imported._issue_insight(title="anything", repo="acme/widget/"),
+            "acme/widget", prior=2, open_=1)
+
     def test_a_blank_repo_is_not_an_absence_claim(self, imported):
         """A blank-but-truthy `repo` must not report a stage that never ran."""
         result = imported._issue_insight(title="anything", repo="   ")
@@ -1132,6 +1144,11 @@ class TestRetainedImportsArePriorIssues:
         assert current_calls == [0, 1], (
             "a repository with no retained rows must answer from ONE aggregate row; "
             f"a name-per-issue read would transfer 25: {current_calls}")
+        assert one_calls[0] <= 1 and many_calls[0] <= 25, (
+            "the retained read must be SCOPED to this repository — its row count "
+            "may not grow with another repository's population in the same graph "
+            f"(a graph-wide scan filtered in Python returns 26 for both): "
+            f"acme/one -> {one_calls}, acme/many -> {many_calls}")
 
     def test_conflicting_retained_states_are_uncertainty_only_when_uncovered(
             self, sdk):
