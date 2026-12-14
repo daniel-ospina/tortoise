@@ -3805,7 +3805,8 @@ export function writeSpoolEntry(
         ` could not be used by this write, so it was QUARANTINED to ${basename(orphanedLog)}` +
         " — preserved on disk for forensics and still counted against the byte" +
         " ceiling — and the entry was rewritten from this snapshot; the readable" +
-        " meta's retry/filing state was carried forward";
+        " meta's retry state (attempts/backoff) was carried forward — the filing" +
+        " marker was not (content diverged)";
   }
 
   try {

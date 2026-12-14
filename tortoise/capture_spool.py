@@ -3913,8 +3913,8 @@ def write_spool_entry(
                 f" write, so it was QUARANTINED to {orphaned_log.name}"
                 " — preserved on disk for forensics and still counted against"
                 " the byte ceiling — and the entry was rewritten from this"
-                " snapshot; the readable meta's retry/filing state was carried"
-                " forward")
+                " snapshot; the readable meta's retry state (attempts/backoff) was"
+                " carried forward — the filing marker was not (content diverged)")
 
 
     try:
