@@ -1893,3 +1893,1272 @@ def test_unexpected_capture_error_attributes_resolved_id(monkeypatch):
 
     assert len(seen) == 1, seen
     assert isinstance(seen[0], str) and seen[0].startswith("session_"), seen
+
+
+# ── #16274: unrelated saves must finish independently ──────────────────────
+
+
+async def _wait_async_event(event, label: str, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if event.is_set():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"{label} never observed")
+
+
+def _patch_close_events(monkeypatch, sids: set[str]) -> dict[str, threading.Event]:
+    """Record when each attempt reaches its close boundary (deterministic)."""
+    events = {sid: threading.Event() for sid in sids}
+    real = ha._CaptureAttempt._maybe_schedule_finalizer
+
+    def _wrapped(self):
+        real(self)
+        ev = events.get(self.session_id)
+        if ev is not None and self._closed:
+            ev.set()
+
+    monkeypatch.setattr(ha._CaptureAttempt, "_maybe_schedule_finalizer",
+                        _wrapped)
+    return events
+
+
+@pytest.mark.parametrize("order", ["a_then_b", "b_then_a"])
+@pytest.mark.parametrize("a_outcome", ["success", "failure"])
+def test_unrelated_save_recovers_before_cancelled_peer_write_releases(
+        client, monkeypatch, order, a_outcome):
+    """#16274 R1: A's parked final write must not block B's marker/retry.
+
+    Two admitted sessions reach real terminal writes. Their waiters are
+    cancelled in both orders; B's terminal write fails while A's stays parked.
+    B must write its own abandoned marker, release its key, retry once to a
+    real success and replay BEFORE A's write is released. A's same-session
+    retry stays a typed 409 until its own write settles.
+    """
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+    from tortoise.hosted_api import app
+
+    sid_a = f"s-16274-indep-a-{order}-{a_outcome}"
+    sid_b = f"s-16274-indep-b-{order}-{a_outcome}"
+    warm_id = f"s-16274-warm-{order}-{a_outcome}"
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _r: 30.0)
+
+    # Warm the disposable handler outside the barrier/timed part.
+    warm = client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": warm_id, "harness": "pi"})
+    assert warm.status_code == 200, warm.text[:300]
+    _drain_tails()
+    warm_row = _await_phase_gone(warm_id)
+    assert warm_row and warm_row[0][1] is True, warm_row
+
+    before_inflight = ha._CAPTURE_IN_FLIGHT
+    a_entered = threading.Event()
+    b_entered = threading.Event()
+    a_release = threading.Event()
+    b_release = threading.Event()
+    controls = {"fail_a": a_outcome == "failure", "fail_b": True}
+    marker_done = {"a": threading.Event(), "b": threading.Event()}
+    marker_calls = {"a": 0, "b": 0}
+    real_marker = ha._capture_abandoned_marker
+
+    def _count_marker(proj, session_id, lane):
+        try:
+            return real_marker(proj, session_id, lane)
+        finally:
+            if session_id == sid_a:
+                marker_calls["a"] += 1
+                marker_done["a"].set()
+            elif session_id == sid_b:
+                marker_calls["b"] += 1
+                marker_done["b"].set()
+
+    def _on_query(real_query, graph_self, statement, *args, **kwargs):
+        params = kwargs.get("params") or {}
+        sid = params.get("sid")
+        if "s.capture_ok=$ok" in statement:
+            if sid == sid_a:
+                a_entered.set()
+                assert a_release.wait(30.0), "test never released A write"
+                if controls["fail_a"]:
+                    controls["fail_a"] = False
+                    raise RuntimeError("simulated A terminal failure")
+            elif sid == sid_b:
+                b_entered.set()
+                assert b_release.wait(30.0), "test never released B write"
+                if controls["fail_b"]:
+                    controls["fail_b"] = False
+                    raise RuntimeError("simulated B terminal failure")
+        return real_query(graph_self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", _count_marker)
+    _patch_graph_query(monkeypatch, _on_query)
+    closed = _patch_close_events(monkeypatch, {sid_a, sid_b})
+    timings: dict[str, float] = {}
+
+    async def _run():
+        async with _verdict_async_client(app, base_url="http://test") as ac:
+            task_a = asyncio.create_task(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid_a,
+                "harness": "pi"}))
+            task_b = asyncio.create_task(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid_b,
+                "harness": "pi"}))
+            await _wait_async_event(a_entered, "A terminal write parked")
+            await _wait_async_event(b_entered, "B terminal write parked")
+            if order == "a_then_b":
+                task_a.cancel()
+                await _await_cancelled(task_a)
+                task_b.cancel()
+                await _await_cancelled(task_b)
+            else:
+                task_b.cancel()
+                await _await_cancelled(task_b)
+                task_a.cancel()
+                await _await_cancelled(task_a)
+            await _wait_async_event(closed[sid_a], "A close boundary")
+            await _wait_async_event(closed[sid_b], "B close boundary")
+
+            t_b_release = time.monotonic()
+            b_release.set()
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                if marker_done["b"].is_set() and not _key_held(sid_b):
+                    break
+                await asyncio.sleep(0.02)
+            timings["b_settle_to_marker"] = time.monotonic() - t_b_release
+            assert marker_done["b"].is_set(), (
+                f"{order}/{a_outcome}: B's marker did not run while A's write "
+                "was still parked")
+            assert not _key_held(sid_b), (
+                f"{order}/{a_outcome}: B's key stayed held behind A: "
+                f"{dict(ha._CAPTURE_SESSIONS)}")
+            assert marker_calls["b"] == 1, marker_calls
+            row_b = _session_row(sid_b)
+            assert row_b and row_b[0][1] is False and row_b[0][2] == "v2", (
+                order, a_outcome, row_b)
+            assert row_b[0][3] is None and row_b[0][4] is None, row_b
+
+            # A's write is still parked: its own retry must be refused.
+            a_retry = await asyncio.wait_for(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid_a,
+                "harness": "pi"}), timeout=10.0)
+            _assert_inflight_conflict(a_retry)
+            assert _key_held(sid_a), dict(ha._CAPTURE_SESSIONS)
+
+            # B retries once to a real new success and then replays, all while
+            # A's terminal write remains parked.
+            b_retry = await asyncio.wait_for(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid_b,
+                "harness": "pi"}), timeout=30.0)
+            assert b_retry.status_code == 200, b_retry.text[:300]
+            assert b_retry.json().get("extraction_mode") != "replayed", (
+                b_retry.json())
+            assert b_retry.json().get("extracted", 0) >= 1, b_retry.json()
+            b_replay = await asyncio.wait_for(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid_b,
+                "harness": "pi"}), timeout=30.0)
+            assert b_replay.status_code == 200, b_replay.text[:300]
+            assert b_replay.json().get("extraction_mode") == "replayed", (
+                b_replay.json())
+            row_b2 = _await_phase_gone(sid_b)
+            assert row_b2 and row_b2[0][1] is True and row_b2[0][3] is None, (
+                order, a_outcome, row_b2)
+
+            # Now release A and record recovery from the actual release.
+            t_a_release = time.monotonic()
+            a_release.set()
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline and _key_held(sid_a):
+                await asyncio.sleep(0.02)
+            timings["a_release_to_ready"] = time.monotonic() - t_a_release
+            assert not _key_held(sid_a), dict(ha._CAPTURE_SESSIONS)
+
+            if a_outcome == "success":
+                assert marker_calls["a"] == 0, marker_calls
+                row_a = _await_phase_gone(sid_a)
+                assert row_a and row_a[0][1] is True, row_a
+                assert row_a[0][2] == "v2", row_a
+                assert row_a[0][3] is None and row_a[0][4] is None, row_a
+                a_replay = await asyncio.wait_for(ac.post(
+                    "/v1/sessions", json={
+                        "conversation": _CONV, "session_id": sid_a,
+                        "harness": "pi"}), timeout=30.0)
+                assert a_replay.status_code == 200, a_replay.text[:300]
+                assert a_replay.json().get("extraction_mode") == "replayed", (
+                    a_replay.json())
+                row_a2 = _await_phase_gone(sid_a)
+                assert row_a2 and row_a2[0][1] is True, row_a2
+            else:
+                deadline = time.monotonic() + 15.0
+                while time.monotonic() < deadline and not marker_done[
+                        "a"].is_set():
+                    await asyncio.sleep(0.02)
+                assert marker_done["a"].is_set(), (order, a_outcome)
+                assert marker_calls["a"] == 1, marker_calls
+                row_a = _await_phase_gone(sid_a)
+                assert row_a and row_a[0][1] is False, row_a
+                assert row_a[0][2] == "v2", row_a
+                assert row_a[0][3] is None and row_a[0][4] is None, row_a
+                a_retry_ok = await asyncio.wait_for(ac.post(
+                    "/v1/sessions", json={
+                        "conversation": _CONV, "session_id": sid_a,
+                        "harness": "pi"}), timeout=30.0)
+                assert a_retry_ok.status_code == 200, a_retry_ok.text[:300]
+                assert a_retry_ok.json().get("extraction_mode") != "replayed", (
+                    a_retry_ok.json())
+                assert a_retry_ok.json().get("extracted", 0) >= 1, (
+                    a_retry_ok.json())
+                a_replay = await asyncio.wait_for(ac.post(
+                    "/v1/sessions", json={
+                        "conversation": _CONV, "session_id": sid_a,
+                        "harness": "pi"}), timeout=30.0)
+                assert a_replay.status_code == 200, a_replay.text[:300]
+                assert a_replay.json().get("extraction_mode") == "replayed", (
+                    a_replay.json())
+                row_a2 = _await_phase_gone(sid_a)
+                assert row_a2 and row_a2[0][1] is True, row_a2
+        return timings
+
+    try:
+        result = asyncio.run(_run())
+    finally:
+        a_release.set()
+        b_release.set()
+        _drain_tails()
+    print(
+        f"TIMING order={order} a_outcome={a_outcome} "
+        f"b_settle_to_marker_ms={result['b_settle_to_marker'] * 1000:.1f} "
+        f"a_release_to_ready_ms={result['a_release_to_ready'] * 1000:.1f}",
+        flush=True)
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and (
+            ha._CAPTURE_SESSIONS or before_inflight != ha._CAPTURE_IN_FLIGHT):
+        time.sleep(0.02)
+    assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
+    assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
+        before_inflight, ha._CAPTURE_IN_FLIGHT)
+
+
+def test_live_peer_write_does_not_block_unrelated_save_recovery(
+        client, monkeypatch):
+    """#16274 R1 live control: A keeps running while B cancels/retries."""
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+    from tortoise.hosted_api import app
+
+    sid_a = "s-16274-live-a"
+    sid_b = "s-16274-live-b"
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _r: 30.0)
+    warm = client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "s-16274-live-warm",
+        "harness": "pi"})
+    assert warm.status_code == 200, warm.text[:300]
+    _drain_tails()
+    before_inflight = ha._CAPTURE_IN_FLIGHT
+
+    a_entered = threading.Event()
+    b_entered = threading.Event()
+    a_release = threading.Event()
+    b_release = threading.Event()
+    controls = {"fail_b": True}
+    b_marker = threading.Event()
+    real_marker = ha._capture_abandoned_marker
+
+    def _count_marker(proj, session_id, lane):
+        try:
+            return real_marker(proj, session_id, lane)
+        finally:
+            if session_id == sid_b:
+                b_marker.set()
+
+    def _on_query(real_query, graph_self, statement, *args, **kwargs):
+        params = kwargs.get("params") or {}
+        sid = params.get("sid")
+        if "s.capture_ok=$ok" in statement:
+            if sid == sid_a:
+                a_entered.set()
+                assert a_release.wait(30.0), "test never released A write"
+            elif sid == sid_b:
+                b_entered.set()
+                assert b_release.wait(30.0), "test never released B write"
+                if controls["fail_b"]:
+                    controls["fail_b"] = False
+                    raise RuntimeError("simulated B terminal failure")
+        return real_query(graph_self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", _count_marker)
+    _patch_graph_query(monkeypatch, _on_query)
+    closed = _patch_close_events(monkeypatch, {sid_b})
+
+    async def _run():
+        async with _verdict_async_client(app, base_url="http://test") as ac:
+            task_a = asyncio.create_task(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid_a,
+                "harness": "pi"}))
+            task_b = asyncio.create_task(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid_b,
+                "harness": "pi"}))
+            await _wait_async_event(a_entered, "live A write parked")
+            await _wait_async_event(b_entered, "B write parked")
+            task_b.cancel()
+            await _await_cancelled(task_b)
+            await _wait_async_event(closed[sid_b], "B close boundary")
+            b_release.set()
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                if b_marker.is_set() and not _key_held(sid_b):
+                    break
+                await asyncio.sleep(0.02)
+            assert b_marker.is_set(), "B marker blocked behind live A"
+            assert not _key_held(sid_b), dict(ha._CAPTURE_SESSIONS)
+            b_retry = await asyncio.wait_for(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid_b,
+                "harness": "pi"}), timeout=30.0)
+            assert b_retry.status_code == 200, b_retry.text[:300]
+            assert b_retry.json().get("extraction_mode") != "replayed", (
+                b_retry.json())
+            b_replay = await asyncio.wait_for(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid_b,
+                "harness": "pi"}), timeout=30.0)
+            assert b_replay.status_code == 200, b_replay.text[:300]
+            assert b_replay.json().get("extraction_mode") == "replayed", (
+                b_replay.json())
+            # A is still live and parked; release it to finish normally.
+            a_release.set()
+            resp_a = await asyncio.wait_for(task_a, timeout=30.0)
+            assert resp_a.status_code == 200, resp_a.text[:300]
+            row_a = _await_phase_gone(sid_a)
+            assert row_a and row_a[0][1] is True, row_a
+            a_replay = await asyncio.wait_for(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid_a,
+                "harness": "pi"}), timeout=30.0)
+            assert a_replay.status_code == 200, a_replay.text[:300]
+            assert a_replay.json().get("extraction_mode") == "replayed", (
+                a_replay.json())
+
+    try:
+        asyncio.run(_run())
+    finally:
+        a_release.set()
+        b_release.set()
+        _drain_tails()
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and (
+            ha._CAPTURE_SESSIONS or before_inflight != ha._CAPTURE_IN_FLIGHT):
+        time.sleep(0.02)
+    assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
+    assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
+        before_inflight, ha._CAPTURE_IN_FLIGHT)
+
+
+def _mcp_capture_call(session_id: str, conversation=None,
+                      harness: str = "pi") -> dict:
+    """Call the real shared MCP capture tool from this (separate) thread."""
+    from tortoise.mcp_auth import (
+        _current_graph_id,
+        _current_graph_namespace,
+        _current_legacy_full_access,
+        _current_org_id,
+        _current_org_limits,
+        _current_scopes,
+    )
+    from tortoise.mcp_server import tortoise_session_capture
+
+    ctx_vars = [_current_org_id, _current_org_limits, _current_graph_id,
+                _current_graph_namespace, _current_scopes,
+                _current_legacy_full_access]
+    values = [TEST_ORG_ID, {"max_points": 100000, "max_sessions": None},
+              None, None, ["graphs:read", "graphs:write"], False]
+    toks = [v.set(val) for v, val in zip(ctx_vars, values, strict=True)]
+    try:
+        return tortoise_session_capture(
+            conversation=_CONV if conversation is None else conversation,
+            harness=harness, session_id=session_id)
+    finally:
+        for var, tok in zip(ctx_vars, toks, strict=True):
+            var.reset(tok)
+
+
+def _mcp_capture_in_thread(session_id: str, timeout: float = 60.0) -> dict:
+    out: dict = {}
+    def _target() -> None:
+        try:
+            out["result"] = _mcp_capture_call(session_id)
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            out["exc"] = repr(exc)
+    thread = threading.Thread(target=_target)
+    thread.start()
+    thread.join(timeout)
+    assert not thread.is_alive(), "MCP capture did not return"
+    assert "exc" not in out, out
+    return out["result"]
+
+
+def _assert_mcp_inflight_conflict(result: dict) -> None:
+    assert result.get("status") == 409, result
+    assert result.get("error_code") == ha._CAPTURE_SESSION_IN_FLIGHT_CODE, result
+    assert result.get("retry_after") == (
+        ha._CAPTURE_SESSION_IN_FLIGHT_RETRY_AFTER_S), result
+    assert result.get("error"), result
+
+
+@pytest.mark.parametrize("mode", ["inline", "deferred"])
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_same_session_retry_refused_at_status_cleanup_boundaries(
+        client, monkeypatch, mode, outcome):
+    """#16274 R2: pause after the last status hold and during the marker.
+
+    The attempt closes with the terminal write still pending, so a transition
+    hold must keep the session key across the last status settlement and the
+    real cleanup future. Typed 409 and the durable row are checked at both
+    boundaries, then the outcome's replay or retry/replay is verified.
+    """
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+    from tortoise.hosted_api import app
+
+    sid = f"s-16274-boundary-{mode}-{outcome}"
+    warm_id = f"s-16274-boundary-warm-{mode}-{outcome}"
+    if mode == "deferred":
+        _force_ack(monkeypatch)
+    else:
+        monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _r: 30.0)
+    warm = client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": warm_id, "harness": "pi"})
+    assert warm.status_code == 200, warm.text[:300]
+    _drain_tails()
+    warm_row = _await_phase_gone(warm_id)
+    assert warm_row and warm_row[0][1] is True, warm_row
+
+    before_inflight = ha._CAPTURE_IN_FLIGHT
+    term_entered = threading.Event()
+    term_release = threading.Event()
+    marker_entered = threading.Event()
+    marker_release = threading.Event()
+    marker_done = threading.Event()
+    boundary_armed = threading.Event()
+    boundary_entered = threading.Event()
+    boundary_release = threading.Event()
+    boundary_state = {"done": False}
+    boundary_lock = threading.Lock()
+    marker_calls: list[str] = []
+    controls = {"fail": outcome == "failure"}
+    real_marker = ha._capture_abandoned_marker
+    real_cleanup_finished = ha._CaptureSlot._cleanup_finished
+
+    def _parked_cleanup_finished(slot_self, _fut=None):
+        real_cleanup_finished(slot_self, _fut)
+        key = getattr(slot_self, "_session_key", None) or ""
+        if key.endswith(":" + sid) and boundary_armed.is_set():
+            with boundary_lock:
+                take = not boundary_state["done"]
+                if take:
+                    boundary_state["done"] = True
+            if take:
+                boundary_entered.set()
+                assert boundary_release.wait(30.0), (
+                    "test never released the status->cleanup boundary")
+
+    def _parked_marker(proj, session_id, lane):
+        if session_id == sid:
+            marker_entered.set()
+            assert marker_release.wait(30.0), "test never released marker"
+            result = real_marker(proj, session_id, lane)
+            marker_calls.append(session_id)
+            marker_done.set()
+            return result
+        return real_marker(proj, session_id, lane)
+
+    def _on_query(real_query, graph_self, statement, *args, **kwargs):
+        params = kwargs.get("params") or {}
+        if ("s.capture_ok=$ok" in statement
+                and params.get("sid") == sid):
+            term_entered.set()
+            assert term_release.wait(30.0), "test never released terminal"
+            if controls["fail"]:
+                controls["fail"] = False
+                raise RuntimeError("simulated terminal failure")
+        return real_query(graph_self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(ha._CaptureSlot, "_cleanup_finished",
+                        _parked_cleanup_finished)
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", _parked_marker)
+    _patch_graph_query(monkeypatch, _on_query)
+    closed = _patch_close_events(monkeypatch, {sid})
+
+    async def _run():
+        async with _verdict_async_client(app, base_url="http://test") as ac:
+            if mode == "inline":
+                task = asyncio.create_task(ac.post("/v1/sessions", json={
+                    "conversation": _CONV, "session_id": sid,
+                    "harness": "pi"}))
+                await _wait_async_event(term_entered, "terminal parked")
+                task.cancel()
+                await _await_cancelled(task)
+                await _wait_async_event(closed[sid], "attempt close")
+            else:
+                resp = await asyncio.wait_for(ac.post(
+                    "/v1/sessions", json={
+                        "conversation": _CONV, "session_id": sid,
+                        "harness": "pi"}), timeout=15.0)
+                assert resp.status_code == 200, resp.text[:300]
+                await _wait_async_event(term_entered, "terminal parked")
+                active = [t for t in list(ha._CAPTURE_TAIL_TASKS)
+                          if not t.done()]
+                assert active, "no active deferred tail to cancel"
+                for tail in active:
+                    tail.cancel()
+                await _wait_async_event(closed[sid], "attempt close")
+
+            boundary_armed.set()
+            term_release.set()
+            await _wait_async_event(
+                boundary_entered, "post-status pre-cleanup boundary")
+            boundary_armed.clear()
+            assert _key_held(sid), (
+                f"{mode}/{outcome}: key released after last status hold fell "
+                f"before cleanup: {dict(ha._CAPTURE_SESSIONS)}")
+            retry = await asyncio.wait_for(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid,
+                "harness": "pi"}), timeout=10.0)
+            _assert_inflight_conflict(retry)
+            row = _session_row(sid)
+            if outcome == "failure":
+                assert row and row[0][1] is not True, row
+                assert row[0][3] is not None, row
+            else:
+                assert row and row[0][1] is True, row
+                assert row[0][3] is None and row[0][4] is None, row
+
+            boundary_release.set()
+            if outcome == "failure":
+                await _wait_async_event(marker_entered, "marker parked")
+                assert _key_held(sid), dict(ha._CAPTURE_SESSIONS)
+                mid_retry = await asyncio.wait_for(ac.post(
+                    "/v1/sessions", json={
+                        "conversation": _CONV, "session_id": sid,
+                        "harness": "pi"}), timeout=10.0)
+                _assert_inflight_conflict(mid_retry)
+                mid_row = _session_row(sid)
+                assert mid_row and mid_row[0][1] is not True, mid_row
+                assert mid_row[0][3] is not None, mid_row
+                marker_release.set()
+                await _wait_async_event(marker_done, "marker done")
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline and _key_held(sid):
+                    await asyncio.sleep(0.02)
+                assert not _key_held(sid), dict(ha._CAPTURE_SESSIONS)
+                assert marker_calls == [sid], marker_calls
+                done_row = _await_phase_gone(sid)
+                assert done_row and done_row[0][1] is False, done_row
+                assert done_row[0][2] == "v2", done_row
+                assert done_row[0][3] is None and done_row[0][4] is None, (
+                    done_row)
+                retry_ok = await asyncio.wait_for(ac.post(
+                    "/v1/sessions", json={
+                        "conversation": _CONV, "session_id": sid,
+                        "harness": "pi"}), timeout=30.0)
+                assert retry_ok.status_code == 200, retry_ok.text[:300]
+                if mode == "inline":
+                    assert retry_ok.json().get("extraction_mode") != (
+                        "replayed"), retry_ok.json()
+                    assert retry_ok.json().get("extracted", 0) >= 1, (
+                        retry_ok.json())
+                deadline = time.monotonic() + 30.0
+                while time.monotonic() < deadline:
+                    row_now = _session_row(sid)
+                    if (row_now and row_now[0][1] is True
+                            and row_now[0][3] is None
+                            and not _key_held(sid)):
+                        break
+                    await asyncio.sleep(0.02)
+                assert row_now and row_now[0][1] is True, row_now
+                assert _non_turn_points(sid) >= 1, _non_turn_points(sid)
+                replay = await asyncio.wait_for(ac.post(
+                    "/v1/sessions", json={
+                        "conversation": _CONV, "session_id": sid,
+                        "harness": "pi"}), timeout=30.0)
+                assert replay.status_code == 200, replay.text[:300]
+                assert replay.json().get("extraction_mode") == "replayed", (
+                    replay.json())
+            else:
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline and _key_held(sid):
+                    await asyncio.sleep(0.02)
+                assert not _key_held(sid), dict(ha._CAPTURE_SESSIONS)
+                assert not marker_entered.is_set(), marker_calls
+                assert marker_calls == [], marker_calls
+                done_row = _await_phase_gone(sid)
+                assert done_row and done_row[0][1] is True, done_row
+                assert done_row[0][3] is None and done_row[0][4] is None, (
+                    done_row)
+                replay = await asyncio.wait_for(ac.post(
+                    "/v1/sessions", json={
+                        "conversation": _CONV, "session_id": sid,
+                        "harness": "pi"}), timeout=30.0)
+                assert replay.status_code == 200, replay.text[:300]
+                assert replay.json().get("extraction_mode") == "replayed", (
+                    replay.json())
+            final_row = _await_phase_gone(sid)
+            assert final_row and final_row[0][1] is True, final_row
+
+    try:
+        asyncio.run(_run())
+    finally:
+        boundary_armed.clear()
+        boundary_release.set()
+        term_release.set()
+        marker_release.set()
+        _drain_tails()
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and (
+            ha._CAPTURE_SESSIONS or before_inflight != ha._CAPTURE_IN_FLIGHT):
+        time.sleep(0.02)
+    assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
+    assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
+        before_inflight, ha._CAPTURE_IN_FLIGHT)
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_mcp_same_session_refused_at_boundary_and_replays_or_recovers(
+        client, monkeypatch, outcome):
+    """#16274 R2/R3: real MCP retry from another thread at the boundary.
+
+    While the REST attempt's terminal status has settled and cleanup has not
+    run, the shared MCP caller gets the same typed 409 semantics. After
+    release, MCP completes the session: a successful save replays and a failed
+    one recovers.
+    """
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+    from tortoise.hosted_api import app
+
+    sid = f"s-16274-mcp-boundary-{outcome}"
+    warm_id = f"s-16274-mcp-boundary-warm-{outcome}"
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _r: 30.0)
+    warm = client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": warm_id, "harness": "pi"})
+    assert warm.status_code == 200, warm.text[:300]
+    _drain_tails()
+    warm_row = _await_phase_gone(warm_id)
+    assert warm_row and warm_row[0][1] is True, warm_row
+
+    before_inflight = ha._CAPTURE_IN_FLIGHT
+    term_entered = threading.Event()
+    term_release = threading.Event()
+    marker_done = threading.Event()
+    boundary_armed = threading.Event()
+    boundary_entered = threading.Event()
+    boundary_release = threading.Event()
+    boundary_state = {"done": False}
+    boundary_lock = threading.Lock()
+    controls = {"fail": outcome == "failure"}
+    real_marker = ha._capture_abandoned_marker
+    real_cleanup_finished = ha._CaptureSlot._cleanup_finished
+
+    def _parked_cleanup_finished(slot_self, _fut=None):
+        real_cleanup_finished(slot_self, _fut)
+        key = getattr(slot_self, "_session_key", None) or ""
+        if key.endswith(":" + sid) and boundary_armed.is_set():
+            with boundary_lock:
+                take = not boundary_state["done"]
+                if take:
+                    boundary_state["done"] = True
+            if take:
+                boundary_entered.set()
+                assert boundary_release.wait(30.0), (
+                    "test never released the status->cleanup boundary")
+
+    def _counting_marker(proj, session_id, lane):
+        result = real_marker(proj, session_id, lane)
+        if session_id == sid:
+            marker_done.set()
+        return result
+
+    def _on_query(real_query, graph_self, statement, *args, **kwargs):
+        params = kwargs.get("params") or {}
+        if ("s.capture_ok=$ok" in statement
+                and params.get("sid") == sid):
+            term_entered.set()
+            assert term_release.wait(30.0), "test never released terminal"
+            if controls["fail"]:
+                controls["fail"] = False
+                raise RuntimeError("simulated terminal failure")
+        return real_query(graph_self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(ha._CaptureSlot, "_cleanup_finished",
+                        _parked_cleanup_finished)
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", _counting_marker)
+    _patch_graph_query(monkeypatch, _on_query)
+    closed = _patch_close_events(monkeypatch, {sid})
+
+    async def _run():
+        async with _verdict_async_client(app, base_url="http://test") as ac:
+            task = asyncio.create_task(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid,
+                "harness": "pi"}))
+            await _wait_async_event(term_entered, "terminal parked")
+            task.cancel()
+            await _await_cancelled(task)
+            await _wait_async_event(closed[sid], "attempt close")
+            boundary_armed.set()
+            term_release.set()
+            await _wait_async_event(
+                boundary_entered, "post-status pre-cleanup boundary")
+            boundary_armed.clear()
+            assert _key_held(sid), dict(ha._CAPTURE_SESSIONS)
+            mcp_retry = await asyncio.to_thread(_mcp_capture_call, sid)
+            _assert_mcp_inflight_conflict(mcp_retry)
+            row = _session_row(sid)
+            if outcome == "failure":
+                assert row and row[0][1] is not True and row[0][3] is not None, (
+                    row)
+            else:
+                assert row and row[0][1] is True and row[0][3] is None, row
+            boundary_release.set()
+            if outcome == "failure":
+                await _wait_async_event(marker_done, "marker done")
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and _key_held(sid):
+                await asyncio.sleep(0.02)
+            assert not _key_held(sid), dict(ha._CAPTURE_SESSIONS)
+            mcp_after = await asyncio.to_thread(_mcp_capture_call, sid)
+            assert not mcp_after.get("error"), mcp_after
+            if outcome == "failure":
+                assert mcp_after.get("extraction_mode") != "replayed", mcp_after
+                assert mcp_after.get("extracted", 0) >= 1, mcp_after
+                recover_row = _await_phase_gone(sid)
+                assert recover_row and recover_row[0][1] is True, recover_row
+                mcp_replay = await asyncio.to_thread(_mcp_capture_call, sid)
+                assert not mcp_replay.get("error"), mcp_replay
+                assert mcp_replay.get("extraction_mode") == "replayed", (
+                    mcp_replay)
+            else:
+                assert mcp_after.get("extraction_mode") == "replayed", (
+                    mcp_after)
+            final_row = _await_phase_gone(sid)
+            assert final_row and final_row[0][1] is True, final_row
+
+    try:
+        asyncio.run(_run())
+    finally:
+        boundary_armed.clear()
+        boundary_release.set()
+        term_release.set()
+        _drain_tails()
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and (
+            ha._CAPTURE_SESSIONS or before_inflight != ha._CAPTURE_IN_FLIGHT):
+        time.sleep(0.02)
+    assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
+    assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
+        before_inflight, ha._CAPTURE_IN_FLIGHT)
+
+
+def test_attempt_cleanup_waits_for_all_statuses_and_preserves_context(
+        monkeypatch):
+    """#16274 R3: settle either side of close, out of order, and keep context.
+
+    Uses real concurrent futures and a disposable ContextVar. Status futures
+    complete from a callback context distinct from the request context; the
+    cleanup must run once, only after every pending status settled, under the
+    original request context, and a duplicate close must not duplicate it.
+    """
+    import contextvars
+    from concurrent.futures import Future
+
+    ctx = contextvars.ContextVar("t16274_context", default="unset")
+    controlled: list[Future] = []
+    marker_submits: list[object] = []
+    effects: list[tuple] = []
+    real_submit = ha._submit_off_loop
+
+    def _submit(executor, fn, /, *args, **kwargs):
+        if executor is ha._CAPTURE_EXECUTOR and controlled:
+            return controlled.pop(0)
+        if executor is ha._CAPTURE_MARKER_EXECUTOR:
+            marker_submits.append(fn)
+        return real_submit(executor, fn, *args, **kwargs)
+
+    monkeypatch.setattr(ha, "_submit_off_loop", _submit)
+    monkeypatch.setattr(
+        ha, "_capture_abandoned_marker",
+        lambda proj, sid, lane: effects.append(
+            ("abandon", ctx.get(), sid, lane)))
+    monkeypatch.setattr(
+        ha, "_clear_capture_phase",
+        lambda proj, sid: effects.append(("clear", ctx.get(), sid)))
+
+    def _wait_done(attempt, timeout: float = 10.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if attempt.done():
+                return
+            time.sleep(0.01)
+        raise AssertionError(f"attempt {attempt.session_id} never completed")
+
+    loop = asyncio.new_event_loop()
+    token = ctx.set("original")
+    try:
+        # (A) status already finished BEFORE close; duplicate close.
+        f0 = Future()
+        f0.set_result(None)
+        controlled.append(f0)
+        a0 = ha._CaptureAttempt(
+            None, None, object(), "s-ctx-before-close",
+            {"attempted": True, "lane": "v2"})
+        a0.mark_cancelled()
+        a0.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
+        a0.finish_inline()
+        a0.finish_inline()
+        _wait_done(a0)
+        assert effects == [("abandon", "original", "s-ctx-before-close",
+                            "v2")], effects
+        effects.clear()
+
+        # (B) two outstanding statuses settling out of order AFTER close,
+        # one exception; callback context is a distinct synthetic context.
+        synthetic = contextvars.copy_context()
+        synthetic.run(ctx.set, "synthetic-worker")
+        f1, f2 = Future(), Future()
+        f3, f4 = Future(), Future()
+        f5 = Future()
+        controlled.extend([f1, f2, f3, f4, f5])
+        marker_before = len(marker_submits)
+        a1 = ha._CaptureAttempt(
+            loop, None, object(), "s-ctx-two",
+            {"attempted": True, "lane": "v2"})
+        a1.mark_cancelled()
+        a1.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
+        a1.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
+        a1.finish_inline()
+        a1.finish_inline()
+        assert not a1.done(), "attempt must stay visible across transition"
+        assert a1 in ha._capture_pending_for_loop(loop)
+        assert effects == [] and len(marker_submits) == marker_before
+        synthetic.run(f2.set_exception, RuntimeError("status failed"))
+        assert effects == [] and not a1.done(), (
+            "cleanup ran before the other status future settled")
+        assert len(marker_submits) == marker_before, (
+            "cleanup was submitted before every status future settled")
+        synthetic.run(f1.set_result, None)
+        _wait_done(a1)
+        assert effects == [("abandon", "original", "s-ctx-two", "v2")], effects
+        assert a1 not in ha._capture_pending_for_loop(loop)
+        effects.clear()
+
+        # (C) a cancelled status future completed after close.
+        a2 = ha._CaptureAttempt(
+            None, None, object(), "s-ctx-cancel",
+            {"attempted": True, "lane": "v2"})
+        a2.mark_cancelled()
+        a2.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
+        a2.finish_inline()
+        synthetic.run(f3.cancel)
+        _wait_done(a2)
+        assert effects == [("abandon", "original", "s-ctx-cancel", "v2")], (
+            effects)
+        effects.clear()
+
+        # (D) exception status on a non-cancelled attempt -> phase clear.
+        a3 = ha._CaptureAttempt(
+            None, None, object(), "s-ctx-clear",
+            {"attempted": True, "lane": "v2"})
+        a3.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
+        a3.finish_inline()
+        synthetic.run(f4.set_exception, RuntimeError("status failed"))
+        _wait_done(a3)
+        assert effects == [("clear", "original", "s-ctx-clear")], effects
+        effects.clear()
+
+        # (E) a terminal success still goes through the marker executor and
+        # must never produce a marker.
+        submits_before = len(marker_submits)
+        a4 = ha._CaptureAttempt(
+            None, None, object(), "s-ctx-success",
+            {"attempted": True, "lane": "v2"})
+        a4.mark_cancelled()
+        a4.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
+        a4.finish_inline()
+        a4.mark_finalized()
+        synthetic.run(f5.set_result, None)
+        _wait_done(a4)
+        assert effects == [], effects
+        assert len(marker_submits) == submits_before + 1
+    finally:
+        ctx.reset(token)
+        loop.close()
+
+
+def test_immediately_finished_finalizer_keeps_attempt_visible_through_transition(
+        monkeypatch):
+    """#16274 R4: an immediately-done finalizer must not unregister the attempt
+    before slot completion and the transition-hold release have run."""
+    from concurrent.futures import Future
+
+    loop = asyncio.new_event_loop()
+    before_inflight = ha._CAPTURE_IN_FLIGHT
+    controlled: list[Future] = []
+    marker_done = {"v": False}
+    real_submit = ha._submit_off_loop
+
+    def _submit(executor, fn, /, *args, **kwargs):
+        if executor is ha._CAPTURE_EXECUTOR and controlled:
+            return controlled.pop(0)
+        if executor is ha._CAPTURE_MARKER_EXECUTOR and marker_done["v"]:
+            done = Future()
+            done.set_result(None)
+            return done
+        return real_submit(executor, fn, *args, **kwargs)
+
+    monkeypatch.setattr(ha, "_submit_off_loop", _submit)
+    monkeypatch.setattr(ha, "_capture_abandoned_marker",
+                        lambda proj, sid, lane: None)
+    monkeypatch.setattr(ha, "_clear_capture_phase",
+                        lambda proj, sid: None)
+
+    def _wait_done(attempt, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if attempt.done():
+                return
+            time.sleep(0.01)
+        raise AssertionError("attempt never completed")
+
+    key_ready = f"t16274-immediate-ready-{time.monotonic_ns()}"
+    key_def = f"t16274-immediate-deferred-{time.monotonic_ns()}"
+    slot_ready = ha._reserve_capture_slot(key_ready)
+    slot_def = ha._reserve_capture_slot(key_def)
+    ready_holder: dict = {}
+    ready_obs: list[tuple] = []
+    def_holder: dict = {}
+    def_obs: list[tuple] = []
+    real_complete_tail = ha._CaptureSlot.complete_tail
+    real_release_hold = ha._CaptureSlot.release_hold
+
+    def _recording_complete_tail(slot_self, *args, **kwargs):
+        if slot_self is slot_ready:
+            attempt = ready_holder["a"]
+            ready_obs.append((attempt.done(),
+                              attempt in ha._capture_pending_for_loop(loop)))
+        return real_complete_tail(slot_self, *args, **kwargs)
+
+    def _recording_release_hold(slot_self, *args, **kwargs):
+        if slot_self is slot_def:
+            attempt = def_holder["a"]
+            def_obs.append((attempt.done(),
+                            attempt in ha._capture_pending_for_loop(loop),
+                            key_def in ha._CAPTURE_SESSIONS))
+        return real_release_hold(slot_self, *args, **kwargs)
+
+    monkeypatch.setattr(ha._CaptureSlot, "complete_tail",
+                        _recording_complete_tail)
+    monkeypatch.setattr(ha._CaptureSlot, "release_hold",
+                        _recording_release_hold)
+    f = Future()
+    controlled.append(f)
+    try:
+        # (A) ready-to-submit close, already-finished finalizer future.
+        marker_done["v"] = True
+        a_ready = ha._CaptureAttempt(
+            loop, slot_ready, object(), "s-immediate-ready",
+            {"attempted": True, "lane": "v2"})
+        ready_holder["a"] = a_ready
+        a_ready.mark_cancelled()
+        a_ready.finish_inline()
+        slot_ready.release()
+        _wait_done(a_ready)
+        assert ready_obs and ready_obs[0] == (False, True), ready_obs
+        assert a_ready.done()
+        assert a_ready not in ha._capture_pending_for_loop(loop)
+        assert key_ready not in ha._CAPTURE_SESSIONS
+
+        # (B) deferred close: transition hold keeps the key and attempt visible
+        # until the immediately-finished finalizer callback is registered.
+        a_def = ha._CaptureAttempt(
+            loop, slot_def, object(), "s-immediate-deferred",
+            {"attempted": True, "lane": "v2"})
+        def_holder["a"] = a_def
+        a_def.mark_cancelled()
+        a_def.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
+        a_def.finish_inline()
+        slot_def.release()
+        assert not a_def.done()
+        assert a_def in ha._capture_pending_for_loop(loop)
+        assert key_def in ha._CAPTURE_SESSIONS
+        f.set_result(None)
+        _wait_done(a_def)
+        assert def_obs, def_obs
+        assert all(not done and pending for done, pending, _held in def_obs), (
+            def_obs)
+        assert def_obs[-1][2] is True, (
+            "the key dropped before the transition hold was released")
+        assert a_def.done()
+        assert a_def not in ha._capture_pending_for_loop(loop)
+        assert key_def not in ha._CAPTURE_SESSIONS
+    finally:
+        if not f.done():
+            f.set_result(None)
+        slot_ready.release()
+        slot_def.release()
+        loop.close()
+    assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
+        before_inflight, ha._CAPTURE_IN_FLIGHT)
+
+
+def test_deferred_cleanup_after_private_loop_closed_and_submit_failure(
+        monkeypatch, caplog):
+    """#16274 R4: a closed private loop neither strands nor hides cleanup."""
+    from concurrent.futures import Future
+
+    controlled: list[Future] = []
+    fail_marker = {"v": False}
+    effects: list[tuple] = []
+    real_submit = ha._submit_off_loop
+
+    def _submit(executor, fn, /, *args, **kwargs):
+        if executor is ha._CAPTURE_EXECUTOR and controlled:
+            return controlled.pop(0)
+        if executor is ha._CAPTURE_MARKER_EXECUTOR and fail_marker["v"]:
+            raise RuntimeError("marker pool shut down (simulated)")
+        return real_submit(executor, fn, *args, **kwargs)
+
+    monkeypatch.setattr(ha, "_submit_off_loop", _submit)
+    monkeypatch.setattr(
+        ha, "_capture_abandoned_marker",
+        lambda proj, sid, lane: effects.append(("abandon", sid, lane)))
+    monkeypatch.setattr(
+        ha, "_clear_capture_phase",
+        lambda proj, sid: effects.append(("clear", sid)))
+
+    def _wait_done(attempt, timeout: float = 10.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if attempt.done():
+                return
+            time.sleep(0.01)
+        raise AssertionError("attempt never completed")
+
+    f1 = Future()
+    controlled.append(f1)
+    made: dict = {}
+
+    async def _make_ok():
+        attempt = ha._CaptureAttempt(
+            asyncio.get_running_loop(), None, object(), "s-loop-closed",
+            {"attempted": True, "lane": "v2"})
+        made["ok"] = attempt
+        attempt.mark_cancelled()
+        attempt.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
+        attempt.finish_inline()
+
+    asyncio.run(_make_ok())
+    attempt = made["ok"]
+    assert attempt.loop.is_closed()
+    f1.set_exception(RuntimeError("status writer failed after loop close"))
+    _wait_done(attempt)
+    assert effects == [("abandon", "s-loop-closed", "v2")], effects
+
+    fail_marker["v"] = True
+    f2 = Future()
+    controlled.append(f2)
+
+    async def _make_fail():
+        attempt = ha._CaptureAttempt(
+            asyncio.get_running_loop(), None, object(), "s-loop-closed-fail",
+            {"attempted": True, "lane": "v2"})
+        made["fail"] = attempt
+        attempt.mark_cancelled()
+        attempt.submit_status(ha._CAPTURE_EXECUTOR, lambda: None)
+        attempt.finish_inline()
+
+    asyncio.run(_make_fail())
+    attempt2 = made["fail"]
+    assert attempt2.loop.is_closed()
+    with caplog.at_level("ERROR", logger="tortoise.hosted_api"):
+        f2.set_result(None)
+        _wait_done(attempt2)
+    assert any(r.levelname == "ERROR" and r.name == "tortoise.hosted_api"
+               for r in caplog.records), [r.message for r in caplog.records]
+    assert attempt2.done()
+    assert all(sid != "s-loop-closed-fail" for _, sid, *_ in effects), effects
+
+
+def test_mcp_inline_completion_and_cancelled_private_loop_recovery(
+        client, monkeypatch):
+    """#16274 R4: shared MCP inline completion and cancelled private-loop exit."""
+    from tortoise.hosted_api import app  # noqa: F401 - fixture installs app
+
+    warm = client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": "s-16274-mcp-inline-warm",
+        "harness": "pi"})
+    assert warm.status_code == 200, warm.text[:300]
+    _drain_tails()
+    before_inflight = ha._CAPTURE_IN_FLIGHT
+
+    # A completed MCP inline attempt (no request, private loop closed on return).
+    sid_ok = "s-16274-mcp-inline-ok"
+    ok_result = _mcp_capture_in_thread(sid_ok)
+    assert not ok_result.get("error"), ok_result
+    assert ok_result.get("session_id") == sid_ok, ok_result
+    assert ok_result.get("extraction_mode") != "replayed", ok_result
+    row = _await_phase_gone(sid_ok)
+    assert row and row[0][1] is True and row[0][3] is None, row
+    replay = _mcp_capture_in_thread(sid_ok)
+    assert not replay.get("error"), replay
+    assert replay.get("extraction_mode") == "replayed", replay
+
+    # A cancelled inline attempt whose private loop closes before its parked
+    # terminal status write settles: cleanup must still land and recover.
+    from tests.test_hosted_api import TEST_TEAM
+    from tortoise.hosted_api import HTTPException  # noqa: F401
+    sid_cancel = "s-16274-mcp-inline-cancel"
+    org = dict(TEST_TEAM)
+    body = ha.SessionRequest(
+        conversation=_CONV, harness="pi", session_id=sid_cancel)
+    state: dict = {}
+    term_entered = threading.Event()
+    term_release = threading.Event()
+    marker_done = threading.Event()
+    controls = {"park": True, "fail": True}
+    real_marker = ha._capture_abandoned_marker
+
+    def _counting_marker(proj, session_id, lane):
+        result = real_marker(proj, session_id, lane)
+        if session_id == sid_cancel:
+            marker_done.set()
+        return result
+
+    def _on_query(real_query, graph_self, statement, *args, **kwargs):
+        params = kwargs.get("params") or {}
+        if (controls["park"] and "s.capture_ok=$ok" in statement
+                and params.get("sid") == sid_cancel):
+            term_entered.set()
+            assert term_release.wait(30.0), "test never released terminal"
+            if controls["fail"]:
+                controls["fail"] = False
+                raise RuntimeError("simulated terminal failure")
+        return real_query(graph_self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", _counting_marker)
+    _patch_graph_query(monkeypatch, _on_query)
+    slot = ha._reserve_capture_slot(
+        ha._capture_session_key(org, sid_cancel))
+
+    async def _run_cancelled():
+        try:
+            task = asyncio.create_task(ha._capture_session_impl(
+                body, None, org, slot=slot, state=state))
+            await _wait_async_event(term_entered, "MCP terminal parked")
+            task.cancel()
+            await _await_cancelled(task)
+            attempt = state.get("attempt")
+            assert attempt is not None
+            attempt.mark_cancelled()
+            attempt.finish_inline()
+        finally:
+            slot.release()
+        loop = asyncio.get_running_loop()
+        return loop
+
+    try:
+        private_loop = asyncio.run(_run_cancelled())
+        assert private_loop.is_closed()
+        controls["park"] = False
+        term_release.set()
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline and (
+                not marker_done.is_set() or _key_held(sid_cancel)):
+            time.sleep(0.02)
+        assert marker_done.is_set(), "cleanup never ran after private loop close"
+        assert not _key_held(sid_cancel), dict(ha._CAPTURE_SESSIONS)
+        row_failed = _await_phase_gone(sid_cancel)
+        assert row_failed and row_failed[0][1] is False, row_failed
+        assert row_failed[0][3] is None and row_failed[0][4] is None, (
+            row_failed)
+        mcp_retry = _mcp_capture_in_thread(sid_cancel)
+        assert not mcp_retry.get("error"), mcp_retry
+        assert mcp_retry.get("extraction_mode") != "replayed", mcp_retry
+        row_ok = _await_phase_gone(sid_cancel)
+        assert row_ok and row_ok[0][1] is True, row_ok
+    finally:
+        term_release.set()
+        slot.release()
+        _drain_tails()
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and (
+            ha._CAPTURE_SESSIONS or before_inflight != ha._CAPTURE_IN_FLIGHT):
+        time.sleep(0.02)
+    assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
+    assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
+        before_inflight, ha._CAPTURE_IN_FLIGHT)
+
+
+def test_deferred_cleanup_submit_failure_after_failed_terminal(
+        client, monkeypatch, caplog):
+    """#16274 R4: marker rejection after a failed terminal is visible, no leak."""
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+    from tortoise.hosted_api import app
+
+    sid = "s-16274-cleanup-reject-fail"
+    warm_id = "s-16274-cleanup-reject-warm"
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _r: 30.0)
+    warm = client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": warm_id, "harness": "pi"})
+    assert warm.status_code == 200, warm.text[:300]
+    _drain_tails()
+    before_inflight = ha._CAPTURE_IN_FLIGHT
+
+    term_entered = threading.Event()
+    term_release = threading.Event()
+    real_submit = ha._submit_off_loop
+
+    def _submit(executor, fn, /, *args, **kwargs):
+        if executor is ha._CAPTURE_MARKER_EXECUTOR:
+            raise RuntimeError("marker pool shut down (simulated)")
+        return real_submit(executor, fn, *args, **kwargs)
+
+    def _on_query(real_query, graph_self, statement, *args, **kwargs):
+        params = kwargs.get("params") or {}
+        if ("s.capture_ok=$ok" in statement
+                and params.get("sid") == sid):
+            term_entered.set()
+            assert term_release.wait(30.0), "test never released terminal"
+            raise RuntimeError("simulated terminal failure")
+        return real_query(graph_self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(ha, "_submit_off_loop", _submit)
+    _patch_graph_query(monkeypatch, _on_query)
+    closed = _patch_close_events(monkeypatch, {sid})
+
+    async def _run():
+        async with _verdict_async_client(app, base_url="http://test") as ac:
+            task = asyncio.create_task(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid,
+                "harness": "pi"}))
+            await _wait_async_event(term_entered, "terminal parked")
+            task.cancel()
+            await _await_cancelled(task)
+            await _wait_async_event(closed[sid], "attempt close")
+            with caplog.at_level("ERROR", logger="tortoise.hosted_api"):
+                term_release.set()
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline and _key_held(sid):
+                    await asyncio.sleep(0.02)
+            assert not _key_held(sid), dict(ha._CAPTURE_SESSIONS)
+
+    try:
+        asyncio.run(_run())
+    finally:
+        term_release.set()
+        _drain_tails()
+    assert any(r.levelname == "ERROR" and r.name == "tortoise.hosted_api"
+               for r in caplog.records), [r.message for r in caplog.records]
+    row = _await_phase_gone(sid)
+    assert row and row[0][1] is not True, (
+        "a failed cleanup submit must never look like a successful save: "
+        f"{row}")
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and (
+            ha._CAPTURE_SESSIONS or before_inflight != ha._CAPTURE_IN_FLIGHT):
+        time.sleep(0.02)
+    assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
+    assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
+        before_inflight, ha._CAPTURE_IN_FLIGHT)

@@ -34,7 +34,6 @@ import unicodedata
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Hashable
 from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import wait as _cf_wait
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal
@@ -1230,9 +1229,12 @@ class _CaptureAttempt:
     until its producer(s) can submit no more work AND those writes have
     settled; then it either finalizes (terminal outcome landed) or submits ONE
     cleanup write (abandoned marker for cancellation, phase clear for an
-    exception / no-outcome exit) that waits for those writers first. The slot's
-    session key is held across every transition by attaching ``hold_until`` to
-    each submitted future before the tail can complete the slot.
+    exception / no-outcome exit) once those writers have settled (#16274: the
+    cleanup is scheduled by the last settlement callback instead of blocking
+    the shared marker worker on another session's write). The slot's session
+    key is held across every transition by attaching ``hold_until`` to each
+    submitted future and reserving a counted transition hold before the tail
+    completes the slot.
     """
 
     def __init__(self, loop, slot, proj, session_id, state):
@@ -1252,12 +1254,15 @@ class _CaptureAttempt:
         self._finalizer_scheduled = False
         self._finalizer_future = None
         self._finalizer_done = False
+        self._finalizer_failure_handled = False
         self._slot_completed = False
         self._closed = False
         self._work_done = False
         self._logged = False
         self._handed_off = False
-        self._pending_log_after_status = False
+        self._request_context = contextvars.copy_context()
+        self._transition_hold = False
+        self._deferred_continuation = None
         self._extraction_task = None
         _capture_register_work(loop, self)
 
@@ -1295,23 +1300,19 @@ class _CaptureAttempt:
         return cfut
 
     def _status_done(self, cfut) -> None:
-        log_after = False
+        continuation = None
         with self.lock:
             self.status_futures.discard(cfut)
-            if (self._pending_log_after_status
-                    and not self.status_futures):
-                self._pending_log_after_status = False
-                log_after = True
+            if (not self.status_futures
+                    and self._deferred_continuation is not None):
+                continuation = self._deferred_continuation
+                self._deferred_continuation = None
         _capture_unregister_work(self.loop, cfut)
         if not cfut.cancelled():
             with suppress(Exception):
                 cfut.exception()
-        if log_after:
-            with self.lock:
-                attempted = bool(self.state.get("attempted"))
-                finalized = self.finalized or bool(
-                    self.state.get("finalized"))
-            self._log_completion_problem(attempted, finalized)
+        if continuation is not None:
+            continuation()
 
     # ── producer tasks ───────────────────────────────────────────────────
     def bind_task(self, task, *, role: str = "task") -> None:
@@ -1370,7 +1371,7 @@ class _CaptureAttempt:
                 return
             self._finalizer_scheduled = True
             self._closed = True
-            pending_status = set(self.status_futures)
+            pending_status = bool(self.status_futures)
             attempted = bool(self.state.get("attempted"))
             finalized = self.finalized or bool(self.state.get("finalized"))
             need_cleanup = attempted and not finalized
@@ -1381,12 +1382,27 @@ class _CaptureAttempt:
             if immediate:
                 self._finalizer_done = True
                 self._work_done = True
+            elif pending_status:
+                # Reserve one counted hold BEFORE exposing the continuation and
+                # before the tail completes, so the session key cannot fall in
+                # the gap between the last status hold and the cleanup hold.
+                if self.slot is not None:
+                    self.slot.reserve_hold()
+                    self._transition_hold = True
+                self._deferred_continuation = (
+                    lambda k=kind, ln=lane: self._submit_finalizer(k, ln))
         if immediate:
             self._log_completion_problem(attempted, finalized)
             _capture_unregister_work(self.loop, self)
             self._complete_slot_once()
             return
-        self._submit_finalizer(pending_status, kind, lane)
+        if pending_status:
+            # Complete the tail and any unbound capacity at the original close,
+            # without waiting on the writes; the transition hold keeps the key
+            # and the attempt stays registered until cleanup settles.
+            self._complete_slot_once()
+            return
+        self._submit_finalizer(kind, lane)
 
     def _log_completion_problem(self, attempted: bool,
                                 finalized: bool) -> None:
@@ -1429,13 +1445,24 @@ class _CaptureAttempt:
                     "capture attempt failed before its terminal record "
                     "(session %s)", self.session_id, exc_info=exc)
 
-    def _submit_finalizer(self, pending_status: set, kind: str,
-                          lane: str) -> None:
+    def _submit_finalizer(self, kind: str, lane: str) -> None:
+        # Run the delayed submission and every completion decision under the
+        # original request context, never whichever worker context happened to
+        # complete the last status future.
+        try:
+            self._request_context.run(
+                self._submit_finalizer_in_context, kind, lane)
+        except Exception:
+            _logger.exception(
+                "capture cleanup submit failed (session %s)",
+                self.session_id)
+            self._handle_finalizer_submit_failure()
+
+    def _submit_finalizer_in_context(self, kind: str, lane: str) -> None:
         def _finalize():
-            # Finish any existing phase/terminal write BEFORE deciding whether
-            # to clear or abandon.
-            if pending_status:
-                _cf_wait(pending_status)
+            # All previously pending status writes have already settled; re-read
+            # the attempt under the lock at execution and never marker a
+            # success.
             with self.lock:
                 finalized = self.finalized or bool(
                     self.state.get("finalized"))
@@ -1456,30 +1483,44 @@ class _CaptureAttempt:
             _logger.exception(
                 "capture cleanup submit failed (session %s)",
                 self.session_id)
-            with self.lock:
-                self._pending_log_after_status = True
-                pending_left = bool(self.status_futures)
-                self._finalizer_done = True
-                self._work_done = True
-                if not pending_left:
-                    self._pending_log_after_status = False
-                    attempted = bool(self.state.get("attempted"))
-                    finalized = self.finalized or bool(
-                        self.state.get("finalized"))
-            if not pending_left:
-                self._log_completion_problem(attempted, finalized)
-            _capture_unregister_work(self.loop, self)
-            self._complete_slot_once()
+            self._handle_finalizer_submit_failure()
             return
         with self.lock:
             self._finalizer_future = cfut
         if self.slot is not None:
             self.slot.hold_until(cfut)
         _capture_track_future(self.loop, cfut)
-        cfut.add_done_callback(self._on_finalizer_done)
-        # The key is held by every status future AND the finalizer future
-        # before the slot completion below can release it.
+        # Complete the tail/capacity before registering the finalizer callback:
+        # an immediately-finished finalizer must not unregister the attempt
+        # while its slot transition is still open.
         self._complete_slot_once()
+        self._release_transition_hold()
+        cfut.add_done_callback(self._on_finalizer_done)
+
+    def _handle_finalizer_submit_failure(self) -> None:
+        with self.lock:
+            if self._finalizer_failure_handled:
+                return
+            self._finalizer_failure_handled = True
+            attempted = bool(self.state.get("attempted"))
+            finalized = self.finalized or bool(
+                self.state.get("finalized"))
+        self._log_completion_problem(attempted, finalized)
+        self._complete_slot_once()
+        self._release_transition_hold()
+        with self.lock:
+            self._finalizer_done = True
+            self._work_done = True
+        _capture_unregister_work(self.loop, self)
+
+    def _release_transition_hold(self) -> None:
+        with self.lock:
+            if not self._transition_hold:
+                return
+            self._transition_hold = False
+            slot = self.slot
+        if slot is not None:
+            slot.release_hold()
 
     def _on_finalizer_done(self, cfut) -> None:
         _capture_unregister_work(self.loop, cfut)
@@ -1637,6 +1678,23 @@ class _CaptureSlot:
             self._tail_done = True
             self._release_session()
 
+    def reserve_hold(self) -> None:
+        """Reserve one counted session-key hold without a future (#16274).
+
+        Used to bridge the transition between the last status write settling
+        and the cleanup future's own hold being installed. Under the lock only
+        the counter changes; no callback runs here.
+        """
+        with self._release_lock:
+            self._pending_holds += 1
+
+    def release_hold(self) -> None:
+        """Release one counted hold and re-check the session key."""
+        with self._release_lock:
+            if self._pending_holds > 0:
+                self._pending_holds -= 1
+        self._release_session()
+
     def hold_until(self, cfut) -> None:
         """Keep the session key until this concurrent future lands (#3129).
 
@@ -1645,15 +1703,11 @@ class _CaptureSlot:
         pending. Multiple outstanding futures are counted, so one completing
         cannot release the key while another can still land (#14280).
         """
-        with self._release_lock:
-            self._pending_holds += 1
+        self.reserve_hold()
         cfut.add_done_callback(self._cleanup_finished)
 
     def _cleanup_finished(self, _fut=None) -> None:
-        with self._release_lock:
-            if self._pending_holds > 0:
-                self._pending_holds -= 1
-        self._release_session()
+        self.release_hold()
 
     def _release_session(self) -> None:
         """Pop the session key once BOTH the worker and the request are done.
