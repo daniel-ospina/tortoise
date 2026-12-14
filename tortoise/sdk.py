@@ -54595,10 +54595,12 @@ class TortoiseSDK:
 
         checked_residents: set[str] | None = None
         point_filter_failed = False
+        # Short pages still need an eligible count when a caller requests
+        # completeness. Hydration alone would drop closed Points too late.
         if (_record_points and result_ids
-                and (expanded_kinds or exclude_turn_echo_session or (len(result_ids) > limit
-                                        and (not include_terminal or claim_class is not None
-                                             or exclude_status)))):
+                and (expanded_kinds or exclude_turn_echo_session
+                     or ((len(result_ids) > limit or _truncation_out is not None)
+                         and (not include_terminal or claim_class is not None or exclude_status)))):
             # An update to a resident Point may be newer than the journal.
             # Check the same row before paging, including on graph fallback.
             # Only missing IDs keep the record's own kind verdict.
@@ -55343,18 +55345,10 @@ class TortoiseSDK:
         # serialized identically. Record the population the cap is applied to;
         # ``_with_read_status`` publishes the verdict with the rows that ship.
         #
-        # ``exact`` is a CLAIM, so it is only made on evidence: ``result_ids`` is
-        # the union of the retrieval legs, each asked for ``str_limit`` rows, so a
-        # set SHORTER than that window proves no leg filled its own limit. That
-        # proof does NOT survive a post-retrieval filter, though — the filters at
-        # the seams above (``exclude_status`` / ``claim_class`` /
-        # ``exclude_turn_echo_session``) SHRINK the union after the legs filled
-        # their windows, so a short set over a filtered read proves nothing. Nor
-        # does it survive a leg that never ANSWERED at all (``_lost_legs``
-        # below): its rows are absent from the union for a reason that has
-        # nothing to do with how many matches exist. Every one of those
-        # conditions must hold, or the count is withheld rather than published
-        # as a floor wearing a total's clothes.
+        # A resident closure can shrink a full retrieval window to zero
+        # eligible IDs. Check each leg's original size as well as the final
+        # count before publishing an exact total. Explicit filters and
+        # unanswered legs also withhold the total.
         _filters_shrank = bool(
             exclude_status or claim_class is not None
             or exclude_turn_echo_session
@@ -55392,6 +55386,7 @@ class TortoiseSDK:
         _trunc["candidates"] = len(result_ids)
         _trunc["exact"] = (
             (len(result_ids) < str_limit)
+            and _leg_peak < str_limit
             and not _filters_shrank
             and not _lost_legs)
         # A read is INCOMPLETE even when nothing was cut from the visible set, in

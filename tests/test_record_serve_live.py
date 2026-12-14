@@ -207,11 +207,12 @@ def test_s9_the_record_answers_with_the_cache_destroyed(tenant):
 
 def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
     """#15546 — exercise the deployed switches through ranking and hydration."""
+    import asyncio
     from threading import Event
 
     from tests.test_13989_eviction_arming import _by_node_count, _fold
     from tools.projection_eviction_shadow import _unwind_create
-    from tortoise import claim_class, projection
+    from tortoise import claim_class, hosted_api, projection
     from tortoise.extractor_v2 import search_graph
     from tortoise.projection_eviction import _open_record_probe, make_room
     from tortoise.record_projection import replay
@@ -344,6 +345,33 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                         sorted((r["id"], r.get("claim_class")) for r in derived))
             assert observed == ([], [("cap-c", "rigging winch resident")],
                                 [("cap-c", "derived"), ("cap-d", "derived"), ("cap-e", "derived")])
+
+        # The public count and truncation marker must describe eligible
+        # Points even when all candidates would fit on the requested page.
+        # A full retrieval window cannot prove how many more would qualify.
+        bounded = {}
+        assert sdk._tortoise_fts_query("keel", pool_size=1, limit=10, _lexical_only=True,
+                                       _truncation_out=bounded) == []
+        assert bounded["truncated"] and "total_available" not in bounded, bounded
+        with monkeypatch.context() as hosted:
+            hosted.setattr(hosted_api, "_data_sdk", lambda org: sdk)
+            hosted.setattr(hosted_api, "_require_scope", lambda *args: None)
+            hosted.setattr(sdk, "close", lambda: None)  # owned by the outer context
+
+            async def pages():
+                observed = {}
+                for term, size in (("keel", 1), ("keel", 10), ("rigging", 2),
+                                   ("rigging", 10), ("winch", 1)):
+                    body = await hosted_api.search(q=term, limit=size, org={})
+                    observed[term, size] = (body["count"], body["truncated"],
+                                            body.get("total_available"))
+                return observed
+
+            assert asyncio.run(pages()) == {
+                ("keel", 1): (0, False, None), ("keel", 10): (0, False, None),
+                ("rigging", 2): (1, False, None), ("rigging", 10): (1, False, None),
+                ("winch", 1): (1, True, 3),
+            }
 
         # The graph can fill even the candidate pool with partial matches.
         warm = run_fts_query(proj.g, query, entity_type="point", limit=len(residents))
