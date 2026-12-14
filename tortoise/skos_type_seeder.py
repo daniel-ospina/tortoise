@@ -392,7 +392,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
             "invariant",
         ),
         "WorkItem": ("WorkItem", "work item"),
-        "workflow": ("workflow", "product-strategy:workflow"),
+        "workflow": ("workflow",),
     }
     core_obj_defs: dict[str, str] = {
         "budget": "Spending envelope, cost cap, or financial allocation for a project or organization.",

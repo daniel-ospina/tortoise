@@ -366,7 +366,7 @@ ontology:
     - issue
     - code
     enforcement: warn
-  memory_granularity: "Durable: problem-family reasoning — incident root causes and the chosen vs rejected mitigations; debt items with cost-of-delay framing (velocity tax, incident risk, owner); theme/epic allocation decisions; the delivery flow shape (theme → epic → issue → PR → deployment). Ephemeral: issue/PR numbers, CI status, test counts, commit hashes, tool workarounds, sprint mechanics."
+  memory_granularity: 'Durable: problem-family reasoning — incident root causes and the chosen vs rejected mitigations; debt items with cost-of-delay framing (velocity tax, incident risk, owner); theme/epic allocation decisions; the delivery flow shape (theme → epic → issue → PR → deployment). Ephemeral: issue/PR numbers, CI status, test counts, commit hashes, tool workarounds, sprint mechanics.'
 extraction:
   active: true
   sourceTypes:
