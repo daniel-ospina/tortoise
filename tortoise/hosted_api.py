@@ -39910,7 +39910,7 @@ EXPORT_REDACTED_HEADER = "X-Export-Redacted"
 #: already existed — `stats["redaction_total"]` on the portable arms and the same
 #: sum over `_redact_export_value` on the `tortoise` arms — but it only reached the
 #: audit log, which the caller never sees. This header carries it to the CALLER, on
-#: every format, so `0` (byte-faithful: nothing was rewritten) is distinguishable
+#: every format, so `0` (this pass rewrote nothing) is distinguishable
 #: from `N>0` (redaction happened) — which is the whole point of the disclosure.
 #: `X-Export-Redacted` keeps its meaning as the POLICY statement ("this surface
 #: redacts, it cannot be turned off"); this one states the OUTCOME.
@@ -39959,7 +39959,10 @@ def _redact_export_value(val, *, counts: dict[str, int] | None = None):
 
     `counts` is the caller's accumulator: `redact_secrets` is idempotent and returns
     per-kind counts only where a rule actually matched, so a zero after a full pass
-    means the export is byte-faithful — the claim `X-Export-Redactions: 0` makes.
+    means THIS PASS REWROTE NOTHING — the claim `X-Export-Redactions: 0` makes. It is
+    not a claim of byte-faithfulness (see `EXPORT_REDACTIONS_HEADER`: the portable
+    arms project out internal props, bookkeeping nodes and non-finite values before
+    this count is taken).
     """
     from tortoise.security import redact_secrets
 

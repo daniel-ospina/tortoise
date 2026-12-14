@@ -1482,10 +1482,13 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # ⛔ THE COUNT MUST BE A LIVE MEASUREMENT, SO THIS TEST MUST CARRY SOMETHING TO
     # MEASURE (#16192 review, P2). `hosted_export_client` seeds CONTROL-PLANE rows
     # only, and `patched_tortoise_sdk` seeds no graph nodes: an unseeded run reports
-    # `redaction_total == 0` on all four arms, so `"0" == "0"` held even with the
-    # four `redactions=` kwargs DELETED (the helper defaults to 0) — the wiring the
-    # PR adds was uncovered. One credential-shaped value per graph makes the number
-    # non-zero, which is what gives the assertions below their teeth.
+    # `redaction_total == 0` on all four arms, which is why the wiring the PR adds was
+    # uncovered — with nothing seeded, the count assertions reduce to `"0" == "0"`.
+    # (At this head `redactions` is a REQUIRED keyword, so the pre-fix mutation shape
+    # is now "pass `redactions=0`" -> the count assertion reddens; omitting it raises
+    # `TypeError` at the call site, which is the earlier fail-open defect this PR
+    # closed by removing the default.) One credential-shaped value per graph makes the
+    # number non-zero, which is what gives the assertions below their teeth.
     dirty_value = "dsn postgres://admin:supersecretpw@db.internal:5432/prod"
     sdk_def = TortoiseSDK(db_path=db_path, namespace=ORG_ID)
     sdk_def._create_point("statement", dirty_value)
