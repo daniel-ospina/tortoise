@@ -958,7 +958,7 @@ def test_verified_complete_after_refill(monkeypatch, cache_graph, capsys, tmp_pa
     assert run(*confirm, graph=Capped())[0] == 2
 
 
-def test_complete_never_creates_a_missing_graph(monkeypatch, shared_proj):
+def test_complete_never_creates_a_missing_graph(monkeypatch, shared_proj, capsys):
     from tests._live_utils import _skip_unless_live_uri
     from tortoise import supabase_control
 
@@ -1028,7 +1028,15 @@ def test_complete_never_creates_a_missing_graph(monkeypatch, shared_proj):
             assert [_cache_rows(target, marker) for target in (graph, other)] == before
         duplicate, page_size, owner, status = False, 2, "o", "active"
         namespace = padded
+        capsys.readouterr()
         assert run() == 2
+        # ⛔ THE REFUSAL MUST NAME THE WHITESPACE, not tell an operator who copied
+        # the column to state "the exact control-plane namespace" (#16166 review
+        # P2). The strict read is deliberately unchanged (#16218 owns moving the
+        # owner count onto the normalised value); only the message is repaired.
+        err = capsys.readouterr().err
+        assert "surrounding whitespace" in err, err
+        assert "16218" in err, err
         namespace = name
         assert run(during_read=change_namespace) == 2
         assert all(read_declaration(target).partial for target in (graph, other))

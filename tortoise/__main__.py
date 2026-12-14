@@ -1014,6 +1014,28 @@ def _cmd_record_reconcile(args):
         except GraphIdentityError:
             valid = False
         if not valid:
+            # ⛔ NAME THE CAUSE WHEN THE NAME IS RIGHT AND ONLY THE PADDING IS WRONG.
+            # `namespace_from_control_plane(confirmed=…)` refuses a stored value
+            # that carries surrounding whitespace (it rejects a padded `confirmed`
+            # AND cannot match a padded row through an exact `eq`), while the
+            # REPORTING read trims — so for that shape BOTH the value copied out of
+            # `public.graphs.namespace` and its trimmed form are refused, and the
+            # generic message below tells the operator to state "the exact
+            # control-plane namespace", which is what they already did. This lane
+            # does not change the strict read (that is #16218, where the owner
+            # count moves to the normalised value); it stops the refusal from
+            # asserting something false about the operator's input.
+            trimmed_fact = (namespace_from_control_plane(args.org, args.graph)
+                            if recover and namespace_fact is None else None)
+            if trimmed_fact is not None and trimmed_fact == (confirmation or "").strip():
+                print(
+                    f"the control plane's namespace for {args.graph} normalises to "
+                    f"{trimmed_fact!r}, but its stored value carries surrounding "
+                    "whitespace, which cannot be confirmed for a maintenance write. "
+                    "Normalise public.graphs.namespace, or complete this graph once "
+                    "the padded-name read lands (#16218).",
+                    file=sys.stderr)
+                return EXIT_UNAVAILABLE
             print("Recovery requires --writers-stopped and --confirm-complete "
                   "with the exact control-plane namespace for this org and graph.",
                   file=sys.stderr)
