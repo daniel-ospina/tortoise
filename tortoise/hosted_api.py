@@ -1360,35 +1360,49 @@ class _CaptureAttempt:
             finalized = self.finalized or bool(self.state.get("finalized"))
             need_cleanup = attempted and not finalized
             cancelled = self.cancelled
-            raised = self.raised
-            exc = self.exception
             kind = "abandon" if cancelled else "clear"
             lane = self.state.get("lane") or _capture_lane()
-            log_now = not self._logged and (cancelled or raised)
-            if log_now:
-                self._logged = True
             immediate = not pending_status and not need_cleanup
             if immediate:
                 self._finalizer_done = True
                 self._work_done = True
-        if log_now:
-            if cancelled:
-                _logger.warning(
-                    "capture completion CANCELLED before its terminal record "
-                    "(session %s) — shutdown in the middle of an extraction",
-                    self.session_id)
-            elif raised:
+        if immediate:
+            self._log_completion_problem(attempted, finalized)
+            _capture_unregister_work(self.loop, self)
+            self._complete_slot_once()
+            return
+        self._submit_finalizer(pending_status, kind, lane)
+
+    def _log_completion_problem(self, attempted: bool,
+                                finalized: bool) -> None:
+        """Log a completion warning/error only when the outcome warrants it."""
+        with self.lock:
+            if self._logged or not attempted:
+                return
+            cancelled = self.cancelled
+            raised = self.raised
+            exc = self.exception
+            if not (cancelled or raised):
+                return
+            self._logged = True
+        if cancelled and not finalized:
+            _logger.warning(
+                "capture completion CANCELLED before its terminal record "
+                "(session %s) — shutdown in the middle of an extraction",
+                self.session_id)
+        elif raised:
+            if finalized:
+                _logger.error(
+                    "capture completion failed after its terminal record "
+                    "landed (session %s)",
+                    self.session_id, exc_info=exc)
+            else:
                 _logger.error(
                     "capture completion failed after its record landed "
                     "(session %s) — the client holds an `accepted` receipt; "
                     "the session's terminal state is the abandoned marker or "
                     "`capture_ok` is unrecorded",
                     self.session_id, exc_info=exc)
-        if immediate:
-            _capture_unregister_work(self.loop, self)
-            self._complete_slot_once()
-            return
-        self._submit_finalizer(pending_status, kind, lane)
 
     def _submit_finalizer(self, pending_status: set, kind: str,
                           lane: str) -> None:
@@ -1401,6 +1415,7 @@ class _CaptureAttempt:
                 finalized = self.finalized or bool(
                     self.state.get("finalized"))
                 attempted = bool(self.state.get("attempted"))
+            self._log_completion_problem(attempted, finalized)
             if finalized or not attempted:
                 return None
             if kind == "abandon":
@@ -1416,6 +1431,11 @@ class _CaptureAttempt:
             _logger.exception(
                 "capture cleanup submit failed (session %s)",
                 self.session_id)
+            with self.lock:
+                attempted = bool(self.state.get("attempted"))
+                finalized = self.finalized or bool(
+                    self.state.get("finalized"))
+            self._log_completion_problem(attempted, finalized)
             with self.lock:
                 self._finalizer_done = True
                 self._work_done = True

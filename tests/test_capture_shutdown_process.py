@@ -299,7 +299,10 @@ def _run_two_process_case(tmp_path: Path, *, delay_s: float, short: bool):
             ]
             assert warn_lines, (
                 f"expected the incomplete-drain warning\n{server_log[-4000:]}")
-            assert any(re.search(r"\b\d+\b", line) for line in warn_lines)
+            assert all(
+                (m := re.search(r"(\d+)\s+capture", line, re.I))
+                and int(m.group(1)) >= 1 and "incomplete" in line.lower()
+                for line in warn_lines), warn_lines
             assert all(target_id not in line and ref_id not in line
                        and "session_" not in line
                        for line in warn_lines), warn_lines

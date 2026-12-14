@@ -12,7 +12,6 @@ import asyncio
 import re
 import threading
 import time
-from contextlib import suppress
 
 import pytest
 
@@ -61,6 +60,17 @@ def _assert_inflight_conflict(resp) -> None:
     assert detail["retry_after"] > 0, detail
     assert detail["retry_after"] == int(resp.headers["retry-after"]), (
         detail, resp.headers)
+
+
+async def _await_cancelled(task, timeout: float = 3.0) -> None:
+    """Await a cancelled request, failing if it does not return promptly."""
+    try:
+        await asyncio.wait_for(task, timeout=timeout)
+    except asyncio.CancelledError:
+        return
+    except TimeoutError:
+        raise AssertionError(
+            "the cancelled caller did not return promptly") from None
 
 
 # ── R5: REST ID resolution and typed in-flight refusal ─────────────────────
@@ -319,8 +329,7 @@ def test_cancelled_attempt_waits_for_held_phase_write_and_clears_it(
             if id_form != "supplied":
                 assert found.startswith("session_"), found
             task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            await _await_cancelled(task)
             held = dict(ha._CAPTURE_SESSIONS)
             retry = await asyncio.wait_for(ac.post(
                 "/v1/sessions", json={
@@ -359,7 +368,7 @@ def test_cancelled_attempt_waits_for_held_phase_write_and_clears_it(
 
 @pytest.mark.parametrize("id_form", ["supplied", "omitted", "null", "empty"])
 def test_cancelled_terminal_success_survives_for_every_id_form(
-        client, monkeypatch, id_form):
+        client, monkeypatch, caplog, id_form):
     """A terminal SET already running wins over cancellation; journal once."""
     from tests.test_capture_loop_responsiveness import _verdict_async_client
     from tortoise.hosted_api import app
@@ -418,8 +427,7 @@ def test_cancelled_terminal_success_survives_for_every_id_form(
             assert parked.is_set(), "terminal write never parked"
             task.cancel()
             task.cancel()  # repeated cancellation must not lose the boundary
-            with suppress(asyncio.CancelledError):
-                await task
+            await _await_cancelled(task)
             held = dict(ha._CAPTURE_SESSIONS)
             release.set()
             for _ in range(600):
@@ -430,10 +438,17 @@ def test_cancelled_terminal_success_survives_for_every_id_form(
             return held, dict(ha._CAPTURE_SESSIONS), ha._CAPTURE_IN_FLIGHT
 
     try:
-        held, left, inflight = asyncio.run(_run())
+        with caplog.at_level("WARNING", logger="tortoise.hosted_api"):
+            held, left, inflight = asyncio.run(_run())
     finally:
         release.set()
         _drain_tails()
+    assert not any(
+        "capture completion" in r.message
+        for r in caplog.records
+        if r.levelname in ("WARNING", "ERROR")), (
+        "a terminal success that landed after cancellation must not emit a "
+        f"false completion-problem log: {[r.message for r in caplog.records]}")
     sid = target["sid"]
     assert sid, "the parked terminal write never identified its session"
     if id_form != "supplied":
@@ -511,8 +526,7 @@ def test_cancelled_terminal_failure_records_marker_and_permits_retry(
                 await asyncio.sleep(0.01)
             assert parked.is_set()
             task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            await _await_cancelled(task)
             release.set()
             for _ in range(600):
                 if marker_entered.is_set():
@@ -591,6 +605,7 @@ def test_fresh_store_only_cancellation_records_reason_and_is_retryable(
 
     monkeypatch.setattr(ha, "_async_audit", _parked_audit)
     sid = "s-14280-store-none"
+    before_inflight = ha._CAPTURE_IN_FLIGHT
 
     async def _cancel_one(session_id=None):
         entered.clear()
@@ -606,13 +621,16 @@ def test_fresh_store_only_cancellation_records_reason_and_is_retryable(
                 await asyncio.sleep(0.01)
             assert entered.is_set(), "capture never reached audit park"
             task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            await _await_cancelled(task)
             release.set()
             for _ in range(600):
-                if not ha._CAPTURE_SESSIONS and ha._CAPTURE_IN_FLIGHT == 0:
+                if (not ha._CAPTURE_SESSIONS
+                        and before_inflight == ha._CAPTURE_IN_FLIGHT):
                     break
                 await asyncio.sleep(0.02)
+            assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
+            assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
+                before_inflight, ha._CAPTURE_IN_FLIGHT)
 
     try:
         asyncio.run(_cancel_one(sid))
@@ -713,6 +731,7 @@ def test_store_only_recapture_cancellation_never_degrades_prior(
         return await real_audit(*args, **kwargs)
 
     monkeypatch.setattr(ha, "_async_audit", _parked_audit)
+    before_inflight = ha._CAPTURE_IN_FLIGHT
 
     async def _cancel(payload):
         entered.clear()
@@ -728,14 +747,16 @@ def test_store_only_recapture_cancellation_never_degrades_prior(
                     await asyncio.sleep(0.01)
                 assert entered.is_set(), "recapture never reached audit park"
                 task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+                await _await_cancelled(task)
                 release.set()
                 for _ in range(600):
                     if (not ha._CAPTURE_SESSIONS
-                            and ha._CAPTURE_IN_FLIGHT == 0):
+                            and before_inflight == ha._CAPTURE_IN_FLIGHT):
                         break
                     await asyncio.sleep(0.02)
+                assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
+                assert before_inflight == ha._CAPTURE_IN_FLIGHT, (
+                    before_inflight, ha._CAPTURE_IN_FLIGHT)
         finally:
             controls["park"] = False
 
@@ -755,6 +776,8 @@ def test_store_only_recapture_cancellation_never_degrades_prior(
             _drain_tails()
         row = _session_row(success_id)
         assert row and row[0][1] is True and row[0][3] is None, row
+        assert not _key_held(success_id), (
+            "the cancelled replay recapture leaked its session key")
 
         # Failed v2 prior, then extraction-disabled recapture reaches the
         # disabled branch and remains disarmed.
@@ -1102,7 +1125,11 @@ def test_shutdown_drain_expiry_warns_count_only_and_does_not_cancel_capture(
                 and "capture" in r.message.lower()]
     assert warnings, [r.message for r in caplog.records]
     joined = "\n".join(warnings)
-    assert re.search(r"\b\d+\b", joined), joined
+    count_match = re.search(r"(\d+)\s+capture", joined, re.I)
+    assert count_match and int(count_match.group(1)) >= 1, (
+        f"the incomplete-drain warning must name a positive pending count: "
+        f"{joined}")
+    assert "incomplete" in joined.lower(), joined
     assert "s-14280" not in joined and "session_" not in joined, (
         f"the shutdown warning must be count-only, got: {joined}")
     assert elapsed < budget * 1.8, (budget, elapsed)
@@ -1138,8 +1165,7 @@ def test_cleanup_submit_failure_releases_key_without_false_success(
                     await asyncio.sleep(0.02)
                 assert parked.started.is_set()
                 task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+                await _await_cancelled(task)
                 parked.release.set()
                 for _ in range(600):
                     if (not ha._CAPTURE_SESSIONS
@@ -1321,8 +1347,7 @@ def test_lifespan_shutdown_waits_for_real_marker_write(lifespan_app, mode,
                     assert parked.started.is_set()
                     if mode == "request_cancel":
                         task.cancel()
-                        with suppress(asyncio.CancelledError):
-                            await task
+                        await _await_cancelled(task)
                     else:
                         resp = await task
                         assert resp.status_code == 200, resp.text[:300]
@@ -1487,8 +1512,7 @@ def test_lifespan_shutdown_drains_held_phase_and_prestart_follow(
                         "harness": "pi"}))
                     await _wait_event(phase_entered)
                     task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await task
+                    await _await_cancelled(task)
                     held = dict(ha._CAPTURE_SESSIONS)
                     assert any(k.endswith(":" + sid) for k in held), held
                     retry = await asyncio.wait_for(ac.post(
@@ -1585,4 +1609,162 @@ def test_lifespan_shutdown_does_not_wait_on_foreign_loop(lifespan_app):
     assert not th.is_alive(), "the foreign loop did not finish on its own"
     assert result["done"] is True and result["value"] == "foreign-ok", result
     assert result["cancelled"] is False, result
+
+def test_real_lifespan_expiry_warns_and_new_lifespan_serves(
+        lifespan_app, monkeypatch, caplog):
+    """A real lifespan returns at the shared deadline; a new lifespan serves."""
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+
+    budget = 0.5
+    monkeypatch.setattr(ha, "_CAPTURE_SHUTDOWN_BUDGET_S", budget)
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _r: 5.0)
+    sid = "s-14280-life-expiry"
+    marker_entered = threading.Event()
+    marker_release = threading.Event()
+    real_marker = ha._capture_abandoned_marker
+
+    def _parked_marker(proj, session_id, lane):
+        if session_id == sid:
+            marker_entered.set()
+            assert marker_release.wait(30.0)
+        return real_marker(proj, session_id, lane)
+
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", _parked_marker)
+    before = ha._CAPTURE_IN_FLIGHT
+
+    async def _run():
+        tel_release = threading.Event()
+        tel_started = threading.Event()
+
+        async def _telemetry():
+            tel_started.set()
+            await asyncio.to_thread(tel_release.wait, 30.0)
+
+        async with ha._lifespan(lifespan_app):
+            with _ParkedExtractor() as parked:
+                async with _verdict_async_client(
+                        lifespan_app, base_url="http://test") as ac:
+                    task = asyncio.create_task(ac.post("/v1/sessions", json={
+                        "conversation": _CONV, "session_id": sid,
+                        "harness": "pi"}))
+                    for _ in range(600):
+                        if parked.started.is_set():
+                            break
+                        await asyncio.sleep(0.02)
+                    assert parked.started.is_set()
+                    task.cancel()
+                    await _await_cancelled(task)
+                    await _wait_event(marker_entered)
+                    parked.release.set()
+            tel = asyncio.ensure_future(_telemetry())
+            ha._detach_telemetry(tel)
+            await _wait_event(tel_started)
+            t0 = time.monotonic()
+            # Leave the lifespan while the marker and telemetry remain held.
+        elapsed = time.monotonic() - t0
+        assert budget * 0.8 <= elapsed < budget * 1.8, (budget, elapsed)
+        # Release the held marker/telemetry; a new lifespan must serve work.
+        marker_release.set()
+        tel_release.set()
+        for _ in range(600):
+            if (not ha._CAPTURE_SESSIONS
+                    and before == ha._CAPTURE_IN_FLIGHT):
+                break
+            await asyncio.sleep(0.02)
+        assert not ha._CAPTURE_SESSIONS
+        assert before == ha._CAPTURE_IN_FLIGHT
+        new_sid = "s-14280-life-after-expiry"
+        async with ha._lifespan(lifespan_app), _verdict_async_client(
+                lifespan_app, base_url="http://test") as ac:
+            r = await ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": new_sid,
+                "harness": "pi"})
+            assert r.status_code == 200, r.text[:300]
+            deadline = time.monotonic() + 30.0
+            detail = None
+            while time.monotonic() < deadline:
+                g = await ac.get(f"/v1/sessions/{new_sid}")
+                if g.status_code == 200:
+                    detail = g.json()
+                    ex = detail.get("extraction") or {}
+                    if (ex.get("outcome_known") is True
+                            and not ex.get("phase")):
+                        break
+                await asyncio.sleep(0.05)
+            assert detail is not None
+            assert detail["extraction"]["status"] == "stored-and-processed"
+        return elapsed
+
+    try:
+        # Capture warnings from the first lifespan exit too.
+        with caplog.at_level("WARNING", logger="tortoise.hosted_api"):
+            elapsed = asyncio.run(_run())
+    finally:
+        marker_release.set()
+        _drain_tails()
+    assert budget * 0.8 <= elapsed < budget * 1.8, (budget, elapsed)
+    warnings = [r.message for r in caplog.records
+                if r.levelname == "WARNING"
+                and re.search(r"\b\d+\s+capture", r.message, re.I)]
+    assert warnings, [r.message for r in caplog.records]
+    joined = "\n".join(warnings)
+    count_match = re.search(r"(\d+)\s+capture", joined, re.I)
+    assert count_match and int(count_match.group(1)) >= 1, joined
+    assert "incomplete" in joined.lower(), joined
+    assert sid not in joined and "s-14280-life-after" not in joined, joined
+
+def test_shutdown_drain_waits_for_cleanup_submitted_by_concurrent_cancel(
+        monkeypatch):
+    """Cancellation arriving during the drain still has its cleanup waited on."""
+    import tortoise.hosted_api as ha_mod
+
+    budget = 0.5
+    monkeypatch.setattr(ha_mod, "_CAPTURE_SHUTDOWN_BUDGET_S", budget)
+
+    async def _run():
+        loop = asyncio.get_running_loop()
+        marker_entered = threading.Event()
+        marker_release = threading.Event()
+
+        def _marker():
+            marker_entered.set()
+            marker_release.wait(30.0)
+            return "cleanup-done"
+
+        async def _work():
+            try:
+                await asyncio.sleep(30.0)
+            except asyncio.CancelledError:
+                fut = ha_mod._CAPTURE_MARKER_EXECUTOR.submit(_marker)
+                ha_mod._capture_register_work(loop, fut)
+                fut.add_done_callback(
+                    lambda f: ha_mod._capture_unregister_work(loop, f))
+                raise
+
+        task = asyncio.create_task(_work())
+        ha_mod._capture_register_work(loop, task)
+        task.add_done_callback(
+            lambda t: ha_mod._capture_unregister_work(loop, t))
+        timer = None
+        try:
+            drain = asyncio.create_task(
+                ha_mod._drain_shutdown_work(loop))
+            await asyncio.sleep(0.05)
+            task.cancel()  # concurrent cancellation while the drain waits
+            for _ in range(200):
+                if marker_entered.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert marker_entered.is_set()
+            timer = threading.Timer(0.15, marker_release.set)
+            timer.start()
+            await asyncio.wait_for(drain, timeout=3.0)
+            assert not ha_mod._capture_pending_for_loop(loop)
+            return True
+        finally:
+            if timer is not None:
+                timer.cancel()
+            marker_release.set()
+
+    assert asyncio.run(_run()) is True
 

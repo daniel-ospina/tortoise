@@ -1369,7 +1369,10 @@ def test_a_cancelled_request_during_the_join_returns_capacity_and_the_key(
                 "then be exercising the submitted window instead")
             task.cancel()  # the client goes away mid-join
             try:
-                await task
+                await asyncio.wait_for(task, timeout=3.0)
+            except TimeoutError:
+                raise AssertionError(
+                    "the cancelled caller did not return promptly") from None
             except asyncio.CancelledError:
                 pass
             except Exception:  # the request may surface it
