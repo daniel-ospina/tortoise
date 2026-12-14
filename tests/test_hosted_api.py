@@ -6110,8 +6110,10 @@ class TestIssueInsightAPI:
         def _seed_issue(sdk, repo: str, number: int, *, state: str = "open",
                         closed_at: str | None = None) -> None:
             """The shape the GitHub indexer writes (#16155): an Object + its
-            lifecycle Event, state folded onto the position axis. Legacy
-            `observation` Points are NOT counted as imported issues."""
+            lifecycle Event, state folded onto the position axis. Retained
+            `observation` Points ARE counted too since #16172 (the same SDK read
+            unions them), so this helper seeds Objects only — the assertions below
+            are about the seeded Objects, not about excluding the retained rows."""
             issue = {
                 "number": number, "title": f"{repo} #{number} bug",
                 "state": state, "created_at": "2026-07-10T10:00:00Z",
