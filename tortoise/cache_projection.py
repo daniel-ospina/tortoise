@@ -4152,7 +4152,7 @@ def node_statement(node: RecordNode) -> Statement:
     on :attr:`Statement.dropped_vectors`, never performed silently.
     """
     key_prop = KEY_PROPERTY[node.label]
-    props = dict(node.props)
+    props = {k: v for k, v in node.props.items() if k not in SKOS_PRIVATE_PROPS}
     verbatim = is_verbatim(props)
     props.pop(VERBATIM_MARKER, None)
     cypher = f"MERGE (n:{node.label} {{{key_prop}:$key}}) SET n += $props"
@@ -4223,7 +4223,9 @@ def relation_statement(rel: RecordRelation) -> Statement:
         ) from e
     src_kp = KEY_PROPERTY[rel.src_label]
     tgt_kp = KEY_PROPERTY[rel.tgt_label]
-    props = dict(rel.props)
+    # Direct RecordView inputs bypass the row mapper. The MERGE index
+    # belongs to the relationship identity and must survive SET unchanged.
+    props = {k: v for k, v in rel.props.items() if k != "idx" and k not in SKOS_PRIVATE_PROPS}
     dropped: dict[str, str] = dict(rel.dropped_vectors)
     for prop in sorted(relation_vector_declined_properties()):
         if props.pop(prop, None) is None:
