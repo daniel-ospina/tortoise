@@ -5,8 +5,7 @@ Covers the Phase 3 behavior contract end-to-end:
    `core:eventTypes`, `core:sourceTypes`, `core:documentGenres`) + Core + all 7
    shipped packs seeded deterministically, implementing all 10 owner-approved
    hierarchy rulings + `core:budget` (with `altLabels`) + `core:spec`.
-2. `"deprecated"` lifecycle status: widened CHECK in SQL migration series including
-   `20261214022244_record_skos_type_schemes.sql`, `ConceptCache.VALID_CONCEPT_STATUSES`,
+2. `"deprecated"` lifecycle status in `ConceptCache.VALID_CONCEPT_STATUSES`,
    `core:tag` & 8 legacy `pointKinds` seeded `deprecated` while `core:statement` is
    `live`, excluded by default from active extraction/menus (`include_deprecated=False`)
    and included for legacy read/replay compat (`include_deprecated=True`).
@@ -71,13 +70,6 @@ from tortoise.skos_type_seeder import (  # noqa: E402
 from tortoise.source_credibility import resolve_tier  # noqa: E402
 from tortoise.status_folds import build_status_fold_index  # noqa: E402
 from tortoise.value_extractor import compile_kind_index_spec  # noqa: E402
-
-MIGRATION_15783 = (
-    REPO_ROOT
-    / "supabase"
-    / "migrations"
-    / "20261214022244_record_skos_type_schemes.sql"
-)
 
 
 def _cid(scheme_slug: str, slug: str) -> str:
@@ -232,7 +224,7 @@ def test_type_schemes_seeded_and_all_10_owner_rulings_applied() -> None:
     assert resolve_kind_concept_id("completelyUnknownKind", table="object") == CORE_OTHER_CONCEPT_ID
 
 
-def test_deprecated_status_exclusion_and_migration_contract() -> None:
+def test_deprecated_status_exclusion_and_legacy_reads() -> None:
     assert "deprecated" in VALID_CONCEPT_STATUSES
     cache = get_default_concept_cache()
     obj_scheme = SCHEME_IDS["core:objectTypes"]
@@ -253,10 +245,6 @@ def test_deprecated_status_exclusion_and_migration_contract() -> None:
         c.id == _cid("core:pointTypes", "core:vision")
         for c in cache.resolve_by_label("vision", scheme_id=pt_scheme, include_deprecated=True)
     )
-
-    # Migration 20261214022244 registration
-    assert "20261214022244_record_skos_type_schemes.sql" in rp.RECORD_MIGRATIONS
-    assert MIGRATION_15783.exists()
 
 
 def test_dual_yaml_compiler_and_behavior_conflict_guard() -> None:
@@ -1158,52 +1146,14 @@ def test_behavior_conflict_degrades_in_aggregators_while_cache_stays_fail_closed
     assert any(s_child in rec.message for rec in caplog.records)
 
 
-def test_sql_backfill_case_insensitive_and_seeder_relation_backfill(tmp_path: Path, caplog):
-    """Migration CASE lower(btrim(...)) matches Python resolver; seeder backfills HAS_KIND/HAS_GENRE."""
-    import hashlib
+def test_case_insensitive_kind_resolution_and_sdk_auto_seed(tmp_path: Path, caplog):
+    """The Python resolver accepts all aliases. The record suite exercises PostgreSQL."""
     import logging
-    import re
-    from operator import methodcaller
 
     from tortoise.skos_kind_resolver import TABLE_KIND_MAPS
-    from tortoise.skos_type_seeder import backfill_kind_concept_relations
 
-    sql_text = MIGRATION_15783.read_text(encoding="utf-8")
-    case_blocks = re.findall(
-        r"CASE lower\(btrim\(COALESCE\(NULLIF\(\w+, ''\), (\w+)\)\)\)(.*?)ELSE 'core:objectTypes:core:other'",
-        sql_text,
-        re.S,
-    )
-    assert {col for col, _ in case_blocks} == {
-        "object_kind",
-        "subject_kind",
-        "point_kind",
-        "event_kind",
-        "source_kind",
-        "document_kind",
-    }
-    col_to_table = {
-        "object_kind": "object",
-        "subject_kind": "subject",
-        "point_kind": "point",
-        "event_kind": "event",
-        "source_kind": "source",
-        "document_kind": "document",
-    }
-    for col, body in case_blocks:
-        tbl = col_to_table[col]
-        pairs = re.findall(r"WHEN '([^']+)' THEN '([^']+)'", body)
-        sql_map = {}
-        for k, target in pairs:
-            assert k == k.lower(), f"non-lowercase SQL WHEN key {k!r} for {col}"
-            sql_map[k] = "cpt_" + hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
-        expected_map = {k.lower(): v for k, v in TABLE_KIND_MAPS[tbl].items()}
-        assert sql_map == expected_map, (
-            f"SQL WHEN map drifted from TABLE_KIND_MAPS[{tbl!r}]: "
-            f"sql_only={sorted(set(sql_map) - set(expected_map))}, "
-            f"py_only={sorted(set(expected_map) - set(sql_map))}"
-        )
-        for raw_key, expected_cid in TABLE_KIND_MAPS[tbl].items():
+    for tbl, aliases in TABLE_KIND_MAPS.items():
+        for raw_key, expected_cid in aliases.items():
             assert resolve_kind_concept_id(raw_key.upper(), table=tbl) == expected_cid
             assert resolve_kind_concept_id(raw_key.swapcase(), table=tbl) == expected_cid
 
@@ -1211,55 +1161,6 @@ def test_sql_backfill_case_insensitive_and_seeder_relation_backfill(tmp_path: Pa
     dry = seed_type_schemes_to_store()
     assert dry["applied"] == 0
     assert dry["backfilled_relations"] == 0
-
-    # backfill_kind_concept_relations runs all 6 table relation inserts scoped to (org_id, graph_id)
-    executed: list[tuple[str, tuple]] = []
-
-    class _FakeCursor:
-        rowcount = 1
-
-        def execute(self, sql, params=None):
-            executed.append((sql, tuple(params or ())))
-
-        def fetchone(self):
-            return ("org_test", False)
-
-        def fetchall(self):
-            return []
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    class _FakeConn:
-        def cursor(self):
-            return _FakeCursor()
-
-        def commit(self):
-            pass
-
-        def rollback(self):
-            pass
-
-    bf_count = backfill_kind_concept_relations(_FakeConn(), org_id="org_test", graph_id="graph_test")
-    assert bf_count == 6
-    assert len(executed) == 6
-    for sql, params in executed:
-        assert "INSERT INTO public.relation" in sql
-        assert "JOIN public.concept" in sql
-        assert "ON CONFLICT" in sql
-        assert params[2:] == ("org_test", "graph_test")
-
-    # seed_type_schemes_to_store with record_conn runs replay_seed_events + backfill_kind_concept_relations
-    executed.clear()
-    res = seed_type_schemes_to_store(
-        record_conn=_FakeConn(), org_id="org_test", graph_id="graph_test",
-    )
-    assert res["applied"] > 0
-    assert res["backfilled_relations"] == 6
-    assert any("INSERT INTO public.relation" in sql for sql, _ in executed)
 
     # _link_entity_kind_concept logs a warning when matched == 0 (missing Concept / entity)
     proj = FalkorProjection(str(tmp_path / "warn.db"), graph_name="test")
@@ -2183,3 +2084,216 @@ def test_status_fold_owns_state_authoritative_kcid_and_object_kind_forms_scope()
     forms = _object_kind_forms({})
     assert "budget" in forms and "core:budget" in forms
     assert "spec" not in forms and "core:spec" not in forms
+
+
+def test_pack_point_kinds_agree_across_live_and_journal_folds(tmp_path: Path, monkeypatch) -> None:
+    from contextlib import closing
+    from copy import deepcopy
+
+    import yaml
+
+    from tortoise import domain_loader
+    from tortoise.consistency import _fold_journal, check_consistency
+    from tortoise.projection import InMemoryProjection, _apply_one, fold
+
+    packs = tmp_path / "packs"
+    (packs / "acme").mkdir(parents=True)
+    (packs / "acme" / "manifest.yaml").write_text(yaml.safe_dump({
+        "name": "Acme Pack", "namespace": "acme", "version": "1.0.0",
+        "ontology": {"extends": "core", "pointKinds": ["widget"]},
+    }), encoding="utf-8")
+    kind = "acme:widget"
+    expected = dict.fromkeys(("added", "revised", "state", "set"), _cid("core:pointTypes", kind))
+    events = [
+        {"type": "PointAdded", "point": {
+            "id": key, "content": key, "pointKind": kind if key == "added" else "statement",
+        }} for key in expected
+    ] + [
+        {"type": "PointRevised", "id": "revised", "pointKind": kind},
+        {"type": "EntityMutated", "op": "revise", "label": "Point", "id": "state",
+         "state": {"pointKind": kind}},
+        {"type": "EntityKindSet", "entityLabel": "Point", "entityId": "set", "kind": kind},
+    ]
+
+    def ids(points):
+        return {key: row.get("kindConceptId") for key, row in points.items()}
+
+    memory = InMemoryProjection()
+    with monkeypatch.context() as active:
+        active.setenv("TORTOISE_PACKS_DIR", str(packs))
+        active.setattr(domain_loader, "_registry", None)
+        cache = domain_loader._get_registry().concept_cache
+        log = EventLog(str(tmp_path / "events.jsonl"))
+        with closing(FalkorProjection(str(tmp_path / "live.db"), graph_name="pack_points")) as proj:
+            for event in events:
+                log.append(deepcopy(event))
+                proj.apply(deepcopy(event))
+                memory.apply(deepcopy(event))
+            assert dict(proj.g.ro_query("MATCH (p:Point) RETURN p.id, p.kindConceptId").result_set) == expected
+            assert not check_consistency(str(log.path), proj, record_state=False)["divergent_points"]
+        for points in (memory.points, fold(deepcopy(events)), _fold_journal(deepcopy(events))):
+            assert ids(points) == expected
+        memory.rebuild(log)
+        assert ids(memory.points) == expected
+
+    # A new fold uses the current packs. A caller replaying with an explicit
+    # catalog must still resolve every event against that catalog.
+    assert fold(deepcopy(events[:1]))["added"].get("kindConceptId") is None
+    injected = {}
+    pins = set()
+    for event in deepcopy(events):
+        _apply_one(injected, event, pinned_kinds=pins, concept_cache=cache, resolve_added_kind=True)
+    assert ids(injected) == expected
+
+
+def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> None:
+    """#16191 — replay keeps the last explicit assignment until the id is deleted."""
+    from contextlib import closing
+    from copy import deepcopy
+
+    from tortoise.projection import InMemoryProjection, fold
+
+    goal = _cid("core:pointTypes", "core:goal")
+    statement = _cid("core:pointTypes", "core:statement")
+    brief = resolve_kind_concept_id("brief", table="document")
+    plan = resolve_kind_concept_id("planDoc", table="document")
+    assert brief and plan and plan != brief
+
+    def point(key, **props):
+        return {"type": "PointAdded", "point": {"id": key, "content": key, **props}}
+
+    document = resolve_kind_concept_id("document", table="source")
+    assert document
+    old = [
+        point(key, pointKind="goal", kindConceptId=goal)
+        for key in ("keep", "merged", "cold", "deleted", "bare", "id_only")
+    ]
+    old += [
+        {"type": "SourceCreated", "id": "src_opaque", "url": "session:one",
+         "sourceKind": "document", "documentKind": "brief", "genreConceptId": brief},
+        {"type": "EntityKindSet", "entityLabel": "Point", "entityId": "merged",
+         "kindConceptId": goal},
+        {"type": "PointRevised", "id": "deleted", "kindConceptId": goal},
+        # An inferred snapshot can repeat the current ID without taking
+        # ownership of it. A later explicit snapshot can replace it.
+        {**point("revised", pointKind="statement", kindConceptId=statement),
+         "_skos_inferred": ["kind"]},
+        {"type": "PointRevised", "id": "revised", "kindConceptId": goal},
+        {**point("revised", pointKind="statement", kindConceptId=goal),
+         "_skos_inferred": ["kind"]},
+        point("replaced", pointKind="statement"),
+        {"type": "PointRevised", "id": "replaced", "kind_concept_id": goal},
+        {"type": "EntityKindSet", "entityLabel": "Point", "entityId": "replaced",
+         "kindConceptId": goal},
+        point("replaced", pointKind="statement", kindConceptId=statement),
+        # A repeated creation can change the raw kind without resolving
+        # a replacement. A recognized one supersedes an earlier inference.
+        point("unknown", pointKind="statement"),
+        {"type": "PointRevised", "id": "unknown", "pointKind": "goal",
+         "kindConceptId": goal, "_skos_inferred": ["kind"]},
+        point("unknown", pointKind="custom:unknown"),
+        point("raw", pointKind="statement"),
+        {"type": "EntityKindSet", "entityLabel": "Point", "entityId": "raw", "kind": "goal"},
+        point("raw", pointKind="statement", kindConceptId=" "),
+        point("alias", pointKind="statement"),
+        {"type": "PointRevised", "id": "alias", "kindConceptId": " ", "kind_concept_id": goal},
+        {"type": "PointRevised", "id": "alias", "pointKind": "observation"},
+        point("state", pointKind="statement"),
+        {"type": "EntityMutated", "op": "revise", "label": "Point", "id": "state",
+         "state": {"kindConceptId": goal}},
+        {"type": "EntityMutated", "op": "revise", "label": "Point", "id": "state",
+         "state": {"kindConceptId": None, "pointKind": "observation"}},
+        point("state", pointKind="statement"),
+        point("inferred", pointKind="statement"),
+        {"type": "EntityMutated", "op": "revise", "label": "Point", "id": "inferred",
+         "state": {"pointKind": "goal"}},
+        point("inferred", pointKind="custom:unknown"),
+        point("set", pointKind="statement"),
+        {"type": "EntityKindSet", "entityLabel": "Point", "entityId": "set",
+         "kind_concept_id": " ", "kindConceptId": goal},
+        {"type": "PointRevised", "id": "set", "pointKind": "statement"},
+        {"type": "SourceCreated", "id": "src_keep", "url": "https://example.test/kept",
+         "sourceKind": "document", "documentKind": "brief",
+         "kindConceptId": document, "genreConceptId": brief},
+    ]
+    deletes = [
+        {"type": "PointsMerged", "keep_id": "keep", "merge_ids": ["merged", "cold", "bare"]},
+        {"type": "EntityMutated", "op": "delete", "label": "Point", "id": "deleted"},
+        {"type": "EntityMutated", "op": "delete", "label": "Point", "id": "id_only"},
+        {"type": "SessionDeleted", "id": "one"},
+    ]
+    new = [
+        point(key, pointKind="statement")
+        for key in ("merged", "cold", "deleted")
+    ] + [
+        point("bare"),
+        point("id_only", kindConceptId=statement),
+        point("keep", pointKind="custom:unknown"),
+        {"type": "EntityMutated", "op": "revise", "label": "Source", "id": "src_keep",
+         "state": {"title": "v2", "kindConceptId": None, "genreConceptId": " ",
+                   "documentKind": "unregistered"}},
+        {"type": "SourceCreated", "id": "src_opaque", "url": "session:one",
+         "sourceKind": "document", "documentKind": "planDoc"},
+        {"type": "PointRevised", "id": "revised", "pointKind": "observation"},
+        {"type": "PointRevised", "id": "replaced", "pointKind": "observation"},
+    ]
+    events = old + deletes + new
+    log = EventLog(str(tmp_path / "events.jsonl"))
+    for event in events:
+        log.append(event)
+
+    expected = [[key, cid, cid] for key, cid in (
+        ("alias", goal), ("bare", None), ("cold", statement), ("deleted", statement),
+        ("id_only", statement), ("inferred", goal), ("keep", goal),
+        ("merged", statement), ("raw", statement), ("replaced", statement),
+        ("revised", goal), ("set", goal), ("state", goal), ("unknown", goal),
+    )]
+    with closing(FalkorProjection(str(tmp_path / "live.db"), graph_name="test")) as proj:
+        def check_types():
+            assert proj.g.ro_query(
+                "MATCH (n:Point) OPTIONAL MATCH (n)-[:HAS_KIND]->(c:Concept) "
+                "RETURN n.id, n.kindConceptId, c.id ORDER BY n.id"
+            ).result_set == expected
+            assert proj.g.ro_query(
+                "MATCH (n:Point) WHERE n.id IN ['bare', 'id_only'] "
+                "RETURN n.id, n.pointKind ORDER BY n.id"
+            ).result_set == [["bare", None], ["id_only", None]]
+            assert proj.g.ro_query(
+                "MATCH (s:Source {url:'session:one'})-[:HAS_GENRE]->(c:Concept) "
+                "RETURN s.genreConceptId, c.id"
+            ).result_set == [[plan, plan]]
+            assert proj.g.ro_query(
+                "MATCH (s:Source {id:'src_keep'})-[:HAS_KIND]->(c:Concept), "
+                "(s)-[:HAS_GENRE]->(d:Concept) "
+                "RETURN s.title, s.kindConceptId, c.id, s.genreConceptId, d.id"
+            ).result_set == [["v2", document, document, brief, brief]]
+
+        for event in old:
+            proj.apply(deepcopy(event))
+        # Drop the cache copies only. The keeper has no deletion record.
+        proj.g.query("MATCH (n:Point) WHERE n.id IN ['keep', 'cold', 'deleted'] DETACH DELETE n")
+        proj.g.query("MATCH (s:Source {url:'session:one'}) DETACH DELETE s")
+        for event in deletes + new:
+            proj.apply(deepcopy(event))
+        check_types()
+        proj.rebuild(log, confirm_destructive=True)
+        check_types()
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        check_types()
+        # A rebuild must preserve the assignment for future writes as well.
+        for key in ("revised", "replaced"):
+            proj.apply({"type": "PointRevised", "id": key, "pointKind": "decision"})
+        check_types()
+
+    memory = InMemoryProjection()
+    for event in deepcopy(events):
+        memory.apply(event)
+    from tortoise.consistency import _fold_journal
+
+    derived: set[str] = set()
+    journal = _fold_journal(deepcopy(events), derived_kcid_ids=derived)
+    assert "raw" in derived and not derived.intersection({"alias", "set", "state"})
+    for points in (memory.points, fold(deepcopy(events)), journal):
+        assert {key: row.get("kindConceptId") for key, row in points.items()} == {
+            key: cid for key, cid, _ in expected
+        }

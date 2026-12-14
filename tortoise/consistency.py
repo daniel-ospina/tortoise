@@ -70,12 +70,14 @@ from .projection import (
     _annotator_value_ok,
     _apply_one,
     _creation_entity_id_from_record,
+    _fold_point_kind,
     _hard_deleted_any,
     _journal_forward_reference,
     _load_prewipe_snapshot,
     _norm,
     _object_hard_deleted_ids,
     _object_supersede_miss_detail,
+    _pack_concept_cache,
     _promotion_point_with_operator,
     _replay_write_scope,  # #7951 §17.1: replay folds are authorized, live ones are not
     _writable_id,
@@ -1653,6 +1655,8 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None,
     # and drops it on a real delete→recreate — the writer's own MERGE-vs-wipe
     # semantics.
     _recreate_seqs = journal_recreate_seqs(events)
+    concept_cache = _pack_concept_cache()
+    pinned_kinds: set[str] = set()
     by_id: dict = {}
     for seq, ev in enumerate(events):
         # Same normalisation the writer applies (`_apply_one`/`apply`): the
@@ -1885,7 +1889,8 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None,
                    journal_first_materialized=_first_materialized,
                    journal_seq=seq,
                    journal_existence=_epistemic_existence,
-                   journal_recreate=seq in _recreate_seqs)
+                   journal_recreate=seq in _recreate_seqs, pinned_kinds=pinned_kinds,
+                   resolve_added_kind=True, derived_kcid_ids=derived_kcid_ids, concept_cache=concept_cache)
         # #4208: a content EDIT re-derives the vector. The live `update_point`
         # and the replay's `_revise_point` both re-encode from the new content,
         # so the journal states no vector for the edited point — yet the entry
@@ -1946,30 +1951,14 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None,
                         _prev_content, _prev_keys)
                     if stale:
                         retracted_out.setdefault(_pid0, set()).update(stale)
-    from .skos_kind_resolver import resolve_kind_concept_id
-
-    _cc = None
-    try:
-        from .domain_loader import _get_registry
-
-        _reg = _get_registry()
-        if _reg is not None:
-            _cc = _reg.concept_cache
-    except Exception:
-        _cc = None
-
     for _pid, _entry in by_id.items():
         if not isinstance(_entry, dict) or "kindConceptId" in _entry:
             continue
-        _pk = _entry.get("pointKind")
-        if isinstance(_pk, str) and _pk.strip():
-            _kcid = resolve_kind_concept_id(
-                _pk, table="point", concept_cache=_cc, fallback_to_other=False,
-            )
-            if _kcid:
-                _entry["kindConceptId"] = _kcid
-                if derived_kcid_ids is not None:
-                    derived_kcid_ids.add(_pid)
+        _kcid = _fold_point_kind(_entry.get("pointKind"), concept_cache)
+        if _kcid:
+            _entry["kindConceptId"] = _kcid
+            if derived_kcid_ids is not None:
+                derived_kcid_ids.add(_pid)
     return by_id
 
 

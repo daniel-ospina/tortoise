@@ -1191,6 +1191,9 @@ def backfill_kind_concept_relations(
                 "JOIN public.concept c "
                 f"  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.{col} "
                 f"WHERE e.org_id = %s AND e.graph_id = %s AND e.{col} IS NOT NULL "
+                # A custom Concept outside this seed can be deleted while
+                # its node_identity survives. Hold the target until commit.
+                "FOR KEY SHARE OF c "
                 "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
                 "DO NOTHING"
             )
@@ -1228,6 +1231,18 @@ def seed_type_schemes_to_store(
     if record_conn is not None:
         from tortoise.live_write import replay_seed_events
 
+        if backfill_relations:
+            from tortoise.record_projection import scope_connection
+
+            # Take the same org lock as the legacy writer BEFORE touching
+            # Concept rows, so neither can wait on a lock held by the other.
+            # Under READ COMMITTED the scan sees earlier writers, and later
+            # writers see the committed seed in their edge trigger (#16191).
+            with scope_connection(record_conn, org_id) as cur:
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))",
+                    (org_id,),
+                )
         projected = replay_seed_events(
             events, record_conn, org_id=org_id, graph_id=graph_id,
         )

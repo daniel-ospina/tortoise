@@ -328,6 +328,7 @@ from .session_source_display import (
     SESSION_SOURCE_SUMMARY_PREFIX as _SESSION_SOURCE_SUMMARY_PREFIX,
 )
 from .security import redact_secrets
+from .skos_kind_resolver import _normalize_type_ids
 import threading
 from datetime import UTC
 
@@ -4481,7 +4482,9 @@ def _write_capture_turns(
         sdk._graph_write_with_retry(
             lambda: proj.g.query(
                 "MATCH (s:Session {id:$sid})-[:CONTAINS]->(t:Point) "
-                "WHERE t.id IN $ids DETACH DELETE t",
+                "WHERE t.id IN $ids DETACH DELETE t "
+                "WITH count(t) AS removed UNWIND $ids AS tid "
+                "MATCH (pin:Meta {key:'skos:Point:' + tid}) DELETE pin",
                 params={"sid": session_id, "ids": stale},
             ),
             what="capture stale-turn sweep",
@@ -6343,7 +6346,7 @@ _JOURNAL_ENVELOPE_KEYS = (
     # `_emit_event`-owned envelope name — it is reserved here too so no caller
     # prop can put one on a line. See `_RESERVED_ENVELOPE_PROPS` for the
     # collision this closes.
-    "seq",
+    "seq", "_skos_inferred",
 )
 
 #: Every `_emit_event` ENVELOPE name a caller prop must not be able to set —
@@ -6415,7 +6418,7 @@ _JOURNAL_ENVELOPE_KEYS = (
 # documented at its own door.
 _RESERVED_ENVELOPE_PROPS = (
     "type", "point", "payload", "event_id", "ts", "recorded_ts",
-    "initiated_by", "projection_version", "seq",
+    "initiated_by", "projection_version", "seq", "_skos_inferred",
 )
 
 #: The SERVER-MANAGED embedding journal fields — the names a caller may never
@@ -9016,6 +9019,13 @@ _JOURNAL_SEAM_BYTES = 256
 _SEAM_UNREADABLE = object()
 
 
+def _inferred_type_axes(supplied: dict, resolved: dict) -> list[str]:
+    """Only IDs added by this write are automatic, even for a same-ID override."""
+    return [axis for axis in ("kind", "genre")
+            if resolved.get(f"{axis}ConceptId") and f"{axis}ConceptId" not in supplied
+            and f"{axis}_concept_id" not in supplied]
+
+
 def _journal_record_payload(event: dict) -> dict:
     """``event``'s payload minus the keys ``_emit_event`` owns.
 
@@ -9875,6 +9885,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     ``goalState`` is no claim. See `_refuse_inconsistent_goal_ending`.
     """
     props = dict(props)
+    _normalize_type_ids(props)
     # #2600: reserved actor keys are STRIP-AND-IGNORE (never a 4xx — the
     # server owns the actor). Pop BEFORE the reject checks below — the
     # dict(props) copy above makes the pop safe (the caller's dict never
@@ -18037,6 +18048,7 @@ class TortoiseSDK:
                     point: dict | None = None,
                     id: str | None = None,
                     recorded_ts: str | None = None,
+                    _skos_inferred: list[str] | None = None,
                     record_sink: list | None = None,
                     write_sink: list | None = None, **extra) -> bool | None:
         """Unified event emission: JSONL rebuild log (#548) + graph event store (#432).
@@ -18407,6 +18419,13 @@ class TortoiseSDK:
         if "seq" in extra:
             extra = {k: v for k, v in extra.items() if k != "seq"}
         event.update(extra)
+        # Journal metadata only. Keep resolved IDs for deterministic graph replay,
+        # but don't turn them into explicit overrides in the record (#16191).
+        if type_ in ("PointPromoted", "OperatorPromoted") and point:
+            # A promotion restates a snapshot. It cannot make a new assignment.
+            _skos_inferred = _inferred_type_axes({}, point)
+        if _skos_inferred:
+            event["_skos_inferred"] = _skos_inferred
         # #11835 review F1 (P1): EVERY journalled vector declares its width —
         # including the ones that arrive through `extra` on this (`id=`) branch,
         # which the `point=` branch above covers only for ITS payload. Two live
@@ -18861,6 +18880,7 @@ class TortoiseSDK:
             )
 
     def _journal_entity_event(self, event: dict, *,
+                              _skos_inferred: list[str] | None = None,
                               recorded_ts: str | None = None) -> bool | None:
         """Append a canonical entity record to the journal (the WRITE half).
 
@@ -18903,7 +18923,7 @@ class TortoiseSDK:
         # caller-authored one — which is also why the door that stamps `ts` must
         # hand the instant over explicitly rather than expect it to travel.
         return self._emit_event(
-            type_, id=id_, recorded_ts=recorded_ts,
+            type_, id=id_, recorded_ts=recorded_ts, _skos_inferred=_skos_inferred,
             **_journal_record_payload(event))
 
     # ⛔ ONE ENCODE PER WRITE (#13447): the record write and the fold below both
@@ -21168,7 +21188,8 @@ class TortoiseSDK:
                 )
         _record_committed = self._emit_event(
             "PointAdded", {"id": pid, "kind": kind, "content_hash": ch},
-            point=_intended, write_sink=(_ws := []))
+            point=_intended, write_sink=(_ws := []),
+            _skos_inferred=_inferred_type_axes(props, _intended))
         if _record_committed is False:
             from .live_write import raise_write_not_landed
             raise_write_not_landed(pid, getattr(proj, "graph_name", None), _ws)
@@ -21260,6 +21281,11 @@ class TortoiseSDK:
                 )
                 _eff_pt_kcid = props.get("kindConceptId") or _pt_kcid
                 if isinstance(_eff_pt_kcid, str) and _eff_pt_kcid.strip():
+                    if props.get("kindConceptId"):
+                        self._graph_write_with_retry(
+                            lambda: proj._apply_type_pins("Point", "id", pid, {"kind": _eff_pt_kcid}),
+                            what="create_point explicit kind",
+                        )
                     self._graph_write_with_retry(
                         lambda: proj._link_entity_kind_concept(
                             "Point", "id", pid, "HAS_KIND", _eff_pt_kcid,
@@ -23289,9 +23315,7 @@ class TortoiseSDK:
                                 f"repeated claim '{content[:60]}' kept "
                                 f"distinct — {fold_report['blocked']}{kept}")
                         else:
-                            proj.g.query(
-                                "MATCH (n:Point {id:$id}) DETACH DELETE n",
-                                params={"id": pid})
+                            proj._delete(pid)
                             pid = resolved
                             # A fold is a non-accept outcome and a destructive
                             # one: the receipt says what happened and what was
@@ -25417,7 +25441,7 @@ class TortoiseSDK:
             "SourceCreated", id=params["src_id"],
             url=source_key,
             sourceKind="agentSession",
-            kindConceptId=_session_src_kcid,
+            kindConceptId=_session_src_kcid, _skos_inferred=["kind"],
             contentHash=content_hash,
             title=None,
             ingestedAt=stored_ingested_at,
@@ -25448,7 +25472,7 @@ class TortoiseSDK:
         if isinstance(stored_src_kcid, str) and stored_src_kcid.strip():
             self._ensure_type_schemes_seeded()
             proj._sync_entity_kind_concept_edges(
-                "Source", "id", params["src_id"], kind_concept_id=stored_src_kcid,
+                "Source", "id", params["src_id"], kind_concept_id=stored_src_kcid, supplied={},
             )
         if event_id:
             # Anchored ON CREATE by the shared derivation writer (#5199).
@@ -26641,6 +26665,7 @@ class TortoiseSDK:
         # non-str is refused here for the same reason ``None`` was
         # diagnosable only from a helper — it would die at ``.encode`` a frame
         # away too.
+        _upd_kcid = None
         if ("pointKind" in props
                 and "kindConceptId" not in props
                 and isinstance(props["pointKind"], str)
@@ -27353,6 +27378,7 @@ class TortoiseSDK:
                 _sync_state["skos_committed"] = _committed
                 _drop_failed_sync_cids(_failed_cids)
             self._emit_event("PointRevised", id=id,
+                             _skos_inferred=["kind"] if _upd_kcid else None,
                              new_content=props.get("content"), **emit_props)
 
         if not _promote_arm:
@@ -27371,6 +27397,7 @@ class TortoiseSDK:
             # the same instance can move (#5612).
             _record_committed = self._emit_event(
                 "PointRevised", id=id, write_sink=(_ws := []),
+                _skos_inferred=["kind"] if _upd_kcid else None,
                 new_content=props.get("content"), **emit_props)
             if _record_committed is False:
                 # No record ⇒ NO cache write: the revision is not applied, and
@@ -27798,6 +27825,7 @@ class TortoiseSDK:
             self._ensure_type_schemes_seeded()
             proj._sync_entity_kind_concept_edges(
                 "Point", "id", id, kind_concept_id=props["kindConceptId"],
+                supplied=props, inferred=["kind"] if _upd_kcid else None,
             )
         if _has_tags_update:
             from .concept_cache import _ro_query
@@ -28066,8 +28094,8 @@ class TortoiseSDK:
         # happen" claim that is FALSE after the DETACH DELETE landed — the
         # class of wrong answer this door exists to remove.
         #
-        # No `RETURN count(n)` here, deliberately: this statement's result is
-        # not used as a gate. A DETACH DELETE either removes every match or
+        # The removal count is deliberately not used as a gate.
+        # A DETACH DELETE either removes every match or
         # raises, so a normal return — any row count — means the cache no longer
         # holds the Point: either this call removed it, or it was already absent
         # (a peer deleted it, or a rebuild's replacement graph has not replayed
@@ -28078,8 +28106,7 @@ class TortoiseSDK:
         _reply_lost: BaseException | None = None
         try:
             self._graph_write_with_retry(
-                lambda: proj.g.query(
-                    "MATCH (n:Point {id:$id}) DETACH DELETE n", params={"id": id}),
+                lambda: proj._delete(id),
                 what="delete_point DETACH DELETE",
             )
         except Exception as exc:
@@ -49739,7 +49766,8 @@ class TortoiseSDK:
             {"id": pid,
              "kind": existing.get("pointKind"),
              "content_hash": existing.get("content_hash")},
-            point=snapshot)
+            # A restated snapshot cannot make a new explicit assignment.
+            point=snapshot, _skos_inferred=_inferred_type_axes({}, snapshot))
         if _committed is False:
             # §17.1 / #7951: NO record ⇒ NO fold. Writing the edges here would
             # put the cache AHEAD of truth, where a replay silently loses the
@@ -60718,8 +60746,9 @@ class TortoiseSDK:
                 _ce_tags_for_sync, _ce_concept_map = self._exclude_failed_concept_tags(
                     _ce_tags_for_sync, _ce_concept_map, _ce_failed_cids,
                 )
+        inferred = _inferred_type_axes(props, event)
         if event_type == "DocumentCreated":
-            self._journal_entity_event(event)
+            self._journal_entity_event(event, _skos_inferred=inferred)
         # (#9419) ONE clock read for the whole Event write. This funnel folds
         # the record FIRST and journals it AFTER, so `_emit_event` used to mint
         # the envelope `ts` a SECOND time — and any fold-level field stamped
@@ -60753,7 +60782,7 @@ class TortoiseSDK:
         # deviation itself is unchanged and still recorded at the module-top
         # contract.
         with self._record_tenant_scope(), _live_write_scope("create_entity"):
-            apply_result = proj.apply(event)
+            apply_result = proj.apply({**event, "_skos_inferred": inferred} if inferred else event)
         if getattr(proj, "_type_schemes_seeded", False):
             self._type_schemes_seeded = True
         # ⛔ #15708: journal the array the WRITER stored, never the caller's.
@@ -60814,7 +60843,7 @@ class TortoiseSDK:
             # _create_entity — no double-emission.
             self._emit_event(
                 "EventRecorded",
-                id=event["id"],
+                id=event["id"], _skos_inferred=inferred,
                 # (#9419) the SAME instant the fold above read as `record_ts`
                 # — see the stamp's comment, just before `proj.apply`.
                 recorded_ts=_record_ts,
@@ -60852,7 +60881,7 @@ class TortoiseSDK:
             # write); the #2296 follow-up tracks an Object loss backstop.
             self._emit_event(
                 event["type"],
-                id=event["id"],
+                id=event["id"], _skos_inferred=inferred,
                 **_journal_record_payload(event),
             )
         if label == "Subject" and _journal_subject_registration:
@@ -60870,7 +60899,7 @@ class TortoiseSDK:
             # (≡ pre-fix for that write); #2296 tracks the loss backstop.
             self._emit_event(
                 event["type"],
-                id=event["id"],
+                id=event["id"], _skos_inferred=inferred,
                 **_journal_record_payload(event),
             )
         # #452: the pre-#3590 shape MERGEd Subject/Object by name (content-hash
@@ -64356,6 +64385,8 @@ class TortoiseSDK:
                     belief_updates = {
                         k: point_props[k] for k in BELIEF_PROPS
                         if k in point_props}
+                    # A null or blank ID also takes this resolution path.
+                    _rk_pt_cid = None
                     if ("pointKind" in point_props or "point_kind" in point_props) and not (
                         isinstance(
                             point_props.get("kindConceptId") or point_props.get("kind_concept_id"),
@@ -64407,6 +64438,7 @@ class TortoiseSDK:
                                 match_prop,
                                 point_props.get(match_prop) or id_val,
                                 kind_concept_id=_pt_kcid,
+                                supplied=point_props, inferred=["kind"] if _rk_pt_cid else None,
                             )
                         # #15691: the write LANDED on this Point — record the
                         # POST-write key (a re-key moves the address, and the
@@ -64465,6 +64497,7 @@ class TortoiseSDK:
                     if ((journaled_updates or belief_updates) and res.result_set
                             and res.result_set[0][0]):
                         self._emit_event("PointRevised", id=_journal_id,
+                                         _skos_inferred=["kind"] if _rk_pt_cid else None,
                                          **journaled_updates, **belief_updates)
                     # #15708: a Point's `aliases` is the ONE prop this door writes
                     # that `PointRevised` does not fold, so without this the value
@@ -64653,6 +64686,7 @@ class TortoiseSDK:
                     self._journal_entity_mutation(
                         label, _journal_id, classify_entity_mutation_op(props),
                         state=dict(zip(keys, vals, strict=False)),
+                        provenance={"_skos_inferred": _inferred_type_axes(props, label_props)},
                     )
                     _np_kcid = label_props.get("kindConceptId") or label_props.get("kind_concept_id")
                     _np_gcid = (
@@ -64669,6 +64703,7 @@ class TortoiseSDK:
                         label_props[match_prop]
                         if isinstance(label_props.get(match_prop), str)
                         else id_val,
+                        supplied=props,
                         kind_concept_id=(
                             _np_kcid
                             if isinstance(_np_kcid, str) and _np_kcid.strip()
@@ -64742,11 +64777,7 @@ class TortoiseSDK:
                     if not rows or not rows[0]:
                         continue
                     journal_id = rows[0][0] or id_val
-                r = proj.g.query(
-                    f"MATCH (n:{label} {{{match_prop}:$id}}) DETACH DELETE n "
-                    "RETURN count(n)",
-                    params={"id": id_val},
-                )
+                r = proj._delete_typed_entity(label, match_prop, id_val)
                 deleted = (r.result_set[0][0] or 0) if r.result_set else 0
                 if deleted:
                     break
@@ -69423,6 +69454,7 @@ class TortoiseSDK:
                 __import__('datetime').timezone.utc).isoformat(),
             **props,
         }
+        _normalize_type_ids(ev)
         # #2296 review: this door bypasses `_sanitize_props`
         # (`_skip_sanitize=True`), so the shared intake strip cannot cover it —
         # and these are the names that are `_emit_event` PARAMETERS
@@ -69698,8 +69730,12 @@ class TortoiseSDK:
         # unconditional extra round trip (plus its internal `resolve_source_key`)
         # that P2-B flagged on the no-journal path.
         _stored_before = None
+        previous_pins = {}
         if _written is not None and getattr(_written, "result_set", None):
-            _stored_before = _written.result_set[0][0]
+            row = _written.result_set[0]
+            _stored_before = row[0]
+            if len(row) > 3 and isinstance(row[3], dict):
+                previous_pins = row[3]
         # ── #5024 (T6): journal the write by WHAT IT CHANGED ────────────────
         # Pre-#5024 this emitted a plain `SourceCreated` on EVERY call, so a
         # re-check that found the same bytes still appended a journal line
@@ -69774,7 +69810,11 @@ class TortoiseSDK:
                     # like `previousContentHash`).
                     previousValidTo=payload["validFrom"],
                 )
-            elif self._source_payload_is_noop(payload, _stored_before):
+            elif (self._source_payload_is_noop(payload, _stored_before)
+                  and all(previous_pins.get(axis) == payload[f"{axis}ConceptId"]
+                          for axis in ("kind", "genre") if f"{axis}ConceptId" in payload)):
+                # Making an inferred ID explicit changes future revisions,
+                # even when the visible Source properties are identical.
                 # Genuine re-check: the caller re-sent what we already hold.
                 # Nothing is journalled, and nothing changed live either.
                 pass

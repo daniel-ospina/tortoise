@@ -697,6 +697,14 @@ def test_the_pin_judges_a_real_population():
 #: payload, not a value invented here — an invented value proves only that the
 #: predicate agrees with itself).
 NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
+    # #16191. The compatibility triggers own these provenance flags. They
+    # never travel in the journal or bind a value from a Python producer.
+    "point._skos_kind_auto",
+    "subject._skos_kind_auto",
+    "object._skos_kind_auto",
+    "event._skos_kind_auto",
+    "source._skos_kind_auto",
+    "source._skos_genre_auto",
     # ── the vector move (#11642) ────────────────────────────────────
     # GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED on each
     # table, so NO Python value can ever be bound to it: Postgres refuses a

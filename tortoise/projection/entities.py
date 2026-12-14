@@ -954,7 +954,7 @@ _CONNECTOR_HASH_EXCLUDED: frozenset = frozenset({
     # re-published connector item whose harness/model changed is the SAME item,
     # so its content digest must not move (the same rule `actor_user_id` and
     # `ts` follow one line up). `recording_context` is its writer-side alias.
-    "recorded_by", "recording_context",
+    "recorded_by", "recording_context", "_skos_inferred",
     "corrects", "_merge_run_id", "__runId",
 })
 
@@ -2316,7 +2316,7 @@ class _EntityHandlers:
         # live/replay/record, and would drift. Owners' ruling 2026-12-09 is
         # explicit — envelope + `audit_events.detail`, never `recordedBy` on a
         # node.
-        "recorded_by",
+        "recorded_by", "_skos_inferred",
         "recording_context",
         # #10017 R2: the cache TIER is a placement declaration, never a node
         # property. Same shape as `contains_session` above — it rides a record
@@ -3280,6 +3280,7 @@ class _EntityHandlers:
     def _upsert_point_props(
             self, p: dict, *,
             from_prewipe_snapshot: bool = False,
+            inferred: object = None,
     ) -> tuple[bool, bool, frozenset]:
         """Write all Point node properties (no edges).
 
@@ -3730,10 +3731,12 @@ class _EntityHandlers:
             if _alias_text:
                 set_clauses.append("n._aliasText=$alias_text")
                 params["alias_text"] = _alias_text
+        from tortoise.skos_kind_resolver import explicit_type_ids
+
         _pk_cid = self._resolve_live_kind_concept_id(
             p.get("pointKind"),
             table="point",
-            explicit_id=p.get("kindConceptId") or p.get("kind_concept_id"),
+            explicit_id=explicit_type_ids(p).get("kind"),
             fallback_to_other=False,
         )
         if isinstance(_pk_cid, str) and _pk_cid.strip():
@@ -3754,10 +3757,10 @@ class _EntityHandlers:
         )
         _pt_rows = getattr(_pt_res, "result_set", None) or ()
         _eff_pk_cid = _pt_rows[0][0] if _pt_rows and _pt_rows[0] else _pk_cid
-        if isinstance(_eff_pk_cid, str) and _eff_pk_cid.strip():
-            self._sync_entity_kind_concept_edges(
-                "Point", "id", p["id"], kind_concept_id=_eff_pk_cid,
-            )
+        self._sync_entity_kind_concept_edges(
+            "Point", "id", p["id"], kind_concept_id=_eff_pk_cid,
+            supplied=p, inferred=inferred,
+        )
         # Ontology v2.1: also store extractedFrom as property for query convenience.
         # #3263: many-to-many — the EDGES are authoritative (see
         # _upsert_point_edges). This scalar/array prop is a query convenience
@@ -3922,6 +3925,12 @@ class _EntityHandlers:
         # already run, so adding it here cannot produce a false "not declared".
         if wrote_tags:
             extras["tags"] = tags_value
+        # Replay needs the writes this snapshot supplied, independent of
+        # any older values retained by MERGE or an explicit pin.
+        if params["pk"] is not None:
+            extras["pointKind"] = params["pk"]
+        if "kcid" in params:
+            extras["kindConceptId"] = params["kcid"]
         return (embedding is not None, point_content_hash is not None,
                 frozenset(extras))
 
@@ -4568,10 +4577,7 @@ class _EntityHandlers:
         if not _writable_id(sid):
             return 0
         if remove_source:
-            self.g.query(
-                "MATCH (src:Source {url:$url}) DETACH DELETE src",
-                params={"url": f"session:{sid}"},
-            )
+            self._delete_typed_entity("Source", "url", f"session:{sid}", delete_missing=True)
         if not remove_session:
             return 0
         r = self.g.query(
@@ -4580,9 +4586,10 @@ class _EntityHandlers:
         )
         return int(r.result_set[0][0]) if r.result_set else 0
 
-    def _upsert(self, p: dict, contains_session: str | None = None) -> None:
+    def _upsert(self, p: dict, contains_session: str | None = None, *,
+                inferred: object = None) -> None:
         """Upsert a Point: node properties via _upsert_point_props, then edges."""
-        self._upsert_point_props(p)
+        self._upsert_point_props(p, inferred=inferred)
         self._upsert_point_edges(p, contains_session=contains_session)
 
     def _point_status(self, pid: str):
@@ -4603,7 +4610,7 @@ class _EntityHandlers:
         return row[0][0] if row else None
 
     def _delete(self, pid: str) -> None:
-        self.g.query("MATCH (n:Point {id:$id}) DETACH DELETE n", params={"id": pid})
+        self._delete_typed_entity("Point", "id", pid, delete_missing=True)
 
     def _retract(self, pid: str, now: str | None = None,
                  valid_to: str | None = None) -> int:
@@ -5740,10 +5747,10 @@ class _EntityHandlers:
         )
         _subj_rows = getattr(_subj_res, "result_set", None) or ()
         _eff_sk_cid = _subj_rows[0][0] if _subj_rows and _subj_rows[0] else _sk_cid
-        if isinstance(_eff_sk_cid, str) and _eff_sk_cid.strip():
-            self._sync_entity_kind_concept_edges(
-                "Subject", "id", sid, kind_concept_id=_eff_sk_cid,
-            )
+        self._sync_entity_kind_concept_edges(
+            "Subject", "id", sid, kind_concept_id=_eff_sk_cid,
+            supplied=ev, inferred=ev.get("_skos_inferred"),
+        )
         # #228: persist arbitrary caller-supplied props. The anchor is the
         # entity's id (#3590) — the same node the MERGE above keyed, so the
         # caller's props land on exactly one entity.
@@ -5913,10 +5920,10 @@ class _EntityHandlers:
         )
         _obj_rows = getattr(_obj_res, "result_set", None) or ()
         _eff_ok_cid = _obj_rows[0][0] if _obj_rows and _obj_rows[0] else _ok_cid
-        if isinstance(_eff_ok_cid, str) and _eff_ok_cid.strip():
-            self._sync_entity_kind_concept_edges(
-                "Object", "id", oid, kind_concept_id=_eff_ok_cid,
-            )
+        self._sync_entity_kind_concept_edges(
+            "Object", "id", oid, kind_concept_id=_eff_ok_cid,
+            supplied=ev, inferred=ev.get("_skos_inferred"),
+        )
         # #228: persist arbitrary caller-supplied props on the entity the MERGE
         # above addressed by id (#3590).
         self._union_entity_aliases("Object", oid, ev)
@@ -6622,6 +6629,7 @@ class _EntityHandlers:
         _eff_gcid = _doc_rows[0][1] if _doc_rows and _doc_rows[0] else _doc_gcid
         self._sync_entity_kind_concept_edges(
             "Source", "id", doc_id,
+            supplied=ev, inferred=ev.get("_skos_inferred"),
             kind_concept_id=_eff_kcid if isinstance(_eff_kcid, str) and _eff_kcid.strip() else None,
             genre_concept_id=_eff_gcid if isinstance(_eff_gcid, str) and _eff_gcid.strip() else None,
         )
@@ -6849,10 +6857,10 @@ class _EntityHandlers:
             self._event_plain_merge(eid, props, embedding, inner,
                                     record_ts=event.get("ts"),
                                     encode_attempted=_encode_attempted)
-            if isinstance(_ev_kcid, str) and _ev_kcid.strip():
-                self._sync_entity_kind_concept_edges(
-                    "Event", "id", eid, kind_concept_id=_ev_kcid,
-                )
+            self._sync_entity_kind_concept_edges(
+                "Event", "id", eid, kind_concept_id=_ev_kcid,
+                supplied=inner, inferred=event.get("_skos_inferred"),
+            )
             # #388: connector Source materialization at the choke point (all
             # connector events flow here via proj.apply; the guarded meeting
             # path never carries connector metadata, so the gate is plain-path
@@ -6862,11 +6870,11 @@ class _EntityHandlers:
             return None
         # ── MEETING GUARD path (cycle-12/13/17/18; the ONLY guard consumer) ──
         _g_res = self._event_guarded_merge(inner, eid, props, guard_source_file)
-        if isinstance(_ev_kcid, str) and _ev_kcid.strip():
-            _g_eid = _g_res[0] if isinstance(_g_res, tuple) and _g_res else eid
-            self._sync_entity_kind_concept_edges(
-                "Event", "id", _g_eid, kind_concept_id=_ev_kcid,
-            )
+        _g_eid = _g_res[0] if isinstance(_g_res, tuple) and _g_res else eid
+        self._sync_entity_kind_concept_edges(
+            "Event", "id", _g_eid, kind_concept_id=_ev_kcid,
+            supplied=inner, inferred=event.get("_skos_inferred"),
+        )
         return _g_res
 
     def _fold_object_status(self, name: str | None, event_kind: str, *,
@@ -8136,7 +8144,8 @@ class _EntityHandlers:
             "    s.ingestedAt = coalesce(s.ingestedAt, old.ingestedAt), "
             "    s.contentHash = CASE WHEN coalesce(s.contentHash, '') = '' "
             "        THEN coalesce(old.contentHash, '') ELSE s.contentHash END "
-            "DELETE old",
+            "WITH old, 'skos:Source:' + coalesce(old.id, old.url) AS pinKey "
+            "OPTIONAL MATCH (pin:Meta {key:pinKey}) DELETE old, pin",
             params={"id": sid, "eid": eid},
         )
         # (Source)-[:references]->(Object {id}) — only on explicit
@@ -8394,7 +8403,8 @@ class _EntityHandlers:
         _src_gcid = self._resolve_source_event_genre_concept_id(ev)
         r = self.g.query(
             "OPTIONAL MATCH (_prev:Source {id: $id}) "
-            "WITH _prev, properties(_prev) AS _prev_props "
+            "OPTIONAL MATCH (_pin:Meta {key: $pinKey}) "
+            "WITH _prev, properties(_prev) AS _prev_props, properties(_pin) AS _prev_pins "
             "MERGE (s:Source {id: $id}) "
             # Lane L5 (#5097): the two CREATOR-ONLY defaults below (`version`,
             # `externalId`) are suppressed for a record that COMPLETES a stub
@@ -8665,9 +8675,10 @@ class _EntityHandlers:
             # fail and be mistaken for "no node".
             "RETURN _prev_props AS previousProps, "
             "       s.kindConceptId AS kindConceptId, "
-            "       s.genreConceptId AS genreConceptId",
+            "       s.genreConceptId AS genreConceptId, _prev_pins AS previousPins",
             params={
                 "url": key, "id": sid,
+                "pinKey": f"skos:Source:{sid}",
                 "cu": canonical,
                 "raw_url": resolved.alias,
                 "sk": _src_kind,
@@ -8762,6 +8773,7 @@ class _EntityHandlers:
         _eff_gcid = _src_rows[0][2] if _src_rows and len(_src_rows[0]) > 2 else _src_gcid
         self._sync_entity_kind_concept_edges(
             "Source", "id", sid,
+            supplied=ev, inferred=ev.get("_skos_inferred"),
             kind_concept_id=_eff_kcid if isinstance(_eff_kcid, str) and _eff_kcid.strip() else None,
             genre_concept_id=_eff_gcid if isinstance(_eff_gcid, str) and _eff_gcid.strip() else None,
         )
@@ -8901,6 +8913,71 @@ class _EntityHandlers:
             )
         return matched
 
+    @staticmethod
+    def _type_pin_key(label: str) -> str:
+        # Bind to the entity, including when a Source was addressed by URL.
+        # A raw node ID is local to the cache and can be recycled on delete.
+        key = {"Source": "coalesce(n.id, n.url)", "Event": "coalesce(n.eventId, n.id)"}.get(label, "n.id")
+        return f"'skos:{label}:' + {key}"
+
+    def _apply_type_pins(self, label: str, key: str, value: str, pins: dict):
+        """Apply explicit assignments independently of Concept seeding (#16191).
+
+        Only explicit writes allocate a :Meta entry. Keeping it disconnected
+        avoids exposing pins in public properties, neighbourhoods or degrees.
+        """
+        query = (f"MATCH (n:{label} {{{key}:$id}}) "
+                 f"WITH n, {self._type_pin_key(label)} AS pinKey ")
+        params: dict[str, Any] = {"id": value}
+        if pins:
+            query += "MERGE (p:Meta {key:pinKey}) SET p += $pins "
+            if label == "Source":
+                # SessionDeleted names the URL even if eviction removed the
+                # only node that could translate it to the opaque Source id.
+                query += "SET p.sourceUrl = n.url "
+            query += "WITH n, p "
+            params["pins"] = pins
+        else:
+            query += "MATCH (p:Meta {key:pinKey}) "
+        return self._exec_skos_cypher(
+            self.g, query
+            + "SET n.kindConceptId = coalesce(p.kind, n.kindConceptId), "
+              "n.genreConceptId = coalesce(p.genre, n.genreConceptId) "
+              "RETURN n.kindConceptId, n.genreConceptId",
+            params,
+        ).result_set
+
+    def _delete_typed_entity(self, label: str, match_prop: str, key: str, *,
+                             delete_missing: bool = False):
+        """Delete an entity and its explicit assignments in one statement.
+
+        A journaled delete ends the lifetime even after cache eviction. A
+        speculative SDK lookup that misses does not commit a deletion.
+        """
+        if delete_missing and label == "Point":
+            return self.g.query(
+                "OPTIONAL MATCH (n:Point {id:$id}) DETACH DELETE n "
+                "WITH count(n) AS removed OPTIONAL MATCH (p:Meta {key:'skos:Point:' + $id}) "
+                "DELETE p RETURN removed",
+                params={"id": key},
+            )
+        match = "OPTIONAL MATCH" if delete_missing else "MATCH"
+        pin_key = self._type_pin_key(label)
+        if delete_missing and match_prop != "url":
+            pin_key = f"coalesce({pin_key}, 'skos:{label}:' + $id)"
+        pin_match = "OPTIONAL MATCH (p:Meta {key:pinKey}) "
+        if delete_missing and label == "Source" and match_prop == "url":
+            pin_match = (
+                "OPTIONAL MATCH (p:Meta) WHERE p.key = pinKey OR "
+                "(n IS NULL AND p.key STARTS WITH 'skos:Source:' AND p.sourceUrl = $id) "
+            )
+        return self.g.query(
+            f"{match} (n:{label} {{{match_prop}:$id}}) "
+            f"WITH n, {pin_key} AS pinKey "
+            f"{pin_match}DETACH DELETE n, p RETURN count(n)",
+            params={"id": key},
+        )
+
     def _sync_entity_kind_concept_edges(
         self,
         entity_label: str,
@@ -8909,10 +8986,23 @@ class _EntityHandlers:
         *,
         kind_concept_id: str | None = None,
         genre_concept_id: str | None = None,
+        supplied: dict | None = None,
+        inferred: object = None,
     ) -> None:
         """Replace stale ``HAS_KIND``/``HAS_GENRE`` edges and merge current ones."""
         if entity_label not in ("Object", "Subject", "Point", "Event", "Source"):
             return
+        # A cold node can be rematerialized with an unrecognized raw kind.
+        # Its explicit assignment survives eviction even if inference misses.
+        if supplied is not None:
+            from tortoise.skos_kind_resolver import explicit_type_ids
+
+            pins = explicit_type_ids(supplied, inferred)
+            if entity_label != "Source":
+                pins.pop("genre", None)
+            rows = self._apply_type_pins(entity_label, id_prop, entity_key, pins)
+            if rows:
+                kind_concept_id, genre_concept_id = rows[0]
         if isinstance(kind_concept_id, str) and kind_concept_id.strip():
             self._exec_skos_cypher(
                 self.g,
@@ -8959,7 +9049,10 @@ class _EntityHandlers:
             return 0
         table = entity_label.lower()
         _active_cc = self._active_concept_cache()
-        kcid = ev.get("kind_concept_id") or ev.get("kindConceptId")
+        from tortoise.skos_kind_resolver import explicit_type_ids
+
+        type_ids = explicit_type_ids(ev)
+        kcid = type_ids.get("kind")
         if not (isinstance(kcid, str) and kcid.strip()):
             raw_kind = (
                 ev.get("kind")
@@ -8977,7 +9070,7 @@ class _EntityHandlers:
                 if isinstance(raw_kind, str)
                 else None
             )
-        gcid = ev.get("genre_concept_id") or ev.get("genreConceptId")
+        gcid = type_ids.get("genre")
         if entity_label == "Source" and not (isinstance(gcid, str) and gcid.strip()):
             raw_genre = ev.get("genre") or ev.get("documentKind") or ev.get("document_kind")
             gcid = (
@@ -9020,7 +9113,7 @@ class _EntityHandlers:
                 matched_prop,
                 entity_id,
                 kind_concept_id=kcid,
-                genre_concept_id=gcid,
+                genre_concept_id=gcid, supplied=ev,
             )
         return matched
 

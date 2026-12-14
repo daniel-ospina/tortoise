@@ -24366,7 +24366,9 @@ _SWEEP_EVENT_DELETE_CYPHER = (
     "WITH count(s) AS present "
     "WHERE present = 0 "
     "MATCH (e:Event) WHERE e.eventId = $eid DETACH DELETE e "
-    "RETURN count(e)"
+    "WITH e, e.eventId AS eid "
+    "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DELETE pin "
+    "RETURN count(DISTINCT e)"
 )
 
 
@@ -26510,7 +26512,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                         "WITH count(s) AS present "
                         "WHERE present = 0 "
                         "MATCH (p:Point) WHERE p.id IN $ids DETACH DELETE p "
-                        "RETURN count(p)",
+                        # A nonempty sweep journals the full set below, including
+                        # record-only turns. The guard must also gate their pins.
+                        "WITH count(p) AS removed WHERE removed > 0 "
+                        "UNWIND $ids AS pid "
+                        "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + pid}) DELETE pin "
+                        "RETURN coalesce(max(removed), 0)",
                         params={"sid": session_id, "ids": point_ids},
                     )
                     # #7951: journal the sweep ONLY when the guarded delete
@@ -26579,7 +26586,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     "WITH count(s) AS present "
                     "WHERE present = 0 "
                     "MATCH (src:Source {url:$url}) DETACH DELETE src "
-                    "RETURN count(src)",
+                    "WITH src, coalesce(src.id, src.url) AS srcId "
+                    "OPTIONAL MATCH (pin:Meta {key:'skos:Source:' + srcId}) DELETE pin "
+                    "RETURN count(DISTINCT src)",
                     params={"sid": session_id, "url": f"session:{session_id}"},
                 )
                 source_removed = bool(
@@ -32546,7 +32555,8 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         #    never deletes the issue/entity it referenced).
         deleted_point_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
-            "DETACH DELETE p RETURN p.id",
+            "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + p.id}) "
+            "DETACH DELETE p, pin RETURN DISTINCT p.id",
             params={"sid": session_id},
         ).result_set
         # #7951: journal each removed Point FROM THE DELETE'S OWN RESULT
@@ -32610,16 +32620,23 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
             _named = {r[0] for r in deleted_point_rows if r and r[0]}
             _record_turn_ids = _record_session_turn_ids(session_id,
                                                         _record_tenant)
-            for _tid in _record_turn_ids or ():
-                if _tid in _named:
-                    continue
-                _named.add(_tid)
-                sdk._journal_entity_mutation("Point", _tid, "delete")
+            # A record-only turn can retain an explicit type after eviction.
+            # End it only on this hard delete, using the tenant's own turn IDs.
+            _record_only = [tid for tid in dict.fromkeys(_record_turn_ids or ())
+                            if tid not in _named]
+            if _record_only:
+                proj.g.query(
+                    "UNWIND $ids AS tid MATCH (pin:Meta {key:'skos:Point:' + tid}) DELETE pin",
+                    params={"ids": _record_only},
+                )
+                for _tid in _record_only:
+                    sdk._journal_entity_mutation("Point", _tid, "delete")
 
         # 4) the sessionCaptured provenance Event(s) by the collected ids.
         if event_ids:
             proj.g.query(
-                "MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e",
+                "UNWIND $ids AS eid OPTIONAL MATCH (e:Event {eventId:eid}) "
+                "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DETACH DELETE e, pin",
                 params={"ids": event_ids},
             )
             # #7951: journal each removed Event (fold keys on `eventId`).
@@ -32627,10 +32644,7 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
                 sdk._journal_entity_mutation("Event", _eid, "delete")
 
         # 5) the agentSession Source stub (url = session:{id}) + the Session.
-        proj.g.query(
-            "MATCH (src:Source {url:$url}) DETACH DELETE src",
-            params={"url": url},
-        )
+        proj._delete_typed_entity("Source", "url", url, delete_missing=True)
         proj.g.query(
             "MATCH (s:Session {id:$sid}) DETACH DELETE s",
             params={"sid": session_id},

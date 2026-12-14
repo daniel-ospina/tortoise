@@ -9,8 +9,8 @@ BEGIN
     IF EXISTS (
         SELECT FROM public.point
         WHERE kind_concept_id IS NULL
-          AND _skos_old_kind IS NOT NULL
-          AND btrim(COALESCE(NULLIF(_skos_old_kind, ''), point_kind)) <> ''
+          AND _skos_kind_auto IS NULL
+          AND btrim(point_kind, public._skos_16191_whitespace()) <> ''
     ) THEN
         RAISE EXCEPTION 'Historical point kinds still pending, retry the migration'
             USING ERRCODE = '55P03';
