@@ -2268,6 +2268,11 @@ def _or_absent(value: Any, default: Any) -> Any:
     return default if value is None else value
 
 
+# Both live writes and snapshot restores merge only explicit type IDs into
+# the disconnected metadata node. The entity's properties stay on n.
+_MERGE_TYPE_PINS = "MERGE (p:Meta {key:pinKey}) SET p += $pins "
+
+
 class _EntityHandlers:
     """Mixin: entity upsert/delete methods for FalkorProjection."""
 
@@ -3758,11 +3763,8 @@ class _EntityHandlers:
         if from_prewipe_snapshot:
             pin = explicit_type_ids(p, inferred).get("kind")
             if pin is not None:
-                restore_pin = (
-                    f" WITH n, {self._type_pin_key('Point')} AS pinKey "
-                    "MERGE (pin:Meta {key:pinKey}) SET pin.kind=$restoredKind"
-                )
-                params["restoredKind"] = pin
+                restore_pin = f" WITH n, {self._type_pin_key('Point')} AS pinKey " + _MERGE_TYPE_PINS
+                params["pins"] = {"kind": pin}
         _pt_res = self.g.query(
             "MERGE (n:Point {id:$id}) " + clear_then_set_prefix("n")
             + "SET " + ", ".join(set_clauses) + restore_pin + " RETURN n.kindConceptId",
@@ -8943,7 +8945,7 @@ class _EntityHandlers:
                  f"WITH n, {self._type_pin_key(label)} AS pinKey ")
         params: dict[str, Any] = {"id": value}
         if pins:
-            query += "MERGE (p:Meta {key:pinKey}) SET p += $pins "
+            query += _MERGE_TYPE_PINS
             if label == "Source":
                 # SessionDeleted names the URL even if eviction removed the
                 # only node that could translate it to the opaque Source id.
