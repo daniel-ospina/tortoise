@@ -419,6 +419,10 @@ def _strip_statement_prefix(raw: str, view: str) -> tuple[str, str]:
 #: **79** openers to **92** closers. The depth is kept honest by a SATURATING FLOOR
 #: (`max(0, depth - closers)`) rather than by arithmetic, so the useful reading is the DIRECTION:
 #: counting `do` as an opener makes the loop headers match twice and the surplus only gets worse.
+#: ⛔ …and one more window, kept OUT of this pattern: a block keyword directly after a
+#: block-opening `{` (`arm() { case …`, `{ if …`). A `{` is not a statement start, and adding it
+#: to the anchor class here would make `echo {case,if}` a phantom opener — so that window is
+#: `_openers_after_a_block_brace`, which runs THIS pattern anchored at each block brace (#12997).
 _SHELL_OPENERS = re.compile(
     # ⛔ A leading CONTROL WORD does not change what the keyword opens (review P2, measured).
     # `! if false; then export K=1; fi` and `time if …` are valid shell (`bash -n` accepts both)
@@ -604,6 +608,56 @@ def _function_body_braces(raw: str, view: str) -> int:
         if position < len(view) and view[position] == "{":
             count += 1
     return count
+
+
+def _block_brace_positions(raw: str, view: str) -> list[int]:
+    """Every ``{`` in ``view`` that opens a shell BLOCK — a function body or a brace group.
+
+    Used by `_openers_after_a_block_brace`, which asks what `_SHELL_OPENERS` cannot: a block
+    keyword that sits immediately after one of these braces. The union is needed because neither
+    pattern sees them all — `_SHELL_GROUP_OPEN` requires whitespace (or another opener) after the
+    brace, so the ordinary `f(){case …` spelling is not a group opener, and `_SHELL_FN_BRACE`
+    requires `)`/`function NAME` before it, so a plain `{ case …` group is not a body.
+
+    ⛔ A brace that opens NOTHING is excluded, which is what keeps `echo {case,if}` from becoming
+    a phantom opener: a brace expansion is followed by a list character, so `_SHELL_GROUP_OPEN`
+    does not match it and no body header precedes it.
+    """
+    positions = {match.start() for match in _SHELL_GROUP_OPEN.finditer(view)}
+    for match in _SHELL_FN_BRACE.finditer(raw):
+        position = match.end() - 1
+        if position < len(view) and view[position] == "{":
+            positions.add(position)
+    return sorted(positions)
+
+
+def _openers_after_a_block_brace(raw: str, view: str) -> int:
+    """How many BLOCK KEYWORDS open immediately after a block-opening ``{``.
+
+    ⛔ The miss this closes (``#12997``, measured): `_SHELL_OPENERS` anchors on a STATEMENT START
+    (`^`, or after a `;`/`&&`/`||`/`|` separator), and a `{` is not one of those. A block opened
+    on a function-header line — `arm() { case …`, `arm() { while …`, `arm() { if …` — therefore
+    never opened, while its closer (`esac`/`done`/`fi`) WAS counted by `_SHELL_CLOSERS`. The
+    closer then spent the FUNCTION BODY's own level, `depth` returned to 0, and every statement
+    after the block — still inside a helper nobody calls — was credited `STATED`: gate `ok`,
+    exit 0, over a process `env -i … bash` leaves with no `TORTOISE_*` at all. That is the exact
+    fail-OPEN this module's docstring says it refuses.
+
+    One mechanism, two windows (the fix `#12997` suggests): the SAME `_SHELL_OPENERS` is run
+    again, anchored at the position right after each block brace, rather than widening its anchor
+    class to `{` — which would make `echo {case,if}` a phantom opener and refuse an honest file.
+
+    ⛔ Anchored (``match``, not ``search``) AT the brace, so it cannot double-count. An opener the
+    whole-statement scan already sees is reached through a `;`/`&&`/`||`/`|` anchor on the same
+    line, and a keyword whose only predecessor is a brace is exactly the one the whole-statement
+    scan cannot see — the two windows are disjoint by construction.
+    """
+    return sum(
+        1
+        for position in _block_brace_positions(raw, view)
+        if _SHELL_OPENERS.match(view[position + 1 :]) is not None
+    )
+
 #: ⛔ A `case` ARM PATTERN is DATA, not code, and its keywords must not be counted as shell
 #: structure (review P2, measured 2026-11-16). `_SHELL_CLOSERS` sees a `fi`/`done`/`esac` at the
 #: start of a statement and spends a block level; inside a `case` body that statement is a PATTERN,
@@ -2244,7 +2298,15 @@ def _shell_assignments(text: str) -> tuple[dict[str, str], set[str]]:
             # is not one of those — after the strip the `if` IS at statement start. Adding
             # `{` to the anchor class instead would make `echo {if,while}` open a phantom
             # block and refuse an honest file.
-            depth += len(_SHELL_OPENERS.findall(content_view)) + opened_fn
+            # ⛔ …and a `{` that survives the strip is still not a statement start, so the SAME
+            # scan is run a SECOND time from each block brace (`_openers_after_a_block_brace`,
+            # #12997): `arm() { case … ` never opens the `case`, so its `esac` spent the FUNCTION
+            # BODY's level and every later statement of the never-called helper was credited.
+            depth += (
+                len(_SHELL_OPENERS.findall(content_view))
+                + _openers_after_a_block_brace(content_raw, content_view)
+                + opened_fn
+            )
             # ⛔ `case_open` follows the SAME masked view the two keyword scans read, so an arm
             # pattern's `esac` word cannot close a case that is not closed. Saturating, like
             # `depth`: a surplus can only make the reader MORE conservative.
