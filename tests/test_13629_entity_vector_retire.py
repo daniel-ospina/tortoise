@@ -3114,11 +3114,11 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
         strip.uri_fingerprint("docker://:pa/ss@falkordb.internal:6379/tortoise")
     assert ambiguous.value.token == strip.REFUSE_TARGET_UNPARSEABLE
     assert "pa/ss" not in str(ambiguous.value)
-    # The same ambiguity with an `@` in the NAME is the shape that used to fold two
-    # different hosts onto `docker://b`: prod and staging must never compare equal.
-    for target in ("docker://prod:6379/a@b", "docker://staging:6379/a@b"):
-        with pytest.raises(strip.Refusal):
-            strip.uri_fingerprint(target)
+    # An `@` in the PATH is not userinfo: urlparse puts it in the path (the graph name),
+    # the host is the netloc, and the two deployments remain distinct — never folded.
+    assert strip.uri_fingerprint("docker://prod:6379/a@b") == "docker://prod:6379/a@b"
+    assert strip.uri_fingerprint("docker://prod:6379/a@b") != \
+        strip.uri_fingerprint("docker://staging:6379/a@b")
     # ⛔ A PATH-LESS target has no `/`, so the ambiguity guard above cannot fire and the
     # query used to survive INSIDE the host — returned verbatim into the plan, `--json`
     # and the drift message. Measured regression against the previous commit.
@@ -3157,10 +3157,14 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
             strip.uri_fingerprint(undialable)
     # A `?` AFTER a real host is a genuine query: the authority is `host:6379`, the query is
     # dropped, and the userinfo is gone. (Asserted above for the `:pw@host:6379?…` shape.)
-    assert strip.uri_fingerprint("docker://prod:6379?x@y/g") == "docker://prod:6379/g"
-    # …and an `@` inside the QUERY is the ambiguous shape, refused rather than folded.
-    with pytest.raises(strip.Refusal):
-        strip.uri_fingerprint("docker://prod:6379/g?api_key=x@y")
+    # ⛔ THE QUERY IS NOT A PATH: `?x@y/g` ends the authority at the `?` (RFC 3986 §3.2),
+    # so urlparse's path is `''` and the resolver opens its default graph — the tail is
+    # never dialed and never part of the key.
+    assert strip.uri_fingerprint("docker://prod:6379?x@y/g") == "docker://prod:6379"
+    # …and an `@` inside the QUERY is query content, not identity: the query is dropped and
+    # the graph NAME the URI does carry (its path) is kept.
+    assert strip.uri_fingerprint("docker://prod:6379/g?api_key=x@y") == \
+        "docker://prod:6379/g"
     # …and the ordinary host-distinguishing property survives, so the refusal did not buy
     # safety by collapsing credentialed URIs to a constant.
     assert strip.uri_fingerprint("docker://:pa%2Fss@prod:6379/tortoise") == \
@@ -3190,39 +3194,28 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
             strip.uri_fingerprint(unaddressable)
         assert unaddr.value.token == strip.REFUSE_TARGET_UNPARSEABLE
         assert "s3cret" not in str(unaddr.value) and "xx" not in str(unaddr.value)
-    # …and a query BEFORE a path (`host:6379?x@y/g`) resolves to its real host rather than
-    # letting the query tail become one.
-    # ⛔ BUT A QUERY TAIL THAT ITSELF LOOKS LIKE `host:port` IS NOT RESOLVED EITHER WAY —
-    # `prod:6379?x@y:123/g` reads BOTH as "a genuine query after host prod" AND as "a
-    # password containing `?` whose host is `y:123`", and nothing in the URI prefers one.
-    # Taking the query reading can print the userinfo into the plan and fold two
-    # deployments onto one fingerprint (`docker://admin:1234?x@prod:6379/g` did exactly
-    # that: prod/staging both rendered `docker://admin:1234/g`); taking the userinfo
-    # reading folds the other pair. So the class is REFUSED. Fail-closed and provable,
-    # instead of picking a reading and hoping the input was the kind we guessed.
-    for ambiguous in (
-        "docker://prod:6379?x@y:123/g",
-        "docker://staging:6379?x@y:123/g",
-        "docker://admin:1234?x@prod:6379/g",
-        "docker://admin:1234?x@staging:6379/g",
-        "docker://svc:1?pass@prod:6379/g",
-        "docker://user?pw@prod:6379/g",
-        "docker://prod:6379?x@other:6379",
-        # ⛔ THE `#` ARM NEEDS ITS OWN MEMBER. Every other member above uses `?`, so
-        # deleting `#` from the marker set left the whole suite green while
-        # `docker://prod:6379#x@other:6379` started rendering `docker://other:6379` — a
-        # host the tool never dials (`urlsplit` puts the whole `#…` in the fragment).
-        "docker://prod:6379#x@other:6379",
-        "docker://admin:1234#x@prod:6379/g",
-        "docker://prod:6379?ssl=true&addr=user@master:6379",
+    # ⛔ THE AUTHORITY ENDS AT THE FIRST `?` OR `#` (RFC 3986 §3.2 — urlparse's netloc),
+    # so a `?`/`#` after a real host:port is a query/fragment the resolver never dials and
+    # the key is derived from the address it DOES bind to. The tail can look like anything
+    # (a host:port, a `pass@host`) and still never becomes the target; prod and staging
+    # remain distinct on the host the key carries.
+    for ambiguous, expected in (
+        ("docker://prod:6379?x@y:123/g", "docker://prod:6379"),
+        ("docker://admin:1234?x@prod:6379/g", "docker://admin:1234"),
+        ("docker://svc:1?pass@prod:6379/g", "docker://svc:1"),
+        ("docker://user?pw@prod:6379/g", "docker://user:16379"),
+        ("docker://prod:6379?x@other:6379", "docker://prod:6379"),
+        ("docker://prod:6379#x@other:6379", "docker://prod:6379"),
+        ("docker://admin:1234#x@prod:6379/g", "docker://admin:1234"),
+        ("docker://prod:6379?ssl=true&addr=user@master:6379", "docker://prod:6379"),
     ):
-        with pytest.raises(strip.Refusal) as amb:
-            strip.uri_fingerprint(ambiguous)
-        assert amb.value.token == strip.REFUSE_TARGET_UNPARSEABLE
-        # the refusal must not echo the credential material it could not classify
-        assert "1234" not in str(amb.value) and "pass@" not in str(amb.value)
-    # A bare-word tail is NOT a plausible second host, so it still resolves.
-    assert strip.uri_fingerprint("docker://host:6379?x@y/g") == "docker://host:6379/g"
+        assert strip.uri_fingerprint(ambiguous) == expected
+    # the query tail did not fold two different hosts onto one key
+    assert strip.uri_fingerprint("docker://prod:6379?x@y:123/g") != \
+        strip.uri_fingerprint("docker://staging:6379?x@y:123/g")
+    # A query BEFORE a path (`host:6379?x@y/g`) is still a query — the path is empty
+    # (urlparse), the resolver opens its default graph, and the tail is never a host.
+    assert strip.uri_fingerprint("docker://host:6379?x@y/g") == "docker://host:6379"
     # ⛔ AND THE QUERY IS DROPPED FROM THE AUTHORITY TOO, not only from the path: with no
     # path segment it used to be re-emitted WHOLE into the plan (`?api_key=SECRET…`) —
     # measured, and reachable end to end because the resolver accepts that URI.
@@ -3269,9 +3262,20 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
             strip.uri_fingerprint(credential_shaped)
         assert shaped.value.token == strip.REFUSE_TARGET_UNPARSEABLE
         assert "hunter2" not in str(shaped.value)
+    # ⛔ AN AUTHORITY THAT NAMES NO HOST IS REFUSED UNIFORMLY — with or without a
+    # `?`/`#`: each of these dials `localhost` via the resolver's default, so a
+    # fingerprint carrying the URI's own text would name a target the run does not dial.
+    for hostless in ("docker://:6379", "docker://user@:6379", "docker://user@",
+                     "docker://admin:1234@:pa"):
+        with pytest.raises(strip.Refusal) as hostless_ref:
+            strip.uri_fingerprint(hostless)
+        assert hostless_ref.value.token == strip.REFUSE_TARGET_UNPARSEABLE
     # the recognised shapes still fingerprint, so the arm is not a blanket refusal
     assert strip.uri_fingerprint("docker://h:6379") == "docker://h:6379"
-    assert strip.uri_fingerprint("docker://localhost") == "docker://localhost"
+    # …and the port-less form names the effective port the resolver dials (16379)
+    assert strip.uri_fingerprint("docker://localhost") == "docker://localhost:16379"
+    assert strip.uri_fingerprint("docker://h/g") == strip.uri_fingerprint(
+        "docker://h:16379/g")
     assert strip.uri_fingerprint("docker://:pa%2Fss@prod:6379/tortoise") != \
         strip.uri_fingerprint("docker://:pa%2Fss@staging:6379/tortoise")
     # A bare db-path carries no credential and is passed through unchanged, so the
@@ -3959,6 +3963,35 @@ def test_the_target_drift_check_covers_the_URI_not_just_its_name(stores, monkeyp
     assert graph.vector_keys("Object") == {"obj-1"}
 
 
+def test_a_rotated_credential_is_the_same_target_and_a_different_host_is_not(
+        stores, monkeypatch):
+    """The drift guard compares the ADDRESS the executor dials, never the password."""
+    _ready(monkeypatch)
+    graph, record = stores
+    graph.add("Object", "obj-1")
+    record.holds("object", "obj-1")
+    plan = strip.build_plan(
+        g=graph, record_dsn="postgresql://x", org_id="org", graph_id="graph",
+        graph_name="g", graph_uri="docker://:first@prod:6379/g", labels=["Object"],
+        batch=strip.DEFAULT_BATCH)
+    # a ROTATED credential on the SAME address is the same target and executes
+    result = _execute(graph, plan,
+                      graph_uri=strip.uri_fingerprint(
+                          "docker://:rotated@prod:6379/g"))
+    assert result["removed"] == 1
+    # a different ADDRESS is still refused
+    graph.add("Object", "obj-2")
+    record.holds("object", "obj-2")
+    plan2 = strip.build_plan(
+        g=graph, record_dsn="postgresql://x", org_id="org", graph_id="graph",
+        graph_name="g", graph_uri="docker://:first@prod:6379/g", labels=["Object"],
+        batch=strip.DEFAULT_BATCH)
+    with pytest.raises(strip.Refusal) as drift:
+        _execute(graph, plan2,
+                 graph_uri=strip.uri_fingerprint("docker://other:6379/g"))
+    assert drift.value.token == strip.REFUSE_TARGET_DRIFT
+
+
 def test_the_plan_never_circulates_the_graph_password():
     """The plan is what a human approves and pastes — it must not carry a credential."""
     assert strip.uri_fingerprint("docker://:s3cr3t@prod:6379/tortoise") == \
@@ -3966,6 +3999,48 @@ def test_the_plan_never_circulates_the_graph_password():
     # A URI with no graph path still strips the credential, and a bare path is untouched.
     assert strip.uri_fingerprint("redis://user:pw@h:1") == "redis://h:1"
     assert strip.uri_fingerprint("/tmp/embedded.db") == "/tmp/embedded.db"
+
+
+def test_plan_out_and_json_contain_no_graph_credential(tmp_path, monkeypatch, stores,
+                                                      capsys):
+    """⛔ THE WRITTEN APPROVAL ARTEFACT carries no password (#13756 acceptance).
+
+    Read the FILES `--plan-out` and `--json` actually wrote — the artefact is handed to a
+    human for approval and kept until execution, so the password may not be in it.
+    """
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://x")
+    graph, record = stores
+    graph.add("Object", "obj-1")
+    record.holds("object", "obj-1")
+    _ready(monkeypatch)
+
+    import tortoise.projection as projection
+
+    class _Proj:
+        g = graph
+
+    monkeypatch.setattr(projection, "FalkorProjection",
+                        type("P", (), {
+                            "from_uri": staticmethod(lambda *a, **k: _Proj()),
+                            "__init__": lambda self, *a, **k: None}))
+    monkeypatch.setattr(strip.census_mod, "resolve_graph_name", lambda *a, **k: "g")
+    monkeypatch.setattr(strip.census_mod, "_refuse_unless_graph_present",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(strip.census_mod, "empty_graph_target_flag",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(strip, "graph_vector_population", lambda proj: None)
+
+    plan_path = tmp_path / "plan.json"
+    json_path = tmp_path / "report.json"
+    rc = strip.main(["--uri", "docker://:s3cret@host:6379/g", "--graph-name", "g",
+                     "--org-id", "org", "--graph-id", "graph",
+                     "--plan-out", str(plan_path), "--json", str(json_path)])
+    assert rc == 0
+    for path in (plan_path, json_path):
+        text = path.read_text()
+        assert "s3cret" not in text, f"{path.name} carries the graph password"
+        assert json.loads(text)["graph_uri"] == "docker://host:6379/g"
+    assert "s3cret" not in capsys.readouterr().out
 
 
 def test_a_narrowed_execution_records_the_labels_it_did_not_touch(stores, monkeypatch):
