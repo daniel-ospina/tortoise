@@ -49,6 +49,7 @@ import numpy as np
 import pytest
 
 from tortoise import embed_seam
+from tortoise import read_stages as rs
 
 
 @contextlib.contextmanager
@@ -3875,3 +3876,570 @@ class TestTheExpansionPassStatesItsTrueCost:
             "a SECOND round trip on a remote backing — an operator arming "
             "TORTOISE_ENTITY_KEY_DENSE then has nothing at the call site telling "
             "them the encode is not free")
+
+
+# ── #16154: request-local encoding wait/call timing ──────────────────────────
+
+def _timing_detail(view):
+    detail = view.get(rs.ENCODE_TIMING_KEY)
+    assert isinstance(detail, dict), f"missing encode timing detail: {view}"
+    assert set(detail) == {"total_ms", "queue_ms", "call_ms", "other_ms"}
+    assert abs(detail["total_ms"] - (
+        detail["queue_ms"] + detail["call_ms"] + detail["other_ms"])) < 0.11
+    return detail
+
+
+def _wait_until(predicate, timeout_s: float = 10.0) -> bool:
+    """Real-time poll that never consults the patched ``time.monotonic``."""
+    steps = int(timeout_s / 0.005) + 1
+    for _ in range(steps):
+        if predicate():
+            return True
+        threading.Event().wait(0.005)
+    return predicate()
+
+
+def _queue_at_least(n: int) -> bool:
+    collector = embed_seam._collector
+    return collector is not None and len(collector._queue) >= n
+
+
+def _fake_seam_clock(monkeypatch):
+    clock = {"t": 0.0}
+    # `embed_seam.time` and `read_stages.time` are the same stdlib module; one
+    # patch drives both the collector event timestamps and the snapshot cut.
+    monkeypatch.setattr(embed_seam.time, "monotonic", lambda: clock["t"])
+    return clock
+
+
+class _FactoryDeliveryBacking:
+    name = "factory-delivery"
+
+    def __init__(self) -> None:
+        self.call_entered = threading.Event()
+        self.release_call = threading.Event()
+        self.delivery_entered = threading.Event()
+        self.release_delivery = threading.Event()
+
+    def encode(self, texts, *, timeout_s=None):
+        self.call_entered.set()
+        if not self.release_call.wait(15.0):
+            raise AssertionError("test never released the backing call")
+        return [[1.0] for _ in texts]
+
+    def last_startup_ms(self):
+        self.delivery_entered.set()
+        if not self.release_delivery.wait(15.0):
+            raise AssertionError("test never released post-return delivery")
+        return 0.0
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+def test_encode_timing_factory_and_delivery_stay_outside_call(monkeypatch):
+    """A held factory and a held post-return delivery grow `other` only; both
+    are outside the backing-call interval, which ends at the call's return."""
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    backing = _FactoryDeliveryBacking()
+    calls = {"n": 0}
+    factory_entered = threading.Event()
+    release_factory = threading.Event()
+
+    def _active():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return backing
+        factory_entered.set()
+        if not release_factory.wait(15.0):
+            raise AssertionError("test never released the backing factory")
+        return backing
+
+    monkeypatch.setattr(embed_seam, "active_backing", _active)
+    clock["t"] = 1000.0
+    timeline = rs.begin(started_at=1000.0)
+    outcome: dict = {}
+
+    def _worker():
+        try:
+            with rs.request_stages(timeline):
+                rs.mark(rs.STAGE_EMBED_ENCODE)
+                outcome["value"] = embed_seam.encode_query("query")
+        except BaseException as exc:  # asserted by the test
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    try:
+        worker.start()
+        assert factory_entered.wait(10.0), (
+            "the collector never reached factory resolution")
+        clock["t"] = 1000.5
+        held_factory = timeline.snapshot()
+        detail = _timing_detail(held_factory)
+        assert detail == {"total_ms": 500.0, "queue_ms": 0.0,
+                          "call_ms": 0.0, "other_ms": 500.0}
+        frozen = json.loads(json.dumps(held_factory))
+
+        release_factory.set()
+        assert backing.call_entered.wait(10.0), (
+            "the backing call never started after factory release")
+        clock["t"] = 1000.7
+        backing.release_call.set()
+        assert backing.delivery_entered.wait(10.0), (
+            "the collector never reached post-return delivery")
+        clock["t"] = 1001.2
+        during_delivery = timeline.snapshot()
+        detail = _timing_detail(during_delivery)
+        # The call returned at 1000.7 (200 ms after its 1000.5 start); the
+        # 500 ms delivery hold must NOT grow call_ms.
+        assert detail == {"total_ms": 1200.0, "queue_ms": 0.0,
+                          "call_ms": 200.0, "other_ms": 1000.0}
+        assert json.loads(json.dumps(held_factory)) == frozen
+
+        backing.release_delivery.set()
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert outcome.get("value") == [1.0]
+        clock["t"] = 1001.3
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        final = _timing_detail(timeline.snapshot())
+        assert final == {"total_ms": 1300.0, "queue_ms": 0.0,
+                         "call_ms": 200.0, "other_ms": 1100.0}
+    finally:
+        release_factory.set()
+        backing.release_call.set()
+        backing.release_delivery.set()
+        worker.join(timeout=10.0)
+        embed_seam.reset_seam()
+
+
+class _BatchGateBacking:
+    name = "batch-gate"
+
+    def __init__(self) -> None:
+        self.first_entered = threading.Event()
+        self.release_first = threading.Event()
+        self.second_entered = threading.Event()
+        self.release_second = threading.Event()
+        self.batches: list[list[str]] = []
+        self._lock = threading.Lock()
+        self._calls = 0
+
+    def encode(self, texts, *, timeout_s=None):
+        with self._lock:
+            n = self._calls
+            self._calls += 1
+        if n == 0:
+            self.first_entered.set()
+            if not self.release_first.wait(15.0):
+                raise AssertionError("test never released the blocker")
+        elif n == 1:
+            with self._lock:
+                self.batches.append(list(texts))
+            self.second_entered.set()
+            if not self.release_second.wait(15.0):
+                raise AssertionError("test never released the shared batch")
+        else:
+            with self._lock:
+                self.batches.append(list(texts))
+        return [[float(ord(t[0]) if t else 0), float(len(t)), 0.0, 0.0]
+                for t in texts]
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+def test_shared_batch_keeps_own_queue_shared_call_and_distinct_vectors(
+        monkeypatch):
+    """Two staggered callers in one batch keep their own queue/age, share the
+    call interval, get their own vectors, and a direct bulk call stays apart."""
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    backing = _BatchGateBacking()
+    embed_seam.install_backing(backing)
+    blocker_out: dict = {}
+
+    def _blocker():
+        try:
+            blocker_out["value"] = embed_seam.encode_query("blocker")
+        except BaseException as exc:
+            blocker_out["error"] = exc
+
+    blocker = threading.Thread(target=_blocker, daemon=True)
+    timeline_a = rs.begin(started_at=1.0)
+    timeline_b = rs.begin(started_at=1.2)
+    out_a: dict = {}
+    out_b: dict = {}
+
+    def _query(timeline, text, out):
+        try:
+            with rs.request_stages(timeline):
+                rs.mark(rs.STAGE_EMBED_ENCODE)
+                out["value"] = embed_seam.encode_query(text)
+        except BaseException as exc:
+            out["error"] = exc
+
+    thread_a = threading.Thread(
+        target=_query, args=(timeline_a, "qA", out_a), daemon=True)
+    thread_b = threading.Thread(
+        target=_query, args=(timeline_b, "qBBB", out_b), daemon=True)
+    try:
+        clock["t"] = 0.0
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+
+        clock["t"] = 1.0
+        thread_a.start()
+        assert _wait_until(lambda: _queue_at_least(1)), (
+            "the first timed caller never queued")
+        clock["t"] = 1.2
+        thread_b.start()
+        assert _wait_until(lambda: _queue_at_least(2)), (
+            "the second timed caller never queued behind the blocker")
+
+        clock["t"] = 1.3
+        view_a = timeline_a.snapshot()
+        queued_a = _timing_detail(view_a)
+        queued_b = _timing_detail(timeline_b.snapshot())
+        assert queued_a == {"total_ms": 300.0, "queue_ms": 300.0,
+                            "call_ms": 0.0, "other_ms": 0.0}
+        assert queued_b == {"total_ms": 100.0, "queue_ms": 100.0,
+                            "call_ms": 0.0, "other_ms": 0.0}
+        frozen_a = json.loads(json.dumps(view_a))
+
+        clock["t"] = 1.5
+        backing.release_first.set()
+        assert backing.second_entered.wait(10.0), (
+            "the shared batch never entered the backing call")
+        blocker.join(timeout=10.0)
+        assert not isinstance(blocker_out.get("error"), BaseException)
+
+        clock["t"] = 1.9
+        running_a = _timing_detail(timeline_a.snapshot())
+        running_b = _timing_detail(timeline_b.snapshot())
+        assert running_a == {"total_ms": 900.0, "queue_ms": 500.0,
+                             "call_ms": 400.0, "other_ms": 0.0}
+        assert running_b == {"total_ms": 700.0, "queue_ms": 300.0,
+                             "call_ms": 400.0, "other_ms": 0.0}
+        assert running_a["call_ms"] == running_b["call_ms"], (
+            "one shared backing call must report the same call interval")
+        assert json.loads(json.dumps(view_a)) == frozen_a
+
+        clock["t"] = 2.0
+        backing.release_second.set()
+        thread_a.join(timeout=10.0)
+        thread_b.join(timeout=10.0)
+        assert not thread_a.is_alive() and not thread_b.is_alive()
+        assert out_a.get("value") == [113.0, 2.0, 0.0, 0.0]
+        assert out_b.get("value") == [113.0, 4.0, 0.0, 0.0]
+        delivered_a = _timing_detail(timeline_a.snapshot())
+        delivered_b = _timing_detail(timeline_b.snapshot())
+        assert delivered_a == {"total_ms": 1000.0, "queue_ms": 500.0,
+                               "call_ms": 500.0, "other_ms": 0.0}
+        assert delivered_b == {"total_ms": 800.0, "queue_ms": 300.0,
+                               "call_ms": 500.0, "other_ms": 0.0}
+
+        clock["t"] = 2.1
+        timeline_a.mark(rs.STAGE_RETRIEVAL)
+        timeline_b.mark(rs.STAGE_RETRIEVAL)
+        final_a = _timing_detail(timeline_a.snapshot())
+        final_b = _timing_detail(timeline_b.snapshot())
+        assert final_a == {"total_ms": 1100.0, "queue_ms": 500.0,
+                           "call_ms": 500.0, "other_ms": 100.0}
+        assert final_b == {"total_ms": 900.0, "queue_ms": 300.0,
+                           "call_ms": 500.0, "other_ms": 100.0}
+
+        # Direct bulk control: bypasses the queue and touches no caller timing.
+        before_a = json.loads(json.dumps(timeline_a.snapshot()))
+        assert embed_seam.encode_texts(["bulk"], timeout_s=1.0) == [
+            [98.0, 4.0, 0.0, 0.0]]
+        assert json.loads(json.dumps(timeline_a.snapshot())) == before_a
+        assert ["bulk"] in backing.batches
+    finally:
+        backing.release_first.set()
+        backing.release_second.set()
+        for thread in (blocker, thread_a, thread_b):
+            thread.join(timeout=10.0)
+        embed_seam.reset_seam()
+
+
+class _TwoCallBacking:
+    name = "two-call"
+
+    def __init__(self) -> None:
+        self.first_entered = threading.Event()
+        self.release_first = threading.Event()
+        self.second_entered = threading.Event()
+        self.release_second = threading.Event()
+        self._lock = threading.Lock()
+        self._calls = 0
+
+    def encode(self, texts, *, timeout_s=None):
+        with self._lock:
+            n = self._calls
+            self._calls += 1
+        if n == 0:
+            self.first_entered.set()
+            if not self.release_first.wait(15.0):
+                raise AssertionError("test never released the first call")
+            return [[9.0, 9.0, 0.0, 0.0] for _ in texts]
+        self.second_entered.set()
+        if not self.release_second.wait(15.0):
+            raise AssertionError("test never released the second call")
+        return [[float(ord(t[0]) if t else 0), float(len(t)), 0.0, 0.0]
+                for t in texts]
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+def test_local_wait_expiry_and_late_completion_do_not_affect_next_visit(
+        monkeypatch):
+    """A expires locally inside the backing; B starts on the same timeline,
+    queues behind A, runs, and delivers. A's late finish cannot alter B."""
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    backing = _TwoCallBacking()
+    embed_seam.install_backing(backing)
+    monkeypatch.setattr(embed_seam, "resolve_ticket_wait_s",
+                        lambda *args, **kwargs: 0.05)
+    timeline = rs.begin(started_at=10.0)
+    out_a: dict = {}
+
+    def _worker_a():
+        try:
+            with rs.request_stages(timeline):
+                rs.mark(rs.STAGE_EMBED_ENCODE)
+                out_a["value"] = embed_seam.encode_query("A")
+        except BaseException as exc:
+            out_a["error"] = exc
+
+    worker_a = threading.Thread(target=_worker_a, daemon=True)
+    out_b: dict = {}
+
+    def _worker_b():
+        try:
+            with rs.request_stages(timeline):
+                out_b["value"] = embed_seam.encode_query("B")
+        except BaseException as exc:
+            out_b["error"] = exc
+
+    worker_b = threading.Thread(target=_worker_b, daemon=True)
+    try:
+        clock["t"] = 10.0
+        worker_a.start()
+        assert backing.first_entered.wait(10.0)
+        clock["t"] = 10.3
+        worker_a.join(timeout=10.0)
+        assert not worker_a.is_alive()
+        assert isinstance(out_a.get("error"), TimeoutError), out_a
+        assert "value" not in out_a, "an expired submitter was resumed"
+
+        clock["t"] = 10.4
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        first_view = timeline.snapshot()
+        first = _timing_detail(first_view)
+        assert first == {"total_ms": 400.0, "queue_ms": 0.0,
+                         "call_ms": 300.0, "other_ms": 100.0}
+        frozen_first = json.loads(json.dumps(first_view))
+
+        clock["t"] = 20.0
+        timeline.mark(rs.STAGE_EMBED_ENCODE)
+        worker_b.start()
+        assert _wait_until(lambda: _queue_at_least(1)), (
+            "B never queued behind A's still-running backing call")
+        clock["t"] = 20.2
+        queued_view = timeline.snapshot()
+        queued = _timing_detail(queued_view)
+        # A's completed visit (400 total / 300 call / 100 other) plus B queued
+        # 200 ms (20.0 -> 20.2); no call time for B yet.
+        assert queued == {"total_ms": 600.0, "queue_ms": 200.0,
+                          "call_ms": 300.0, "other_ms": 100.0}
+        frozen_b = json.loads(json.dumps(queued_view))
+
+        clock["t"] = 20.5
+        backing.release_first.set()
+        assert backing.second_entered.wait(10.0), (
+            "B never entered its own backing call")
+        clock["t"] = 20.7
+        running = _timing_detail(timeline.snapshot())
+        # B: 20.0 -> 20.7 = 700; queued 20.0 -> 20.5 = 500; call 20.5 ->
+        # 20.7 = 200. A's late finish at 20.5 did not alter any of B's parts.
+        assert running == {"total_ms": 1100.0, "queue_ms": 500.0,
+                           "call_ms": 500.0, "other_ms": 100.0}
+        assert json.loads(json.dumps(queued_view)) == frozen_b
+        assert json.loads(json.dumps(first_view)) == frozen_first
+
+        clock["t"] = 20.8
+        backing.release_second.set()
+        worker_b.join(timeout=10.0)
+        assert not worker_b.is_alive()
+        assert out_b.get("value") == [66.0, 1.0, 0.0, 0.0]
+        clock["t"] = 20.9
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        final = _timing_detail(timeline.snapshot())
+        assert final == {"total_ms": 1300.0, "queue_ms": 500.0,
+                         "call_ms": 600.0, "other_ms": 200.0}
+    finally:
+        backing.release_first.set()
+        backing.release_second.set()
+        worker_a.join(timeout=10.0)
+        worker_b.join(timeout=10.0)
+        embed_seam.reset_seam()
+
+
+class _HoldThenRaiseBacking:
+    name = "hold-raise"
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def encode(self, texts, *, timeout_s=None):
+        self.entered.set()
+        if not self.release.wait(15.0):
+            raise AssertionError("test never released the failing call")
+        raise RuntimeError("sentinel-backing-error")
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+def test_failed_backing_call_records_timing_without_leaking_exception(
+        monkeypatch):
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    backing = _HoldThenRaiseBacking()
+    embed_seam.install_backing(backing)
+    timeline = rs.begin(started_at=30.0)
+    outcome: dict = {}
+
+    def _worker():
+        try:
+            with rs.request_stages(timeline):
+                rs.mark(rs.STAGE_EMBED_ENCODE)
+                outcome["value"] = embed_seam.encode_query(
+                    "secret-query-text-sentinel")
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    try:
+        clock["t"] = 30.0
+        worker.start()
+        assert backing.entered.wait(10.0)
+        clock["t"] = 30.2
+        backing.release.set()
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert isinstance(outcome.get("error"), RuntimeError), outcome
+        assert "sentinel-backing-error" in str(outcome["error"])
+        clock["t"] = 30.3
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        snapshot = timeline.snapshot()
+        detail = _timing_detail(snapshot)
+        assert detail == {"total_ms": 300.0, "queue_ms": 0.0,
+                         "call_ms": 200.0, "other_ms": 100.0}
+        wire = timeline.wire_snapshot()
+        log = rs.log_suffix(snapshot)
+        rendered = json.dumps(snapshot) + json.dumps(wire) + log
+        assert "sentinel-backing-error" not in rendered
+        assert "secret-query-text-sentinel" not in rendered
+        assert rs.ENCODE_TIMING_KEY not in wire
+    finally:
+        backing.release.set()
+        worker.join(timeout=10.0)
+        embed_seam.reset_seam()
+
+
+def test_stopped_collector_closes_queued_timing_at_refusal(monkeypatch):
+    """A queued ticket declined by shutdown finishes observing at the caller's
+    refusal time, with no inferred call interval."""
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    backing = _TwoCallBacking()
+    embed_seam.install_backing(backing)
+    blocker = threading.Thread(
+        target=lambda: embed_seam.encode_query("blocker"), daemon=True)
+    timeline = rs.begin(started_at=40.0)
+    outcome: dict = {}
+
+    def _worker():
+        try:
+            with rs.request_stages(timeline):
+                outcome["value"] = embed_seam.encode_query("queued")
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    try:
+        clock["t"] = 40.0
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+        timeline.mark(rs.STAGE_EMBED_ENCODE)
+        worker.start()
+        assert _wait_until(lambda: _queue_at_least(1))
+        clock["t"] = 40.2
+        embed_seam._collector.stop(timeout_s=0.05)
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert isinstance(outcome.get("error"), RuntimeError), outcome
+        assert "stopped" in str(outcome["error"])
+        clock["t"] = 40.3
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        detail = _timing_detail(timeline.snapshot())
+        assert detail == {"total_ms": 300.0, "queue_ms": 200.0,
+                          "call_ms": 0.0, "other_ms": 100.0}
+    finally:
+        backing.release_first.set()
+        backing.release_second.set()
+        blocker.join(timeout=10.0)
+        worker.join(timeout=10.0)
+        embed_seam.reset_seam()
+
+
+def test_unmarked_and_direct_bulk_calls_keep_no_timing_detail(monkeypatch):
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    embed_seam.install_backing(_RecordingBacking(dim=4))
+    try:
+        clock["t"] = 50.0
+        assert embed_seam.encode_query("unbound") == [7.0, 117.0, 0.0, 0.0]
+        assert embed_seam.encode_texts(["bulk", "x"], timeout_s=1.0) == [
+            [4.0, 98.0, 0.0, 0.0], [1.0, 120.0, 0.0, 0.0]]
+
+        timeline = rs.begin(started_at=50.0)
+        with rs.request_stages(timeline):
+            clock["t"] = 50.1
+            rs.mark(rs.STAGE_RETRIEVAL)
+            clock["t"] = 50.2
+            assert embed_seam.encode_query("outside") == [
+                7.0, 111.0, 0.0, 0.0]
+        assert rs.ENCODE_TIMING_KEY not in timeline.snapshot()
+        assert rs.ENCODE_TIMING_KEY not in timeline.wire_snapshot()
+
+        direct = rs.begin(started_at=60.0)
+        with rs.request_stages(direct):
+            clock["t"] = 60.0
+            rs.mark(rs.STAGE_EMBED_ENCODE)
+            clock["t"] = 60.2
+            assert embed_seam.encode_texts(["direct"], timeout_s=1.0) == [
+                [6.0, 100.0, 0.0, 0.0]]
+            detail = _timing_detail(direct.snapshot())
+            assert detail == {"total_ms": 200.0, "queue_ms": 0.0,
+                              "call_ms": 0.0, "other_ms": 200.0}
+    finally:
+        embed_seam.reset_seam()

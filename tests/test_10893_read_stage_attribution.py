@@ -37,12 +37,19 @@ import asyncio
 import contextvars
 import json
 import os
+import re
 import threading
+import time
 from pathlib import Path
+
+import pytest
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 
+from tortoise import embed_seam as es
 from tortoise import hosted_api as ha
+from tortoise import monitoring
+from tortoise import read_stages as rs
 from tortoise.mcp_auth import _TRANSPORT_WAIT_BOUND_MESSAGE
 from tortoise.read_stages import (
     STAGE_EMBED_ENCODE,
@@ -1070,3 +1077,436 @@ def test_the_middleware_binds_the_timeline_around_the_handler_task():
     spawn = source.index(
         "task = asyncio.ensure_future(self.app(scope, receive, _guarded_send))")
     assert bind < spawn, "the read-stage binding must precede the task creation"
+
+
+# ── 7. #16154: distinguish waiting from executing inside embed_encode ──────
+
+def _fake_clock(monkeypatch):
+    clock = {"t": 100.0}
+    monkeypatch.setattr(rs.time, "monotonic", lambda: clock["t"])
+    return clock
+
+
+def _timing(view):
+    detail = view.get(rs.ENCODE_TIMING_KEY)
+    assert isinstance(detail, dict), view
+    assert set(detail) == {"total_ms", "queue_ms", "call_ms", "other_ms"}
+    assert abs(detail["total_ms"] - (
+        detail["queue_ms"] + detail["call_ms"] + detail["other_ms"])) < 0.11
+    return detail
+
+
+def test_encode_timing_reconciles_across_cut_and_repeated_visits(monkeypatch):
+    """The private breakdown uses one monotonic cut, derives `other` from the
+    same total, and sums repeated embed_encode visits without losing the
+    previously returned view."""
+    clock = _fake_clock(monkeypatch)
+    timeline = begin(started_at=100.0)
+    with request_stages(timeline):
+        clock["t"] = 100.1
+        mark(STAGE_EMBED_GET)
+        clock["t"] = 100.2
+        mark(STAGE_EMBED_ENCODE)
+        op = rs.current_encode_operation()
+        assert op is not None, "a bound embed_encode stage must expose its op"
+        clock["t"] = 100.25
+        op.on_submitted(100.25)
+        clock["t"] = 100.55
+        op.on_batch_fired(100.55)
+        clock["t"] = 100.60
+        op.on_call_started(100.60)
+        clock["t"] = 100.80
+        during = timeline.snapshot()
+        detail = _timing(during)
+        # 100.2 -> 100.8 total; 100.25 -> 100.55 queued; 100.60 -> 100.80
+        # executing; setup + batch preparation are the 100.0 other.
+        assert detail == {"total_ms": 600.0, "queue_ms": 300.0,
+                          "call_ms": 200.0, "other_ms": 100.0}
+        frozen = json.loads(json.dumps(during))
+
+        clock["t"] = 101.00
+        op.on_call_finished(101.00)
+        clock["t"] = 101.05
+        op.on_submission_finished(101.05)
+        clock["t"] = 101.10
+        mark(STAGE_RETRIEVAL)
+        after_first = timeline.snapshot()
+        first = _timing(after_first)
+        assert first["total_ms"] == 900.0
+        assert first["queue_ms"] == 300.0
+        assert first["call_ms"] == 400.0
+        assert first["other_ms"] == 200.0
+        assert after_first["stages_ms"][STAGE_EMBED_ENCODE] == 900.0
+
+        # A second visit on the same timeline adds to the totals; the view
+        # returned earlier owns its numbers and cannot be rewritten by later
+        # observations or a later clock read.
+        clock["t"] = 102.0
+        mark(STAGE_EMBED_ENCODE)
+        op2 = rs.current_encode_operation()
+        assert op2 is not None and op2 is not op
+        clock["t"] = 102.10
+        op2.on_submitted(102.10)
+        clock["t"] = 102.30
+        live = timeline.snapshot()
+        combined = _timing(live)
+        assert combined == {"total_ms": 1200.0, "queue_ms": 500.0,
+                            "call_ms": 400.0, "other_ms": 300.0}
+        assert json.loads(json.dumps(during)) == frozen
+
+        clock["t"] = 102.35
+        op2.on_batch_fired(102.35)
+        clock["t"] = 102.40
+        op2.on_call_started(102.40)
+        clock["t"] = 102.50
+        op2.on_call_finished(102.50)
+        clock["t"] = 102.55
+        op2.on_submission_finished(102.55)
+        clock["t"] = 102.60
+        mark(STAGE_RESPONSE)
+        final = _timing(timeline.snapshot())
+        assert final["total_ms"] == 1500.0
+        assert final["queue_ms"] == 550.0
+        assert final["call_ms"] == 500.0
+        assert abs(final["other_ms"] - 450.0) < 0.11
+
+
+def test_encode_timing_preexisting_stage_before_submission_is_other(monkeypatch):
+    """An observed embed_encode stage before submission has no queue/call
+    boundary yet: all elapsed time is `other`, never inferred as queueing."""
+    clock = _fake_clock(monkeypatch)
+    timeline = begin(started_at=100.0)
+    with request_stages(timeline):
+        clock["t"] = 100.1
+        mark(STAGE_EMBED_GET)
+        clock["t"] = 100.2
+        mark(STAGE_EMBED_ENCODE)
+        clock["t"] = 100.5
+        detail = _timing(timeline.snapshot())
+        assert detail == {"total_ms": 300.0, "queue_ms": 0.0,
+                          "call_ms": 0.0, "other_ms": 300.0}
+
+
+def test_encode_timing_omits_ambiguous_or_invalid_observations(monkeypatch):
+    """Concurrent/submitted-twice, contradictory boundaries and clock
+    regression withhold the whole detail rather than double counting."""
+    # Concurrent submissions on one visit.
+    clock = _fake_clock(monkeypatch)
+    timeline = begin(started_at=100.0)
+    with request_stages(timeline):
+        clock["t"] = 100.1
+        mark(STAGE_EMBED_ENCODE)
+        op = rs.current_encode_operation()
+        clock["t"] = 100.2
+        op.on_submitted(100.2)
+        clock["t"] = 100.3
+        op.on_submitted(100.3)
+        clock["t"] = 100.4
+        assert rs.ENCODE_TIMING_KEY not in timeline.snapshot()
+        assert rs.ENCODE_TIMING_KEY not in timeline.wire_snapshot()
+
+    # A call boundary before the batch fired is contradictory.
+    clock = _fake_clock(monkeypatch)
+    timeline = begin(started_at=200.0)
+    clock["t"] = 200.0
+    with request_stages(timeline):
+        clock["t"] = 200.1
+        mark(STAGE_EMBED_ENCODE)
+        op = rs.current_encode_operation()
+        clock["t"] = 200.2
+        op.on_submitted(200.2)
+        clock["t"] = 200.3
+        op.on_call_started(200.3)
+        clock["t"] = 200.4
+        assert rs.ENCODE_TIMING_KEY not in timeline.snapshot()
+
+    # Clock regression between the visit start and the snapshot cut.
+    clock = _fake_clock(monkeypatch)
+    timeline = begin(started_at=300.0)
+    with request_stages(timeline):
+        clock["t"] = 300.1
+        mark(STAGE_EMBED_ENCODE)
+        clock["t"] = 299.0
+        assert rs.ENCODE_TIMING_KEY not in timeline.snapshot()
+
+
+
+def test_encode_timing_stage_transition_detaches_old_operation(monkeypatch):
+    """A late callback from a closed visit cannot attach to the next visit on
+    the same timeline."""
+    clock = _fake_clock(monkeypatch)
+    timeline = begin(started_at=400.0)
+    with request_stages(timeline):
+        clock["t"] = 400.1
+        mark(STAGE_EMBED_ENCODE)
+        op_a = rs.current_encode_operation()
+        clock["t"] = 400.2
+        op_a.on_submitted(400.2)
+        clock["t"] = 400.3
+        op_a.on_batch_fired(400.3)
+        clock["t"] = 400.4
+        op_a.on_call_started(400.4)
+        clock["t"] = 400.5
+        mark(STAGE_RETRIEVAL)
+        clock["t"] = 401.0
+        mark(STAGE_EMBED_ENCODE)
+        op_b = rs.current_encode_operation()
+        assert op_b is not None and op_b is not op_a
+        clock["t"] = 401.1
+        op_b.on_submitted(401.1)
+        clock["t"] = 401.4
+        # Late callback from A while B is open/queued must be ignored.
+        clock["t"] = 401.5
+        op_a.on_call_finished(401.5)
+        op_a.on_submission_finished(401.5)
+        clock["t"] = 401.6
+        detail = _timing(timeline.snapshot())
+        # A: 400.1->400.5 = 400 total, queue 100, open call closed at 400.5
+        # = 100, other 200. B: 401.0->401.6 = 600 total, queue 500, call 0,
+        # other 100. A's late 401.5 finish did not move either total.
+        assert detail == {"total_ms": 1000.0, "queue_ms": 600.0,
+                          "call_ms": 100.0, "other_ms": 300.0}
+
+
+def test_encode_timing_is_log_only_and_public_contracts_unchanged(monkeypatch):
+    """The breakdown never enters the wire body or analytics selection; the
+    unmarked/capture/outside-encoding paths publish nothing, and the warning
+    formats only bounded numeric detail."""
+    clock = _fake_clock(monkeypatch)
+    timeline = begin(started_at=500.0)
+    with request_stages(timeline):
+        clock["t"] = 500.1
+        mark(STAGE_EMBED_ENCODE)
+        op = rs.current_encode_operation()
+        clock["t"] = 500.2
+        op.on_submitted(500.2)
+        clock["t"] = 500.3
+        op.on_batch_fired(500.3)
+        clock["t"] = 500.4
+        op.on_call_started(500.4)
+        clock["t"] = 500.6
+        snapshot = timeline.snapshot()
+        wire = timeline.wire_snapshot()
+    _timing(snapshot)
+    assert wire == {"stage": STAGE_EMBED_ENCODE,
+                    "stages_ms": snapshot["stages_ms"]}
+    assert "encode_timing" not in json.dumps(wire)
+
+    # Both refusal surfaces serialize the SAME body from a wire view; the
+    # baseline (same stage/stages_ms, no timing key) is byte-identical. REST
+    # and JSON-RPC envelopes/IDs are unchanged.
+    baseline = {"stage": STAGE_EMBED_ENCODE,
+                "stages_ms": snapshot["stages_ms"]}
+    messages_a, messages_b = [], []
+    for messages, stages in ((messages_a, wire), (messages_b, baseline)):
+        asyncio.run(ha._send_wait_bound_refusal(
+            _collect_send(messages),
+            {"type": "http", "headers": [], "method": "GET"},
+            "/v1/search", stages=stages))
+    assert messages_a[-1]["body"] == messages_b[-1]["body"]
+    assert "encode_timing" not in messages_a[-1]["body"].decode()
+
+    jr_a, jr_b = [], []
+    for messages, stages in ((jr_a, wire), (jr_b, baseline)):
+        asyncio.run(ha._send_wait_bound_refusal(
+            _collect_send(messages),
+            {"type": "http", "headers": [], "method": "POST"},
+            "/mcp", stages=stages))
+    assert _decode(jr_a) == _decode(jr_b)
+    assert "encode_timing" not in json.dumps(_decode(jr_a))
+
+    # Selected analytics props are identical with and without the private key.
+    real_emit = ha._emit_wait_bound_breach
+
+    def _capture(stages):
+        cap: dict = {}
+        monkeypatch.setattr(ha, "_track_analytics_event",
+                            lambda org, ev, props: cap.update(props=dict(props)))
+        monkeypatch.setattr(
+            "tortoise.monitoring.control_plane_worker",
+            lambda _name: type("W", (), {"submit": staticmethod(
+                lambda fn: (fn(), _Done())[1])})())
+        real_emit("org", "/v1/search", "GET", 12000, stages=stages)
+        return cap["props"]
+
+    analytics_baseline = {
+        k: v for k, v in snapshot.items() if k != rs.ENCODE_TIMING_KEY}
+    props_with = _capture(snapshot)
+    props_without = _capture(analytics_baseline)
+    assert props_with == props_without
+    assert "encode_timing" not in props_with
+    assert set(props_with) <= ha._ALLOWED_ANALYTICS_PROPS
+
+    # The warning carries the numeric breakdown; malformed/leaky detail is
+    # never echoed.
+    line = rs.log_suffix(snapshot)
+    assert "encode_timing=" in line
+    for value in (snapshot["encode_timing"][k]
+                  for k in ("total_ms", "queue_ms", "call_ms", "other_ms")):
+        assert str(value) in line
+    leaky = {"stage": STAGE_EMBED_ENCODE, "stages_ms": {},
+             "encode_timing": {"total_ms": "sentinel-leak"}}
+    assert "sentinel-leak" not in rs.log_suffix(leaky)
+
+    # Unmarked, capture and outside-encoding visits publish no encode timing.
+    unmarked = begin(started_at=600.0)
+    assert rs.ENCODE_TIMING_KEY not in unmarked.snapshot()
+    capture = begin(started_at=600.0)
+    with request_stages(capture):
+        clock["t"] = 600.1
+        mark(rs.STAGE_CAPTURE_GATES)
+        clock["t"] = 600.2
+        mark(rs.STAGE_CAPTURE_WRITE)
+        assert rs.ENCODE_TIMING_KEY not in capture.snapshot()
+        assert "encode_timing" not in json.dumps(capture.wire_snapshot())
+    outside = begin(started_at=700.0)
+    with request_stages(outside):
+        clock["t"] = 700.1
+        mark(STAGE_RETRIEVAL)
+        assert rs.current_encode_operation() is None
+        assert rs.ENCODE_TIMING_KEY not in outside.snapshot()
+
+
+class _GateBacking:
+    """A backing whose FIRST encode blocks until released (event-controlled)."""
+
+    name = "gate"
+
+    def __init__(self) -> None:
+        self.first_entered = threading.Event()
+        self.release_first = threading.Event()
+        self.second_call = threading.Event()
+        self._count = 0
+        self._lock = threading.Lock()
+
+    def encode(self, texts, *, timeout_s=None):
+        with self._lock:
+            n = self._count
+            self._count += 1
+        if n == 0:
+            self.first_entered.set()
+            if not self.release_first.wait(15.0):
+                raise AssertionError("test never released the held encode")
+        else:
+            self.second_call.set()
+        return [[0.25] for _ in texts]
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+@pytest.mark.asyncio
+async def test_rest_refusal_distinguishes_queued_from_executing_encode(
+        monkeypatch, caplog):
+    """Real middleware + collector + backing: a held queue and a held backing
+    call produce different numeric warning details, while the outer body,
+    analytics props and counter stay unchanged."""
+    from test_transport_wait_bound import _drive, _scope
+
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 0.25)
+    seen: list = []
+    monkeypatch.setattr(
+        ha, "_track_analytics_event",
+        lambda org, ev, props: seen.append((ev, dict(props))))
+    monkeypatch.setattr(
+        "tortoise.monitoring.control_plane_worker",
+        lambda _name: type("W", (), {"submit": staticmethod(
+            lambda fn: (fn(), _Done())[1])})())
+
+    observed = {}
+    for hold in ("queued", "running"):
+        backing = _GateBacking()
+        es.install_backing(backing)
+        blocking_thread = None
+        try:
+            if hold == "queued":
+                blocking_thread = threading.Thread(
+                    target=lambda: es.encode_query("blocker"), daemon=True)
+                blocking_thread.start()
+                assert backing.first_entered.wait(10.0), (
+                    "the blocker never entered the backing")
+
+            done = threading.Event()
+            encode_started = threading.Event()
+
+            def _encode(done=done, encode_started=encode_started) -> None:
+                try:
+                    encode_started.set()
+                    es.encode_query("target-query-sentinel")
+                finally:
+                    done.set()
+
+            async def app(scope, receive, send):
+                mark(STAGE_EMBED_ENCODE)
+                await asyncio.to_thread(_encode)
+
+            baseline_counts = monitoring.wait_bound_breach_counts()["total"]
+            seen.clear()
+            caplog.clear()
+            with caplog.at_level("WARNING"):
+                drive = asyncio.ensure_future(
+                    _drive(ha.WaitBoundMiddleware(app), _scope("/v1/search")))
+                await asyncio.to_thread(encode_started.wait, 10.0)
+                if hold == "queued":
+                    def _queued() -> bool:
+                        deadline = time.monotonic() + 5.0
+                        while time.monotonic() < deadline:
+                            collector = es._collector
+                            if collector is not None and len(collector._queue) >= 1:
+                                return True
+                            threading.Event().wait(0.005)
+                        return False
+                    assert await asyncio.to_thread(_queued), (
+                        "the target never queued behind the held batch")
+                    assert not backing.second_call.is_set()
+                else:
+                    assert await asyncio.to_thread(
+                        backing.first_entered.wait, 10.0), (
+                        "the target never entered the held backing call")
+                rec = await drive
+            logs = [r.getMessage() for r in caplog.records
+                    if "transport wait bound" in r.getMessage()]
+            assert logs, "the breach warning was not logged"
+            warning = logs[-1]
+            match = re.search(
+                r"encode_timing=\{'total_ms': [0-9.]+, "
+                r"'queue_ms': ([0-9.]+), 'call_ms': ([0-9.]+), "
+                r"'other_ms': [0-9.]+\}", warning)
+            assert match, f"warning lacks numeric encode timing: {warning}"
+            queue_ms, call_ms = float(match.group(1)), float(match.group(2))
+            assert f"stage={STAGE_EMBED_ENCODE}" in warning
+            body = rec.json
+            assert set(body) <= {"detail", "stage", "stages_ms"}
+            assert body["stage"] == STAGE_EMBED_ENCODE
+            assert "encode_timing" not in rec.body.decode()
+            assert "target-query-sentinel" not in rec.body.decode()
+            assert "pre_handler_parts" not in rec.body.decode()
+            breach = [props for ev, props in seen
+                      if ev == ha._TRANSPORT_WAIT_BOUND_EVENT]
+            assert len(breach) == 1, breach
+            assert "encode_timing" not in breach[0]
+            assert set(breach[0]) <= ha._ALLOWED_ANALYTICS_PROPS
+            assert "target-query-sentinel" not in json.dumps(breach[0])
+            after_counts = monitoring.wait_bound_breach_counts()["total"]
+            assert after_counts - baseline_counts == 1
+
+            observed[hold] = (queue_ms, call_ms)
+            backing.release_first.set()
+            if blocking_thread is not None:
+                blocking_thread.join(timeout=10.0)
+            assert await asyncio.to_thread(done.wait, 15.0), (
+                "the abandoned handler encode never finished after release")
+            await asyncio.sleep(0)
+        finally:
+            backing.release_first.set()
+            if blocking_thread is not None:
+                blocking_thread.join(timeout=10.0)
+            es.install_backing(None)
+
+    q_queue, q_call = observed["queued"]
+    r_queue, r_call = observed["running"]
+    assert q_queue > 100.0 and q_call < 50.0, observed
+    assert r_call > 100.0 and r_queue < 50.0, observed

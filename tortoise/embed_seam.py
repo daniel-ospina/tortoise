@@ -122,7 +122,19 @@ import urllib.request
 from collections.abc import Sequence
 from typing import Any, Protocol
 
+from .read_stages import current_encode_operation as _current_encode_operation
+
 _logger = logging.getLogger(__name__)
+
+
+def _observe_timing(method, *args) -> None:
+    """Record one optional request-timing boundary; NEVER break the request."""
+    if method is None:
+        return
+    try:
+        method(*args)
+    except Exception:  # pragma: no cover — defensive instrument boundary
+        _logger.debug("embed seam: timing observation failed", exc_info=True)
 
 # ── the closed vocabulary ─────────────────────────────────────────────────────
 
@@ -1376,11 +1388,16 @@ class _swallow_oserror:
 class _Ticket:
     """One queued query embed: its text, its result, and the event that fires it."""
 
-    __slots__ = ("done", "error", "future", "submitted_at", "text", "vectors")
+    __slots__ = ("done", "error", "future", "submitted_at", "text", "timing",
+                 "vectors")
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, timing=None) -> None:
         self.text = text
         self.submitted_at = time.monotonic()
+        #: A bounded reference to the request-local encoding operation (or
+        #: ``None`` when the caller is not inside a marked encoding stage). The
+        #: ticket carries no request/tenant identifier or text metadata for it.
+        self.timing = timing
         self.done = threading.Event()
         self.vectors: list[list[float]] | None = None
         self.error: BaseException | None = None
@@ -1536,54 +1553,69 @@ class _Collector:
 
     # ── submission (any thread) ─────────────────────────────────────────
 
-    def submit(self, text: str, *, timeout_s: float) -> list[list[float]] | None:
+    def submit(self, text: str, *, timeout_s: float,
+               timing=None) -> list[list[float]] | None:
         """Queue one query embed and block until its batch has answered."""
-        ticket = _Ticket(text)
-        started = False
-        with self._wakeup:
-            if not self._closed:
-                self._queue.append(ticket)
-                self.submissions += 1
-                started = self._ensure_thread_unlocked()
-                self._wakeup.notify()
-        if not started:
-            # ⛔ NOT a re-arm, and this covers BOTH teardown windows the two
-            # reviews found. (a) A teardown is IN PROGRESS: the collector has been
-            # told to stop and is finishing an encode, so a ticket queued now would
-            # wait out its whole bound (a boot's worth, on ``worker``) for a thread
-            # that will exit without looking at it. (b) The thread has ALREADY
-            # exited: the pre-fix path cleared ``_stop`` and started a fresh thread
-            # on this collector, which ran a batch through a backing constructed
-            # after teardown — one nothing would ever close (the 432 MB leak
-            # ``reset_seam`` promises not to leave). ``stop()`` is TERMINAL; both
-            # windows decline by name instead.
-            raise RuntimeError(_COLLECTOR_CLOSED)
-        # ⛔ The wait is bounded by the collection window PLUS the budget of the
-        # PHASE it is guarding — the start-up budget while a worker boot is in
-        # flight, the request budget otherwise (see :func:`resolve_ticket_wait_s`).
-        # A ticket whose batch has not fired by then is a DECLINE, not an
-        # indefinite park: a wedged collector must not be able to hang a read
-        # lane worker, which is the #13528 shape this seam sits under.
-        fired_by = resolve_ticket_wait_s(timeout_s)
-        if not ticket.done.wait(fired_by):
-            # Drop it so the collector does not encode a text nobody is waiting
-            # for (the caller has already declined).
-            with self._lock, _swallow_value_error():
-                self._queue.remove(ticket)
-            # ⛔ RECORD it. This raise happens OUTSIDE ``_fire``, so without this
-            # the decline left no trace at all: ``last_decline`` stayed null and
-            # the runbook told an operator to read that absence as "it was only
-            # the boot" — the one reading that is inverted whenever the valve
-            # fires. A ticket that waited out its whole bound is a WEDGE.
-            timed_out = TimeoutError(
-                f"embed seam: no batch fired for this query within "
-                f"{fired_by:.2f}s — the collector is wedged or the backing never "
-                f"answered")
-            _note_decline(timed_out)
-            raise timed_out
-        if ticket.error is not None:
-            raise ticket.error
-        return ticket.vectors
+        ticket = _Ticket(text, timing=timing)
+        try:
+            started = False
+            with self._wakeup:
+                if not self._closed:
+                    # #16154: queue time starts at submission (same instant as
+                    # the existing `wait_ms` origin) — only when accepted.
+                    _observe_timing(timing.on_submitted if timing else None,
+                                    ticket.submitted_at)
+                    self._queue.append(ticket)
+                    self.submissions += 1
+                    started = self._ensure_thread_unlocked()
+                    self._wakeup.notify()
+            if not started:
+                # ⛔ NOT a re-arm, and this covers BOTH teardown windows the two
+                # reviews found. (a) A teardown is IN PROGRESS: the collector has been
+                # told to stop and is finishing an encode, so a ticket queued now would
+                # wait out its whole bound (a boot's worth, on ``worker``) for a thread
+                # that will exit without looking at it. (b) The thread has ALREADY
+                # exited: the pre-fix path cleared ``_stop`` and started a fresh thread
+                # on this collector, which ran a batch through a backing constructed
+                # after teardown — one nothing would ever close (the 432 MB leak
+                # ``reset_seam`` promises not to leave). ``stop()`` is TERMINAL; both
+                # windows decline by name instead.
+                raise RuntimeError(_COLLECTOR_CLOSED)
+            # ⛔ The wait is bounded by the collection window PLUS the budget of the
+            # PHASE it is guarding — the start-up budget while a worker boot is in
+            # flight, the request budget otherwise (see :func:`resolve_ticket_wait_s`).
+            # A ticket whose batch has not fired by then is a DECLINE, not an
+            # indefinite park: a wedged collector must not be able to hang a read
+            # lane worker, which is the #13528 shape this seam sits under.
+            fired_by = resolve_ticket_wait_s(timeout_s)
+            if not ticket.done.wait(fired_by):
+                # Drop it so the collector does not encode a text nobody is waiting
+                # for (the caller has already declined).
+                with self._lock, _swallow_value_error():
+                    self._queue.remove(ticket)
+                # ⛔ RECORD it. This raise happens OUTSIDE ``_fire``, so without this
+                # the decline left no trace at all: ``last_decline`` stayed null and
+                # the runbook told an operator to read that absence as "it was only
+                # the boot" — the one reading that is inverted whenever the valve
+                # fires. A ticket that waited out its whole bound is a WEDGE.
+                timed_out = TimeoutError(
+                    f"embed seam: no batch fired for this query within "
+                    f"{fired_by:.2f}s — the collector is wedged or the backing never "
+                    f"answered")
+                _note_decline(timed_out)
+                raise timed_out
+            if ticket.error is not None:
+                raise ticket.error
+            return ticket.vectors
+        finally:
+            # #16154: finish observing THIS submitting call on every exit —
+            # success, backing error, local wait expiry, shutdown or refusal.
+            # Any open queue/call segment stops here and later collector
+            # callbacks for this ticket are ignored (operation identity + the
+            # operation's finished flag).
+            if timing is not None:
+                _observe_timing(timing.on_submission_finished,
+                                time.monotonic())
 
     # ── the collector thread ────────────────────────────────────────────
 
@@ -1711,20 +1743,39 @@ class _Collector:
         for ticket in batch:
             ticket.future = (fired_at - ticket.submitted_at) * 1000.0
             self.wait_ms.note(ticket.future)
+            if ticket.timing is not None:
+                _observe_timing(ticket.timing.on_batch_fired, fired_at)
         self.batches += 1
         self.batch_size.note(float(len(batch)))
         self.coalesced += len(batch) - 1
         started = time.monotonic()
         backing: EmbeddingBacking | None = None
+        rows = None
+        error: BaseException | None = None
         try:
+            # #16154: factory resolution, inputs and timeout are resolved
+            # OUTSIDE the measured backing-call interval; they belong to the
+            # request's unclassified `other` time, never to execution.
             backing = self._backing_factory()
-            rows = backing.encode([t.text for t in batch],
-                                  timeout_s=resolve_timeout_s())
+            call_texts = [t.text for t in batch]
+            call_budget = resolve_timeout_s()
+            call_started_at = time.monotonic()
+            for ticket in batch:
+                if ticket.timing is not None:
+                    _observe_timing(ticket.timing.on_call_started,
+                                    call_started_at)
+            try:
+                rows = backing.encode(call_texts, timeout_s=call_budget)
+            finally:
+                call_finished_at = time.monotonic()
+                for ticket in batch:
+                    if ticket.timing is not None:
+                        _observe_timing(ticket.timing.on_call_finished,
+                                        call_finished_at)
             if rows is not None and len(rows) != len(batch):
                 raise ValueError(
                     f"backing returned {len(rows)} row(s) for {len(batch)} "
                     f"text(s)")
-            error: BaseException | None = None
         except BaseException as exc:
             rows = None
             error = exc
@@ -2100,7 +2151,13 @@ def encode_query(text: str) -> list[float] | None:
     """
     active_backing()
     collector = _collector_for()
-    rows = collector.submit(text, timeout_s=resolve_timeout_s())
+    # #16154: bind only an EXISTING, currently encoding request, on this
+    # submitter's thread. Unmarked callers get None and behave identically.
+    try:
+        timing = _current_encode_operation()
+    except Exception:  # pragma: no cover — defensive instrument boundary
+        timing = None
+    rows = collector.submit(text, timeout_s=resolve_timeout_s(), timing=timing)
     if rows is None:
         return None
     return rows[0]

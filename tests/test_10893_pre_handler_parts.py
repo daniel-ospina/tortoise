@@ -38,6 +38,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -1023,3 +1024,154 @@ def test_snapshot_is_one_lock_acquisition_and_one_consistent_observation(monkeyp
     assert (sum(view["pre_handler_parts"].values())
             == pytest.approx(view["stages_ms"]["pre_handler"], abs=0.2)), (
         "the parts do not sum to the total they were published beside")
+
+
+# ── 5c. #16154: real MCP refusals distinguish queue from in-flight call ──
+
+class _MCPGateBacking:
+    """First encode blocks until released; later encodes answer at once."""
+
+    name = "mcp-gate"
+
+    def __init__(self) -> None:
+        self.first_entered = threading.Event()
+        self.release_first = threading.Event()
+        self.later_call = threading.Event()
+        self._lock = threading.Lock()
+        self._calls = 0
+
+    def encode(self, texts, *, timeout_s=None):
+        with self._lock:
+            n = self._calls
+            self._calls += 1
+        if n == 0:
+            self.first_entered.set()
+            if not self.release_first.wait(15.0):
+                raise AssertionError("test never released the held encode")
+        else:
+            self.later_call.set()
+        return [[0.125] for _ in texts]
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("tortoise_search_knowledge", {"query": "mcp timing sentinel",
+                                     "limit": 3}),
+     ("tortoise_issue_insight", {"title": "mcp timing sentinel",
+                                  "body": "lookup body sentinel", "limit": 2})],
+    ids=["search", "issue-lookup"],
+)
+def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
+        authenticated_mcp, force_embedder_on, monkeypatch, caplog,
+        tool, arguments):
+    """Real mounted MCP refusal for both query methods and both holds: a held
+    queue and a held backing call produce distinct warning numbers while the
+    serialized refusal, analytics selection and single counter are unchanged."""
+    from tortoise import embed_seam as es
+    from tortoise import monitoring
+
+    tc, _org, key, ha, ms = authenticated_mcp
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    seen: list = []
+    monkeypatch.setattr(
+        ha, "_track_analytics_event",
+        lambda org_id, ev, props: seen.append((ev, dict(props))))
+
+    observed = {}
+    for hold in ("queued", "running"):
+        caplog.clear()
+        seen.clear()
+        backing = _MCPGateBacking()
+        es.install_backing(backing)
+        blocker = None
+        response: dict = {}
+        try:
+            if hold == "queued":
+                blocker = threading.Thread(
+                    target=lambda: es.encode_query("mcp-blocker"), daemon=True)
+                blocker.start()
+                assert backing.first_entered.wait(10.0), (
+                    "the MCP blocker never entered the backing")
+
+            def _request(response=response) -> None:
+                try:
+                    response["body"] = _post_mcp_tool(tc, key, tool,
+                                                      arguments)
+                except BaseException as exc:
+                    response["error"] = exc
+
+            baseline_counts = monitoring.wait_bound_breach_counts()["total"]
+            with caplog.at_level("WARNING"):
+                request_thread = threading.Thread(target=_request, daemon=True)
+                request_thread.start()
+                if hold == "queued":
+                    def _queued() -> bool:
+                        collector = es._collector
+                        return (collector is not None
+                                and len(collector._queue) >= 1)
+                    for _ in range(2000):
+                        if _queued():
+                            break
+                        threading.Event().wait(0.005)
+                    assert _queued(), (
+                        "the MCP query never queued behind the held batch")
+                    assert not backing.later_call.is_set()
+                else:
+                    assert backing.first_entered.wait(10.0), (
+                        "the MCP query never entered the held backing call")
+                request_thread.join(timeout=15.0)
+                assert not request_thread.is_alive()
+            assert "error" not in response, response
+            body = response["body"]
+            assert body["result"]["isError"] is True, body
+            data = body["result"]["structuredContent"]["error"]["data"]
+            assert data.get("stage") == STAGE_EMBED_ENCODE, data
+            assert "encode_timing" not in json.dumps(body)
+            assert "pre_handler_parts" not in json.dumps(body)
+            assert "sentinel" not in json.dumps(data)
+
+            warnings = [r.getMessage() for r in caplog.records
+                        if "transport wait bound" in r.getMessage()]
+            assert warnings, f"no wait-bound warning logged for {tool}/{hold}"
+            warning = next((w for w in warnings if "encode_timing" in w), None)
+            assert warning is not None, warnings
+            match = re.search(
+                r"encode_timing=\{'total_ms': [0-9.]+, "
+                r"'queue_ms': ([0-9.]+), 'call_ms': ([0-9.]+), "
+                r"'other_ms': [0-9.]+\}", warning)
+            assert match, warning
+            queue_ms, call_ms = float(match.group(1)), float(match.group(2))
+
+            breaches = _wait_breach(seen, ha, tool)
+            assert len(breaches) == 1, breaches
+            props = breaches[0]
+            assert "encode_timing" not in props
+            assert "sentinel" not in json.dumps(props)
+            assert set(props) <= ha._ALLOWED_ANALYTICS_PROPS
+            after_counts = monitoring.wait_bound_breach_counts()["total"]
+            assert after_counts - baseline_counts == 1, (
+                f"one refused MCP request counted "
+                f"{after_counts - baseline_counts} times")
+            observed[hold] = (queue_ms, call_ms)
+
+            backing.release_first.set()
+            if blocker is not None:
+                blocker.join(timeout=10.0)
+                assert backing.later_call.wait(10.0)
+            _drain_mcp_dispatch(ms)
+        finally:
+            backing.release_first.set()
+            if blocker is not None:
+                blocker.join(timeout=10.0)
+            es.install_backing(None)
+
+    q_queue, q_call = observed["queued"]
+    r_queue, r_call = observed["running"]
+    assert q_queue > 100.0 and q_call < 50.0, observed
+    assert r_call > 100.0 and r_queue < 50.0, observed
