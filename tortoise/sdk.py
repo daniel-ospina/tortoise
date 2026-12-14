@@ -1355,7 +1355,7 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
 
 
 def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
-                            out=None, point_kinds=None, hit_props=None):
+                            out=None, kinds=None, hit_props=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1509,7 +1509,7 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
                     out["route_reason"] = route.reason
                 return None
         reader = searcher(carried=getattr(sdk, "_record_tenant", None),
-                          timeout_ms=timeout_ms, point_kinds=point_kinds,
+                          timeout_ms=timeout_ms, kinds=kinds,
                           hit_props=hit_props)
         if reader is not None and route is not None:
             reader.residency_reason = route.reason
@@ -52977,7 +52977,7 @@ class TortoiseSDK:
                 )
         from .search_engine import (  # noqa: I001
             classify_query, degradation_chain, rrf_fusion,
-            annotate_ep_batch, get_relationships_bounded,
+            _POINT_IDENTITY, annotate_ep_batch, get_relationships_bounded,
             fetch_point_epistemic_state, fallback_tfidf,
             EpBreakdown, EpEvidence, SearchResult, SearchScores,
             search_provenance_enabled,
@@ -53124,6 +53124,11 @@ class TortoiseSDK:
         # cut) is positively marked COMPLETE rather than left un-marked.
         _trunc: dict = {"candidates": 0, "exact": False, "incomplete": False}
 
+        # Search exposes URLs, while the read ledger and the eviction
+        # counter both address a Source (including a Document) by stored ID.
+        # Keep this association local to this read and out of the response.
+        source_ids: dict[str, str | None] = {}
+
         def _with_read_status(rows: list[dict]) -> list[dict]:
             """Attach the recorded read status when the caller asked for it.
 
@@ -53193,6 +53198,11 @@ class TortoiseSDK:
                 if _caller_trace is not None and _caller_trace is not status_trace:
                     _caller_trace.extend(status_trace or ())
             _tenant_id = _sdk_read_tenant_id(self)
+            served = rows
+            if label == "Source" and _record_reads and rows:
+                # Translate only the final page. Missing identity is an
+                # unresolved read, never a touch of a URL-shaped sibling.
+                served = [{"id": source_ids.get(row["id"])} for row in rows]
             if (
                 _read_ledger is not None
                 and _read_ledger_enabled
@@ -53203,7 +53213,7 @@ class TortoiseSDK:
                 # failure is swallowed inside the module (a measurement may not
                 # break the thing it measures).
                 if rows:
-                    _read_ledger.record_rows(label, rows, tenant_id=_tenant_id)
+                    _read_ledger.record_rows(label, served, tenant_id=_tenant_id)
                 # #13084: the CALL is recorded whether or not it returned rows —
                 # the query mix counts questions asked, and an empty search is
                 # still a search (and the one that paid for a cold miss).
@@ -53222,7 +53232,7 @@ class TortoiseSDK:
             # because that block is skipped entirely when the measurement flag is
             # off: the two flags arm independently. `_record_reads` is threaded
             # through so a candidate POOL is never counted as a serve.
-            _usage_record_served(label, rows, _record_reads, tenant_id=_tenant_id)
+            _usage_record_served(label, served, _record_reads, tenant_id=_tenant_id)
             return rows
 
         def _with_claim_class(rows: list[dict],
@@ -53903,7 +53913,7 @@ class TortoiseSDK:
         _text_props: dict[str, dict] = {}
         _pg_text = _record_lexical_searcher(
             self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route,
-            point_kinds=tuple(expanded_kinds or ()), hit_props=_text_props)
+            kinds=tuple(expanded_kinds or ()), hit_props=_text_props)
         if _asked_legs["fts"]:
             _text_miss_marker = _text_route.get("miss_marker")
         # A record-backed Point search needs the graph fallback's verdict even
@@ -54694,9 +54704,6 @@ class TortoiseSDK:
         # A short unfiltered read may skip the prefilter. Only a successful
         # lookup can establish which resident IDs need no further checks.
         resident: set[str] = set()
-        cold_points: set[str] = set()
-        # Even a short page needs residency before a valid-time reorder.
-        # Keep ordinary topical searches on their single hydration read.
         _vt_intent = None
         if (query and _valid_time_rerank and result_ids
                 and entity_type == "point" and order_by == "relevance"):
@@ -54704,18 +54711,19 @@ class TortoiseSDK:
 
             if _valid_time_rules.prefer_latest_enabled():
                 _vt_intent = _valid_time_rules.detect_temporal_intent(query)
+        rank_windows = _vt_intent is not None and _vt_intent.kind == _valid_time_rules.PREFER_LATEST
         if (_record_points and result_ids
                 and (expanded_kinds or exclude_turn_echo_session or claim_class is not None
                      or exclude_status or len(result_ids) > limit or _truncation_out is not None
-                     or (_vt_intent is not None and _vt_intent.kind == _valid_time_rules.PREFER_LATEST))):
+                     or rank_windows)):
             # An update to a resident Point may be newer than the journal.
             # Check the same row before paging, including on graph fallback.
             try:
                 class_column = ", n.claimClass" if claim_class is not None else ""
-                echo_column = ", n.content" if exclude_turn_echo_session else ""
+                text_column = ", n.content" if exclude_turn_echo_session else ""
                 resident_rows = graph.ro_query(
                     "MATCH (n:Point) WHERE n.id IN $ids RETURN collect([n.id, n.pointKind, "
-                    f"{_terminal_expression('n.status')}, n.status{class_column}{echo_column}])",
+                    f"{_terminal_expression('n.status')}, n.status{class_column}{text_column}])",
                     params={"ids": result_ids}, timeout=_leg_budget_ms,
                 ).result_set
                 resident_rows = hit_rows(resident_rows)
@@ -54728,8 +54736,7 @@ class TortoiseSDK:
                                       row[4] if class_column else None, row[-1])
                 }
                 cold = [pid for pid in result_ids if pid not in resident]
-                cold_points = set(eligible_cold_points(cold))
-                allowed |= cold_points
+                allowed |= set(eligible_cold_points(cold))
                 result_ids = [pid for pid in result_ids if pid in allowed]
             except Exception:
                 point_filter_failed = True
@@ -55336,8 +55343,13 @@ class TortoiseSDK:
                     "status": props.get("status"), "outdated": props.get("outdated"),
                     "isClosed": props.get("isClosed"), "pipelineSlot": props.get("pipelineSlot")}
 
-        _valid_time_state: dict[str, dict] | None = None
-        if query and result_ids and _vt_intent is not None:
+        def rank_by_validity(result_ids, snapshots):
+            # Rank once, immediately before the page cut. On a record-backed
+            # search only hydration proves which physical Points survived,
+            # including when the resident filter timed out or a hit refilled.
+            if not result_ids or _vt_intent is None:
+                return result_ids, None
+            _valid_time_state = None
             if _vt_intent.kind != _valid_time_rules.PREFER_LATEST:
                 if status_trace is not None:
                     status_trace.append(_trace_entry(
@@ -55355,8 +55367,11 @@ class TortoiseSDK:
                 _vt_stats = {"reason": "state_read_incomplete",
                              "demoted": []}
                 try:
-                    _vt_state = fetch_point_epistemic_state(
-                        graph, result_ids)
+                    if snapshots is not None:
+                        _vt_state = fetch_point_epistemic_state(
+                            graph, list(snapshots), snapshots=snapshots)
+                    else:
+                        _vt_state = fetch_point_epistemic_state(graph, result_ids)
                 except Exception:
                     # Belt on top of braces: the helper swallows its own
                     # failures, so this is reachable only if the seam
@@ -55378,10 +55393,12 @@ class TortoiseSDK:
                 # the trace below still reported a clean selection.
                 # Publish the map for reuse only when it covers every
                 # id it was asked for.
-                # Only the complete resident lookup can prove a miss.
-                # A short or failed decoration query cannot.
-                for pid in cold_points.intersection(result_ids):
-                    _vt_state.setdefault(pid, cold_state(pid))
+                # Only eligible IDs absent from the successful hydration
+                # batch are cold. A short decoration read proves no absence.
+                if snapshots is not None:
+                    for pid in result_ids:
+                        if pid not in snapshots:
+                            _vt_state[pid] = cold_state(pid)
                 _vt_covered = bool(_vt_state) and all(
                     pid in _vt_state for pid in result_ids)
                 if _vt_state:
@@ -55392,8 +55409,7 @@ class TortoiseSDK:
                                 question_date=(
                                     _valid_time_rules.resolve_question_date(
                                         query_date))))
-                        _valid_time_state = (
-                            _vt_state if _vt_covered and not cold_points else None)
+                        _valid_time_state = _vt_state if _vt_covered else None
                     except Exception:
                         # Fail-open, like every other decoration on this
                         # path: a validity read must never fail a read.
@@ -55443,6 +55459,7 @@ class TortoiseSDK:
                         reason=(_vt_stats["reason"] if _vt_covered
                                 else _vt_reason),
                         count=len(_vt_stats["demoted"])))
+            return result_ids, _valid_time_state
 
         # #8447: THIS is the seam where results are lost, and until now the read
         # said nothing about it — ``limit`` above the candidate count returned a
@@ -55501,13 +55518,18 @@ class TortoiseSDK:
             status_trace.append(_trace_entry(
                 "point_filters", ran=False, degraded=True, reason="query_failed", count=0))
 
-        def ranked_page(ids: list[str]) -> list[str]:
-            _trunc["candidates"] = len(ids)
-            return ids[:limit]
+        _valid_time_state: dict[str, dict] | None = None
 
-        # Record-backed Points need the bounded ranked pool until we
+        def ranked_page(ids: list[str], snapshots=None) -> list[str]:
+            nonlocal _valid_time_state
+            _trunc["candidates"] = len(ids)
+            ordered, _valid_time_state = rank_by_validity(ids, snapshots)
+            return ordered[:limit]
+
+        # Record-backed Points and Events need the bounded ranked pool until we
         # reconcile current residents with record-only candidates.
-        if not _record_points:
+        _record_events = _record_entities and entity_type == "event"
+        if not (_record_points or _record_events):
             result_ids = ranked_page(result_ids)
 
         # 6. Fetch entity content in BATCH (not N+1)
@@ -55617,8 +55639,7 @@ class TortoiseSDK:
                             "coalesce(n.has_answer, false), n.sessionId, "
                             "n.session_id, sess.id" + _prov_cols
                             + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
-                            + _lifecycle_cols + ", [id(n), n.status, n.outdated, n.isClosed, "
-                            "n.pipelineSlot, n.claimClass]"),
+                            + _lifecycle_cols + f", {_POINT_IDENTITY}"),
                         params={"ids": ids},
                     ).result_set
                     return hit_rows(rows)
@@ -55637,19 +55658,27 @@ class TortoiseSDK:
                         if eligible_point(row[0], row[2], terminal, status, marker, row[1]):
                             eligible.add(row[0])
                             matched.append(row)
-                    return matched, eligible
+                    # Keep all session edges of the selected physical Point.
+                    selected = {}
+                    for row in matched:
+                        selected[row[0]] = max(row[-1][0], selected.get(row[0], -1))
+                    return [row for row in matched if row[-1][0] == selected[row[0]]], eligible
 
                 if _record_points:
                     # Recheck cold IDs for refills, even below the cut for
                     # totals. A successful prefilter already checked the hot
                     # tail. Fetch its bodies only if the page lost a hit.
-                    deferred = set(result_ids[limit:]) & resident if not point_filter_failed else set()
+                    # A current answer can be below the relevance cut.
+                    deferred = (set(result_ids[limit:]) & resident
+                                if not point_filter_failed and not rank_windows else set())
                     rows, eligible = eligible_batch([pid for pid in result_ids if pid not in deferred])
                     if deferred and any(pid not in eligible for pid in result_ids[:limit]):
                         extra, deferred = eligible_batch([pid for pid in result_ids if pid in deferred])
                         rows.extend(extra)
                     eligible |= deferred
-                    result_ids = ranked_page([pid for pid in result_ids if pid in eligible])
+                    snapshots = ({row[0]: (row[-1], row[1], row[2]) for row in rows}
+                                 if rank_windows else None)
+                    result_ids = ranked_page([pid for pid in result_ids if pid in eligible], snapshots)
                     page = set(result_ids)
                     rows = [row for row in rows if row[0] in page]
                 else:
@@ -55745,7 +55774,8 @@ class TortoiseSDK:
                     # an FYI **carrying its source**; a flag alone is the shape
                     # the plan's `OVERRIDES:` line rejects.
                     from .search_engine import aggregate_currency, read_currency_links
-                    _currency_links = read_currency_links(graph, list(entity_data))
+                    _currency_links = read_currency_links(
+                        graph, entity_data, snapshots=point_snapshots)
                     for pid, entry in entity_data.items():
                         links = _currency_links.get(pid, [])
                         entry["currency"] = aggregate_currency(
@@ -55781,18 +55811,32 @@ class TortoiseSDK:
                                   (edge_sids.get(pid) or [])) if s]
                         entry["sessionId"] = min(cands) if cands else ""
             elif entity_type == "event":
+                from .search_engine import _exclude_status_clause, _status_vocab_for
+
+                current = ""
+                if _record_events and not include_terminal:
+                    vocab, flag = _status_vocab_for("Event")
+                    current = _exclude_status_clause("n", vocab, include_outdated_flag=flag)
                 columns = hit_columns(
                     "n.eventId, n.id, coalesce(n.name, n.subject, ''), "
-                    "n.eventKind, n.status, n.endedAt, n.isClosed, n.pipelineSlot, n.outdated")
+                    "n.eventKind, n.status, n.endedAt, n.isClosed, n.pipelineSlot, n.outdated"
+                    + (f", {current}" if current else ""))
                 rows = hit_rows(_gq(
                     "MATCH (n:Event) WHERE n.eventId IN $ids OR (n.eventId IS NULL AND n.id IN $ids) "
                     f"RETURN {columns}", params={"ids": result_ids}, **entity_timeout,
                 ).result_set)
+                # A closed resident blocks its older record even when no
+                # sibling satisfies both lifecycle and kind on the same row.
+                seen_events = set()
                 for row in rows:
                     ev_id, node_id = row[0], row[1]
                     eid = ev_id if ev_id is not None else node_id
-                    if not eid or not keep_resident(eid, row[3]):
+                    if not eid:
                         continue
+                    if _record_events:
+                        seen_events.add(eid)
+                        if (current and not row[9]) or (expanded_kinds and row[3] not in expanded_kinds):
+                            continue
                     entity_data[eid] = {
                         "content": row[2] or "",
                         "kind": row[3] or "",
@@ -55804,6 +55848,9 @@ class TortoiseSDK:
                         "_pipeline_slot": row[7],
                         "_outdated": row[8],
                     }
+                if _record_events:
+                    result_ids = ranked_page([eid for eid in result_ids
+                                              if eid not in seen_events or eid in entity_data])
             elif entity_type == "subject":
                 rows = _gq(
                     "MATCH (n:Subject) WHERE n.id IN $ids RETURN n.id, n.name, "
@@ -55840,7 +55887,7 @@ class TortoiseSDK:
                     }
             elif entity_type == "document":
                 columns = hit_columns("n.url, n.title, n.documentKind, n.topics, n.summary, "
-                                      "n.sessionId, n.eventId, n.sourcePath")
+                                      "n.sessionId, n.eventId, n.sourcePath, n.id")
                 rows = hit_rows(_gq(
                     "MATCH (n:Source) WHERE n.url IN $ids AND n.documentKind IS NOT NULL "
                     f"RETURN {columns}", params={"ids": result_ids}, **entity_timeout,
@@ -55849,6 +55896,7 @@ class TortoiseSDK:
                     did = row[0]
                     if not keep_resident(did, row[2]):
                         continue
+                    source_ids[did] = row[8] if len(row) > 8 else None
                     entity_data[did] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
@@ -55898,13 +55946,14 @@ class TortoiseSDK:
             elif entity_type == "source":
                 rows = hit_rows(graph.query(
                     "MATCH (n:Source) WHERE n.url IN $ids AND n.documentKind IS NULL "
-                    f"RETURN {hit_columns('n.url, n.title, n.sourceKind')}",
+                    f"RETURN {hit_columns('n.url, n.title, n.sourceKind, n.id')}",
                     params={"ids": result_ids}, **entity_timeout,
                 ).result_set)
                 for row in rows:
                     sid = row[0]
                     if not keep_resident(sid, row[2]):
                         continue
+                    source_ids[sid] = row[3] if len(row) > 3 else None
                     entity_data[sid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
@@ -55945,6 +55994,9 @@ class TortoiseSDK:
                 # handle, so the spelling that carries no ambiguity is the union.
                 if _record_entities:
                     load_cold_props(_missing)
+                    if label == "Source":
+                        for url in _missing:
+                            source_ids[url] = _hit_props.get(url, {}).get("id")
                 entity_data |= _fault_in_missing(
                     self, entity_type, _missing,
                     hit_props=_hit_props if _record_points or _record_entities else None)
@@ -55980,7 +56032,9 @@ class TortoiseSDK:
         #      dict from a stand-in still degrades to "no failure recorded".
         resident_ids = [pid for pid in result_ids
                         if entity_data.get(pid, {}).get("residency") != "faulted-in"]
-        point_relationships = get_relationships_bounded(graph, resident_ids) if entity_type == "point" else {}
+        decoration_args = {"snapshots": point_snapshots} if _record_points else {}
+        point_relationships = (get_relationships_bounded(graph, resident_ids, **decoration_args)
+                               if entity_type == "point" else {})
         decoration_failed = bool(getattr(point_relationships, "decoration_error", ""))
         relationships_unavailable = (
             f"{RELATIONSHIPS_UNAVAILABLE}; cause: "
@@ -56003,7 +56057,7 @@ class TortoiseSDK:
         if entity_type == "point" and _valid_time_state is not None:
             point_state = _valid_time_state
         elif entity_type == "point":
-            point_state = fetch_point_epistemic_state(graph, resident_ids)
+            point_state = fetch_point_epistemic_state(graph, resident_ids, **decoration_args)
             # #8487 review round 5 (P3): the impairment step 5e no longer
             # claims lives HERE. ``fetch_point_epistemic_state`` swallows its
             # failure and returns ``{}``, and every id on this page came from a

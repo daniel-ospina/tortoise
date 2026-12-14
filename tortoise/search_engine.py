@@ -1835,7 +1835,8 @@ def aggregate_currency(links: Iterable[tuple[str, str]]) -> str:
     return "unknown"
 
 
-def read_currency_links(graph, point_ids: Iterable[str]) -> dict[str, list[dict]]:
+def read_currency_links(graph, point_ids: Iterable[str], *,
+                        snapshots: dict[str, tuple] | None = None) -> dict[str, list[dict]]:
     """#5581 — the ``(remembered, current)`` pair behind every ``extractedFrom``
     link of every requested Point, as one query.
 
@@ -1875,11 +1876,11 @@ def read_currency_links(graph, point_ids: Iterable[str]) -> dict[str, list[dict]
     rows = graph.query(
         "MATCH (n:Point)-[ef:extractedFrom]->(s:Source) "
         "WHERE n.id IN $ids "
-        "RETURN n.id, s.url, ef.sourceVersion, s.contentHash",
+        + _decoration_return("n.id, s.url, ef.sourceVersion, s.contentHash", snapshots),
         params={"ids": ids},
     ).result_set
     out: dict[str, list[dict]] = {}
-    for pid, url, remembered, current in rows:
+    for pid, url, remembered, current in _decoration_rows(rows, snapshots):
         recorded = version_operand(remembered)
         now = version_operand(current)
         out.setdefault(pid, []).append({
@@ -6908,12 +6909,15 @@ def _beta_mean(alpha: float, beta: float) -> float:
     return alpha / s if s > 0 else 0.5
 
 
+_POINT_IDENTITY = "[id(n), n.status, n.outdated, n.isClosed, n.pipelineSlot, n.claimClass]"
+
+
 def _point_signal_return(columns: str, snapshots: dict[str, tuple] | None) -> str:
     """Pack a search page into one row before RESULTSET_SIZE can clip siblings."""
     if not snapshots:
         return "RETURN " + columns
     return ("RETURN count(n), collect([" + columns + ", "
-            "[id(n), n.status, n.outdated, n.isClosed, n.pipelineSlot, n.claimClass], "
+            f"{_POINT_IDENTITY}, "
             "n.content, n.pointKind])")
 
 
@@ -6927,6 +6931,21 @@ def _selected_point_rows(rows: list, snapshots: dict[str, tuple] | None) -> list
     # Include the body and lifecycle in case the physical node ID was reused.
     return [row for row in batch
             if row[0] not in snapshots or tuple(row[-3:]) == snapshots[row[0]]]
+
+
+def _decoration_return(columns: str, snapshots: dict[str, tuple] | None) -> str:
+    # A Point can have many edges. Return its identity and body once,
+    # then unfold only the selected physical node's decorations.
+    if not snapshots:
+        return "RETURN " + columns
+    return (f"WITH n, collect([{columns}]) AS decorations "
+            + _point_signal_return("n.id, decorations", snapshots))
+
+
+def _decoration_rows(rows: list, snapshots: dict[str, tuple] | None) -> list:
+    if not snapshots:
+        return rows
+    return [row for group in _selected_point_rows(rows, snapshots) for row in group[1]]
 
 
 def annotate_ep_batch(graph, point_ids: list[str], *,
@@ -7765,6 +7784,8 @@ def get_relationships_bounded(
     raw_cap: int = 3000,
     per_op_cap: int = 10,
     expand_top_k: int = 14,
+    *,
+    snapshots: dict[str, tuple] | None = None,
 ) -> dict[str, list[dict]]:
     """Bounded, state-centric relationship decoration (#1353, D1-D14).
 
@@ -7848,15 +7869,16 @@ def get_relationships_bounded(
             "WITH n "
             "MATCH (n)-[r:IMPL|NAND|hasPart]-(op:Point {is_operator:true}) "
             f"WHERE {_exclude_status_clause('op')} "
-            "RETURN n.id, type(r) AS et, r.idx AS n_idx, op.id AS op_id, "
+            "WITH n, type(r) AS et, r.idx AS n_idx, op.id AS op_id, "
             "  op.op_type AS mechanism, coalesce(op.label, '') AS predicate, "
-            "  op.createdAt AS op_created",
+            "  op.createdAt AS op_created "
+            + _decoration_return("n.id, et, n_idx, op_id, mechanism, predicate, op_created", snapshots),
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set
         point_ops: dict[str, list[tuple]] = {pid: [] for pid in point_ids}
         op_ids: set[str] = set()
-        for row in rows:
+        for row in _decoration_rows(rows, snapshots):
             pid = row[0]
             point_ops[pid].append((row[1], row[2], row[3], row[4] or "IMPL", row[5], row[6]))
             op_ids.add(row[3])
@@ -7871,8 +7893,8 @@ def get_relationships_bounded(
             "MATCH (n:Point) WHERE n.id IN $ids "
             "OPTIONAL MATCH (n)-[r:CORRECTS]->(old:Point) "
             "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
-            "RETURN n.id, old.id, old.status, old.createdAt, "
-            "  new.id, new.status, new.createdAt",
+            + _decoration_return("n.id, old.id, old.status, old.createdAt, "
+                                 "new.id, new.status, new.createdAt", snapshots),
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set)
@@ -8056,7 +8078,7 @@ def get_relationships_bounded(
         # ⛔ A member that RAISES still lands in this function's ``except``
         # (``result()`` re-raises on the consuming thread), so the whole-batch
         # RESET + ``decoration_error`` labelling (#6971) is unchanged.
-        for row in _wave.result("corrects"):
+        for row in _decoration_rows(_wave.result("corrects"), snapshots):
             pid = row[0]
             old_id, old_status, old_created = row[1], row[2], row[3]
             new_id, new_status, new_created = row[4], row[5], row[6]
@@ -8471,7 +8493,8 @@ def subject_binding_available(graph) -> bool:
         return True
 
 
-def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
+def fetch_point_epistemic_state(graph, point_ids: list[str], *,
+                                snapshots: dict[str, tuple] | None = None) -> dict[str, dict]:
     """Fetch promoted epistemic state for a batch of Points (#1353 D8/D10).
 
     Returns {pid: {status, outdated, isClosed, pipelineSlot, superseded_by,
@@ -8514,7 +8537,7 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
 
     out: dict[str, dict] = {}
     try:
-        rows = graph.query(
+        match = (
             "MATCH (n:Point) WHERE n.id IN $ids "
             "OPTIONAL MATCH (n)-[:aboutSubject]->(s:Subject) "
             # #1417: provenance hop via the point's eventId property (the
@@ -8526,7 +8549,9 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
             "OPTIONAL MATCH (ev)-[:aboutSubject]->(es:Subject) "
             "OPTIONAL MATCH (n)-[r:CORRECTS]->(old:Point) "
             "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
-            "RETURN n.id, n.status, "
+        )
+        columns = (
+            "n.id, n.status, "
             "  n.validFrom, n.validTo, n.expiredAt, "
             "  old.id, old.content, old.createdAt, "
             "  new.id, new.status, new.content, new.createdAt, "
@@ -8573,12 +8598,15 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
             # being the newer addition, takes 24/25 with its reader moved to
             # match. This ordering is WRITTEN here, not inherited from either
             # side.
-            "  coalesce(n.isClosed, false), n.pipelineSlot",
+            "  coalesce(n.isClosed, false), n.pipelineSlot"
+        )
+        rows = graph.query(
+            match + _decoration_return(columns, snapshots),
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set
 
-        for row in rows:
+        for row in _decoration_rows(rows, snapshots):
             pid = row[0]
             st = out.setdefault(pid, {
                 "status": row[1] or "",

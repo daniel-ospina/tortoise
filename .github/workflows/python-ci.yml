@@ -5341,7 +5341,9 @@ jobs:
             tests/test_record_reconcile_trigger.py::test_complete_never_creates_a_missing_graph \
             tests/test_record_serve_live.py::test_fly_keyword_search_after_eviction \
             tests/test_record_serve_live.py::test_event_eviction_requires_one_consistent_identity \
+            tests/test_record_serve_live.py::test_event_search_pages_over_current_matches \
             tests/test_record_serve_live.py::test_keyword_evidence_and_current_answer_survive_eviction \
+            tests/test_record_serve_live.py::test_keyword_windows_and_corrections_follow_the_selected_point \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit-13337.xml" -o junit_family=xunit1 \
             2>&1 | tee "$SCRATCH/pytest-13337.log"

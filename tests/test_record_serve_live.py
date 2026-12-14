@@ -255,10 +255,42 @@ def _evict_batch(sdk, tenant, events, keys, mutate=None, before=None):
         close()
 
 
-def test_event_eviction_requires_one_consistent_identity(eviction_sdk, tenant, monkeypatch):
+@pytest.fixture
+def event_graph(eviction_sdk):
+    return eviction_sdk._get_proj().g
+
+
+def test_event_search_pages_over_current_matches(eviction_sdk, event_graph, tenant, monkeypatch):
+    from tortoise.record_projection import replay
+
+    monkeypatch.setenv("TORTOISE_POOL_FLOOR", "120")
+    endings = {"old": {"status": "deprecated"}, "replaced": {"status": "superseded"},
+               "closed": {"isClosed": True}, "finished": {"pipelineSlot": "terminal"}}
+    meetings = [dict(id=k, eventId=k, eventKind="meeting", name="windlass windlass") for k in endings]
+    events = [*meetings, dict(id="cold", eventKind="meeting", name="windlass mooring")]
+    events.extend(dict(id=f"d{i}", eventKind="decision", name="mooring mooring") for i in range(120))
+    with closing(pytest.importorskip("psycopg2").connect(_record_app_dsn())) as conn:
+        replay([dict(type="EventRecorded", ts="2026-12-13T00:00:00Z", **ev) for ev in events],
+               conn, org_id=tenant[0], graph_id=tenant[1])
+        conn.commit()
+    # The graph has newer closures than the record. None of these rows may
+    # consume the single place on a current page or reappear as a cold hit.
+    event_graph._query("UNWIND $rows AS row CREATE (n:Event) SET n=row",
+                       {"rows": [ev | endings[ev["id"]] for ev in meetings]})
+    search = eviction_sdk.search_knowledge
+    for query, kind in (("windlass", None), ("mooring", "meeting")):
+        hits = search(query, entity_type="event", kind=kind, scope="current", limit=1)
+        assert [(r["id"], r.get("residency")) for r in hits] == [("cold", "faulted-in")]
+    current = search("windlass", entity_type="event", scope="current")
+    assert [r["id"] for r in current] == ["cold"]
+    history = search("windlass", entity_type="event", scope="all")
+    assert {r["id"] for r in history} == {*endings, "cold"}
+
+
+def test_event_eviction_requires_one_consistent_identity(eviction_sdk, event_graph, tenant, monkeypatch):
     from tortoise import projection
 
-    graph = eviction_sdk._get_proj().g
+    graph = event_graph
     graph._query("CREATE (:Event {id:'legacy'}), (:Event {id:'same',eventId:'same'}), "
                  "(:Event {id:'winner',eventId:'other',name:'unrelated',eventKind:'meeting'}), "
                  "(:Event {id:'changed',eventId:'changed'}), "
@@ -307,7 +339,12 @@ def test_event_eviction_requires_one_consistent_identity(eviction_sdk, tenant, m
         assert status["status"] == "degraded"
 
 
-def test_keyword_evidence_and_current_answer_survive_eviction(eviction_sdk, tenant):
+def test_keyword_evidence_and_current_answer_survive_eviction(eviction_sdk, tenant, monkeypatch, tmp_path):
+    from tortoise import projection_eviction, usage_signal
+
+    usage_path = tmp_path / "usage.jsonl"
+    monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
+    monkeypatch.setenv("TORTOISE_USAGE_SIGNAL_PATH", str(usage_path))
     graph = eviction_sdk._get_proj().g
     query = "what production database do we use for the billing ledger now?"
     evidence = dict(quote="keelhaul anchor", source_turn_id=0, span_start=0, span_end=15)
@@ -343,6 +380,7 @@ def test_keyword_evidence_and_current_answer_survive_eviction(eviction_sdk, tena
         hits = search("keelhaul")
         assert [(r["id"], r.get("residency")) for r in hits] == [("evidence", residency)]
         assert {k: hits[0].get(k) for k in evidence} == evidence
+        assert all(type(hits[0][k]) is int for k in ("source_turn_id", "span_start", "span_end"))
         history = {h["id"]: h for h in search("capstan", scope="all")}
         assert history["withdrawn"].get("residency") == residency
         assert history["withdrawn"]["end_state"] == "unknown"
@@ -359,6 +397,13 @@ def test_keyword_evidence_and_current_answer_survive_eviction(eviction_sdk, tena
             assert {(h["id"], h["content"], h.get("residency")) for h in hits} == {
                 (s["url"], s["title"], None)
                 for s in sources if ("documentKind" in s) == (family == "document")}
+
+        # The public key is the URL. Eviction must protect the stored ID,
+        # including Documents whose ID differs from their URL.
+        reading = usage_signal.refresh(path=usage_path, tenant=tenant[0], force=True)
+        ranked = projection_eviction.rank_from_usage_signal(graph, reading, tenant=tenant[0])
+        assert {row.key for row in ranked if row.label == "source"
+                and row.heat > projection_eviction.PRODUCTION_HOT_FLOOR} == {s["id"] for s in sources}
 
     report = _evict_batch(eviction_sdk, tenant, events, keys, before=check_resident)
     assert report.removed == len(keys), report
@@ -377,6 +422,85 @@ def test_keyword_evidence_and_current_answer_survive_eviction(eviction_sdk, tena
         assert {(h["id"], h["content"], h["point_kind"], h.get("residency")) for h in hits} == {
             (s["url"], s["title"], s.get("documentKind", s["sourceKind"]), "faulted-in")
             for s in sources if ("documentKind" in s) == (family == "document")}
+
+    reading = usage_signal.refresh(path=usage_path, tenant=tenant[0], force=True)
+    for source in sources:
+        entry = reading.entry("Source", source["id"], tenant=tenant[0])
+        assert entry and entry.serve_count == 2
+        if source["id"] != source["url"]:
+            assert reading.entry("Source", source["url"], tenant=tenant[0]) is None
+
+
+def _resident_failure(dispatch, resident_timeout):
+    def fail_resident(graph, verb, statement, *args, **kwargs):
+        if "n.id, n.pointKind," in statement and "n.status" in statement:
+            resident_timeout.set()
+            raise TimeoutError("resident filters unavailable")
+        return dispatch(graph, verb, statement, *args, **kwargs)
+    return fail_resident
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_keyword_windows_and_corrections_follow_the_selected_point(eviction_sdk, tenant, reverse, monkeypatch):
+    from threading import Event
+
+    from tortoise import projection
+    from tortoise.record_projection import replay
+
+    graph = eviction_sdk._get_proj().g
+    query = "what production database do we use for the billing ledger now?"
+    points = [
+        dict(id="past", content=query, status="live", validTo="2022-03-04"),
+        dict(id="current", content="billing ledger database", status="live", validFrom="2024-06-01"),
+    ]
+    with closing(pytest.importorskip("psycopg2").connect(_record_app_dsn())) as conn:
+        replay([dict(type="PointAdded", ts="2026-12-13T00:00:00Z", id=p["id"],
+                     point=dict(p, pointKind="claim")) for p in points],
+               conn, org_id=tenant[0], graph_id=tenant[1])
+        conn.commit()
+
+    points += [dict(id="past", content="obsolete", status="deprecated"),
+               dict(id="current", content="retired", status="superseded", validTo="2021-02-03")]
+    graph._query("UNWIND $rows AS row CREATE (n:Point) SET n = row SET n.pointKind = 'claim'",
+                 {"rows": points[::-1] if reverse else points})
+    graph._query("MATCH (n:Point {content:'retired'}) "
+                 "CREATE (:Point {id:'unrelated'})-[:CORRECTS]->(n)")
+    graph._query("MATCH (n:Point {id:'current',status:'live'}), (p:Point {id:'past',status:'live'}) "
+                 "CREATE (n)-[:CORRECTS]->(p)")
+    monkeypatch.setenv("TORTOISE_SEARCH_PROVENANCE", "1")
+    graph._query("MATCH (n:Point {id:'current',status:'live'}), (old:Point {content:'retired'}) "
+                 "CREATE (n)-[:extractedFrom {sourceVersion:'v1'}]->(:Source {url:'own',contentHash:'v1'}), "
+                 "(n)-[:extractedFrom {sourceVersion:'v1'}]->(:Source {url:'also-own',contentHash:'v1'}), "
+                 "(old)-[:extractedFrom {sourceVersion:'v1'}]->(:Source {url:'other',contentHash:'v2'})")
+    search = eviction_sdk.search_knowledge
+    assert [h["id"] for h in search(query, scope="current", limit=1)] == ["current"]
+    for text in (query, "billing ledger"):
+        hits = {h["id"]: h for h in search(text, scope="current", limit=2)}
+        current, past = hits["current"], hits["past"]
+        assert current["provenance"]["currency"] == "current"
+        assert "fyi" not in current["provenance"]
+        assert current["valid_from"] == "2024-06-01" and not current.get("valid_to")
+        assert not current.get("superseded_by")
+        assert [r["id"] for r in current["supersedes"]] == ["past"]
+        assert [r["related_id"] for r in current["relationships"]] == ["past"]
+        assert past["valid_to"] == "2022-03-04"
+        assert past["superseded_by"]["id"] == "current"
+
+    # Disclose every changed source of the selected Point, even when
+    # the preliminary filter fails and hydration has to recover the page.
+    graph._query("MATCH (s:Source) WHERE s.url IN ['own', 'also-own'] SET s.contentHash='v2'")
+    timeout = Event()
+    monkeypatch.setattr(projection, "_dispatch_decided",
+                        _resident_failure(projection._dispatch_decided, timeout))
+    for size in (1, 2):
+        timeout.clear()
+        status = {}
+        page = eviction_sdk._tortoise_fts_query(query, limit=size, read_status_out=status)
+        assert timeout.is_set() and status["status"] == "degraded"
+        assert [hit["id"] for hit in page] == ["current", "past"][:size]
+        provenance = page[0]["provenance"]
+        assert provenance["currency"] == "stale"
+        assert sorted(link["source"] for link in provenance["fyi"]["sources"]) == ["also-own", "own"]
 
 
 def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
@@ -552,11 +676,7 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
 
         resident_timeout = Event()
 
-        def fail_resident(graph, verb, statement, *args, **kwargs):
-            if "n.id, n.pointKind," in statement and "n.status" in statement:
-                resident_timeout.set()
-                raise TimeoutError("resident filters unavailable")
-            return dispatch(graph, verb, statement, *args, **kwargs)
+        fail_resident = _resident_failure(dispatch, resident_timeout)
 
         with monkeypatch.context() as hosted:
             hosted.setattr(hosted_api, "_data_sdk", lambda org: sdk)

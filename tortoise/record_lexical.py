@@ -514,8 +514,8 @@ _HIT_FIELDS = {
     "point": _POINT_FIELDS,
     "event": {"name": "t.name", "subject": "t.subject", "eventKind": "t.event_kind",
               "status": "t.props->>'status'", "supersededBy": "t.props->>'supersededBy'"},
-    "source": {"title": "t.title", "sourceKind": "t.source_kind"},
-    "document": {"title": "t.title", "documentKind": "t.document_kind",
+    "source": {"id": "t.node_key", "title": "t.title", "sourceKind": "t.source_kind"},
+    "document": {"id": "t.node_key", "title": "t.title", "documentKind": "t.document_kind",
                  "topics": "t.topics", "summary": "t.summary", "sessionId": "t.session_id",
                  "eventId": "t.event_id", "sourcePath": "t.source_path"},
 }
@@ -589,7 +589,7 @@ def text_statement(
     where: Sequence[str] | None = None,
     key_params: Sequence[Any] = (),
     excluded_statuses: tuple | None = None,
-    point_kinds: Sequence[str] | None = None,
+    kinds: Sequence[str] | None = None,
     include_hit_props: bool = False,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
@@ -623,14 +623,16 @@ def text_statement(
 
         where = _status_predicates(entity_type, excluded_statuses)
         key_params = ()
-    if entity_type == "point":
-        if excluded_statuses != ():
-            from .record_projection import _terminal_position_sql
+    if entity_type == "point" and excluded_statuses != ():
+        from .record_projection import _terminal_position_sql
 
-            where = [*where, f"NOT ({_terminal_position_sql('t')})"]
-        if point_kinds:
-            where = [*where, "t.point_kind = ANY(%s)"]
-            key_params = (*key_params, list(point_kinds))
+        where = [*where, f"NOT ({_terminal_position_sql('t')})"]
+    # Filter the requested population before ranking. Otherwise a full
+    # window of stronger decisions can crowd out the only meeting.
+    if kinds and entity_type in ("point", "event"):
+        column = "t.point_kind" if entity_type == "point" else "t.event_kind"
+        where = [*where, f"{column} = ANY(%s)"]
+        key_params = (*key_params, list(kinds))
     if extra:
         # The label's own fixed predicate (the D10 split). Appended to the
         # caller's list rather than replacing it: a label can need both.
@@ -742,7 +744,7 @@ def text_search(
     *,
     record_dsn: str | None = None,
     excluded_statuses: tuple | None = None,
-    point_kinds: Sequence[str] | None = None,
+    kinds: Sequence[str] | None = None,
     hit_props: dict[str, dict] | None = None,
     timeout_ms: int | None = None,
     keep_numeric: bool = False,
@@ -827,7 +829,7 @@ def text_search(
         statement = text_statement(entity_type, scope, query, limit,
                                   where=where, key_params=key_params,
                                   excluded_statuses=excluded_statuses,
-                                  point_kinds=point_kinds,
+                                  kinds=kinds,
                                   include_hit_props=hit_props is not None,
                                   keep_numeric=keep_numeric,
                                   expansion_terms=expansion_terms)
@@ -860,7 +862,7 @@ def searcher(
     record_dsn: str | None = None,
     carried: tuple[str, str] | None = None,
     timeout_ms: int | None = None,
-    point_kinds: Sequence[str] | None = None,
+    kinds: Sequence[str] | None = None,
     hit_props: dict[str, dict] | None = None,
 ) -> TextSearcher | None:
     """A lexical searcher bound to this request's tenant, or ``None`` when unarmed.
@@ -898,7 +900,7 @@ def searcher(
             scope, entity_type, query, limit,
             record_dsn=record_dsn,
             excluded_statuses=excluded_statuses,
-            point_kinds=point_kinds,
+            kinds=kinds,
             hit_props=hit_props,
             timeout_ms=timeout_ms,
             keep_numeric=keep_numeric,
