@@ -711,22 +711,11 @@ kill_timeout = 30
   # §9 "Measurement plan": "The repair is sound only for a candidate generator
   # that reads the record").
   #
-  # ⛔ AND THERE IS NO OPERATOR PATH BACK TO `complete` TODAY — measure this
-  # before arming, because it prices a sweep: `residency.clear_residency` is the
-  # only reset that WOULD work on a production graph, and NOTHING CALLS IT — it
-  # has no production caller and no CLI/MCP verb (`tortoise/__main__.py` imports
-  # only `read_declaration`), so on a swept graph it is not reachable at all. A
-  # record projection/restore re-declares COMPLETE when every record key is
-  # materialised (`cache_projection.declaration_for`) — but it is refused on a
-  # production graph, and an empty record yields PARTIAL anyway — and the bulk
-  # path that reaches it —
-  # `record-restore` / `rebuild_from_record` — is refused on a graph whose name
-  # is not `test_*` / `tortoise_test` (the L2 name guard in
-  # `projection/__init__.py`). A full `rebuild_all` is not a way back either: it
-  # deliberately CARRIES the partial declaration (the config-preservation
-  # registry, #7952/§17.2 — `tests/test_rebuild_config_preservation.py`:
-  # `test_rebuild_all_preserves_residency_declaration`). Reversing the ARMED
-  # FLAGS is a config revert; reversing the DECLARATION is not.
+  # Rolling back these flags or running rebuild_all leaves a partial residency
+  # declaration in place. After a full refill, stop all writers and evictors
+  # and follow docs/infra-runbook.md#9a-verify-node-residency-after-a-full-refill
+  # (#16070). The offline record-reconcile check can mark verified node coverage
+  # complete. It does not refill the graph. Never run record-restore on production.
   #
   # All five are non-secret versioned config declared `fly-toml-env` in
   # `.github/scripts/fly-managed-secrets.txt` so (a) a Fly secret of any of
