@@ -498,6 +498,10 @@
       [
         "release-artifact-canary.yml",
         "report"
+      ],
+      [
+        "skills-parity.yml",
+        "report"
       ]
     ],
     "ruff": [
@@ -637,7 +641,7 @@
       ]
     ]
   },
-  "gate_digest": "002b47fb1d5c707128fc5a9650ed40d0e3eeb4fb7cbcef229663d3fe554e9502",
+  "gate_digest": "6e78360202d87d598c352b3924c7f855ebcddae7088894cd212fb4912838a660",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -665,5 +669,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-13T18:46:36Z"
+  "verified_at": "2026-12-14T13:36:01Z"
 }

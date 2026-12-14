@@ -50,6 +50,20 @@ import pytest
 
 from tortoise import embed_seam
 
+
+@contextlib.contextmanager
+def _short_private_socket_root():
+    """A fresh private short-ASCII directory under /tmp with cleanup."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="t16223-") as raw:
+        root = str(raw)
+        assert root.isascii(), f"non-ASCII socket root: {root!r}"
+        assert (os.stat(root).st_mode & 0o777) == 0o700, (
+            f"socket root is not private: {root}")
+        yield root
+        assert os.listdir(root) == [], (
+            f"socket root was not cleaned before removal: {os.listdir(root)}")
+
+
 # ── doubles ──────────────────────────────────────────────────────────────────
 
 
@@ -1643,18 +1657,18 @@ class TestWorkerReadinessIsTheSocketExisting:
 
 
     def test_the_published_socket_path_is_connectable_the_moment_it_exists(
-            self, tmp_path, monkeypatch):
-        """Review F2: existence must imply LISTENING, not merely ``bind``ed.
+            self, monkeypatch):
+        """Cover both legal address lengths through the real worker and client.
 
-        ⛔ THE WIDENED WINDOW IS THE PROOF. ``bind()`` creates the path one
-        statement before ``listen()`` makes it connectable, so a client that won
-        the readiness poll could ``connect()`` to a bound-but-not-listening socket
-        and get ``ECONNREFUSED`` (``unix(7)``) — a DECLINE recorded against a
-        perfectly healthy worker, in ``last_decline``, where the runbook told an
-        operator to read it as a fault. The real gap is microseconds, so this row
-        delays ``listen`` by 0.4 s: pre-fix the published path exists during that
-        delay and the immediate connect is refused; post-fix the path the worker
-        binds is a SIBLING until after ``listen``, renamed into place atomically.
+        Short address: the worker can bind a sibling and rename only after
+        ``listen()``. Holding ``listen()`` proves the final path is NOT yet
+        observable; releasing it must make an immediate raw connect succeed.
+
+        Long address (98 encoded bytes): no sibling name fits, so the worker
+        binds the final path directly, before ``listen()``. A real client must
+        observe an actual refusal, then recover inside its existing grace once
+        the held ``listen()`` is released. Both cases use private roots under
+        /tmp, independent of the ambient temporary directory.
         """
         from tortoise import embed_worker
 
@@ -1663,88 +1677,181 @@ class TestWorkerReadinessIsTheSocketExisting:
         monkeypatch.setattr(embed_worker, "_watch_stdin", lambda *a, **k: None)
         monkeypatch.setattr(embed_worker, "_watch_parent", lambda *a, **k: None)
         monkeypatch.setattr(embed_worker, "_preload_encoder", lambda: True)
-
-        path = tmp_path / "ready.sock"
-        stop = threading.Event()
         real_socket = socket.socket
+        socket_module = socket
 
-        class _SlowListen:
-            """A real AF_UNIX listening socket whose ``listen`` is late."""
+        @contextlib.contextmanager
+        def _held_worker(final_path: str):
+            stop = threading.Event()
+            listen_entered = threading.Event()
+            release_listen = threading.Event()
+            listen_done = threading.Event()
+            bind_paths: list[str] = []
+            errors: list[BaseException] = []
 
-            def __init__(self) -> None:
-                self._sock = real_socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            class _HeldListen:
+                def __init__(self) -> None:
+                    self._sock = real_socket(socket_module.AF_UNIX,
+                                             socket_module.SOCK_STREAM)
 
-            def bind(self, path: str) -> None:
-                self._sock.bind(path)
+                def bind(self, path: str) -> None:
+                    bind_paths.append(path)
+                    self._sock.bind(path)
 
-            def listen(self, backlog: int) -> None:
-                time.sleep(0.4)
-                self._sock.listen(backlog)
+                def listen(self, backlog: int) -> None:
+                    listen_entered.set()
+                    if not release_listen.wait(timeout=10.0):
+                        raise TimeoutError(
+                            "the test never released the held listen()")
+                    self._sock.listen(backlog)
+                    listen_done.set()
 
-            def accept(self):
-                # ⛔ The fake worker must OUTLIVE the client's connect, and the
-                # bound is `stop` — the same signal the real serve loop is
-                # bounded by. It used to be a single 50 ms timeout whose expiry
-                # raised "stopped", so `serve` reached its `finally`
-                # (close → unlink) ~50 ms after the rename: on a loaded runner the
-                # row's own poll+connect lost that race and read ECONNREFUSED off
-                # a pathname with no listener — the row failing on ITS OWN fake
-                # worker, not on the defect it grades (#14645, `test (a)` red at
-                # run 45659928679: `test_the_published_socket_path_is_connectable_
-                # the_moment_it_exists`, [Errno 111] Connection refused).
-                self._sock.settimeout(0.05)
-                while not stop.is_set():
-                    try:
-                        return self._sock.accept()
-                    except TimeoutError:
-                        continue
-                raise OSError("stopped")
+                def accept(self):
+                    self._sock.settimeout(0.05)
+                    while not stop.is_set():
+                        try:
+                            return self._sock.accept()
+                        except TimeoutError:
+                            continue
+                    raise OSError("stopped")
 
-            def close(self) -> None:
-                self._sock.close()
+                def close(self) -> None:
+                    self._sock.close()
 
-        class _SocketShim:
-            AF_UNIX = socket.AF_UNIX
-            SOCK_STREAM = socket.SOCK_STREAM
+            class _WorkerSocketShim:
+                @staticmethod
+                def socket(*_a, **_k):
+                    return _HeldListen()
 
-            @staticmethod
-            def socket(*_a, **_k):
-                return _SlowListen()
+                def __getattr__(self, name: str):
+                    return getattr(socket_module, name)
 
-        # The module's REFERENCE, not the stdlib module (see the row above).
-        monkeypatch.setattr(embed_worker, "socket", _SocketShim())
+            monkeypatch.setattr(embed_worker, "socket", _WorkerSocketShim())
 
-        thread = threading.Thread(
-            target=embed_worker.serve,
-            kwargs={"socket_path": str(path), "parent_pid": os.getpid(),
-                    "stop": stop},
-            daemon=True)
-        thread.start()
-        try:
-            # EXACTLY what the client does, polls the path and nothing else.
-            deadline = time.monotonic() + 10.0
-            while time.monotonic() < deadline and not os.path.exists(path):
-                time.sleep(0.005)
-            assert os.path.exists(path), "the worker never published its socket"
-            # …and the instant it exists, a client must be able to connect.
-            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            client.settimeout(5.0)
+            def _serve() -> None:
+                try:
+                    embed_worker.serve(
+                        socket_path=final_path, parent_pid=os.getpid(),
+                        stop=stop)
+                except BaseException as exc:  # re-raised after cleanup
+                    errors.append(exc)
+
+            thread = threading.Thread(target=_serve, daemon=True)
+            thread.start()
+            state = {
+                "listen_entered": listen_entered,
+                "release_listen": release_listen,
+                "listen_done": listen_done,
+                "bind_paths": bind_paths,
+                "errors": errors,
+            }
             try:
-                client.connect(str(path))
-            except ConnectionRefusedError as exc:  # pragma: no cover — the defect
-                raise AssertionError(
-                    "the worker published its socket path while nothing was "
-                    "LISTENING on it — a client that wins the readiness poll "
-                    "gets ECONNREFUSED and records a decline on a healthy "
-                    f"worker (#14186 review F2): {exc}") from exc
+                yield state
             finally:
-                client.close()
-        finally:
-            stop.set()
-            thread.join(timeout=10.0)
+                release_listen.set()
+                stop.set()
+                thread.join(timeout=10.0)
+                if thread.is_alive():
+                    raise AssertionError(
+                        "embed_worker.serve did not stop after the test released "
+                        "its listen and stop events")
+
+        with _short_private_socket_root() as root:
+            short_path = os.path.join(root, "s")
+            assert len(os.fsencode(short_path)) < 98
+            with _held_worker(short_path) as state:
+                assert state["listen_entered"].wait(5.0), (
+                    "the worker never reached listen()")
+                assert not os.path.exists(short_path), (
+                    "the final socket path was observable while listen() was "
+                    "still held — existence no longer implies LISTENING")
+                assert state["bind_paths"], "the worker never bound a socket"
+                state["release_listen"].set()
+                deadline = time.monotonic() + 5.0
+                while not os.path.exists(short_path):
+                    assert time.monotonic() < deadline, (
+                        "the worker never published its short socket path")
+                    time.sleep(0.001)
+                assert state["listen_done"].is_set(), (
+                    "the final path appeared before listen() returned")
+                client = real_socket(socket_module.AF_UNIX,
+                                     socket_module.SOCK_STREAM)
+                client.settimeout(5.0)
+                try:
+                    client.connect(short_path)
+                finally:
+                    client.close()
+            assert not state["errors"], (
+                f"the short-address worker failed: {state['errors']!r}")
+
+        with _short_private_socket_root() as root:
+            basename_len = 98 - len(os.fsencode(root)) - 1
+            assert basename_len > 0
+            long_path = os.path.join(root, "x" * basename_len)
+            assert len(os.fsencode(long_path)) == 98, (
+                f"long test address must be 98 encoded bytes: "
+                f"{len(os.fsencode(long_path))}")
+            refusals: list[bool] = []
+
+            class _ObservingConnection:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def connect(self, address):
+                    try:
+                        return self._inner.connect(address)
+                    except ConnectionRefusedError:
+                        refusals.append(state["listen_done"].is_set())
+                        state["release_listen"].set()
+                        raise
+
+                def __getattr__(self, name: str):
+                    return getattr(self._inner, name)
+
+            class _ClientSocketShim:
+                @staticmethod
+                def socket(*_a, **_k):
+                    return _ObservingConnection(
+                        real_socket(socket_module.AF_UNIX,
+                                    socket_module.SOCK_STREAM))
+
+                def __getattr__(self, name: str):
+                    return getattr(socket_module, name)
+
+            with _held_worker(long_path) as state:
+                assert state["listen_entered"].wait(5.0), (
+                    "the worker never reached listen()")
+                assert state["bind_paths"] == [long_path], (
+                    "the 98-byte address did not take the direct-bind path: "
+                    f"{state['bind_paths']!r}")
+                assert os.path.exists(long_path), (
+                    "direct bind did not expose the long final path before "
+                    "listen()")
+                with monkeypatch.context() as client_mp:
+                    client_mp.setattr(embed_seam, "socket", _ClientSocketShim())
+                    stream = None
+                    try:
+                        stream = embed_seam._LineJSONClient(
+                            long_path).open_stream(timeout_s=5.0)
+                    except ConnectionRefusedError as exc:
+                        raise AssertionError(
+                            "the long-address client did not recover inside "
+                            "its existing grace after the real refusal: "
+                            f"{exc}") from exc
+                    finally:
+                        if stream is not None:
+                            stream.close()
+                assert refusals, (
+                    "the long-address client never observed a real refusal — "
+                    "the direct-bind/listen gap was not exercised")
+                assert refusals[0] is False, (
+                    "the client's first refusal happened after listen() was "
+                    "already released")
+            assert not state["errors"], (
+                f"the long-address worker failed: {state['errors']!r}")
 
     def test_a_client_retries_a_path_with_no_listener_behind_it(
-            self, tmp_path, monkeypatch):
+            self, monkeypatch):
         """The client half: a path can exist with NO listener, so retry briefly.
 
         A predecessor killed with SIGKILL leaves its socket FILE behind (nothing
@@ -1757,83 +1864,110 @@ class TestWorkerReadinessIsTheSocketExisting:
         Driven with a real stale socket file and a real listener that appears
         inside the grace: deterministic, no sleep-based race.
         """
-        path = str(tmp_path / "stale.sock")
-        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        stale.bind(path)
-        stale.close()  # the FILE remains — exactly a SIGKILLed worker's residue
-        assert os.path.exists(path), "the stale socket file did not survive close"
+        with _short_private_socket_root() as root:
+            path = os.path.join(root, "stale.sock")
+            stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                stale.bind(path)
+            finally:
+                stale.close()  # the FILE remains — a SIGKILLed worker's residue
+            assert os.path.exists(path), (
+                "the stale socket file did not survive close")
 
-        # ⛔ THE GRACE IS WIDENED FOR THIS ROW ONLY. The shipped grace is 250 ms
-        # and the fake listener appears after a 100 ms sleep, so on a loaded box
-        # overshooting 150 ms turned this row into an error rather than a signal
-        # (review P3) — the load-sensitivity class this PR already hardened in
-        # ``TestStopIsAStop``. The companion row below keeps the SHIPPED bound
-        # under test, so widening here does not unpin it.
-        monkeypatch.setattr(
-            embed_seam._LineJSONClient, "_CONNECT_REFUSED_GRACE_S", 2.0)
+            # ⛔ THE GRACE IS WIDENED FOR THIS ROW ONLY. The shipped grace is
+            # 250 ms and the fake listener appears after a 100 ms sleep, so on
+            # a loaded box overshooting 150 ms turned this row into an error
+            # rather than a signal (review P3) — the load-sensitivity class
+            # this PR already hardened in ``TestStopIsAStop``. The companion
+            # row below keeps the SHIPPED bound under test, so widening here
+            # does not unpin it.
+            monkeypatch.setattr(
+                embed_seam._LineJSONClient, "_CONNECT_REFUSED_GRACE_S", 2.0)
 
-        serving = threading.Event()
-        stop = threading.Event()
+            serving = threading.Event()
+            stop = threading.Event()
+            errors: list[BaseException] = []
 
-        def _listen_late() -> None:
-            assert serving.wait(5.0)
-            time.sleep(0.1)
-            if os.path.exists(path):
-                os.unlink(path)
-            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            server.bind(path)
-            server.listen(8)
-            server.settimeout(0.05)
-            while not stop.is_set():
+            def _listen_late() -> None:
+                server = None
                 try:
-                    conn, _addr = server.accept()
-                except TimeoutError:
-                    continue
-                except OSError:
-                    break
-                conn.close()
-            server.close()
-            with contextlib.suppress(OSError):
-                os.unlink(path)
+                    if not serving.wait(5.0):
+                        raise AssertionError("the test never released serving")
+                    time.sleep(0.1)
+                    if os.path.exists(path):
+                        os.unlink(path)
+                    server = socket.socket(socket.AF_UNIX,
+                                           socket.SOCK_STREAM)
+                    server.bind(path)
+                    server.listen(8)
+                    server.settimeout(0.05)
+                    while not stop.is_set():
+                        try:
+                            conn, _addr = server.accept()
+                        except TimeoutError:
+                            continue
+                        except OSError:
+                            break
+                        conn.close()
+                except BaseException as exc:  # re-raised after join
+                    errors.append(exc)
+                finally:
+                    if server is not None:
+                        server.close()
+                    with contextlib.suppress(OSError):
+                        os.unlink(path)
 
-        thread = threading.Thread(target=_listen_late, daemon=True)
-        thread.start()
-        client = embed_seam._LineJSONClient(path)
-        serving.set()
-        try:
-            stream = client.open_stream(timeout_s=5.0)
-            stream.close()
-        finally:
-            stop.set()
-            thread.join(timeout=5.0)
+            thread = threading.Thread(target=_listen_late, daemon=True)
+            thread.start()
+            client = embed_seam._LineJSONClient(path)
+            try:
+                serving.set()
+                stream = client.open_stream(timeout_s=5.0)
+                stream.close()
+            finally:
+                serving.set()
+                stop.set()
+                thread.join(timeout=5.0)
+            assert not thread.is_alive(), (
+                "the late listener thread did not stop")
+            if errors:
+                raise errors[0]
 
-    def test_a_dead_path_still_declines_within_the_grace(self, tmp_path):
+    def test_a_dead_path_still_declines_within_the_grace(self):
         """The belt is BOUNDED: no listener ever → raise, do not park.
 
         Without this the retry could be widened into the unbounded park the
         issue's contradiction test (a) forbids.
         """
-        path = str(tmp_path / "never.sock")
-        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        stale.bind(path)
-        stale.close()
-        started = time.monotonic()
-        with pytest.raises(ConnectionRefusedError):
-            embed_seam._LineJSONClient(path).open_stream(timeout_s=5.0)
-        elapsed = time.monotonic() - started
-        assert elapsed < 2.0, (
-            f"a path with no listener behind it parked for {elapsed:.1f}s — the "
-            "retry is not bounded")
-        # ⛔ AND THE SHIPPED BOUND ITSELF IS PINNED HERE (review P3). The row
-        # above proves the retry TERMINATES; without this line a regression that
-        # widened the grace to 1.9 s would pass both rows while quietly spending
-        # most of a request budget on a dead socket. The widened row above sets
-        # the constant for itself only (``monkeypatch``), so this reads the
-        # shipped value.
-        assert embed_seam._LineJSONClient._CONNECT_REFUSED_GRACE_S == 0.25, (
-            "the shipped connect-retry grace moved — it is bounded so a dead "
-            "path cannot park a request: "
-            f"{embed_seam._LineJSONClient._CONNECT_REFUSED_GRACE_S}")
+        with _short_private_socket_root() as root:
+            path = os.path.join(root, "never.sock")
+            stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                stale.bind(path)
+            finally:
+                stale.close()
+            try:
+                started = time.monotonic()
+                with pytest.raises(ConnectionRefusedError):
+                    embed_seam._LineJSONClient(path).open_stream(timeout_s=5.0)
+                elapsed = time.monotonic() - started
+                assert elapsed < 2.0, (
+                    f"a path with no listener behind it parked for {elapsed:.1f}s "
+                    "— the retry is not bounded")
+                # ⛔ AND THE SHIPPED BOUND ITSELF IS PINNED HERE (review P3).
+                # The row above proves the retry TERMINATES; without this line
+                # a regression that widened the grace to 1.9 s would pass both
+                # rows while quietly spending most of a request budget on a
+                # dead socket. The widened row above sets the constant for
+                # itself only (``monkeypatch``), so this reads the shipped
+                # value.
+                assert embed_seam._LineJSONClient._CONNECT_REFUSED_GRACE_S == 0.25, (
+                    "the shipped connect-retry grace moved — it is bounded so a "
+                    "dead path cannot park a request: "
+                    f"{embed_seam._LineJSONClient._CONNECT_REFUSED_GRACE_S}")
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
 
 
 class _FakeProc:
@@ -3195,19 +3329,6 @@ class TestThePrivateSocketDirectoryLifecycle:
         assert worker._socket_dir is None
 
 
-def _indent_at(source: str, offset: int) -> int:
-    """The leading-whitespace width of the line containing ``offset``.
-
-    Read from the WHOLE line, not the prefix before ``offset``: an offset that IS
-    a line start has an empty prefix, and the prefix form answers 0 for it — which
-    made a block-boundary scan end the block on its own first body line.
-    """
-    line_start = source.rfind("\n", 0, offset) + 1
-    line_end = source.find("\n", line_start)
-    line = source[line_start:line_end if line_end != -1 else len(source)]
-    return len(line) - len(line.lstrip())
-
-
 class TestTheReadinessBoundsKnowWhereTheEncoderLives:
     """#14186 review P1 — the write/read bounds must not kick a load that is not theirs.
 
@@ -3593,84 +3714,94 @@ class TestTheReadinessBoundsKnowWhereTheEncoderLives:
             "the IN-PROCESS backing stopped kicking its own warm-up — the cold "
             "window would now be paid synchronously by the first write")
 
-    def test_the_sdk_engine_kick_follows_the_backing(self, monkeypatch):
-        """``_embedder_engine_kick_allowed`` — the engine-init kick's decision.
+    def test_the_sdk_engine_init_kick_follows_the_backing_and_opt_outs(
+            self, tmp_path, monkeypatch):
+        """Real engine initialization: local warm-up only where it is allowed.
 
-        ⛔ FAIL-SAFE DIRECTION: an unreadable seam answers TRUE (warm), because a
-        silent skip is a load that never happens on the configuration that needs
-        it — the mirror of ``hosted_api._lifespan``'s arm, which keeps the
-        pre-warm ON when the seam cannot be read.
+        One table replaces the old source-substring pin and the helper-only row.
+        Each case gets a fresh store and isolated warm-up state; the real
+        ``start_warm_up`` thread runs and only the expensive model load
+        (``EmbeddingModel.warm_up``) is replaced by a signal. Startup completes
+        and any worker thread is joined before each assertion.
         """
-        from tortoise import sdk as sdk_module
+        from tortoise.embeddings import EmbeddingModel
+        from tortoise.sdk import TortoiseSDK
 
-        monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_WORKER)
-        assert sdk_module._embedder_engine_kick_allowed() is False
-        monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
-        assert sdk_module._embedder_engine_kick_allowed() is False
-        monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
-        assert sdk_module._embedder_engine_kick_allowed() is True
+        warm_state = {
+            "_instance": None,
+            "_model": None,
+            "_last_failed_at": None,
+            "_last_failure_kind": None,
+            "_last_error": None,
+            "_warm_up_started": False,
+            "_warm_up_thread": None,
+        }
+        for attr, value in warm_state.items():
+            monkeypatch.setattr(EmbeddingModel, attr, value, raising=False)
 
-        def _unreadable() -> bool:
-            raise RuntimeError("the seam cannot be read")
+        def _reset_warm_state() -> None:
+            for attr, value in warm_state.items():
+                setattr(EmbeddingModel, attr, value)
 
-        monkeypatch.setattr(embed_seam, "encodes_in_process", _unreadable)
-        assert sdk_module._embedder_engine_kick_allowed() is True, (
-            "an unreadable seam silently skipped the engine-init warm-up")
+        warmed = threading.Event()
+        warm_calls: list[tuple[float | None, str]] = []
 
-    def test_the_engine_init_site_CONSULTS_the_gate(self):
-        """The wiring, not just the decision (review P3).
+        def _record_load_only(cls, load_timeout=None):
+            warm_calls.append((load_timeout, threading.current_thread().name))
+            warmed.set()
+            return object()
 
-        Deleting the gate at the call site and calling
-        ``EmbeddingModel.start_warm_up()`` unconditionally left every suite green:
-        the helper's own row cannot see its caller. ``sdk.py`` is too large to
-        boot for a unit row, so this pins the ONE fact the wiring is — the
-        engine-init kick sits inside a branch on the helper, with the call in the
-        same block. Same source-level technique the runbook line-citation pin in
-        ``tests/test_fly_secret_drift.py`` used before `#14948` retired it.
-        """
-        import inspect
+        monkeypatch.setattr(
+            EmbeddingModel, "get", classmethod(_record_load_only))
 
-        from tortoise import sdk as sdk_module
+        cases = (
+            ("inprocess", embed_seam.BACKING_INPROCESS, False, "1", False, True),
+            ("unreadable", embed_seam.BACKING_INPROCESS, False, "1", True, True),
+            ("worker", embed_seam.BACKING_WORKER, False, "1", False, False),
+            ("external", embed_seam.BACKING_EXTERNAL, False, "1", False, False),
+            ("sdk_opt_out", embed_seam.BACKING_INPROCESS, True, "1", False, False),
+            ("env_disabled", embed_seam.BACKING_INPROCESS, False, "0", False, False),
+        )
+        for name, backing, skip_warmup, warmup_env, unreadable, expected in cases:
+            _reset_warm_state()
+            warmed.clear()
+            warm_calls.clear()
+            store = str(tmp_path / f"{name}.db")
+            with monkeypatch.context() as case_mp:
+                case_mp.setenv(embed_seam.ENV_BACKING, backing)
+                case_mp.setenv("TORTOISE_EMBEDDER_WARMUP", warmup_env)
+                if unreadable:
+                    def _unreadable() -> bool:
+                        raise RuntimeError("the seam cannot be read")
 
-        source = inspect.getsource(sdk_module)
-        gate = source.index("if _embedder_engine_kick_allowed():")
-        warm = source.index("EmbeddingModel.start_warm_up()", gate)
-        gate_line = source.rfind("\n", 0, gate) + 1
-        gate_indent = _indent_at(source, gate)
-        warm_indent = _indent_at(source, warm)
-        assert warm_indent > gate_indent, (
-            "the engine-init warm-up call is not guarded by "
-            "_embedder_engine_kick_allowed() — the SDK kick ignores the embed "
-            "backing again")
-
-        # ⛔ THE BLOCK BOUNDARY, not just the indent (review P3). An indent test
-        # alone passed `if gate(): pass` / `else: EmbeddingModel.start_warm_up()`
-        # — the call is deeper than the gate line but NOT inside its block — and
-        # passed a kick moved to any later deeper block. So: the gate's block ENDS
-        # at the first following line at (or left of) the gate's own indent, the
-        # call must fall inside it, and no `else:`/`elif:` may appear in it (that
-        # is the polarity inversion).
-        block_end = len(source)
-        cursor = gate_line
-        while True:
-            newline = source.find("\n", cursor)
-            if newline == -1:
-                break
-            cursor = newline + 1
-            line_end = source.find("\n", cursor)
-            line = source[cursor:line_end if line_end != -1 else len(source)]
-            if line.strip() and _indent_at(source, cursor) <= gate_indent:
-                block_end = cursor
-                break
-        assert source.count("EmbeddingModel.start_warm_up()") == 1, (
-            "the engine-init site calls start_warm_up() more than once — the "
-            "pin only inspects the first call after the gate, so an UNGATED kick "
-            "beside the gated one stays green (review P3)")
-        assert gate < warm < block_end, (
-            "the engine-init warm-up call is not INSIDE the "
-            "_embedder_engine_kick_allowed() block (an `else:`/`elif:` inversion "
-            "or a moved call both look guarded by indentation alone) — the SDK "
-            "kick ignores the embed backing again")
+                    case_mp.setattr(
+                        embed_seam, "encodes_in_process", _unreadable)
+                sdk = TortoiseSDK(store, _skip_embed_warmup=skip_warmup)
+                try:
+                    sdk._get_proj()
+                    thread = EmbeddingModel._warm_up_thread
+                    if thread is not None:
+                        thread.join(timeout=10.0)
+                        assert not thread.is_alive(), (
+                            f"{name}: the warm-up worker never finished")
+                    assert warmed.is_set() is expected, (
+                        f"{name}: warm-up work occurred={warmed.is_set()}, "
+                        f"expected {expected}; calls={warm_calls!r}")
+                    if expected:
+                        assert thread is not None, (
+                            f"{name}: the load ran without the real warm-up "
+                            "worker thread")
+                        assert warm_calls and warm_calls[0][1] == \
+                            "tortoise-embedder-warmup", (
+                                f"{name}: the load did not run on the real "
+                                f"warm-up worker thread: {warm_calls!r}")
+                    else:
+                        assert thread is None, (
+                            f"{name}: a warm-up worker was started for a "
+                            f"configuration that must not load: {thread}")
+                finally:
+                    sdk.close()
+                    _reset_warm_state()
 
 
 # ── the expansion pass states the cost it actually pays ─────────────────────
