@@ -527,6 +527,9 @@ def test_cancelled_terminal_failure_records_marker_and_permits_retry(
             assert parked.is_set()
             task.cancel()
             await _await_cancelled(task)
+            await asyncio.sleep(0.1)
+            assert not marker_entered.is_set(), (
+                "the cleanup ran before the failed terminal write settled")
             release.set()
             for _ in range(600):
                 if marker_entered.is_set():
