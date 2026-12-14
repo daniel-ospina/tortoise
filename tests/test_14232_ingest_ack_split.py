@@ -171,6 +171,24 @@ def _proj():
     return ha._make_sdk(namespace=TEST_ORG_ID)._get_proj()
 
 
+def _seed_failed_v2_session(session_id: str) -> None:
+    """Put a Session in the state a failed v2 attempt leaves (retryable)."""
+    _proj().g.query(
+        "MATCH (s:Session {id:$sid}) SET s.capture_ok=false, "
+        "s.capture_extractor='v2'", params={"sid": session_id})
+
+
+def _patch_graph_query(monkeypatch, handler) -> None:
+    """Patch the graph query door for one test through a typed helper."""
+    graph_cls = type(_proj().g)
+    real_query = graph_cls.query
+
+    def _query(graph_self, statement, *args, **kwargs):
+        return handler(real_query, graph_self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(graph_cls, "query", _query)
+
+
 def _session_row(session_id: str) -> list:
     return _proj().g.query(
         "MATCH (s:Session {id:$sid}) "
@@ -1238,6 +1256,11 @@ def test_a_completion_that_dies_before_submitting_still_returns_capacity(
 
     assert before == ha._CAPTURE_IN_FLIGHT, (
         f"capacity leaked on the no-dispatch arm: {before} -> {ha._CAPTURE_IN_FLIGHT}")
+    # #14280: the key stays held until the phase clear submitted by the
+    # completion boundary lands; wait for that cleanup before reading the key.
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and ha._CAPTURE_SESSIONS:
+        time.sleep(0.02)
     assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
     row = _session_row("s-14232-no-dispatch")
     assert row and row[0][1] is None, (
@@ -1275,10 +1298,8 @@ def test_a_failed_terminal_write_still_retires_the_phase(client, monkeypatch):
     """
     _force_ack(monkeypatch)
     session_id = "s-14232-terminal-write-fails"
-    graph_cls = type(_proj().g)
-    real_query = graph_cls.query
-
-    def _query_failing_the_terminal_set(graph_self, statement, *a, **kw):
+    def _query_failing_the_terminal_set(real_query, graph_self, statement,
+                                        *a, **kw):
         # ⛔ BOTH tokens: `s.capture_ok=$ok` alone also matches the SDK's
         # `_stamp_capture_attempt_state` (tortoise/sdk.py), so a future route through
         # that door would fail TWO statements and this row would still pass while its
@@ -1288,7 +1309,7 @@ def test_a_failed_terminal_write_still_retires_the_phase(client, monkeypatch):
             raise RuntimeError("terminal outcome write failed (simulated)")
         return real_query(graph_self, statement, *a, **kw)
 
-    monkeypatch.setattr(graph_cls, "query", _query_failing_the_terminal_set)
+    _patch_graph_query(monkeypatch, _query_failing_the_terminal_set)
 
     r = client.post("/v1/sessions", json={
         "conversation": _CONV, "session_id": session_id})
@@ -1309,25 +1330,19 @@ def test_a_failed_terminal_write_still_retires_the_phase(client, monkeypatch):
 
 def test_a_cancelled_request_during_the_join_returns_capacity_and_the_key(
         client, monkeypatch):
-    """P1 — a cancel BEFORE the extraction is submitted must not leak the slot.
+    """#14280: cancellation must keep the key while an earlier write lands.
 
     The deferred extraction has TWO awaits before it reaches
     `_run_capture_bounded`: the `extracting` phase write and the tenant-vocabulary
-    compile. A cancellation in that window kills the task with no pool future to
-    report, and the request's own `hand_off()`/`tail_pending()` already retired its
-    claim — so before the review fix nothing ever released capacity or the session
-    key: `_CAPTURE_IN_FLIGHT` stayed at its reserved value and the session id 409'd
-    for the life of the process (silent in the one direction nobody can see:
-    capacity ratchets to the ceiling and every later capture 429s).
-
-    ⛔ Asserted on the ACCOUNTING, not on a response: the request is cancelled, so
-    there is no response to read. `_CAPTURE_SESSIONS` is the same registry the 409
-    reads.
+    compile. Cancelling the request there used to release the key and capacity
+    while the real phase write was still parked in its worker — a same-session
+    retry then slipped into the replay window. This corrected row asserts the
+    caller returns promptly, the key is still held (typed 409), an unrelated
+    session progresses, and releasing the parked writer eventually releases the
+    key and capacity with the abandoned marker clearing the phase.
     """
     import asyncio
 
-    # The shared async seam (#8582/#5049): a wait-bound refusal reaching THIS
-    # client is a non-answer (INCONCLUSIVE), never an assertion about the code.
     from tests.test_capture_loop_responsiveness import (
         _verdict_async_client,
     )
@@ -1337,29 +1352,26 @@ def test_a_cancelled_request_during_the_join_returns_capacity_and_the_key(
     before = ha._CAPTURE_IN_FLIGHT
     parked = threading.Event()          # the phase write is IN FLIGHT
     release = threading.Event()         # …and stays there until we say so
+    target = "s-14232-cancel-pre-submit"
+    real_write_phase = ha._write_capture_phase
 
-    def _parked_phase(_proj, _session_id, phase, _at):
-        """Park ONLY the `extracting` write — the one the EXTRACTION task makes.
-
-        ⛔ Not every phase write: the footer writes `queued` from the REQUEST,
-        before the task exists and before `hand_off()`. Parking that one too makes
-        the cancellation land before the split point, where the endpoint's own
-        teardown releases everything — which is how the first version of this test
-        passed against a build with the leak still in it (mutation-checked).
-        """
-        if phase != "extracting":
-            return None
+    def _parked_phase(proj, _session_id, phase, at):
+        """Park ONLY the target's `extracting` write, then really write it."""
+        if phase != "extracting" or _session_id != target:
+            return real_write_phase(proj, _session_id, phase, at)
         parked.set()
         assert release.wait(30.0), "test never released the phase writer"
-        return None
+        return real_write_phase(proj, _session_id, phase, at)
 
     monkeypatch.setattr(ha, "_write_capture_phase", _parked_phase)
-    # A positive window, so the handler really is inside the join when the
-    # cancellation lands (the default path patches it to 0 for the ack tests).
     monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 5.0)
 
-    payload = {"conversation": _CONV, "session_id": "s-14232-cancel-pre-submit",
-               "harness": "pi"}
+    payload = {"conversation": _CONV, "session_id": target, "harness": "pi"}
+    other_payload = {
+        "conversation": _CONV,
+        "session_id": "s-14232-cancel-unrelated",
+        "harness": "pi",
+    }
 
     async def _run():
         async with _verdict_async_client(app, base_url="http://test") as ac:
@@ -1373,30 +1385,53 @@ def test_a_cancelled_request_during_the_join_returns_capacity_and_the_key(
                 "then be exercising the submitted window instead")
             task.cancel()  # the client goes away mid-join
             try:
-                await task
+                await asyncio.wait_for(task, timeout=3.0)
+            except TimeoutError:
+                raise AssertionError(
+                    "the cancelled caller did not return promptly") from None
             except asyncio.CancelledError:
                 pass
             except Exception:  # the request may surface it
                 pass
-            for _ in range(400):  # the abandoned task's callback settles
+            held = dict(ha._CAPTURE_SESSIONS)
+            retry = await asyncio.wait_for(
+                ac.post("/v1/sessions", json=payload), timeout=10.0)
+            other = await asyncio.wait_for(
+                ac.post("/v1/sessions", json=other_payload), timeout=30.0)
+            release.set()
+            for _ in range(600):
                 if before == ha._CAPTURE_IN_FLIGHT and not ha._CAPTURE_SESSIONS:
                     break
                 await asyncio.sleep(0.02)
-            return ha._CAPTURE_IN_FLIGHT, dict(ha._CAPTURE_SESSIONS)
+            return (held, retry, other, ha._CAPTURE_IN_FLIGHT,
+                    dict(ha._CAPTURE_SESSIONS))
 
     try:
-        after_in_flight, after_sessions = asyncio.run(_run())
+        held, retry, other, after_in_flight, after_sessions = asyncio.run(_run())
     finally:
         release.set()
         _drain_tails()
 
+    assert any(k.endswith(":" + target) for k in held), (
+        f"the session key was released while the phase writer was parked: {held}")
+    assert retry.status_code == 409, (
+        f"a same-session retry while the old write was still parked returned "
+        f"{retry.status_code}: {retry.text[:300]}")
+    detail = retry.json()["detail"]
+    assert detail["code"] == ha._CAPTURE_SESSION_IN_FLIGHT_CODE, detail
+    assert detail["retry_after"] > 0, detail
+    assert detail["retry_after"] == int(retry.headers["retry-after"]), (
+        detail, retry.headers)
+    assert other.status_code == 200, other.text[:300]
     assert after_in_flight == before, (
         f"capacity leaked on a cancel BEFORE the extraction was submitted: "
         f"{before} -> {after_in_flight} — every later capture in this process "
         f"now 429s, silently")
     assert not after_sessions, (
-        f"the in-flight session key was never released: {after_sessions} — that "
-        f"session id 409s forever")
+        f"the in-flight session key was never released after the parked writer "
+        f"settled: {after_sessions} — that session id 409s forever")
+    row = _await_phase_gone(target)
+    assert row and row[0][1] is False and row[0][3] is None, row
     assert TEST_TEAM  # the router auth override this client inherits
 
 
@@ -1479,9 +1514,7 @@ def test_a_retry_in_flight_says_so_on_the_ack_AND_on_the_status_url(
     _drain_tails()
     # Put the record in the state a FAILED v2 attempt leaves (`v2` is a
     # retry-eligible convergent lane, so the next POST is a TRUE retry).
-    _proj().g.query(
-        "MATCH (s:Session {id:$sid}) SET s.capture_ok=false, "
-        "s.capture_extractor='v2'", params={"sid": session_id})
+    _seed_failed_v2_session(session_id)
 
     _force_ack(monkeypatch)
     with _ParkedExtractor() as parked:
