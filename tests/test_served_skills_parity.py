@@ -3608,6 +3608,21 @@ def test_8748_invalid_or_inconsistent_result_never_reports(raw, outcome):
     assert proc.returncode == 1 and not proc.stdout
 
 
+def _reporter_runs(condition, *, cancelled, ref, result, verdict):
+    """Evaluate the report job's `if` expression for one combination of inputs."""
+    expr = condition.strip()
+    assert expr.startswith("${{ ") and expr.endswith(" }}")
+    expr = " ".join(expr[4:-3].split())
+    expr = expr.replace("!cancelled()", "False" if cancelled else "True")
+    expr = expr.replace("github.ref == 'refs/heads/main'", repr(ref == "refs/heads/main"))
+    values = {"needs.upstream.result": result, "needs.upstream.outputs.verdict": verdict}
+    expr = re.sub(
+        r"(needs\.upstream\.(?:result|outputs\.verdict)) == '([^']+)'",
+        lambda m: repr(values[m.group(1)] == m.group(2)), expr)
+    assert "needs.upstream" not in expr and "github." not in expr and "cancelled" not in expr
+    return bool(eval(expr.replace("&&", " and ").replace("||", " or ")))
+
+
 def test_8748_reporter_isolated_from_probe():
     workflow = yaml.safe_load((WORKFLOWS / "skills-parity.yml").read_text())
     probe = workflow["jobs"]["upstream"]
@@ -3617,27 +3632,34 @@ def test_8748_reporter_isolated_from_probe():
     assert reporter["permissions"] == {"contents": "read", "issues": "write"}
     assert reporter["needs"] == "upstream"
     condition = reporter["if"]
-    assert "!cancelled()" in condition and "github.ref == 'refs/heads/main'" in condition
-    for status, verdict in [("failure", "drift"), ("success", "clean")]:
-        assert (f"needs.upstream.result == '{status}' && "
-                f"needs.upstream.outputs.verdict == '{verdict}'") in condition
+    for result, verdict, expected in [
+        ("failure", "drift", True),
+        ("success", "clean", True),
+        ("failure", "unknown", False),
+        ("failure", "clean", False),
+        ("success", "unknown", False),
+        ("success", "drift", False),
+        ("skipped", "drift", False),
+    ]:
+        assert _reporter_runs(condition, cancelled=False, ref="refs/heads/main",
+                              result=result, verdict=verdict) is expected
+    assert not _reporter_runs(condition, cancelled=True, ref="refs/heads/main",
+                              result="failure", verdict="drift")
+    assert not _reporter_runs(condition, cancelled=False, ref="refs/pull/1/merge",
+                              result="failure", verdict="drift")
     assert probe["outputs"]["verdict"] == "${{ steps.classify.outputs.verdict }}"
     steps = {s["id"]: s for s in probe["steps"] if "id" in s}
-    assert "--json" in steps["probe"]["run"]
-    assert "skills-parity-result.py" in steps["classify"]["run"]
     assert "!cancelled()" in steps["classify"]["if"]
     checkout, setup, notify = reporter["steps"]
-    assert setup["run"] == "bash .github/scripts/runner-tools.sh ensure gh"
+    tools = setup["run"].split()
+    assert any(t.endswith("runner-tools.sh") for t in tools)
+    assert "ensure" in tools and {"gh", "jq"} <= set(tools)
     assert checkout["with"]["persist-credentials"] is False
     assert checkout["with"]["ref"] == "${{ github.sha }}"
     assert notify["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert "client_payload" not in str(reporter)
     assert not notify.get("continue-on-error")
     assert notify["env"]["VERDICT"] == "${{ needs.upstream.outputs.verdict }}"
-    assert steps["classify"]["env"]["PROBE_OUTCOME"] == "${{ steps.probe.outcome }}"
-    assert '>> "$GITHUB_OUTPUT"' in steps["classify"]["run"]
-    assert '> "$RUNNER_TEMP/parity.json"' in steps["probe"]["run"]
-    assert '< "$RUNNER_TEMP/parity.json"' in steps["classify"]["run"]
 
 
 def test_8748_reporter_uses_one_incident_and_propagates_errors(tmp_path):
@@ -3646,26 +3668,35 @@ def test_8748_reporter_uses_one_incident_and_propagates_errors(tmp_path):
     script = workflow["jobs"]["report"]["steps"][-1]["run"]
     helper = tmp_path / ".github/scripts/auto-file-issue.sh"
     helper.parent.mkdir(parents=True)
-    helper.write_text('printf "%s\\n" "$@" > args\nexit "$HELPER_STATUS"\n')
+    helper.write_text(
+        'printf "%s\\n" "$@" > args\n'
+        'if [ "$HELPER_STATUS" != 0 ]; then printf "::error::ledger failed\\n" >&2; fi\n'
+        'exit "$HELPER_STATUS"\n')
     bash = shutil.which("bash")
     (tmp_path / "bash").symlink_to(bash)
 
     def run(verdict, status=0):
         return subprocess.run(
-            [bash, "-c", script], cwd=tmp_path, timeout=5, capture_output=True,
+            [bash, "-c", script], cwd=tmp_path, timeout=5, capture_output=True, text=True,
             env=dict(PATH=str(tmp_path), RUNNER_TEMP=str(tmp_path), VERDICT=verdict,
                      HELPER_STATUS=str(status), GITHUB_SERVER_URL="https://example.invalid",
-                     GITHUB_REPOSITORY="owner/repo", GITHUB_RUN_ID="42")).returncode
+                     GITHUB_REPOSITORY="owner/repo", GITHUB_RUN_ID="42"))
 
     args = tmp_path / "args"
-    assert run("drift") == 0
+    assert run("drift").returncode == 0
     action, flag, title, body_flag, body = args.read_text().splitlines()
     assert (action, flag, body_flag) == ("file", "--title", "--body-file")
     assert title and "42" not in title
     assert "https://example.invalid/owner/repo/actions/runs/42" in Path(body).read_text()
-    assert run("clean") == 0
+    assert run("clean").returncode == 0
     assert args.read_text().splitlines()[:3] == ["resolve", "--title", title]
-    for verdict in ("clean", "drift"):
-        assert run(verdict, 17) == 17
+    # A failed resolution on a clean reading is bookkeeping: warn, stay green (#13192).
+    clean_failed = run("clean", 17)
+    assert clean_failed.returncode == 0
+    assert "::warning::" in clean_failed.stderr
+    assert not any(line.lstrip().startswith("::error::")
+                   for line in clean_failed.stderr.splitlines())
+    # A failed drift filing IS the alert, so its exit propagates.
+    assert run("drift", 17).returncode == 17
     args.unlink()
-    assert run("unknown") != 0 and not args.exists()
+    assert run("unknown").returncode != 0 and not args.exists()

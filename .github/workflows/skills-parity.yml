@@ -118,8 +118,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Ensure GitHub CLI is available for issue reporting
-        run: bash .github/scripts/runner-tools.sh ensure gh
+      - name: Ensure GitHub CLI and jq are available for issue reporting
+        # `auto-file-issue.sh` calls both `gh` and `jq` (`af_have_gh`), so both
+        # are named here rather than relying on the hosted image (#9018).
+        run: bash .github/scripts/runner-tools.sh ensure gh jq
       - name: Record drift or resolve the existing incident
         shell: bash
         env:
@@ -137,7 +139,26 @@ jobs:
               bash "$helper" file --title "$title" --body-file "$body"
               ;;
             clean)
-              bash "$helper" resolve --title "$title" --why 'The upstream parity check passed.'
+              # Bookkeeping never reds a healthy reading (#13192): a failed
+              # resolution leaves the incident OPEN (a failed search closes
+              # nothing), so warn and keep the check green.
+              rc=0
+              errf="$RUNNER_TEMP/parity-resolve.err"
+              bash "$helper" resolve --title "$title" --why 'The upstream parity check passed.' 2>"$errf" || rc=$?
+              if [ -s "$errf" ]; then
+                while IFS= read -r line || [ -n "$line" ]; do
+                  line=${line//$'\r'/}
+                  line=${line//'##['/'# #['}
+                  case "$line" in
+                    '::warning::'*) echo "$line" >&2 ;;
+                    '::error::'*)   echo "    [ledger] ${line#::error::}" >&2 ;;
+                    *)              echo "    [ledger] ${line}" >&2 ;;
+                  esac
+                done < "$errf" || true
+              fi
+              if [ "$rc" -ne 0 ]; then
+                echo "::warning::the skills-parity incident ledger could not be resolved (exit ${rc}) — the upstream parity reading is CLEAN; a failed search closes nothing (the incident stays OPEN and the next clean run retries), and a failure after a close leaves it CLOSED with a defective record (#13192)" >&2
+              fi
               ;;
             *) exit 1 ;;
           esac
