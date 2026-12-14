@@ -39879,11 +39879,23 @@ def _safe_export_filename_part(value: str) -> str:
     return cleaned or "graph"
 
 
+#: ⛔ THE EXPORT DISCLOSES THAT IT MUTATED CONTENT, IN THE RESPONSE ITSELF (#16186
+#: review, P2). Every hosted export runs `tortoise.security.redact_secrets` over every
+#: point, entity and edge property, and before this header the only trace was a
+#: server-side audit `detail` the caller never sees — so a client diffing two exports
+#: could not tell "redaction happened" from "my data is gone". The redaction itself
+#: STAYS: "hosted API never disables redaction" is the recorded decision (the CLI's
+#: `--no-redact` is a self-host escape hatch, and the hosted route has no equivalent
+#: by design). Disclosure is the part that was missing, not an opt-out.
+EXPORT_REDACTED_HEADER = "X-Export-Redacted"
+
+
 def _export_security_headers(*, filename: str | None = None) -> dict[str, str]:
     headers = {
         "Cache-Control": "no-store, private",
         "Pragma": "no-cache",
         "X-Content-Type-Options": "nosniff",
+        EXPORT_REDACTED_HEADER: "true",
     }
     if filename is not None:
         headers["Content-Disposition"] = f'attachment; filename="{filename}"'
@@ -39927,7 +39939,19 @@ def _filter_tortoise_export_snapshot(
         _redact_export_value(e) for e in entities
         if _keep_node(list(e.get("labels") or []), e)
     ]
-    kept_events = [] if exclude_episodic else [_redact_export_value(ev) for ev in events]
+    # ⛔ EVENTS GO THROUGH THE SAME PREDICATE AS POINTS AND ENTITIES (#16186 review,
+    # P2). This was `[] if exclude_episodic else [...]` — which dropped EVERY event,
+    # decision and provenance alike, while `_is_episodic_node` (imported two lines up
+    # and used for the other two lists) excludes only `eventKind ∈ {turn,
+    # sessionCaptured, AgentSession}`. So `?exclude_episodic=true` on
+    # `format=tortoise` quietly emptied `events` while the SAME flag on
+    # `format=jsonld`/`turtle` kept the non-episodic ones — one endpoint, two
+    # answers. `live_only` had the symmetric gap (no non-live test on events at all),
+    # and `_keep_node` already applies both.
+    kept_events = [
+        _redact_export_value(ev) for ev in events
+        if _keep_node(["Event"], ev)
+    ]
 
     kept_ids: set[str] = set()
     for p in kept_points:
@@ -40025,6 +40049,10 @@ def _export_portable_payload_sync(
                 "back to the graph, whose rows are not authoritative on this rung and "
                 "may hold nothing (#15704)"
             )
+    # ⛔ THE REFUSAL BELOW IS THE PEER COMMIT'S INTENT, KEPT AND WIDENED: the
+    # guard that matters is the DECLARED RUNG, not `record_dsn()` — a DSN says a
+    # record exists, while `reads_from_record()` says the record is what serves,
+    # and only the second makes the graph non-authoritative.
         from tortoise.event_record import open_record_for_read
 
         conn = open_record_for_read()
@@ -40211,6 +40239,11 @@ async def export_org(
         content={
             "schema_version": 1,
             "org_id": org_id,
+            # Disclosure, not decoration: `points`/`entities`/`edges` below carry
+            # `[REDACTED:<kind>]` where a credential-shaped value was (#16186 review,
+            # P2). The header says the same thing for the portable formats, whose
+            # body is the document and has nowhere to put a field.
+            "redacted": True,
             "exported_at": datetime.now(UTC).isoformat(),
             "summary": summary,
             "points": points,
@@ -40361,6 +40394,7 @@ async def export_graph(
             "schema_version": 1,
             "org_id": org_id,
             "graph_id": graph_id,
+            "redacted": True,  # see the twin block in `export_org` (#16186 review, P2)
             "exported_at": datetime.now(UTC).isoformat(),
             "summary": summary,
             "points": points,

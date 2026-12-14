@@ -696,6 +696,18 @@ def test_cli_export_jsonld_encrypted_0600_and_decrypt_roundtrip(
     assert rc_ok == 0
     capsys.readouterr()
     assert stat.S_IMODE(dec_out.stat().st_mode) == 0o600
+
+    # `--no-json` given BEFORE the subcommand reaches it (a duplicated flag on the
+    # `decrypt` subparser used to overwrite it with its own `default=True`).
+    rc_human = cli_main([
+        "export", "--no-json", "decrypt", str(enc_out),
+        "--key", summary["key_b64"],
+        "--output", str(tmp_path / "plain2.jsonld"),
+    ])
+    assert rc_human == 0
+    human = capsys.readouterr()
+    assert human.out.lstrip().startswith("Decrypted"), human.out
+    assert not human.out.lstrip().startswith("{")
     text = dec_out.read_text(encoding="utf-8")
     assert live_id in text
     assert old_id not in text
@@ -744,6 +756,66 @@ def test_cli_export_turtle_no_encrypt_and_no_redact(
     assert "sk-ant-api03-" in ttl_text
     g = rdflib.Graph().parse(data=ttl_text, format="turtle")
     assert len(g) > 0
+
+
+def test_cli_export_redaction_defaults_by_format(tmp_path, capsys, monkeypatch):
+    """Redaction is for PUBLICATION; the DR/logical dump restores faithfully."""
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    monkeypatch.delenv("TORTOISE_BACKUP_KEY", raising=False)
+    secret_row = "postgres://admin:pw-do-not-scrub-me@db:5432/prod"
+    db_path = str(tmp_path / "redaction.db")
+    sdk = TortoiseSDK(db_path=db_path)
+    try:
+        sdk._create_point("statement", secret_row)
+    finally:
+        sdk.close()
+
+    # Default format `tortoise` is the selfhost->hosted migration / DR artifact: it
+    # must NOT silently mutate the user's content (the artifact is the only copy).
+    dump_out = tmp_path / "dump.tortoise"
+    assert cli_main([
+        "export", "--db", db_path, "--no-encrypt", "--output", str(dump_out),
+    ]) == 0
+    capsys.readouterr()
+    dump_artifact = json.loads(dump_out.read_text(encoding="utf-8"))
+    dump_payload = base64.b64decode(dump_artifact["blob_b64"]).decode("utf-8")
+    assert "pw-do-not-scrub-me" in dump_payload
+
+    # The portable sharing format redacts by default, and SAYS SO on stderr.
+    jld_out = tmp_path / "share.jsonld"
+    assert cli_main([
+        "export", "--db", db_path, "--format", "jsonld", "--no-encrypt",
+        "--output", str(jld_out),
+    ]) == 0
+    captured = capsys.readouterr()
+    jld_text = jld_out.read_text(encoding="utf-8")
+    assert "pw-do-not-scrub-me" not in jld_text
+    assert "[REDACTED:connection_url]" in jld_text
+    assert "redacted in this export" in captured.err
+
+    # …and `--no-redact` keeps the credentials in the sharing format.
+    raw_out = tmp_path / "share-raw.jsonld"
+    assert cli_main([
+        "export", "--db", db_path, "--format", "jsonld", "--no-encrypt",
+        "--no-redact", "--output", str(raw_out),
+    ]) == 0
+    capsys.readouterr()
+    assert "pw-do-not-scrub-me" in raw_out.read_text(encoding="utf-8")
+
+
+def test_turtle_stays_parseable_for_an_unknown_property_key_ending_in_a_dot():
+    """A free-form property key must never make the whole Turtle document invalid."""
+    snapshot = {
+        "nodes": [
+            {
+                "labels": ["Point"],
+                "props": {"id": "pt-dot", "content": "ok", "foo.": "bar"},
+            }
+        ],
+        "edges": [],
+    }
+    text = serialize_turtle_star(snapshot)
+    assert len(rdflib.Graph().parse(data=text, format="turtle")) > 0
 
 
 # ── 4. Hosted API (org + per-graph export, authZ, headers, isolation, audit) ─
@@ -1279,3 +1351,133 @@ def test_hosted_export_keeps_truncation_on_a_filtered_export(
     summary = r.json()["summary"]
     assert summary["events_total"] == 3
     assert summary["events_truncated"] is True
+
+
+def test_hosted_tortoise_export_exclude_episodic_drops_turn_points(hosted_export_client):
+    """The ORG route's `exclude_episodic` must actually drop captured turns.
+
+    The `tortoise` format is filtered AFTER the snapshot builder renamed
+    `pointKind`→`kind`, so a predicate that only read `pointKind` made the flag a
+    silent no-op on the one format the hosted org export defaults to (review P1).
+    """
+    tc, _fake, db_path, _audit = hosted_export_client
+    sdk = TortoiseSDK(db_path=db_path, namespace=ORG_ID)
+    try:
+        keep = sdk._create_point("statement", "durable knowledge")
+        turn = sdk._create_point("turn", "raw captured turn the caller excludes")
+    finally:
+        sdk.close()
+
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    # Without the flag the turn IS there, so the assertion below discriminates.
+    r_all = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise")
+    assert r_all.status_code == 200, r_all.text
+    payload_all = json.loads(r_all.text)
+    assert turn["id"] in json.dumps(payload_all)
+    assert keep["id"] in json.dumps(payload_all)
+
+    r_filtered = tc.get(
+        f"/v1/organizations/{ORG_ID}/export?format=tortoise&exclude_episodic=true"
+    )
+    assert r_filtered.status_code == 200, r_filtered.text
+    payload = json.loads(r_filtered.text)
+    point_ids = {p.get("id") for p in payload.get("points", [])}
+    assert keep["id"] in point_ids
+    assert turn["id"] not in point_ids
+
+
+def test_hosted_portable_export_refuses_when_the_record_tenant_is_unresolvable(
+    hosted_export_client, monkeypatch
+):
+    """Armed record + no resolvable tenant must REFUSE, never serve the cache.
+
+    Falling through to FalkorDB would return a document that says "portable
+    export" while describing a different store than the System of Record — the
+    shape the sibling reader in the same module refuses (#13094, review P2).
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    # ⛔ ARMED BY THE DECLARED RUNG, NOT BY A DSN (#15704 review P2): a configured
+    # DSN says a record EXISTS, while `event_record.reads_from_record()` says the
+    # record is what SERVES — and only the second one makes the graph non-authoritative.
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_read")
+    monkeypatch.setattr(
+        ha_mod, "_resolve_default_record_graph_id_sync", lambda _org: None
+    )
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r.status_code == 500, r.text
+    assert r.headers.get("content-type", "").startswith("application/json")
+
+
+def test_hosted_tortoise_export_filters_events_by_kind_not_wholesale(
+    hosted_export_client, monkeypatch
+):
+    """``exclude_episodic`` / ``live_only`` filter EVENTS, they do not empty them.
+
+    Behaviour defended: the two export flags' documented meaning on the
+    ``tortoise`` format ("exclude episodic Sessions, capture turns, and episodic
+    Sources" — not "all events"). The filter used to do
+    ``kept_events = [] if exclude_episodic else [...]`` while the SAME flag on
+    ``format=jsonld``/``turtle`` kept every non-episodic event, so one endpoint
+    gave two answers and a decision event vanished without being asked for.
+    ``live_only`` had the symmetric gap (no non-live test on events at all).
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    events = [
+        {"seq": 4, "type": "DecisionRecorded", "eventKind": "decision"},
+        {"seq": 3, "type": "TurnCaptured", "eventKind": "turn"},
+        {"seq": 2, "type": "ClaimSuperseded", "eventKind": "claim", "status": "superseded"},
+        {"seq": 1, "type": "ClaimCreated", "eventKind": "claim", "status": "live"},
+    ]
+
+    def _fake_snapshot(_graph_name, org_id=None):
+        return (
+            {"nodes": 0, "points": 0, "entities": 0, "edges": 0, "events": len(events)},
+            [],
+            [],
+            [dict(e) for e in events],
+            [],
+        )
+
+    monkeypatch.setattr(ha_mod, "_export_graph_snapshot", _fake_snapshot)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    r_ep = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise&exclude_episodic=true")
+    assert r_ep.status_code == 200, r_ep.text
+    kinds_ep = [e.get("eventKind") for e in r_ep.json()["events"]]
+    assert "turn" not in kinds_ep
+    assert "decision" in kinds_ep, kinds_ep
+    assert "claim" in kinds_ep, kinds_ep
+
+    r_live = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise&live_only=true")
+    assert r_live.status_code == 200, r_live.text
+    statuses = [e.get("status") for e in r_live.json()["events"]]
+    assert "superseded" not in statuses, statuses
+    assert "live" in statuses, statuses
+
+
+def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client):
+    """A hosted export SAYS, in the response, that it mutated content.
+
+    Behaviour defended: a caller's ability to tell "redaction happened" from "my
+    data is gone". Every hosted export runs ``redact_secrets`` over every point,
+    entity and edge property, and the only trace used to be a server-side audit
+    entry the caller never sees. Redaction itself STAYS ("hosted API never
+    disables redaction" is the recorded decision) — disclosure was the gap.
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    r_json = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise")
+    assert r_json.status_code == 200, r_json.text
+    assert r_json.headers.get(ha_mod.EXPORT_REDACTED_HEADER.lower()) == "true"
+    assert r_json.json()["redacted"] is True
+
+    # The portable formats' body IS the document, so the header is the disclosure.
+    r_jld = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r_jld.status_code == 200, r_jld.text
+    assert r_jld.headers.get(ha_mod.EXPORT_REDACTED_HEADER.lower()) == "true"
+
+    r_graph = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r_graph.status_code == 200, r_graph.text
+    assert r_graph.headers.get(ha_mod.EXPORT_REDACTED_HEADER.lower()) == "true"

@@ -15846,13 +15846,16 @@ def _cmd_export(args) -> int:
     fmt = getattr(args, "format", "tortoise")
     live_only = bool(getattr(args, "live_only", False))
     exclude_episodic = bool(getattr(args, "exclude_episodic", False))
-    # ⛔ REDACTION'S DEFAULT IS PER FORMAT, AND ``tortoise`` KEEPS ITS PRE-#15704 ONE.
-    # ``serialize_export`` redacts by default, which is right for the PORTABLE formats
-    # (JSON-LD/Turtle exist to be shared) but silently changed the ``tortoise`` artifact's
-    # behaviour: it is the #1388 DR payload the hosted import side restores, and
-    # ``build_artifact``'s own docstring argues "an artifact is sha-pinned and usually the
-    # only surviving copy" — redacting it makes an export→import round trip LOSSY. So
-    # unset means tortoise=False, jsonld/turtle=True, and the flags override explicitly.
+    # ⛔ REDACTION IS FOR PUBLICATION, NOT FOR THE DR/LOGICAL DUMP (#15704 review).
+    # The `tortoise` artifact is the selfhost→hosted migration / disaster-recovery
+    # copy `docs/quickstart-cloud.md` documents as ingestible by
+    # `POST /v1/organizations/{org_id}/import` — mutating its content silently
+    # would restore `[REDACTED:…]` where the user's data was, with the artifact
+    # as the only copy. That contract predates this verb's portable formats and is
+    # preserved by leaving it UNREDACTED unless asked; `jsonld`/`turtle` are the
+    # sharing formats, so those redact by default. `--redact` / `--no-redact`
+    # override either direction explicitly — the default is per format, so a
+    # single boolean flag could no longer express it.
     redact_arg = getattr(args, "redact", None)
     redact = (fmt != "tortoise") if redact_arg is None else bool(redact_arg)
     encrypted = not args.no_encrypt
@@ -15976,6 +15979,18 @@ def _cmd_export(args) -> int:
     except Exception as e:
         print(f"Error: export serialization failed: {e}", file=sys.stderr)
         return 1
+
+    # ⛔ A REDACTED ARTIFACT SAYS SO ON STDERR, not only to a `--json` consumer:
+    # redaction MUTATES the user's content, so a `--no-json` run that only printed
+    # "Exported N nodes" would leave the mutation invisible in the one place a
+    # human looks (review P1).
+    if stats.get("redaction_total"):
+        print(
+            f"note: {stats['redaction_total']} credential-shaped value(s) were "
+            "redacted in this export; `--no-redact` (or omitting `--redact` for "
+            "--format tortoise) keeps them",
+            file=sys.stderr,
+        )
 
     try:
         if fmt == "tortoise":
@@ -20416,17 +20431,17 @@ def main(argv: list[str] | None = None) -> int:
         "--exclude-episodic", action="store_true",
         help="Exclude episodic Sessions, capture turns, and episodic Sources",
     )
-    # ⛔ AN EXPLICIT PAIR, BECAUSE THE DEFAULT NOW DEPENDS ON THE FORMAT: `tortoise`
-    # (the #1388 DR artifact the hosted import side restores) keeps its pre-#15704
-    # unredacted default so a round trip is not lossy; `jsonld`/`turtle` redact by
-    # default. `--no-redact` alone could not express the first case any more, and a
-    # silent default is what the review flagged.
+    # ⛔ AN EXPLICIT PAIR, BECAUSE THE DEFAULT DEPENDS ON THE FORMAT: `tortoise`
+    # (the DR/migration artifact that must restore byte-faithfully) is UNREDACTED by
+    # default, `jsonld`/`turtle` redact by default. `--no-redact` alone could not
+    # express the first case any more, and a silent default is what the review
+    # flagged.
     redact_grp = ex.add_mutually_exclusive_group()
     redact_grp.add_argument(
         "--redact", dest="redact", action="store_true",
         help=(
             "Redact credential-shaped values (default for --format jsonld/turtle; "
-            "opt IN for --format tortoise, whose artifact is a DR payload)"
+            "opt IN for --format tortoise, whose artifact is the DR/migration copy)"
         ),
     )
     redact_grp.add_argument(
@@ -20474,7 +20489,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Base64 32-byte export key (defaults to TORTOISE_BACKUP_KEY env)",
     )
     ex_dec.add_argument(
-        "--json", action=argparse.BooleanOptionalAction, default=True,
+        # ⛔ `default=SUPPRESS`, NOT `default=True`: a duplicated flag on the
+        # subparser overwrote a `--no-json` given BEFORE the subcommand with the
+        # subparser's own default, so `export --no-json decrypt` printed JSON
+        # anyway (review P2). SUPPRESS leaves the parent's parsed value in place
+        # unless this subparser is actually given the flag.
+        "--json", action=argparse.BooleanOptionalAction, default=argparse.SUPPRESS,
         help="Machine-readable JSON stdout (default: on; --no-json for human text)",
     )
     vld = sp.add_parser("validate", help="Advisory domain integrity validation (graph-global rules, read-only)")
