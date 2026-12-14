@@ -1,83 +1,154 @@
--- ============================================================================
--- Record SKOS Type Schemes, Entity Kind Columns & Idempotent Backfill (#15783)
--- ============================================================================
--- Ref: #15705 Phase 3 — unify all core & pack kinds onto SKOS Type Schemes.
--- Re-apply safe (idempotent DDL + COALESCE/WHERE-NULL/ON CONFLICT backfill):
---   1. Widen public.concept.status CHECK constraint to allow 'deprecated'
---      ('live', 'draft', 'deprecated', 'superseded').
---   2. Add nullable kind_concept_id text to public.object, public.subject,
---      public.point, public.event, public.source and genre_concept_id text to
---      public.source, with partial indexes.
---   3. Backfill kind_concept_id / genre_concept_id deterministically
---      ('cpt_' || sha256(scheme_slug || ':' || concept_slug)[:16]), routing
---      product-strategy:customer/competitor to core:subjectTypes and unknown
---      legacy strings to core:other ('core:objectTypes:core:other').
---   4. Insert HAS_KIND / HAS_GENRE rows into public.relation where the target
---      Concept row exists (FK-safe).
--- ============================================================================
+-- #16191 / #15783. Only metadata in this transaction. No validation scan,
+-- index build or backfill while ALTER TABLE holds ACCESS EXCLUSIVE.
+SET LOCAL lock_timeout = '500ms';
+SET LOCAL statement_timeout = '3s';
 
--- ── 1. Widen public.concept.status CHECK to include 'deprecated' ────────────
-DO $$
-DECLARE
-    _c record;
+-- An edit can outlive its Source. A NULL owner records an ambiguous or
+-- missing target. Never cascade this decision on Source deletion or issue
+-- journal positions to legacy, unpositioned writers.
+CREATE TABLE IF NOT EXISTS public.source_edit_binding (
+    org_id text NOT NULL,
+    graph_id text NOT NULL,
+    edit_key text NOT NULL,
+    digest text NOT NULL,
+    owner_id text,
+    PRIMARY KEY (org_id, graph_id, edit_key),
+    FOREIGN KEY (org_id, graph_id) REFERENCES public.graphs (org_id, id) ON DELETE CASCADE
+);
+
+-- New, empty table only. Unpositioned replay may read a numbered edit.
+CREATE INDEX IF NOT EXISTS source_edit_binding_digest_idx
+    ON public.source_edit_binding (org_id, graph_id, digest);
+CREATE INDEX IF NOT EXISTS source_edit_binding_owner_idx
+    ON public.source_edit_binding (org_id, graph_id, owner_id);
+
+ALTER TABLE public.source_edit_binding ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.source_edit_binding FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON public.source_edit_binding FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT, INSERT ON public.source_edit_binding TO tortoise_record_app;
+DROP POLICY IF EXISTS source_edit_binding_app_tenant ON public.source_edit_binding;
+CREATE POLICY source_edit_binding_app_tenant ON public.source_edit_binding
+    FOR ALL TO tortoise_record_app
+    USING (org_id = current_setting('app.current_org_id', true))
+    WITH CHECK (org_id = current_setting('app.current_org_id', true));
+
+ALTER TABLE public.concept DROP CONSTRAINT IF EXISTS concept_status_check,
+    ADD CONSTRAINT concept_status_check
+    CHECK (status IN ('live', 'draft', 'deprecated', 'superseded')) NOT VALID;
+
+-- 516d641778 writes only the legacy fields, even after db push finishes.
+-- Keep the bridge until a subsequent release can retire the old writer.
+-- NULL = untouched history, true = inferred (including a live miss), false =
+-- explicitly supplied. A value comparison cannot tell an explicit assignment
+-- equal to the current inferred ID from a legacy write omitting the ID.
+ALTER TABLE public.object ADD COLUMN IF NOT EXISTS kind_concept_id text,
+    ADD COLUMN IF NOT EXISTS _skos_kind_auto boolean;
+ALTER TABLE public.subject ADD COLUMN IF NOT EXISTS kind_concept_id text,
+    ADD COLUMN IF NOT EXISTS _skos_kind_auto boolean;
+ALTER TABLE public.event ADD COLUMN IF NOT EXISTS kind_concept_id text,
+    ADD COLUMN IF NOT EXISTS _skos_kind_auto boolean;
+ALTER TABLE public.source ADD COLUMN IF NOT EXISTS kind_concept_id text,
+    ADD COLUMN IF NOT EXISTS _skos_kind_auto boolean;
+ALTER TABLE public.source ADD COLUMN IF NOT EXISTS genre_concept_id text,
+    ADD COLUMN IF NOT EXISTS _skos_genre_auto boolean;
+ALTER TABLE public.point ADD COLUMN IF NOT EXISTS kind_concept_id text,
+    ADD COLUMN IF NOT EXISTS _skos_kind_auto boolean;
+
+-- UPDATE OF observes the target list even for SET id = id. Process a
+-- supplied ID first, so the legacy resolver leaves it alone (including a
+-- custom pack ID it cannot resolve). Only the new writer also targets the
+-- flag for inferred IDs. Restore that provenance after resolution, keeping
+-- any earlier explicit assignment. Backfills target only the flag and
+-- finish resolution with true, so they skip the final trigger.
+CREATE OR REPLACE FUNCTION public._skos_id_provenance()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
 BEGIN
-    FOR _c IN
-        SELECT conname
-        FROM pg_constraint
-        WHERE conrelid = 'public.concept'::regclass
-          AND contype = 'c'
-          AND conname = 'concept_status_check'
-    LOOP
-        EXECUTE format('ALTER TABLE public.concept DROP CONSTRAINT %I', _c.conname);
-    END LOOP;
+    IF TG_ARGV[0] = 'genre' THEN
+        IF TG_ARGV[1] = 'inferred' AND OLD._skos_genre_auto IS FALSE THEN
+            NEW.genre_concept_id := OLD.genre_concept_id;
+        ELSE
+            NEW._skos_genre_auto := TG_ARGV[1] = 'inferred' OR NEW.genre_concept_id IS NULL;
+        END IF;
+    ELSE
+        IF TG_ARGV[1] = 'inferred' AND OLD._skos_kind_auto IS FALSE THEN
+            NEW.kind_concept_id := OLD.kind_concept_id;
+        ELSE
+            NEW._skos_kind_auto := TG_ARGV[1] = 'inferred' OR NEW.kind_concept_id IS NULL;
+        END IF;
+    END IF;
+    RETURN NEW;
 END $$;
 
-ALTER TABLE public.concept
-    ADD CONSTRAINT concept_status_check
-    CHECK (status IN ('live', 'draft', 'deprecated', 'superseded'));
+-- Python str.strip() includes U+001C..001F and non-ASCII whitespace.
+-- Use the same set for historical eligibility and both resolver inputs.
+-- Bind it as a trigger argument so the app needs no EXECUTE privilege
+-- and the helper can be dropped after the last batch.
+CREATE OR REPLACE FUNCTION public._skos_16191_whitespace()
+RETURNS text LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path = ''
+AS $$
+    SELECT E' \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680' ||
+           E'\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a' ||
+           E'\u2028\u2029\u202f\u205f\u3000'
+$$;
+REVOKE ALL ON FUNCTION public._skos_16191_whitespace()
+    FROM PUBLIC, anon, authenticated, service_role, tortoise_record_app;
 
--- ── 2. Add entity kind_concept_id / genre_concept_id columns & indexes ──────
-ALTER TABLE public.object ADD COLUMN IF NOT EXISTS kind_concept_id text;
-ALTER TABLE public.subject ADD COLUMN IF NOT EXISTS kind_concept_id text;
-ALTER TABLE public.point ADD COLUMN IF NOT EXISTS kind_concept_id text;
-ALTER TABLE public.event ADD COLUMN IF NOT EXISTS kind_concept_id text;
-ALTER TABLE public.source ADD COLUMN IF NOT EXISTS kind_concept_id text;
-ALTER TABLE public.source ADD COLUMN IF NOT EXISTS genre_concept_id text;
+CREATE OR REPLACE FUNCTION public._skos_resolve_legacy()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
+DECLARE
+    genre boolean := TG_ARGV[0] = 'document_kind';
+    raw text;
+    previous text;
+    target text;
+    cid text;
+BEGIN
+    -- The data-only record archive already contains the exact IDs and
+    -- provenance, including NULL for untouched history. The marker alone
+    -- confers no authority: the tenant writer remains subject to RLS.
+    IF TG_OP = 'INSERT' AND current_setting('app.record_restore', true) = 'on'
+       AND NOT row_security_active(TG_RELID) THEN
+        RETURN NEW;
+    END IF;
+    IF genre THEN
+        IF NEW.genre_concept_id IS NOT NULL AND
+           (TG_OP = 'INSERT' OR NEW._skos_genre_auto IS NOT TRUE) THEN
+            NEW._skos_genre_auto := NEW._skos_genre_auto IS TRUE;
+            RETURN NEW;
+        END IF;
+        IF TG_OP = 'UPDATE' AND OLD._skos_genre_auto IS NULL THEN
+            previous := OLD.document_kind;
+        END IF;
+        NEW._skos_genre_auto := true;
+        raw := NEW.document_kind;
+    ELSE
+        IF NEW.kind_concept_id IS NOT NULL AND
+           (TG_OP = 'INSERT' OR NEW._skos_kind_auto IS NOT TRUE) THEN
+            NEW._skos_kind_auto := NEW._skos_kind_auto IS TRUE;
+            RETURN NEW;
+        END IF;
+        -- Read just the kind, never serialize a large row or its embedding.
+        CASE TG_TABLE_NAME
+            WHEN 'point' THEN raw := NEW.point_kind; previous := OLD.point_kind;
+            WHEN 'object' THEN raw := NEW.object_kind; previous := OLD.object_kind;
+            WHEN 'subject' THEN raw := NEW.subject_kind; previous := OLD.subject_kind;
+            WHEN 'event' THEN raw := NEW.event_kind; previous := OLD.event_kind;
+            WHEN 'source' THEN raw := NEW.source_kind; previous := OLD.source_kind;
+        END CASE;
+        IF TG_OP = 'INSERT' OR OLD._skos_kind_auto IS NOT NULL THEN
+            previous := NULL;
+        END IF;
+        NEW._skos_kind_auto := true;
+    END IF;
 
-CREATE INDEX IF NOT EXISTS idx_object_kind_concept
-    ON public.object (org_id, graph_id, kind_concept_id)
-    WHERE kind_concept_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_subject_kind_concept
-    ON public.subject (org_id, graph_id, kind_concept_id)
-    WHERE kind_concept_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_point_kind_concept
-    ON public.point (org_id, graph_id, kind_concept_id)
-    WHERE kind_concept_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_event_kind_concept
-    ON public.event (org_id, graph_id, kind_concept_id)
-    WHERE kind_concept_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_source_kind_concept
-    ON public.source (org_id, graph_id, kind_concept_id)
-    WHERE kind_concept_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_source_genre_concept
-    ON public.source (org_id, graph_id, genre_concept_id)
-    WHERE genre_concept_id IS NOT NULL;
-
--- ── 3. Idempotent backfill of kind_concept_id / genre_concept_id ────────────
--- Note (#15783): Historical pre-migration rows with unrecognized legacy kind
--- strings deliberately backfill to core:other ('core:objectTypes:core:other')
--- so every pre-existing row has a deterministic concept target. In contrast,
--- post-migration live writers use fallback_to_other=False so unrecognized
--- custom/runtime kinds stay NULL until their Concept is seeded or mapped.
-
-UPDATE public.object
-SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(object_kind))
+    -- A live unknown retains the last mapping. If its historical row has
+    -- not been visited yet, first recover that mapping from OLD. Only a
+    -- nonblank historical miss falls back to core:other.
+    raw := lower(btrim(raw, TG_ARGV[1]));
+    LOOP
+        target := CASE TG_ARGV[0]
+    WHEN 'object_kind' THEN CASE raw
         -- Core object kinds
         WHEN 'object' THEN 'core:objectTypes:core:Object'
         WHEN 'core:object' THEN 'core:objectTypes:core:Object'
@@ -224,17 +295,8 @@ SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
         WHEN 'venture:condition' THEN 'core:objectTypes:venture:condition'
         WHEN 'actionitem' THEN 'core:objectTypes:venture:actionItem'
         WHEN 'venture:actionitem' THEN 'core:objectTypes:venture:actionItem'
-        ELSE 'core:objectTypes:core:other'
-    END,
-    'UTF8'
-)), 'hex'), 16)
-WHERE kind_concept_id IS NULL
-  AND object_kind IS NOT NULL
-  AND btrim(object_kind) <> '';
-
-UPDATE public.subject
-SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(subject_kind))
+    END
+    WHEN 'subject_kind' THEN CASE raw
         WHEN 'subject' THEN 'core:subjectTypes:core:Subject'
         WHEN 'core:subject' THEN 'core:subjectTypes:core:Subject'
         WHEN 'naturalperson' THEN 'core:subjectTypes:core:naturalPerson'
@@ -257,60 +319,8 @@ SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
         WHEN 'product-strategy:competitor' THEN 'core:subjectTypes:product-strategy:competitor'
         WHEN 'other' THEN 'core:objectTypes:core:other'
         WHEN 'core:other' THEN 'core:objectTypes:core:other'
-        ELSE 'core:objectTypes:core:other'
-    END,
-    'UTF8'
-)), 'hex'), 16)
-WHERE kind_concept_id IS NULL
-  AND subject_kind IS NOT NULL
-  AND btrim(subject_kind) <> '';
-
-UPDATE public.point
-SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(point_kind))
-        WHEN 'point' THEN 'core:pointTypes:core:Point'
-        WHEN 'core:point' THEN 'core:pointTypes:core:Point'
-        WHEN 'statement' THEN 'core:pointTypes:core:statement'
-        WHEN 'core:statement' THEN 'core:pointTypes:core:statement'
-        WHEN 'vision' THEN 'core:pointTypes:core:vision'
-        WHEN 'core:vision' THEN 'core:pointTypes:core:vision'
-        WHEN 'goal' THEN 'core:pointTypes:core:goal'
-        WHEN 'core:goal' THEN 'core:pointTypes:core:goal'
-        WHEN 'plan' THEN 'core:pointTypes:core:plan'
-        WHEN 'core:plan' THEN 'core:pointTypes:core:plan'
-        WHEN 'strategy' THEN 'core:pointTypes:core:strategy'
-        WHEN 'core:strategy' THEN 'core:pointTypes:core:strategy'
-        WHEN 'target' THEN 'core:pointTypes:core:target'
-        WHEN 'core:target' THEN 'core:pointTypes:core:target'
-        WHEN 'decision' THEN 'core:pointTypes:core:decision'
-        WHEN 'core:decision' THEN 'core:pointTypes:core:decision'
-        WHEN 'observation' THEN 'core:pointTypes:core:observation'
-        WHEN 'core:observation' THEN 'core:pointTypes:core:observation'
-        WHEN 'hypothesis' THEN 'core:pointTypes:core:hypothesis'
-        WHEN 'core:hypothesis' THEN 'core:pointTypes:core:hypothesis'
-        WHEN 'rationale' THEN 'core:pointTypes:agent-ops:rationale'
-        WHEN 'agent-ops:rationale' THEN 'core:pointTypes:agent-ops:rationale'
-        WHEN 'contentperformance' THEN 'core:pointTypes:marketing:contentPerformance'
-        WHEN 'marketing:contentperformance' THEN 'core:pointTypes:marketing:contentPerformance'
-        WHEN 'estimate' THEN 'core:pointTypes:pm:estimate'
-        WHEN 'pm:estimate' THEN 'core:pointTypes:pm:estimate'
-        WHEN 'retrospective' THEN 'core:pointTypes:pm:retrospective'
-        WHEN 'pm:retrospective' THEN 'core:pointTypes:pm:retrospective'
-        WHEN 'technicaldebt' THEN 'core:objectTypes:dev:technicalDebt'
-        WHEN 'dev:technicaldebt' THEN 'core:objectTypes:dev:technicalDebt'
-        WHEN 'other' THEN 'core:objectTypes:core:other'
-        WHEN 'core:other' THEN 'core:objectTypes:core:other'
-        ELSE 'core:objectTypes:core:other'
-    END,
-    'UTF8'
-)), 'hex'), 16)
-WHERE kind_concept_id IS NULL
-  AND point_kind IS NOT NULL
-  AND btrim(point_kind) <> '';
-
-UPDATE public.event
-SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(event_kind))
+    END
+    WHEN 'event_kind' THEN CASE raw
         WHEN 'event' THEN 'core:eventTypes:core:Event'
         WHEN 'core:event' THEN 'core:eventTypes:core:Event'
         WHEN 'milestone' THEN 'core:eventTypes:core:milestone'
@@ -386,17 +396,8 @@ SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
         WHEN 'venture:actionitemcompleted' THEN 'core:eventTypes:venture:actionItemCompleted'
         WHEN 'other' THEN 'core:objectTypes:core:other'
         WHEN 'core:other' THEN 'core:objectTypes:core:other'
-        ELSE 'core:objectTypes:core:other'
-    END,
-    'UTF8'
-)), 'hex'), 16)
-WHERE kind_concept_id IS NULL
-  AND event_kind IS NOT NULL
-  AND btrim(event_kind) <> '';
-
-UPDATE public.source
-SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(source_kind))
+    END
+    WHEN 'source_kind' THEN CASE raw
         WHEN 'source' THEN 'core:sourceTypes:core:Source'
         WHEN 'core:source' THEN 'core:sourceTypes:core:Source'
         WHEN 't0' THEN 'core:sourceTypes:core:T0'
@@ -433,17 +434,8 @@ SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
         WHEN 'core:conversation' THEN 'core:sourceTypes:core:conversation'
         WHEN 'other' THEN 'core:objectTypes:core:other'
         WHEN 'core:other' THEN 'core:objectTypes:core:other'
-        ELSE 'core:objectTypes:core:other'
-    END,
-    'UTF8'
-)), 'hex'), 16)
-WHERE kind_concept_id IS NULL
-  AND source_kind IS NOT NULL
-  AND btrim(source_kind) <> '';
-
-UPDATE public.source
-SET genre_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(document_kind))
+    END
+    WHEN 'document_kind' THEN CASE raw
         WHEN 'document' THEN 'core:documentGenres:core:Document'
         WHEN 'core:document' THEN 'core:documentGenres:core:Document'
         WHEN 'research' THEN 'core:documentGenres:core:research'
@@ -500,66 +492,185 @@ SET genre_concept_id = 'cpt_' || left(encode(sha256(convert_to(
         WHEN 'product-strategy:featurespec' THEN 'core:documentGenres:product-strategy:featureSpec'
         WHEN 'other' THEN 'core:objectTypes:core:other'
         WHEN 'core:other' THEN 'core:objectTypes:core:other'
-        ELSE 'core:objectTypes:core:other'
-    END,
-    'UTF8'
-)), 'hex'), 16)
-WHERE genre_concept_id IS NULL
-  AND document_kind IS NOT NULL
-  AND btrim(document_kind) <> '';
+    END
+    WHEN 'point_kind' THEN CASE raw
+        WHEN 'point' THEN 'core:pointTypes:core:Point'
+        WHEN 'core:point' THEN 'core:pointTypes:core:Point'
+        WHEN 'statement' THEN 'core:pointTypes:core:statement'
+        WHEN 'core:statement' THEN 'core:pointTypes:core:statement'
+        WHEN 'vision' THEN 'core:pointTypes:core:vision'
+        WHEN 'core:vision' THEN 'core:pointTypes:core:vision'
+        WHEN 'goal' THEN 'core:pointTypes:core:goal'
+        WHEN 'core:goal' THEN 'core:pointTypes:core:goal'
+        WHEN 'plan' THEN 'core:pointTypes:core:plan'
+        WHEN 'core:plan' THEN 'core:pointTypes:core:plan'
+        WHEN 'strategy' THEN 'core:pointTypes:core:strategy'
+        WHEN 'core:strategy' THEN 'core:pointTypes:core:strategy'
+        WHEN 'target' THEN 'core:pointTypes:core:target'
+        WHEN 'core:target' THEN 'core:pointTypes:core:target'
+        WHEN 'decision' THEN 'core:pointTypes:core:decision'
+        WHEN 'core:decision' THEN 'core:pointTypes:core:decision'
+        WHEN 'observation' THEN 'core:pointTypes:core:observation'
+        WHEN 'core:observation' THEN 'core:pointTypes:core:observation'
+        WHEN 'hypothesis' THEN 'core:pointTypes:core:hypothesis'
+        WHEN 'core:hypothesis' THEN 'core:pointTypes:core:hypothesis'
+        WHEN 'rationale' THEN 'core:pointTypes:agent-ops:rationale'
+        WHEN 'agent-ops:rationale' THEN 'core:pointTypes:agent-ops:rationale'
+        WHEN 'contentperformance' THEN 'core:pointTypes:marketing:contentPerformance'
+        WHEN 'marketing:contentperformance' THEN 'core:pointTypes:marketing:contentPerformance'
+        WHEN 'estimate' THEN 'core:pointTypes:pm:estimate'
+        WHEN 'pm:estimate' THEN 'core:pointTypes:pm:estimate'
+        WHEN 'retrospective' THEN 'core:pointTypes:pm:retrospective'
+        WHEN 'pm:retrospective' THEN 'core:pointTypes:pm:retrospective'
+        WHEN 'technicaldebt' THEN 'core:objectTypes:dev:technicalDebt'
+        WHEN 'dev:technicaldebt' THEN 'core:objectTypes:dev:technicalDebt'
+        WHEN 'other' THEN 'core:objectTypes:core:other'
+        WHEN 'core:other' THEN 'core:objectTypes:core:other'
+    END
+        END;
+        EXIT WHEN target IS NOT NULL OR previous IS NULL;
+        previous := lower(btrim(previous, TG_ARGV[1]));
+        EXIT WHEN previous = '';
+        IF raw IS NOT DISTINCT FROM previous THEN
+            target := 'core:objectTypes:core:other';
+            EXIT;
+        END IF;
+        raw := previous;
+    END LOOP;
+    IF target IS NOT NULL THEN
+        cid := 'cpt_' || left(encode(sha256(convert_to(target, 'UTF8')), 'hex'), 16);
+        IF genre THEN
+            NEW.genre_concept_id := cid;
+        ELSE
+            NEW.kind_concept_id := cid;
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
 
--- ── 4. Idempotent HAS_KIND / HAS_GENRE relation backfill (where Concept exists) ─
+-- A writer and the first seed could each miss the other's uncommitted row.
+-- Pair with seed_type_schemes_to_store before its edge scan. Writers share
+-- the lock and take it before locking any entity rows. The old app scopes
+-- a transaction by org only. Backfill targets the flags, never this trigger.
+CREATE OR REPLACE FUNCTION public._skos_writer_scope()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock_shared(
+        hashtextextended('record-skos:' || current_setting('app.current_org_id', true), 0));
+    RETURN NULL;
+END $$;
 
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_KIND', 'Object', e.node_key, 'Concept', e.kind_concept_id, 0, '{}'::jsonb
-FROM public.object e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.kind_concept_id
-WHERE e.kind_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
+-- The legacy writer inserts identities (including ON CONFLICT) before
+-- entity upserts, and deletes identities before their FK cascades. Waiting
+-- in a child trigger is too late: the seed may need that same identity for
+-- an insert or FK check. Start at the outermost DELETE for cascades too.
+-- A legacy taxonomy replay can upsert a scheme before its first identity.
+CREATE OR REPLACE TRIGGER skos_writer BEFORE INSERT ON public.concept_scheme
+FOR EACH STATEMENT EXECUTE FUNCTION public._skos_writer_scope();
+CREATE OR REPLACE TRIGGER skos_writer BEFORE INSERT OR DELETE ON public.node_identity
+FOR EACH STATEMENT EXECUTE FUNCTION public._skos_writer_scope();
+CREATE OR REPLACE TRIGGER skos_writer BEFORE DELETE ON public.graphs
+FOR EACH STATEMENT EXECUTE FUNCTION public._skos_writer_scope();
+CREATE OR REPLACE TRIGGER skos_writer BEFORE DELETE ON public.organizations
+FOR EACH STATEMENT EXECUTE FUNCTION public._skos_writer_scope();
 
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_KIND', 'Subject', e.node_key, 'Concept', e.kind_concept_id, 0, '{}'::jsonb
-FROM public.subject e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.kind_concept_id
-WHERE e.kind_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
+-- A relation FK references node_identity. A concrete endpoint can be
+-- deleted while its identity survives, so clean up both deletion paths.
+CREATE OR REPLACE FUNCTION public._skos_sync_relation()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
+DECLARE
+    edge text := TG_ARGV[0];
+    cid text;
+BEGIN
+    -- pg_restore copies relation itself, including edge IDs and metadata.
+    -- Synthesizing an edge here can consume the ID of an unrelated edge.
+    IF TG_OP = 'INSERT' AND current_setting('app.record_restore', true) = 'on'
+       AND NOT row_security_active(TG_RELID) THEN
+        RETURN NULL;
+    END IF;
+    IF TG_TABLE_NAME = 'concept' THEN
+        DELETE FROM public.relation
+        WHERE org_id = OLD.org_id AND graph_id = OLD.graph_id
+          AND tgt_label = 'Concept' AND tgt_key = OLD.node_key
+          AND rel_type IN ('HAS_KIND', 'HAS_GENRE');
+        RETURN NULL;
+    END IF;
 
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_KIND', 'Point', e.node_key, 'Concept', e.kind_concept_id, 0, '{}'::jsonb
-FROM public.point e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.kind_concept_id
-WHERE e.kind_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
+    IF TG_OP <> 'DELETE' THEN
+        IF edge = 'HAS_GENRE' THEN
+            cid := NEW.genre_concept_id;
+        ELSE
+            cid := NEW.kind_concept_id;
+        END IF;
+    END IF;
+    IF TG_OP <> 'INSERT' THEN
+        DELETE FROM public.relation
+        WHERE org_id = OLD.org_id AND graph_id = OLD.graph_id
+          AND src_label = OLD.node_label AND src_key = OLD.node_key
+          AND rel_type = edge AND tgt_label = 'Concept'
+          AND tgt_key IS DISTINCT FROM cid;
+    END IF;
+    IF cid IS NOT NULL THEN
+        INSERT INTO public.relation
+            (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
+        SELECT NEW.org_id, NEW.graph_id, edge, NEW.node_label, NEW.node_key,
+               'Concept', c.node_key, 0, '{}'::jsonb
+        FROM public.concept c
+        WHERE c.org_id = NEW.org_id AND c.graph_id = NEW.graph_id AND c.node_key = cid
+        FOR KEY SHARE OF c
+        ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx)
+        DO NOTHING;
+    END IF;
+    RETURN NULL;
+END $$;
 
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_KIND', 'Event', e.node_key, 'Concept', e.kind_concept_id, 0, '{}'::jsonb
-FROM public.event e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.kind_concept_id
-WHERE e.kind_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
+REVOKE ALL ON FUNCTION public._skos_id_provenance(), public._skos_resolve_legacy(),
+    public._skos_sync_relation(), public._skos_writer_scope()
+    FROM PUBLIC, anon, authenticated, service_role, tortoise_record_app;
 
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_KIND', 'Source', e.node_key, 'Concept', e.kind_concept_id, 0, '{}'::jsonb
-FROM public.source e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.kind_concept_id
-WHERE e.kind_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
+CREATE OR REPLACE TRIGGER skos_remove_concept_edges AFTER DELETE ON public.concept
+FOR EACH ROW EXECUTE FUNCTION public._skos_sync_relation();
 
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_GENRE', 'Source', e.node_key, 'Concept', e.genre_concept_id, 0, '{}'::jsonb
-FROM public.source e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.genre_concept_id
-WHERE e.genre_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
+DO $$
+DECLARE
+    field record;
+BEGIN
+    FOR field IN
+        SELECT * FROM (VALUES
+            ('object',  'object_kind',   'kind'),
+            ('subject', 'subject_kind',  'kind'),
+            ('point',   'point_kind',    'kind'),
+            ('event',   'event_kind',    'kind'),
+            ('source',  'source_kind',   'kind'),
+            ('source',  'document_kind', 'genre')
+        ) AS fields(tbl, legacy, axis)
+    LOOP
+        IF field.axis = 'kind' THEN
+            EXECUTE format(
+                'CREATE OR REPLACE TRIGGER skos_writer BEFORE INSERT OR DELETE OR UPDATE OF %I, kind_concept_id%s '
+                'ON public.%I FOR EACH STATEMENT EXECUTE FUNCTION public._skos_writer_scope()',
+                field.legacy, CASE WHEN field.tbl = 'source' THEN ', document_kind, genre_concept_id' ELSE '' END,
+                field.tbl);
+        END IF;
+        EXECUTE format(
+            'CREATE OR REPLACE TRIGGER skos_explicit_%1$s BEFORE UPDATE OF %1$s_concept_id '
+            'ON public.%2$I FOR EACH ROW EXECUTE FUNCTION public._skos_id_provenance(%1$L, ''supplied'')',
+            field.axis, field.tbl);
+        EXECUTE format(
+            'CREATE OR REPLACE TRIGGER skos_resolve_%1$s BEFORE INSERT OR UPDATE OF %2$I, _skos_%1$s_auto '
+            'ON public.%3$I FOR EACH ROW EXECUTE FUNCTION public._skos_resolve_legacy(%2$L, %4$L)',
+            field.axis, field.legacy, field.tbl, public._skos_16191_whitespace());
+        EXECUTE format(
+            'CREATE OR REPLACE TRIGGER skos_track_%1$s BEFORE UPDATE OF _skos_%1$s_auto '
+            'ON public.%2$I FOR EACH ROW WHEN (NEW._skos_%1$s_auto IS FALSE) '
+            'EXECUTE FUNCTION public._skos_id_provenance(%1$L, ''inferred'')',
+            field.axis, field.tbl);
+        -- Backfill targets only the flag. Its edges are joined in bulk.
+        EXECUTE format(
+            'CREATE OR REPLACE TRIGGER skos_sync_%1$s AFTER INSERT OR DELETE OR UPDATE OF %2$I, %1$s_concept_id '
+            'ON public.%3$I FOR EACH ROW EXECUTE FUNCTION public._skos_sync_relation(%4$L)',
+            field.axis, field.legacy, field.tbl, 'HAS_' || upper(field.axis));
+    END LOOP;
+END $$;

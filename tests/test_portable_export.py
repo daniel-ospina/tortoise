@@ -415,6 +415,8 @@ def test_internal_caches_stripped_and_secrets_redacted_by_default():
 
 
 def test_live_only_and_exclude_episodic_filters():
+    from tortoise.export import serialize_export
+
     snap = _rich_snapshot()
     jld_live = serialize_jsonld(snap, live_only=True)
     assert "pt-live" in jld_live
@@ -425,6 +427,38 @@ def test_live_only_and_exclude_episodic_filters():
     assert "sess-1" not in jld_no_ep
     assert "tortoise:contains" not in jld_no_ep
     assert "pt-live" in jld_no_ep
+
+    # Explicit type assignments outlive eviction of their owner. Even a
+    # disconnected assignment can identify an excluded session or turn.
+    scoped = {
+        "nodes": [
+            {"dump_id": 1, "labels": ["Point"],
+             "props": {"id": "kept", "kindConceptId": "visible-type"}},
+            {"dump_id": 2, "labels": ["Source"],
+             "props": {"id": "hidden-source", "sourceKind": "agentSession",
+                       "url": "session:private", "status": "retracted"}},
+            {"dump_id": 3, "labels": ["Meta"],
+             "props": {"key": "skos:Source:hidden-source", "kind": "private-type",
+                       "sourceUrl": "session:private"}},
+            {"dump_id": 4, "labels": ["Meta"],
+             "props": {"key": "skos:Point:evicted-turn", "kind": "private-turn"}},
+            {"dump_id": 5, "labels": ["Meta"],
+             "props": {"key": "skos:catalog", "value": "public-data"}},
+        ],
+        "edges": [],
+    }
+    backup, _ = serialize_export(scoped, fmt="tortoise", redact=False)
+    assert json.loads(backup) == scoped
+    for fmt in ("jsonld", "turtle", "tortoise"):
+        for scope in ({"live_only": True}, {"exclude_episodic": True}):
+            raw, stats = serialize_export(scoped, fmt=fmt, redact=False, **scope)
+            assert stats["node_count"] == 2, (fmt, scope)
+            assert b"visible-type" in raw and b"public-data" in raw
+            for private in (b"hidden-source", b"session:private", b"evicted-turn", b"private-type"):
+                assert private not in raw, (fmt, scope, private)
+        if fmt != "tortoise":
+            raw, stats = serialize_export(scoped, fmt=fmt)
+            assert stats["node_count"] == 3 and b"private-type" not in raw
 
 
 # ── 2. Authoritative Postgres System-of-Record reader ────────────────────────
@@ -1364,7 +1398,7 @@ def test_hosted_export_keeps_truncation_on_a_filtered_export(
     assert summary["events_truncated"] is True
 
 
-def test_hosted_tortoise_export_exclude_episodic_drops_turn_points(hosted_export_client):
+def test_hosted_tortoise_export_exclude_episodic_drops_turn_points(hosted_export_client, monkeypatch):
     """The ORG route's `exclude_episodic` must actually drop captured turns.
 
     The `tortoise` format is filtered AFTER the snapshot builder renamed
@@ -1372,10 +1406,14 @@ def test_hosted_tortoise_export_exclude_episodic_drops_turn_points(hosted_export
     silent no-op on the one format the hosted org export defaults to (review P1).
     """
     tc, _fake, db_path, _audit = hosted_export_client
+    monkeypatch.setenv("TORTOISE_CHANGE_FEED", "1")
     sdk = TortoiseSDK(db_path=db_path, namespace=ORG_ID)
     try:
         keep = sdk._create_point("statement", "durable knowledge")
-        turn = sdk._create_point("turn", "raw captured turn the caller excludes")
+        turn = sdk._create_point("turn", "raw captured turn the caller excludes",
+                                 kindConceptId="turn-private-type")
+        sdk._update_point(turn["id"], content="private edited turn", kindConceptId="turn-private-type")
+        sdk._update_point(keep["id"], content="edited knowledge")
     finally:
         sdk.close()
 
@@ -1385,6 +1423,9 @@ def test_hosted_tortoise_export_exclude_episodic_drops_turn_points(hosted_export
     assert r_all.status_code == 200, r_all.text
     payload_all = json.loads(r_all.text)
     assert turn["id"] in json.dumps(payload_all)
+    assert any(e["type"] == "PointRevised" and e["payload"].get("new_content") == "private edited turn"
+               for e in payload_all["events"])
+    assert any(e.get("key") == f"skos:Point:{turn['id']}" for e in payload_all["entities"])
     assert keep["id"] in json.dumps(payload_all)
 
     r_filtered = tc.get(
@@ -1395,6 +1436,13 @@ def test_hosted_tortoise_export_exclude_episodic_drops_turn_points(hosted_export
     point_ids = {p.get("id") for p in payload.get("points", [])}
     assert keep["id"] in point_ids
     assert turn["id"] not in point_ids
+    assert turn["id"] not in r_filtered.text
+    assert "turn-private-type" not in r_filtered.text
+    assert "private edited turn" not in r_filtered.text
+    assert any(e["type"] == "PointRevised" and e["payload"]["id"] == keep["id"]
+               for e in payload["events"])
+    assert any(e["type"] == "PointAdded" and e["payload"]["id"] == keep["id"]
+               for e in payload["events"])
 
 
 def test_hosted_portable_export_refuses_when_the_record_tenant_is_unresolvable(
@@ -1435,6 +1483,11 @@ def test_hosted_tortoise_export_filters_events_by_kind_not_wholesale(
     """
     tc, _fake, _db_path, _audit = hosted_export_client
     events = [
+        # The Point and its creation can both be absent from the feed window.
+        {"seq": 8, "type": "PointRevised", "payload": {"id": "cold-turn", "new_content": "private"}},
+        {"seq": 7, "type": "PointRevised", "payload": {"id": "cold-turn", "pointKind": "turn"}},
+        {"seq": 6, "type": "PointRevised", "payload": {"id": "cold-episode", "is_episodic": True}},
+        {"seq": 5, "type": "PointRevised", "payload": {"id": "cold-claim", "pointKind": "claim"}},
         {"seq": 4, "type": "DecisionRecorded", "eventKind": "decision"},
         {"seq": 3, "type": "TurnCaptured", "eventKind": "turn"},
         {"seq": 2, "type": "ClaimSuperseded", "eventKind": "claim", "status": "superseded"},
@@ -1459,6 +1512,8 @@ def test_hosted_tortoise_export_filters_events_by_kind_not_wholesale(
     assert "turn" not in kinds_ep
     assert "decision" in kinds_ep, kinds_ep
     assert "claim" in kinds_ep, kinds_ep
+    assert "cold-turn" not in r_ep.text and "cold-episode" not in r_ep.text
+    assert "cold-claim" in r_ep.text
 
     r_live = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise&live_only=true")
     assert r_live.status_code == 200, r_live.text

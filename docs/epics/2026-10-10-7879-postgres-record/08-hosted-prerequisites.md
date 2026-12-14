@@ -85,17 +85,11 @@ reason differs per row:
 Measured on `8767b1c8b` (`origin/main`, 2026-10-21). Every claim below was read in the tree or run;
 the runs and their output are in **§G**.
 
-### A1. The record schema — **EXISTS, 14 tables + 3 views**, and it is the artifact §17.5 pins
+### A1. The record schema — **EXISTS, 15 tables + 3 views**, and it is the artifact §17.5 pins
 
-> **⚖️ Re-derived 2026-10-22 (#9555), re-cut 2026-11-16 (#12894), re-cut again for #13094, and updated for #15781.** The
-> `Measured on 8767b1c8b` stamp above scopes the measurements; the census in this heading and the
-> row set below were re-read at this head, which is why the count is **14**: the eleventh row
-> (`record_cursor`) sits after `session_narrative`, the twelfth (`graph_event`, #13094's
-> change-feed record home) after that, and rows thirteen and fourteen (`concept_scheme`, `concept`, #15781's SKOS foundation) after that. Both halves
-> are now pinned against the migrations on disk — `tests/test_record_schema_placement.py`,
-> `::test_the_prerequisites_a1_census_matches_the_record_migrations` — so neither the count nor a
-> missing row can go stale silently again (the same defect the `docs/00_index.md` pin catches one
-> artefact over).
+> The measurements above refer to the named commit. This inventory follows the
+> migrations in the repository through #16191. It includes the Source replay
+> bindings and does not establish which migrations the hosted database has applied.
 
 | table / view | file:line | layer |
 |---|---|---|
@@ -113,6 +107,7 @@ the runs and their output are in **§G**.
 | `graph_event` | `supabase/migrations/20261201000001_record_graph_event.sql:67` | — **NOT a node table** and **NOT a projection**: `:GraphEvent`'s record home (#13094, steps 1–2 of the store re-home). Keyed `(org_id, graph_id, event_id)` — the PK is the STORE's own identity and dedupe key, not a coordinate the record invented — with a plain index on `seq` and `(type, seq)` because `seq` is an ORDERING COORDINATE: a UNIQUE constraint there would refuse a row the graph accepted and manufacture a coverage hole. Deliberately ABSENT from `NODE_TABLES` and from `node_identity`'s label `CHECK`, because `#4664` requires a rebuild to leave this shape EMPTY and carry only the watermark — a `NODE_TABLES` entry would make a record-sourced rebuild resurrect it. `GRANT SELECT, INSERT` only (append-only, the `journal_event` reason), and the graph remains the AUTHORITY at this head: `event_store.read_after` still reads `:GraphEvent` |
 | `concept_scheme` | `supabase/migrations/20261212000010_record_skos_concept_foundation.sql:19` | — **NOT in `NODE_TABLES`** (Phase 1 SKOS taxonomy container, #15781). Keyed `(org_id, graph_id, id)` with `UNIQUE (org_id, graph_id, slug)`, `role IN ('kind', 'topic')`, and per-scheme `governance_mode IN ('open', 'governed', 'locked')`. Tenant RLS via `concept_scheme_app_tenant` and `GRANT SELECT, INSERT, UPDATE, DELETE` to `tortoise_record_app` |
 | `concept` | `supabase/migrations/20261212000010_record_skos_concept_foundation.sql:78` | — SKOS `Concept` SOR (#15781, keyed `(org_id, graph_id, node_key)` with `chk_concept_key_matches_id` pinning `node_key = id` and FK into `node_identity` where `'Concept' -> 'id'`). Deliberately omitted from `NODE_TABLES` in Phase 1 (read via `cache_projection.read_skos_view`), with `embedding_vec` + HNSW cosine index when `pgvector` is installed and zero embedding stored in FalkorDB |
+| `source_edit_binding` | `supabase/migrations/20261214022242_record_skos_columns.sql` | The record writer retains the original Source ID or a rejected resolution for each registered edit. The binding survives Source deletion and disappears with its graph. |
 | `record_event_stream`, `object_current_status`, `subject_current_status` | `supabase/migrations/20261012000004_record_procedural.sql` | 4 — procedural (**views, no table** — `Object.status` is a cache and is computed, never stored) |
 
 **Supersede chains are in.** `point.status` is a PRIMARY column with the lifecycle journaled;

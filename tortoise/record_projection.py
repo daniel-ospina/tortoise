@@ -153,7 +153,7 @@ import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 __all__ = [
@@ -423,7 +423,22 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # with `'deprecated'`, adds nullable `kind_concept_id`/`genre_concept_id` +
     # indexes to entity tables, backfills deterministic `cpt_*` IDs, and
     # inserts `HAS_KIND`/`HAS_GENRE` relations where Concepts exist.
-    "20261213000010_record_skos_type_schemes.sql",
+    "20261214022242_record_skos_columns.sql",
+    "20261214022244_record_skos_type_schemes.sql",
+    "20261214022246_record_skos_points_1.sql",
+    "20261214022247_record_skos_points_2.sql",
+    "20261214022250_record_skos_points_3.sql",
+    "20261214022252_record_skos_points_4.sql",
+    "20261214022254_record_skos_points_5.sql",
+    "20261214022256_record_skos_points_6.sql",
+    "20261214022258_record_skos_points_finish.sql",
+    "20261214022259_record_skos_cleanup.sql",
+    "20261214022301_record_skos_relations.sql",
+    "20261214022303_record_skos_point_index.sql",
+    "20261214022305_record_skos_object_index.sql",
+    "20261214022307_record_skos_subject_index.sql",
+    "20261214022309_record_skos_event_index.sql",
+    "20261214022311_record_skos_source_indexes.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -538,6 +553,7 @@ PACKAGED_MIGRATIONS = Path(__file__).resolve().parent / "record_migrations"
 THE_RECORD_TABLES: tuple[str, ...] = (
     "node_identity",
     "journal_event",
+    "source_edit_binding",
     "source",
     "event",
     "session",
@@ -3619,7 +3635,7 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # fourth, and without it the key would fall into the `source.props` jsonb
     # tail that `cache_projection._props_from_row` copies back onto the node
     # verbatim.
-    "_ingestedAtStored",
+    "_ingestedAtStored", "_skos_inferred",
     # Creating-record embedding identity (a DESCRIPTION of the record, never a
     # node property — the fold's `_POINT_HANDLED` drops them too).
     "embedding_model", "embedding_revision", "embedding_text_hash",
@@ -3899,6 +3915,9 @@ _BOOKKEEPING_COLUMNS: frozenset[str] = frozenset({
 #: column is not a node property — nothing produces one, and a copy in the tail
 #: would be a value the graph does not carry.
 GENERATED_COLUMNS: frozenset[str] = frozenset({
+    # The legacy SKOS bridge computes provenance in PostgreSQL. Keep these
+    # flags out of journal bindings and out of reconstructed cache properties.
+    "_skos_kind_auto", "_skos_genre_auto",
     "embedding_vec",
 })
 
@@ -4222,6 +4241,14 @@ def _split_properties(
         # `chk_point_baseline_complete` / `chk_point_baseline_author_set`.
         props = _normalize_point_baseline(props)
     cols = columns[table]
+    # Resolve aliases before snake() collapses them into the same column.
+    # Leave the journal and any properties without a typed column untouched.
+    if table in _LEGACY_KIND_COLUMN_BY_TABLE and "kind_concept_id" in cols:
+        from tortoise.skos_kind_resolver import _normalize_type_ids
+
+        normalized = dict(props)
+        _normalize_type_ids(normalized, axes=("kind", "genre") if "genre_concept_id" in cols else ("kind",))
+        props = normalized
     refused_here = refused.get(table, frozenset())
     # ⚠️ PER-TABLE, because §17.5 places `actor_user_id` as a PRIMARY property of
     # the EPISODIC (session) layer ONLY, and `session` is the one table with the
@@ -4614,7 +4641,7 @@ def _key_list(record: Mapping[str, Any], keys_from: str) -> list[str]:
 
 
 def _identity_statement(org_id: str, graph_id: str, node: Node,
-                        key: str | _SqlExpr) -> Statement:
+                        key: str | _SqlExpr, *, skip_unbound: bool = False) -> Statement:
     """The `(label, key)` FK parent. Written first, always.
 
     `public.node_identity` is why a relation's endpoints are real composite
@@ -4628,9 +4655,14 @@ def _identity_statement(org_id: str, graph_id: str, node: Node,
     `public.source` would refuse the pair.
     """
     key_sql, key_params = _render_value(key)
+    values = f"%s, %s, %s, {key_sql}"
+    source = f"VALUES ({values})"
+    if skip_unbound:
+        source = f"SELECT {values} WHERE {key_sql} IS NOT NULL"
+        key_params += key_params
     return Statement(
         "INSERT INTO public.node_identity "
-        f"(org_id, graph_id, node_label, node_key) VALUES (%s, %s, %s, {key_sql}) "
+        f"(org_id, graph_id, node_label, node_key) {source} "
         "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
         (org_id, graph_id, node.label, *key_params),
     )
@@ -4648,6 +4680,7 @@ def _upsert_statement(
     key: str | _SqlExpr,
     col_values: Mapping[str, Any],
     tail: Mapping[str, Any],
+    *, skip_unbound: bool = False,
 ) -> Statement:
     columns = ["org_id", "graph_id", "node_label", "node_key", *col_values, "props"]
     # `key` and any column value may be a database-computed `_SqlExpr` (#9956);
@@ -4694,7 +4727,7 @@ def _upsert_statement(
     # make a variant re-registration diverge between graph and Postgres.
     updates = ", ".join(
         f"{c} = COALESCE(NULLIF({node.table}.{c}, ''), EXCLUDED.{c})"
-        if (node.table == "source" and c == "url")
+        if (node.table == "source" and c in ("url", "canonical_url"))
         else f"{c} = EXCLUDED.{c}"
         for c in map(_node_column_sql, col_values)
     )
@@ -4710,17 +4743,21 @@ def _upsert_statement(
     # reproduce. The union lives in the writer (`projection.entities`), which sees
     # the stored array; this layer stores what it was given.
     updates += f"props = {node.table}.props || EXCLUDED.props"
+    source = f"VALUES ({placeholders})"
+    if skip_unbound:
+        source = f"SELECT {placeholders} WHERE {key_sql} IS NOT NULL"
+        params.extend(key_params)
+        param_columns.extend(["node_key"] * len(key_params))
     sql = (
         f"INSERT INTO public.{node.table} ({', '.join(map(_node_column_sql, columns))}) "
-        f"VALUES ({placeholders}) "
+        f"{source} "
         f"ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET {updates}"
     )
-    # A `_SqlExpr` anywhere in the VALUES list adds its own placeholders, so the
-    # column list no longer pairs off against `params` positionally. Stating a
-    # pairing then would name the WRONG column's value on a failure line, which
-    # is worse than naming none (#10620).
+    # An expression with its own bindings makes positional attribution
+    # ambiguous (#10620). SQL literals like the inference flags consume no
+    # parameters and are already omitted from param_columns.
     exact = not isinstance(key, _SqlExpr) and not any(
-        isinstance(value, _SqlExpr) for value in col_values.values())
+        isinstance(value, _SqlExpr) and value.params for value in col_values.values())
     # ⛔ BOTH fields are named, never positional. `Statement` carries `sql, params,
     # param_columns, columns` — the fold's #9956 field is THIRD and main's #10620
     # field is FOURTH — so the pre-re-integration spelling (`Statement(sql, params,
@@ -4730,7 +4767,141 @@ def _upsert_statement(
     # `tests/test_record_searchkeys_10620.py` reds 4 pins on it.
     return Statement(sql, tuple(params),
                      param_columns=tuple(param_columns),
-                     columns=tuple(columns) if exact else None)
+                     columns=tuple(param_columns) if exact else None)
+
+
+def _source_mutation_target(org_id: str, graph_id: str, key: str) -> _SqlExpr:
+    """Match the stable ID first, then one unambiguous former URL in this graph.
+
+    Use the indexed key for ordinary mutations. COALESCE only needs the
+    legacy lookup on a miss. Neither a missing nor a shared URL names a row.
+    """
+    return _SqlExpr(
+        "COALESCE((SELECT node_key FROM public.source "
+        "WHERE org_id = %s AND graph_id = %s AND node_key = %s), "
+        "(SELECT min(node_key) FROM public.source "
+        "WHERE org_id = %s AND graph_id = %s AND url = %s HAVING count(*) = 1))",
+        (org_id, graph_id, key, org_id, graph_id, key),
+    )
+
+
+def _source_edit_statements(
+    org_id: str, graph_id: str, key: str, record: Mapping[str, Any],
+    col_values: Mapping[str, Any], tail: Mapping[str, Any], position: int | Literal["allocate"] | None,
+) -> list[Statement]:
+    """Bind once, including a rejected resolution, then patch only that ID.
+
+    Both statements run inside the replay transaction. A concurrent inserter
+    waits at the unique key and reads the winner in the next statement.
+    The journal still performs its own collision check after the mutation.
+    """
+    from tortoise.source_identity import source_edit_digest
+
+    digest = source_edit_digest(record)
+    if record.get("_source_id_bound") is True:
+        # Current SDK edits name the ID read from the successful write.
+        # A missing ID is a miss, even on the first projection of this edit.
+        return [_patch_statement(org_id, graph_id, Node("source", "Source", "id"),
+                                 key, col_values, tail, bound=_SqlExpr("%s", (key,)))]
+    statements, bound = _bind_source_owner(
+        org_id, graph_id, record, position, digest, _source_mutation_target(org_id, graph_id, key),
+    )
+    # The Source triggers synchronize both edges from the effective row.
+    statements.append(_patch_statement(org_id, graph_id, Node("source", "Source", "id"),
+                                       key, col_values, tail, bound=bound))
+    return statements
+
+
+def _bind_source_owner(
+    org_id: str, graph_id: str, record: Mapping[str, Any],
+    position: int | Literal["allocate"] | None, digest: str, target: _SqlExpr,
+) -> tuple[list[Statement], _SqlExpr]:
+    """Bind a registration or edit before applying it in the same transaction."""
+    numbered = isinstance(position, int)
+    edit_key = f"seq:{position}" if numbered else digest
+    if numbered:
+        # A consumed pre-upgrade position has already been applied. Replaying
+        # only the surviving IDs would undo later adopted URL-only writes.
+        # NULL preserves this refusal on both positioned and durable retries.
+        target = _SqlExpr(
+            "CASE WHEN NOT EXISTS (SELECT 1 FROM public.journal_event "
+            "WHERE org_id = %s AND graph_id = %s AND seq = %s) "
+            f"THEN {target.sql} END",
+            (org_id, graph_id, position, *target.params),
+        )
+    else:
+        if position is None and (record.get("ts") or not record.get("event_id")):
+            # An undated event carrying a fresh event_id cannot be a durable
+            # read-back. The journal strips that ID and supplies a timestamp.
+            # On upgrade, a durable read-back may arrive before any numbered
+            # replay (or on an allocated graph where enumeration is refused).
+            # Match the actual stored operation, never the payload's seq.
+            instant = digest.rpartition(":")[2]
+            target = _SqlExpr(
+                "CASE WHEN NOT EXISTS (SELECT 1 FROM public.journal_event "
+                "WHERE org_id = %s AND graph_id = %s AND event_type = %s AND payload = %s::jsonb "
+                "AND (%s::timestamp IS NULL OR recorded_at = %s::timestamp AT TIME ZONE 'UTC')) "
+                f"THEN {target.sql} END",
+                (org_id, graph_id, record.get("type"), journal_payload(record),
+                 *((instant if len(instant) == 26 else None,) * 2), *target.params),
+            )
+        # Never resolve a numbered edit again when reading back its payload.
+        target = _SqlExpr(
+            f"(SELECT CASE WHEN count(*) = 0 THEN {target.sql} "
+            "WHEN count(owner_id) = count(*) AND min(owner_id) = max(owner_id) THEN min(owner_id) END "
+            "FROM public.source_edit_binding WHERE org_id = %s AND graph_id = %s "
+            "AND digest = %s)",
+            (*target.params, org_id, graph_id, digest),
+        )
+    statements = [Statement(
+        "INSERT INTO public.source_edit_binding (org_id, graph_id, edit_key, digest, owner_id) "
+        f"VALUES (%s, %s, %s, %s, {target.sql}) ON CONFLICT DO NOTHING",
+        (org_id, graph_id, edit_key, digest, *target.params),
+    )]
+    _bind_journal_time(statements, org_id, graph_id, record, position, edit_key, digest)
+    if not numbered:
+        # Recheck after INSERT. Even a previously unambiguous delivery can
+        # now match multiple numbered edits with different original owners.
+        bound = _SqlExpr(
+            "(SELECT min(owner_id) FROM public.source_edit_binding WHERE org_id = %s AND graph_id = %s "
+            "AND digest = %s HAVING count(owner_id) = count(*) AND min(owner_id) = max(owner_id))",
+            (org_id, graph_id, digest),
+        )
+    else:
+        bound = _source_bound_id(org_id, graph_id, edit_key)
+    return statements, bound
+
+
+def _bind_journal_time(
+    statements: list[Statement], org_id: str, graph_id: str, record: Mapping[str, Any],
+    position: int | Literal["allocate"] | None, edit_key: str, digest: str,
+) -> None:
+    """Bind the timestamp assigned by the journal to the same original owner."""
+    if position is None or record.get("ts"):
+        return
+    # The writer uses the transaction instant. On a previously consumed
+    # position the durable spelling instead uses its stored capture time.
+    instant = "now()"
+    params: tuple[Any, ...] = (digest.rpartition(":")[0] + ":",)
+    if isinstance(position, int):
+        instant = ("COALESCE((SELECT recorded_at FROM public.journal_event "
+                   "WHERE org_id = %s AND graph_id = %s AND seq = %s), now())")
+        params += (org_id, graph_id, position)
+    statements.append(Statement(
+        "INSERT INTO public.source_edit_binding (org_id, graph_id, edit_key, digest, owner_id) "
+        "SELECT org_id, graph_id, edit_key || ':' || alias, alias, owner_id FROM ("
+        f"""SELECT *, %s || to_char({instant} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS alias """
+        "FROM public.source_edit_binding WHERE org_id = %s AND graph_id = %s AND edit_key = %s "
+        ") AS original ON CONFLICT DO NOTHING",
+        (*params, org_id, graph_id, edit_key),
+    ))
+
+
+def _source_bound_id(org_id: str, graph_id: str, edit_key: str) -> _SqlExpr:
+    return _SqlExpr(
+        "(SELECT owner_id FROM public.source_edit_binding WHERE org_id = %s AND graph_id = %s AND edit_key = %s)",
+        (org_id, graph_id, edit_key),
+    )
 
 
 def _patch_statement(
@@ -4741,16 +4912,16 @@ def _patch_statement(
     col_values: Mapping[str, Any],
     tail: Mapping[str, Any],
     match: tuple[str, ...] = ("node_key",),
+    *, bound: _SqlExpr | None = None,
 ) -> Statement:
     sets: list[str] = []
     params: list[Any] = []
-    # Aligned with `params` (see `Statement.param_columns`) — a patch binds
-    # exactly one parameter per column.
     param_columns: list[str] = []
     for column, value in col_values.items():
-        sets.append(f"{_node_column_sql(column)} = %s")
-        params.append(_jsonb_or_scalar(column, value))
-        param_columns.append(column)
+        fragment, values = _render_value(_jsonb_or_scalar(column, value))
+        sets.append(f"{_node_column_sql(column)} = {fragment}")
+        params.extend(values)
+        param_columns.extend([column] * len(values))
     if tail:
         sets.append("props = props || %s::jsonb")
         params.append(json.dumps(tail))
@@ -4759,14 +4930,24 @@ def _patch_statement(
         # A patch with nothing to write is a 0-row no-op by construction; make
         # it a real statement so the caller still sees the record was consumed.
         sets.append("node_key = node_key")
-    params.extend([org_id, graph_id, *([key] * len(match))])
-    # `match` NAMES the predicate columns (`_ENTITY_MATCH_COLUMNS["source"]` is
-    # `("id", "node_key")`), so the names come from it — labelling every match
-    # parameter `node_key` would report an `id` predicate as `node_key`.
-    param_columns.extend(["org_id", "graph_id", *match])
-    predicate = " OR ".join(f"{c} = %s" for c in match)
-    if len(match) > 1:
-        predicate = f"({predicate})"
+    written_columns = tuple(param_columns)
+    params.extend((org_id, graph_id))
+    param_columns.extend(("org_id", "graph_id"))
+    if bound is not None:
+        predicate = f"node_key = {bound.sql}"
+        params.extend(bound.params)
+        param_columns.extend(("node_key",) if len(bound.params) == 1 else ("org_id", "graph_id", "edit_key"))
+    elif node.table == "source":
+        target, values = _render_value(_source_mutation_target(org_id, graph_id, key))
+        predicate = f"node_key = {target}"
+        params.extend(values)
+        param_columns.extend(("org_id", "graph_id", "node_key", "org_id", "graph_id", "url"))
+    else:
+        params.extend([key] * len(match))
+        param_columns.extend(match)
+        predicate = " OR ".join(f"{c} = %s" for c in match)
+        if len(match) > 1:
+            predicate = f"({predicate})"
     sql = (
         f"UPDATE public.{node.table} SET {', '.join(sets)} "
         f"WHERE org_id = %s AND graph_id = %s AND {predicate}"
@@ -4778,7 +4959,7 @@ def _patch_statement(
     # WRITES); a patch has both, and taking one side left the other dead.
     return Statement(sql, tuple(params),
                      param_columns=tuple(param_columns),
-                     columns=tuple(col_values) + (("props",) if tail else ()))
+                     columns=written_columns)
 
 
 def _delete_statement(
@@ -6029,6 +6210,7 @@ def _op_dispatch_statements(
     payload: Mapping[str, Any],
     columns: Mapping[str, frozenset[str]],
     refused: Mapping[str, frozenset[str]],
+    source_position: int | Literal["allocate"] | None = None,
 ) -> list[Statement]:
     op = payload.get("op")
     label = payload.get("label")
@@ -6091,6 +6273,8 @@ def _op_dispatch_statements(
         raise RecordProjectionError(f"EntityMutated op={op!r} carries no key")
     match = _ENTITY_MATCH_COLUMNS.get(table, ("node_key",))
     if op in dispatch.delete_ops:
+        # SDK deletes already journal the stable ID (a URL for ID-less
+        # legacy Sources). Retrying one must never resolve a new URL owner.
         return _delete_statements(org_id, graph_id, node, key, match=match,
                                   cache_tier=payload.get("cache_tier"))
     if op in dispatch.patch_ops:
@@ -6131,7 +6315,7 @@ def _op_dispatch_statements(
             # `_record_column_value`).
             patch=True,
         )
-        _inject_kind_concept_columns(table, col_values, columns, only_if_legacy_present=True)
+        _inject_kind_concept_columns(table, col_values, columns, payload)
         # ⛔ A RENAME THAT APPLIES NO NAME IS THE SILENT-KEEP DEFECT (#9881).
         #
         # `_patch_statement`'s "a patch with nothing to write is a 0-row no-op by
@@ -6168,6 +6352,14 @@ def _op_dispatch_statements(
                 "graph's own fold does not read (#4769) and which would leave "
                 "the two stores disagreeing with no error at any layer. "
                 "Refusing here instead of emitting a 0-effect patch.")
+        if table == "source":
+            if ("url" in col_values and not col_values.get("canonical_url")
+                    and "canonical_url" in columns[table]):
+                col_values["canonical_url"] = _normalize_source_url(col_values["url"])
+            # The Source row's SKOS triggers sync both edges from the effective
+            # assignments and stable key. Re-resolving a former URL after the
+            # UPDATE could target a different Source or miss the row entirely.
+            return _source_edit_statements(org_id, graph_id, key, payload, col_values, tail, source_position)
         predicate = " OR ".join(f"{c} = %s" for c in match)
         if len(match) > 1:
             predicate = f"({predicate})"
@@ -6180,8 +6372,7 @@ def _op_dispatch_statements(
             _patch_statement(org_id, graph_id, node, key, col_values, tail, match=match),
             *_kind_concept_relation_statements(
                 org_id, graph_id, node.table, node.label,
-                kcid=col_values.get("kind_concept_id"),
-                gcid=col_values.get("genre_concept_id"),
+                col_values=col_values,
                 src_key_select=src_key_select,
                 src_params=src_params,
             ),
@@ -7374,6 +7565,7 @@ def mutations_for(
     columns: Mapping[str, frozenset[str]] | None = None,
     refused: Mapping[str, frozenset[str]] | None = None,
     derived: Mapping[str, Any] | None = None,
+    source_position: int | Literal["allocate"] | None = None,
 ) -> list[Statement]:
     """The Postgres mutations for ONE journal record. **Total by construction.**
 
@@ -7429,7 +7621,7 @@ def mutations_for(
     return [
         *_declared_mutations(
             record, org_id=org_id, graph_id=graph_id,
-            columns=columns, refused=refused, derived=derived,
+            columns=columns, refused=refused, derived=derived, source_position=source_position,
         ),
         *_narrative_statements(record, org_id, graph_id),
         # #10017 step 7: the raw-turn carrier's HOME home — one `public.point`
@@ -7443,6 +7635,8 @@ def _skos_mutation_statements(
     graph_id: str,
     action: str,
     record: Mapping[str, Any],
+    columns: Mapping[str, frozenset[str]],
+    source_position: int | Literal["allocate"] | None = None,
 ) -> list[Statement]:
     """Emit SQL statements for a SKOS ConceptScheme / Concept / ConceptLinked / TAGGED event."""
     from tortoise.concept_cache import (
@@ -7859,8 +8053,12 @@ def _skos_mutation_statements(
         from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
         _reg_cc = _record_concept_cache()
-        kcid = record.get("kind_concept_id") or record.get("kindConceptId")
-        if not (isinstance(kcid, str) and kcid.strip()):
+        from tortoise.skos_kind_resolver import explicit_type_ids
+
+        type_ids = explicit_type_ids(record)
+        kcid = type_ids.get("kind")
+        infer_kind = not (isinstance(kcid, str) and kcid.strip())
+        if infer_kind:
             raw_kind = (
                 record.get("kind")
                 or record.get("objectKind")
@@ -7877,8 +8075,9 @@ def _skos_mutation_statements(
                 if isinstance(raw_kind, str)
                 else None
             )
-        gcid = record.get("genre_concept_id") or record.get("genreConceptId")
-        if table == "source" and not (isinstance(gcid, str) and gcid.strip()):
+        gcid = type_ids.get("genre")
+        infer_genre = not (isinstance(gcid, str) and gcid.strip())
+        if table == "source" and infer_genre:
             raw_genre = (
                 record.get("genre")
                 or record.get("documentKind")
@@ -7899,31 +8098,19 @@ def _skos_mutation_statements(
         stmts: list[Statement] = []
         set_clauses: list[str] = []
         update_params: list[Any] = []
-        if kcid:
-            set_clauses.append("kind_concept_id = %s")
-            update_params.append(kcid)
-        if gcid and table == "source":
-            set_clauses.append("genre_concept_id = %s")
-            update_params.append(gcid)
+        col_values: dict[str, Any] = {}
+        for axis, cid, inferred in (("kind", kcid, infer_kind), ("genre", gcid, infer_genre)):
+            if not cid or (axis == "genre" and table != "source"):
+                continue
+            col_values[f"{axis}_concept_id"] = cid
+            set_clauses.append(f"{axis}_concept_id = %s")
+            update_params.append(cid)
+            flag = f"_skos_{axis}_auto"
+            if inferred and flag in columns.get(table, ()):
+                col_values[flag] = _SqlExpr("TRUE")
+                set_clauses.append(f"{flag} = TRUE")
         if table == "source":
-            where_sql = (
-                "WHERE org_id = %s AND graph_id = %s "
-                "AND (id = %s OR node_key = %s OR url = %s)"
-            )
-            where_params: tuple[Any, ...] = (
-                org_id, graph_id, entity_id, entity_id, entity_id,
-            )
-            src_key_select = (
-                "SELECT node_key FROM public.source "
-                "WHERE org_id = %s AND graph_id = %s "
-                "AND (id = %s OR node_key = %s OR url = %s) "
-                "ORDER BY (id = %s) DESC, (node_key = %s) DESC, "
-                "node_key COLLATE \"C\" LIMIT 1"
-            )
-            src_params: tuple[Any, ...] = (
-                org_id, graph_id, entity_id, entity_id, entity_id,
-                entity_id, entity_id,
-            )
+            return _source_edit_statements(org_id, graph_id, entity_id, record, col_values, {}, source_position)
         elif table in ("object", "subject"):
             where_sql = "WHERE org_id = %s AND graph_id = %s AND id = %s"
             where_params = (org_id, graph_id, entity_id)
@@ -7946,7 +8133,7 @@ def _skos_mutation_statements(
         ))
         stmts.extend(_kind_concept_relation_statements(
             org_id, graph_id, table, entity_label,
-            kcid=kcid, gcid=gcid,
+            col_values=col_values,
             src_key_select=src_key_select,
             src_params=src_params,
         ))
@@ -8019,8 +8206,7 @@ def _kind_concept_relation_statements(
     table: str,
     entity_label: str,
     *,
-    kcid: Any,
-    gcid: Any,
+    col_values: Mapping[str, Any],
     src_key_select: str,
     src_params: tuple[Any, ...],
 ) -> list[Statement]:
@@ -8028,35 +8214,45 @@ def _kind_concept_relation_statements(
     if table not in _LEGACY_KIND_COLUMN_BY_TABLE:
         return []
     stmts: list[Statement] = []
-    for rel_type, cid_val in (
-        ("HAS_KIND", kcid if isinstance(kcid, str) and kcid.strip() else None),
-        ("HAS_GENRE", gcid if table == "source" and isinstance(gcid, str) and gcid.strip() else None),
-    ):
-        if not cid_val:
+    axes = ("kind", "genre") if table == "source" else ("kind",)
+    for axis in axes:
+        column = f"{axis}_concept_id"
+        cid_val = col_values.get(column)
+        if not isinstance(cid_val, str) or not cid_val.strip():
             continue
         cid_clean = cid_val.strip()
+        rel_type = "HAS_" + axis.upper()
+        select, params = src_key_select, src_params
+        if f"_skos_{axis}_auto" in col_values:
+            # The bridge may retain an explicit assignment. Never undo its
+            # edge with the candidate inferred before the row was locked.
+            select = (
+                f"SELECT node_key FROM public.{table} WHERE org_id = %s AND graph_id = %s "
+                f"AND {column} = %s AND node_key IN ({src_key_select})"
+            )
+            params = (org_id, graph_id, cid_clean, *src_params)
         stmts.append(Statement(
             "DELETE FROM public.relation "
             "WHERE org_id = %s AND graph_id = %s AND rel_type = %s "
             "AND src_label = %s AND tgt_label = 'Concept' AND tgt_key <> %s "
-            f"AND src_key IN ({src_key_select})",
+            f"AND src_key IN ({select})",
             (
                 org_id, graph_id, rel_type, entity_label, cid_clean,
-                *src_params,
+                *params,
             ),
         ))
         stmts.append(Statement(
             "INSERT INTO public.relation "
             "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
             f"SELECT %s, %s, %s, %s, src.node_key, 'Concept', tgt.node_key, 0, '{{}}'::jsonb "
-            f"FROM ({src_key_select}) src, "
+            f"FROM ({select}) src, "
             "(SELECT node_key FROM public.concept "
             "WHERE org_id = %s AND graph_id = %s AND node_key = %s) tgt "
             "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
             "tgt_label, tgt_key, idx) DO NOTHING",
             (
                 org_id, graph_id, rel_type, entity_label,
-                *src_params,
+                *params,
                 org_id, graph_id, cid_clean,
             ),
         ))
@@ -8078,46 +8274,46 @@ def _inject_kind_concept_columns(
     table: str,
     col_values: dict[str, Any],
     columns: Mapping[str, frozenset[str]],
-    *,
-    only_if_legacy_present: bool = False,
+    record: Mapping[str, Any],
 ) -> None:
-    """Dual-write deterministic ``kind_concept_id`` / ``genre_concept_id`` (#15783).
+    """Keep resolved SDK IDs replayable without pinning them as explicit (#16191).
 
-    Populates the column from legacy ``*kind`` strings when the journal payload
-    does not already carry ``kindConceptId`` / ``genreConceptId``. Consults
-    loaded ``PackRegistry.concept_cache`` for custom-pack kinds; unrecognized
-    legacy strings resolve to ``None`` (``fallback_to_other=False``), matching
-    the live FalkorDB writers.
+    Unmarked IDs retain their historical explicit semantics. Raw kinds still
+    resolve here for older journals and writers without SDK-side resolution.
     """
-    tbl_cols = columns.get(table, frozenset())
     from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
-    reg_cc = _record_concept_cache()
-    if "kind_concept_id" in tbl_cols and not col_values.get("kind_concept_id"):
-        legacy_col = _LEGACY_KIND_COLUMN_BY_TABLE.get(table)
-        if legacy_col and (not only_if_legacy_present or legacy_col in col_values):
-            raw_kind = col_values.get(legacy_col)
-            if isinstance(raw_kind, str) and raw_kind.strip():
-                resolved = resolve_kind_concept_id(
-                    raw_kind, table=table, concept_cache=reg_cc,
-                    fallback_to_other=False,
-                )
-                if resolved is not None:
-                    col_values["kind_concept_id"] = resolved
-    if (
-        table == "source"
-        and "genre_concept_id" in tbl_cols
-        and not col_values.get("genre_concept_id")
-        and (not only_if_legacy_present or "document_kind" in col_values)
-    ):
-            raw_genre = col_values.get("document_kind")
-            if isinstance(raw_genre, str) and raw_genre.strip():
-                resolved_genre = resolve_kind_concept_id(
-                    raw_genre, table="document", concept_cache=reg_cc,
-                    fallback_to_other=False,
-                )
-                if resolved_genre is not None:
-                    col_values["genre_concept_id"] = resolved_genre
+    legacy = _LEGACY_KIND_COLUMN_BY_TABLE.get(table)
+    if legacy is None:
+        return
+    tbl_cols = columns.get(table, frozenset())
+    inferred = record.get("_skos_inferred")
+    axes = [("kind", table, legacy)]
+    if table == "source":
+        axes.append(("genre", "document", "document_kind"))
+    for axis, scheme, raw_column in axes:
+        column = f"{axis}_concept_id"
+        if column not in tbl_cols:
+            continue
+        raw = col_values.get(raw_column)
+        value = col_values.get(column)
+        if value and not (isinstance(value, str) and not value.strip()):
+            if not isinstance(inferred, list) or axis not in inferred:
+                continue
+        else:
+            col_values.pop(column, None)
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            cid = resolve_kind_concept_id(
+                raw, table=scheme, concept_cache=_record_concept_cache(),
+                fallback_to_other=False,
+            )
+            if cid is None:
+                continue
+            col_values[column] = cid
+        flag = f"_skos_{axis}_auto"
+        if flag in tbl_cols:
+            col_values[flag] = _SqlExpr("TRUE")
 
 
 def _declared_mutations(
@@ -8128,6 +8324,7 @@ def _declared_mutations(
     columns: Mapping[str, frozenset[str]] | None = None,
     refused: Mapping[str, frozenset[str]] | None = None,
     derived: Mapping[str, Any] | None = None,
+    source_position: int | Literal["allocate"] | None = None,
 ) -> list[Statement]:
     """The mutation :data:`RECORD_MUTATIONS` declares for ONE record."""
     columns = columns if columns is not None else table_columns()
@@ -8145,9 +8342,9 @@ def _declared_mutations(
         return []
     if isinstance(effect, OpDispatch):
         return _op_dispatch_statements(org_id, graph_id, effect, record,
-                                       columns, refused)
+                                       columns, refused, source_position)
     if isinstance(effect, SkosMutation):
-        return _skos_mutation_statements(org_id, graph_id, effect.action, record)
+        return _skos_mutation_statements(org_id, graph_id, effect.action, record, columns, source_position)
     if isinstance(effect, RelationUpsert):
         if record.get("delete_only") is True:
             # #2489/#7969: a `delete_only` descriptor is the graph's pass-2b
@@ -8279,7 +8476,7 @@ def _declared_mutations(
                 props = {k: v for k, v in props.items() if k != "aliases"}
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
-        _inject_kind_concept_columns(node.table, col_values, columns)
+        _inject_kind_concept_columns(node.table, col_values, columns, record)
         if derived:
             # #13220 — the values the RECORD computes that the JOURNAL does not
             # carry (`object`/`subject` fingerprints, an event's composed vector,
@@ -8399,6 +8596,7 @@ def _declared_mutations(
         # it has (a STORE that already holds the duplicate keeps it until
         # someone coalesces it deliberately; a rebuild from an empty record now
         # yields ONE row, where it used to yield two).
+        registration: list[Statement] = []
         resolved_key: str | _SqlExpr = key
         _raw_url: Any = None
         if node.table == "source":
@@ -8407,6 +8605,44 @@ def _declared_mutations(
                 _raw_url = key
             resolved_key = _source_key_resolution(
                 org_id, graph_id, key, lookup_url=_raw_url)
+            if record_type in ("SourceCreated", "SourceVersioned"):
+                from tortoise.source_identity import source_registration_key
+
+                # Adopt canonical spellings first, then one current raw URL.
+                # A URL-derived ID may be held by a previous owner that moved.
+                token = source_registration_key(record)
+                explicit_id = isinstance(record.get("id"), str) and bool(record.get("id"))
+                canonical = _normalize_source_url(_raw_url)
+                target = _SqlExpr(
+                    "COALESCE((SELECT node_key FROM public.source "
+                    "WHERE org_id = %s AND graph_id = %s AND canonical_url IN (%s, %s) "
+                    "ORDER BY CASE WHEN canonical_url = %s THEN 0 ELSE 1 END, "
+                    'url COLLATE "C", node_key COLLATE "C" LIMIT 1), '
+                    "(SELECT CASE count(*) WHEN 0 THEN ("
+                    # An explicit ID is never suffixed. For a derived ID,
+                    # occupied or retired IDs extend the chain. Bindings
+                    # remain authoritative after their Source is deleted.
+                    "WITH RECURSIVE candidates(id, n) AS (SELECT %s::text, 1 UNION ALL "
+                    "SELECT %s::text || '-' || (c.n + 1)::text, c.n + 1 FROM candidates c "
+                    "WHERE NOT %s AND (EXISTS (SELECT 1 FROM public.source s "
+                    "WHERE s.org_id = %s AND s.graph_id = %s AND s.node_key = c.id) "
+                    "OR EXISTS (SELECT 1 FROM public.source_edit_binding b "
+                    "WHERE b.org_id = %s AND b.graph_id = %s AND b.owner_id = c.id))) "
+                    "SELECT id FROM candidates ORDER BY n DESC LIMIT 1) WHEN 1 THEN min(node_key) END "
+                    "FROM public.source WHERE org_id = %s AND graph_id = %s AND url = %s))",
+                    (org_id, graph_id, canonical, _raw_url, canonical,
+                     key, key, explicit_id, org_id, graph_id, org_id, graph_id, org_id, graph_id, _raw_url),
+                )
+                if explicit_id:
+                    target = _SqlExpr(
+                        "COALESCE((SELECT node_key FROM public.source "
+                        "WHERE org_id = %s AND graph_id = %s AND node_key = %s), "
+                        f"{target.sql})",
+                        (org_id, graph_id, key, *target.params),
+                    )
+                registration, resolved_key = _bind_source_owner(
+                    org_id, graph_id, record, source_position, token, target,
+                )
             col_values[node.key_column] = resolved_key
         # #9553 review P1: the Source's CANONICAL identity is a pure function of
         # its MERGE key (`normalize_source_url(url)`), and the record's
@@ -8451,7 +8687,8 @@ def _declared_mutations(
             # would hold the id and the very subquery that resolves a URL
             # variant (`_source_key_resolution`) could no longer find the row.
             _canon = _normalize_source_url(_raw_url)
-            col_values.setdefault("canonical_url", _canon)
+            if not col_values.get("canonical_url"):
+                col_values["canonical_url"] = _canon
             # `url` is NOT NULL on the table and is the property every by-url
             # reader resolves, so a record that names its identity by `id`
             # alone (`DocumentCreated`) still lands one.
@@ -8480,15 +8717,15 @@ def _declared_mutations(
             )
             _node_src_params = (org_id, graph_id, resolved_key)
         return [
-            _identity_statement(org_id, graph_id, node, resolved_key),
+            *registration,
+            _identity_statement(org_id, graph_id, node, resolved_key, skip_unbound=bool(registration)),
             _upsert_statement(org_id, graph_id, node, resolved_key, col_values,
-                              tail),
+                              tail, skip_unbound=bool(registration)),
             # AFTER the identity + node upsert: an edge endpoint must already
             # be in `node_identity` or the composite FK refuses the insert.
             *_kind_concept_relation_statements(
                 org_id, graph_id, node.table, node.label,
-                kcid=col_values.get("kind_concept_id"),
-                gcid=col_values.get("genre_concept_id"),
+                col_values=col_values,
                 src_key_select=_node_src_select,
                 src_params=_node_src_params,
             ),
@@ -8542,14 +8779,11 @@ def _declared_mutations(
                                             patch=True)
         stmts = [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
         if record_type == "PointRevised":
-            _inject_kind_concept_columns(
-                node.table, col_values, columns, only_if_legacy_present=True,
-            )
+            _inject_kind_concept_columns(node.table, col_values, columns, record)
             stmts = [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
             stmts.extend(_kind_concept_relation_statements(
                 org_id, graph_id, node.table, node.label,
-                kcid=col_values.get("kind_concept_id"),
-                gcid=None,
+                col_values=col_values,
                 src_key_select=(
                     f"SELECT node_key FROM public.{node.table} "
                     "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
@@ -10848,7 +11082,7 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
             plan.extend(mutations_for(
                 record, org_id=org_id, graph_id=graph_id,
                 columns=columns, refused=refused,
-                derived=(derived or {}).get(index)))
+                derived=(derived or {}).get(index), source_position="allocate"))
         if records:
             plan.append(allocation_statement(
                 org_id=org_id, graph_id=graph_id, records=records))
@@ -10875,7 +11109,8 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
         plan.extend(mutations_for(
             record, org_id=org_id, graph_id=graph_id,
             columns=columns, refused=refused,
-            derived=(derived or {}).get(index)))
+            derived=(derived or {}).get(index),
+            source_position=start_seq + index if position else None))
         if position:
             seq = (_carried_position(record, start_seq + index, index)
                    if carried_positions else start_seq + index)

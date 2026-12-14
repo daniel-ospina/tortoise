@@ -1714,6 +1714,10 @@ def restore_record_backup(
         dump_path = Path(tmp) / "record.dump"
         _write_secret_file(dump_path, payload)
         env = _subprocess_env(target_dsn)
+        # Only this pg_restore session is replaying complete rows. Tell the
+        # SKOS writer bridge to preserve them and leave edges to relation's
+        # own COPY. Keep the target DSN's options and all integrity checks.
+        env["PGOPTIONS"] = env.get("PGOPTIONS", "") + " -c app.record_restore=on"
         database = env.get("PGDATABASE", "")
         if not database:
             raise RecordBackupUnavailable(

@@ -52,6 +52,7 @@ import subprocess
 import sys
 import uuid
 from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -141,6 +142,7 @@ RECORD_TABLES_DECLARED = (
     "session",
     "session_narrative",
     "source",
+    "source_edit_binding",
     "subject",
 )
 
@@ -1491,6 +1493,7 @@ class Drilled:
     verdict: dict[str, Any]
     scratch: str
     psycopg2: Any
+    tenant: tuple[str, str]
 
 
 @pytest.fixture(scope="module")
@@ -1518,8 +1521,39 @@ def drilled(armed, tmp_path_factory):
         )
     from tests.test_9078_record_written_by_production_path import (
         _ensure_record_schema,
+        _record_replay_db,
         _seed_tenant,
     )
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+
+    # Keep this independent of the SDK capture and any sibling suites. A
+    # legacy writer can set a custom GUC, but cannot opt out of classification.
+    tenant = (armed.tenant[0], armed.tenant[1] + "-drill")
+    _seed_tenant(armed.conn, tenant)
+    with closing(_record_replay_db()) as app, app, rp.scope_connection(app, tenant[0]) as cur:
+        seed_type_schemes_to_store(record_conn=app, org_id=tenant[0], graph_id=tenant[1])
+        cur.execute("SET LOCAL app.record_restore = 'on'")
+        cur.execute("INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                    "VALUES (%s, %s, 'Source', 'doc')", tenant)
+        cur.execute("INSERT INTO public.source (org_id, graph_id, node_key, id, url, source_kind, "
+                    "document_kind, genre_concept_id) "
+                    "VALUES (%s, %s, 'doc', 'doc', 'test://doc', 'document', 'report', %s)",
+                    (*tenant, resolve_kind_concept_id("spec", table="document")))
+        cur.execute("UPDATE public.relation SET confidence = 0.75, props = '{\"origin\":\"drill\"}' "
+                    "WHERE org_id = %s AND graph_id = %s AND src_label = 'Source' AND src_key = 'doc' "
+                    "AND rel_type IN ('HAS_KIND', 'HAS_GENRE')", tenant)
+        assert cur.rowcount == 2
+
+    # A source from before type resolution can have no edges and no recorded
+    # provenance. Restore that shape into the fixture just as a prior drill
+    # would, then require it to survive a second round trip unchanged.
+    with armed.conn, armed.conn.cursor() as cur:
+        cur.execute("SET LOCAL app.record_restore = 'on'")
+        cur.execute("INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                    "VALUES (%s, %s, 'Source', 'history')", tenant)
+        cur.execute("INSERT INTO public.source (org_id, graph_id, node_key, id, url, source_kind) "
+                    "VALUES (%s, %s, 'history', 'history', 'test://history', '   ')", tenant)
 
     scratch_conn = psycopg2.connect(scratch)
     scratch_conn.autocommit = True
@@ -1543,7 +1577,7 @@ def drilled(armed, tmp_path_factory):
         workdir=workdir,
         reset_scratch=True,
     )
-    yield Drilled(verdict=verdict, scratch=scratch, psycopg2=psycopg2)
+    yield Drilled(verdict=verdict, scratch=scratch, psycopg2=psycopg2, tenant=tenant)
 
 
 def test_D8_the_artifact_restores_into_a_scratch_record_and_the_falsifier_fires(
@@ -1594,6 +1628,22 @@ def test_D8_the_artifact_restores_into_a_scratch_record_and_the_falsifier_fires(
         f"the drill measured {sorted(verdict['tables'])}, which is not the record's "
         f"table set {sorted(RECORD_TABLES_DECLARED)}"
     )
+
+    # Counts alone cannot detect a reclassified override, a lost provenance
+    # flag or a regenerated edge with a different identity or payload.
+    def assignments(conn):
+        with conn.cursor() as cur:
+            cur.execute("SELECT s.node_key, s.kind_concept_id, s._skos_kind_auto, s.genre_concept_id, "
+                        "s._skos_genre_auto, r.* FROM public.source s LEFT JOIN public.relation r "
+                        "ON (r.org_id, r.graph_id, r.src_label, r.src_key) = "
+                        "(s.org_id, s.graph_id, s.node_label, s.node_key) "
+                        "WHERE s.org_id = %s AND s.graph_id = %s ORDER BY s.node_key, r.id", drilled.tenant)
+            return cur.fetchall()
+
+    with closing(drilled.psycopg2.connect(drilled.scratch)) as scratch:
+        restored = assignments(scratch)
+        assert restored == assignments(armed.conn)
+        assert [row[1:5] for row in restored if row[0] == "history"] == [(None, None, None, None)]
 
     # ── the falsifier: the same counting step, on a copy that lost a table ──
     source_counts = rb.record_row_counts(armed.dsn)
@@ -1681,8 +1731,37 @@ def test_D9_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(arm
             (org_b, graph_b, f"p-{tag}", f"p-{tag}", "tenant B's claim"),
         )
 
+    insert_binding = (
+        "INSERT INTO public.source_edit_binding (org_id, graph_id, edit_key, digest, owner_id) "
+        "VALUES (%s, %s, %s, %s, %s)"
+    )
+    with armed.conn.cursor() as cur:
+        # The binding contains private replay metadata. Only the scoped
+        # writer receives access, and it cannot replace a recorded decision.
+        cur.execute(
+            "SELECT relrowsecurity, relforcerowsecurity, "
+            "has_table_privilege('tortoise_record_app', oid, 'UPDATE, DELETE, TRUNCATE') "
+            "FROM pg_class WHERE oid='public.source_edit_binding'::regclass"
+        )
+        assert cur.fetchone() == (True, True, False)
+        cur.execute(
+            "SELECT grantee FROM information_schema.table_privileges "
+            "WHERE table_schema='public' AND table_name='source_edit_binding' "
+            "AND grantee IN ('PUBLIC','anon','authenticated','service_role')"
+        )
+        assert cur.fetchall() == []
+        cur.execute(insert_binding, (org_b, graph_b, tag, tag, "foreign"))
+
     conn = _app_conn(armed.dsn)
     try:
+        cur = rp.scope_connection(conn, org_a)
+        cur.execute(insert_binding, (*armed.tenant, tag, tag, "own"))
+        cur.execute("SELECT owner_id FROM public.source_edit_binding WHERE edit_key=%s", (tag,))
+        assert cur.fetchall() == [("own",)]
+        with pytest.raises(Exception) as refused:
+            cur.execute(insert_binding, (org_b, graph_b, tag + "-new", tag, "wrong"))
+        assert getattr(refused.value, "pgcode", None) == "42501"
+        conn.rollback()
         cur = rp.scope_connection(conn, org_a)
         cur.execute("SELECT count(*) FROM public.point WHERE org_id=%s", (org_b,))
         assert int(cur.fetchone()[0]) == 0, (

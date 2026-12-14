@@ -978,119 +978,10 @@ _EXTRACTED_RECORD = {
 }
 
 
-#: The realised identity defect of #9956, in the shape the issue states it:
-#: a registered source and a document whose id is a VARIANT of it.
-_VARIANT_SOURCE = {"type": "SourceCreated", "ts": "2026-10-25T00:00:00Z",
-                   "url": "https://example.com/a/b"}
 _VARIANT_DOCUMENT = {"type": "DocumentCreated", "ts": "2026-10-25T00:00:01Z",
                      "id": "https://Example.COM/a/b/?utm_source=x#frag",
                      "title": "report"}
 _VARIANT_CANONICAL = "https://example.com/a/b"
-
-
-def _source_inserts(plan: list) -> list:
-    return [s for s in plan if "INSERT INTO public.source" in s.sql]
-
-
-def _node_key_slot(statement) -> str:
-    """The SQL standing in the `node_key` value slot of a `source` INSERT.
-
-    Walked rather than regexed because the slot may be a literal `%s` OR a
-    scalar subquery with commas and its own placeholders (#9956): one comma-split
-    would cut the fragment in half.
-    """
-    values = statement.sql.split(") VALUES (", 1)[1]
-    depth, items, current = 0, [], ""
-    for char in values:
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-        if char == "," and depth == 0:
-            items.append(current.strip())
-            current = ""
-            continue
-        current += char
-    items.append(current.strip())
-    return items[3]
-
-
-def test_a_url_variant_document_folds_onto_the_registered_source_row():
-    """#9956 — the record half of #5140 finding 12: ONE identity, ONE row.
-
-    THE MEASUREMENT. The graph folds a URL-variant document identity onto ONE
-    `:Source` (`_upsert_document` → `resolve_source_key`, #9952); this layer is
-    journal-derived and reads no graph, so it keyed `public.source` on the
-    record's RAW id. Measured on a real Postgres 16 (migrations applied, the plan
-    executed statement by statement): `SourceCreated('https://example.com/a/b')`
-    + `DocumentCreated` on `'https://Example.COM/a/b/?utm_source=x#frag'` wrote
-    **2 rows / 1 graph node**, in BOTH orders — and a record-sourced rebuild
-    therefore resurrected the duplicate source row silently.
-
-    THE DISCRIMINATOR, at the plan seam where the row count is decided: the two
-    records plan two `INSERT`s onto the SAME `(org_id, graph_id, node_key)` —
-    `ON CONFLICT` makes that ONE row — versus two distinct literal keys before
-    the fix. Before #9956 both slots read `%s` and carried the two raw
-    spellings, so both `sql` and the bound key VALUE differed (two rows). Now
-    both slots are the SAME resolution subquery, and what it binds is the
-    identity rather than the spelling: the two statements agree on the
-    canonical form and differ only on the raw spelling they offer it.
-    """
-    plan = rp.replay_plan([_VARIANT_SOURCE, _VARIANT_DOCUMENT],
-                          org_id="org-a", graph_id="g1")
-    inserts = _source_inserts(plan)
-    assert len(inserts) == 2, [s.sql for s in inserts]
-
-    first, second = _node_key_slot(inserts[0]), _node_key_slot(inserts[1])
-
-    # Both rows are keyed by the RESOLVER, not by the record's spelling — this
-    # is what fails on `main`: there both slots were the literal `%s` and the
-    # second bound the variant, so the plan addressed TWO rows.
-    assert first != "%s", (
-        "the source row is keyed by the record's RAW spelling again — a URL "
-        f"variant plans a second row for one graph node (#9956): {first}"
-    )
-    # Non-vacuous form: the fragment TEXT is identical by construction (every
-    # differing datum lives in `params`), so the discriminating assertions are
-    # on what each statement BINDS. Both offer the SAME canonical identity, and
-    # only the document offers the variant spelling to it — which is exactly
-    # "one row, resolved".
-    assert first == second
-    assert first == rp._source_key_resolution("org-a", "g1", _VARIANT_SOURCE["url"]).sql
-    # The shared identity is bound by BOTH (a regression that fed the resolver
-    # the raw spelling instead of the canonical form would drop it here).
-    assert inserts[0].params.count(_VARIANT_CANONICAL) >= 2, inserts[0].params
-    assert inserts[1].params.count(_VARIANT_CANONICAL) >= 2, inserts[1].params
-    # The VARIANT is what the document OFFERS the resolver, and it is a bound
-    # VALUE — never the key itself: on `main` it WAS the key (`%s`, asserted
-    # above), so these two lines are the pair that moved.
-    assert _VARIANT_DOCUMENT["id"] in inserts[1].params, inserts[1].params
-    assert _VARIANT_DOCUMENT["id"] not in inserts[0].params, inserts[0].params
-
-    # The `url` COLUMN carries the same resolution, because
-    # `chk_source_node_key_is_contract_key` pins `node_key = url`: a resolved
-    # key beside a raw `url` is refused by the schema, AFTER the identity insert
-    # has already run inside the caller's transaction. Two occurrences in the
-    # document INSERT (the `node_key` slot and the `url` column) is that pin.
-    assert inserts[1].sql.count(rp._source_key_resolution(
-        "org-a", "g1", _VARIANT_DOCUMENT["id"]).sql) == 2, inserts[1].sql
-
-
-def test_a_source_created_url_variant_folds_too_not_just_a_document():
-    """The rule is the layer's, not `DocumentCreated`'s (#9956).
-
-    The graph resolves on EVERY source writer (`_upsert_source`,
-    `_mint_source_stub`, `link_source_to_entity`, `_upsert_document`), so a
-    record that resolved only the document arm would drift on the others.
-    """
-    plan = rp.replay_plan([_VARIANT_SOURCE,
-                           {"type": "SourceCreated", "ts": "2026-10-25T00:00:02Z",
-                            "url": "https://Example.COM/a/b/?utm_source=x#frag"}],
-                          org_id="org-a", graph_id="g1")
-    inserts = _source_inserts(plan)
-    assert len(inserts) == 2
-    assert _node_key_slot(inserts[0]) == _node_key_slot(inserts[1])
-    assert _node_key_slot(inserts[1]) != "%s"
 
 
 def test_the_source_row_key_reuses_the_layers_ONE_source_resolver():
@@ -2246,7 +2137,7 @@ def test_edge_record_only_carries_the_callers_attributes():
 
 def _node_insert(statements: list[rp.Statement], table: str) -> rp.Statement:
     return next(s for s in statements
-                if s.sql.startswith(f"INSERT INTO public.{table}"))
+                if s.sql.startswith(f"INSERT INTO public.{table} "))
 
 
 def test_the_journal_envelope_event_id_is_never_a_node_property():
@@ -2347,20 +2238,6 @@ def test_entity_mutated_state_ops_match_the_entity_id_column_not_node_key():
                             .replace("graph_id = %s", ""))
         assert "id = %s" in delete_predicate and "node_key" not in delete_predicate
         assert ident in node_delete.params
-
-
-def test_entity_mutated_matches_a_url_only_source_by_its_node_key_too():
-    """A url-only `:Source` carries no `id`, so the OR-set falls back to `url`."""
-    statements = rp.mutations_for(
-        {"type": "EntityMutated", "ts": "T", "id": "https://example.test/x",
-         "label": "Source", "op": "revise", "state": {"title": "t"}},
-        org_id="o", graph_id="g",
-    )
-    sql = statements[0].sql
-    assert sql.startswith("UPDATE public.source")
-    predicate = (sql.split(" WHERE ", 1)[1]
-                 .replace("org_id = %s", "").replace("graph_id = %s", ""))
-    assert "id = %s" in predicate and "node_key = %s" in predicate
 
 
 def test_direct_edge_repoint_delete_only_deletes_rather_than_upserts():

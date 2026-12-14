@@ -55,7 +55,10 @@ session Source onto a corpus-indexed one.
 from __future__ import annotations
 
 import hashlib
+import json
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 __all__ = [
@@ -217,6 +220,37 @@ class SourceIdentity:
         return self.raw_url[:scheme_sep].lower() in _NETWORK_SCHEMES
 
 
+def source_edit_digest(event: Mapping[str, object]) -> str:
+    """Identify an unnumbered Source edit across JSONL and record replay.
+
+    A journal row preserves the capture instant but omits the envelope's
+    event_id. Normalize the instant before hashing. For undated legacy input,
+    use the event ID when available. Otherwise indistinguishable anonymous
+    deliveries of the same operation are retries. Never trust a payload seq.
+    """
+    capture = event.get("ts")
+    if isinstance(capture, str) and capture:
+        try:
+            instant = datetime.fromisoformat(capture)
+        except ValueError:
+            stamp = hashlib.sha256(capture.encode(errors="surrogatepass")).hexdigest()
+        else:
+            if instant.tzinfo is not None:
+                instant = instant.astimezone(UTC).replace(tzinfo=None)
+            stamp = instant.isoformat(timespec="microseconds")
+    else:
+        stamp = hashlib.sha256(str(event.get("event_id") or "").encode(errors="surrogatepass")).hexdigest()
+    payload = {k: v for k, v in event.items()
+               if k not in {"ts", "seq", "event_id", "initiated_by", "projection_version"}}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest() + ":" + stamp
+
+
+def source_registration_key(event: Mapping[str, object]) -> str:
+    """Each registration adopts once, even if its URL or owner later changes."""
+    return "registration:" + source_edit_digest(event)
+
+
 def deterministic_source_id(url: str) -> str:
     """The DETERMINISTIC canonical id for ``url`` -- ``src_<sha256(canon)[:16]>``.
 
@@ -300,7 +334,7 @@ class SourceKey:
     alias: str = ""
 
 
-def resolve_source(g, url: str) -> SourceKey:
+def resolve_source(g, url: str, *, canonical_only: bool = False) -> SourceKey:
     """S0b: the canonical ``(id, url, alias)`` of the :Source ``url`` identifies.
 
     This is the public door: :func:`_resolve_source` is the resolution, and this
@@ -308,7 +342,7 @@ def resolve_source(g, url: str) -> SourceKey:
     is not an alias (see :attr:`SourceKey.alias`), so a caller that names a node
     by its canonical ``id`` does not get that id recorded as a url spelling.
     """
-    return _with_alias(_resolve_source(g, url), url)
+    return _with_alias(_resolve_source(g, url, canonical_only=canonical_only), url)
 
 
 def _with_alias(key: SourceKey, raw: str) -> SourceKey:
@@ -323,7 +357,7 @@ def _with_alias(key: SourceKey, raw: str) -> SourceKey:
     return SourceKey(id=key.id, url=key.url, exists=key.exists, alias=alias)
 
 
-def _resolve_source(g, url: str) -> SourceKey:
+def _resolve_source(g, url: str, *, canonical_only: bool = False) -> SourceKey:
     """The resolution itself — the canonical ``(id, url)`` of the :Source that
     ``url`` identifies, adopting/healing the node on the way.
 
@@ -377,6 +411,10 @@ def _resolve_source(g, url: str) -> SourceKey:
             return SourceKey(id=found_id, url=found_url, exists=True)
         healed = _heal_source_id(g, found_url)
         return SourceKey(id=healed or derived, url=found_url, exists=True)
+    if canonical_only:
+        # A registered owner survives in recovery metadata. On a cache
+        # miss, leave the unregistered URL alone for the caller to rehydrate.
+        return SourceKey(id=derived, url=url)
     for candidate in ([url, canonical] if canonical != url else [url]):
         # Section 17.1 LANE (#9206): DERIVED-RECOMPUTE, DECLARED. This is a write
         # at the projection's write handle, and it appends NO record -- because
@@ -402,7 +440,11 @@ def _resolve_source(g, url: str) -> SourceKey:
                 # here, which gave one identity TWO ids depending on whether its
                 # `canonicalUrl` happened to be set — and live ≠ replay for the
                 # pre-canonical population (measured).
-                "    s.id = coalesce(s.id, $u)",
+                "    s.id = coalesce(s.id, $u) "
+                # Keep an existing recovery record in sync with adoption. A
+                # later eviction must not reopen the choice of URL owner.
+                "WITH s MATCH (p:Meta {key:'skos:Source:' + s.id}) "
+                "WHERE p.sourceUrl = s.url SET p.sourceCanonicalUrl = $cu",
                 params={"u": candidate, "cu": canonical},
             )
     rows = g.query(
