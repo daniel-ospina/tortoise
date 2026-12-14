@@ -1263,7 +1263,7 @@ def test_marker_submit_failure_does_not_misreport_parked_terminal(
             return dict(ha._CAPTURE_SESSIONS), ha._CAPTURE_IN_FLIGHT
 
     try:
-        with caplog.at_level("ERROR", logger="tortoise.hosted_api"):
+        with caplog.at_level("WARNING", logger="tortoise.hosted_api"):
             left, inflight = asyncio.run(_run())
     finally:
         release.set()
