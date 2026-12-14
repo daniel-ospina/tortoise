@@ -52951,7 +52951,7 @@ class TortoiseSDK:
             classify_query, degradation_chain, rrf_fusion,
             annotate_ep_batch, get_relationships_bounded,
             fetch_point_epistemic_state, fallback_tfidf,
-            SearchResult, SearchScores,
+            EpBreakdown, EpEvidence, SearchResult, SearchScores,
             search_provenance_enabled,
             subject_binding_available, SUBJECT_BINDING_UNAVAILABLE,
             RELATIONSHIPS_UNAVAILABLE,
@@ -54653,8 +54653,9 @@ class TortoiseSDK:
             return allowed
 
         point_filter_failed = False
-        # Short pages still need an eligible count when a caller requests
-        # completeness. Hydration alone would drop closed Points too late.
+        # A short unfiltered read may skip the prefilter. Only a successful
+        # lookup can establish which resident IDs need no further checks.
+        resident: set[str] = set()
         if (_record_points and result_ids
                 and (expanded_kinds or exclude_turn_echo_session or claim_class is not None
                      or exclude_status or len(result_ids) > limit or _truncation_out is not None)):
@@ -55399,7 +55400,6 @@ class TortoiseSDK:
         # trace, not the result dict, is the evidence. A leg emptied by the #4028
         # relevance floor is likewise an answer (it recorded `degraded=False`),
         # so it never enters here.
-        _trunc["candidates"] = len(result_ids)
         # A read is INCOMPLETE even when nothing was cut from the visible set, in
         # two cases — both of them "matches this read never saw, reachable by no
         # follow-up call":
@@ -55409,48 +55409,22 @@ class TortoiseSDK:
         #     saturated window into COMPLETE;
         #   * an asked leg never answered (``_lost_legs``, folded above).
         _trunc["incomplete"] |= bool(_leg_peak >= str_limit or _lost_legs)
-        if point_filter_failed:
-            # A failed filter leaves ineligible IDs in the ranked pool.
-            # Keep the bounded pool for the batch read so an otherwise
-            # valid runner-up can still fill the page.
-            if status_trace is not None:
-                status_trace.append(_trace_entry(
-                    "point_filters", ran=False, degraded=True, reason="query_failed", count=0))
-        else:
-            result_ids = result_ids[:limit]
+        if point_filter_failed and status_trace is not None:
+            status_trace.append(_trace_entry(
+                "point_filters", ran=False, degraded=True, reason="query_failed", count=0))
 
-        # 6. EP annotation (Point only)
-        # #10893: the decoration read is the FIRST of the two graph round trips
-        # on this path (step 7's batch content fetch is the second), and the one
-        # a breach never used to be able to name. #13294: it is also the FIRST
-        # and the SECOND of the two stages those reads are charged to — the
-        # annotation to ``ep_annotation``, everything after it to ``retrieval``.
-        _mark_read_stage(STAGE_EP_ANNOTATION)
-        ep_breakdowns = annotate_ep_batch(graph, result_ids) if entity_type == "point" else {}
-        if (entity_type == "point" and min_confidence > 0.0
-                and any(pid not in ep_breakdowns for pid in result_ids)):
-            # #16199: successful reads include an explicit absent state even
-            # for cold IDs. A missing entry means the evidence read failed.
-            _trunc["incomplete"] = True
-            if status_trace is not None:
-                status_trace.append(_trace_entry(
-                    "ep_annotation", ran=False, degraded=True, reason="query_failed", count=0))
-        # #13294: ``ep_annotation`` is the ANNOTATION READ and nothing else, so it
-        # closes the moment that read returns. Step 7's batch content fetch below
-        # and its epistemic-state read are graph round trips on the SAME path, and
-        # they reopen ``retrieval`` — the stage documented as "all three legs PLUS
-        # whatever the graph answers" (``read_stages.py``) — which ``ordering``
-        # then closes at step 9. Leaving ``ep_annotation`` open across them
-        # published the DOMINANT graph read of a search as "the annotation took
-        # 12 s" with ``retrieval`` closed and healthy: the inference the
-        # instrument exists to remove, in the shape ``fusion`` had before #10893
-        # F1. The two stages that sit between a sub-read and a later graph read
-        # obey ONE rule, and it is written on ``STAGE_ORDERING``.
-        _mark_read_stage(STAGE_RETRIEVAL)
+        def ranked_page(ids: list[str]) -> list[str]:
+            _trunc["candidates"] = len(ids)
+            return ids[:limit]
 
-        # 7. Fetch entity content in BATCH (not N+1)
+        # Record-backed Points need the bounded ranked pool until we
+        # reconcile current residents with record-only candidates.
+        if not _record_points:
+            result_ids = ranked_page(result_ids)
+
+        # 6. Fetch entity content in BATCH (not N+1)
         entity_data: dict[str, dict] = {}
-        filtered_residents: set[str] = set()
+        point_snapshots: dict[str, tuple] = {}
         check_hydrated_class = bool(_record_points and _claim_class_applies)
         # #13103: a FAILED batch fetch is not a fault-in — see the `except` below.
         _graph_fetch_failed = False
@@ -55537,18 +55511,53 @@ class TortoiseSDK:
                                    if _record_points else "")
                 if check_hydrated_class:
                     _lifecycle_cols += ", n.claimClass"
-                rows = _gq(
-                    "MATCH (n:Point) WHERE n.id IN $ids "
-                    "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(n) "
-                    "RETURN " + point_columns(
-                        "n.id, n.content, n.pointKind, "
-                        "coalesce(n.has_answer, false), n.sessionId, "
-                        "n.session_id, sess.id" + _prov_cols
-                        + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
-                        + _lifecycle_cols),
-                    params={"ids": result_ids},
-                ).result_set
-                rows = point_rows(rows)
+
+                def fetch_points(ids):
+                    rows = _gq(
+                        "MATCH (n:Point) WHERE n.id IN $ids "
+                        "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(n) "
+                        "RETURN " + point_columns(
+                            "n.id, n.content, n.pointKind, "
+                            "coalesce(n.has_answer, false), n.sessionId, "
+                            "n.session_id, sess.id" + _prov_cols
+                            + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
+                            + _lifecycle_cols + ", [id(n), n.status, n.outdated, n.isClosed, "
+                            "n.pipelineSlot, n.claimClass]"),
+                        params={"ids": ids},
+                    ).result_set
+                    return point_rows(rows)
+
+                def eligible_batch(ids):
+                    # Match all filters on one physical row. A rejected
+                    # sibling proves residency but cannot supply the hit.
+                    batch = fetch_points(ids)
+                    seen = {row[0] for row in batch}
+                    eligible = set(eligible_cold_points([pid for pid in ids if pid not in seen]))
+                    matched = []
+                    for row in batch:
+                        status, outdated, closed, slot = row[_prov_q + 4:_prov_q + 8]
+                        terminal = is_terminal_status(status, outdated, is_closed=closed, stage_slot=slot)
+                        marker = row[_prov_q + 8] if check_hydrated_class else None
+                        if eligible_point(row[0], row[2], terminal, status, marker, row[1]):
+                            eligible.add(row[0])
+                            matched.append(row)
+                    return matched, eligible
+
+                if _record_points:
+                    # Recheck cold IDs for refills, even below the cut for
+                    # totals. A successful prefilter already checked the hot
+                    # tail. Fetch its bodies only if the page lost a hit.
+                    deferred = set(result_ids[limit:]) & resident if not point_filter_failed else set()
+                    rows, eligible = eligible_batch([pid for pid in result_ids if pid not in deferred])
+                    if deferred and any(pid not in eligible for pid in result_ids[:limit]):
+                        extra, deferred = eligible_batch([pid for pid in result_ids if pid in deferred])
+                        rows.extend(extra)
+                    eligible |= deferred
+                    result_ids = ranked_page([pid for pid in result_ids if pid in eligible])
+                    page = set(result_ids)
+                    rows = [row for row in rows if row[0] in page]
+                else:
+                    rows = fetch_points(result_ids)
                 # A Point contained by MORE THAN ONE :Session yields one row
                 # per Session and the engine's row order is unspecified, so
                 # the edge ids are collected and a deterministic minimum is
@@ -55559,20 +55568,14 @@ class TortoiseSDK:
                 edge_sids: dict[str, list[str]] = {}
                 for row in rows:
                     pid = row[0]
+                    if isinstance(row[-1], list):
+                        point_snapshots[pid] = (row[-1], row[1], row[2])
                     if _record_points:
-                        # Match and hydrate one physical row. Siblings can
-                        # share an ID while only one of them has ended.
                         status, outdated, closed, slot = row[_prov_q + 4:_prov_q + 8]
-                        terminal = is_terminal_status(status, outdated, is_closed=closed, stage_slot=slot)
-                        marker = row[_prov_q + 8] if check_hydrated_class else None
-                        if not eligible_point(pid, row[2], terminal, status, marker, row[1]):
-                            # A rejected resident is not a cache miss.
-                            filtered_residents.add(pid)
-                            continue
                         if check_hydrated_class:
-                            # A refill may have occurred since classes_for_ids.
-                            # Annotate the row that actually supplied the hit.
-                            claim_classes[pid] = frozenset({_claim_class.normalize(marker)})
+                            # Annotate the row that supplied the hit, even
+                            # when it arrived after classes_for_ids.
+                            claim_classes[pid] = frozenset({_claim_class.normalize(row[_prov_q + 8])})
                     entity_data[pid] = {
                         "content": row[1],
                         "kind": row[2],
@@ -55815,20 +55818,19 @@ class TortoiseSDK:
                     }
         except Exception:
             _logger.warning("Batch content fetch failed — returning results with minimal metadata")
-            for pid in result_ids:
-                entity_data[pid] = {"content": "", "kind": ""}
-            # ⛔ A FAILED GRAPH FETCH IS NOT A FAULT-IN (#13103). Every id is now
-            # present with empty content, so the fault-in below would find nothing
-            # missing — which is the correct outcome, and it is *why* this flag
-            # exists: without it a future refactor that keyed the fault-in on
-            # "content is empty" would relabel a whole degraded page as served
-            # from the record. Nothing was served from the record here.
+            # A failed graph read cannot authorize a record fault-in.
             _graph_fetch_failed = True
-            if _record_points and status_trace is not None:
-                status_trace.append(_trace_entry(
-                    "point_content", ran=False, degraded=True, reason="query_failed", count=0))
+            if _record_points:
+                _trunc["incomplete"] = True
+                result_ids = []
+                if status_trace is not None:
+                    status_trace.append(_trace_entry(
+                        "point_content", ran=False, degraded=True, reason="query_failed", count=0))
+            else:
+                for pid in result_ids:
+                    entity_data[pid] = {"content": "", "kind": ""}
 
-        # 7.2. THE FAULT-IN (#13103) — hits the window demoted, read back from the
+        # 7. THE FAULT-IN (#13103) — hits the window demoted, read back from the
         #      RECORD. `SEARCH-ARCHITECTURE.md` §9.1: a `db.idx.fulltext` index
         #      covers the nodes the GRAPH holds, so a demoted node is unfindable by
         #      search and the index "cannot mint an id for a node it does not
@@ -55840,11 +55842,8 @@ class TortoiseSDK:
         #      is empty is `#5090`'s Q2 defect at the answer surface — "we served
         #      this" and "we cannot see this" must not share a wire shape.
         if not _graph_fetch_failed:
-            _missing = [pid for pid in result_ids
-                        if pid not in entity_data and pid not in filtered_residents]
+            _missing = [pid for pid in result_ids if pid not in entity_data]
             if _missing:
-                if _record_points:
-                    _missing = eligible_cold_points(_missing)
                 # `|=` rather than `.update(`: the union keeps this a plain dict
                 # merge at the call site (`_fault_in_missing` returns a mapping),
                 # and `update` is one of the retired-name receivers the SDK sweep
@@ -55854,6 +55853,27 @@ class TortoiseSDK:
                     self, entity_type, _missing,
                     point_props=_point_props if _record_points else None)
 
+        # Confidence is a page filter. Annotate only the selected IDs and
+        # never promote a runner-up when a selected hit misses the floor.
+        _mark_read_stage(STAGE_EP_ANNOTATION)
+        ep_breakdowns = (annotate_ep_batch(graph, result_ids, snapshots=point_snapshots)
+                         if entity_type == "point" else {})
+        # A refill after hydration is a different snapshot. Never use its
+        # evidence for the record body. Keep failed reads missing so a
+        # positive floor still reports degraded results.
+        for pid in ep_breakdowns:
+            if entity_data.get(pid, {}).get("residency") == "faulted-in":
+                ep_breakdowns[pid] = EpBreakdown(evidence=EpEvidence())
+        if (entity_type == "point" and min_confidence > 0.0
+                and any(pid not in ep_breakdowns for pid in result_ids)):
+            # #16199: successful reads include an explicit absent state even
+            # for cold IDs. A missing entry means the evidence read failed.
+            _trunc["incomplete"] = True
+            if status_trace is not None:
+                status_trace.append(_trace_entry(
+                    "ep_annotation", ran=False, degraded=True, reason="query_failed", count=0))
+        _mark_read_stage(STAGE_RETRIEVAL)
+
         # 7.5. Fetch relationships for result Points (Point only) — bounded,
         #      state-centric decoration (#1353 D2/D3/D4; D12 keeps the shared
         #      unbounded get_relationships for topic_summarization).
@@ -55862,7 +55882,9 @@ class TortoiseSDK:
         #      it BEFORE building hits: the all-empty seed is then LABELLED below
         #      rather than read as "no relationships". ``getattr`` so a plain
         #      dict from a stand-in still degrades to "no failure recorded".
-        point_relationships = get_relationships_bounded(graph, result_ids) if entity_type == "point" else {}
+        resident_ids = [pid for pid in result_ids
+                        if entity_data.get(pid, {}).get("residency") != "faulted-in"]
+        point_relationships = get_relationships_bounded(graph, resident_ids) if entity_type == "point" else {}
         decoration_failed = bool(getattr(point_relationships, "decoration_error", ""))
         relationships_unavailable = (
             f"{RELATIONSHIPS_UNAVAILABLE}; cause: "
@@ -55885,7 +55907,7 @@ class TortoiseSDK:
         if entity_type == "point" and _valid_time_state is not None:
             point_state = _valid_time_state
         elif entity_type == "point":
-            point_state = fetch_point_epistemic_state(graph, result_ids)
+            point_state = fetch_point_epistemic_state(graph, resident_ids)
             # #8487 review round 5 (P3): the impairment step 5e no longer
             # claims lives HERE. ``fetch_point_epistemic_state`` swallows its
             # failure and returns ``{}``, and every id on this page came from a
@@ -55896,10 +55918,8 @@ class TortoiseSDK:
             # not a degradation), the honest home for "the decoration did not
             # run" is this read, where ``degraded`` means exactly that.
             # A successful record fault-in expects no graph decoration.
-            if (status_trace is not None and result_ids
-                    and any(entity_data.get(pid, {}).get("residency") != "faulted-in"
-                            for pid in result_ids)
-                    and not any(pid in point_state for pid in result_ids)):
+            if (status_trace is not None and resident_ids
+                    and not any(pid in point_state for pid in resident_ids)):
                 status_trace.append(_trace_entry(
                     "epistemic_state", ran=False, degraded=True,
                     reason="state_read_failed", count=0))
@@ -55908,13 +55928,8 @@ class TortoiseSDK:
 
         # 8. Build SearchResult objects, filter, and order
         results = []
-        eligible_count = 0
         for pid in result_ids:
             pt = entity_data.get(pid)
-            if _record_points and _graph_fetch_failed:
-                # Cold lookup accounts for its own unresolved IDs above.
-                _trunc["incomplete"] = True
-                continue
             if not pt:
                 continue
             content, pt_kind = pt["content"], pt["kind"]
@@ -55936,12 +55951,6 @@ class TortoiseSDK:
                                            or pt.get("status") in exclude_status):
                         continue
                     if turn_echo(pid, pt_kind, content):
-                        continue
-                if point_filter_failed:
-                    eligible_count += 1
-                    # Match the healthy page cut before min_confidence.
-                    # Keep counting later matches for total_available.
-                    if eligible_count > limit:
                         continue
             ep = ep_breakdowns.get(pid) if entity_type == "point" else None
             # #125 capture metadata (document entity_type)
@@ -56105,9 +56114,6 @@ class TortoiseSDK:
             )
             results.append(result)
 
-        if point_filter_failed:
-            _trunc["candidates"] = eligible_count
-
         # The fused pool can reach the window even when no leg filled it.
         # Use the eligible count from whichever filter path completed.
         _trunc["exact"] = (
@@ -56142,16 +56148,18 @@ class TortoiseSDK:
             # persisted EP confidence + operator connectivity + recency decay.
             # Requires the caller to allow a large enough candidate pool (limit
             # here is the pool size; final length is capped below).
-            from .ranking import GraphRanker
+            from .ranking import GraphRanker, _point_signal_scope, _SignalBatch
             ranker = graph_ranker or GraphRanker(proj)
             dicts = [r.to_dict() for r in results]
             # W4-b (#2102): thread the query for the contested-relevance boost
             # ONLY when the caller opted into W4 enrichment — w4_enrich=False
             # suppresses the why-layer keys AND the boost together (order and
             # keys must never disagree).
-            ranked = ranker.rerank(
-                dicts, entity_type=entity_type,
-                query=(query if w4_enrich else None))[:limit]
+            with _point_signal_scope(proj, (r.id for r in results),
+                                     point_snapshots if entity_type == "point" else None) as binding:
+                ranked = ranker.rerank(
+                    _SignalBatch(dicts, binding), entity_type=entity_type,
+                    query=(query if w4_enrich else None))[:limit]
             # W4 (#2101): additive why-layer enrichment (flag-gated) — search
             # surface; recall_state's pool and the ask lane inherit it through
             # their own calls. Zero-LLM, bounded reads, fail-open (items
@@ -56204,10 +56212,14 @@ class TortoiseSDK:
             # never disagree (notably for prior-only claims: an auto-baselined
             # decide part with no EP flush has no n.confidence but a persisted
             # 0.75 prior — the pre-fix read ranked it as unmeasured 0.5).
-            from .ranking import GraphRanker
+            from .ranking import GraphRanker, _point_signal_scope, _SignalBatch
             ranker = graph_ranker or GraphRanker(proj)
-            read = ranker._fetch_signals([r.id for r in results], entity_type)
-            signals = read or {}
+            # A custom reader can return a superset. Keep record-only Points
+            # out of both the request and the scores used for ordering and labels.
+            ids = [r.id for r in results if entity_type != "point" or r.residency != "faulted-in"]
+            with _point_signal_scope(proj, ids, point_snapshots if entity_type == "point" else None) as binding:
+                read = ranker._fetch_signals(_SignalBatch(ids, binding), entity_type) if ids else {}
+            signals = {pid: sig for pid, sig in (read or {}).items() if pid in binding.ids}
 
             def _confidence_key(r):
                 """#11702: a row with NO belief has no position on this axis.
@@ -56234,7 +56246,7 @@ class TortoiseSDK:
             # coalesce's FIRST choice) and is labelled `consulted`; see
             # test_the_mirror_counts_only_where_the_read_consults_it.
             answered = frozenset(
-                pid for pid, sig in (read or {}).items() if sig.get("has_prior"))
+                pid for pid, sig in signals.items() if sig.get("has_prior"))
             belief_consulted = bool(answered)
         # Default: RRF relevance order (already in fused order) — with TWO
         # exceptions, and neither is cosmetic. (1) when the #12297 rerank is ON

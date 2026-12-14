@@ -6908,7 +6908,8 @@ def _beta_mean(alpha: float, beta: float) -> float:
     return alpha / s if s > 0 else 0.5
 
 
-def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
+def annotate_ep_batch(graph, point_ids: list[str], *,
+                      snapshots: dict[str, tuple] | None = None) -> dict[str, EpBreakdown]:
     """Fetch EP confidence breakdown for a batch of Point IDs.
 
     #7927 KNOWN DIVERGENCE, deliberate: this read is ``:Point``-anchored (the
@@ -7033,6 +7034,11 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
             # under the len guards that tolerate the pre-#14796 row shape.
             "  coalesce(n.isClosed, false), n.pipelineSlot "
         )
+        if snapshots:
+            # A logical ID can have multiple resident rows. Tie evidence to
+            # the selected node and body, including when a node ID was reused.
+            cypher += (", [id(n), n.status, n.outdated, n.isClosed, n.pipelineSlot, n.claimClass], "
+                       "n.content, n.pointKind")
         rows = graph.query(cypher, params={"ids": point_ids}).result_set
 
         breakdowns: dict[str, EpBreakdown] = {}
@@ -7048,6 +7054,8 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
 
         for row in rows:
             pid, impl, nand, contention = row[0], int(row[1]), int(row[2]), float(row[3])
+            if snapshots and pid in snapshots and tuple(row[17:20]) != snapshots[pid]:
+                continue
             alpha_num, beta_num = _f(row[4]), _f(row[5])
             alpha = alpha_num if alpha_num is not None else 1.0
             beta = beta_num if beta_num is not None else 1.0
@@ -7172,7 +7180,7 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
         # the ABSENT contract: no belief ⇒ confidence_mean None, ep_state
         # 'absent', has_ep False — #11702; this used to report 0.5).
         for pid in point_ids:
-            if pid not in breakdowns:
+            if pid not in breakdowns and not (snapshots and pid in snapshots):
                 breakdowns[pid] = EpBreakdown(
                     confidence_mean=None,
                     ep_state=EP_STATE_ABSENT,

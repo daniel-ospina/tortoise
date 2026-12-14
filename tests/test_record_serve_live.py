@@ -208,6 +208,8 @@ def test_s9_the_record_answers_with_the_cache_destroyed(tenant):
 def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
     """#15546 — exercise the deployed switches through ranking and hydration."""
     import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
     from threading import Event
 
     from tests.test_13989_eviction_arming import _by_node_count, _fold
@@ -276,9 +278,14 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                 {"id": "logentry", "content": "logbook", "sessionId": "bad] tag",
                  "session_id": "SS13"},
                 {"id": "SS14_t9", "content": "compass", "sessionId": 42},
-                {"id": "portside", "content": "portside"},
+                {"id": "portside", "content": "portside tack"},
+                {"id": "middle", "content": "tack"},
+                {"id": "late", "content": "tack"},
+                {"id": "low", "content": "seabreeze seabreeze seabreeze"},
+                {"id": "high", "content": "seabreeze"},
                 {"id": "refilled", "content": "midstream", "claimClass": "derived"},
-                {"id": "starboard", "content": "starboard"},
+                {"id": "fleeting", "content": "sextant"},
+                {"id": "starboard", "content": "starboard tack"},
             ]
             events = [{"type": "PointAdded", "ts": "2026-12-13T00:00:00Z",
                        "id": p["id"], "point": {"pointKind": "claim", "status": "live",
@@ -555,6 +562,7 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         for key, pair in (("portside", [live, retired]), ("starboard", [retired, live])):
             _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
                            "pointKind:'claim', claimClass:r.cls, status:r.status, "
+                           "confidence:CASE WHEN r.ended THEN 0.95 ELSE 0.1 END, "
                            "isClosed:r.ended, outdated:r.ended, pipelineSlot:r.slot})",
                            [{"id": key, **row} for row in pair])
             current = [("current", "live", False, False, "active")]
@@ -567,9 +575,74 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                 ({"include_terminal": True, "exclude_status": ["retracted"]}, current),
             ):
                 hits = sdk._tortoise_fts_query(key, _lexical_only=True, limit=1, **filters)
+                assert [h["ep"]["confidence_mean"] for h in hits] == [
+                    0.95 if item[0] == "withdrawn" else 0.1 for item in expected]
                 assert [(h["content"], h["status"], h.get("outdated", False),
                          h.get("isClosed", False), h.get("pipelineSlot")) for h in hits] == expected, (
                     key, filters, hits)
+            assert first(key, min_confidence=0.7) == []
+            assert first(key, min_confidence=0.7, include_terminal=True,
+                         claim_class="derived") == [key]
+        _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:'tack', "
+                       "pointKind:'claim', status:'live', confidence:0.55})", [{"id": "middle"}])
+        from tortoise.ranking import GraphRanker
+
+        class BeliefBoost(GraphRanker):
+            def graph_boost(self, result, signals):
+                return signals.get("confidence") or 0.0
+
+        class ForwardingRanker:
+            context = None
+
+            def forward(self, method, *args, **kwargs):
+                # A worker may inherit its context on the first request and
+                # reuse it when the next search supplies a different batch.
+                if self.context is None:
+                    self.context = copy_context()
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    return worker.submit(self.context.run, method, *args, **kwargs).result()
+
+            def rerank(self, rows, *, entity_type, query):
+                return self.forward(GraphRanker(proj).rerank, rows, entity_type=entity_type, query=query)
+
+            def _fetch_signals(self, ids, entity_type):
+                # A custom reader may return a cached superset of the requested IDs.
+                assert "late" not in ids
+                signals = self.forward(GraphRanker(proj)._fetch_signals, ids, entity_type)
+                return signals | {"late": {"confidence": 0.99, "has_prior": True}}
+
+        for ranker in (None, BeliefBoost(proj), ForwardingRanker()):
+            ordered = sdk._tortoise_fts_query("tack", _lexical_only=True, limit=4,
+                                              order_by="confidence", graph_ranker=ranker)
+            assert [r["ep"]["confidence_mean"] for r in ordered] == [0.55, 0.1, 0.1, None]
+            assert "informed_order" not in ordered[-1]["ep"]
+            graph_order = sdk._tortoise_fts_query("tack", _lexical_only=True, limit=4,
+                                                  order_by="graph", graph_ranker=ranker)
+            assert {r["id"]: r["graph_ranking"].get("confidence") for r in graph_order} == {
+                "portside": 0.1, "starboard": 0.1, "middle": 0.55, "late": None,
+            }
+        # The displayed scores round to the same value. Sort on persisted
+        # precision even when the separate EP decoration is unavailable.
+        _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.id, "
+                       "pointKind:'claim', status:'live', confidence:r.score})",
+                       [{"id": "low", "score": 0.55001}, {"id": "high", "score": 0.55004}])
+        assert first("seabreeze") == ["low"]
+        with monkeypatch.context() as stalled:
+            def fail_annotation(graph, verb, statement, *args, **kwargs):
+                if "AS impl_count" in statement and "AS nand_count" in statement:
+                    raise TimeoutError("EP annotation unavailable")
+                return dispatch(graph, verb, statement, *args, **kwargs)
+
+            for timeout in (False, True):
+                if timeout:
+                    stalled.setattr(projection, "_dispatch_decided", fail_annotation)
+                ranked = sdk._tortoise_fts_query(
+                    "seabreeze", _lexical_only=True, limit=2, order_by="confidence")
+                assert [r["id"] for r in ranked] == ["high", "low"]
+                if timeout:
+                    assert all("ep" not in r for r in ranked)
+                else:
+                    assert all(r["ep"].get("informed_order") == "consulted" for r in ranked)
         with monkeypatch.context() as stalled:
             content_dispatch = dispatch
 
@@ -641,6 +714,13 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
              "status": "draft", "claimClass": "derived"},
             {"id": "unresolved", "embedding": missing_vec},
         ]
+        # Distinct vector leaders let each read start cold on the same tenant.
+        refills = [
+            {"id": f"refill-{axis}", "content": "ocean", "claimClass": "derived",
+             "embedding": [0.0] * axis + [1.0] + [0.0] * (383 - axis)}
+            for axis in (3, 4, 5, 6, 7, 8)
+        ]
+        vectors.extend(refills)
         with closing(pytest.importorskip("psycopg2").connect(_record_app_dsn())) as conn:
             replay([{"type": "PointAdded", "ts": "2026-12-13T00:02:00Z", "id": p["id"],
                      "point": {"pointKind": "claim", "status": "live", **p}} for p in vectors],
@@ -695,15 +775,80 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                     assert resident_timeout.is_set() == (lookup is fail_resident)
                     assert actual == expected, (term, options, actual)
 
+            # A refill between filtering and hydration can disqualify the
+            # leader. Both the page and its count must reflect that change.
+            def refill_page(vector, size, wanted=None, term="nungwi"):
+                with monkeypatch.context() as race:
+                    race.setitem(embeddings, term, vector["embedding"])
+                    race.setattr(projection, "_dispatch_decided", dispatch)
+                    before = mixed(term, size, claim_class=wanted)
+
+                    def refill(graph, verb, statement, *args, **kwargs):
+                        if "OPTIONAL MATCH (sess:Session)" in statement:
+                            race.setattr(projection, "_dispatch_decided", dispatch)
+                            _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, "
+                                           "content:r.content, pointKind:'claim', status:'live', "
+                                           "isClosed:r.closed, claimClass:r.cls})",
+                                           [{"id": vector["id"], "content": "ocean resident",
+                                             "closed": wanted is None, "cls": "asserted" if wanted else "derived"}])
+                        return dispatch(graph, verb, statement, *args, **kwargs)
+
+                    race.setattr(projection, "_dispatch_decided", refill)
+                    marker, status = {}, {}
+                    rows = sdk._tortoise_fts_query(term, limit=size, claim_class=wanted,
+                                                   _truncation_out=marker, read_status_out=status)
+                    return before, [r["id"] for r in rows], marker, status["status"]
+
             # A newer resident closure overrides an otherwise eligible vector
             # even when only the vector leg uses the record.
             with monkeypatch.context() as graph_text:
                 graph_text.setenv("TORTOISE_RECORD_TEXT_LEG", "0")
                 graph_text.setattr(projection, "_dispatch_decided", dispatch)
-                assert mixed("rigging") == ([("sess_t3", None)], True, 2)
-                _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
-                               "pointKind:'claim', status:'live', isClosed:true})", [vectors[1]])
+                resident_runner = refill_page(vectors[1], 1, term="rigging")
                 assert mixed("rigging") == ([("cap-c", None)], False, None)
+
+            complete = {"truncated": False, "_exact": True}
+            assert [refill_page(refills[0], 1), refill_page(refills[1], 10),
+                    refill_page(refills[2], 1, "derived"), resident_runner] == [
+                (([("refill-3", None)], True, 2), ["cold"], complete, "available"),
+                (([("refill-4", None), ("cold", None)], False, None), ["cold"], complete, "available"),
+                (([("refill-5", "derived")], True, None), ["cold"], {"truncated": False, "_exact": False},
+                 "available"),
+                (([("sess_t3", None)], True, 2), ["cap-c"], complete, "available"),
+            ]
+
+            # A refill after the content read cannot lend a new resident's
+            # confidence to the older record body that actually won the page.
+            def check_late_refill(vector, floor, ranker=None):
+                with monkeypatch.context() as race:
+                    race.setitem(embeddings, "nungwi", vector["embedding"])
+                    refilled = Event()
+
+                    def refill_after_read(graph, verb, statement, *args, **kwargs):
+                        answer = dispatch(graph, verb, statement, *args, **kwargs)
+                        if "OPTIONAL MATCH (sess:Session)" in statement and not refilled.is_set():
+                            refilled.set()
+                            _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, "
+                                           "content:'new resident', pointKind:'claim', status:'live', "
+                                           "isClosed:true, confidence:0.95})", [{"id": vector["id"]}])
+                        return answer
+
+                    race.setattr(projection, "_dispatch_decided", refill_after_read)
+                    status = {}
+                    rows = sdk._tortoise_fts_query("nungwi", limit=1, min_confidence=floor,
+                                                   order_by="graph", graph_ranker=ranker, read_status_out=status)
+                    assert refilled.is_set()
+                    if floor:
+                        assert rows == []
+                        assert status["status"] != "degraded"
+                    else:
+                        assert [(r["id"], r["content"], r["ep"]["ep_state"], r["ep"]["confidence_mean"])
+                                for r in rows] == [(vector["id"], "ocean", "absent", None)]
+                        assert "confidence" not in rows[0]["graph_ranking"]
+
+            check_late_refill(refills[3], 0.0)
+            check_late_refill(refills[4], 0.7)
+            check_late_refill(refills[5], 0.0, ForwardingRanker())
 
             # The record disappears after retrieval. The cached lexical
             # match survives, but the unresolved vector hit keeps the total unknown.
@@ -727,6 +872,30 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
             finally:
                 release.set()
             assert finished.wait(2)
+
+        # Even a graph-only search can fault in a Point evicted after FTS.
+        with monkeypatch.context() as graph_only:
+            graph_only.setenv("TORTOISE_RECORD_TEXT_LEG", "0")
+            _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, "
+                           "content:'sextant', pointKind:'claim', status:'live'})", [{"id": "fleeting"}])
+            assert first("sextant") == ["fleeting"]
+            switched = Event()
+
+            def evict_then_refill(graph, verb, statement, *args, **kwargs):
+                if "OPTIONAL MATCH (sess:Session)" not in statement or switched.is_set():
+                    return dispatch(graph, verb, statement, *args, **kwargs)
+                switched.set()
+                graph_only.setattr(projection, "_dispatch_decided", dispatch)
+                _unwind_create(proj, "UNWIND $rows AS r MATCH (p:Point {id:r.id}) DETACH DELETE p",
+                               [{"id": "fleeting"}])
+                result = dispatch(graph, verb, statement, *args, **kwargs)
+                _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:'new', "
+                               "pointKind:'claim', isClosed:true, confidence:0.95})", [{"id": "fleeting"}])
+                return result
+
+            graph_only.setattr(projection, "_dispatch_decided", evict_then_refill)
+            assert first("sextant", min_confidence=0.7) == []
+            assert switched.is_set()
 
         # Losing the record after ranking must not cost a one-slot page.
         open_record = rs.open_record
