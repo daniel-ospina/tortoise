@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import sqlite3
 import stat
@@ -392,7 +393,9 @@ def test_internal_caches_stripped_and_secrets_redacted_by_default():
         # Internal caches & bookkeeping excluded
         for leaked in (
             "embedding_vec",
-            '"embedding"',
+            # ⛔ `"embedding"` could never match a leak: the emitted key is
+            # `tortoise:embedding` (mutation pass, DEAD row). The bare name can.
+            "embedding",
             "_searchText",
             "internal search text",
             "msg_alpha",
@@ -1711,18 +1714,27 @@ def test_hosted_portable_export_refuses_a_tenant_that_is_not_the_authenticated_o
     )
     conn.commit()
 
+    # ⛔ The coverage gate must PASS here, or its refusal masks the cross-tenant one
+    # and the row stays green with the comparison deleted (mutation pass: DEAD).
     monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
+    monkeypatch.setattr(
+        "tortoise.event_record.require_record_coverage", lambda *a, **k: None
+    )
     monkeypatch.setattr(
         "tortoise.event_record.resolve_tenant_for_proj",
         lambda _proj: ("other-org", "g-custom-2"),
     )
+    # ⛔ Force the RESOLVER branch: with a control-plane answer in hand the code takes
+    # the supplied-id branch, where the tenant is the authenticated org by
+    # construction — and the row then passes with the comparison deleted (measured).
+    monkeypatch.setattr(ha_mod, "_resolve_default_record_graph_id_sync", lambda _org: None)
     monkeypatch.setattr(
         "tortoise.event_record.open_record_for_read", lambda: _PgLikeConn(conn)
     )
     monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
     app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
 
-    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    r = tc.get(f"/v1/graphs/default/export?org_id={ORG_ID}&format=jsonld")
     assert r.status_code == 500, r.text
     assert "another org row" not in r.text
 
@@ -1770,11 +1782,30 @@ def test_record_export_serializes_a_real_postgres_column_type(monkeypatch):
     monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
     snap = export_snapshot_from_record(_PgLikeConn(conn), "org-t", "g-t")
     # The DR arm: canonical JSON over the whole payload, exactly what the CLI writes.
-    from tortoise.export import serialize_export
+    from decimal import Decimal
+
+    from tortoise.export import canonical_json_bytes, serialize_export
 
     raw, _stats = serialize_export(snap, fmt="tortoise")
     assert b"timed claim" in raw
     json.loads(raw.decode("utf-8"))  # strict parse of the artifact bytes
+
+    # ⛔ THE ADAPTER ITSELF, because sqlite stringifies the bound `datetime` on
+    # INSERT — so the round-trip above cannot reach it (mutation pass, DEAD row).
+    # These ARE the record's column types: psycopg2 hands back `datetime`,
+    # `Decimal` and `bytes`, and `json.dumps` raises on every one of them.
+    _dt_dt = _dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=_dt.UTC)
+    adapted = json.loads(
+        canonical_json_bytes(
+            {"t": _dt_dt, "d": _dt.date(2026, 1, 2), "n": Decimal("1.5"), "b": b"xy"}
+        ).decode("utf-8")
+    )
+    assert adapted == {
+        "t": "2026-01-02T03:04:05+00:00",
+        "d": "2026-01-02",
+        "n": "1.5",
+        "b": "eHk=",
+    }
 
 
 def test_non_finite_doubles_never_reach_the_document():
@@ -1795,17 +1826,19 @@ def test_non_finite_doubles_never_reach_the_document():
     dropped before serialization: `len(g) > 0` was satisfied by the two nodes and the
     `math.isfinite` arms never ran. And the assertion
     `not any(str(o).lower() in ("nan", "inf", "-inf") ...)` was not the product's
-    promise — the module's stated behaviour (and the policy it shares with `idx`:
+    promise — the module's stated behaviour (the policy it shares with `idx`:
     "coercion is BEST-EFFORT, never terminal") is that a non-finite value is KEPT as
-    the plain literal it is, untagged. So with the fixture corrected the old test
-    would have gone RED on correct code. Fixed at the promise, not at the literal:
-    the datatype is what is asserted, and the value is asserted to survive.
+    the plain literal it is, untagged. With the fixture corrected the old assertion
+    would have gone RED on correct code.
 
-    The fixture now uses the shape `normalize_snapshot` actually reads, so reverting
+    So the fixture now uses the shape `normalize_snapshot` actually reads, and the
+    assertions are the ones the guard OWES: the non-finite value survives but is
+    untagged in BOTH formats, and a FINITE control on the same predicate survives and
+    IS a typed `xsd:double` (without it, "drop every score" would pass). Reverting
     either `math.isfinite` arm (`export_formats.py:_build_rdf_model` and the JSON-LD
-    `xsd:double` arm) makes this RED. Note `weight` is a FLOAT `inf`: a non-finite
-    FLOAT is stripped before the serializer ever sees it (`_strip_and_redact_value`),
-    which is the other half of the same promise — it is asserted to be ABSENT.
+    `xsd:double` arm) makes this RED. `weight` is a FLOAT `inf`: a non-finite FLOAT is
+    stripped before the serializer sees it (`_strip_and_redact_value`), which is the
+    other half of the same promise — it is asserted to be ABSENT.
     """
     snapshot = {
         "nodes": [
@@ -1818,34 +1851,55 @@ def test_non_finite_doubles_never_reach_the_document():
                 "dst": 2,
                 "type": "INPUT",
                 "props": {"confidence": "nan", "weight": 1e999},
-            }
+            },
+            {
+                # A FINITE control on the same predicate: the guards must keep this,
+                # or "drop everything" would pass the assertions below.
+                "src": 2,
+                "dst": 1,
+                "type": "INPUT",
+                "props": {"confidence": 0.75},
+            },
         ],
     }
+    confidence = rdflib.URIRef(TORTOISE_NS + "confidence")
+    weight = rdflib.URIRef(TORTOISE_NS + "weight")
+
     jld_text = serialize_jsonld(snapshot)
     json.loads(jld_text)  # a strict-JSON consumer must accept the document
     # A bare token is what breaks every non-Python parser; `"nan"` (a string) is fine.
     assert "NaN" not in jld_text
     assert "Infinity" not in jld_text
 
-    confidence = rdflib.URIRef(TORTOISE_NS + "confidence")
-    weight = rdflib.URIRef(TORTOISE_NS + "weight")
-
     g_jld = rdflib.Graph().parse(data=jld_text, format="json-ld")
     jld_conf = list(g_jld.objects(None, confidence))
-    # The value survives — it is not silently dropped …
-    assert [str(o) for o in jld_conf] == ["nan"], jld_conf
+    # The non-finite value SURVIVES — it is not silently dropped …
+    nonfin = [o for o in jld_conf if str(o) == "nan"]
+    assert len(nonfin) == 1, jld_conf
     # … and it is NOT typed `xsd:double` (the assertion that fails pre-fix).
-    assert [o.datatype for o in jld_conf] == [None], jld_conf
+    assert [o.datatype for o in nonfin] == [None], nonfin
+    # … while the finite control is kept AND typed.
+    fin = [o for o in jld_conf if str(o) == "0.75"]
+    assert [o.datatype for o in fin] == [rdflib.XSD.double], fin
     assert list(g_jld.objects(None, weight)) == []
 
     ttl_text = serialize_turtle_star(snapshot)
     g_ttl = rdflib.Graph().parse(data=ttl_text, format="turtle")
     ttl_conf = list(g_ttl.objects(None, confidence))
-    assert [str(o) for o in ttl_conf] == ["nan"], ttl_conf
-    assert [o.datatype for o in ttl_conf] == [None], ttl_conf
+    ttl_nonfin = [o for o in ttl_conf if str(o) == "nan"]
+    assert len(ttl_nonfin) == 1, ttl_conf
+    assert [o.datatype for o in ttl_nonfin] == [None], ttl_nonfin
+    typed = [
+        o for o in g_ttl.objects()
+        if getattr(o, "datatype", None) == rdflib.XSD.double
+    ]
+    assert typed, "the finite control must still be a typed double"
+    assert all(math.isfinite(float(o)) for o in typed)
+    assert any(str(o) == "0.75" for o in typed)
     assert [str(o) for o in g_ttl.objects(None, weight)] == []
     # The two published formats still describe the same graph.
     assert g_jld.isomorphic(g_ttl)
+
 
 
 def test_hosted_portable_export_refuses_an_uncovered_graph(
@@ -2022,3 +2076,115 @@ def test_hosted_graph_export_classifies_a_resolver_fault(hosted_export_client, m
     assert r.status_code == 500, r.text
     assert r.json().get("detail") == "Export failed", r.text
     assert len(audit_events) == before  # a failed export is not audited as one
+
+
+def test_write_secure_bytes_replaces_the_directory_entry_not_the_linked_inode(tmp_path):
+    """`--output` is a path an attacker may have pre-planted as a symlink/hard link.
+
+    Behaviour defended: `write_secure_bytes` must REPLACE the directory entry
+    (`_atomic_bytes`: temp + `os.replace`) rather than `O_TRUNC`-ing whatever the
+    path resolves to — otherwise a planted link makes the decrypted graph truncate
+    the link's TARGET, and the `0o600` lands on the wrong inode (mutation pass: the
+    old `open(...,"wb") + chmod` passed every mode assertion).
+    """
+    import os
+
+    from tortoise.export import write_secure_bytes
+
+    # Symlink: the LINK is replaced, the target keeps its bytes and its mode.
+    target = tmp_path / "outside.json"
+    target.write_bytes(b"SECRET-OUTSIDE")
+    os.chmod(target, 0o644)
+    link = tmp_path / "out.jsonld"
+    link.symlink_to(target)
+
+    write_secure_bytes(link, b"artifact")
+    assert not link.is_symlink()
+    assert link.read_bytes() == b"artifact"
+    assert stat.S_IMODE(link.stat().st_mode) == 0o600
+    assert target.read_bytes() == b"SECRET-OUTSIDE"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+    # Hard link: the shared inode is NOT written through.
+    original = tmp_path / "original.bin"
+    original.write_bytes(b"KEEP")
+    hard = tmp_path / "hard.bin"
+    os.link(original, hard)
+    write_secure_bytes(hard, b"new")
+    assert hard.read_bytes() == b"new"
+    assert original.read_bytes() == b"KEEP"
+
+
+def test_open_portable_payload_detects_a_tampered_inner_content_digest():
+    """The INNER `content_sha256` is a second, independent integrity check.
+
+    `blob_sha256` covers the envelope (and the tampered-blob test exercises it);
+    mutating the payload's own content digest is a different attack and used to have
+    no arm at all (mutation pass, DEAD row).
+    """
+    import base64
+
+    from tortoise.export import (
+        artifact_bytes,
+        build_portable_artifact,
+        open_portable_or_dump_payload,
+        parse_artifact,
+    )
+
+    art = build_portable_artifact(
+        b'{"@context":{},"@graph":[]}\n', content_format="jsonld", encrypted=False
+    )
+    inner = json.loads(base64.b64decode(art["blob_b64"]).decode("utf-8"))
+    import hashlib
+
+    from tortoise.export import canonical_json_bytes
+
+    inner["payload"]["content_sha256"] = "0" * 64
+    # ⛔ Both OUTER digests must be recomputed, or they fire first and the INNER
+    # `content_sha256` check is never reached (mutation pass: this arm was DEAD):
+    # `blob_sha256` covers the blob, and `payload_sha256` covers the payload dict.
+    inner["payload_sha256"] = hashlib.sha256(
+        canonical_json_bytes(inner["payload"])
+    ).hexdigest()
+    tampered_blob = canonical_json_bytes(inner)
+    art["blob_b64"] = base64.b64encode(tampered_blob).decode("ascii")
+    art["blob_sha256"] = hashlib.sha256(tampered_blob).hexdigest()
+    with pytest.raises(ExportError, match="content_sha256"):
+        open_portable_or_dump_payload(parse_artifact(artifact_bytes(art)))
+
+
+def test_export_snapshot_carries_pack_config_from_the_projection_on_the_record_rung(
+    tmp_path, monkeypatch
+):
+    """The SOR holds no pack-install rows, so `pack_config` must come from the proj.
+
+    Behaviour defended: the record branch builds ONE projection and passes it to
+    `export_snapshot`, so the pack ontology is emitted on BOTH the resolved-tenant
+    and the supplied-graph-id branch. Dropping that pass-through leaves the document
+    without the pack class (mutation pass: no row owned this claim).
+    """
+    from tortoise.export import export_snapshot
+
+    conn = _init_record_sqlite()
+    conn.execute("INSERT INTO node_identity VALUES (?, 'g-custom-2', 'Point', 'pt-pack')", (ORG_ID,))
+    conn.execute(
+        "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
+        "VALUES (?, 'g-custom-2', 'pt-pack', 'pt-pack', 'pack knowledge', 'statement', 'live', 'graph')",
+        (ORG_ID,),
+    )
+    conn.commit()
+    monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
+
+    sdk = TortoiseSDK(db_path=str(tmp_path / "pack.db"), namespace=ORG_ID)
+
+    # ⛔ ONE projection for the whole record rung: the SOR has no pack-install rows, so
+    # `pack_config` comes from the projection — and it must be carried on the snapshot
+    # that ships. Dropping the pass-through (a `None` proj here) removes the key
+    # entirely (mutation pass: no row owned this claim).
+    snap = export_snapshot(
+        conn=_PgLikeConn(conn), org_id=ORG_ID, graph_id="g-custom-2", proj=sdk._get_proj()
+    )
+    assert "pack_config" in snap
+    assert "pack_config" not in export_snapshot(
+        conn=_PgLikeConn(conn), org_id=ORG_ID, graph_id="g-custom-2"
+    )
