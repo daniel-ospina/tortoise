@@ -46,27 +46,55 @@ def test_onboard_completion_prints_prompt_url(capsys):
     assert "tortoise-context" not in captured.out
 
 
-def test_init_prints_onboarding_as_instructions_not_a_skill(capsys, tmp_path, monkeypatch):
+@pytest.fixture
+def isolated_init_stores(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    monkeypatch.delenv("TORTOISE_API_URL", raising=False)
+    monkeypatch.chdir(project)
+    return home, project
+
+
+def test_init_prints_onboarding_as_instructions_not_a_skill(capsys, isolated_init_stores):
     """#4365: `tortoise init` must present onboarding as INSTRUCTIONS the agent
     reads — never a skill to install. Pinned because the framing IS the change,
     and reverting the wording broke no test anywhere in the suite.
 
     An offline validation failure (URLError) is a warn-and-save path, so init
     completes and reaches the human-readable reference block."""
+    import json
     import urllib.error
+    from pathlib import Path
 
     from tortoise import __main__ as m
 
-    monkeypatch.chdir(tmp_path)
+    home, project = isolated_init_stores
+    assert Path.home() == home
+
+    global_store = home / ".tortoise" / "credentials.json"
+    global_store.parent.mkdir(parents=True)
+    sentinel_bytes = (
+        b'{"api_key": "tt_existing_global_key", '
+        b'"api_url": "https://global.invalid"}\n'
+    )
+    global_store.write_bytes(sentinel_bytes)
+
     with mock.patch("urllib.request.urlopen",
                     side_effect=urllib.error.URLError("offline")):
-        rc = m._cmd_init(mock.Mock(
-            path=None, cmd="init", yes=True, api_key="tt_onboarding_test_key",
-            json=False, harness=None, write_mcp_config=False, force=False,
-            no_index=True))
+        rc = m.main(["init", "--yes", "--api-key", "tt_onboarding_test_key"])
 
     out = capsys.readouterr().out
     assert rc == 0, out
+    local_store = project / ".tortoise"
+    assert local_store.is_file()
+    local_config = json.loads(local_store.read_text())
+    assert local_config["api_key"] == "tt_onboarding_test_key"
+    assert local_config["api_url"] == "https://api.premiselabs.co"
+    assert global_store.read_bytes() == sentinel_bytes
     assert "── Onboarding instructions ──" in out
     assert "never an installed skill" in out
     assert ("https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
