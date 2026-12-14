@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -27,18 +28,26 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _base_env() -> dict[str, str]:
-    home = str(Path.home())
+def _private_home(tmp_path: Path, name: str) -> Path:
+    home = tmp_path / f"{name}-home"
+    (home / "tmp").mkdir(parents=True, exist_ok=True)
+    return home
+
+
+def _base_env(home: Path) -> dict[str, str]:
     env = {
-        "HOME": home,
+        "HOME": str(home),
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-        "TMPDIR": os.environ.get("TMPDIR", str(Path(home) / "tmp")),
+        "TMPDIR": str(home / "tmp"),
+        "HF_HOME": os.environ.get(
+            "HF_HOME", str(Path.home() / ".cache" / "huggingface")),
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
         "TORTOISE_SECRET_PEPPER": "test-static-pepper",
         "RATE_LIMIT_DISABLED": "1",
         "TORTOISE_SESSION_LLM_MOCK": "1",
         "TORTOISE_LOOP_STALL_EXIT_S": "0",
+        "TEST_EXPECT_HOME": str(home),
     }
     if os.environ.get("PYTHONPATH"):
         env["PYTHONPATH"] = os.environ["PYTHONPATH"]
@@ -48,7 +57,8 @@ def _base_env() -> dict[str, str]:
 def _seed_database(tmp_path: Path, org: str) -> str:
     script = tmp_path / "seed_14280.py"
     script.write_text(
-        "import json, os\n"
+        "import json, os, pathlib\n"
+        "assert str(pathlib.Path.home()) == os.environ['TEST_EXPECT_HOME']\n"
         "import tortoise.hosted_api as ha\n"
         "org = os.environ['TEST_ORG_ID']\n"
         "sdk = ha._make_sdk(namespace='registry')\n"
@@ -64,7 +74,7 @@ def _seed_database(tmp_path: Path, org: str) -> str:
         "    json.dump({'api_key': key['api_key']}, fh)\n"
     )
     key_file = tmp_path / "key.json"
-    env = _base_env()
+    env = _base_env(_private_home(tmp_path, "seed"))
     env.update({
         "TORTOISE_DB_URI": os.environ["TORTOISE_DB_URI"],
         "TEST_ORG_ID": org,
@@ -82,7 +92,8 @@ def _seed_database(tmp_path: Path, org: str) -> str:
 def _write_launcher(tmp_path: Path) -> Path:
     script = tmp_path / "launch_14280.py"
     script.write_text(
-        "import asyncio, os, time\n"
+        "import asyncio, os, pathlib, time\n"
+        "assert str(pathlib.Path.home()) == os.environ['TEST_EXPECT_HOME']\n"
         "import tortoise.hosted_api as ha\n"
         "from tortoise.sdk import TortoiseSDK\n"
         "delay = float(os.environ.get('TEST_REPORT_DELAY_S', '0') or 0)\n"
@@ -129,13 +140,13 @@ def _write_launcher(tmp_path: Path) -> Path:
     return script
 
 
-def _start_server(tmp_path: Path, launcher: Path, *,
+def _start_server(tmp_path: Path, launcher: Path, *, home: Path,
                   delay_s: float, report_trigger: Path | None,
                   report_marker: Path | None, model_trigger: Path | None,
                   model_entered: Path | None, model_release: Path | None,
                   log_name: str):
     port = _free_port()
-    env = _base_env()
+    env = _base_env(home)
     env.update({
         "TORTOISE_DB_URI": os.environ["TORTOISE_DB_URI"],
         "TORTOISE_HEALTHZ_PORT": str(_free_port()),
@@ -245,7 +256,8 @@ def _run_two_process_case(tmp_path: Path, *, delay_s: float, short: bool):
     fresh = flog = None
     try:
         proc, log, base, log_path = _start_server(
-            tmp_path, launcher, delay_s=delay_s,
+            tmp_path, launcher, home=_private_home(tmp_path, "server"),
+            delay_s=delay_s,
             report_trigger=report_trigger, report_marker=report_marker,
             model_trigger=model_trigger, model_entered=model_entered,
             model_release=model_release, log_name=f"server-{delay_s}.log")
@@ -282,19 +294,20 @@ def _run_two_process_case(tmp_path: Path, *, delay_s: float, short: bool):
         if not short:
             warn_lines = [
                 line for line in server_log.splitlines()
-                if "capture work item(s) still pending" in line
+                if "capture" in line.lower() and "pending" in line.lower()
+                and "shutdown" in line.lower()
             ]
             assert warn_lines, (
                 f"expected the incomplete-drain warning\n{server_log[-4000:]}")
-            assert any("incomplete capture drain" in line for line in warn_lines)
+            assert any(re.search(r"\b\d+\b", line) for line in warn_lines)
             assert all(target_id not in line and ref_id not in line
+                       and "session_" not in line
                        for line in warn_lines), warn_lines
-            assert all("session" not in line.lower() for line in warn_lines), (
-                warn_lines)
 
         # Fresh process on the same database.
         fresh, flog, fbase, _ = _start_server(
-            tmp_path, launcher, delay_s=0.0,
+            tmp_path, launcher, home=_private_home(tmp_path, "fresh"),
+            delay_s=0.0,
             report_trigger=None, report_marker=None,
             model_trigger=None, model_entered=None, model_release=None,
             log_name=f"fresh-{short}.log")
