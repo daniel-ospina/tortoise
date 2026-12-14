@@ -9,6 +9,7 @@ disposable HOME.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import threading
 import time
 from contextlib import suppress
@@ -1080,4 +1081,181 @@ def test_real_lifespan_repeats_and_keeps_capture_capacity(lifespan_app,
     assert before_inflight == ha._CAPTURE_IN_FLIGHT
     assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
     assert ha._CAPTURE_EXECUTOR._max_workers == before_max
+
+# ── R2: every hold counts, not just the first completed future ─────────────
+
+
+def test_slot_holds_do_not_release_on_the_first_completed_future():
+    """The key stays held until the LAST submitted status/cleanup future lands."""
+    before = ha._CAPTURE_IN_FLIGHT
+    key = f"{TEST_ORG_ID}:unit:multi-hold-14280"
+    slot = ha._reserve_capture_slot(key)
+    assert key in ha._CAPTURE_SESSIONS
+    slot.hand_off()
+    slot.tail_pending()
+    slot.release()
+    slot.worker_done()
+    first: concurrent.futures.Future = concurrent.futures.Future()
+    second: concurrent.futures.Future = concurrent.futures.Future()
+    slot.hold_until(first)
+    slot.hold_until(second)
+    slot.complete_tail()
+    assert before == ha._CAPTURE_IN_FLIGHT
+    first.set_result(None)
+    time.sleep(0.05)
+    assert key in ha._CAPTURE_SESSIONS, (
+        "the first completed hold released the key while another future was "
+        "still pending")
+    second.set_result(None)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and key in ha._CAPTURE_SESSIONS:
+        time.sleep(0.01)
+    assert key not in ha._CAPTURE_SESSIONS
+
+
+def test_generated_id_retry_during_the_report_half_is_refused(
+        client, monkeypatch):
+    """A server-assigned ID is protected during the reporting window too."""
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+    from tortoise.hosted_api import app
+
+    _force_ack(monkeypatch)
+    entered = threading.Event()
+    release = threading.Event()
+    real_audit = ha._async_audit
+
+    async def _parked_audit(*args, **kwargs):
+        entered.set()
+        await asyncio.to_thread(release.wait, 30.0)
+        return await real_audit(*args, **kwargs)
+
+    monkeypatch.setattr(ha, "_async_audit", _parked_audit)
+    sid_holder = {"sid": None}
+
+    async def _run():
+        async with _verdict_async_client(app, base_url="http://test") as ac:
+            first = await ac.post("/v1/sessions", json={
+                "conversation": _CONV, "harness": "pi"})
+            assert first.status_code == 200, first.text[:300]
+            sid = first.json()["session_id"]
+            sid_holder["sid"] = sid
+            for _ in range(600):
+                if entered.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert entered.is_set(), "report half never parked"
+            held = dict(ha._CAPTURE_SESSIONS)
+            retry = await asyncio.wait_for(ac.post(
+                "/v1/sessions", json={"conversation": _CONV,
+                                      "session_id": sid, "harness": "pi"}),
+                timeout=10.0)
+            release.set()
+            for _ in range(600):
+                if not ha._CAPTURE_SESSIONS:
+                    break
+                await asyncio.sleep(0.02)
+            return held, retry
+
+    try:
+        held, retry = asyncio.run(_run())
+    finally:
+        release.set()
+        _drain_tails()
+    sid = sid_holder["sid"]
+    assert sid and sid.startswith("session_"), sid
+    assert any(k.endswith(":" + sid) for k in held), held
+    _assert_inflight_conflict(retry)
+    row = _await_phase_gone(sid)
+    assert row and row[0][1] is True and row[0][3] is None, row
+    replay = client.post("/v1/sessions", json={
+        "conversation": _CONV, "session_id": sid, "harness": "pi"})
+    assert replay.status_code == 200 and replay.json()["extraction_mode"] == "replayed"
+
+
+@pytest.mark.parametrize("mode", ["request_cancel", "completion_transition"])
+def test_lifespan_shutdown_waits_for_real_marker_write(lifespan_app, mode,
+                                                       monkeypatch):
+    """A real marker future pending at shutdown is waited on, not cancelled."""
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+
+    monkeypatch.setattr(ha, "_CAPTURE_SHUTDOWN_BUDGET_S", 2.0)
+    grace = {"v": 5.0 if mode == "request_cancel" else 0.0}
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _r: grace["v"])
+    sid = f"s-14280-life-marker-{mode}"
+    marker_entered = threading.Event()
+    marker_release = threading.Event()
+    real_marker = ha._capture_abandoned_marker
+
+    def _parked_marker(proj, session_id, lane):
+        if session_id == sid:
+            marker_entered.set()
+            assert marker_release.wait(30.0)
+        return real_marker(proj, session_id, lane)
+
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", _parked_marker)
+    before = ha._CAPTURE_IN_FLIGHT
+
+    async def _run():
+        elapsed = 0.0
+        async with ha._lifespan(lifespan_app):
+            with _ParkedExtractor() as parked:
+                async with _verdict_async_client(
+                        lifespan_app, base_url="http://test") as ac:
+                    task = asyncio.create_task(ac.post("/v1/sessions", json={
+                        "conversation": _CONV, "session_id": sid,
+                        "harness": "pi"}))
+                    for _ in range(600):
+                        if parked.started.is_set():
+                            break
+                        await asyncio.sleep(0.02)
+                    assert parked.started.is_set()
+                    if mode == "request_cancel":
+                        task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await task
+                    else:
+                        resp = await task
+                        assert resp.status_code == 200, resp.text[:300]
+                        follow = None
+                        for _ in range(100):
+                            for t in list(ha._CAPTURE_TAIL_TASKS):
+                                if getattr(t.get_coro(), "cr_code", None) and \
+                                        t.get_coro().cr_code.co_name == "_finish":
+                                    follow = t
+                            if follow is not None:
+                                break
+                            await asyncio.sleep(0.02)
+                        assert follow is not None, "continuation task not found"
+                        follow.cancel()
+                    for _ in range(400):
+                        if marker_entered.is_set():
+                            break
+                        await asyncio.sleep(0.05)
+                    assert marker_entered.is_set(), (
+                        f"{mode}: abandoned marker never reached the writer")
+                    parked.release.set()
+            # Release the real marker shortly after shutdown starts waiting.
+            timer = threading.Timer(0.15, marker_release.set)
+            timer.start()
+            t0 = time.monotonic()
+            # Leaving the lifespan context is where shutdown drains.
+        elapsed = time.monotonic() - t0
+        return elapsed
+
+    try:
+        elapsed = asyncio.run(_run())
+    finally:
+        marker_release.set()
+        _drain_tails()
+    assert elapsed >= 0.10, (
+        f"the lifespan did not wait for the pending marker: {elapsed:.3f}s")
+    row = _await_phase_gone(sid)
+    assert row and row[0][1] is False and row[0][2] == "v2", (mode, row)
+    assert row[0][3] is None and row[0][4] is None, (mode, row)
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and (
+            ha._CAPTURE_SESSIONS or before != ha._CAPTURE_IN_FLIGHT):
+        time.sleep(0.02)
+    assert before == ha._CAPTURE_IN_FLIGHT
+    assert not ha._CAPTURE_SESSIONS
 
