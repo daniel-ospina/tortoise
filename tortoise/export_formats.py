@@ -33,6 +33,14 @@ from urllib.parse import quote, urlsplit
 import yaml
 
 from tortoise.live import DRAFT_STATUS, TERMINAL_EXCLUDED_STATUSES, is_position_ended
+
+# ⛔ ONE SPELLING OF THE HEAL-WATERMARK KEY. `projection` states the rule the previous
+# literal violated verbatim: "Two spellings of this string is how the second one goes
+# stale silently" (`projection/__init__.py:2110`). The old literal here was
+# `event_id_identity_heal_v1`, which matches NO key any writer stamps — the canonical
+# value is `EVENT_ID_IDENTITY_HEAL_META_KEY = "event_id_canonical_v1"` — so the entry
+# never matched and could never be maintained.
+from tortoise.projection import EVENT_ID_IDENTITY_HEAL_META_KEY
 from tortoise.security import redact_secrets
 
 # ── Canonical & Standard Namespace IRIs ──────────────────────────────────────
@@ -124,7 +132,7 @@ INTERNAL_BOOKKEEPING_LABELS: frozenset[str] = frozenset({
 _SKIP_META_KEYS: frozenset[str] = frozenset({
     "point_fts_v2",
     "event_fts_v2",
-    "event_id_identity_heal_v1",
+    EVENT_ID_IDENTITY_HEAL_META_KEY,
     "skos_revision",
 })
 
@@ -305,9 +313,18 @@ def _is_non_live_node(props: Mapping[str, Any]) -> bool:
 
 
 def _is_episodic_node(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
+    """Does this node belong to the episodic layer (``--exclude-episodic``)?
+
+    ⛔ THE ``Session`` LABEL IS NOT THE ANSWER BY ITSELF. ``is_episodic`` is the
+    quota/exemption discriminator recorded on Point, Event, Source **and Session**
+    (`docs/ONTOLOGY.md` §"is_episodic"; `commit_schema.py` — "the Session's own
+    ``is_episodic`` flag is the QUOTA discriminator"), so a Session that does not
+    carry it is NOT episodic and ``--exclude-episodic``, documented as "exclude
+    episodic Sessions", must keep it. A blanket ``True`` for the label dropped
+    every Session the flag exists to distinguish — the flag was never consulted
+    for the one label the docs name it on.
+    """
     label_set = set(labels)
-    if "Session" in label_set:
-        return True
     if props.get("is_episodic") is True or props.get("isEpisodic") is True:
         return True
     if "Event" in label_set:
@@ -1236,6 +1253,16 @@ def serialize_jsonld(
         exclude_episodic=exclude_episodic,
         redact=redact,
     )
+    return _jsonld_from_normalized(normalized)
+
+
+def _jsonld_from_normalized(normalized: Mapping[str, Any]) -> str:
+    """JSON-LD document for an ALREADY-normalized snapshot.
+
+    Split out so a caller that has normalized (``serialize_export``, which needs
+    the same normalized tree for its stats) does not run the whole strip/redact
+    pass a second time over every node and every edge.
+    """
     model = _build_rdf_model(normalized)
 
     # Index direct outgoing edges by subject IRI so they attach cleanly on nodes
@@ -1253,8 +1280,16 @@ def serialize_jsonld(
             "@id": iri,
             "@type": list(res["types"]),
         }
-        # Group literals by predicate
-        lit_map: dict[str, list[Any]] = {}
+        # ⛔ ONE MAP PER PREDICATE, LITERALS AND LINKS TOGETHER. Two maps emitted
+        # with `obj[pred] = …` each made the SECOND assignment overwrite the first,
+        # so any predicate populated by both a property and an edge silently lost
+        # its literal in JSON-LD while `serialize_turtle_star` kept both triples —
+        # the "Turtle is RDF-isomorphic with JSON-LD 1.1" invariant this module
+        # promises, broken on the flagship format. It is reachable:
+        # `_PROP_CURIE_MAP["topics"]` is `dcterms:subject` and
+        # `_EDGE_PREDICATES["TAGGED"]` also emits `dcterms:subject`, and `topics`
+        # is a real `Source` property. Append, never reassign.
+        value_map: dict[str, list[Any]] = {}
         for pred, val, dt in res["literals"]:
             if dt in ("xsd:dateTime", "xsd:date"):
                 lit_val: Any = {"@value": val, "@type": dt}
@@ -1266,13 +1301,8 @@ def serialize_jsonld(
                 lit_val = bool(val)
             else:
                 lit_val = val
-            lit_map.setdefault(pred, []).append(lit_val)
+            value_map.setdefault(pred, []).append(lit_val)
 
-        for pred in sorted(lit_map.keys()):
-            vals = lit_map[pred]
-            obj[pred] = vals[0] if len(vals) == 1 else vals
-
-        # Group links (resource links + outgoing statements)
         link_map: dict[str, list[str]] = {}
         for pred, target in res["links"]:
             link_map.setdefault(pred, []).append(target)
@@ -1282,12 +1312,15 @@ def serialize_jsonld(
 
         for pred in sorted(link_map.keys()):
             seen_t: set[str] = set()
-            unique_targets = []
             for t in link_map[pred]:
-                if t not in seen_t:
-                    seen_t.add(t)
-                    unique_targets.append({"@id": t})
-            obj[pred] = unique_targets[0] if len(unique_targets) == 1 else unique_targets
+                if t in seen_t:
+                    continue
+                seen_t.add(t)
+                value_map.setdefault(pred, []).append({"@id": t})
+
+        for pred in sorted(value_map.keys()):
+            vals = value_map[pred]
+            obj[pred] = vals[0] if len(vals) == 1 else vals
 
         graph_items.append(obj)
 
@@ -1349,6 +1382,11 @@ def serialize_turtle_star(
         exclude_episodic=exclude_episodic,
         redact=redact,
     )
+    return _turtle_from_normalized(normalized)
+
+
+def _turtle_from_normalized(normalized: Mapping[str, Any]) -> str:
+    """Turtle document for an ALREADY-normalized snapshot (single-pass caller)."""
     model = _build_rdf_model(normalized)
 
     lines: list[str] = []

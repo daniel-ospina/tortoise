@@ -39958,6 +39958,18 @@ def _filter_tortoise_export_snapshot(
 
 
 def _resolve_default_record_graph_id_sync(org_id: str) -> str | None:
+    """Resolve the org's System-of-Record graph id, or ``None`` when it does not apply.
+
+    ⛔ THE SWALLOW IS SCOPED TO THE RUNG. On a GRAPH-reading deployment the record id
+    is a label (filename, audit field) and a control-plane fault must not fail the
+    export, so ``None`` is the right answer. On a RECORD-reading rung
+    (``record_read`` / ``record_only``) the record is the ONLY complete copy, so
+    ``None`` does not mean "not applicable" — it means the caller would fall through
+    to the graph, which on ``record_only`` holds nothing, and answer 200 with a
+    confidently EMPTY artifact. A control-plane/graph fault must not look green
+    (the rule ``_deferred_sensitive_op`` enforces for 5xx), so there it RAISES and
+    the endpoint classifies it as 500 instead of falling through.
+    """
     try:
         from tortoise.supabase_control import (
             default_graph_id_for,
@@ -39968,6 +39980,10 @@ def _resolve_default_record_graph_id_sync(org_id: str) -> str | None:
             return None
         return default_graph_id_for(get_control_plane(), org_id)
     except Exception:
+        from tortoise import event_record as _event_record
+
+        if _event_record.reads_from_record():
+            raise
         return None
 
 
@@ -39980,12 +39996,35 @@ def _export_portable_payload_sync(
     live_only: bool,
     exclude_episodic: bool,
 ) -> tuple[bytes, dict]:
-    """Read authoritative snapshot (Postgres SOR when armed, else FalkorDB) and serialize."""
-    from tortoise.export import export_snapshot, serialize_export
-    from tortoise.record_writer import record_dsn
+    """Read authoritative snapshot (Postgres SOR when armed, else FalkorDB) and serialize.
 
-    dsn = record_dsn()
-    if dsn and record_graph_id:
+    ⛔ THE READ RUNG IS THE DECLARED RUNG, NOT THE PRESENCE OF A DSN. This used to
+    branch on ``record_dsn() and record_graph_id``, which is a different question
+    from "where is the authority?": on ``record_read``/``record_only`` a
+    control-plane fault that resolves ``record_graph_id`` to ``None`` (or a DSN that
+    is configured but rejected) silently produced a FALKORDB read — a 200 whose
+    artifact looks complete and is not the thing a restore would copy. The sibling
+    ``_export_graph_snapshot`` reads the record whenever
+    ``event_record.reads_from_record()`` holds and REFUSES when the tenant cannot be
+    resolved; this path now does the same, so the two formats of one endpoint agree
+    on which store answered.
+    """
+    from tortoise import event_record as _event_record
+    from tortoise.export import export_snapshot, serialize_export
+
+    if _event_record.reads_from_record():
+        if not record_graph_id:
+            # ⛔ REFUSED, NOT FALLEN THROUGH (see `_resolve_default_record_graph_id_sync`
+            # — on this rung it raises; this is the belt for a caller that resolved it
+            # to None some other way). `export_org`/`export_graph` map a raise to 500
+            # and log it, so a fault is a fault instead of an empty-looking artifact.
+            raise RuntimeError(
+                "this deployment reads the System of Record "
+                f"({_event_record.MODE_ENV}={_event_record.event_store_mode()}) and no "
+                "record graph id could be resolved for the export — refusing to fall "
+                "back to the graph, whose rows are not authoritative on this rung and "
+                "may hold nothing (#15704)"
+            )
         from tortoise.event_record import open_record_for_read
 
         conn = open_record_for_read()
@@ -40056,10 +40095,15 @@ async def export_org(
     live = _org_graph_name(org_node, org_id)
 
     if format in ("jsonld", "turtle"):
-        record_graph_id = await asyncio.to_thread(
-            _resolve_default_record_graph_id_sync, org_id
-        )
+        # ⛔ RESOLUTION AND EXPORT IN ONE `try` (#15704 review). A record-reading rung
+        # makes `_resolve_default_record_graph_id_sync` RAISE rather than answer None,
+        # and outside the `try` that raise escaped unclassified. The typed
+        # `HTTPException` (409 locator refusal, 404/410 above) still wins, and a
+        # genuine control-plane/read fault becomes the classified 500 below.
         try:
+            record_graph_id = await asyncio.to_thread(
+                _resolve_default_record_graph_id_sync, org_id
+            )
             payload_bytes, stats = await asyncio.to_thread(
                 _export_portable_payload_sync,
                 live,
@@ -40132,13 +40176,17 @@ async def export_org(
         live_only=live_only,
         exclude_episodic=exclude_episodic,
     )
-    if live_only or exclude_episodic:
-        summary = filtered_summary
-    elif "events_total" in summary:
+    # ⛔ THE TRUNCATION RECORD SURVIVES A FILTERED EXPORT (#15704 review, P3).
+    # Replacing `summary` with `filtered_summary` wholesale on `live_only` /
+    # `exclude_episodic` dropped `events_total`/`events_truncated` — keys the
+    # truncation pass above had just set — so a TRUNCATED filtered export reported
+    # itself as complete. A filter narrows WHAT is exported; it never un-truncates
+    # the read, and the two are different claims. Re-attach unconditionally.
+    if "events_total" in summary:
         filtered_summary["events_total"] = summary["events_total"]
         if summary.get("events_truncated"):
             filtered_summary["events_truncated"] = True
-        summary = filtered_summary
+    summary = filtered_summary
 
     from tortoise.pricing import tier_limits
     tier = org_node.get("tier", "free")
@@ -40231,7 +40279,6 @@ async def export_graph(
         except Exception:
             logging.getLogger("tortoise.api").exception("graph portable export failed")
             raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
-
         await _async_audit(
             request, org_id, "graph_export",
             resource_type="graph", resource_id=graph_id,
@@ -40285,13 +40332,13 @@ async def export_graph(
         live_only=live_only,
         exclude_episodic=exclude_episodic,
     )
-    if live_only or exclude_episodic:
-        summary = filtered_summary
-    elif "events_total" in summary:
+    # ⛔ THE TRUNCATION RECORD SURVIVES A FILTERED EXPORT — see the twin block in
+    # `export_org` for the reasoning (#15704 review, P3).
+    if "events_total" in summary:
         filtered_summary["events_total"] = summary["events_total"]
         if summary.get("events_truncated"):
             filtered_summary["events_truncated"] = True
-        summary = filtered_summary
+    summary = filtered_summary
 
     await _async_audit(
         request, org_id, "graph_export",
