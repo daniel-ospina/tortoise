@@ -2133,7 +2133,7 @@ def test_pack_point_kinds_agree_across_live_and_journal_folds(tmp_path: Path, mo
             assert not check_consistency(str(log.path), proj, record_state=False)["divergent_points"]
         for points in (memory.points, fold(deepcopy(events)), _fold_journal(deepcopy(events))):
             assert ids(points) == expected
-        memory.rebuild(log)
+        memory.rebuild(log, confirm_destructive=False)
         assert ids(memory.points) == expected
 
     # A new fold uses the current packs. A caller replaying with an explicit
@@ -2281,6 +2281,75 @@ def test_promoted_point_types_follow_the_surviving_lifetime(tmp_path: Path) -> N
         assert types() == sorted(after)
         proj.rebuild_all(str(tmp_path), confirm_destructive=True)
         assert types() == sorted(after)
+
+
+def test_deduplicated_graph_only_points_keep_type_assignments_on_rebuild(tmp_path: Path) -> None:
+    """Adding evidence to a survivor must not change who controls its type."""
+    from contextlib import closing
+    from unittest.mock import patch
+
+    from tortoise.projection import _replay_write_scope
+
+    goal = _cid("core:pointTypes", "core:goal")
+    statement = _cid("core:pointTypes", "core:statement")
+    observation = _cid("core:pointTypes", "core:observation")
+    journal = tmp_path / "journal"
+    journal.mkdir()
+    with closing(TortoiseSDK(
+        str(tmp_path / "fold.db"), event_log_path=str(journal / "events.jsonl"),
+        _skip_embed_warmup=True,
+    )) as sdk:
+        sdk._ensure_type_schemes_seeded()
+        proj = sdk._get_proj()
+        for key, assigned in (("explicit", goal), ("same", statement), ("inferred", None)):
+            content = f"Graph-only claim for the {key} case."
+            point = {"id": key, "pointKind": "statement", "content": content}
+            if assigned:
+                point["kindConceptId"] = assigned
+            # Restore a Point whose creation predates the current journal.
+            with _replay_write_scope():
+                proj.apply({"type": "PointAdded", "point": point})
+                proj.apply({"type": "ConfidenceChanged", "id": key,
+                            "posterior_alpha": 9.0, "posterior_beta": 1.0})
+            hit = sdk._create_point("statement", content, dedup=True, extractedFrom=f"session:{key}")
+            assert hit["id"] == key
+            if key == "inferred":
+                continue  # Only the pre-rebuild snapshot knows this belief.
+            # The journal can be ahead of the cache at restart. Preserving
+            # an assignment must not undo a later belief update or clear.
+            sdk._get_event_log().append({
+                "type": "ConfidenceChanged", "id": key,
+                "posterior_alpha": None if key == "same" else 1.0,
+                "posterior_beta": None if key == "same" else 3.0,
+            })
+
+        def types():
+            return proj.g.ro_query(
+                "MATCH (p:Point) OPTIONAL MATCH (p)-[:HAS_KIND]->(c:Concept) "
+                "RETURN p.id, p.kindConceptId, c.id ORDER BY p.id"
+            ).result_set
+
+        before = [["explicit", goal, goal], ["inferred", statement, statement], ["same", statement, statement]]
+        assert types() == before
+        # Interrupt after the graph has been cleared. The retry has only
+        # the durable snapshot and the journal to reconstruct the survivor.
+        with (
+            patch.object(proj, "_upsert_point_props", side_effect=InterruptedError("before first Point")),
+            pytest.raises(InterruptedError, match="before first Point"),
+        ):
+            proj.rebuild_all(str(journal), confirm_destructive=True)
+        assert types() == []
+        proj.rebuild_all(str(journal), confirm_destructive=True)
+        assert types() == before
+        assert proj.g.ro_query(
+            "MATCH (p:Point) RETURN p.id, p.posterior_alpha, p.posterior_beta ORDER BY p.id"
+        ).result_set == [["explicit", 1.0, 3.0], ["inferred", 9.0, 1.0], ["same", None, None]]
+        for key, *_ in before:
+            sdk._update_point(key, pointKind="observation")
+        after = [["explicit", goal, goal], ["inferred", observation, observation], ["same", statement, statement]]
+        assert types() == after
+        proj.rebuild_all(str(journal), confirm_destructive=True)
+        assert types() == after
 
 
 def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> None:

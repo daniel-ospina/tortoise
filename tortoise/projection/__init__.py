@@ -16084,8 +16084,8 @@ class FalkorProjection(
                     f"non-string Point id(s) that cannot survive a JSONL "
                     f"replay: {', '.join(sorted(non_str_ids)[:5])}")
             if existing_points:
-                # Collect all JSONL events to find which IDs are already
-                # represented in the log.
+                # A dedup fold restates a survivor's resolved type but cannot
+                # replace the original creation or its explicit assignment.
                 log_point_ids: set[str] = set()
                 for fname in sorted(os.listdir(log_dir)):
                     if fname.endswith('.jsonl'):
@@ -16096,6 +16096,8 @@ class FalkorProjection(
                             if ev.get("type") in ("PointAdded", "OperatorAdded"):
                                 p = ev.get("point", {})
                                 if isinstance(p, dict) and _writable_id(p.get("id")):
+                                    if record_is_evidence_fold(ev):
+                                        continue
                                     log_point_ids.add(p["id"])
                 # Generate synthetic events for graph-only points
                 for pid, props in existing_points.items():
@@ -17187,6 +17189,7 @@ class FalkorProjection(
         # foreign-kind delete cannot advance the POINT annotator boundary.
         pending_deleted: set[tuple[str, str]] = set()
         first_journal_point: dict[str, int] = {}
+        journal_fold_ids: set[str] = set()
         for seq, ev in enumerate(events):
             ev = self._norm(ev)
             t = ev.get("type")
@@ -17259,6 +17262,8 @@ class FalkorProjection(
                 # the two engines still read one record two ways (the #4042
                 # wipe and ``last_ann_drop_seq`` are recreate-shaped too).
                 _is_evidence_fold = record_is_evidence_fold(ev)
+                if _is_evidence_fold and event_source[seq] is not None:
+                    journal_fold_ids.add(p["id"])
                 # (No second type test here: the enclosing block is already
                 # ``t in ("PointAdded", "OperatorAdded")``, so a re-test would
                 # be always-true and would read as if a third type could reach
@@ -17437,7 +17442,7 @@ class FalkorProjection(
                 # event — one built from the #548 pre-wipe GRAPH snapshot rather
                 # than from a journal record (the capture above emits these for
                 # ids `log_point_ids` did not see: it counts only
-                # PointAdded/OperatorAdded, so a promote-only id gets one too,
+                # non-fold PointAdded/OperatorAdded, so promote-only ids qualify,
                 # and the persisted-sidecar union is not re-checked against it)
                 # — so the writer's deny report names the payload's source
                 # instead of denying the journal. #8018 review round 3: it does
@@ -17704,6 +17709,51 @@ class FalkorProjection(
         # sweep's edge staleness rule and the EntityLinked tail) — compute it
         # once, here.
         hard_delete_seqs = journal_hard_delete_seqs(events)
+        # The source map is the pre-wipe `:Point` capture (so LOG-COVERED ids
+        # are reachable), with the MERGED `synthetic_events` entries filling
+        # only the fields the capture leaves ABSENT. The capture is the
+        # PRIMARY source: it is the newer state, and for an id carried by BOTH
+        # a leftover sidecar and a live node that has since become log-covered
+        # there is no `_merge_entry` collision to resolve it — a GRAPH-ONLY live
+        # node does get a fresh synthetic entry, which `_merge_entry` already
+        # fresh-wins, but a log-covered one does not, so the pure-leftover entry
+        # would otherwise beat the newer live value. The synthetic half is what
+        # makes the #2943 sidecar-recovery
+        # path work: there the live capture is a partial replay whose
+        # `content_hash` the replay's CONDITIONAL writer left absent (falsy
+        # content), so only the sidecar has it.
+        restore_sources: dict[str, dict] = {
+            pid: dict(props) for pid, props in existing_points.items()}
+        synthetic_ids: set[str] = set()
+        for ev in synthetic_events:
+            sp = ev.get("point") if isinstance(ev, dict) else None
+            if not (isinstance(sp, dict) and isinstance(sp.get("id"), str)):
+                continue
+            synthetic_ids.add(sp["id"])
+            dst = restore_sources.get(sp["id"])
+            if dst is None:
+                restore_sources[sp["id"]] = dict(sp)
+                continue
+            for k, v in sp.items():
+                if v is not None and dst.get(k) is None:
+                    dst[k] = v
+
+        # A dedup fold restates an existing Point. Restore its snapshot as
+        # the starting state before pass 1b so journaled invalidations,
+        # belief updates and explicit clears take precedence on every retry.
+        for pid in synthetic_ids & journal_fold_ids:
+            if _hard_delete_suppresses(hard_delete_seqs, pid, "Point", -1):
+                continue
+            source = restore_sources[pid]
+            prior = {k: source[k] for k in _REPLAY_GAP_PROPS
+                     if k != "content_hash" and source.get(k) is not None}
+            if prior:
+                self._restore_write(
+                    "MATCH (n:Point {id:$pid}) SET n += $props",
+                    params={"pid": pid, "props": prior},
+                    reason="Point state before journaled evidence folds",
+                )
+
         from tortoise.skos_type_seeder import (
             ensure_graph_type_schemes_seeded,
             journal_needs_shipped_type_schemes,
@@ -18990,34 +19040,6 @@ class FalkorProjection(
         #     (`delete_then_falsy_recreate` — restoring it would be STRICTLY
         #     worse than the pre-fix behaviour, which is why the delete is a
         #     barrier rather than just another writer).
-        # The source map is the pre-wipe `:Point` capture (so LOG-COVERED ids
-        # are reachable), with the MERGED `synthetic_events` entries filling
-        # only the fields the capture leaves ABSENT. The capture is the
-        # PRIMARY source: it is the newer state, and for an id carried by BOTH
-        # a leftover sidecar and a live node that has since become log-covered
-        # there is no `_merge_entry` collision to resolve it — a GRAPH-ONLY live
-        # node does get a fresh synthetic entry, which `_merge_entry` already
-        # fresh-wins, but a log-covered one does not, so the pure-leftover entry
-        # would otherwise beat the newer live value. The synthetic half is what
-        # makes the #2943 sidecar-recovery
-        # path work: there the live capture is a partial replay whose
-        # `content_hash` the replay's CONDITIONAL writer left absent (falsy
-        # content), so only the sidecar has it.
-        restore_sources: dict[str, dict] = {
-            pid: dict(props) for pid, props in existing_points.items()}
-        synthetic_ids: set[str] = set()
-        for ev in synthetic_events:
-            sp = ev.get("point") if isinstance(ev, dict) else None
-            if not (isinstance(sp, dict) and isinstance(sp.get("id"), str)):
-                continue
-            synthetic_ids.add(sp["id"])
-            dst = restore_sources.get(sp["id"])
-            if dst is None:
-                restore_sources[sp["id"]] = dict(sp)
-                continue
-            for k, v in sp.items():
-                if v is not None and dst.get(k) is None:
-                    dst[k] = v
         restore_failures = 0
         # ⛔ `#14552`: WHICH RESTORED IDS THE RECORD ALREADY ANSWERS WITH A VECTOR. One
         # bounded read, taken only where the answer can change anything — an unarmed or
@@ -19044,7 +19066,8 @@ class FalkorProjection(
             if pid in journal_deleted:
                 continue
             gap: dict = {}
-            if pid in synthetic_ids:
+            if pid in synthetic_ids and pid not in journal_fold_ids:
+                # Fold survivors already received these fields before pass 1b.
                 # The non-derived _REPLAY_GAP_PROPS keep their ORIGINAL scope:
                 # only a graph-only (synthetic) id. Widening them would let a
                 # pre-wipe value overwrite a journaled invalidate/supersede
