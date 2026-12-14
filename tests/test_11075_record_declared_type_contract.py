@@ -324,6 +324,12 @@ def _corpus() -> list[dict[str, Any]]:
     stamp = "2026-11-06T00:00:00Z"
     records = [{**record, "ts": stamp} for record in _everything_records()]
     return [*records,
+        # #15783 / #16191: the minimal object and event carry unrecognised
+        # kinds. Known kinds also bind the two SKOS concept ID columns.
+        {"type": "ObjectRegistered", "ts": stamp, "id": "o-11075",
+         "name": "Roadmap", "objectKind": "core:Project"},
+        {"type": "EventRecorded", "ts": stamp, "id": "e-11075",
+         "eventId": "e-11075", "eventKind": "meeting"},
         {"type": "SessionRecorded", "ts": stamp, "id": "sess-11075",
          "turn_count": 2, "is_episodic": True, "capture_redactions": 3},
         {"type": "PointAdded", "ts": stamp, "id": "p-11075",

@@ -423,7 +423,22 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # with `'deprecated'`, adds nullable `kind_concept_id`/`genre_concept_id` +
     # indexes to entity tables, backfills deterministic `cpt_*` IDs, and
     # inserts `HAS_KIND`/`HAS_GENRE` relations where Concepts exist.
-    "20261213000010_record_skos_type_schemes.sql",
+    "20261214022242_record_skos_columns.sql",
+    "20261214022244_record_skos_type_schemes.sql",
+    "20261214022246_record_skos_points_1.sql",
+    "20261214022247_record_skos_points_2.sql",
+    "20261214022250_record_skos_points_3.sql",
+    "20261214022252_record_skos_points_4.sql",
+    "20261214022254_record_skos_points_5.sql",
+    "20261214022256_record_skos_points_6.sql",
+    "20261214022258_record_skos_points_finish.sql",
+    "20261214022259_record_skos_cleanup.sql",
+    "20261214022301_record_skos_relations.sql",
+    "20261214022303_record_skos_point_index.sql",
+    "20261214022305_record_skos_object_index.sql",
+    "20261214022307_record_skos_subject_index.sql",
+    "20261214022309_record_skos_event_index.sql",
+    "20261214022311_record_skos_source_indexes.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

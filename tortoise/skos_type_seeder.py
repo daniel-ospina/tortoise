@@ -1176,7 +1176,7 @@ def backfill_kind_concept_relations(
 ) -> int:
     """Idempotently backfill ``HAS_KIND``/``HAS_GENRE`` rows in ``public.relation``.
 
-    Scoped to ``(org_id, graph_id)`` so migration ``20261213000010`` (which sets
+    Scoped to ``(org_id, graph_id)`` so migration ``20261214022244`` (which sets
     ``kind_concept_id``/``genre_concept_id`` before concepts are seeded) can be
     completed once ``public.concept`` rows exist.
     """

@@ -502,14 +502,9 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # `concept` if dropped or absent.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261212000010_record_skos_concept_foundation.sql", None),
-    # #15783 (#15705 Phase 3) — SKOS Type Schemes schema extension & idempotent
-    # backfill: widens `concept.status` CHECK with `'deprecated'`, adds nullable
-    # `kind_concept_id` / `genre_concept_id` columns + indexes with `IF NOT
-    # EXISTS`, backfills deterministic `cpt_*` IDs, and inserts `HAS_KIND` /
-    # `HAS_GENRE` `relation` rows `ON CONFLICT DO NOTHING`. `creates=None` is
-    # required because this migration alters existing tables cleanly on replay.
-    (REPO_ROOT / "supabase" / "migrations"
-     / "20261213000010_record_skos_type_schemes.sql", None),
+    # #16191: replay every phase of the SKOS type upgrade in file order.
+    *((path, None) for path in RECORD_MIGRATION_FILES
+      if "_record_skos_" in path.name and path.name > "20261212000010_record_skos_concept_foundation.sql"),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
@@ -2677,6 +2672,130 @@ def _count(conn, table: str, tenant: tuple[str, str]) -> int:
         cur.execute(f"SELECT count(*) FROM public.{table} WHERE org_id=%s "
                     f"AND graph_id=%s", (org, graph))
         return int(cur.fetchone()[0])
+
+
+def test_skos_upgrade_keeps_record_access_and_retries_without_reclassifying_live_rows(tenant):
+    """#16191 — probe real file transaction boundaries on an isolated pre-SKOS record."""
+    from tortoise.skos_kind_resolver import CORE_OTHER_CONCEPT_ID, resolve_kind_concept_id
+
+    with contextlib.closing(_record_db()) as admin, admin.cursor() as provision:
+        import psycopg2
+
+        # The suite shares a server. Only the database created here is replayed/dropped.
+        name = "skos_" + uuid.uuid4().hex
+        provision.execute(f"CREATE DATABASE {name}")
+        try:
+            with contextlib.ExitStack() as stack:
+                def connect():
+                    conn = psycopg2.connect(os.environ[RECORD_DB_ENV], dbname=name)
+                    return stack.enter_context(contextlib.closing(conn))
+
+                migration, client = connect(), connect()
+                client.autocommit = True
+                db, other = migration.cursor(), client.cursor()
+                other.execute("SET lock_timeout = '1s'")
+                foundation = "20261212000010_record_skos_concept_foundation.sql"
+                split = next(i + 1 for i, p in enumerate(RECORD_MIGRATION_FILES)
+                             if p.name == foundation)
+                other.execute(_PREAMBLE)
+                for path in RECORD_MIGRATION_FILES[:split]:
+                    other.execute(path.read_text())
+
+                org, graph = tenant
+                sibling = org, graph + "-other"
+                statement = resolve_kind_concept_id("statement", table="point")
+                for scope in (tenant, sibling):
+                    _seed_tenant(client, scope)
+                    for key, kind in (("history", " StAtEmEnT "), ("blank", " "),
+                                      ("unknown", "custom"), ("explicit", "goal"), ("untyped", None)):
+                        other.execute("INSERT INTO node_identity (org_id,graph_id,node_label,node_key) "
+                                      "VALUES (%s,%s,'Point',%s)", (*scope, key))
+                        other.execute("INSERT INTO point (org_id,graph_id,node_key,id,point_kind) "
+                                      "VALUES (%s,%s,%s,%s,%s)", (*scope, key, key, kind))
+                other.execute("INSERT INTO node_identity (org_id,graph_id,node_label,node_key) "
+                              "VALUES (%s,%s,'Source','doc')", tenant)
+                other.execute("INSERT INTO source (org_id,graph_id,node_key,id,url,source_kind,document_kind) "
+                              "VALUES (%s,%s,'doc','doc','test://doc','T1','Spec')", tenant)
+                genre = resolve_kind_concept_id("spec", table="document")
+                other.execute("INSERT INTO concept_scheme (org_id,graph_id,id,slug,role,title) "
+                              "VALUES (%s,%s,'s','s','kind','Types')", tenant)
+                for cid in (statement, CORE_OTHER_CONCEPT_ID, genre):
+                    other.execute("INSERT INTO node_identity (org_id,graph_id,node_label,node_key) "
+                                  "VALUES (%s,%s,'Concept',%s)", (*tenant, cid))
+                    other.execute("INSERT INTO concept (org_id,graph_id,node_key,id,scheme_id,slug,pref_label) "
+                                  "VALUES (%s,%s,%s,%s,'s',%s,%s)", (*tenant, cid, cid, cid, cid))
+
+                upgrade = [p for p in RECORD_MIGRATION_FILES[split:] if "_record_skos_" in p.name]
+                probed = False
+                for i, path in enumerate(upgrade):
+                    sql = path.read_text()
+                    db.execute(sql)
+                    db.execute("SELECT kind_concept_id FROM point WHERE graph_id=%s AND node_key='history'",
+                               (graph,))
+                    if not probed and db.fetchone()[0] is not None:
+                        # Keep the lock footprint of the actual data transaction open.
+                        # The original file blocks even this plain read until rollback.
+                        for attempt in range(2):
+                            if attempt:
+                                db.execute(sql)
+                            other.execute("SELECT kind_concept_id FROM point "
+                                          "WHERE graph_id=%s AND node_key='history'", (graph,))
+                            assert other.fetchone() == (None,)
+                            other.execute("UPDATE point SET content='independent' "
+                                          "WHERE graph_id=%s AND node_key='blank' RETURNING content", (graph,))
+                            assert other.fetchone() == ("independent",)
+                            if not attempt:
+                                migration.rollback()
+                        probed = True
+                    migration.commit()
+                    if i == 0:
+                        other.execute("INSERT INTO node_identity (org_id,graph_id,node_label,node_key) "
+                                      "VALUES (%s,%s,'Point','live')", tenant)
+                        other.execute("INSERT INTO point (org_id,graph_id,node_key,id,point_kind) "
+                                      "VALUES (%s,%s,'live','live','custom')", tenant)
+                        other.execute("UPDATE point SET point_kind='custom' "
+                                      "WHERE graph_id=%s AND node_key IN ('history','untyped')", (graph,))
+                        other.execute("UPDATE point SET kind_concept_id='keep' "
+                                      "WHERE graph_id=%s AND node_key='explicit'", (graph,))
+                assert probed
+
+                for replay in (False, True):
+                    if replay:
+                        for path in upgrade:
+                            other.execute(path.read_text())
+                    other.execute("SELECT node_key,point_kind,kind_concept_id FROM point WHERE graph_id=%s",
+                                  (graph,))
+                    assert {key: (kind, cid) for key, kind, cid in other.fetchall()} == {
+                        "history": ("custom", statement), "unknown": ("custom", CORE_OTHER_CONCEPT_ID),
+                        "blank": (" ", None), "explicit": ("goal", "keep"), "live": ("custom", None),
+                        "untyped": ("custom", None),
+                    }
+                    other.execute("SELECT node_key,kind_concept_id FROM point WHERE graph_id=%s", (sibling[1],))
+                    assert dict(other.fetchall()) == {
+                        "history": statement, "unknown": CORE_OTHER_CONCEPT_ID,
+                        "blank": None, "explicit": resolve_kind_concept_id("goal", table="point"),
+                        "untyped": None,
+                    }
+                    other.execute("SELECT source_kind,kind_concept_id,genre_concept_id FROM source")
+                    assert other.fetchall() == [("T1", resolve_kind_concept_id("T1", table="source"), genre)]
+                    other.execute("SELECT graph_id,rel_type,src_label,src_key,tgt_key FROM relation ORDER BY src_key")
+                    assert other.fetchall() == [
+                        (graph, "HAS_GENRE", "Source", "doc", genre),
+                        (graph, "HAS_KIND", "Point", "history", statement),
+                        (graph, "HAS_KIND", "Point", "unknown", CORE_OTHER_CONCEPT_ID),
+                    ]
+                    other.execute("SELECT count(*) FROM pg_index WHERE indisvalid AND "
+                                  "indexrelid::regclass::text = ANY(%s)",
+                                  ([f"idx_{t}_kind_concept" for t in
+                                    ("object", "subject", "event", "point", "source")]
+                                   + ["idx_source_genre_concept"],))
+                    assert other.fetchone() == (6,)
+                    other.execute("UPDATE concept SET status='deprecated'")
+                    other.execute("SELECT convalidated FROM pg_constraint WHERE conrelid='concept'::regclass "
+                                  "AND conname='concept_status_check'")
+                    assert other.fetchone() == (True,)
+        finally:
+            provision.execute(f"DROP DATABASE {name}")
 
 
 def test_the_cache_tier_is_read_from_a_migrated_postgres_not_a_stub(tenant):

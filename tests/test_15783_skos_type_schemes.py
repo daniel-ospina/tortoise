@@ -5,8 +5,8 @@ Covers the Phase 3 behavior contract end-to-end:
    `core:eventTypes`, `core:sourceTypes`, `core:documentGenres`) + Core + all 7
    shipped packs seeded deterministically, implementing all 10 owner-approved
    hierarchy rulings + `core:budget` (with `altLabels`) + `core:spec`.
-2. `"deprecated"` lifecycle status: widened CHECK in SQL migration
-   `20261213000010_record_skos_type_schemes.sql`, `ConceptCache.VALID_CONCEPT_STATUSES`,
+2. `"deprecated"` lifecycle status: widened CHECK in SQL migration series including
+   `20261214022244_record_skos_type_schemes.sql`, `ConceptCache.VALID_CONCEPT_STATUSES`,
    `core:tag` & 8 legacy `pointKinds` seeded `deprecated` while `core:statement` is
    `live`, excluded by default from active extraction/menus (`include_deprecated=False`)
    and included for legacy read/replay compat (`include_deprecated=True`).
@@ -76,7 +76,7 @@ MIGRATION_15783 = (
     REPO_ROOT
     / "supabase"
     / "migrations"
-    / "20261213000010_record_skos_type_schemes.sql"
+    / "20261214022244_record_skos_type_schemes.sql"
 )
 
 
@@ -254,8 +254,8 @@ def test_deprecated_status_exclusion_and_migration_contract() -> None:
         for c in cache.resolve_by_label("vision", scheme_id=pt_scheme, include_deprecated=True)
     )
 
-    # Migration 20261213000010 registration
-    assert "20261213000010_record_skos_type_schemes.sql" in rp.RECORD_MIGRATIONS
+    # Migration 20261214022244 registration
+    assert "20261214022244_record_skos_type_schemes.sql" in rp.RECORD_MIGRATIONS
     assert MIGRATION_15783.exists()
 
 
@@ -1170,7 +1170,7 @@ def test_sql_backfill_case_insensitive_and_seeder_relation_backfill(tmp_path: Pa
 
     sql_text = MIGRATION_15783.read_text(encoding="utf-8")
     case_blocks = re.findall(
-        r"CASE lower\(btrim\((\w+)\)\)(.*?)ELSE 'core:objectTypes:core:other'",
+        r"CASE lower\(btrim\(COALESCE\(NULLIF\(\w+, ''\), (\w+)\)\)\)(.*?)ELSE 'core:objectTypes:core:other'",
         sql_text,
         re.S,
     )

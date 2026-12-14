@@ -54,7 +54,7 @@ def _cid(scheme_slug: str, concept_slug: str) -> str:
 
 
 # Per-table canonical + legacy alias maps -> deterministic cpt_<sha256[:16]>.
-# Every key listed here MUST match supabase/migrations/20261213000010_record_skos_type_schemes.sql.
+# Every key listed here MUST match supabase/migrations/20261214022244_record_skos_type_schemes.sql.
 
 OBJECT_KIND_TO_CONCEPT_ID: dict[str, str] = {
     **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"core:{k}") for k in (

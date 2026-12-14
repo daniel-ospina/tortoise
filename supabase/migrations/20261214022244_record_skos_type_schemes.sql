@@ -1,83 +1,15 @@
--- ============================================================================
--- Record SKOS Type Schemes, Entity Kind Columns & Idempotent Backfill (#15783)
--- ============================================================================
--- Ref: #15705 Phase 3 — unify all core & pack kinds onto SKOS Type Schemes.
--- Re-apply safe (idempotent DDL + COALESCE/WHERE-NULL/ON CONFLICT backfill):
---   1. Widen public.concept.status CHECK constraint to allow 'deprecated'
---      ('live', 'draft', 'deprecated', 'superseded').
---   2. Add nullable kind_concept_id text to public.object, public.subject,
---      public.point, public.event, public.source and genre_concept_id text to
---      public.source, with partial indexes.
---   3. Backfill kind_concept_id / genre_concept_id deterministically
---      ('cpt_' || sha256(scheme_slug || ':' || concept_slug)[:16]), routing
---      product-strategy:customer/competitor to core:subjectTypes and unknown
---      legacy strings to core:other ('core:objectTypes:core:other').
---   4. Insert HAS_KIND / HAS_GENRE rows into public.relation where the target
---      Concept row exists (FK-safe).
--- ============================================================================
+-- #15783 / #16191. Release metadata locks before validation and DML.
+-- The legacy CASE maps and cpt_ hash must agree with skos_kind_resolver.
+-- NULL marker = new or originally untyped; empty = unchanged historical
+-- value; otherwise use the pre-revision kind saved by the temporary trigger.
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '15min';
 
--- ── 1. Widen public.concept.status CHECK to include 'deprecated' ────────────
-DO $$
-DECLARE
-    _c record;
-BEGIN
-    FOR _c IN
-        SELECT conname
-        FROM pg_constraint
-        WHERE conrelid = 'public.concept'::regclass
-          AND contype = 'c'
-          AND conname = 'concept_status_check'
-    LOOP
-        EXECUTE format('ALTER TABLE public.concept DROP CONSTRAINT %I', _c.conname);
-    END LOOP;
-END $$;
-
-ALTER TABLE public.concept
-    ADD CONSTRAINT concept_status_check
-    CHECK (status IN ('live', 'draft', 'deprecated', 'superseded'));
-
--- ── 2. Add entity kind_concept_id / genre_concept_id columns & indexes ──────
-ALTER TABLE public.object ADD COLUMN IF NOT EXISTS kind_concept_id text;
-ALTER TABLE public.subject ADD COLUMN IF NOT EXISTS kind_concept_id text;
-ALTER TABLE public.point ADD COLUMN IF NOT EXISTS kind_concept_id text;
-ALTER TABLE public.event ADD COLUMN IF NOT EXISTS kind_concept_id text;
-ALTER TABLE public.source ADD COLUMN IF NOT EXISTS kind_concept_id text;
-ALTER TABLE public.source ADD COLUMN IF NOT EXISTS genre_concept_id text;
-
-CREATE INDEX IF NOT EXISTS idx_object_kind_concept
-    ON public.object (org_id, graph_id, kind_concept_id)
-    WHERE kind_concept_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_subject_kind_concept
-    ON public.subject (org_id, graph_id, kind_concept_id)
-    WHERE kind_concept_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_point_kind_concept
-    ON public.point (org_id, graph_id, kind_concept_id)
-    WHERE kind_concept_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_event_kind_concept
-    ON public.event (org_id, graph_id, kind_concept_id)
-    WHERE kind_concept_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_source_kind_concept
-    ON public.source (org_id, graph_id, kind_concept_id)
-    WHERE kind_concept_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_source_genre_concept
-    ON public.source (org_id, graph_id, genre_concept_id)
-    WHERE genre_concept_id IS NOT NULL;
-
--- ── 3. Idempotent backfill of kind_concept_id / genre_concept_id ────────────
--- Note (#15783): Historical pre-migration rows with unrecognized legacy kind
--- strings deliberately backfill to core:other ('core:objectTypes:core:other')
--- so every pre-existing row has a deterministic concept target. In contrast,
--- post-migration live writers use fallback_to_other=False so unrecognized
--- custom/runtime kinds stay NULL until their Concept is seeded or mapped.
+ALTER TABLE public.concept VALIDATE CONSTRAINT concept_status_check;
 
 UPDATE public.object
 SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(object_kind))
+    CASE lower(btrim(COALESCE(NULLIF(_skos_old_kind, ''), object_kind)))
         -- Core object kinds
         WHEN 'object' THEN 'core:objectTypes:core:Object'
         WHEN 'core:object' THEN 'core:objectTypes:core:Object'
@@ -229,12 +161,12 @@ SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
     'UTF8'
 )), 'hex'), 16)
 WHERE kind_concept_id IS NULL
-  AND object_kind IS NOT NULL
-  AND btrim(object_kind) <> '';
+  AND _skos_old_kind IS NOT NULL
+  AND btrim(COALESCE(NULLIF(_skos_old_kind, ''), object_kind)) <> '';
 
 UPDATE public.subject
 SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(subject_kind))
+    CASE lower(btrim(COALESCE(NULLIF(_skos_old_kind, ''), subject_kind)))
         WHEN 'subject' THEN 'core:subjectTypes:core:Subject'
         WHEN 'core:subject' THEN 'core:subjectTypes:core:Subject'
         WHEN 'naturalperson' THEN 'core:subjectTypes:core:naturalPerson'
@@ -262,55 +194,12 @@ SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
     'UTF8'
 )), 'hex'), 16)
 WHERE kind_concept_id IS NULL
-  AND subject_kind IS NOT NULL
-  AND btrim(subject_kind) <> '';
-
-UPDATE public.point
-SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(point_kind))
-        WHEN 'point' THEN 'core:pointTypes:core:Point'
-        WHEN 'core:point' THEN 'core:pointTypes:core:Point'
-        WHEN 'statement' THEN 'core:pointTypes:core:statement'
-        WHEN 'core:statement' THEN 'core:pointTypes:core:statement'
-        WHEN 'vision' THEN 'core:pointTypes:core:vision'
-        WHEN 'core:vision' THEN 'core:pointTypes:core:vision'
-        WHEN 'goal' THEN 'core:pointTypes:core:goal'
-        WHEN 'core:goal' THEN 'core:pointTypes:core:goal'
-        WHEN 'plan' THEN 'core:pointTypes:core:plan'
-        WHEN 'core:plan' THEN 'core:pointTypes:core:plan'
-        WHEN 'strategy' THEN 'core:pointTypes:core:strategy'
-        WHEN 'core:strategy' THEN 'core:pointTypes:core:strategy'
-        WHEN 'target' THEN 'core:pointTypes:core:target'
-        WHEN 'core:target' THEN 'core:pointTypes:core:target'
-        WHEN 'decision' THEN 'core:pointTypes:core:decision'
-        WHEN 'core:decision' THEN 'core:pointTypes:core:decision'
-        WHEN 'observation' THEN 'core:pointTypes:core:observation'
-        WHEN 'core:observation' THEN 'core:pointTypes:core:observation'
-        WHEN 'hypothesis' THEN 'core:pointTypes:core:hypothesis'
-        WHEN 'core:hypothesis' THEN 'core:pointTypes:core:hypothesis'
-        WHEN 'rationale' THEN 'core:pointTypes:agent-ops:rationale'
-        WHEN 'agent-ops:rationale' THEN 'core:pointTypes:agent-ops:rationale'
-        WHEN 'contentperformance' THEN 'core:pointTypes:marketing:contentPerformance'
-        WHEN 'marketing:contentperformance' THEN 'core:pointTypes:marketing:contentPerformance'
-        WHEN 'estimate' THEN 'core:pointTypes:pm:estimate'
-        WHEN 'pm:estimate' THEN 'core:pointTypes:pm:estimate'
-        WHEN 'retrospective' THEN 'core:pointTypes:pm:retrospective'
-        WHEN 'pm:retrospective' THEN 'core:pointTypes:pm:retrospective'
-        WHEN 'technicaldebt' THEN 'core:objectTypes:dev:technicalDebt'
-        WHEN 'dev:technicaldebt' THEN 'core:objectTypes:dev:technicalDebt'
-        WHEN 'other' THEN 'core:objectTypes:core:other'
-        WHEN 'core:other' THEN 'core:objectTypes:core:other'
-        ELSE 'core:objectTypes:core:other'
-    END,
-    'UTF8'
-)), 'hex'), 16)
-WHERE kind_concept_id IS NULL
-  AND point_kind IS NOT NULL
-  AND btrim(point_kind) <> '';
+  AND _skos_old_kind IS NOT NULL
+  AND btrim(COALESCE(NULLIF(_skos_old_kind, ''), subject_kind)) <> '';
 
 UPDATE public.event
 SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(event_kind))
+    CASE lower(btrim(COALESCE(NULLIF(_skos_old_kind, ''), event_kind)))
         WHEN 'event' THEN 'core:eventTypes:core:Event'
         WHEN 'core:event' THEN 'core:eventTypes:core:Event'
         WHEN 'milestone' THEN 'core:eventTypes:core:milestone'
@@ -391,12 +280,12 @@ SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
     'UTF8'
 )), 'hex'), 16)
 WHERE kind_concept_id IS NULL
-  AND event_kind IS NOT NULL
-  AND btrim(event_kind) <> '';
+  AND _skos_old_kind IS NOT NULL
+  AND btrim(COALESCE(NULLIF(_skos_old_kind, ''), event_kind)) <> '';
 
 UPDATE public.source
 SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(source_kind))
+    CASE lower(btrim(COALESCE(NULLIF(_skos_old_kind, ''), source_kind)))
         WHEN 'source' THEN 'core:sourceTypes:core:Source'
         WHEN 'core:source' THEN 'core:sourceTypes:core:Source'
         WHEN 't0' THEN 'core:sourceTypes:core:T0'
@@ -438,12 +327,12 @@ SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
     'UTF8'
 )), 'hex'), 16)
 WHERE kind_concept_id IS NULL
-  AND source_kind IS NOT NULL
-  AND btrim(source_kind) <> '';
+  AND _skos_old_kind IS NOT NULL
+  AND btrim(COALESCE(NULLIF(_skos_old_kind, ''), source_kind)) <> '';
 
 UPDATE public.source
 SET genre_concept_id = 'cpt_' || left(encode(sha256(convert_to(
-    CASE lower(btrim(document_kind))
+    CASE lower(btrim(COALESCE(NULLIF(_skos_old_genre, ''), document_kind)))
         WHEN 'document' THEN 'core:documentGenres:core:Document'
         WHEN 'core:document' THEN 'core:documentGenres:core:Document'
         WHEN 'research' THEN 'core:documentGenres:core:research'
@@ -505,61 +394,66 @@ SET genre_concept_id = 'cpt_' || left(encode(sha256(convert_to(
     'UTF8'
 )), 'hex'), 16)
 WHERE genre_concept_id IS NULL
-  AND document_kind IS NOT NULL
-  AND btrim(document_kind) <> '';
+  AND _skos_old_genre IS NOT NULL
+  AND btrim(COALESCE(NULLIF(_skos_old_genre, ''), document_kind)) <> '';
 
--- ── 4. Idempotent HAS_KIND / HAS_GENRE relation backfill (where Concept exists) ─
+-- One call per migration so committed batches release their row locks.
+-- Avoid an API or privileges crossing the migration boundary. The invoker
+-- runs under the migration role and the cleanup file removes the function.
+CREATE OR REPLACE FUNCTION public._skos_16191_points(batch_size integer)
+RETURNS void LANGUAGE sql SECURITY INVOKER SET search_path = ''
+AS $$
+WITH batch AS (
+    SELECT org_id, graph_id, node_key FROM public.point
+    WHERE kind_concept_id IS NULL
+      AND _skos_old_kind IS NOT NULL
+      AND btrim(COALESCE(NULLIF(_skos_old_kind, ''), point_kind)) <> ''
+    LIMIT batch_size
+    FOR NO KEY UPDATE SKIP LOCKED
+)
+UPDATE public.point p
+SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
+    CASE lower(btrim(COALESCE(NULLIF(_skos_old_kind, ''), point_kind)))
+        WHEN 'point' THEN 'core:pointTypes:core:Point'
+        WHEN 'core:point' THEN 'core:pointTypes:core:Point'
+        WHEN 'statement' THEN 'core:pointTypes:core:statement'
+        WHEN 'core:statement' THEN 'core:pointTypes:core:statement'
+        WHEN 'vision' THEN 'core:pointTypes:core:vision'
+        WHEN 'core:vision' THEN 'core:pointTypes:core:vision'
+        WHEN 'goal' THEN 'core:pointTypes:core:goal'
+        WHEN 'core:goal' THEN 'core:pointTypes:core:goal'
+        WHEN 'plan' THEN 'core:pointTypes:core:plan'
+        WHEN 'core:plan' THEN 'core:pointTypes:core:plan'
+        WHEN 'strategy' THEN 'core:pointTypes:core:strategy'
+        WHEN 'core:strategy' THEN 'core:pointTypes:core:strategy'
+        WHEN 'target' THEN 'core:pointTypes:core:target'
+        WHEN 'core:target' THEN 'core:pointTypes:core:target'
+        WHEN 'decision' THEN 'core:pointTypes:core:decision'
+        WHEN 'core:decision' THEN 'core:pointTypes:core:decision'
+        WHEN 'observation' THEN 'core:pointTypes:core:observation'
+        WHEN 'core:observation' THEN 'core:pointTypes:core:observation'
+        WHEN 'hypothesis' THEN 'core:pointTypes:core:hypothesis'
+        WHEN 'core:hypothesis' THEN 'core:pointTypes:core:hypothesis'
+        WHEN 'rationale' THEN 'core:pointTypes:agent-ops:rationale'
+        WHEN 'agent-ops:rationale' THEN 'core:pointTypes:agent-ops:rationale'
+        WHEN 'contentperformance' THEN 'core:pointTypes:marketing:contentPerformance'
+        WHEN 'marketing:contentperformance' THEN 'core:pointTypes:marketing:contentPerformance'
+        WHEN 'estimate' THEN 'core:pointTypes:pm:estimate'
+        WHEN 'pm:estimate' THEN 'core:pointTypes:pm:estimate'
+        WHEN 'retrospective' THEN 'core:pointTypes:pm:retrospective'
+        WHEN 'pm:retrospective' THEN 'core:pointTypes:pm:retrospective'
+        WHEN 'technicaldebt' THEN 'core:objectTypes:dev:technicalDebt'
+        WHEN 'dev:technicaldebt' THEN 'core:objectTypes:dev:technicalDebt'
+        WHEN 'other' THEN 'core:objectTypes:core:other'
+        WHEN 'core:other' THEN 'core:objectTypes:core:other'
+        ELSE 'core:objectTypes:core:other'
+    END,
+    'UTF8'
+)), 'hex'), 16)
+FROM batch b
+WHERE (p.org_id, p.graph_id, p.node_key) = (b.org_id, b.graph_id, b.node_key)
+  AND p.kind_concept_id IS NULL;
+$$;
 
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_KIND', 'Object', e.node_key, 'Concept', e.kind_concept_id, 0, '{}'::jsonb
-FROM public.object e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.kind_concept_id
-WHERE e.kind_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
-
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_KIND', 'Subject', e.node_key, 'Concept', e.kind_concept_id, 0, '{}'::jsonb
-FROM public.subject e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.kind_concept_id
-WHERE e.kind_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
-
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_KIND', 'Point', e.node_key, 'Concept', e.kind_concept_id, 0, '{}'::jsonb
-FROM public.point e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.kind_concept_id
-WHERE e.kind_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
-
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_KIND', 'Event', e.node_key, 'Concept', e.kind_concept_id, 0, '{}'::jsonb
-FROM public.event e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.kind_concept_id
-WHERE e.kind_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
-
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_KIND', 'Source', e.node_key, 'Concept', e.kind_concept_id, 0, '{}'::jsonb
-FROM public.source e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.kind_concept_id
-WHERE e.kind_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
-
-INSERT INTO public.relation
-    (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
-SELECT e.org_id, e.graph_id, 'HAS_GENRE', 'Source', e.node_key, 'Concept', e.genre_concept_id, 0, '{}'::jsonb
-FROM public.source e
-JOIN public.concept c
-  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.genre_concept_id
-WHERE e.genre_concept_id IS NOT NULL
-ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) DO NOTHING;
+REVOKE ALL ON FUNCTION public._skos_16191_points(integer)
+    FROM PUBLIC, anon, authenticated, service_role, tortoise_record_app;
