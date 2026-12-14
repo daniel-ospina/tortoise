@@ -10883,6 +10883,24 @@ test("#14374: quarantineLog retires the live name atomically; a writer's log sur
     0,
     "the probe is unlinked — no `.retire.` litter remains",
   );
+
+  // The EMPTY-log arm retires the same way: a zero-byte log is dropped from its
+  // private probe, never unlinked from the live name it just vacated.
+  const emptyLog = join(dir, `${entryKey("sess-retire-empty")}.turns.jsonl`);
+  writeFileSync(emptyLog, "");
+  let retiredEmpty = false;
+  const emptyTarget = quarantineLog(emptyLog, {
+    afterRetire: (_probe, log) => {
+      retiredEmpty = true;
+      const tmp = join(dir, "landing2.tmp");
+      writeFileSync(tmp, newBytes);
+      renameSync(tmp, log);
+    },
+  });
+  assert.equal(retiredEmpty, true, "the empty log must also be retired atomically, not unlinked after a stat");
+  assert.equal(emptyTarget, undefined, "an empty log leaves no orphan");
+  assert.equal(existsSync(emptyLog), true, "a log landed at the live name must survive");
+  assert.equal(readFileSync(emptyLog, "utf8"), newBytes);
 });
 
 test("#14374: the write-failure record states what actually remains on disk", () => {
@@ -10952,8 +10970,15 @@ test("#14374: the write-failure record states what actually remains on disk", ()
     }
     assert.equal(res.written, false);
     const detail = res.discards.at(-1)?.detail ?? "";
-    assert.match(detail, /re-collapsed onto the live name/, detail);
+    // The dir is still 0500 here, so the cleanup's unlink of the extra link
+    // FAILS: the record must say the link stayed (and it really is on disk).
+    assert.match(detail, /the extra link stayed/, detail);
     assert.doesNotMatch(detail, /QUARANTINED to/, detail);
     assert.equal(readFileSync(logPath, "utf8"), old, "the entry still holds its stored bytes");
+    assert.equal(
+      readdirSync(dir).filter((n) => n.includes(".orphan")).length,
+      1,
+      "the extra link could not be removed, so the record says it stayed",
+    );
   }
 });

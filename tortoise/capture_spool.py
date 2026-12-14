@@ -2054,27 +2054,34 @@ def _same_inode(a: Path, b: Path) -> bool:
     return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
 
 
-def _link_log_orphan(log: Path) -> Path | None:
-    """Hard-link ``log`` into a fresh ``.orphan[N]`` slot — source left in place.
+def _orphan_slot(src: Path, name_base: Path) -> Path | None:
+    """Hard-link ``src`` into a fresh ``<name_base>.orphan[N]`` slot.
 
     The slot is chosen ATOMICALLY: ``os.link`` fails with ``EEXIST`` when the
     name exists, so two concurrent quarantines can never pick the same suffix
-    and have the second overwrite the first's bytes. The SOURCE NAME IS NEVER
-    REMOVED here: the write path links the old bytes aside and then lands the
-    replacement with ONE ``os.replace(tmp, log)``, so the log is never absent
-    (#14374). Returns the orphan path, or None when the link failed.
+    and have the second overwrite the first's bytes. The source is left in
+    place. Returns the orphan path, or None when the link failed.
     """
-    target = log.with_name(log.name + ".orphan")
+    target = name_base.with_name(name_base.name + ".orphan")
     suffix = 1
     while True:
         try:
-            os.link(log, target)
+            os.link(src, target)
             return target
         except FileExistsError:
             suffix += 1
-            target = log.with_name(f"{log.name}.orphan{suffix}")
+            target = name_base.with_name(f"{name_base.name}.orphan{suffix}")
         except OSError:
             return None
+
+
+def _link_log_orphan(log: Path) -> Path | None:
+    """Hard-link ``log`` into a fresh ``.orphan[N]`` slot — source left in place.
+
+    The write path links the old bytes aside and then lands the replacement with
+    ONE ``os.replace(tmp, log)``, so the log is never absent (#14374).
+    """
+    return _orphan_slot(log, log)
 
 
 def _quarantine_log(log: Path) -> Path | None:
@@ -2082,12 +2089,12 @@ def _quarantine_log(log: Path) -> Path | None:
 
     Used by `list_spool_metas` when the META is corrupt: the transcript has
     nothing to do with the corruption and is the only copy, so deleting it turns
-    a bad `meta.json` into permanent data loss (#7708). An empty/absent log is
-    removed (nothing to keep); a log with bytes is linked to
-    ``<name>.turns.jsonl.orphan[N]`` with an atomic EEXIST-retry slot, then the
-    live name is removed ONLY when it still names the inode that was linked — a
-    log another writer landed after the link is a different inode and is never
-    unlinked (#14374).
+    a bad `meta.json` into permanent data loss (#7708). The live name is
+    retired ATOMICALLY into a private probe (never a stat-then-unlink on the
+    live name); an empty retired log is dropped (nothing to keep), and a log
+    with bytes is hard-linked into a ``<name>.turns.jsonl.orphan[N]`` slot with
+    an atomic EEXIST-retry — a log another writer lands at the live name after
+    the retire is never touched (#14374).
 
     NOT re-fileable — the honesty this owes the reader who finds an `.orphan`:
     the entry's key is ``sha256(session_id)[:32]`` and the corrupt meta (the only
@@ -2096,30 +2103,27 @@ def _quarantine_log(log: Path) -> Path | None:
     recover a prefix by hand), not for a retry. The wording here once said
     "recoverable", which overstated what the name can deliver.
     """
-    if _file_size(log) <= 0:
-        with contextlib.suppress(OSError):
-            log.unlink()
-        return None
-    target = _link_log_orphan(log)
-    if target is None:
-        return None
-    # ⛔ A stat-then-unlink on the LIVE name is a TOCTOU: a log another writer
-    # lands between the check and the unlink is unlinked from its only name.
-    # Retire the live name ATOMICALLY into a private probe first, so the unlink
-    # below can only ever remove what this call moved there (#14374).
+    # ⛔ NO STAT-THEN-UNLINK ON THE LIVE NAME — not even for the empty case: a
+    # log another writer lands between a `size <= 0` check and the unlink would
+    # be deleted from its only name (#14374). Retire the live name ATOMICALLY
+    # into a private probe first, and decide on the probe — a writer that lands
+    # a log at the live name afterwards keeps it.
     probe = log.with_name(
         f"{log.name}.orphan.retire.{os.getpid()}.{time.time_ns()}")
     try:
         os.rename(log, probe)
     except OSError:
-        # the live name is already gone (or un-renameable): the old bytes are
-        # still preserved in the orphan we just linked
-        return target
-    if not _same_inode(probe, target):
-        # Another writer landed a DIFFERENT log at the live name after our
-        # link: put those bytes back under their name (a hard link never
-        # clobbers) and drop the probe. If the name was taken again the probe
-        # stays — an orphan-class name, so its bytes are never lost.
+        # absent, or un-renameable: leave the live name alone
+        return None
+    if _file_size(probe) <= 0:
+        # nothing to keep — drop the retired empty probe
+        with contextlib.suppress(OSError):
+            probe.unlink()
+        return None
+    target = _orphan_slot(probe, log)
+    if target is None:
+        # no orphan slot could be created: put the bytes back under a fresh
+        # hard link (never clobbers a log another writer landed meanwhile)
         restored = False
         with contextlib.suppress(OSError):
             os.link(probe, log)
@@ -2127,7 +2131,10 @@ def _quarantine_log(log: Path) -> Path | None:
         if restored:
             with contextlib.suppress(OSError):
                 probe.unlink()
-        return target
+        # if the link-back failed the name is taken again and the probe keeps
+        # its bytes under an orphan-class name — never unlinked
+        return None
+    # the probe and the orphan are the same inode: drop the private name only
     with contextlib.suppress(OSError):
         probe.unlink()
     return target
@@ -3510,7 +3517,7 @@ def write_spool_entry(
     # orphan — copying a 110 KB log on every turn of a long session would spend
     # the whole byte ceiling on litter (measured: 40 rewrites → 4.39 MB of
     # orphans against 110 KB live).
-    if (not extends and divergent_bytes == 0
+    if (not unusable and not extends and divergent_bytes == 0
             and _turn_log_has_content(root, snapshot.session_id)
             and (not stored or not _log_has_complete_records(log_path))):
         divergent_bytes = _file_size(log_path)
@@ -3931,13 +3938,21 @@ def write_spool_entry(
                 # The live log is still the SAME inode, so the replace never
                 # landed and the orphan is only a second name for bytes that
                 # remain addressable at the live name; drop the extra link.
-                with contextlib.suppress(OSError):
+                dropped = False
+                try:
                     orphaned_log.unlink()
+                    dropped = True
+                except OSError:
+                    pass
                 orphan_note = (
                     f"the stored turn log was linked aside to {orphaned_log.name}"
                     " and then re-collapsed onto the live name because the"
                     " replace never landed — the entry still holds its stored"
-                    " bytes")
+                    " bytes" if dropped else
+                    f"the stored turn log was linked aside to {orphaned_log.name}"
+                    " and the replace never landed — the entry still holds its"
+                    " stored bytes, and the extra link stayed (it could not be"
+                    " removed) and still counts against the byte ceiling")
             else:
                 # The replace DID land (or the live name is gone): the orphan is
                 # the only copy of the OLD bytes and stays.

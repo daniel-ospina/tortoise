@@ -2628,8 +2628,8 @@ function sameInode(a: string, b: string): boolean {
  *  write path links the old bytes aside and then lands the replacement with ONE
  *  `renameSync(tmp, log)`, so the log is never absent (#14374). Returns the
  *  orphan path, or undefined when the link failed. */
-function linkLogOrphan(log: string): string | undefined {
-  let target = `${log}.orphan`;
+function linkLogOrphan(log: string, nameBase: string = log): string | undefined {
+  let target = `${nameBase}.orphan`;
   let suffix = 1;
   while (true) {
     try {
@@ -2638,7 +2638,7 @@ function linkLogOrphan(log: string): string | undefined {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") {
         suffix += 1;
-        target = `${log}.orphan${suffix}`;
+        target = `${nameBase}.orphan${suffix}`;
         continue;
       }
       return undefined;
@@ -2648,12 +2648,13 @@ function linkLogOrphan(log: string): string | undefined {
 
 /** Move a turn log ASIDE instead of unlinking it — kept FOR FORENSICS.
  *  Used when the META is corrupt and the transcript (which the corruption never
- *  touched, and which is the only copy) must survive (#7708). An empty/absent
- *  log is removed. The orphan slot is chosen atomically with an EEXIST retry
- *  loop; the live name is removed ONLY when it still names the inode that was
- *  linked (a log another writer landed after the link is a different inode and
- *  is never unlinked, #14374). Best-effort: a link failure leaves the log in
- *  place.
+ *  touched, and which is the only copy) must survive (#7708). The live name is
+ *  retired ATOMICALLY into a private probe (never a stat-then-unlink on the
+ *  live name); an empty retired log is dropped (nothing to keep), and a log with
+ *  bytes is hard-linked into a `<name>.turns.jsonl.orphan[N]` slot with an
+ *  atomic EEXIST retry — a log another writer lands at the live name after the
+ *  retire is never touched (#14374). Best-effort: a failed retire leaves the
+ *  log in place.
  *
  *  NOT re-fileable — the honesty this owes a reader who finds an `.orphan`: the
  *  entry key is `sha256(session_id)[:32]` and the corrupt meta (the only copy of
@@ -2669,40 +2670,38 @@ export function quarantineLog(
     afterRetire?: (probe: string, log: string) => void;
   } = {},
 ): string | undefined {
-  let size = 0;
-  try {
-    size = statSync(log).size;
-  } catch {
-    // absent — nothing to keep
-  }
-  if (size <= 0) {
-    try {
-      unlinkSync(log);
-    } catch {
-      // already gone
-    }
-    return undefined;
-  }
-  const target = linkLogOrphan(log);
-  if (target === undefined) return undefined;
-  // ⛔ A stat-then-unlink on the LIVE name is a TOCTOU: a log another writer
-  // lands between the check and the unlink is unlinked from its only name.
-  // Retire the live name ATOMICALLY into a private probe first, so the unlink
-  // below can only ever remove what this call moved there (#14374).
+  // ⛔ NO STAT-THEN-UNLINK ON THE LIVE NAME — not even for the empty case: a
+  // log another writer lands between a `size <= 0` check and the unlink would
+  // be deleted from its only name (#14374). Retire the live name ATOMICALLY
+  // into a private probe first, and decide on the probe — a writer that lands
+  // a log at the live name afterwards keeps it.
   const probe = `${log}.orphan.retire.${process.pid}.${Date.now()}`;
   try {
     renameSync(log, probe);
   } catch {
-    // the live name is already gone (or un-renameable): the old bytes are still
-    // preserved in the orphan we just linked
-    return target;
+    // absent, or un-renameable: leave the live name alone
+    return undefined;
   }
   deps.afterRetire?.(probe, log);
-  if (!sameInode(probe, target)) {
-    // Another writer landed a DIFFERENT log at the live name after our link:
-    // put those bytes back under their name (a hard link never clobbers) and
-    // drop the probe. If the name was taken again the probe stays — an
-    // orphan-class name, so its bytes are never lost.
+  let probeSize = 0;
+  try {
+    probeSize = statSync(probe).size;
+  } catch {
+    // retired probe vanished — nothing to keep
+  }
+  if (probeSize <= 0) {
+    // nothing to keep — drop the retired empty probe
+    try {
+      unlinkSync(probe);
+    } catch {
+      // best effort
+    }
+    return undefined;
+  }
+  const target = linkLogOrphan(probe, log);
+  if (target === undefined) {
+    // no orphan slot could be created: put the bytes back under a fresh hard
+    // link (never clobbers a log another writer landed meanwhile)
     try {
       linkSync(probe, log);
       try {
@@ -2713,8 +2712,9 @@ export function quarantineLog(
     } catch {
       // name taken again — keep the probe (orphan-class) rather than unlink it
     }
-    return target;
+    return undefined;
   }
+  // the probe and the orphan are the same inode: drop the private name only
   try {
     unlinkSync(probe);
   } catch {
@@ -3463,6 +3463,7 @@ export function writeSpoolEntry(
   // orphan — copying a whole log per turn would spend the byte ceiling on
   // litter. Mirrors `capture_spool.write_spool_entry`.
   if (
+    !unusablePrior &&
     !extendsLog &&
     divergentBytes === 0 &&
     turnLogHasContent(dir, snapshot.sessionId) &&
@@ -3834,15 +3835,21 @@ export function writeSpoolEntry(
         // The live log is still the SAME inode, so the replace never landed and
         // the orphan is only a second name for bytes still addressable at the
         // live name; drop the extra link.
+        let dropped = false;
         try {
           unlinkSync(orphanedLog);
+          dropped = true;
         } catch {
           // best effort
         }
-        orphanNote =
-          `the stored turn log was linked aside to ${basename(orphanedLog)}` +
-          " and then re-collapsed onto the live name because the replace never" +
-          " landed — the entry still holds its stored bytes";
+        orphanNote = dropped
+          ? `the stored turn log was linked aside to ${basename(orphanedLog)}` +
+            " and then re-collapsed onto the live name because the replace never" +
+            " landed — the entry still holds its stored bytes"
+          : `the stored turn log was linked aside to ${basename(orphanedLog)}` +
+            " and the replace never landed — the entry still holds its stored" +
+            " bytes, and the extra link stayed (it could not be removed) and" +
+            " still counts against the byte ceiling";
       } else {
         // The replace DID land (or the live name is gone): the orphan is the
         // only copy of the OLD bytes and stays.

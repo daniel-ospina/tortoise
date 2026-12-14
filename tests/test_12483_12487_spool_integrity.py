@@ -1580,6 +1580,33 @@ def test_quarantine_log_retires_the_live_name_atomically_not_unlinks_after_a_sta
     assert old_log.exists() and b"NEW2" in old_log.read_bytes(), (
         "the log the other writer landed mid-retire must survive at the live name")
 
+    # The EMPTY-log arm retires the same way: a zero-byte log is dropped from
+    # its private probe, never unlinked from the live name it just vacated.
+    orphans_before = sorted(_entries(tmp_path).glob("*.orphan*"))
+    empty_log = _log_path(tmp_path, "sess-retire-empty")
+    empty_log.parent.mkdir(parents=True, exist_ok=True)
+    empty_log.write_bytes(b"")
+    retired.clear()
+
+    def racing_rename_empty(src, dst, *a, **kw):
+        real_rename(src, dst, *a, **kw)
+        if ".retire." in str(dst):
+            retired.append(str(dst))
+            tmp = empty_log.with_name(empty_log.name + ".new")
+            tmp.write_bytes(b'{"role": "user", "content": "LANDED"}\n')
+            spool_mod.os.replace(tmp, empty_log)
+
+    monkeypatch.setattr(spool_mod.os, "rename", racing_rename_empty)
+    try:
+        assert spool_mod._quarantine_log(empty_log) is None
+    finally:
+        monkeypatch.setattr(spool_mod.os, "rename", real_rename)
+    assert retired, "the empty log must also be retired atomically, not unlinked after a stat"
+    assert empty_log.exists() and b"LANDED" in empty_log.read_bytes(), (
+        "a log landed at the live name while the empty one was retired must survive")
+    assert sorted(_entries(tmp_path).glob("*.orphan*")) == orphans_before, (
+        "an empty log leaves no orphan")
+
 
 def test_the_write_failure_record_states_what_actually_remains_on_disk(tmp_path, monkeypatch):
     """#14374 — the write-failure record describes the real disposition.
@@ -1646,3 +1673,5 @@ def test_the_write_failure_record_states_what_actually_remains_on_disk(tmp_path,
     assert "re-collapsed onto the live name" in detail, detail
     assert "QUARANTINED to" not in detail, detail
     assert log.read_bytes() == log_bytes, "the entry still holds its stored bytes"
+    assert not list(_entries(tmp_path).glob("*sess-fail-log*.orphan*")), (
+        "the re-collapsed extra link is dropped when the unlink succeeds")
