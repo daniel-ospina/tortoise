@@ -3569,3 +3569,103 @@ def test_9046_the_expand_kind_examples_match_what_the_registry_returns():
         "skills — this guard has gone dark. If the example was deliberately "
         "removed, delete this test rather than leaving a check that passes while "
         "observing nothing")
+
+
+# #8748: exercise the actual classifier with no network or GitHub credentials.
+@pytest.mark.parametrize("problems,unreadable,expected", [
+    ([], [], "clean"),
+    (["stale"], [], "drift"),
+    (["stale"], ["timeout"], "drift"),
+    ([], ["timeout"], "unknown"),
+])
+def test_8748_upstream_verdict(problems, unreadable, expected):
+    ok = not (problems or unreadable)
+    result = dict(ok=ok, checked_upstream=True, checked_local=False,
+                  problems=problems, cannot_verify=unreadable)
+    proc = subprocess.run(
+        [sys.executable, ".github/scripts/skills-parity-result.py",
+         "success" if ok else "failure"], cwd=REPO, env={},
+        input=json.dumps(result), capture_output=True, text=True, check=True)
+    assert proc.stdout == f"verdict={expected}\n"
+
+
+@pytest.mark.parametrize("raw,outcome", [
+    ("", "failure"), ("not json", "failure"), ("{}{}", "success"),
+    ({"checked_upstream": False}, "success"), ({"ok": 1}, "success"),
+    ({"problems": "stale"}, "failure"), ({"cannot_verify": None}, "success"),
+    ({"problems": [123], "ok": False}, "failure"),
+    ({"problems": ["drift"]}, "success"), ({"ok": False}, "failure"),
+    ({}, "failure"), ({}, "skipped"), ({"checked_local": True}, "success"),
+])
+def test_8748_invalid_or_inconsistent_result_never_reports(raw, outcome):
+    if isinstance(raw, dict):
+        result = dict(ok=True, checked_upstream=True, checked_local=False,
+                      problems=[], cannot_verify=[])
+        result.update(raw)
+        raw = json.dumps(result)
+    proc = subprocess.run(
+        [sys.executable, ".github/scripts/skills-parity-result.py", outcome],
+        cwd=REPO, env={}, input=raw, capture_output=True, text=True)
+    assert proc.returncode == 1 and not proc.stdout
+
+
+def test_8748_reporter_isolated_from_probe():
+    workflow = yaml.safe_load((WORKFLOWS / "skills-parity.yml").read_text())
+    probe = workflow["jobs"]["upstream"]
+    reporter = workflow["jobs"]["report"]
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "permissions" not in probe
+    assert reporter["permissions"] == {"contents": "read", "issues": "write"}
+    assert reporter["needs"] == "upstream"
+    condition = reporter["if"]
+    assert "!cancelled()" in condition and "github.ref == 'refs/heads/main'" in condition
+    for status, verdict in [("failure", "drift"), ("success", "clean")]:
+        assert (f"needs.upstream.result == '{status}' && "
+                f"needs.upstream.outputs.verdict == '{verdict}'") in condition
+    assert probe["outputs"]["verdict"] == "${{ steps.classify.outputs.verdict }}"
+    steps = {s["id"]: s for s in probe["steps"] if "id" in s}
+    assert "--json" in steps["probe"]["run"]
+    assert "skills-parity-result.py" in steps["classify"]["run"]
+    assert "!cancelled()" in steps["classify"]["if"]
+    checkout, notify = reporter["steps"]
+    assert checkout["with"]["persist-credentials"] is False
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert notify["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert "client_payload" not in str(reporter)
+    assert not notify.get("continue-on-error")
+    assert notify["env"]["VERDICT"] == "${{ needs.upstream.outputs.verdict }}"
+    assert steps["classify"]["env"]["PROBE_OUTCOME"] == "${{ steps.probe.outcome }}"
+    assert '>> "$GITHUB_OUTPUT"' in steps["classify"]["run"]
+    assert '> "$RUNNER_TEMP/parity.json"' in steps["probe"]["run"]
+    assert '< "$RUNNER_TEMP/parity.json"' in steps["classify"]["run"]
+
+
+def test_8748_reporter_uses_one_incident_and_propagates_errors(tmp_path):
+    """Run the workflow shell against a recording helper. No gh or credentials."""
+    workflow = yaml.safe_load((WORKFLOWS / "skills-parity.yml").read_text())
+    script = workflow["jobs"]["report"]["steps"][-1]["run"]
+    helper = tmp_path / ".github/scripts/auto-file-issue.sh"
+    helper.parent.mkdir(parents=True)
+    helper.write_text('printf "%s\\n" "$@" > args\nexit "$HELPER_STATUS"\n')
+    bash = shutil.which("bash")
+    (tmp_path / "bash").symlink_to(bash)
+
+    def run(verdict, status=0):
+        return subprocess.run(
+            [bash, "-c", script], cwd=tmp_path, timeout=5, capture_output=True,
+            env=dict(PATH=str(tmp_path), RUNNER_TEMP=str(tmp_path), VERDICT=verdict,
+                     HELPER_STATUS=str(status), GITHUB_SERVER_URL="https://example.invalid",
+                     GITHUB_REPOSITORY="owner/repo", GITHUB_RUN_ID="42")).returncode
+
+    args = tmp_path / "args"
+    assert run("drift") == 0
+    action, flag, title, body_flag, body = args.read_text().splitlines()
+    assert (action, flag, body_flag) == ("file", "--title", "--body-file")
+    assert title and "42" not in title
+    assert "https://example.invalid/owner/repo/actions/runs/42" in Path(body).read_text()
+    assert run("clean") == 0
+    assert args.read_text().splitlines()[:3] == ["resolve", "--title", title]
+    for verdict in ("clean", "drift"):
+        assert run(verdict, 17) == 17
+    args.unlink()
+    assert run("unknown") != 0 and not args.exists()
