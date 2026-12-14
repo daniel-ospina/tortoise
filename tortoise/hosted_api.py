@@ -39922,13 +39922,14 @@ EXPORT_REDACTED_HEADER = "X-Export-Redacted"
 #:
 #: ⛔ AND `0` MEANS "THIS REDACTION PASS REWROTE NOTHING" — NOT "THE BYTES ARE YOUR
 #: STORED BYTES" (#16192 review, P3). The two portable arms run a PROJECTION:
-#: `normalize_snapshot` / `_strip_and_redact_value` drop internal (`_`-prefixed)
-#: props, bookkeeping nodes (`GraphEvent` among them), bytes, non-finite values,
-#: null-valued props, and edges whose endpoints did not survive — all BEFORE this
-#: count is taken. So a portable document can lack whole events while reporting 0
-#: (measured: a credential inside `_searchText` gives portable 0, tortoise 1). The
-#: number is a redaction count; it is NOT a completeness guarantee, and nothing in
-#: this surface may imply one.
+#: `normalize_snapshot` / `_strip_and_redact_value` drop internal props (whatever
+#: `_is_internal_prop` names: `_`-prefixed keys AND the `INTERNAL_STRIP_PROPS` set),
+#: bookkeeping nodes, bytes, non-finite values, null-valued props, and edges whose
+#: endpoints did not survive: all BEFORE this count is taken. So a portable document
+#: can lack whole events while reporting 0 (measured: a credential inside
+#: `_searchText`, or in `embedding`, gives portable 0, tortoise 1). The number is a
+#: redaction count; it is NOT a completeness guarantee, and nothing in this surface
+#: may imply one.
 EXPORT_REDACTIONS_HEADER = "X-Export-Redactions"
 
 
@@ -39963,7 +39964,8 @@ def _redact_export_value(val, *, counts: dict[str, int] | None = None):
     means THIS PASS REWROTE NOTHING — the claim `X-Export-Redactions: 0` makes. It is
     not a claim of byte-faithfulness (see `EXPORT_REDACTIONS_HEADER`): the portable
     arms run a PROJECTION — `normalize_snapshot` / `_strip_and_redact_value` drop
-    internal (`_`-prefixed) props, bookkeeping nodes, bytes, non-finite values,
+    internal props (whatever `_is_internal_prop` names: `_`-prefixed keys AND the
+    `INTERNAL_STRIP_PROPS` set), bookkeeping nodes, bytes, non-finite values,
     null-valued props, and edges whose endpoints did not survive, all before this
     count is taken.
     """

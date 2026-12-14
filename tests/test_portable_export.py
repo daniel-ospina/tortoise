@@ -1526,7 +1526,8 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # one that rewrote nothing. The COUNT is the informative number — `0` means THIS
     # REDACTION PASS rewrote nothing (it is not a claim that the document is the
     # stored bytes: the portable arms run a PROJECTION — `normalize_snapshot` /
-    # `_strip_and_redact_value` drop internal (`_`-prefixed) props, bookkeeping nodes,
+    # `_strip_and_redact_value` drop internal props (whatever `_is_internal_prop`
+    # names: `_`-prefixed keys AND the `INTERNAL_STRIP_PROPS` set), bookkeeping nodes,
     # bytes, non-finite values, null-valued props, and edges whose endpoints did not
     # survive, all before the count is taken), `N>0` means N credential
     # spans were rewritten (`redact_secrets` counts rule MATCHES via `pattern.subn`,
