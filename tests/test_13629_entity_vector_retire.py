@@ -3257,8 +3257,12 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
         strip.uri_fingerprint("docker://h:6379/g") == "docker://h:6379/g"
     # ⛔ A `--uri` WITHOUT `://` IS PASSED THROUGH AS A DB PATH — but not when it carries
     # userinfo: measured, `docker::pw@host:6379/g` came back VERBATIM, password included.
-    with pytest.raises(strip.Refusal):
-        strip.uri_fingerprint("docker::pw@host:6379/g")
+    for no_sep in ("docker::pw@host:6379/g", ":pw@host:6379/g", "docker-x:pw@host:6379/g",
+                   "docker+x:pw@host:6379/g"):
+        with pytest.raises(strip.Refusal) as no_sep_ref:
+            strip.uri_fingerprint(no_sep)
+        assert no_sep_ref.value.token == strip.REFUSE_TARGET_UNPARSEABLE
+        assert "pw" not in str(no_sep_ref.value)
     assert strip.uri_fingerprint("/tmp/a@b.db") == "/tmp/a@b.db"
     # ⛔ THE NO-SCHEME REFUSAL MUST NOT ECHO THE TOKEN IT DETECTED. Its first cut
     # interpolated everything before the `@` — i.e. the userinfo it had just fired on — so

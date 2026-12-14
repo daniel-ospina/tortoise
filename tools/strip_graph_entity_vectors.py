@@ -172,9 +172,12 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
       ``docker://u:12/ss@prod:6379/g``, ``docker://user:12/TOPSECRET?@prod:6379/g``) —
       it is either an ``@`` inside the graph name/query or the tail of a raw ``/``
       password whose pre-slash head casts as a port, and nothing in the URI distinguishes
-      the readings; rendering the parsed fields would echo the credential. Percent-encode
-      an ``@`` in a graph name (``@`` → ``%40``), or the credential (``/`` → ``%2F``,
-      ``?`` → ``%3F``, ``#`` → ``%23``, ``@`` → ``%40``) so the target becomes parseable.
+      the readings; rendering the parsed fields would echo the credential. If the ``@``
+      is in the graph name, omit the path from the URI and pass the name with
+      ``--graph-name`` (percent-encoding it would target a different graph, since the
+      resolver does not percent-decode the path); if it is part of a credential,
+      percent-encode the credential (``/`` → ``%2F``, ``?`` → ``%3F``, ``#`` → ``%23``,
+      ``@`` → ``%40``).
 ``REFUSE_WRITE_FAILED``
     A removal statement raised AFTER at least one batch had already been stripped. Exit is
     ``6``, not ``2``: the graph is PART-STRIPPED, and the only correct next action is to
@@ -7077,9 +7080,10 @@ def uri_fingerprint(uri: str) -> str:
       `docker://user:12/TOPSECRET?@prod:6379/g`) — it is either an `@` inside the graph
       name/query or the tail of a raw `/` password whose prefix parses as `host:port`,
       and nothing in the URI distinguishes the readings. Rendering the parsed fields
-      reproduces the raw credential verbatim, so the shape is refused. Percent-encode
-      the `@` in a graph name (`@` → `%40`) or the credential so the target becomes
-      parseable.
+      reproduces the raw credential verbatim, so the shape is refused. If the `@` is in
+      the graph name, omit the path from the URI and pass the name with `--graph-name`
+      (percent-encoding it would target a different graph — the resolver does not
+      percent-decode the path); if it is part of a credential, percent-encode it.
 
     A raw `/` inside a password is therefore REFUSED rather than matched — in the
     `docker://:pa/ss@…` form because the port cast fails (the resolver cannot parse it
@@ -7103,7 +7107,16 @@ def uri_fingerprint(uri: str) -> str:
         # named now.
         at = uri.rfind("@")
         colon = uri.find(":")
-        if at >= 0 and colon > 0 and "/" not in uri[:colon] and uri[:colon].isalnum():
+        head_before_colon = uri[:colon] if colon >= 0 else ""
+        # ⛔ AN EMPTY HEAD OR AN RFC 3986 SCHEME SHAPE (`[A-Za-z][A-Za-z0-9+.-]*`), not
+        # `colon > 0 and isalnum()`: a leading colon (`:pw@host:6379/g`) and a scheme
+        # with `-`/`+`/`.` (`docker-x:pw@host:6379/g`) are the same userinfo shape and
+        # used to pass the password through verbatim. `/tmp/a:b@c.db` still passes
+        # because `/tmp` is neither empty nor a scheme.
+        scheme_shaped = (not head_before_colon) or (
+            head_before_colon[0].isalpha()
+            and all(ch.isalnum() or ch in "+-." for ch in head_before_colon))
+        if at >= 0 and colon >= 0 and scheme_shaped:
             raise Refusal(
                 REFUSE_TARGET_UNPARSEABLE,
                 f"the graph target {uri[:colon]}://… came without a scheme separator but "
@@ -7153,9 +7166,11 @@ def uri_fingerprint(uri: str) -> str:
             f"{label} cannot be fingerprinted: an '@' appears after the first '/', so the "
             "target is either a graph name/query containing '@' or a raw '/' in an "
             "unencoded password whose tail looks like '@host'. Rendering the parsed "
-            "address would echo the credential. Percent-encode an '@' in the graph name "
-            "('@' → '%40'), or percent-encode the credential ('/' → '%2F', '?' → '%3F', "
-            "'#' → '%23', '@' → '%40') so the target becomes parseable.")
+            "address would echo the credential. If the '@' is in the graph name, omit "
+            "the path from the URI and pass the name with `--graph-name` (percent-encoding "
+            "it would target a different graph — the resolver does not percent-decode "
+            "the path); if it is part of a credential, percent-encode the credential "
+            "('/' → '%2F', '?' → '%3F', '#' → '%23', '@' → '%40').")
     # ⛔ THE RESOLVER'S OWN DEFAULTS, mirrored: `resolve_db_endpoint` dials `hostname`,
     # `port or 16379` and `path.lstrip('/') or 'tortoise'`, so a port-less URI names its
     # effective port and an empty path names the default graph. The string must be the
