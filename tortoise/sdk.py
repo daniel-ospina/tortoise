@@ -35947,11 +35947,7 @@ class TortoiseSDK:
             return []
 
         proj_cache: ConceptCache | None = None
-        if (
-            proj is not None
-            and getattr(proj, "g", None) is not None
-            and callable(getattr(proj, "apply", None))
-        ):
+        if isinstance(proj, FalkorProjection) and getattr(proj, "g", None) is not None:
             try:
                 loaded = ConceptCache.snapshot_for_projection(proj)
                 if getattr(loaded, "_concepts", None):

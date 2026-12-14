@@ -138,10 +138,10 @@ def _dev_manifest_ontology() -> dict:
     """
     import yaml
 
-    from tortoise.pack_registry import default_packs_dir
+    from tortoise.pack_registry import default_packs_dir, normalize_concepts_ontology
     data = yaml.safe_load(
         (Path(default_packs_dir()) / DEV / "manifest.yaml").read_text())
-    return data["ontology"]
+    return normalize_concepts_ontology(data["ontology"], DEV)
 
 
 @pytest.fixture

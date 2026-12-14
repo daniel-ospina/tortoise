@@ -582,12 +582,12 @@ def test_falkordb_and_postgres_sor_export_complete_skos_taxonomies(tmp_path, mon
     monkeypatch.setattr("tortoise.embeddings.compute_embedding", lambda _c, **_kw: None)
 
     # 1. Embedded FalkorDB path via TortoiseSDK + dump_graph -> serialize_export
-    sdk = TortoiseSDK(db_path=str(tmp_path / "falkor-skos.db"), namespace="skos-exp")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "falkor-skos.db"), namespace="test_skos_exp")
     try:
         obj = sdk.create_entity("object", "AuthLatency", objectKind="Problem")
         pt = sdk._create_point("statement", "AuthGateway enforces mTLS", tags=["security-arch"])
         proj = sdk._get_proj()
-        snap_fb = export_snapshot(proj=proj, graph_name="skos-exp")
+        snap_fb = export_snapshot(proj=proj, graph_name="test_skos_exp")
         ttl_bytes, _stats = serialize_export(snap_fb, fmt="turtle")
         jld_bytes, _ = serialize_export(snap_fb, fmt="jsonld")
         g_fb_ttl = rdflib.Graph().parse(data=ttl_bytes.decode("utf-8"), format="turtle")
