@@ -120,12 +120,12 @@ const DEP_NAMES = [
   'api', 'fetch', 'supabaseClient', 'sessionTokenRef', 'orgIdRef',
   'onboardingRefreshSeqRef', 'onboardingTeamQ', 'onboardingStaleRef',
   'setOnboarding', 'setOnboardingComplete', 'setOnboardingLoading',
-  'setWizardConnectBusy', 'setWizardPaused', 'setWizardStep',
+  'setWizardConnectBusy', 'setWizardPaused', 'setWizardStep', 'wizardCheckEpoch',
   // #14907 wave 3 made the pick a LIST: the handler warns about every ticked
   // harness the product can observe, so the array (not the primary leaf) is the
   // input it reads.
   'wizardHarnesses', 'onboarding', 'onboardingLatestRef',
-  'HARNESS_RECORDER', 'harnessConnectionEvidence', 'harnessDisplayName',
+  'canObserveHarness', 'wizardLocalLaneOn', 'harnessConnectionEvidence', 'harnessDisplayName',
   'setWizardAdvanceWarn',
   // #14907 wave 3 (code-review P2): the warning may only name a harness on an arm
   // that RENDERS the picker. The fork answer is changeable while setup is open, so
@@ -205,6 +205,7 @@ function environment(overrides = {}) {
     setOnboardingComplete: (v) => { env.completeCalls.push(v) },
     setOnboardingLoading: (v) => loadingCalls.push(v),
     setWizardConnectBusy: () => {},
+    wizardCheckEpoch: { current: 0 },
     setWizardPaused: () => {},
     setWizardStep: (v) => { env.stepCalls.push(v) },
     // #14907 wave 3: the advance warning's inputs. DEFAULTS describe a harness
@@ -217,7 +218,8 @@ function environment(overrides = {}) {
     onboardingLatestRef: { current: null },
     isBuildFork: false,
     capNotice: '',
-    HARNESS_RECORDER: { claude: 'claude', codex: 'codex', codexDesktop: 'codex', cursor: 'cursor', pi: 'pi' },
+    canObserveHarness,
+    wizardLocalLaneOn: () => false,
     harnessConnectionEvidence: () => true,
     harnessDisplayName: (h) => ({ claude: 'Claude Code', 'claude-web': 'Claude Web' }[h] || h),
     setWizardAdvanceWarn: (v) => { env.warnCalls.push(v) },
@@ -612,4 +614,49 @@ test('#14907 review: the completion latch reads the sentinel STRICTLY — "unava
   await withDrainedTimers(buildContinue({ realRefresh: true, deps: reallyComplete }))
   assert.deepEqual(reallyComplete.completeCalls, [true],
     'a real `true` still latches — the strict read must not disable the positive case')
+})
+
+import { canObserveHarness } from './harnesses.js'
+
+test('#16016: Continue only diagnoses setups that can report a recorder', async () => {
+  for (const [wizardHarnesses, local, expected] of [
+    [['antigravity'], false, []],
+    [['antigravity'], true, ['antigravity']],
+    [['antigravity', 'cursor'], false, ['cursor']],
+  ]) {
+    const env = environment({ wizardHarnesses, wizardLocalLaneOn: () => local,
+      harnessConnectionEvidence: realEvidence })
+    await withDrainedTimers(buildContinue({ realRefresh: true, deps: env }))
+    assert.deepEqual(env.warnCalls, expected.length ? [{ names: expected }] : [])
+    assert.deepEqual(env.stepCalls, expected.length ? [] : [3])
+  }
+
+  // The old selection would either warn (local without a probe) or advance
+  // (hosted or a successful local check). Neither may act on the new choice.
+  for (const [local, seen] of [[true, false], [true, true], [false, true]]) {
+    const projection = { ...SERVER_PAYLOAD, install_probe_antigravity: seen }
+    let release
+    const env = environment({
+      wizardHarnesses: ['antigravity'],
+      wizardLocalLaneOn: () => local,
+      harnessConnectionEvidence: realEvidence,
+      api: () => new Promise(resolve => { release = resolve }),
+    })
+    await withDrainedTimers(async () => {
+      const stale = buildContinue({ realRefresh: true, deps: env })()
+      assert.equal(typeof release, 'function', 'the first check is pending')
+      env.wizardCheckEpoch.current += 1
+      release({ onboarding: projection })
+      await stale
+    })
+    assert.deepEqual(env.onboardingLatestRef.current, projection)
+    assert.deepEqual(env.warnCalls, [], 'the previous choice must not open a warning')
+    assert.deepEqual(env.stepCalls, [], 'the previous choice must not advance')
+
+    env.wizardLocalLaneOn = () => !local
+    env.api = async () => ({ onboarding: projection })
+    await withDrainedTimers(buildContinue({ realRefresh: true, deps: env }))
+    assert.deepEqual(env.warnCalls, [])
+    assert.deepEqual(env.stepCalls, [3], 'only the new choice advances')
+  }
 })
