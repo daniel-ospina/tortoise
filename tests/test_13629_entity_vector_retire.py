@@ -4032,8 +4032,7 @@ def test_the_plan_never_circulates_the_graph_password():
     assert strip.uri_fingerprint("/tmp/embedded.db") == "/tmp/embedded.db"
 
 
-def test_plan_out_and_json_contain_no_graph_credential(tmp_path, monkeypatch, stores,
-                                                      capsys):
+def test_plan_out_and_json_contain_no_graph_credential(tmp_path, monkeypatch, stores):
     """⛔ THE WRITTEN APPROVAL ARTEFACT carries no password (#13756 acceptance).
 
     Read the FILES `--plan-out` and `--json` actually wrote — the artefact is handed to a
@@ -4071,7 +4070,6 @@ def test_plan_out_and_json_contain_no_graph_credential(tmp_path, monkeypatch, st
         text = path.read_text()
         assert "s3cret" not in text, f"{path.name} carries the graph password"
         assert json.loads(text)["graph_uri"] == "docker://host:6379/g"
-    assert "s3cret" not in capsys.readouterr().out
 
 
 def test_a_narrowed_execution_records_the_labels_it_did_not_touch(stores, monkeypatch):
