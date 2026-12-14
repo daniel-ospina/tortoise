@@ -15808,8 +15808,11 @@ def _cmd_export(args) -> int:
 
     Supports ``tortoise`` (``tortoise-export-v1`` logical dump), ``jsonld``
     (JSON-LD 1.1 with offline ``@context``), and ``turtle`` (RDF Turtle with
-    reified operators/edges). Encrypts by default (AES-256-GCM, ``0o600`` mode)
-    and redacts secrets by default via ``tortoise.security.redact_secrets``.
+    reified operators/edges). Encrypts by default (AES-256-GCM, ``0o600`` mode).
+    Secret redaction (``tortoise.security.redact_secrets``) is ON by default for the
+    portable formats and OFF by default for the ``tortoise`` DR artifact (pre-#15704
+    behaviour — a redacted DR payload restores lossily); ``--redact`` / ``--no-redact``
+    override either way.
     Key: TORTOISE_BACKUP_KEY env if set, else a fresh ephemeral key printed
     once on the stdout JSON line (never written to disk).
 
@@ -15843,15 +15846,18 @@ def _cmd_export(args) -> int:
     fmt = getattr(args, "format", "tortoise")
     live_only = bool(getattr(args, "live_only", False))
     exclude_episodic = bool(getattr(args, "exclude_episodic", False))
-    # ⛔ REDACTION IS FOR PUBLICATION, NOT FOR THE DR/LOGICAL DUMP (#15704 review P1).
+    # ⛔ REDACTION IS FOR PUBLICATION, NOT FOR THE DR/LOGICAL DUMP (#15704 review).
     # The `tortoise` artifact is the selfhost→hosted migration / disaster-recovery
     # copy `docs/quickstart-cloud.md` documents as ingestible by
     # `POST /v1/organizations/{org_id}/import` — mutating its content silently
     # would restore `[REDACTED:…]` where the user's data was, with the artifact
-    # as the only copy. That contract predates this verb's portable formats and
-    # is preserved by leaving it UNREDACTED unless asked. `jsonld`/`turtle` are
-    # the sharing formats, so those redact by default and `--no-redact` opts out.
-    redact = fmt != "tortoise" and not bool(getattr(args, "no_redact", False))
+    # as the only copy. That contract predates this verb's portable formats and is
+    # preserved by leaving it UNREDACTED unless asked; `jsonld`/`turtle` are the
+    # sharing formats, so those redact by default. `--redact` / `--no-redact`
+    # override either direction explicitly — the default is per format, so a
+    # single boolean flag could no longer express it.
+    redact_arg = getattr(args, "redact", None)
+    redact = (fmt != "tortoise") if redact_arg is None else bool(redact_arg)
     encrypted = not args.no_encrypt
 
     org_id = getattr(args, "org_id", None)
@@ -15963,10 +15969,10 @@ def _cmd_export(args) -> int:
             ),
             file=sys.stderr,
         )
-        if proj is not None:
-            proj.close()
-        if conn is not None:
-            conn.close()
+        # ⛔ NO CLOSES HERE — the `finally` below runs on this path too, so closing
+        # both handles in the handler closed each of them TWICE. It was harmless only
+        # because `FalkorProjection.close()` happens to be idempotent (and the record
+        # connection is a third-party handle we should not double-close at all).
         return 1
     finally:
         if proj is not None:
@@ -15993,7 +15999,8 @@ def _cmd_export(args) -> int:
     if stats.get("redaction_total"):
         print(
             f"note: {stats['redaction_total']} credential-shaped value(s) were "
-            "redacted in this export; re-run with --no-redact to keep them",
+            "redacted in this export; `--no-redact` (or omitting `--redact` for "
+            "--format tortoise) keeps them",
             file=sys.stderr,
         )
 
@@ -20436,12 +20443,27 @@ def main(argv: list[str] | None = None) -> int:
         "--exclude-episodic", action="store_true",
         help="Exclude episodic Sessions, capture turns, and episodic Sources",
     )
-    ex.add_argument(
-        "--no-redact", action="store_true",
-        help="Disable secret redaction in jsonld/turtle exports (the tortoise "
-        "logical dump is never redacted unless this verb grows a --redact: it is "
-        "the DR/migration artifact and must restore byte-faithfully)",
+    # ⛔ AN EXPLICIT PAIR, BECAUSE THE DEFAULT DEPENDS ON THE FORMAT: `tortoise`
+    # (the DR/migration artifact that must restore byte-faithfully) is UNREDACTED by
+    # default, `jsonld`/`turtle` redact by default. `--no-redact` alone could not
+    # express the first case any more, and a silent default is what the review
+    # flagged.
+    redact_grp = ex.add_mutually_exclusive_group()
+    redact_grp.add_argument(
+        "--redact", dest="redact", action="store_true",
+        help=(
+            "Redact credential-shaped values (default for --format jsonld/turtle; "
+            "opt IN for --format tortoise, whose artifact is the DR/migration copy)"
+        ),
     )
+    redact_grp.add_argument(
+        "--no-redact", dest="redact", action="store_false",
+        help=(
+            "Disable secret redaction (default for --format tortoise; for "
+            "jsonld/turtle this writes credentials in the clear)"
+        ),
+    )
+    ex.set_defaults(redact=None)
     ex.add_argument(
         "--output", "-o", default=None,
         help="Output artifact path (default: graph-<YYYY-MM-DD>.<ext>)",

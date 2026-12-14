@@ -305,9 +305,10 @@ def write_secure_bytes(path: Path | str, data: bytes) -> None:
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         # ⛔ `fchmod` BEFORE the first byte (review P2): the mode passed to
-        # `os.open` applies only on CREATION, so re-writing a pre-existing
-        # `0o644` path left the plaintext graph world-readable for the whole
-        # write and only `os.chmod`-ed it afterwards.
+        # `os.open` applies only on CREATION, so re-writing a pre-existing `0o644`
+        # path left the plaintext graph world-readable for the whole write and only
+        # `os.chmod`-ed it afterwards. The post-close chmod below stays: it is the
+        # read-back the tests assert and the fallback for an `fchmod` refusal.
         with suppress(OSError):
             os.fchmod(fd, 0o600)
         view = memoryview(data)
@@ -319,8 +320,6 @@ def write_secure_bytes(path: Path | str, data: bytes) -> None:
             total += written
     finally:
         os.close(fd)
-    # Keep the post-close chmod: it is what an `fchmod`-refusing filesystem falls
-    # back to, and it is the assertion the tests read back.
     os.chmod(target, 0o600)
 
 
@@ -631,6 +630,7 @@ def export_snapshot_from_record(
     *,
     graph_name: str | None = None,
     page_size: int = 1000,
+    allow_empty: bool = False,
 ) -> dict:
     """Authoritative keyset-paged Postgres System-of-Record snapshot reader.
 
@@ -644,6 +644,17 @@ def export_snapshot_from_record(
 
     Emits the exact same intermediate logical dump shape as
     ``hosted_backup.dump_graph``.
+
+    ⛔ AN EMPTY READ IS REFUSED, NOT RETURNED (``allow_empty=False``). A
+    ``(org_id, graph_id)`` pair the System of Record does not hold reads back as
+    ZERO rows across every table — no error, no cursor complaint, and nothing that
+    distinguishes it from a tenant whose graph really is empty. Serialized, that is
+    a confidently EMPTY JSON-LD/Turtle artifact: for a portability/DR reader the
+    worst possible answer, because the artifact is the thing a restore copies. It
+    is the same class the sibling graph path refuses rather than empties
+    (``hosted_api._export_graph_snapshot`` — "an empty event list would be
+    indistinguishable from an empty feed", #13094). ``allow_empty=True`` is the
+    explicit opt-in for a caller that genuinely wants an empty artifact.
     """
     if not isinstance(org_id, str) or not org_id.strip():
         raise ExportError("org_id must be a non-empty string for record export")
@@ -758,6 +769,17 @@ def export_snapshot_from_record(
             "props": _relation_props_from_row(rel_row),
         })
 
+    if not allow_empty and not (
+        nodes or edges or identities or skos_schemes or excluded_node_count
+    ):
+        raise ExportError(
+            "the System of Record holds NO rows for "
+            f"(org_id={org_id!r}, graph_id={graph_id!r}) — refusing to emit an "
+            "empty artifact: either the graph really is empty, or this pair does "
+            "not belong to the store this reader is bound to, and the two are "
+            "indistinguishable once serialized (#15704)"
+        )
+
     return {
         "format": DUMP_FORMAT,
         "dump_revision": 2,
@@ -815,52 +837,44 @@ def serialize_export(
     exclude_episodic: bool = False,
     redact: bool = True,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Serialize ``snapshot`` into ``tortoise``, ``jsonld``, or ``turtle`` bytes."""
+    """Serialize ``snapshot`` into ``tortoise``, ``jsonld``, or ``turtle`` bytes.
+
+    ⛔ ONE NORMALIZATION PASS PER CALL. Earlier revisions normalized here for the
+    stats and then handed the RAW snapshot to ``serialize_jsonld`` /
+    ``serialize_turtle_star``, which normalize again — two full strip/redact passes
+    over every node and edge (``redact_secrets`` is a regex sweep per string, so the
+    cost is real on a large graph) — while the ``tortoise`` arm normalized, computed
+    stats from that tree, and then THREW IT AWAY because that arm keeps the
+    ``DUMP_FORMAT`` shape itself. The normalized tree is now the single input to
+    both portable arms, and the ``tortoise`` arm never builds one.
+    """
     from tortoise.export_formats import (
+        _jsonld_from_normalized,
+        _turtle_from_normalized,
         normalize_snapshot,
-        serialize_jsonld,
-        serialize_turtle_star,
     )
 
     if fmt not in PORTABLE_EXPORT_FORMATS:
         raise ExportError(f"Unsupported export format: {fmt!r}")
 
-    # ⛔ NORMALIZED ONCE (review P2): the portable serializers used to normalize
-    # the snapshot a SECOND time for their own use, doubling the deep copy +
-    # `redact_secrets` pass over every node and edge — pure duplicated cost and
-    # peak memory on exactly the whole-graph exports this feature exists for.
-    # The IR is deterministic, so handing it over changes no output.
-    normalized = normalize_snapshot(
-        snapshot,
-        live_only=live_only,
-        exclude_episodic=exclude_episodic,
-        redact=redact,
-    )
-    stats = {
-        "node_count": len(normalized["nodes"]),
-        "edge_count": len(normalized["edges"]),
-        "redacted": normalized["redacted"],
-        "redaction_total": normalized["redaction_total"],
-        "redaction_counts": normalized["redaction_counts"],
-    }
-
-    if fmt == "jsonld":
-        text = serialize_jsonld(
+    if fmt in ("jsonld", "turtle"):
+        normalized = normalize_snapshot(
             snapshot,
             live_only=live_only,
             exclude_episodic=exclude_episodic,
             redact=redact,
-            normalized=normalized,
         )
-        return text.encode("utf-8"), stats
-
-    if fmt == "turtle":
-        text = serialize_turtle_star(
-            snapshot,
-            live_only=live_only,
-            exclude_episodic=exclude_episodic,
-            redact=redact,
-            normalized=normalized,
+        stats = {
+            "node_count": len(normalized["nodes"]),
+            "edge_count": len(normalized["edges"]),
+            "redacted": normalized["redacted"],
+            "redaction_total": normalized["redaction_total"],
+            "redaction_counts": normalized["redaction_counts"],
+        }
+        text = (
+            _jsonld_from_normalized(normalized)
+            if fmt == "jsonld"
+            else _turtle_from_normalized(normalized)
         )
         return text.encode("utf-8"), stats
 

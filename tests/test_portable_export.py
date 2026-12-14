@@ -959,12 +959,13 @@ def test_hosted_export_uses_postgres_sor_when_armed(hosted_export_client, monkey
     )
     conn.commit()
 
-    # ⛔ The RUNG predicate, not the write-side arming: a box that writes the record
-    # while its readers still read the graph must export what its readers see.
-    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
-    monkeypatch.setattr(
-        "tortoise.event_record.require_record_coverage", lambda *a, **k: None
-    )
+    # ⛔ ARMED BY THE DECLARED RUNG, NOT BY A DSN (#15704 review, P2). This test used
+    # to monkeypatch `tortoise.record_writer.record_dsn` — which is NOT the question the
+    # reader must ask: a configured DSN says a record exists, while
+    # `event_record.reads_from_record()` says the record is what serves. On
+    # `record_read`/`record_only` a resolution fault used to fall through to the graph
+    # and answer 200; the rung is now the seam, so the test arms the rung.
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_read")
     monkeypatch.setattr("tortoise.event_record.open_record_for_read", lambda: _PgLikeConn(conn))
     monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
 
@@ -999,6 +1000,360 @@ def test_build_portable_artifact_wrapper_compat():
     fmt, unwrapped = open_portable_or_dump_payload(parse_artifact(artifact_bytes(art)), key=key)
     assert fmt == "jsonld"
     assert unwrapped == raw
+
+
+# ── 5. Review-cycle regressions (PR #16186) ─────────────────────────────────
+#
+# Each test below defends a PRODUCT behaviour that the review found broken. They
+# are written to FAIL on the pre-fix code, so a green run means the behaviour is
+# actually held rather than merely described.
+
+
+def test_jsonld_keeps_a_literal_and_a_link_under_the_same_predicate():
+    """JSON-LD must not drop a literal when an EDGE lands on the same predicate.
+
+    Behaviour defended: ``serialize_jsonld`` and ``serialize_turtle_star``
+    describe the same RDF graph (the module's own "RDF-isomorphic" promise). The
+    two maps used to be emitted with ``obj[pred] = …`` each, so the edge
+    overwrote the literal: ``topics`` (``dcterms:subject``) and ``TAGGED``
+    (also ``dcterms:subject``) collide on a tagged ``Source``, and the flagship
+    format silently dropped every ``topics`` value. Turtle kept both, so the
+    divergence was invisible to a Turtle-only test.
+    """
+    snap = {
+        "format": "tortoise-logical-dump-v1",
+        "dump_revision": 2,
+        "graph_name": "org_topics",
+        "nodes": [
+            {
+                "dump_id": 1,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-tagged-1",
+                    "url": "https://example.org/policy",
+                    "sourceKind": "document",
+                    "topics": "policy",
+                },
+            },
+            {
+                "dump_id": 2,
+                "labels": ["Concept"],
+                "props": {"id": "cpt-tag-1", "slug": "dev:policy", "prefLabel": "Policy"},
+            },
+        ],
+        "edges": [{"src": 1, "dst": 2, "type": "TAGGED", "props": {}}],
+    }
+
+    jld_doc = json.loads(serialize_jsonld(snap, redact=False))
+    src_obj = next(o for o in jld_doc["@graph"] if "src-tagged-1" in o["@id"])
+    values = src_obj["dcterms:subject"]
+    if not isinstance(values, list):
+        values = [values]
+    # The LITERAL survives…
+    assert "policy" in values, f"literal lost under dcterms:subject: {values!r}"
+    # …beside the LINK, which must also still be there.
+    assert any(isinstance(v, dict) and "cpt-tag-1" in v.get("@id", "") for v in values), values
+
+    dct_subject = rdflib.URIRef("http://purl.org/dc/terms/subject")
+    g_jld = rdflib.Graph().parse(data=serialize_jsonld(snap, redact=False), format="json-ld")
+    g_ttl = rdflib.Graph().parse(
+        data=serialize_turtle_star(snap, redact=False), format="turtle"
+    )
+    jld_triples = set(g_jld.triples((None, dct_subject, None)))
+    ttl_triples = set(g_ttl.triples((None, dct_subject, None)))
+    assert len(jld_triples) == 2, jld_triples
+    assert jld_triples == ttl_triples, (jld_triples, ttl_triples)
+
+
+def test_exclude_episodic_consults_the_flag_for_sessions():
+    """``--exclude-episodic`` keeps a Session that is not episodic.
+
+    Behaviour defended: the documented meaning of the flag ("Exclude episodic
+    Sessions, capture turns, and episodic Sources"). ``is_episodic`` is the
+    discriminator recorded on Session too (``commit_schema`` — "the Session's own
+    is_episodic flag is the QUOTA discriminator"), so a blanket ``True`` for the
+    ``Session`` LABEL exported-dropped every durable Session as well. The fixture
+    session in ``test_live_only_and_exclude_episodic_filters`` carries
+    ``is_episodic: True``, so that assertion passes under both behaviours.
+    """
+    from tortoise.export_formats import _is_episodic_node
+
+    assert _is_episodic_node(["Session"], {"is_episodic": True}) is True
+    assert _is_episodic_node(["Session"], {"isEpisodic": True}) is True
+    assert _is_episodic_node(["Session"], {"is_episodic": False}) is False
+    assert _is_episodic_node(["Session"], {}) is False
+
+    snap = {
+        "format": "tortoise-logical-dump-v1",
+        "dump_revision": 2,
+        "graph_name": "org_sessions",
+        "nodes": [
+            {
+                "dump_id": 1,
+                "labels": ["Session"],
+                "props": {"id": "sess-episodic", "is_episodic": True, "turn_count": 3},
+            },
+            {
+                "dump_id": 2,
+                "labels": ["Session"],
+                "props": {"id": "sess-durable", "turn_count": 2},
+            },
+        ],
+        "edges": [],
+    }
+    jld = serialize_jsonld(snap, exclude_episodic=True)
+    assert "sess-episodic" not in jld
+    assert "sess-durable" in jld
+
+
+def test_the_heal_watermark_skip_uses_the_canonical_constant():
+    """``_SKIP_META_KEYS`` names the key writers actually stamp.
+
+    Behaviour defended: the export's Meta-node skip list. The literal
+    ``event_id_identity_heal_v1`` matches no key any writer writes — the canonical
+    value is ``EVENT_ID_IDENTITY_HEAL_META_KEY = "event_id_canonical_v1"`` — so the
+    entry could never match, and a second spelling is how the first goes stale
+    silently (``projection/__init__.py`` states the rule).
+    """
+    from tortoise.export_formats import _SKIP_META_KEYS
+    from tortoise.projection import EVENT_ID_IDENTITY_HEAL_META_KEY
+
+    assert EVENT_ID_IDENTITY_HEAL_META_KEY == "event_id_canonical_v1"
+    assert EVENT_ID_IDENTITY_HEAL_META_KEY in _SKIP_META_KEYS
+    assert "event_id_identity_heal_v1" not in _SKIP_META_KEYS
+
+
+def test_export_snapshot_from_record_refuses_a_pair_it_did_not_find(monkeypatch):
+    """An empty record read is a REFUSAL, never a confidently empty artifact.
+
+    Behaviour defended: a portability/DR export of a ``(org_id, graph_id)`` pair
+    the System of Record does not hold. Pre-fix it serialized ``node_count: 0``
+    and answered 200 — indistinguishable from a genuinely empty graph, and for an
+    artifact a restore copies that is the worst possible answer.
+    """
+    conn = _init_record_sqlite()
+    conn.execute("INSERT INTO node_identity VALUES ('org-a', 'g-a', 'Point', 'pt-a-0')")
+    conn.execute(
+        "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
+        "VALUES ('org-a', 'g-a', 'pt-a-0', 'pt-a-0', 'Real claim', 'statement', 'live', 'graph')"
+    )
+    conn.commit()
+    monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
+
+    with pytest.raises(ExportError, match="holds NO rows"):
+        export_snapshot_from_record(_PgLikeConn(conn), "org-a", "g-absent")
+
+    # The pair that DOES hold rows still exports.
+    snap = export_snapshot_from_record(_PgLikeConn(conn), "org-a", "g-a")
+    assert snap["node_count"] == 1
+
+    # A caller that really wants an empty artifact says so explicitly.
+    empty = export_snapshot_from_record(
+        _PgLikeConn(conn), "org-a", "g-absent", allow_empty=True
+    )
+    assert empty["node_count"] == 0
+    assert empty["graph_id"] == "g-absent"
+
+
+def test_serialize_export_normalizes_the_snapshot_once(monkeypatch):
+    """One strip/redact pass per call, and the portable bytes are unchanged.
+
+    Behaviour defended: the portable formats' bytes and stats. Pre-fix,
+    ``serialize_export`` normalized for the stats and then let
+    ``serialize_jsonld``/``serialize_turtle_star`` normalize the RAW snapshot a
+    second time (two ``redact_secrets`` sweeps over every string), while the
+    ``tortoise`` arm normalized a tree it then discarded.
+    """
+    from tortoise import export as export_mod
+    from tortoise import export_formats as ef
+
+    calls: list[int] = []
+    real_normalize = ef.normalize_snapshot
+
+    def _counting(snapshot, **kwargs):
+        calls.append(1)
+        return real_normalize(snapshot, **kwargs)
+
+    monkeypatch.setattr(ef, "normalize_snapshot", _counting)
+    snap = _rich_snapshot()
+
+    for fmt, reference in (
+        ("jsonld", lambda: serialize_jsonld(snap)),
+        ("turtle", lambda: serialize_turtle_star(snap)),
+    ):
+        calls.clear()
+        raw, stats = export_mod.serialize_export(snap, fmt=fmt)
+        assert len(calls) == 1, f"{fmt} normalized {len(calls)} times"
+        assert raw == reference().encode("utf-8")
+        assert stats["node_count"] > 0
+
+
+def test_cli_tortoise_export_keeps_the_dr_artifact_unredacted_by_default(
+    tmp_path, capsys, monkeypatch
+):
+    """The ``tortoise`` DR artifact's default redaction is UNCHANGED (#1388).
+
+    Behaviour defended: the #1388 payload the hosted import side restores. A
+    redacted DR artifact makes an export→import round trip lossy, so ``tortoise``
+    keeps its pre-#15704 unredacted default while the portable formats redact by
+    default; ``--redact`` / ``--no-redact`` override either way.
+    """
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    db_path = str(tmp_path / "cli_dr_default.db")
+    sdk = TortoiseSDK(db_path=db_path)
+    try:
+        _seed_sdk_graph(sdk)
+    finally:
+        sdk.close()
+
+    dr_out = tmp_path / "dr.tortoise"
+    assert cli_main([
+        "export", "--db", db_path, "--no-encrypt", "--output", str(dr_out),
+    ]) == 0
+    summary = json.loads(capsys.readouterr().out.strip())
+    assert summary["content_format"] == "tortoise"
+    assert summary["redacted"] is False
+    # The payload rides base64-encoded in the envelope's blob — decode it the way the
+    # hosted import side does rather than reading plaintext out of the file.
+    dr_artifact = parse_artifact(dr_out.read_bytes())
+    content_fmt, dr_bytes = open_portable_or_dump_payload(dr_artifact, key=None)
+    assert content_fmt == "tortoise"
+    assert "sk-ant-api03-" in dr_bytes.decode("utf-8")
+
+    # …and it can be asked for explicitly on the same format.
+    redacted_out = tmp_path / "dr-redacted.tortoise"
+    assert cli_main([
+        "export", "--db", db_path, "--no-encrypt", "--redact",
+        "--output", str(redacted_out),
+    ]) == 0
+    capsys.readouterr()
+    _fmt, redacted_bytes = open_portable_or_dump_payload(
+        parse_artifact(redacted_out.read_bytes()), key=None
+    )
+    redacted_text = redacted_bytes.decode("utf-8")
+    assert "sk-ant-api03-" not in redacted_text
+    assert "[REDACTED:anthropic_api_key]" in redacted_text
+
+    # The portable default is the opposite one.
+    jsonld_out = tmp_path / "portable.jsonld"
+    assert cli_main([
+        "export", "--db", db_path, "--format", "jsonld", "--no-encrypt",
+        "--output", str(jsonld_out),
+    ]) == 0
+    capsys.readouterr()
+    assert "sk-ant-api03-" not in jsonld_out.read_text(encoding="utf-8")
+
+
+def test_cli_export_closes_each_handle_once_when_the_dump_fails(
+    tmp_path, capsys, monkeypatch
+):
+    """The dump-failure path closes the projection exactly ONCE.
+
+    Behaviour defended: the CLI releases the graph handle on its error path. The
+    handler closed ``proj``/``conn`` and the ``finally`` closed them again on the
+    same path — harmless only because ``FalkorProjection.close()`` is idempotent,
+    which is not a property to build an error path on (a record connection is a
+    third-party handle).
+    """
+    from tortoise import export as export_mod
+    from tortoise.projection import FalkorProjection
+
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    db_path = str(tmp_path / "cli_close.db")
+    sdk = TortoiseSDK(db_path=db_path)
+    try:
+        sdk._create_point("statement", "closable")
+    finally:
+        sdk.close()
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("dump exploded")
+
+    monkeypatch.setattr(export_mod, "export_snapshot", _boom)
+
+    closes: list[int] = []
+    real_close = FalkorProjection.close
+
+    def _counting_close(self):
+        closes.append(1)
+        return real_close(self)
+
+    monkeypatch.setattr(FalkorProjection, "close", _counting_close)
+
+    rc = cli_main([
+        "export", "--db", db_path, "--no-encrypt",
+        "--output", str(tmp_path / "never.tortoise"),
+    ])
+    assert rc == 1
+    assert closes == [1], f"projection closed {len(closes)} times"
+
+
+def test_hosted_portable_export_does_not_fall_back_to_the_graph(
+    hosted_export_client, monkeypatch
+):
+    """A record-reading rung never answers 200 from the graph.
+
+    Behaviour defended: which store answered a portability/DR export. The rung is
+    the DECLARED one (``event_record.reads_from_record()``), not "is a DSN
+    configured": pre-fix, a ``record_only`` deployment whose control-plane
+    locator resolution faulted fell through to FalkorDB and returned 200 with
+    graph data — the graph is not authoritative on that rung and may hold
+    nothing, so that is a fault presented as a complete export.
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    import tortoise.supabase_control as sc
+
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_only")
+
+    def _control_plane_down(*_a, **_k):
+        raise RuntimeError("control plane unavailable")
+
+    monkeypatch.setattr(sc, "default_graph_id_for", _control_plane_down)
+
+    # A control-plane TRANSPORT outage is classified, not generic: the fault is a 503
+    # `control_plane_unavailable` (#2380), never a 200 with graph data.
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r.status_code == 503, r.text  # typed, not a generic 500
+    assert "control_plane_unavailable" in r.text
+
+
+def test_hosted_export_keeps_truncation_on_a_filtered_export(
+    hosted_export_client, monkeypatch
+):
+    """A filtered export still reports that the read was TRUNCATED.
+
+    Behaviour defended: ``summary.events_total`` / ``summary.events_truncated``.
+    Replacing the summary with the filtered one dropped exactly those keys when
+    ``live_only``/``exclude_episodic`` was set, so a truncated filtered export
+    reported itself as complete — a filter narrows what is exported, it never
+    un-truncates the read.
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    events = [
+        {"seq": 3, "type": "PointCreated"},
+        {"seq": 2, "type": "PointCreated"},
+        {"seq": 1, "type": "PointCreated"},
+    ]
+
+    def _fake_snapshot(_graph_name, org_id=None):
+        return (
+            {"nodes": 1, "points": 1, "entities": 0, "edges": 0, "events": 3},
+            [{"id": "pt-live-1", "content": "kept", "pointKind": "statement"}],
+            [],
+            list(events),
+            [],
+        )
+
+    monkeypatch.setattr(ha_mod, "_export_graph_snapshot", _fake_snapshot)
+    monkeypatch.setattr(ha_mod, "_EXPORT_MAX_EVENTS", 2)
+
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise&live_only=true")
+    assert r.status_code == 200, r.text
+    summary = r.json()["summary"]
+    assert summary["events_total"] == 3
+    assert summary["events_truncated"] is True
 
 
 def test_hosted_tortoise_export_exclude_episodic_drops_turn_points(hosted_export_client):
@@ -1044,7 +1399,10 @@ def test_hosted_portable_export_refuses_when_the_record_tenant_is_unresolvable(
     shape the sibling reader in the same module refuses (#13094, review P2).
     """
     tc, _fake, _db_path, _audit = hosted_export_client
-    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
+    # ⛔ ARMED BY THE DECLARED RUNG, NOT BY A DSN (#15704 review P2): a configured
+    # DSN says a record EXISTS, while `event_record.reads_from_record()` says the
+    # record is what SERVES — and only the second one makes the graph non-authoritative.
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_read")
     monkeypatch.setattr(
         ha_mod, "_resolve_default_record_graph_id_sync", lambda _org: None
     )
@@ -1052,6 +1410,80 @@ def test_hosted_portable_export_refuses_when_the_record_tenant_is_unresolvable(
     r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
     assert r.status_code == 500, r.text
     assert r.headers.get("content-type", "").startswith("application/json")
+
+
+def test_hosted_tortoise_export_filters_events_by_kind_not_wholesale(
+    hosted_export_client, monkeypatch
+):
+    """``exclude_episodic`` / ``live_only`` filter EVENTS, they do not empty them.
+
+    Behaviour defended: the two export flags' documented meaning on the
+    ``tortoise`` format ("exclude episodic Sessions, capture turns, and episodic
+    Sources" — not "all events"). The filter used to do
+    ``kept_events = [] if exclude_episodic else [...]`` while the SAME flag on
+    ``format=jsonld``/``turtle`` kept every non-episodic event, so one endpoint
+    gave two answers and a decision event vanished without being asked for.
+    ``live_only`` had the symmetric gap (no non-live test on events at all).
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    events = [
+        {"seq": 4, "type": "DecisionRecorded", "eventKind": "decision"},
+        {"seq": 3, "type": "TurnCaptured", "eventKind": "turn"},
+        {"seq": 2, "type": "ClaimSuperseded", "eventKind": "claim", "status": "superseded"},
+        {"seq": 1, "type": "ClaimCreated", "eventKind": "claim", "status": "live"},
+    ]
+
+    def _fake_snapshot(_graph_name, org_id=None):
+        return (
+            {"nodes": 0, "points": 0, "entities": 0, "edges": 0, "events": len(events)},
+            [],
+            [],
+            [dict(e) for e in events],
+            [],
+        )
+
+    monkeypatch.setattr(ha_mod, "_export_graph_snapshot", _fake_snapshot)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    r_ep = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise&exclude_episodic=true")
+    assert r_ep.status_code == 200, r_ep.text
+    kinds_ep = [e.get("eventKind") for e in r_ep.json()["events"]]
+    assert "turn" not in kinds_ep
+    assert "decision" in kinds_ep, kinds_ep
+    assert "claim" in kinds_ep, kinds_ep
+
+    r_live = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise&live_only=true")
+    assert r_live.status_code == 200, r_live.text
+    statuses = [e.get("status") for e in r_live.json()["events"]]
+    assert "superseded" not in statuses, statuses
+    assert "live" in statuses, statuses
+
+
+def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client):
+    """A hosted export SAYS, in the response, that it mutated content.
+
+    Behaviour defended: a caller's ability to tell "redaction happened" from "my
+    data is gone". Every hosted export runs ``redact_secrets`` over every point,
+    entity and edge property, and the only trace used to be a server-side audit
+    entry the caller never sees. Redaction itself STAYS ("hosted API never
+    disables redaction" is the recorded decision) — disclosure was the gap.
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    r_json = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise")
+    assert r_json.status_code == 200, r_json.text
+    assert r_json.headers.get(ha_mod.EXPORT_REDACTED_HEADER.lower()) == "true"
+    assert r_json.json()["redacted"] is True
+
+    # The portable formats' body IS the document, so the header is the disclosure.
+    r_jld = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r_jld.status_code == 200, r_jld.text
+    assert r_jld.headers.get(ha_mod.EXPORT_REDACTED_HEADER.lower()) == "true"
+
+    r_graph = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r_graph.status_code == 200, r_graph.text
+    assert r_graph.headers.get(ha_mod.EXPORT_REDACTED_HEADER.lower()) == "true"
 
 
 def test_jsonld_keeps_a_literal_that_shares_a_predicate_with_a_link():
@@ -1131,12 +1563,10 @@ def test_hosted_portable_export_resolves_the_tenant_without_a_supabase_control_p
     )
     conn.commit()
 
-    # The RECORD-READING rung is what makes this the System of Record (not the
-    # write-side `record_dsn`), and the coverage gate is the sibling reader's own.
-    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
-    monkeypatch.setattr(
-        "tortoise.event_record.require_record_coverage", lambda *a, **k: None
-    )
+    # ⛔ ARMED BY THE DECLARED RUNG, NOT BY A DSN (#15704 review P2): a configured DSN
+    # says a record EXISTS, while `event_record.reads_from_record()` says the record is
+    # what SERVES — and only the second one makes the graph non-authoritative.
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_read")
     # The Supabase-only resolution finds nothing (the shape that used to 500) …
     monkeypatch.setattr(ha_mod, "_resolve_default_record_graph_id_sync", lambda _org: None)
     # … while the default-graph lane's own resolution finds the tenant.
@@ -1183,49 +1613,39 @@ def test_hosted_filtered_export_still_reports_a_truncated_event_feed(
     assert summary.get("events_truncated") is True, summary
 
 
-def _record_rung(monkeypatch, *, tenant, coverage=None):
-    """Put the process on the RECORD-READING rung with a stubbed tenant/gate."""
-    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
-    monkeypatch.setattr(
-        "tortoise.event_record.resolve_tenant_for_proj", lambda _proj: tenant
-    )
-    monkeypatch.setattr(
-        "tortoise.event_record.require_record_coverage", coverage or (lambda *a, **k: None)
-    )
-
-
-def test_hosted_portable_export_refuses_an_uncovered_graph(
-    hosted_export_client, monkeypatch
-):
-    """A record that does not cover the graph must refuse, not emit an empty artifact.
-
-    An empty-but-well-formed document that certifies itself as `postgres_record` is
-    indistinguishable from a genuinely empty graph — the same "REFUSED, NOT EMPTIED"
-    shape the sibling event-feed reader binds (#13094 / #15857, review P1).
-    """
-    tc, _fake, _db_path, _audit = hosted_export_client
-    from tortoise.event_store import RecordCoverageRefused
-
-    def _refuse(*_a, **_k):
-        raise RecordCoverageRefused("the record does not cover g-custom-2")
-
-    _record_rung(monkeypatch, tenant=(ORG_ID, "g-custom-2"), coverage=_refuse)
-    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
-    r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=jsonld")
-    assert r.status_code == 500, r.text
-    assert "@graph" not in r.text
-
-
 def test_hosted_portable_export_refuses_a_tenant_that_is_not_the_authenticated_org(
     hosted_export_client, monkeypatch
 ):
-    """The resolved tenant may be the process-AMBIENT pair; it must match the org."""
+    """The resolved tenant may be the process-AMBIENT pair; it must match the org.
+
+    `resolve_tenant_for_proj` falls back to `record_tenant()` — the process-global
+    `TORTOISE_RECORD_ORG_ID`/`_GRAPH_ID` — which on a box serving two orgs is a
+    WRONG tenant that fails silently: the export would carry org X's rows under
+    org A's body and audit row (review P2).
+    """
     tc, _fake, _db_path, _audit = hosted_export_client
-    _record_rung(monkeypatch, tenant=("some-other-org", "g-custom-2"))
+    conn = _init_record_sqlite()
+    conn.execute("INSERT INTO node_identity VALUES ('other-org', 'g-custom-2', 'Point', 'pt-x')")
+    conn.execute(
+        "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
+        "VALUES ('other-org', 'g-custom-2', 'pt-x', 'pt-x', 'another org row', 'statement', 'live', 'graph')"
+    )
+    conn.commit()
+
+    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
+    monkeypatch.setattr(
+        "tortoise.event_record.resolve_tenant_for_proj",
+        lambda _proj: ("other-org", "g-custom-2"),
+    )
+    monkeypatch.setattr(
+        "tortoise.event_record.open_record_for_read", lambda: _PgLikeConn(conn)
+    )
+    monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
     app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
-    r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=jsonld")
+
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
     assert r.status_code == 500, r.text
-    assert "@graph" not in r.text
+    assert "another org row" not in r.text
 
 
 def test_cli_export_refuses_a_half_specified_record_target(tmp_path, capsys, monkeypatch):
