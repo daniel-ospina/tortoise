@@ -42570,14 +42570,38 @@ def _drop_org_graph_impl(org_id: str, graph_name: str | None = None) -> None:
             raise
 
 
-def _drop_org_acl_users(org_id: str) -> None:
+def _drop_org_acl_users(org_id: str) -> bool:
     """C4 (#2113, second-model S1): an org-delete purge must drop the ACL
-    users of EVERY custom graph the org minted (the per-graph tenant users
-    are GLOBAL FalkorDB state — leaving them orphans the live credentials
-    forever). Registry: enumerate Graph nodes by org_id (incl. the default
-    node's gid — its drop hook is a harmless no-op, the default graph has
-    no ACL user). Supabase: the graphs table holds custom rows only.
-    Best-effort per graph (a committed purge never fails on a drop).
+    users of EVERY graph the org minted (the per-graph tenant users are GLOBAL
+    FalkorDB state — leaving them orphans the live credentials forever).
+    Registry: enumerate Graph nodes by org_id (incl. the default node's gid —
+    its drop hook is a harmless no-op when no graph-bound key minted a user).
+    Supabase: the org's rows of the graphs table, custom AND the
+    ``kind='default'`` row #14582 mints — the ``org_id`` filter is what makes
+    each of them this org's. Best-effort per graph (a committed purge never
+    fails on a drop).
+
+    RETURNS THE ENUMERATION'S VERDICT (#13287): ``True`` iff the gid walk was
+    CERTIFIED COMPLETE, ``False`` when it raised, came back uncertified, or the
+    seam cannot walk at all. ⛔ THE RETURN VALUE IS LOAD-BEARING — every caller
+    MUST refuse the IRREVERSIBLE half of the purge (the graph drops and the
+    control-plane row cascade) on ``False``, and both sites do (see
+    :func:`_acl_enumeration_refusal`). A caller that ignores it re-opens
+    #13287: this function used to return nothing, so one failed READ here (a
+    5xx on this single request) let the caller drop EVERY graph and cascade the
+    rows that named their gids one statement later — the whole org's
+    ``tenant_<gid>`` credentials orphaned with no #926 retry, because the purge
+    had committed. That was fail-OPEN, the opposite direction of the sibling
+    :func:`_org_graph_names` read, which refuses this same table on the same
+    conditions (review round 4, P1).
+
+    ⛔ DROPS STAY BEST-EFFORT; REFUSING TO CERTIFY AN ENUMERATION IS NOT A DROP.
+    The C4 policy recorded below (`e2131c6847`) is untouched: a per-graph
+    ``_acl_user_drop_hook`` failure is still swallowed, and an uncertified walk
+    still drops the users it DID see — they are users the same purge would drop
+    once it completes, so applying the intended erasure to them is not a new
+    loss. What may not happen is deleting a graph whose gid was never
+    enumerated, because after ``purge_org_control_plane`` nothing can name it.
 
     ⛔ THE ENUMERATION MUST BE COMPLETE, and it was ONE page (#13205 review
     round 7). `_org_graph_names` refuses a subset of this same table one
@@ -42591,50 +42615,28 @@ def _drop_org_acl_users(org_id: str) -> None:
     docstring calls orphaning "the live credentials forever". So the read is a
     certified `query_all` walk (cursor `id`, which must ride in `select`).
 
-    ⛔ AN UNCERTIFIED WALK IS NOT PROMOTED TO A FAILURE HERE. This function has
-    carried the policy "Best-effort per graph (a committed purge never fails on
-    a drop)" since C4 landed it (`e2131c6847`, PR #2220) — it is a REVIEW
-    FINDING RECORDED IN THIS DOCSTRING, not an issue-level decision: it is not
-    stated on #2113 or in the C4 plan, so cite THE COMMIT when this policy is
-    argued, and do not claim an issue said it. Its job is to drop users, not to
-    adjudicate the purge. The ONE site that reaches this read (the supabase lane
-    of `_purge_deleted_orgs_locked`) calls `_drop_org_graphs_strict` immediately
-    after, whose `_org_graph_names` walk certifies the SAME table with the SAME
-    filter, cursor and page bounds and RAISES when it cannot — so when the two
-    walks refuse TOGETHER, the graph drops and the row cascade never run and the
-    org row stays as the #926 retry anchor.
+    ⛔ THE POLICY THIS FUNCTION HAS CARRIED SINCE C4 IS ABOUT DROPS, and it is a
+    REVIEW FINDING RECORDED IN THIS DOCSTRING (`e2131c6847`, PR #2220) — not an
+    issue-level decision: it is not stated on #2113 or in the C4 plan, so cite
+    THE COMMIT when this policy is argued, and do not claim an issue said it.
+    "Best-effort per graph (a committed purge never fails on a drop)" is why the
+    per-graph drops below are swallowed and why an UNCERTIFIED walk is not
+    turned into an exception from this function. It was never a licence to
+    drop graphs from an enumeration that certified nothing — the arm #13287
+    closed by returning the verdict the caller refuses on.
 
-    ⛔ THEY ARE TWO INDEPENDENT WALKS OVER CHANGING STATE, so "refuse together"
-    is not a guarantee: a transient anomaly the client detects (a page that is
-    not strictly ascending, or a filter the server did not apply — both of which
-    make `query_all` refuse to certify) can leave `complete=False` HERE while the
-    sibling, re-reading a moment later, certifies. That purge DOES drop graphs
-    whose gids were never enumerated, and the credential is orphaned with no #926
-    retry — the residual #13287 owns. This warning therefore does not claim the
-    tail is safe; it announces the bound so the credential can be found and
-    dropped by hand, which is the one thing silence would prevent.
-
-    ⛔ THE SAME DIVERGENCE EXISTS WITHOUT `complete=False` AT ALL, and it is the
-    WORSE arm — do not read the paragraph above as the whole residual.
-    `query_all` RAISES on an outage by contract (`supabase_control.query_all`:
-    "Failures RAISE … an outage is not an incomplete result"), so an ordinary
-    5xx or timeout on this ONE request takes the `except` below, which logs
-    "enumeration failed (best-effort)" and RETURNS — with `ids == []`, before the
-    `LOWER BOUND` warning can fire. The sibling walk one statement later can
-    still certify on its own retry, and then `_drop_org_graphs_strict` deletes
-    EVERY graph and `purge_org_control_plane` cascades the rows away: every
-    `tenant_<gid>` credential of the org is orphaned. The only announcement is
-    that arm's own hedge that they "may be orphaned" — emitted before it can
-    know whether the sibling will certify — so nothing announces the LOSS once
-    it has happened.
-    Same #13287, and WORSE than the partial case rather than "ten times" it: the
-    partial arm loses only the rows past one page (`PAGE_READ_SIZE` = 1000 — so
-    ZERO for an org within a page, and a fraction that GROWS TOWARD THE WHOLE SET
-    as the org grows, since it is `1 - 1000/N`), while this arm loses the whole
-    set at every size — and it is the likelier trigger, an ordinary 5xx rather
-    than a store anomaly. One enumeration (deriving the gids
-    from the certified namespace list) closes both arms; until then the `except`
-    arm is a fail-open and is recorded as such.
+    ⚠️ Residual, stated rather than hidden: the gid walk and
+    :func:`_org_graph_names`'s namespace walk are still TWO reads of changing
+    state, so a row minted BETWEEN them is dropped by the second read while its
+    user was never seen by the first. Not reachable at an org this sweep can act
+    on: it only selects rows with ``deleted_at IS NOT NULL``, and the soft-delete
+    cascade revokes every API key and marks memberships ``removed`` BEFORE it
+    stamps ``deleted_at`` (:func:`_cascade_soft_delete_org_sync`, "access-kill
+    FIRST, stamp LAST") — the two things both mint doors require, so no row can
+    be minted after the stamp. The class is removed outright by deriving both
+    lists from ONE certified enumeration, which is the design change #13287
+    reserves for its own PR; this function closes the arms that lose credentials
+    with NO concurrent writer.
     """
     from tortoise.supabase_control import (
         get_control_plane,
@@ -42660,34 +42662,54 @@ def _drop_org_acl_users(org_id: str) -> None:
             ).result_set
             ids = [r[0] for r in rows]
     except Exception as e:
-        # ⛔ A fail-open arm, recorded above and owned by #13287: this RETURN
-        # does not stop the caller, which drops every graph and cascades the rows
-        # naming them while NO `tenant_<gid>` user was dropped. Nag loudly enough
-        # that the operator can act, since this arm emits no `LOWER BOUND` above.
+        # ⛔ THE FAIL-OPEN ARM #13287 CLOSED. `query_all` RAISES on an outage by
+        # contract (`supabase_control`: "Failures RAISE … an outage is not an
+        # incomplete result"), so an ordinary 5xx or timeout lands here with
+        # `ids == []`. Returning without a verdict used to let the caller drop
+        # EVERY graph and cascade the rows naming their gids while NO
+        # `tenant_<gid>` user was dropped. It now returns False, and the caller
+        # raises, so the org row survives as the #926 retry anchor. Still logged
+        # loudly: nothing else announces that this pass enumerated nothing.
         _logger.warning(
-            "team ACL-user enumeration failed for %s (best-effort): %s — the "
-            "graph drops that follow are NOT blocked, so this org's `tenant_*` "
-            "ACL users may be orphaned; check them by hand (#13287)",
+            "team ACL-user enumeration failed for %s: %s — the graph drops and "
+            "the row cascade that follow are REFUSED (no `tenant_<gid>` user was "
+            "dropped); the org row stays for the next sweep to retry (#13287)",
             org_id, e)
-        return
+        return False
     if not complete:
-        # Not fatal — the policy this docstring records (`e2131c6847`) — and not
-        # silent, which is the failure mode.
+        # An anomaly the client DETECTED (a page that is not strictly ascending,
+        # or a filter the server did not apply): the ids are a lower bound, so
+        # the rows past the bound were never enumerated. Their users are dropped
+        # below (best-effort, `e2131c6847`), but the graphs may not be dropped on
+        # a gid set that is missing them — the caller refuses on this verdict.
         _logger.warning(
             "team ACL-user enumeration for %s is a LOWER BOUND (%d gid(s), walk "
             "UNCERTIFIED): only the enumerated graphs' `tenant_<gid>` users are "
-            "dropped here. `_org_graph_names` walks the same table with the same "
-            "bounds and refuses this purge on the same condition, so this stays "
-            "best-effort (the `e2131c6847` policy) — but that is a SECOND walk, "
-            "not a derivation, "
-            "so a transient anomaly visible only here still orphans credentials "
-            "(#13287): check this org's `tenant_*` users by hand",
+            "dropped here, and the graph drops and row cascade that follow are "
+            "REFUSED; the org row stays for the next sweep to retry (#13287)",
             org_id, len(ids))
     for gid in ids:
         try:  # noqa: SIM105
             _acl_user_drop_hook(gid)
         except Exception:
             pass
+    return complete
+
+
+def _acl_enumeration_refusal(org_id: str) -> RuntimeError:
+    """The ONE refusal raised when the ACL-user pass could not certify (#13287).
+
+    Both purge lanes build it here so they cannot drift, and it names the half
+    that is being refused and the anchor that survives — the diagnosis the next
+    sweep, and the next reader of the log, needs.
+    """
+    return RuntimeError(
+        f"the ACL-user enumeration for org {org_id} could not be certified "
+        f"complete — refusing the irreversible half of the purge (the graph "
+        f"drops and the row cascade): those graphs' `tenant_<gid>` credentials "
+        f"would be orphaned with nothing left to name them. The org row stays "
+        f"as the #926 retry anchor and the next sweep completes the erasure "
+        f"(#13287)")
 
 
 def _purge_registry_org(sdk, org_id: str, graph_name: str | None = None) -> None:
@@ -42699,8 +42721,12 @@ def _purge_registry_org(sdk, org_id: str, graph_name: str | None = None) -> None
     the default graph alone and the custom ones would leak.
     """
     # C4 (#2113): drop the custom graphs' ACL users BEFORE the nodes go
-    # (the enumeration reads the nodes).
-    _drop_org_acl_users(org_id)
+    # (the enumeration reads the nodes). #13287: a pass that could not CERTIFY
+    # its enumeration refuses the cascade BEFORE any delete — the nodes are the
+    # only place these namespaces are named, so dropping them would make the
+    # union of both lists unrecoverable.
+    if not _drop_org_acl_users(org_id):
+        raise _acl_enumeration_refusal(org_id)
     graph_names = _org_graph_names(org_id, graph_name)
     reg = sdk._get_registry()
     reg.query(
@@ -42910,7 +42936,15 @@ def _purge_deleted_orgs_locked() -> None:
                         # default name alone left every custom
                         # `org_{org_id}_{gid}` graph on the instance after the
                         # row was gone, permanently.
-                        _drop_org_acl_users(org_id)
+                        # ⛔ #13287: the ACL pass's verdict gates BOTH of the
+                        # irreversible statements below. A pass that enumerated
+                        # NOTHING (an outage) or only a LOWER BOUND (a store
+                        # anomaly) must not be followed by the graph drops plus
+                        # the row cascade that erases the gids — that is how
+                        # every `tenant_<gid>` credential of an org came to be
+                        # orphaned with no #926 retry.
+                        if not _drop_org_acl_users(org_id):
+                            raise _acl_enumeration_refusal(org_id)
                         _drop_org_graphs_strict(org_id, row.get("graph_name"))
                     purge_org_control_plane(cp, org_id)
                     _audit_logger.append(
