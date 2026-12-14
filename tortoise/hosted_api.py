@@ -4373,7 +4373,22 @@ app.add_middleware(
     # session-auth 503 carries (#3284) — the "retryable, not an outage" signal
     # would exist only for non-browser clients. Starlette emits
     # ``Access-Control-Expose-Headers`` only for listed names.
-    expose_headers=["Retry-After"],
+    #
+    # ⛔ THE EXPORT DISCLOSURE HEADERS ARE THE SAME DEFECT (#16192 review, P2).
+    # ``X-Export-Redacted`` (the POLICY statement) and ``X-Export-Redactions``
+    # (the OUTCOME count) ride every export response, and for
+    # ``format=jsonld|turtle`` the body IS the document — so the header is the
+    # ONLY channel that carries the number. An unexposed header is unreadable to
+    # a cross-origin ``fetch()``, which is exactly the caller class
+    # (``app.premiselabs.co``, allowed at ``_ALLOWED_ORIGINS``) these headers
+    # exist to inform. Literal names, not the constants below: this middleware is
+    # constructed ~35k lines BEFORE ``EXPORT_REDACTIONS_HEADER`` is bound, and
+    # ``tests/test_portable_export.py`` asserts the two stay equal.
+    expose_headers=[
+        "Retry-After",
+        "X-Export-Redacted",
+        "X-Export-Redactions",
+    ],
 )
 
 

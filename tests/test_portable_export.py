@@ -1476,8 +1476,23 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     entry the caller never sees. Redaction itself STAYS ("hosted API never
     disables redaction" is the recorded decision) — disclosure was the gap.
     """
-    tc, _fake, _db_path, _audit = hosted_export_client
+    tc, _fake, db_path, _audit = hosted_export_client
     app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    # ⛔ THE COUNT MUST BE A LIVE MEASUREMENT, SO THIS TEST MUST CARRY SOMETHING TO
+    # MEASURE (#16192 review, P2). `hosted_export_client` seeds CONTROL-PLANE rows
+    # only, and `patched_tortoise_sdk` seeds no graph nodes: an unseeded run reports
+    # `redaction_total == 0` on all four arms, so `"0" == "0"` held even with the
+    # four `redactions=` kwargs DELETED (the helper defaults to 0) — the wiring the
+    # PR adds was uncovered. One credential-shaped value per graph makes the number
+    # non-zero, which is what gives the assertions below their teeth.
+    dirty_value = "dsn postgres://admin:supersecretpw@db.internal:5432/prod"
+    sdk_def = TortoiseSDK(db_path=db_path, namespace=ORG_ID)
+    sdk_def._create_point("statement", dirty_value)
+    sdk_def.close()
+    sdk_custom = TortoiseSDK(db_path=db_path, namespace=f"{ORG_ID}_g-custom-2")
+    sdk_custom._create_point("statement", dirty_value)
+    sdk_custom.close()
 
     # The header NAME is asserted literally (and the module constant with it), so this
     # arm fails on the BEHAVIOUR on pre-fix code instead of on a missing attribute.
@@ -1507,16 +1522,48 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # one that rewrote nothing. The COUNT is the informative number — `0` means the
     # bytes are the stored bytes, `N>0` means N values were changed — carried on every
     # format, with the same number in the `tortoise` body's summary.
-    assert r_json.headers.get(count_header) == str(
-        r_json.json()["summary"]["redaction_total"]
-    ), dict(r_json.headers)
-    for r in (r_jld, r_graph):
-        assert r.headers.get(count_header, "").isdigit(), dict(r.headers)
+    #
+    # ALL FOUR call sites (org+graph × portable+tortoise) are exercised below, and
+    # every one of them must report the seeded credential: that is what makes
+    # dropping any single `redactions=` kwarg RED rather than silently `0`.
+    org_count = r_json.json()["summary"]["redaction_total"]
+    assert org_count >= 1, r_json.json().get("summary")
+    assert r_json.headers.get(count_header) == str(org_count), dict(r_json.headers)
+    # The same graph, on the format whose body IS the document, is told the same
+    # number — the count is a property of the export, not of one channel.
+    assert r_jld.headers.get(count_header) == str(org_count), dict(r_jld.headers)
+
+    r_graph_json = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=tortoise")
+    assert r_graph_json.status_code == 200, r_graph_json.text
+    graph_count = r_graph_json.json()["summary"]["redaction_total"]
+    assert graph_count >= 1, r_graph_json.json().get("summary")
+    assert r_graph_json.headers.get(count_header) == str(graph_count), dict(
+        r_graph_json.headers
+    )
+    assert r_graph.headers.get(count_header) == str(graph_count), dict(r_graph.headers)
+
     # A repeat export reports the same number (it is measured from the same graph, not
     # accumulated somewhere global).
     assert r_json.headers[count_header] == tc.get(
         f"/v1/organizations/{ORG_ID}/export?format=tortoise"
     ).headers[count_header]
+
+    # ⛔ AND THE CALLER MUST BE ABLE TO READ IT (#16192 review, P2).
+    # `X-Export-Redacted`/`X-Export-Redactions` are not CORS-safelisted, so a
+    # cross-origin `fetch()` sees only names in the middleware's `expose_headers` —
+    # the allow-list the repo already widened once, for `Retry-After` (#3284). For
+    # `jsonld|turtle` the header is the only channel, so an unexposed count is a
+    # disclosure the served caller class cannot read at all.
+    r_cors = tc.get(
+        f"/v1/organizations/{ORG_ID}/export?format=jsonld",
+        headers={"Origin": "https://app.premiselabs.co"},
+    )
+    assert r_cors.status_code == 200, r_cors.text
+    exposed = {
+        name.strip().lower()
+        for name in r_cors.headers.get("access-control-expose-headers", "").split(",")
+    }
+    assert {header, count_header} <= exposed, r_cors.headers
 
     # …and the number is a live MEASUREMENT of what the export rewrote, driven through
     # the exact helper the four branches use: a credential-shaped value in the graph
@@ -1836,11 +1883,22 @@ def test_non_finite_doubles_never_reach_the_document():
     So the fixture now uses the shape `normalize_snapshot` actually reads, and the
     assertions are the ones the guard OWES: the non-finite value survives but is
     untagged in BOTH formats, and a FINITE control on the same predicate survives and
-    IS a typed `xsd:double` (without it, "drop every score" would pass). Reverting
-    either `math.isfinite` arm (`export_formats.py:_build_rdf_model` and the JSON-LD
-    `xsd:double` arm) makes this RED. `weight` is a FLOAT `inf`: a non-finite FLOAT is
-    stripped before the serializer sees it (`_strip_and_redact_value`), which is the
-    other half of the same promise — it is asserted to be ABSENT.
+    IS a typed `xsd:double` (without it, "drop every score" would pass). `weight` is a
+    FLOAT `inf`: a non-finite FLOAT is stripped before the serializer sees it
+    (`_strip_and_redact_value`), which is the other half of the same promise — it is
+    asserted to be ABSENT.
+
+    ⛔ COVERAGE, STATED EXACTLY (#16192 review, P3 — an earlier revision of this
+    docstring claimed BOTH arms were covered, which is not true). Reverting the
+    `math.isfinite` arm in `_build_rdf_model` makes this RED, in both formats. The
+    second arm — the JSON-LD `xsd:double` branch in `_jsonld_from_normalized` — is
+    UNREACHABLE from here and is NOT covered by this test: `dt` can only be
+    `xsd:double` for a Python `float`, and a non-finite float never arrives because
+    `_strip_and_redact_value` already drops it to `None`; the `"nan"` in this fixture
+    is a STRING, so it reaches the serializer with `dt=None` and never enters that
+    branch. That arm stays as defence-in-depth for a caller that hands the serializer
+    a non-finite float directly — it is not this test's evidence, and asserting
+    otherwise would make the docstring promise coverage the fixture cannot produce.
     """
     snapshot = {
         "nodes": [
