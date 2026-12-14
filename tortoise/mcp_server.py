@@ -6977,7 +6977,8 @@ def tortoise_issue_insight(title: str, body: str | None = None,
     Call BEFORE filing an issue: surfaces cross-session decisions / EP-tagged
     claims matching the title (semantic stage) plus prior imported issues for
     the repo (repo stage, when repo= given — read from the indexer's issue
-    Objects, #16155). Fail-closed: a graph with no Points and no Objects ->
+    Objects AND the retained pre-#1714 GitHub observation Points, #16155/#16172).
+    Fail-closed: a graph with no Points and no Objects ->
     no_prior_knowledge; populated graph + repo with zero imported issues ->
     repo_not_indexed. Returns {has_prior, data_points, insight, more_in_graph}.
     """

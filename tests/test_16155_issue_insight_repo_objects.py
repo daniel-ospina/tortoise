@@ -998,17 +998,81 @@ class TestRetainedImportsArePriorIssues:
 
         monkeypatch.setattr(proj, "_ro_query", racing_ro_query)
 
+        mid_read = {}
         for repo in ("acme/race", "acme/race-current"):
-            stats = sdk._issue_insight_repo_issues(proj, repo)
+            mid_read[repo] = sdk._issue_insight_repo_issues(proj, repo)
             assert repo in fired, (
                 f"the injected import never fired for {repo} — the interleaving "
                 "this test exists to probe did not happen")
-            assert stats["open"] <= stats["prior_issues"], (
+            assert mid_read[repo]["open"] <= mid_read[repo]["prior_issues"], (
                 "one issue was counted open twice — the identities and the open "
-                f"answer came from different snapshots: {stats}")
-            assert stats == {"repo": repo, "prior_issues": 1, "open": 1}, (
+                f"answer came from different snapshots: {mid_read[repo]}")
+            assert mid_read[repo] == {
+                "repo": repo, "prior_issues": 1, "open": 1}, (
                 "the answer is the snapshot this read took; the concurrent import "
-                f"is the next read's business: {stats}")
+                f"is the next read's business: {mid_read[repo]}")
+
+        # … and the injection really indexed something: the NEXT read sees it. An
+        # injection that silently wrote nothing would leave the assertions above
+        # satisfied while proving nothing about the interleaving.
+        monkeypatch.setattr(proj, "_ro_query", real_ro_query)
+        for repo in ("acme/race", "acme/race-current"):
+            assert _repo_stats(sdk, repo) == {
+                "repo": repo, "prior_issues": 2, "open": 2}, (
+                "the injected import did not land — this test would be vacuous: "
+                f"{repo}")
+
+    def test_the_read_cost_is_constant_in_the_population_size(self, sdk, monkeypatch):
+        """A CONSTANT number of reads, whatever the population — and the shortcut.
+
+        The read promises "CONSTANT in database round trips … no per-issue query, no
+        cross-product" (sdk.py), and the plan's third surface forbids "a query per
+        issue". A read that issued one query per retained identity would answer the
+        counts correctly and be unusable on a real import, so the SHAPE is asserted
+        as a COUNT, never as wall clock — the repo's established idiom for exactly
+        this question (`tests/test_11928_why_explain_labels.py`: "A one-goal batch
+        and a three-goal batch issue the SAME number of queries").
+
+        It also pins that the AGGREGATE SHORTCUT is taken: a repository with no
+        retained rows must answer from ONE aggregate row, where reading a name per
+        issue would transfer 25.
+        """
+        _legacy_observation(sdk, "acme/one", 1, created_at="2025-01-01T00:00:00.000000+00:00")
+        for number in range(1, 26):
+            _legacy_observation(sdk, "acme/many", number, created_at="2025-01-01T00:00:00.000000+00:00")
+        _import_issues(sdk, "acme/current-only", [
+            gh_issue(number, title=f"Current issue {number}",
+                     repo="acme/current-only") for number in range(1, 26)])
+
+        proj = sdk._get_proj()
+        real_ro_query = proj._ro_query
+
+        def measure(repo):
+            """The repo stage's answer plus the row count of each read it issued."""
+            row_counts: list[int] = []
+
+            def counting_ro_query(cypher, params=None):
+                result = real_ro_query(cypher, params=params)
+                row_counts.append(len(result.result_set))
+                return result
+
+            monkeypatch.setattr(proj, "_ro_query", counting_ro_query)
+            return sdk._issue_insight_repo_issues(proj, repo), row_counts
+
+        one, one_calls = measure("acme/one")
+        many, many_calls = measure("acme/many")
+        current, current_calls = measure("acme/current-only")
+
+        assert (one["prior_issues"], one["open"]) == (1, 1)
+        assert (many["prior_issues"], many["open"]) == (25, 25)
+        assert (current["prior_issues"], current["open"]) == (25, 25)
+        assert len(one_calls) == len(many_calls) == len(current_calls) == 2, (
+            "the repo stage must issue a CONSTANT number of reads — one retained "
+            f"scan plus one current-record read: 1 -> {one_calls}, 25 -> "
+            f"{many_calls}, current-only -> {current_calls}")
+        assert current_calls == [0, 1], (
+            "a repository with no retained rows must answer from ONE aggregate row; "
+            f"a name-per-issue read would transfer 25: {current_calls}")
 
     def test_conflicting_retained_states_are_uncertainty_only_when_uncovered(
             self, sdk):
