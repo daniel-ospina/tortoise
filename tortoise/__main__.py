@@ -989,9 +989,12 @@ def _cmd_record_reconcile(args):
     from tortoise.projection import FalkorProjection
     from tortoise.residency import clear_residency, read_declaration, residency_snapshot
 
-    # ONE read, so the stated-name warning and the resolution cannot disagree.
-    # `None` when the control plane is disabled or cannot answer — which is why
-    # the derived arm below is still reachable and still labelled.
+    # ONE read FOR THE RESOLUTION, so the stated-name warning and the resolution
+    # cannot disagree. `None` when the control plane is disabled or cannot answer
+    # — which is why the derived arm below is still reachable and still labelled.
+    # (The refusal path below may take a SECOND, raw read purely to name a cause;
+    # it runs only after the resolution has already failed, so it can neither
+    # change this value nor the verdict.)
     confirmation = getattr(args, "confirm_complete", None)
     recover = confirmation is not None
     namespace_fact = (namespace_from_control_plane(args.org, args.graph, confirmed=confirmation)
@@ -1014,26 +1017,26 @@ def _cmd_record_reconcile(args):
         except GraphIdentityError:
             valid = False
         if not valid:
-            # ⛔ NAME THE CAUSE WHEN THE NAME IS RIGHT AND ONLY THE PADDING IS WRONG.
-            # `namespace_from_control_plane(confirmed=…)` refuses a stored value
-            # that carries surrounding whitespace (it rejects a padded `confirmed`
-            # AND cannot match a padded row through an exact `eq`), while the
-            # REPORTING read trims — so for that shape BOTH the value copied out of
-            # `public.graphs.namespace` and its trimmed form are refused, and the
-            # generic message below tells the operator to state "the exact
-            # control-plane namespace", which is what they already did. This lane
-            # does not change the strict read (that is #16218, where the owner
-            # count moves to the normalised value); it stops the refusal from
-            # asserting something false about the operator's input.
-            trimmed_fact = (namespace_from_control_plane(args.org, args.graph)
-                            if recover and namespace_fact is None else None)
-            if trimmed_fact is not None and trimmed_fact == (confirmation or "").strip():
+            # ⛔ NAME ONLY THE CAUSE THAT WAS ACTUALLY OBSERVED (#16166 review,
+            # cycle 2). The strict read above answers `None` for FOUR different
+            # reasons — a padded `confirmed`, a padded stored row, `total != 1`
+            # active owners, or a row whose `status` is not active — so inferring
+            # "the column is padded" from the TRIMMED reporting read asserts a
+            # cause it never measured, on exactly the anomaly classes plan rule R1
+            # exists to surface. The raw read is the only one that can answer the
+            # padding question, and it is taken here, on the refusal path only, so
+            # it cannot influence the resolution or the verdict.
+            raw_fact = (namespace_from_control_plane(args.org, args.graph, raw=True)
+                        if recover and namespace_fact is None else None)
+            stated = (confirmation or "").strip()
+            if (isinstance(raw_fact, str) and raw_fact != raw_fact.strip()
+                    and raw_fact.strip() == stated):
                 print(
-                    f"the control plane's namespace for {args.graph} normalises to "
-                    f"{trimmed_fact!r}, but its stored value carries surrounding "
-                    "whitespace, which cannot be confirmed for a maintenance write. "
-                    "Normalise public.graphs.namespace, or complete this graph once "
-                    "the padded-name read lands (#16218).",
+                    f"the control plane stores the namespace for {args.graph} as "
+                    f"{raw_fact!r} — surrounding whitespace, which a maintenance "
+                    "write cannot confirm. THIS COLUMN NAMES THE GRAPH, so do not "
+                    "edit it to make this pass unless the graph itself is named "
+                    f"{stated!r}; the read that accepts a padded row is #16218.",
                     file=sys.stderr)
                 return EXIT_UNAVAILABLE
             print("Recovery requires --writers-stopped and --confirm-complete "

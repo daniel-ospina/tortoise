@@ -157,7 +157,8 @@ def canonical_cache_graph_name(org_id: str, graph_id: str) -> str:
 
 
 def namespace_from_control_plane(org_id: str, graph_id: str, *,
-                                 confirmed: str | None = None) -> str | None:
+                                 confirmed: str | None = None,
+                                 raw: bool = False) -> str | None:
     """``public.graphs.namespace`` for ``(org_id, graph_id)``; ``None`` if unknown.
 
     Mirrors ``hosted_api._assert_graph_owned``'s read — the same table, the same
@@ -177,6 +178,14 @@ def namespace_from_control_plane(org_id: str, graph_id: str, *,
     namespace enters the process is the ONE place it is normalised for reports.
     For a maintenance write, require the confirmed physical name to have
     exactly one active owner. A retired graph can retain the same name.
+
+    ``raw=True`` returns the stored text UNTRIMMED — the one reading that can
+    answer "does this column carry padding?", which the trimmed value
+    structurally cannot (#16166 review). It exists ONLY so a refusal can name
+    the cause it actually observed: the strict arm below refuses a padded row AND
+    a duplicate owner AND a non-active status, and a caller that reported
+    "padded" off the trimmed value would assert a cause it never measured. Every
+    caller that GRADES a name keeps the default, trimmed reading.
     """
     if not org_id or not graph_id:
         return None
@@ -211,7 +220,7 @@ def namespace_from_control_plane(org_id: str, graph_id: str, *,
     namespace = rows[0].get("namespace")
     if not isinstance(namespace, str) or not namespace.strip():
         return None
-    return namespace.strip()
+    return namespace if raw else namespace.strip()
 
 
 def declared_cache_graph(*, org_id: str, graph_id: str,
