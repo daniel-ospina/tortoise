@@ -609,10 +609,18 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
         "object": [{"id": "obj-1", "name": "Widget", "object_kind": "other", "props": {}}],
         "subject": [],
         "event": [],
-        "source": [],
+        "source": [{"id": "src-1", "url": "https://example.test/article", "props": {}}],
         "session": [],
         "journal_event": [],
         "relation": [
+            {"rel_type": "HAS_KIND", "src_label": "Point", "src_key": "pt-1",
+             "tgt_label": "Concept", "tgt_key": "kind-1", "idx": 4,
+             "weight": 2, "confidence": 0.5, "label": "primary", "source_version": "v1",
+             "props": {"_skos_kind_auto": True, "_skos_old_genre": "news",
+                       "_skos_inferred": ["kind"], "idx": 91, "weight": 7, "extra": "kept"}},
+            {"rel_type": "HAS_GENRE", "src_label": "Source", "src_key": "src-1",
+             "tgt_label": "Concept", "tgt_key": "genre-1", "idx": 0,
+             "props": '{"_skos_genre_auto":false,"_skos_old_kind":"legacy","_skos_inferred":["genre"],"weight":3}'},
             {"rel_type": "aboutObject", "src_label": "Point", "src_key": "pt-1",
              "tgt_label": "Object", "tgt_key": "obj-1", "idx": 0, "props": {}},
             {"rel_type": "TAGGED", "src_label": "Point", "src_key": "pt-1",
@@ -632,6 +640,17 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
              "props": {"scope_note": "Use for X"}},
         ],
     }
+
+    for slug in ("kind", "genre"):
+        scheme = f"scheme-{slug}"
+        cid = f"{slug}-1"
+        fake_tables["concept_scheme"].append({
+            "id": scheme, "slug": slug, "role": "kind", "governance_mode": "open", "title": slug,
+        })
+        fake_tables["concept"].append({
+            "id": cid, "node_key": cid, "scheme_id": scheme, "slug": cid,
+            "pref_label": cid, "status": "live", "props": {},
+        })
 
     class _FakeCur:
         def __init__(self) -> None:
@@ -673,15 +692,25 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
             return _FakeCur()
 
     skos_view = cp.read_skos_view(_FakeConn(), org_id="org-1", graph_id="graph-1")
-    assert len(skos_view["relations"]) == 2
-    assert {r["src_label"] for r in skos_view["relations"]} == {"Point", "Object"}
+    assert sorted(r["src_label"] for r in skos_view["relations"] if r["rel_type"] == "TAGGED") == [
+        "Object", "Point",
+    ]
+    assert all("_skos_inferred" not in r["props"] for r in skos_view["relations"])
 
     rec_view = cp.read_record_view(_FakeConn(), org_id="org-1", graph_id="graph-1")
     assert len(rec_view.relations) == 1
-    assert len(rec_view.skos_relations) == 2
+    assert sum(r["rel_type"] == "TAGGED" for r in rec_view.skos_relations) == 2
 
     p_restore = _proj("restore.db")
     p_restore.rebuild_from_record(rec_view, confirm_destructive=True)
+    assert p_restore.g.ro_query(
+        "MATCH (e)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+        "RETURN e.id, type(r), c.id, properties(r) ORDER BY e.id"
+    ).result_set == [
+        ["pt-1", "HAS_KIND", "kind-1", {"idx": 4, "weight": 2, "confidence": 0.5,
+                                       "label": "primary", "sourceVersion": "v1", "extra": "kept"}],
+        ["src-1", "HAS_GENRE", "genre-1", {"idx": 0, "weight": 3}],
+    ]
     restored_tags = p_restore.g.ro_query(
         "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}) RETURN labels(e), c.scopeNote, keys(c), properties(r)",
         params={"cid": c_topic},
@@ -691,6 +720,81 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
     assert restored_tags[0][1] == "Use for X"
     assert "embedding" not in restored_tags[0][2]
     assert all(row[3] == {} for row in restored_tags)
+
+    # A private key in JSON is filtered, but a physical column on the wrong
+    # table must stop the read, even when NULL and before any graph write.
+    kind_edge = fake_tables["relation"][0]
+    for column in ("_skos_old_kind", "_skos_genre_auto"):
+        fake_tables["relation"][0] = {**kind_edge, column: None}
+        with pytest.raises(cp.UnknownRecordColumn, match=column):
+            cp.read_skos_view(_FakeConn(), org_id="org-1", graph_id="graph-1")
+        # Directly supplied views bypass the SQL reader. Rejection must
+        # leave the previously restored graph intact for both edge families.
+        for label in ("Point", "Concept"):
+            bad = cp.RecordView(skos_relations=({**kind_edge, "src_label": label, column: None},))
+            with pytest.raises(cp.UnknownRecordColumn, match=column):
+                p_restore.rebuild_from_record(bad, confirm_destructive=True)
+            assert p_restore.g.ro_query(
+                "MATCH (:Point {id:'pt-1'})-[r:HAS_KIND]->(:Concept {id:'kind-1'}) RETURN r.idx"
+            ).result_set == [[4]]
+
+    # A caller can supply typed records directly, without a SQL row mapper.
+    # Neither a JSON index nor a private writer hint belongs in the result.
+    direct = cp.RecordView(
+        nodes=(cp.RecordNode("Source", "src-1", {"id": "stale", "_skos_inferred": ["genre"], "extra": "kept"}),
+               cp.RecordNode("Concept", "genre-1", {"id": "stale-target", "slug": "brief"})),
+        relations=(cp.RecordRelation("HAS_GENRE", "Source", "src-1", "Concept", "genre-1",
+                                     idx=4, props={"idx": 91, "_skos_kind_auto": True, "weight": 3}),),
+    )
+    p_restore.rebuild_from_record(direct, confirm_destructive=True)
+    assert p_restore.g.ro_query(
+        "MATCH (s:Source)-[r:HAS_GENRE]->(c:Concept) "
+        "RETURN s.id, s.extra, s._skos_inferred, c.id, properties(r)"
+    ).result_set == [["src-1", "kept", None, "genre-1", {"idx": 4, "weight": 3}]]
+
+    # Typed edges can also reference Concepts from the dedicated SKOS rows.
+    # Limiting ordinary nodes keeps the Source and both of its type targets.
+    mixed = cp.RecordView(
+        nodes=direct.nodes[:1],
+        skos_schemes=rec_view.skos_schemes,
+        skos_concepts=rec_view.skos_concepts,
+        relations=(
+            *direct.relations,
+            cp.RecordRelation("HAS_KIND", "Source", "src-1", "Concept", "kind-1", idx=2),
+        ),
+    )
+    for limit in (None, 1):
+        p_restore.rebuild_from_record(mixed, confirm_destructive=True, limit=limit)
+        assert p_restore.g.ro_query(
+            "MATCH (s:Source)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+            "RETURN s.id, type(r), c.id, r.idx, r.weight ORDER BY type(r)"
+        ).result_set == [
+            ["src-1", "HAS_GENRE", "genre-1", 4, 3],
+            ["src-1", "HAS_KIND", "kind-1", 2, None],
+        ]
+
+    # A hierarchy split between the two collections is still one graph.
+    # Refuse a cycle before replacing the previously restored type edges.
+    from dataclasses import replace
+
+    from tortoise.concept_cache import BroaderCycleError
+
+    cyclic = replace(
+        mixed,
+        relations=(cp.RecordRelation("BROADER", "Concept", "kind-1", "Concept", "genre-1"),),
+        skos_relations=({"rel_type": "BROADER", "src_label": "Concept", "src_key": "genre-1",
+                         "tgt_label": "Concept", "tgt_key": "kind-1", "idx": 0, "props": {}},),
+    )
+    via_source = replace(cyclic, relations=(
+        cp.RecordRelation("BROADER", "Concept", "kind-1", "Source", "src-1"),
+        cp.RecordRelation("BROADER", "Source", "src-1", "Concept", "genre-1"),
+    ))
+    for invalid in (cyclic, via_source):
+        with pytest.raises(BroaderCycleError):
+            p_restore.rebuild_from_record(invalid, confirm_destructive=True)
+        assert p_restore.g.ro_query(
+            "MATCH (:Source)-[r:HAS_KIND|HAS_GENRE]->(:Concept) RETURN count(r)"
+        ).result_set == [[2]]
 
 
 # ── 6. EP inertness ──────────────────────────────────────────────────────────

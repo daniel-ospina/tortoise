@@ -21286,22 +21286,10 @@ class FalkorProjection(
                 limit=limit,
             )
 
-    def _materialize_skos_from_record_view(
-        self,
-        view: Any,
-        *,
-        kept_nodes: set[tuple[str, str]] | None = None,
-    ) -> None:
-        """Materialize SKOS schemes, concepts, and Concept-endpoint edges from *view* (#15782)."""
-        from tortoise.cache_projection import KEY_PROPERTY
-        from tortoise.concept_cache import TOPIC_ENTITY_LABELS
-        from tortoise.security import validate_rel_type
-
+    def _materialize_skos_nodes(self, view: Any) -> None:
+        """Create Concept targets before any relationship can reference them."""
         schemes = tuple(getattr(view, "skos_schemes", ()) or ())
         concepts = tuple(getattr(view, "skos_concepts", ()) or ())
-        skos_rels = tuple(getattr(view, "skos_relations", ()) or ())
-        if not schemes and not concepts and not skos_rels:
-            return
 
         scheme_roles: dict[str, str] = {}
         for raw_scheme in schemes:
@@ -21339,6 +21327,15 @@ class FalkorProjection(
             if c.get("status") == "superseded":
                 self._fold_concept_superseded(c, repoint_edges=False)
 
+    def _materialize_skos_edges(
+        self,
+        *,
+        skos_rels: tuple[dict, ...],
+        kept_nodes: set[tuple[str, str]] | None = None,
+    ) -> None:
+        from tortoise.cache_projection import KEY_PROPERTY
+        from tortoise.concept_cache import TOPIC_ENTITY_LABELS
+
         for raw_rel in skos_rels:
             rel = dict(raw_rel)
             src_label = rel.get("src_label")
@@ -21364,17 +21361,9 @@ class FalkorProjection(
             ):
                 if kept_nodes is not None and (src_label, src_key) not in kept_nodes:
                     continue
-                validate_rel_type(rel_type)
                 src_kp = KEY_PROPERTY[src_label]
-                idx = int(rel.get("idx") or 0)
-                props = rel.get("props")
-                if isinstance(props, str):
-                    try:
-                        props = json.loads(props)
-                    except Exception:
-                        props = {}
-                props_dict = dict(props) if isinstance(props, dict) else {}
-                props_dict.pop("embedding", None)
+                idx = rel["idx"]
+                props_dict = rel["props"]
                 if rel_type == "TAGGED":
                     cypher = (
                         f"MATCH (src:{src_label} {{{src_kp}:$src_key}}), "
@@ -21418,7 +21407,9 @@ class FalkorProjection(
             apply_event_stream_folds,
             project_records,
             record_plan,
+            relation_properties_from_row,
         )
+        from tortoise.security import validate_rel_type
 
         # #10198: the record's EVENT STREAM derives the connector/pack lifecycle
         # onto the Objects it names. `read_record_view` already applied it, and
@@ -21460,6 +21451,10 @@ class FalkorProjection(
                     f"the graph and project nothing")
             nodes = tuple(sorted(nodes, key=lambda n: (n.label, n.key))[:limit])
             kept = {(n.label, n.key) for n in nodes}
+            # The limit applies only to ordinary nodes. Dedicated Concepts
+            # are restored in full, regardless of which collection holds the edge.
+            kept.update(("Concept", c["id"]) for c in getattr(view, "skos_concepts", ()) or ()
+                        if c.get("id"))
             relations = tuple(
                 r for r in view.relations
                 if (r.src_label, r.src_key) in kept
@@ -21503,6 +21498,35 @@ class FalkorProjection(
         nodes = fill_missing_row_vectors(
             nodes, width=getattr(self, "required_embedding_dim", None))
         plan = record_plan(nodes, relations)  # raises BEFORE any wipe
+        # Callers can supply raw SKOS rows without going through the SQL
+        # reader. Validate both entity and Concept edges while the old graph
+        # is intact and pass only the prepared values to the writer.
+        skos_rels = []
+        for row in getattr(view, "skos_relations", ()) or ():
+            attributes, _ = relation_properties_from_row(row)
+            validate_rel_type(row["rel_type"])
+            skos_rels.append({**row, "idx": int(row.get("idx") or 0), "props": attributes})
+
+        # The ordinary relationship writer does not call _fold_concept_linked.
+        # Check the entire BROADER hierarchy before either writer can mutate it,
+        # including cycles closed by an edge in the other collection.
+        from graphlib import CycleError, TopologicalSorter
+
+        from tortoise.concept_cache import BroaderCycleError
+
+        # Match public.prevent_broader_cycle: identity is (label, key) and
+        # a path between two Concepts may pass through a different label.
+        hierarchy: TopologicalSorter[tuple[str, str]] = TopologicalSorter()
+        for rel in relations:
+            if rel.rel_type == "BROADER":
+                hierarchy.add((rel.src_label, rel.src_key), (rel.tgt_label, rel.tgt_key))
+        for edge in skos_rels:
+            if edge["rel_type"] == "BROADER":
+                hierarchy.add((edge["src_label"], edge["src_key"]), (edge["tgt_label"], edge["tgt_key"]))
+        try:
+            hierarchy.prepare()
+        except CycleError as exc:
+            raise BroaderCycleError("SKOS BROADER cycle in record view") from exc
 
         self._wipe_all_nodes(confirm_destructive=confirm_destructive,
                              operation="rebuild_from_record")
@@ -21518,6 +21542,7 @@ class FalkorProjection(
         # is claimed hot.
         try:
             self._ensure_indexes()
+            self._materialize_skos_nodes(view)
             statements = project_records(self.g, plan)
             # #13207: the record's baseline triple is PRIMARY and the EP pair is
             # DERIVED, so the pair is re-derived here — after the fold, inside
@@ -21529,8 +21554,8 @@ class FalkorProjection(
                     "rebuild_from_record: re-derived EP pairs from the record's "
                     "baseline triple — %s (#13207)",
                     self._hydrated_baselines)
-            self._materialize_skos_from_record_view(
-                view,
+            self._materialize_skos_edges(
+                skos_rels=tuple(skos_rels),
                 kept_nodes=(
                     {(n.label, n.key) for n in nodes} if limit is not None else None
                 ),

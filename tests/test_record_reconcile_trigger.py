@@ -958,7 +958,7 @@ def test_verified_complete_after_refill(monkeypatch, cache_graph, capsys, tmp_pa
     assert run(*confirm, graph=Capped())[0] == 2
 
 
-def test_complete_never_creates_a_missing_graph(monkeypatch, shared_proj):
+def test_complete_never_creates_a_missing_graph(monkeypatch, shared_proj, capsys):
     from tests._live_utils import _skip_unless_live_uri
     from tortoise import supabase_control
 
@@ -993,11 +993,11 @@ def test_complete_never_creates_a_missing_graph(monkeypatch, shared_proj):
     def exists(key=name):
         return any(n in (key, key.encode()) for n in shared_proj.db.list_graphs())
 
-    def run(*, during_read=None):
+    def run(*, during_read=None, confirm=name):
         return _drive_the_verb(
             monkeypatch, None, view, real_db=os.environ["TORTOISE_DB_URI"], during_read=during_read,
             extra_args=("--graph", name.removeprefix("org_o_"), "--cache-graph", name,
-                        "--confirm-complete", name, "--writers-stopped"))[0]
+                        "--confirm-complete", confirm, "--writers-stopped"))[0]
 
     assert not exists()
     graph = shared_proj.db.select_graph(name)
@@ -1024,11 +1024,33 @@ def test_complete_never_creates_a_missing_graph(monkeypatch, shared_proj):
             (True, 2, "o", "deleted"),
             (False, 2, "foreign", "active"),
         ):
+            capsys.readouterr()
             assert run() == 2, (duplicate, page_size, owner, status)
+            # ⛔ THE DIAGNOSTIC MUST NOT INVENT A CAUSE (#16166 review, cycle 2).
+            # These four refusals are a duplicate owner, a truncated owner page, a
+            # retired graph and a foreign org — none of them is padding, and the
+            # stored value here is unpadded. The whitespace arm may therefore not
+            # fire; it is proved from the RAW column, never from the trimmed read.
+            assert "surrounding whitespace" not in capsys.readouterr().err, (
+                duplicate, page_size, owner, status)
             assert [_cache_rows(target, marker) for target in (graph, other)] == before
+        # …nor when the OPERATOR's own value is padded while the column is clean:
+        # the column is not to blame, and the message must not say it is.
+        namespace = name
+        capsys.readouterr()
+        assert run(confirm=padded) == 2
+        assert "surrounding whitespace" not in capsys.readouterr().err
         duplicate, page_size, owner, status = False, 2, "o", "active"
         namespace = padded
+        capsys.readouterr()
         assert run() == 2
+        # ⛔ THE REFUSAL MUST NAME THE WHITESPACE, not tell an operator who copied
+        # the column to state "the exact control-plane namespace" (#16166 review
+        # P2). The strict read is deliberately unchanged (#16218 owns moving the
+        # owner count onto the normalised value); only the message is repaired.
+        err = capsys.readouterr().err
+        assert "surrounding whitespace" in err, err
+        assert "16218" in err, err
         namespace = name
         assert run(during_read=change_namespace) == 2
         assert all(read_declaration(target).partial for target in (graph, other))
