@@ -2503,3 +2503,70 @@ def test_real_rest_extended_cold_setup_read_answers_without_refusal(
     assert encodes["n"] >= 1, "the live query never reached the encoder"
     assert monitoring.wait_bound_breach_counts()["total"] == baseline, (
         "an extended read that answered was counted as a refusal")
+
+
+@pytest.mark.asyncio
+async def test_non_eligible_hosted_rest_route_stays_unmarked_and_encodes(
+        monkeypatch):
+    """#16154 R2/R4: a hosted REST route other than the two exact GET read
+    routes has no refusal signal; its outer 504 does not omit a queued query,
+    and the live query still encodes after release."""
+    from test_transport_wait_bound import _drive, _scope
+
+    from tortoise import query_refusal as qr
+
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 0.25)
+    backing = _RestGateBacking()
+    es.install_backing(backing)
+    blocker = threading.Thread(
+        target=lambda: es.encode_query("non-eligible-blocker"), daemon=True)
+    captured: dict = {"signal": "unset"}
+    target_out: dict = {}
+    target_done = threading.Event()
+
+    def _work():
+        try:
+            target_out["value"] = es.encode_query("non-eligible-rest-16154")
+        except BaseException as exc:
+            target_out["error"] = exc
+        finally:
+            target_done.set()
+
+    async def _app(scope, receive, send):
+        captured["signal"] = qr.current_read_signal()
+        target = threading.Thread(target=_work, daemon=True)
+        target.start()
+        await asyncio.to_thread(target.join, 15.0)
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    try:
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+        drive = asyncio.ensure_future(
+            _drive(ha.WaitBoundMiddleware(_app), _scope("/v1/points")))
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            collector = es._collector
+            if collector is not None and len(collector._queue) >= 1:
+                break
+            await asyncio.sleep(0.005)
+        rec = await asyncio.wait_for(drive, timeout=10.0)
+        assert rec.status == 504, rec
+        assert captured["signal"] is None, (
+            "a non-eligible hosted REST route bound an eligible refusal signal")
+        backing.release_first.set()
+        blocker.join(timeout=10.0)
+        assert await asyncio.to_thread(target_done.wait, 15.0), (
+            "the non-eligible REST query never finished after release")
+        assert "error" not in target_out, target_out
+        assert target_out.get("value") == [0.5] * 384, target_out
+        assert backing.later_call.is_set(), backing.calls
+        assert any("non-eligible-rest-16154" in " ".join(batch)
+                   for batch in backing.calls), backing.calls
+    finally:
+        backing.release_first.set()
+        if blocker.is_alive():
+            blocker.join(timeout=10.0)
+        es.install_backing(None)

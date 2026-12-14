@@ -1348,25 +1348,47 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
 
 
 def test_safe_private_omission_does_not_record_an_error_or_fault(monkeypatch):
-    """#16154 R4: _safe re-raises the private omission without calling
-    monitoring.record_error; an ordinary exception keeps recording as before."""
+    """#16154 R4: _safe re-raises the private omission without recording a
+    monitoring error or hosted fault; a live hosted exception and a live
+    required-backing refusal each keep recording both as before."""
+    from tortoise import hosted_errors
     from tortoise import mcp_server as ms
     from tortoise import query_refusal as qr
+    from tortoise.exceptions import EmbedderUnavailableError
 
     recorded: list = []
+    faults: list = []
     monkeypatch.setattr(ms.monitoring, "record_error",
                         lambda *a, **k: recorded.append((a, k)))
+    monkeypatch.setattr(
+        hosted_errors, "record_hosted_fault",
+        lambda **kw: (faults.append(kw), "err_test_16154")[1])
     token = ms._transport_mode.set("http")
+    org_token = ms._current_org_id.set("org-hosted-16154")
     try:
         with pytest.raises(qr.QueryOmitted):
             ms._safe(lambda: (_ for _ in ()).throw(qr.QueryOmitted()))
-        assert recorded == [], (
-            "a private omission recorded a hosted fault/error")
+        assert recorded == [] and faults == [], (
+            "a private omission recorded a hosted fault/error",
+            recorded, faults)
         res = ms._safe(lambda: (_ for _ in ()).throw(RuntimeError("boom")))
         assert isinstance(res, ms._SafeError), res
         assert len(recorded) == 1, (
-            "the live ordinary-exception error recording was lost")
+            "the live hosted-exception error recording was lost")
+        assert len(faults) == 1 and faults[0]["surface"] == "mcp_tool_exception", (
+            "the live hosted-exception fault recording was lost", faults)
+        required = EmbedderUnavailableError(
+            failure_kind="model_unavailable", model="test-model",
+            context="test required backing")
+        res2 = ms._safe(lambda: (_ for _ in ()).throw(required))
+        assert isinstance(res2, ms._SafeError), res2
+        assert len(recorded) == 2, (
+            "the live required-backing error recording was lost")
+        assert len(faults) == 2 and faults[1]["surface"] == "mcp_tool_exception", (
+            "the live required-backing hosted-fault recording was lost", faults)
+        assert faults[1]["org_id"] == "org-hosted-16154", faults[1]
     finally:
+        ms._current_org_id.reset(org_token)
         ms._transport_mode.reset(token)
 
 
