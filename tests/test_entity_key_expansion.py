@@ -567,6 +567,13 @@ def test_dense_parity_reembeds_and_surfaces_the_other_session(
     — a point the sparse expansion provably cannot reach (see the section
     note) and the plain dense leg provably misses (window 2, distance sqrt 2).
     """
+    monkeypatch.delenv("TORTOISE_ENTITY_KEY_DENSE", raising=False)
+    enc_off = _dense_encoder()
+    off_ids = _dense_read(dense_seeded_sdk)
+    assert DENSE_JOIN_ID not in off_ids, off_ids
+    assert len(enc_off.calls) == 1, (
+        "dense switch off must issue only the primary encode")
+
     enc = _dense_encoder()
     monkeypatch.setenv("TORTOISE_ENTITY_KEY_DENSE", "1")
     trace: list[dict] = []
@@ -575,6 +582,9 @@ def test_dense_parity_reembeds_and_surfaces_the_other_session(
     assert DENSE_JOIN_ID in on_ids, (
         "dense-leg parity must surface the session-B point the plain dense "
         "leg missed and the sparse expansion cannot reach")
+    assert [i for i in on_ids if i != DENSE_JOIN_ID] == off_ids, (
+        f"the expansion reordered the live primary-leg rows: on={on_ids} "
+        f"off={off_ids}")
     # BOUNDED extra embeds: the read's own query, then ONE composed query.
     assert len(enc.calls) == 2, (
         f"a docked read must embed the query once and the composed expansion "
@@ -1123,3 +1133,44 @@ def test_refused_read_omits_the_later_conditional_dense_expansion(
         monkeypatch.setattr(se, "run_vector_query", real_run_vector)
         es.install_backing(None)
         es.reset_seam()
+
+
+def test_unmarked_standalone_sdk_read_is_live_alongside_sibling_refusal(
+        seeded_sdk):
+    """#16154 R2/R4: a real unmarked standalone SDK search keeps baseline rows
+    and ordering, even while a sibling context has a published refusal."""
+    import threading
+
+    from tortoise import query_refusal as qr
+
+    baseline = [h["id"] for h in seeded_sdk._tortoise_fts_query(
+        QUESTION, limit=5)]
+    assert baseline, "fixture seeded read returned no rows"
+    sibling = qr.new_refusal_signal()
+    sibling.publish()
+    ready = threading.Event()
+    release = threading.Event()
+
+    def _sibling():
+        with qr.bind_read_refusal(sibling):
+            ready.set()
+            release.wait(10.0)
+
+    thread = threading.Thread(target=_sibling, daemon=True)
+    try:
+        thread.start()
+        assert ready.wait(10.0)
+        after = [h["id"] for h in seeded_sdk._tortoise_fts_query(
+            QUESTION, limit=5)]
+        assert after == baseline, (
+            f"a sibling refusal changed an unmarked SDK read: {after} != "
+            f"{baseline}")
+    finally:
+        release.set()
+        thread.join(timeout=10.0)
+    # A completed bound block resets the context: still live and baseline.
+    with qr.bind_read_refusal(sibling):
+        pass
+    after_reset = [h["id"] for h in seeded_sdk._tortoise_fts_query(
+        QUESTION, limit=5)]
+    assert after_reset == baseline, after_reset

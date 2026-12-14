@@ -4662,6 +4662,10 @@ def test_refused_pending_members_omitted_without_shifting_live_batch_order(
         assert after["declines"] == before["declines"] == 0
         assert embed_seam.last_decline() is None
         assert after["submissions"] - before["submissions"] == 0
+        assert after["batches"] == 2, after
+        assert after["coalesced"] == 2, after
+        assert after["batch_size"]["p95"] == 3.0, after
+        assert after["batch_size"]["p50"] == 1.0, after
     finally:
         backing.release_first.set()
         _safe_join(blocker, *threads)
@@ -5129,6 +5133,8 @@ def test_backing_fault_and_row_mismatch_never_overwrite_omission(monkeypatch):
             assert snap["declines"] == 1, snap
             assert snap["batches"] == 2, snap
             assert snap["batch_size"]["n"] == 2, snap
+            assert snap["batch_size"]["p95"] == 1.0, snap
+            assert snap["coalesced"] == 0, snap
             assert embed_seam.last_decline() is not None
         finally:
             backing.release_first.set()
@@ -5419,6 +5425,8 @@ def test_setup_budget_failure_order_with_refusal_and_mixed_live(
                 assert snap["declines"] == 1, snap
                 assert snap["batches"] == 1, snap
                 assert snap["batch_size"]["n"] == 1, snap
+                assert snap["batch_size"]["p95"] == 1.0, snap
+                assert snap["coalesced"] == 0, snap
                 assert "setup-failure-sentinel" in (
                     embed_seam.last_decline() or "")
             finally:
@@ -5453,6 +5461,8 @@ def test_setup_budget_failure_order_with_refusal_and_mixed_live(
                 assert isinstance(out_a.get("error"), RuntimeError), out_a
                 snap = embed_seam._collector.snapshot()
                 assert snap["declines"] == 1 and snap["batches"] == 1, snap
+                assert snap["batch_size"]["p95"] == 1.0, snap
+                assert snap["coalesced"] == 0, snap
                 assert "setup-failure-sentinel" in (
                     embed_seam.last_decline() or "")
         finally:

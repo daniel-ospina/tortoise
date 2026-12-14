@@ -1871,6 +1871,11 @@ def test_rest_search_final_refusal_omits_queued_query_and_keeps_late_normal(
         assert not backing.later_call.is_set(), backing.calls
         assert all("rest-search-sentinel-16154" not in " ".join(batch)
                    for batch in backing.calls), backing.calls
+        search_completed = [row for row in offloads
+                            if row[0] == "search" and row[1] == "completed"]
+        assert len(search_completed) == 1, (
+            f"the omitted search should record one completed offload: "
+            f"{offloads}")
         assert not [row for row in offloads
                     if row[0] == "search" and row[1] == "domain_error"], (
             f"an omitted search recorded a false domain_error offload: "
@@ -1904,6 +1909,27 @@ def test_rest_issue_insight_final_refusal_omits_queued_query(
     blocker = threading.Thread(
         target=lambda: es.encode_query("rest-blocker"), daemon=True)
     late: dict = {"tasks": [], "done": threading.Event()}
+    lifecycle = {"created": 0, "closed": 0, "closed_early": False}
+    real_data_sdk = ha._data_sdk_offloaded
+
+    class _SdkProxy:
+        def __init__(self, sdk):
+            self._sdk = sdk
+
+        def __getattr__(self, name):
+            return getattr(self._sdk, name)
+
+        def close(self):
+            lifecycle["closed"] += 1
+            return self._sdk.close()
+
+    async def _data_sdk_spy(org, **kwargs):
+        sdk = await real_data_sdk(org, **kwargs)
+        lifecycle["created"] += 1
+        return _SdkProxy(sdk)
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", _data_sdk_spy)
+    baseline_breaches = monitoring.wait_bound_breach_counts()["total"]
     real_track = ha._track_wait_bound_request
 
     def _track(task):
@@ -1951,7 +1977,12 @@ def test_rest_issue_insight_final_refusal_omits_queued_query(
         r = response["r"]
         assert r.status_code == 504, r.text
         assert "rest-issue-sentinel-16154" not in r.text
+        assert "encode_timing" not in r.text
+        assert "pre_handler_parts" not in r.text
         assert len(late["tasks"]) == 1, late
+        assert lifecycle["created"] == 1 and lifecycle["closed"] == 0, lifecycle
+        assert monitoring.wait_bound_breach_counts()["total"] == (
+            baseline_breaches + 1)
 
         backing.release_first.set()
         blocker.join(timeout=10.0)
@@ -1963,11 +1994,14 @@ def test_rest_issue_insight_final_refusal_omits_queued_query(
         assert not backing.later_call.is_set(), backing.calls
         assert all("rest-issue-sentinel-16154" not in " ".join(batch)
                    for batch in backing.calls), backing.calls
+        assert lifecycle["closed"] == 0, (
+            "the existing issue-insight SDK lifecycle changed")
     finally:
         backing.release_first.set()
         if blocker.is_alive():
             blocker.join(timeout=10.0)
         es.install_backing(None)
+        monkeypatch.setattr(ha, "_data_sdk_offloaded", real_data_sdk)
         monkeypatch.setattr(ha, "_track_wait_bound_request", real_track)
 
 
@@ -1981,6 +2015,26 @@ def test_rest_read_pool_timeout_is_not_a_final_transport_refusal(
     es.install_backing(backing)
     blocker = threading.Thread(
         target=lambda: es.encode_query("rest-blocker"), daemon=True)
+    done_read = threading.Event()
+    finished = {"n": 0}
+    real_fts = ha.TortoiseSDK._tortoise_fts_query
+
+    def _fts_spy(self, *args, **kwargs):
+        try:
+            return real_fts(self, *args, **kwargs)
+        finally:
+            finished["n"] += 1
+            done_read.set()
+
+    monkeypatch.setattr(ha.TortoiseSDK, "_tortoise_fts_query", _fts_spy)
+    close_count = {"n": 0}
+    real_close = ha.TortoiseSDK.close
+
+    def _close_spy(self):
+        close_count["n"] += 1
+        return real_close(self)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "close", _close_spy)
     response: dict = {}
 
     def _request():
@@ -2019,11 +2073,19 @@ def test_rest_read_pool_timeout_is_not_a_final_transport_refusal(
             f"encoding after release: {backing.calls}")
         assert any("read-pool-sentinel-16154" in " ".join(batch)
                    for batch in backing.calls), backing.calls
+        assert done_read.wait(10.0), (
+            "the abandoned read worker did not finish after release")
+        assert finished["n"] == 1, finished
+        assert close_count["n"] >= 1, "the route did not close its SDK"
+        assert not ha._pending_wait_bound_requests, (
+            "the wait-bound tracker did not drain after the read-pool 503")
     finally:
         backing.release_first.set()
         if blocker.is_alive():
             blocker.join(timeout=10.0)
         es.install_backing(None)
+        monkeypatch.setattr(ha.TortoiseSDK, "_tortoise_fts_query", real_fts)
+        monkeypatch.setattr(ha.TortoiseSDK, "close", real_close)
 
 
 @pytest.mark.asyncio
@@ -2179,6 +2241,16 @@ def test_omission_never_enters_fallback_credits_or_faults(
     sdk, model, backing, fs, proj = _setup_r4_sdk(
         tmp_path, monkeypatch, remote=remote)
     sdk_mod = importlib.import_module("tortoise.sdk")
+    import tortoise.read_ledger as rl
+    monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
+    ledger_calls: list = []
+    monkeypatch.setattr(rl, "record_query",
+                        lambda *a, **k: ledger_calls.append(("query", a, k)))
+    monkeypatch.setattr(rl, "record_rows",
+                        lambda *a, **k: ledger_calls.append(("rows", a, k)))
+    error_calls: list = []
+    monkeypatch.setattr(monitoring, "record_error",
+                        lambda *a, **k: error_calls.append((a, k)))
     served: list = []
     real_served = sdk_mod._usage_record_served
     monkeypatch.setattr(
@@ -2191,6 +2263,8 @@ def test_omission_never_enters_fallback_credits_or_faults(
             backing.calls.clear()
             model.calls.clear()
             served.clear()
+            ledger_calls.clear()
+            error_calls.clear()
             if mode == "warm":
                 assert fs.get_or_build(proj, key) is not None
                 model.calls.clear()
@@ -2212,6 +2286,8 @@ def test_omission_never_enters_fallback_credits_or_faults(
                 assert backing.calls == [], (remote, mode, backing.calls)
                 assert model.calls == [], (remote, mode, model.calls)
                 assert served == [], (remote, mode, served)
+                assert ledger_calls == [], (remote, mode, ledger_calls)
+                assert error_calls == [], (remote, mode, error_calls)
                 assert status_out == {}, (remote, mode, status_out)
                 assert trunc_out.get("truncated") is False, (
                     remote, mode, trunc_out)
@@ -2249,6 +2325,13 @@ def test_live_decline_fallback_and_required_backing_keep_old_behaviour(
     sdk, model, backing, fs, proj = _setup_r4_sdk(
         tmp_path, monkeypatch, remote=remote)
     sdk_mod = importlib.import_module("tortoise.sdk")
+    import tortoise.read_ledger as rl
+    monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
+    ledger_calls: list = []
+    monkeypatch.setattr(rl, "record_query",
+                        lambda *a, **k: ledger_calls.append(("query", a, k)))
+    monkeypatch.setattr(rl, "record_rows",
+                        lambda *a, **k: ledger_calls.append(("rows", a, k)))
     served: list = []
     real_served = sdk_mod._usage_record_served
     monkeypatch.setattr(
@@ -2261,6 +2344,7 @@ def test_live_decline_fallback_and_required_backing_keep_old_behaviour(
             backing.calls.clear()
             model.calls.clear()
             served.clear()
+            ledger_calls.clear()
             if mode == "warm":
                 assert fs.get_or_build(proj, key) is not None
                 model.calls.clear()
@@ -2277,6 +2361,8 @@ def test_live_decline_fallback_and_required_backing_keep_old_behaviour(
                     _truncation_out=trunc_out)
                 assert model.calls, (remote, mode, "fallback never called model")
                 assert served, (remote, mode, "live fallback recorded no credit")
+                assert ledger_calls, (
+                    remote, mode, "live fallback recorded no ledger event")
                 assert rows, (remote, mode, "live fallback lost its rows")
                 assert "status" in status_out, (remote, mode, status_out)
                 assert "truncated" in trunc_out, (remote, mode, trunc_out)
@@ -2372,3 +2458,48 @@ async def test_task_done_timeout_recovery_does_not_publish_refusal(monkeypatch):
     assert captured["signal"] is not None
     assert captured["signal"].refused() is False, (
         "task-done timeout recovery published a final refusal")
+
+
+def test_real_rest_extended_cold_setup_read_answers_without_refusal(
+        hosted_rest_client, force_embedder_on, monkeypatch):
+    """#16154 R1: a real GET /v1/search whose first wait expires during its
+    own cold-setup exemption is re-armed once and answers normally, with no
+    refusal published and no refusal count increment."""
+    import tortoise.embed_seam as es
+
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.0)
+    monkeypatch.setattr(ha._mcp_auth, "_cold_setup_ran_during",
+                        lambda *a, **k: True)
+
+    async def _drain():
+        return None
+
+    monkeypatch.setattr(ha._mcp_auth, "_drain_cold_setup", _drain)
+    real_fts = ha.TortoiseSDK._tortoise_fts_query
+    seen = {"n": 0}
+
+    def _slow_first(self, *args, **kwargs):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            time.sleep(1.3)
+        return real_fts(self, *args, **kwargs)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "_tortoise_fts_query", _slow_first)
+    encodes = {"n": 0}
+    real_encode = es.encode_query
+
+    def _encode_spy(text):
+        encodes["n"] += 1
+        return real_encode(text)
+
+    monkeypatch.setattr(es, "encode_query", _encode_spy)
+    baseline = monitoring.wait_bound_breach_counts()["total"]
+    r = hosted_rest_client.get(
+        "/v1/search", params={"q": "extended cold setup read", "limit": 3})
+    assert r.status_code == 200, r.text
+    assert "results" in r.json(), r.text
+    assert "encode_timing" not in r.text
+    assert "pre_handler_parts" not in r.text
+    assert encodes["n"] >= 1, "the live query never reached the encoder"
+    assert monitoring.wait_bound_breach_counts()["total"] == baseline, (
+        "an extended read that answered was counted as a refusal")
