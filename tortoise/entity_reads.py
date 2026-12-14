@@ -463,7 +463,8 @@ _ENDPOINT_NAME_KEYS = ("url", "name", "content", "id", "eventId")
 #: The row shape ``entity_relations``' query returns, in order —
 #: ``_endpoint_preview`` pins the candidate slice with ``zip(..., strict=True)``
 #: (slice length only); the relation loop reads the positions below, so
-#: reordering the inner ``RETURN`` must update both:
+#: reordering the outer ``RETURN`` (the CALL wrapper that projects the inner
+#: arms' columns by name) must update both:
 #: 0 ``oid`` · 1 ``labels`` · 2 ``url`` · 3 ``name`` · 4 ``content`` ·
 #: 5 ``nid`` · 6 ``eid`` · 7 ``mechanism`` · 8 ``declared`` · 9 ``idx`` ·
 #: 10 ``direction`` · 11 ``rid``.
