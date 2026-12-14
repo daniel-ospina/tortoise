@@ -4636,6 +4636,11 @@ def _identity_statement(org_id: str, graph_id: str, node: Node,
     )
 
 
+def _node_column_sql(column: str) -> str:
+    """Quote the reserved point."when" only in SQL, keeping binding metadata raw."""
+    return '"when"' if column == "when" else column
+
+
 def _upsert_statement(
     org_id: str,
     graph_id: str,
@@ -4691,7 +4696,7 @@ def _upsert_statement(
         f"{c} = COALESCE(NULLIF({node.table}.{c}, ''), EXCLUDED.{c})"
         if (node.table == "source" and c == "url")
         else f"{c} = EXCLUDED.{c}"
-        for c in col_values
+        for c in map(_node_column_sql, col_values)
     )
     if updates:
         updates += ", "
@@ -4706,7 +4711,7 @@ def _upsert_statement(
     # the stored array; this layer stores what it was given.
     updates += f"props = {node.table}.props || EXCLUDED.props"
     sql = (
-        f"INSERT INTO public.{node.table} ({', '.join(columns)}) "
+        f"INSERT INTO public.{node.table} ({', '.join(map(_node_column_sql, columns))}) "
         f"VALUES ({placeholders}) "
         f"ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET {updates}"
     )
@@ -4743,7 +4748,7 @@ def _patch_statement(
     # exactly one parameter per column.
     param_columns: list[str] = []
     for column, value in col_values.items():
-        sets.append(f"{column} = %s")
+        sets.append(f"{_node_column_sql(column)} = %s")
         params.append(_jsonb_or_scalar(column, value))
         param_columns.append(column)
     if tail:

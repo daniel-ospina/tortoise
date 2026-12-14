@@ -418,19 +418,6 @@ def test_none_content_truncates_to_empty_and_does_not_degrade(
 
 # ── 5. the pool TEXT read: right property per label, same predicates ───────
 
-@pytest.mark.parametrize("entity_type,label,expected", [
-    ("point", "Point", "content"),
-    ("event", "Event", "subject"),
-    ("subject", "Subject", "name"),
-    ("object", "Object", "name"),
-    ("document", "Source", "title"),
-    ("source", "Source", "title"),
-    ("operator", "Point", "label"),      # a :Point whose text is NOT content
-])
-def test_text_field_per_graph_label(entity_type, label, expected):
-    assert sdk_mod._rerank_text_field(entity_type, label) == expected
-
-
 def test_unknown_label_has_no_text_field():
     """An unmapped label degrades rather than scoring a property that is not
     that node's text — a wrong field would yield a confident, meaningless order.
@@ -549,60 +536,6 @@ def test_the_two_restated_predicates_are_pinned_against_step_7():
             sdk_mod._fetch_rerank_pool_texts), predicate
 
 
-#: (entity_type, the RESOLVED label, step 7's own branch marker, the property
-#: step 7 materialises as that row's ``content``). The map in
-#: ``_RERANK_TEXT_FIELD_BY_LABEL`` restates this column, and a restated column
-#: that drifts is invisible: the rerank would score a property the caller never
-#: sees and return a confident, meaningless order.
-STEP7_TEXT_BRANCHES = [
-    ("point", "Point", 'if entity_type == "point":', "content"),
-    ("event", "Event", 'elif entity_type == "event":', "subject"),
-    ("subject", "Subject", 'elif entity_type == "subject":', "name"),
-    ("document", "Source", 'elif entity_type == "document":', "title"),
-    ("object", "Object", 'elif entity_type == "object":', "name"),
-    ("operator", "Point", 'elif entity_type == "operator":', "label"),
-    ("source", "Source", 'elif entity_type == "source":', "title"),
-]
-
-
-@pytest.mark.parametrize("entity_type,label,marker,field", STEP7_TEXT_BRANCHES)
-def test_the_text_column_is_the_one_STEP_7_MATERIALISES(
-        entity_type, label, marker, field):
-    """The rerank's text map must name the SAME property step 7 puts in `content`.
-
-    Pinning the map against a literal table in this file would only pin the test
-    to itself, which is why the two predicates are cross-checked against the real
-    fetch. The text column is the larger restatement of the same kind and was
-    left pinned to a literal — so a change to a step-7 branch would silently
-    leave the rerank scoring a different property. This reads step 7's OWN slice
-    for the branch (marker → the next branch marker) and requires the property
-    the map returns to appear in it.
-    """
-    assert sdk_mod._rerank_text_field(entity_type, label) == field, (
-        "the map and this table disagree — update the table WITH the map")
-
-    # Slice by LINE, not by substring: ``'if entity_type =='`` is CONTAINED in
-    # ``'elif entity_type =='`` at offset 2, so a substring search for the next
-    # branch finds the marker's own tail and slices an empty branch — which reads
-    # as a violation on every arm.
-    lines = inspect.getsource(sdk_mod.TortoiseSDK._tortoise_fts_query).splitlines()
-    starts = [i for i, line in enumerate(lines) if 'entity_type == "' in line]
-
-    def _slice(i: int) -> str:
-        later = [j for j in starts if j > i]
-        return "\n".join(lines[i:later[0]] if later else lines[i:])
-
-    # The same marker also appears in the id/label SELECTION blocks, which carry
-    # no fetch — so take the occurrence whose own slice actually queries the
-    # graph. Without this the event arm slices an ``id_field = "eventId"`` block
-    # and reads as a violation.
-    branch = next((b for b in (_slice(i) for i in starts if marker in lines[i])
-                   if "graph.query(" in b), "")
-    assert f"n.{field}" in branch, (
-        f'step 7\'s {entity_type} branch no longer materialises n.{field} — the '
-        f'rerank would score a property the caller never sees')
-
-
 def test_pool_text_read_is_best_effort():
     class _Broken:
         def query(self, *a, **k):
@@ -652,6 +585,70 @@ def _id(obj):
 
 def _rerank_entries(trace):
     return [e for e in trace if e.get("leg") == "rerank"]
+
+
+class _Positional:
+    """Record the passages and score the last one highest."""
+
+    def __init__(self):
+        self.texts: list[str] = []
+
+    def score(self, query, texts):
+        self.texts.extend(texts)
+        n = len(texts)
+        return [float(i - n) for i in range(n)]
+
+
+def test_rerank_scores_the_text_returned_by_search(sdk, monkeypatch):
+    """Read each family through the real pool and result fetches (#16028)."""
+    texts = {
+        "point": "quokka habitat",
+        "operator": "quokka link",
+        "event": "quokka observer",
+        "subject": "quokka team",
+        "object": "quokka census",
+        "document": "quokka report",
+        "source": "quokka notes",
+    }
+    point = sdk._create_point("statement", texts["point"])
+    target = sdk._create_point("statement", "island conservation")
+    sdk._create_operator("IMPL", _id(point), [_id(target)], label=texts["operator"])
+    # Named Events display their name first. Exercise the subject fallback
+    # with a subject-only recording so substituting name on either read fails.
+    sdk._create_entity("Event", sdk._ulid(), {
+        "eventKind": "meeting", "subject": texts["event"],
+    }, "EventRecorded")
+    sdk._create_subject(texts["subject"], "team")
+    sdk._create_object(texts["object"], "Project")
+    # The document's indexed text includes its summary. Only the title is displayed.
+    sdk._create_document(texts["document"], "research", summary="Field observations")
+    sdk._create_source("https://example.org/field", "conversation", title=texts["source"])
+
+    scorer = _Positional()
+    _inject(scorer, monkeypatch)
+    monkeypatch.setenv(rerank.FUSED_RERANK_ENV, "1")
+    for entity_type, expected in texts.items():
+        scorer.texts.clear()
+        hits = sdk._tortoise_fts_query("quokka", entity_type=entity_type, _lexical_only=True)
+        assert [hit["content"] for hit in hits] == [expected], entity_type
+        assert scorer.texts == [expected], entity_type
+
+    # Reverse the subjects so ranking those instead of the displayed names
+    # selects the wrong Event. The second row's legacy id must not replace
+    # the winning eventId after the page is cut. Include an id-only row too.
+    winner, other, legacy = sdk._ulid(), sdk._ulid(), sdk._ulid()
+    sdk._get_proj().g._query(
+        "CREATE (:Event {eventId:$a, name:'zebra research', subject:'antelope research', eventKind:'meeting'}), "
+        "(:Event {id:$a, eventId:$b, name:'antelope research', subject:'zebra research', eventKind:'meeting'}), "
+        "(:Event {id:$c, name:'giraffe research', eventKind:'meeting'})",
+        params={"a": winner, "b": other, "c": legacy},
+    )
+    _inject(rerank.FakeScorer(), monkeypatch)
+    trace: list[dict] = []
+    hits = sdk._tortoise_fts_query("zebra research", entity_type="event", limit=1,
+                                  _lexical_only=True, leg_trace=trace)
+    assert _rerank_entries(trace)[0][rerank.RERANK_SCORED_KEY] == 3
+    assert [(hit["id"], hit["content"]) for hit in hits] == [(winner, "zebra research")]
 
 
 def test_a_point_pool_scores_an_operator_on_its_LABEL(sdk):
@@ -1255,9 +1252,8 @@ def test_search_sessions_re_owns_the_order_and_does_NOT_pay_for_a_rerank(sdk, mo
     nonce = uuid.uuid4().hex[:8]
     q = f"zebra {nonce} session"
     for i in range(3):
-        # ``subject`` is the Event's TEXT column (``_RERANK_TEXT_FIELD_BY_LABEL``):
-        # without it the pool is textless, the load is skipped for that reason
-        # instead, and this test would pass over the missing opt-out (measured).
+        # Supply both name and subject so the pool can be scored if the
+        # session search ever loses its explicit opt-out.
         sdk._create_event(f"{q} probe {i}", "AgentSession",
                          subject=f"{q} body {i}",
                          keywords=[f"kw{i}"], eventStatus="completed")
@@ -1701,14 +1697,16 @@ def _seam_opts_out(call) -> bool:
                 and isinstance(k.value, ast.Constant)
                 and k.value.value is False):
             return True
-        if k.arg != "_search_kwargs":
+        if k.arg != "_search_kwargs" or not isinstance(k.value, ast.Dict):
             continue
-        try:
-            opts = ast.literal_eval(k.value)
-        except (ValueError, SyntaxError):
-            continue
-        if isinstance(opts, dict) and opts.get("_rerank_candidates") is False:
-            return True
+        # Only the effective opt-out must be literal. Unrelated settings may
+        # be computed at runtime. A later unpack or dynamic key could override
+        # the flag, so fail closed until its value is known.
+        for key, value in zip(reversed(k.value.keys), reversed(k.value.values), strict=True):
+            if not isinstance(key, ast.Constant):
+                return False
+            if key.value == "_rerank_candidates":
+                return isinstance(value, ast.Constant) and value.value is False
     return False
 
 
@@ -2999,37 +2997,28 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
             f"{repeat.lineno}: every iteration adds a read, so the row's "
             "`1 + N` is wrong")
 
-    # ⛔ AND THE CENSUS MUST SEE THE SEAM. A read bound as ``_search_fn=`` (the
-    # volunteer pipeline does exactly that) is not an ``ast.Call`` on
-    # ``tortoise_fts_query``, so the census above was BLIND to it while the
-    # armed gate re-picked that pool — measured: 12 of 18 ids replaced at the
-    # volunteer resolve limit. Every ``_search_fn=`` binding must carry its
-    # opt-out in the adjacent ``_search_kwargs``.
-    tree = _ast.parse((root / "tortoise" / "sdk.py").read_text())
-    seams = [n for n in _ast.walk(tree)
-             if isinstance(n, _ast.keyword) and n.arg == "_search_fn"
-             and getattr(n.value, "attr", None) == "tortoise_fts_query"]
-    kw_seams = [n for n in _ast.walk(tree)
-                if isinstance(n, _ast.keyword) and n.arg == "_search_kwargs"]
-    assert len(kw_seams) >= len(seams), (
-        f"{len(seams)} ``_search_fn=tortoise_fts_query`` seam(s) but only "
-        f"{len(kw_seams)} ``_search_kwargs`` — a seam without kwargs inherits "
-        "``_rerank_candidates=True`` and re-picks its pool")
-    for kw in kw_seams:
-        # ⛔ THE VALUE, NOT THE NAME — ``{'_rerank_candidates': True}`` satisfied
-        # the substring form this replaces (measured), and a seam whose kwargs
-        # say True re-picks its pool while reading as an opt-out here.
-        try:
-            opts = _ast.literal_eval(kw.value)
-        except (ValueError, SyntaxError) as exc:
-            raise AssertionError(
-                f"_search_kwargs at line {kw.lineno} is not a literal dict, so "
-                "this census cannot prove it opts out — write it as a literal"
-            ) from exc
-        assert isinstance(opts, dict) and opts.get(
-            "_rerank_candidates") is False, (
-            "_search_kwargs at line "
-            f"{kw.lineno} does not opt out of the rerank: {opts!r}")
+
+def test_volunteer_context_keeps_its_own_selection_when_rerank_is_enabled(sdk, monkeypatch):
+    """Volunteer ranks its own bounded pool. A relevance pass can displace
+    candidates before that choice, even if the final sort hides the reorder.
+    """
+    for i in range(10):
+        sdk._create_point("goal", f"Track zebra migration through region {i}")
+    window = [{"role": "user", "content": "What are our zebra migration goals?"}]
+    off = sdk._volunteer_context(window, max_pointers=1)
+    assert off["pointers"], off
+
+    scorer = _Positional()
+    _inject(scorer, monkeypatch)
+    monkeypatch.setenv(rerank.FUSED_RERANK_ENV, "1")
+    # Positive control: the same query has a scorable pool under relevance ordering.
+    sdk._tortoise_fts_query(window[0]["content"], entity_type="point", limit=1)
+    assert len(scorer.texts) > 1
+    scorer.texts.clear()
+
+    on = sdk._volunteer_context(window, max_pointers=1)
+    assert [p["id"] for p in on["pointers"]] == [p["id"] for p in off["pointers"]]
+    assert not scorer.texts, "volunteer scored candidates before choosing its own pointers"
 
 
 def test_the_repeat_grader_counts_a_COMPREHENSION_and_not_its_outer_iterable():
@@ -3380,14 +3369,6 @@ def test_a_row_returned_with_NO_TEXT_is_not_scored(sdk, monkeypatch):
     assert entry[rerank.RERANK_UNSCORED_KEY] == 1, entry
     assert entry[rerank.RERANK_SCORED_KEY] == pool_sizes[0] - 1, (
         f"scored={entry[rerank.RERANK_SCORED_KEY]} pool={pool_sizes[0]}")
-
-
-class _Positional:
-    """Scores the LAST row highest — the worst case for a recency page."""
-
-    def score(self, query, texts):
-        n = len(texts)
-        return [float(i - n) for i in range(n)]
 
 
 def test_an_all_tied_page_is_NOT_a_recency_order_in_force(sdk, monkeypatch):
