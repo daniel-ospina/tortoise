@@ -1174,11 +1174,20 @@ def _build_rdf_model(normalized: Mapping[str, Any]) -> dict[str, Any]:
                 if pv is None:
                     continue
                 if pk == "idx":
-                    stmt_lits.append(("tortoise:inputIndex", int(pv), "xsd:integer"))
-                elif pk == "confidence":
-                    stmt_lits.append(("tortoise:confidence", float(pv), "xsd:double"))
-                elif pk == "weight":
-                    stmt_lits.append(("tortoise:weight", float(pv), "xsd:double"))
+                    # ⛔ Coercion is BEST-EFFORT, never terminal (review P2): an edge's
+                    # property tail is free-form JSON, so one non-numeric `idx` must
+                    # not make the whole graph unexportable. An uncoercible value is
+                    # kept as the plain literal it is.
+                    try:
+                        stmt_lits.append(("tortoise:inputIndex", int(pv), "xsd:integer"))
+                    except (TypeError, ValueError):
+                        stmt_lits.append(("tortoise:inputIndex", str(pv), None))
+                elif pk in ("confidence", "weight"):
+                    pred = "tortoise:confidence" if pk == "confidence" else "tortoise:weight"
+                    try:
+                        stmt_lits.append((pred, float(pv), "xsd:double"))
+                    except (TypeError, ValueError):
+                        stmt_lits.append((pred, str(pv), None))
                 elif pk == "direction":
                     stmt_lits.append(("tortoise:direction", str(pv), None))
                 elif pk == "label":
@@ -1274,9 +1283,19 @@ def serialize_jsonld(
             if dt in ("xsd:dateTime", "xsd:date"):
                 lit_val: Any = {"@value": val, "@type": dt}
             elif dt == "xsd:double":
-                lit_val = {"@value": float(val), "@type": "xsd:double"}
+                # ⛔ A malformed value must not abort the WHOLE export (review P2):
+                # the property tail is free-form, so an uncoercible number is kept
+                # as the plain literal it is rather than raising `ValueError` out
+                # of the serializer.
+                try:
+                    lit_val = {"@value": float(val), "@type": "xsd:double"}
+                except (TypeError, ValueError):
+                    lit_val = val
             elif dt == "xsd:integer":
-                lit_val = int(val)
+                try:
+                    lit_val = int(val)
+                except (TypeError, ValueError):
+                    lit_val = val
             elif dt == "xsd:boolean":
                 lit_val = bool(val)
             else:
@@ -1302,7 +1321,25 @@ def serialize_jsonld(
                 if t not in seen_t:
                     seen_t.add(t)
                     unique_targets.append({"@id": t})
-            obj[pred] = unique_targets[0] if len(unique_targets) == 1 else unique_targets
+            link_vals: Any = (
+                unique_targets[0] if len(unique_targets) == 1 else unique_targets
+            )
+            # ⛔ MERGED, NEVER OVERWRITTEN (review P1). A predicate can carry BOTH a
+            # literal and a resource link — `topics` maps to `dcterms:subject` and
+            # so does the `TAGGED` edge — and assigning the link over the literal
+            # dropped the user's literals from the JSON-LD while Turtle kept them,
+            # which made the two published formats non-isomorphic. Mixed
+            # `{"@value":…}` / `{"@id":…}` objects under one predicate are valid
+            # JSON-LD, so appending is both correct and lossless.
+            prior = obj.get(pred)
+            if prior is None:
+                obj[pred] = link_vals
+            else:
+                merged = prior if isinstance(prior, list) else [prior]
+                merged = list(merged) + (
+                    link_vals if isinstance(link_vals, list) else [link_vals]
+                )
+                obj[pred] = merged
 
         graph_items.append(obj)
 

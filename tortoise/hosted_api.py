@@ -39981,47 +39981,71 @@ def _export_portable_payload_sync(
     exclude_episodic: bool,
 ) -> tuple[bytes, dict]:
     """Read authoritative snapshot (Postgres SOR when armed, else FalkorDB) and serialize."""
+    from tortoise import event_record as _event_record
     from tortoise.export import export_snapshot, serialize_export
     from tortoise.record_writer import record_dsn
 
     dsn = record_dsn()
-    if dsn and not record_graph_id:
-        # ⛔ REFUSED, NOT DEGRADED. With the record armed this export must read the
-        # System of Record; falling through to `_make_sdk()` would answer from the
-        # derived FalkorDB cache and return a document that says "portable export"
-        # while describing a different store — the sibling reader in this module
-        # (`_export_graph_snapshot`, #13094) refuses exactly this shape for exactly
-        # this reason, because a DR/portability artifact a restore would copy is
-        # worse wrong than absent. Callers map a raise to a typed 500 (review P2).
-        raise RuntimeError(
-            "the RECORD is armed but no (org_id, graph_id) tenant is resolvable "
-            f"for this {fmt} export of org {org_id!r} — exporting the FalkorDB "
-            "cache instead would ship a document that claims to be the "
-            "System-of-Record snapshot (#15704)"
-        )
-    if dsn and record_graph_id:
-        from tortoise.event_record import open_record_for_read
+    sdk = None
+    try:
+        if dsn:
+            if not record_graph_id:
+                # ⛔ THE TENANT IS RESOLVED THE WAY EVERY OTHER DEFAULT-GRAPH LANE
+                # DOES IT (#10047), not by the Supabase control plane alone: with
+                # the record armed on a deployment whose control plane is the
+                # registry, `_resolve_default_record_graph_id_sync` answers None
+                # for a tenant that IS resolvable, and refusing there would 500 a
+                # perfectly healthy record deployment (review P1). Only a tenant
+                # that NEITHER resolution finds is refused — serving the FalkorDB
+                # cache instead would return a document claiming to be the
+                # System-of-Record snapshot (the shape `_export_graph_snapshot`
+                # refuses, #13094).
+                sdk = _make_sdk(graph_name=graph_name)
+                proj = sdk._get_proj()
+                try:
+                    tenant = _event_record.resolve_tenant_for_proj(proj)
+                    if tenant is None and org_id:
+                        _bind_default_graph_record_tenant(sdk, org_id)
+                        tenant = _event_record.resolve_tenant_for_proj(proj)
+                except Exception as exc:
+                    _raise_503_if_cp_outage(exc)
+                    raise
+                if tenant is None:
+                    raise RuntimeError(
+                        "the RECORD is armed but no (org_id, graph_id) tenant is "
+                        f"resolvable for this {fmt} export of org {org_id!r} — "
+                        "exporting the FalkorDB cache instead would ship a "
+                        "document that claims to be the System-of-Record snapshot "
+                        "(#15704)"
+                    )
+                org_id, record_graph_id = tenant
+            from tortoise.event_record import open_record_for_read
 
-        conn = open_record_for_read()
-        try:
+            conn = open_record_for_read()
+            try:
+                snapshot = export_snapshot(
+                    conn=conn,
+                    org_id=org_id,
+                    graph_id=record_graph_id,
+                    proj=sdk._get_proj() if sdk is not None else None,
+                    graph_name=graph_name,
+                )
+            finally:
+                with suppress(Exception):
+                    conn.close()
+        else:
+            sdk = _make_sdk(graph_name=graph_name)
+            proj = sdk._get_proj()
             snapshot = export_snapshot(
-                conn=conn,
+                proj=proj,
                 org_id=org_id,
-                graph_id=record_graph_id,
+                graph_id=record_graph_id or "default",
                 graph_name=graph_name,
             )
-        finally:
+    finally:
+        if sdk is not None:
             with suppress(Exception):
-                conn.close()
-    else:
-        sdk = _make_sdk(graph_name=graph_name)
-        proj = sdk._get_proj()
-        snapshot = export_snapshot(
-            proj=proj,
-            org_id=org_id,
-            graph_id=record_graph_id or "default",
-            graph_name=graph_name,
-        )
+                sdk.close()
 
     return serialize_export(
         snapshot,
@@ -40146,13 +40170,15 @@ async def export_org(
         live_only=live_only,
         exclude_episodic=exclude_episodic,
     )
-    if live_only or exclude_episodic:
-        summary = filtered_summary
-    elif "events_total" in summary:
+    # ⛔ The event-feed TRUNCATION keys survive the filtered-summary swap (review
+    # P2): `_filter_tortoise_export_snapshot` does not touch `events`, so replacing
+    # the summary here used to report a capped feed as complete whenever a filter
+    # was set — a consumer saw `events: 5000` and no `events_truncated`.
+    if "events_total" in summary:
         filtered_summary["events_total"] = summary["events_total"]
         if summary.get("events_truncated"):
             filtered_summary["events_truncated"] = True
-        summary = filtered_summary
+    summary = filtered_summary
 
     from tortoise.pricing import tier_limits
     tier = org_node.get("tier", "free")
@@ -40299,13 +40325,11 @@ async def export_graph(
         live_only=live_only,
         exclude_episodic=exclude_episodic,
     )
-    if live_only or exclude_episodic:
-        summary = filtered_summary
-    elif "events_total" in summary:
+    if "events_total" in summary:
         filtered_summary["events_total"] = summary["events_total"]
         if summary.get("events_truncated"):
             filtered_summary["events_truncated"] = True
-        summary = filtered_summary
+    summary = filtered_summary
 
     await _async_audit(
         request, org_id, "graph_export",
