@@ -33,7 +33,9 @@ Each test below is a falsifier for one claim the check makes:
 | `test_a_group_closer_inside_a_BODY_does_not_end_that_body` | a `}`'s owner decides what it closes | a group's closer inside a function or control-flow body spends the BODY's depth, so its later siblings read as top level and are credited |
 | `test_a_redefined_stage_name_resolves_to_the_MOST_RECENT_stage` | the image channel's stage model agrees with Docker | a repeated `AS <name>` is resolved to the FIRST definition, so a dead stage's `ENV` grades the image |
 | `test_a_trailing_guard_operator_is_consumed_by_the_next_statement` | a guard applies to the next statement, not the rest of the file | `carried` leaks past the statement it guards, or stops guarding across a blank line |
+| `test_a_block_keyword_right_after_a_group_brace_is_not_invisible` | a GROUP's `{`…`}` body runs in the current shell, but the block it opens still counts | the block keyword behind a group brace is invisible, so its closer spends a level nobody opened |
 | `test_a_block_keyword_right_after_a_FUNCTION_BODY_brace_is_not_invisible` | a `{` that survives the prefix strip is still not a statement start | a block opened on a header/`{` line (`arm() { case …`, `f(){case`) never opens, so its closer spends the FUNCTION BODY's level and a never-called helper's exports are credited |
+| `test_a_case_ARM_PATTERN_is_neither_a_closer_nor_an_opener` | a `case` PATTERN's words are DATA | a pattern spelled `done|stop)`/`if|while)`/`esac|stop)` is read as that keyword, so a never-running arm's exports are credited (or a phantom block is opened) |
 | `test_a_case_dispatch_does_not_refuse_the_top_level_exports_below_it` | …and the `case`'s own level is still closed | masking the pattern stops `esac` from closing the `case`, so every later top-level `=1` is refused |
 | `test_a_value_made_of_SEVERAL_expansions_states_nothing` | a value is literal only where literal TEXT survives | `"${VA}${VB}"`, `` "`id -u`" `` or an unparseable `${…}` is credited although the process resolves it EMPTY |
 | `test_the_ambiguous_refusal_names_the_conditional_class` | the refusal names the class a reader can act on | the message asserts a CAUSE (a `${…}` fallback) it did not measure, over two plain `=1` literals |
@@ -2787,6 +2789,23 @@ def test_a_block_keyword_right_after_a_FUNCTION_BODY_brace_is_not_invisible():
     stated, ambiguous = gate._shell_assignments(honest)
     assert stated == {"TORTOISE_VALUE_GATE": "1", "TORTOISE_EMBED_GATE": "1"}, (
         f"the body's block closes before the top-level exports; an honest file must stay: {stated}"
+    )
+    assert ambiguous == set(), ambiguous
+
+    # ⛔ …and the OVER-BLOCK mirror of the same count. With the opener invisible the closer spent
+    # the BODY's level, so the helper read as TOP LEVEL and its own `unset` RETRACTED a top-level
+    # `=1` — a false refusal whose message blamed the value. The helper is never called, so the
+    # process really does receive both switches (`env -i … bash` on this script prints both).
+    retraction = (
+        "#!/bin/bash\n"
+        "export TORTOISE_VALUE_GATE=1\n"
+        "export TORTOISE_EMBED_GATE=1\n"
+        'arm() { case "${1:-}" in a) : ;; esac; unset TORTOISE_VALUE_GATE; }\n'
+        'exec "$@"\n'
+    )
+    stated, ambiguous = gate._shell_assignments(retraction)
+    assert stated == {"TORTOISE_VALUE_GATE": "1", "TORTOISE_EMBED_GATE": "1"}, (
+        f"a never-called helper's `unset` must not retract a top-level export: {stated}"
     )
     assert ambiguous == set(), ambiguous
 
