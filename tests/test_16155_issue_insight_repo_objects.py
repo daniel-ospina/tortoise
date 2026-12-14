@@ -798,10 +798,19 @@ class TestRetainedImportsArePriorIssues:
         # from its own population. (An empty second graph would only prove the
         # fixture picks a new namespace.)
         other = _sdk(tmp_path)
-        _legacy_observation(other, "acme/legacy", 201, created_at="2025-01-01T00:00:00.000000+00:00")
+        # the SAME number as the first graph holds (#101, the plan's cross-graph
+        # cross-check) plus one it does not (#201), so a graph-blind read would
+        # both merge #101's two histories and import #201.
+        _legacy_observation(other, "acme/legacy", 101,
+                            state=LEGACY_STATE_CLOSED,
+                            content="[acme/legacy] Issue 101\n\nClosed in this graph.",
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(other, "acme/legacy", 201,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
         assert _repo_stats(other, "acme/legacy") == {
-            "repo": "acme/legacy", "prior_issues": 1, "open": 1}, (
-            "the second graph answers from its OWN history for this repository")
+            "repo": "acme/legacy", "prior_issues": 2, "open": 1}, (
+            "the second graph answers from its OWN history: #101 is CLOSED here "
+            "and #201 exists only here")
         assert _repo_stats(sdk, "acme/legacy") == {
             "repo": "acme/legacy", "prior_issues": 2, "open": 2}, (
             "and the first graph's answer is unchanged by the second's history")
@@ -1099,6 +1108,18 @@ class TestRetainedImportsArePriorIssues:
         assert _repo_stats(sdk, "acme/legacy") == {
             "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
             "a current record resolves old state ambiguity for its own identity")
+
+        # ⛔ …and ONLY its own identity. A tie on ANOTHER number stays
+        # irreconcilable beside a current record for a different one — "any
+        # current issue in this repository" is not a licence to guess.
+        for state, body in ((LEGACY_STATE_OPEN, "Login crashes on refresh."),
+                            (LEGACY_STATE_CLOSED, "Retitled: resolved by the patch.")):
+            _legacy_observation(
+                sdk, "acme/legacy", 108, state=state,
+                content=f"[acme/legacy] Issue 108\n\n{body}",
+                created_at="2025-01-01T00:00:00.000000+00:00")
+        with pytest.raises(RuntimeError):
+            sdk._issue_insight(title="anything at all", repo="acme/legacy")
 
         # The OTHER half of the same rule: a tie whose states AGREE is not
         # ambiguous — two imports of one open issue at the same instant are one

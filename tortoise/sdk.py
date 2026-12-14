@@ -51446,8 +51446,9 @@ class TortoiseSDK:
                 candidates=relevant_hits, exact=_exact,
                 incomplete=retrieval_incomplete)
 
-        # #16155: the repo stage reads the ISSUE OBJECTS (not Points — see
-        # `_issue_insight_repo_issues`), and it must be resolved BEFORE the
+        # #16155/#16172: the repo stage reads the ISSUE OBJECTS plus the RETAINED
+        # pre-#1714 observation Points (see `_issue_insight_repo_issues`), and it
+        # must be resolved BEFORE the
         # empty-graph branch: an ingested repository with zero claims IS prior
         # knowledge, and answering `no_prior_knowledge` beside 126 imported
         # issues is the positive-absence claim this fix removes.
