@@ -7082,7 +7082,8 @@ def uri_fingerprint(uri: str) -> str:
                 REFUSE_TARGET_UNPARSEABLE,
                 f"the graph target {uri[:colon]}://… came without a scheme separator but "
                 "carries userinfo, so no credential-free fingerprint of it exists. "
-                "Percent-encode the credential so the target becomes parseable.")
+                "Write the target with its scheme separator (`scheme://…`), or pass a "
+                "bare --db-path.")
         return uri
 
     from urllib.parse import urlparse
@@ -7102,8 +7103,9 @@ def uri_fingerprint(uri: str) -> str:
             f"{label} cannot be fingerprinted: the authority is not a dialable "
             "host[:port] (the port is not a number, is out of range, or the authority is "
             "malformed), so the address this run would dial is not the one the URI "
-            "names. Percent-encode the credential ('/' → '%2F', '?' → '%3F', '#' → '%23', "
-            "'@' → '%40') so the target becomes parseable.") from None
+            "names. If the credential contains a raw delimiter, percent-encode it "
+            "('/' → '%2F', '?' → '%3F', '#' → '%23', '@' → '%40'); otherwise correct "
+            "the authority so it parses as host[:port].") from None
     if not host:
         raise Refusal(
             REFUSE_TARGET_UNPARSEABLE,

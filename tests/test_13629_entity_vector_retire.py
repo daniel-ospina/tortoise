@@ -3119,9 +3119,10 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
     assert strip.uri_fingerprint("docker://prod:6379/a@b") == "docker://prod:6379/a@b"
     assert strip.uri_fingerprint("docker://prod:6379/a@b") != \
         strip.uri_fingerprint("docker://staging:6379/a@b")
-    # ⛔ A PATH-LESS target has no `/`, so the ambiguity guard above cannot fire and the
-    # query used to survive INSIDE the host — returned verbatim into the plan, `--json`
-    # and the drift message. Measured regression against the previous commit.
+    # ⛔ A PATH-LESS target: urlparse's authority ends at the `?`/`#` (RFC 3986 §3.2), so
+    # the query/fragment is dropped rather than surviving inside the host — on the
+    # previous revision it was returned verbatim into the plan, `--json` and the drift
+    # message. Measured regression against the previous commit.
     assert strip.uri_fingerprint("docker://prod:6379?api_key=s3cret") == \
         "docker://prod:6379"
     assert strip.uri_fingerprint("docker://:pw@host:6379?api_key=s3cret") == \
@@ -3138,15 +3139,14 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
     # rather than re-emitted in the path.
     assert strip.uri_fingerprint("docker://prod:6379/g?api_key=s3cret") == \
         "docker://prod:6379/g"
-    # ⛔ A `?`/`#` INSIDE THE PASSWORD sits between the scheme and the `@`, so it belongs to
-    # the userinfo and is removed WITH it. Cutting the query first — the tidier-looking
-    # order — truncated the credential at that character and emitted the remainder as the
-    # HOST (`docker://:s3cret`), re-creating the exact #2983 leak this function cites.
+    # ⛔ A `?`/`#` INSIDE THE PASSWORD is NOT userinfo to urlparse: the authority ends at
+    # the first `#`/`?` (RFC 3986 §3.2), so the netloc is the password fragment and its
+    # port cast fails — these shapes are REFUSED rather than guessed. (The previous
+    # revision truncated the credential there and emitted the remainder as the HOST,
+    # re-creating the exact #2983 leak this function cites.)
     #
-    # ⛔ AND THESE REFUSE, because `urlsplit` terminates the authority at the `#`/`?`: the
-    # netloc is `:s3cret`, whose port cast fails, so neither address is one this tool could
-    # ever dial. A fingerprint naming `host:6379` there would name a deployment the resolver
-    # never connects to — the same rule that refuses `docker://?x@prod:6379`.
+    # A fingerprint naming `host:6379` there would name a deployment the resolver never
+    # connects to — the same rule that refuses `docker://?x@prod:6379`.
     for undialable in ("docker://:s3cret#frag@host:6379/tortoise",
                        "docker://:s3cret?q@host:6379/tortoise",
                        # a `?` BEFORE the host leaves the netloc as `:rot`, whose port
@@ -3169,15 +3169,13 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
     # safety by collapsing credentialed URIs to a constant.
     assert strip.uri_fingerprint("docker://:pa%2Fss@prod:6379/tortoise") == \
         "docker://prod:6379/tortoise"
-    # ⛔ A `?`/`#` INSIDE THE PASSWORD IS USERINFO, NOT A QUERY. Cutting the query first
-    # dropped the `@` before the ambiguity guard could see it, so the credential came back
-    # AND the host went missing: measured on the previous revision,
-    # `docker://:s3cret?xx@prod:6379/g` rendered `docker://:s3cret`, and prod/staging
-    # folded onto `docker://:pa`. The authority window is therefore resolved BEFORE the
-    # query is cut.
+    # ⛔ A `?`/`#` BEFORE THE HOST terminates the authority at the marker, so the netloc
+    # is the credential head (e.g. `:s3cret`) whose port cast fails — refused, not read as
+    # a query. (The previous revision's cut-query-first order emitted the credential and
+    # folded prod/staging onto `docker://:pa`.)
     #
-    # ⛔ BUT WHEN THE MARKER TERMINATES AN AUTHORITY THAT IS NOT A HOST, THE REFUSAL WINS.
-    # `urlsplit("docker://:s3cret?xx@prod:6379/g").netloc` is `":s3cret"` — the port cast
+    # ⛔ WHEN THE MARKER TERMINATES AN AUTHORITY THAT IS NOT A HOST, THE REFUSAL WINS.
+    # `urlparse("docker://:s3cret?xx@prod:6379/g").netloc` is `":s3cret"` — the port cast
     # fails, so this run could never dial that address, and returning `prod:6379/g` would
     # name a deployment the tool never connects to. The same reason the empty-authority
     # shapes (`docker://?x@prod:6379`) refuse: a fingerprint may not name a target the
