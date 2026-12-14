@@ -21328,13 +21328,15 @@ class FalkorProjection(
 
         from tortoise.concept_cache import BroaderCycleError
 
-        hierarchy: TopologicalSorter[str] = TopologicalSorter()
+        # Match public.prevent_broader_cycle: identity is (label, key) and
+        # a path between two Concepts may pass through a different label.
+        hierarchy: TopologicalSorter[tuple[str, str]] = TopologicalSorter()
         for rel in relations:
-            if rel.rel_type == "BROADER" and rel.src_label == rel.tgt_label == "Concept":
-                hierarchy.add(rel.src_key, rel.tgt_key)
+            if rel.rel_type == "BROADER":
+                hierarchy.add((rel.src_label, rel.src_key), (rel.tgt_label, rel.tgt_key))
         for edge in skos_rels:
-            if edge["rel_type"] == "BROADER" and edge.get("src_label") == edge.get("tgt_label") == "Concept":
-                hierarchy.add(edge["src_key"], edge["tgt_key"])
+            if edge["rel_type"] == "BROADER":
+                hierarchy.add((edge["src_label"], edge["src_key"]), (edge["tgt_label"], edge["tgt_key"]))
         try:
             hierarchy.prepare()
         except CycleError as exc:

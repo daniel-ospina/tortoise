@@ -773,11 +773,16 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
         skos_relations=({"rel_type": "BROADER", "src_label": "Concept", "src_key": "genre-1",
                          "tgt_label": "Concept", "tgt_key": "kind-1", "idx": 0, "props": {}},),
     )
-    with pytest.raises(BroaderCycleError):
-        p_restore.rebuild_from_record(cyclic, confirm_destructive=True)
-    assert p_restore.g.ro_query(
-        "MATCH (:Source)-[r:HAS_KIND|HAS_GENRE]->(:Concept) RETURN count(r)"
-    ).result_set == [[2]]
+    via_source = replace(cyclic, relations=(
+        cp.RecordRelation("BROADER", "Concept", "kind-1", "Source", "src-1"),
+        cp.RecordRelation("BROADER", "Source", "src-1", "Concept", "genre-1"),
+    ))
+    for invalid in (cyclic, via_source):
+        with pytest.raises(BroaderCycleError):
+            p_restore.rebuild_from_record(invalid, confirm_destructive=True)
+        assert p_restore.g.ro_query(
+            "MATCH (:Source)-[r:HAS_KIND|HAS_GENRE]->(:Concept) RETURN count(r)"
+        ).result_set == [[2]]
 
 
 # ── 6. EP inertness ──────────────────────────────────────────────────────────
