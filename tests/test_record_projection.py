@@ -1813,13 +1813,13 @@ def _stored_names(statements: list[rp.Statement]) -> set[str]:
                     continue
         match = re.search(r"public\.(\w+) \(([^)]*)\)", statement.sql)
         if match:
-            columns = {c.strip() for c in match.group(2).split(",")}
+            columns = {c.strip().strip('"') for c in match.group(2).split(",")}
             stored |= columns - {"org_id", "graph_id", "node_key", "node_label",
                                  "props", "rel_type", "src_label", "src_key",
                                  "tgt_label", "tgt_key", "idx"}
         match = re.search(r"UPDATE public\.(\w+) SET (.*?) WHERE", statement.sql)
         if match:
-            stored |= {part.split("=")[0].strip() for part in match.group(2).split(",")}
+            stored |= {part.split("=")[0].strip().strip('"') for part in match.group(2).split(",")}
     return {rp.snake(name) for name in stored}
 
 
