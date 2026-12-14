@@ -303,7 +303,7 @@ def test_all_eight_harnesses_lockstep_contract_versions():
         "claude": 14,
         "codex": 6,
         "cursor": 7,
-        "pi": 39,
+        "pi": 40,
         "openclaw": 4,
         "hermes": 4,
     }

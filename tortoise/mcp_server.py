@@ -3372,6 +3372,8 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
     wrap rather than keep a parameter nothing can supply.
     """
     if not run_middleware:
+        from tortoise.read_stages import note as _note_stage
+        _note_stage("dispatch")
         return await _original_call_tool(name, arguments, version=version,
                                          run_middleware=False)
     org_id = _current_org_id.get() or ""
@@ -6977,7 +6979,9 @@ def tortoise_issue_insight(title: str, body: str | None = None,
     Call BEFORE filing an issue: surfaces cross-session decisions / EP-tagged
     claims matching the title (semantic stage) plus prior imported issues for
     the repo (repo stage, when repo= given — read from the indexer's issue
-    Objects, #16155). Fail-closed: a graph with no Points and no Objects ->
+    Objects, identified by the shared import ID, AND the retained pre-#1714
+    GitHub observation Points, #16155/#16172/#16178).
+    Fail-closed: a graph with no Points and no Objects ->
     no_prior_knowledge; populated graph + repo with zero imported issues ->
     repo_not_indexed. Returns {has_prior, data_points, insight, more_in_graph}.
     """
@@ -11715,7 +11719,13 @@ def tortoise_session_capture(conversation: list[dict],
             # review). Kept because the cost is nil and a future async tool or
             # a cancellation-capable dispatcher would need it — see the
             # residual sentinel issue for real MCP abandonment coverage.
-            if _state.get("attempted") and not _state.get("finalized"):
+            _attempt = _state.get("attempt")
+            if _attempt is not None:
+                # #14280: the attempt's completion boundary sequences pending
+                # status writes before cleanup and holds the session key.
+                _attempt.mark_cancelled()
+                _attempt.finish_inline()
+            elif _state.get("attempted") and not _state.get("finalized"):
                 # Off-loop, key held until it lands (see the REST endpoint and
                 # hosted_api._CaptureSlot.hold_until).
                 try:

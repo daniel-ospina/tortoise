@@ -51,6 +51,8 @@ So this file measures the chain, and each leg is built so it can FAIL:
         proof is the PR body's, not the suite's"*. A plan → refusal → apply →
         no-op chain that is proven only in a PR body is the class of evidence
         that goes stale silently, so it is proven here against a real server.
+    8. `test_point_dates_survive_replay_and_revision` — an interrupted replay,
+        a cold rebuild and subsequent updates to a dated statement.
 
 ⛔ WHAT IS NOT HERE, NAMED SO THE ABSENCE IS VISIBLE.
   * **No production graph and no `live-v5`.** The SDK is opened on a `tmp_path`
@@ -77,11 +79,10 @@ HOW TO RUN IT (the arming the CI job uses):
     TEST_RECORD_DB_URI=postgresql://…  uv run --extra postgres \\
         pytest tests/test_7879_record_chain.py -q
 
-Unset ⇒ 7 of the 8 legs SKIP by name; the DB-free import-graph legs
+Unset ⇒ the Postgres legs SKIP by name. The DB-free import-graph legs
 (`test_the_runner_cannot_reach_the_cache` and the four `test_the_guard_*`
-probes that falsify its predicate) RUN either way, so an unarmed run measures
-**5 passed, 7 skipped** and is evidence about those five legs and about nothing
-else. The `test-record-postgres` leg gate
+probes that falsify its predicate) RUN either way. An unarmed run is evidence
+only about those legs. The `test-record-postgres` leg gate
 (`.github/scripts/record-postgres-leg-gate.py`, #9551) fails a job whose record
 legs skip, which is what makes the ARMED run real rather than absent.
 """
@@ -459,6 +460,76 @@ def _json(proc) -> dict:
 
 
 # ── 1. the WRITE half ──────────────────────────────────────────────────────
+
+def test_point_dates_survive_replay_and_revision(schema, tenant, unarmed):
+    """#16216 — recover an interrupted batch and its evidence as the app role."""
+    from contextlib import closing
+
+    from tests.test_9078_record_written_by_production_path import _record_replay_db
+    from tortoise.cache_projection import read_record_view
+    from tortoise.record_projection import replay
+    from tortoise.record_serve import read_point
+
+    org, graph = tenant
+    scope = dict(org_id=org, graph_id=graph)
+    stamp = "2026-04-10T12:00:00Z"
+    start, date = "2026-03-01", "2026-04-01"
+    fields = {
+        "undated": {}, "validity": {"validFrom": start},
+        "null": {"when": None}, "empty": {"when": ""},
+        "dated": {"when": date}, "both": {"when": date, "validFrom": start},
+    }
+    points = {
+        key: {"id": key, "pointKind": "statement", "content": "Invoice paid",
+              "extractedFrom": "session:billing", **props}
+        for key, props in fields.items()
+    }
+    events = [{"type": "PointAdded", "ts": stamp, "point": p} for p in points.values()]
+    with closing(_record_replay_db()) as conn:
+        replay(events, conn, **scope)
+        conn.rollback()
+        assert _count(schema, "point", tenant)[0] == 0
+        assert _count(schema, "journal_event", tenant)[0] == 0
+        for _ in range(2):
+            replay(events, conn, **scope)
+            conn.commit()
+
+    with closing(_record_replay_db()) as conn:
+        view = read_record_view(conn, labels=("Point",), **scope)
+        assert {n.key: (n.props.get("when"), n.props.get("validFrom")) for n in view.nodes} == {
+            key: (props.get("when"), props.get("validFrom")) for key, props in fields.items()
+        }
+        # This throwaway SDK has no record connection or local journal.
+        sdk, _ = unarmed
+        assert not sdk._get_point("both")
+        sdk._get_proj().rebuild_from_record(view, confirm_destructive=True)
+        rebuilt = sdk._get_point("both")
+        assert (rebuilt["when"], rebuilt["validFrom"]) == (date, start)
+        assert rebuilt["extractedFrom"] == "session:billing"
+
+        # A second snapshot updates an existing row. A revision can then
+        # clear just the occurrence date without clearing the validity start.
+        updated = {**points["both"], "when": "2026-04-02"}
+        replay([{"type": "PointAdded", "ts": stamp, "point": updated}],
+               conn, start_seq=len(events) + 1, **scope)
+        point = read_point(conn, point_id="both", **scope)
+        assert point and point["when"] == "2026-04-02"
+        replay([{"type": "PointRevised", "ts": stamp, "id": "both", "when": None}],
+               conn, start_seq=len(events) + 2, **scope)
+        conn.commit()
+        point = read_point(conn, point_id="both", **scope)
+        assert point and point.get("when") is None and point["validFrom"] == start
+        assert point["extractedFrom"] == "session:billing"
+        with conn.cursor() as cur:
+            cur.execute("SELECT event_type, payload FROM public.journal_event "
+                        "WHERE org_id=%s AND graph_id=%s ORDER BY seq", tenant)
+            history = cur.fetchall()
+        assert history == [
+            *(("PointAdded", {"point": e["point"]}) for e in events),
+            ("PointAdded", {"point": updated}),
+            ("PointRevised", {"id": "both", "when": None}),
+        ]
+
 
 def test_a_live_write_lands_in_the_record_with_its_vector(schema, armed, tenant):
     """A public write reaches the record AS A ROW AND AS A VECTOR.

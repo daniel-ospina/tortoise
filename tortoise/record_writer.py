@@ -606,6 +606,13 @@ class RecordWrite:
     #: door actually returns (:func:`write_live_record`'s ``LIVE_WRITE_REFUSALS``
     #: declares them together, and that set is authoritative).
     refusal: str | None = None
+    #: The failing class (optionally ``ClassName/SQLSTATE``) this refusal
+    #: carried, when the arm held an exception (#12822). ``None`` for an arm
+    #: that holds no exception and states no class — the same measurement the
+    #: counter publishes. Carried on the outcome so the CALLER of a refused
+    #: write sees WHY its own write failed, not only the aggregate counters on
+    #: ``/health`` (which cannot attribute one failed operation, #15094).
+    cause: str | None = None
 
     @property
     def applied(self) -> bool:
@@ -689,7 +696,8 @@ class RecordWrite:
         return status_vocabulary.classify(configured=True, reached=True)
 
 
-def _refused(refusal: str, seq: int | None) -> RecordWrite:
+def _refused(refusal: str, seq: int | None, *,
+             cause: str | None = None) -> RecordWrite:
     """The LIVE door's refusal report for an ARMED call that did not write.
 
     ONE constructor for all eight refusal arms (#8447), for two reasons:
@@ -708,7 +716,7 @@ def _refused(refusal: str, seq: int | None) -> RecordWrite:
     """
     first = seq if seq is not None else 1
     return RecordWrite(outcome=RecordWriteOutcome.REFUSED, refusal=refusal,
-                       first_seq=first, last_seq=first - 1)
+                       cause=cause, first_seq=first, last_seq=first - 1)
 
 
 def dsn_fingerprint(dsn: str) -> str:
@@ -5004,8 +5012,9 @@ def write_live_record(record: Mapping[str, Any], *,
             # the token is the bare class — which is what
             # `tests/test_14860_record_loss_vs_lag.py`'s allocator leg asserts.
             # Do not restore a wording that promises a `class/SQLSTATE` pair here.
+            allocator_cause = _failure_cause(exc)
             _count_write_failure("write_failed", lost=journal_skipped,
-                                 cause=_failure_cause(exc))
+                                 cause=allocator_cause)
             # ⛔ THE FIFTH COPY OF THE RECORD-ONLY CLAIM (#14002, round-4 review
             # F3). On a cut-over graph `journal_skipped` is set and the caller
             # did NOT append, so "the journal holds the record" is false here
@@ -5030,7 +5039,7 @@ def write_live_record(record: Mapping[str, Any], *,
                     allocator_state, "check record_allocator.metrics()"),
                 record.get("type"), _record_identity(record), exc,
             )
-            return _refused("write_failed", seq)
+            return _refused("write_failed", seq, cause=allocator_cause)
         if isinstance(exc, RecordConnectError):
             # Unreachable RIGHT NOW (not a refusal of this one record): bound the
             # cost of the rest of the capture. A totality or statement failure
@@ -5072,8 +5081,9 @@ def write_live_record(record: Mapping[str, Any], *,
             # `DatatypeMismatch` is a statement that RAN, which is `write_failed`
             # (runbook: "refused with `DatatypeMismatch` and counted" on that
             # token).
+            plan_cause = _failure_cause(exc)
             _count_write_failure("plan_refused", lost=journal_skipped,
-                                 cause=_failure_cause(exc))
+                                 cause=plan_cause)
             # ⛔ ON THE RECORD-ONLY ARM THERE IS NO LINE TO CLAIM (#14002, the
             # rule the sibling module states at `live_write.py:709`).
             # `journal_skipped` means the CALLER did not append — a cut-over
@@ -5137,15 +5147,16 @@ def write_live_record(record: Mapping[str, Any], *,
                 record.get("type"), _record_identity(record),
                 projection_cause,
             )
-            return _refused("plan_refused", seq)
+            return _refused("plan_refused", seq, cause=plan_cause)
         # ⛔ #12822: THE CLASS THIS COUNTER COULD NOT BE ASKED FOR. `write_failed`
         # covers a connect fault, a statement fault and a failed `commit()`, whose
         # remedies are three different things; the class was only ever in the
         # WARNING line below (the platform's log), which is where six turns of
         # this issue stalled. The `(TypeName: …)` tail of that line is unchanged
         # — this publishes the SAME fact on the surface an operator can curl.
+        write_cause = _failure_cause(exc)
         _count_write_failure("write_failed", lost=journal_skipped,
-                             cause=_failure_cause(exc))
+                             cause=write_cause)
         # ⛔ THE REMEDY MUST MATCH THE ARM (#12894 review). On the ALLOCATED arm
         # (`TORTOISE_RECORD_ALLOCATE=1`, which this change makes reachable in
         # production) a plain enumerated replay is REFUSED by
@@ -5404,7 +5415,7 @@ def write_live_record(record: Mapping[str, Any], *,
             journal_clause, remedy,
             record.get("type"), _record_identity(record), exc,
         )
-        return _refused("write_failed", seq)
+        return _refused("write_failed", seq, cause=write_cause)
     finally:
         if connection is not None:
             # Close AFTER the commit so an armed deployment does not leak one

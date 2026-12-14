@@ -619,6 +619,14 @@ def test_the_refusals_own_words_survive_the_scrubber():
         refusal = "projection_raised"   # the seam RAISED and never answered
         record = None
 
+    class _RecordWithCause:
+        cause = "SyntaxError/42601"
+
+    class _RefusedWithCause:
+        appended = False
+        refusal = "write_failed"
+        record = _RecordWithCause()
+
     class _Appended:
         appended = True
 
@@ -631,6 +639,7 @@ def test_the_refusals_own_words_survive_the_scrubber():
     arms = {
         "journal (the chokepoint raised)": [],
         "record (refused)": [_Refused()],
+        "record (refused, cause)": [_RefusedWithCause()],
         "record OUTAGE (the seam raised, never answered)": [_Outage()],
         "unarmed (no record answered)": [_Unarmed()],
         "internal disagreement": [_Appended()],
