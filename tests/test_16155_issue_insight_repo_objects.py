@@ -635,6 +635,23 @@ def _legacy_observation(sdk, repo: str, number: int | str, *,
     return point["id"]
 
 
+def _live_observation_rows(sdk, repo: str) -> int:
+    """How many LIVE retained observation rows the graph holds for `repo`.
+
+    A fixture PRECONDITION, because the write path's paraphrase resolver can FOLD
+    a re-written revision onto the existing point when the two contents are too
+    close. That would silently turn a two-revision fixture into a one-revision
+    one, and the ordering assertions below would then pass for the wrong reason —
+    so the fixtures use distinct bodies (what the historical writer stored was
+    title + body, and an edit is a body change) and this count is asserted.
+    """
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (p:Point) WHERE p.pointKind = 'observation' "
+        "AND p.github_repo = $repo AND (p.status IS NULL OR p.status = 'live') "
+        "RETURN count(p)", params={"repo": repo}).result_set
+    return int(rows[0][0]) if rows else 0
+
+
 def _repo_stats(sdk, repo: str) -> dict:
     return sdk._issue_insight(title="anything at all", repo=repo)["repo_stats"]
 
@@ -657,13 +674,15 @@ class TestRetainedImportsArePriorIssues:
                             created_at="2025-01-01T00:00:00.000000+00:00")
         _legacy_observation(  # the same issue, edited and closed at the later import
             sdk, "acme/legacy", 101, state=LEGACY_STATE_CLOSED,
-            content="[acme/legacy] Issue 101 (closed)",
+            content="[acme/legacy] Issue 101\n\nRetitled: the refresh path was "
+                    "hardened and the report was closed.",
             created_at="2025-01-02T00:00:00.000000+00:00")
         _legacy_observation(sdk, "acme/legacy", 102,
                             created_at="2025-01-01T00:00:00.000000+00:00")
         _legacy_observation(  # a later revision the graph RETIRED (superseded)
             sdk, "acme/legacy", 102, state=LEGACY_STATE_CLOSED,
-            content="[acme/legacy] Issue 102 (closed)", status="superseded",
+            content="[acme/legacy] Issue 102\n\nResolved upstream by the "
+                    "stylesheet rollback.", status="superseded",
             created_at="2025-01-03T00:00:00.000000+00:00")
         _legacy_observation(  # the issues feed embeds pull requests
             sdk, "acme/legacy", 104,
@@ -673,6 +692,11 @@ class TestRetainedImportsArePriorIssues:
         # knowledge — dropping closed rows would tell it to run setup again.
         _legacy_observation(sdk, "acme/closed-only", 5, state=LEGACY_STATE_CLOSED,
                             created_at="2025-01-01T00:00:00.000000+00:00")
+
+        assert _live_observation_rows(sdk, "acme/legacy") == 4, (
+            "precondition: two revisions of #101 (one row folded away would make "
+            "the ordering arm untested), #102 and the pull-request row are live; "
+            "only the superseded revision is not")
 
         result = sdk._issue_insight(title="anything at all", repo="acme/legacy")
         _assert_recognized(result, "acme/legacy", prior=2, open_=1)
@@ -684,13 +708,31 @@ class TestRetainedImportsArePriorIssues:
     def test_the_current_record_is_authoritative_on_overlap(self, sdk):
         """Close → reopen → add, over the same retained history.
 
-        Before the current import: two prior, two open.  Closing #101 with the
+        Before the current import: two prior, two open — over the plan's JOURNEY
+        population, not a bare one (an edit that stays open, a retired revision and
+        a pull request all present beside the two issues).  Closing #101 with the
         CURRENT importer must not add a second result for it — the current record
         decides its own status — and the surviving old-only issue is still
         counted.  A reopen and a genuinely new current issue then move both counts.
         """
         _legacy_observation(sdk, "acme/legacy", 101, created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(  # the same issue, edited (retitled) — still open
+            sdk, "acme/legacy", 101,
+            content="[acme/legacy] Issue 101\n\nRetitled: refresh token rotation, "
+                    "not the login form.",
+            created_at="2025-01-02T00:00:00.000000+00:00")
         _legacy_observation(sdk, "acme/legacy", 102, created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(  # a later revision the graph RETIRED, not live state
+            sdk, "acme/legacy", 102, state=LEGACY_STATE_CLOSED,
+            content="[acme/legacy] Issue 102\n\nResolved upstream by the "
+                    "stylesheet rollback.", status="superseded",
+            created_at="2025-01-03T00:00:00.000000+00:00")
+        _legacy_observation(  # the issues feed embeds pull requests
+            sdk, "acme/legacy", 104,
+            url="https://github.com/acme/legacy/pull/104", created_at="2025-01-01T00:00:00.000000+00:00")
+        assert _live_observation_rows(sdk, "acme/legacy") == 4, (
+            "precondition: the edit is a second row for #101; #102 and the "
+            "pull-request row are live; the retired revision is not")
         assert _repo_stats(sdk, "acme/legacy") == {
             "repo": "acme/legacy", "prior_issues": 2, "open": 2}
 
@@ -726,8 +768,9 @@ class TestRetainedImportsArePriorIssues:
         (#101, the plan's cross-repository cross-check) and one this repository
         does not have (#103). The shared number proves the identity is not
         graph-global; the extra one is what makes a prefix- or repository-blind
-        match VISIBLE — such a match donates #103 onto this repository's identity
-        set, where a same-number-only fixture would hide it inside the grouping.
+        match VISIBLE — under such a match #103 carries the NEIGHBOUR's URL, so it
+        is unattributable for this repository and the read refuses (a raise, not a
+        count), where a same-number-only fixture would hide the defect entirely.
         """
         _legacy_observation(sdk, "acme/legacy", 101,
                             created_at="2025-01-01T00:00:00.000000+00:00")
@@ -741,88 +784,154 @@ class TestRetainedImportsArePriorIssues:
         assert _repo_stats(sdk, "acme/legacy") == {
             "repo": "acme/legacy", "prior_issues": 2, "open": 2}, (
             "acme/legacy2 holds a number this repository lacks (#103); a "
-            "prefix- or repository-blind match would donate it")
+            "prefix- or repository-blind match makes it unattributable here, "
+            "which the read must refuse rather than count")
         assert _repo_stats(sdk, "acme/legacy2") == {
             "repo": "acme/legacy2", "prior_issues": 2, "open": 2}, (
             "the same number in two repositories is two issues, one per repository")
 
-        other = _sdk(tmp_path)          # a different GRAPH, same store
-        other_result = other._issue_insight(title="anything at all",
-                                            repo="acme/legacy")
-        assert other_result["repo_stats"] is None, (
-            "another graph holds no history for this repository: "
-            f"{other_result!r}")
-        assert other_result["no_prior_knowledge"] is True
+        # A different GRAPH in the same store, holding its OWN history for the SAME
+        # repository: the read is bound to the caller's graph, so each answer comes
+        # from its own population. (An empty second graph would only prove the
+        # fixture picks a new namespace.)
+        other = _sdk(tmp_path)
+        _legacy_observation(other, "acme/legacy", 201, created_at="2025-01-01T00:00:00.000000+00:00")
+        assert _repo_stats(other, "acme/legacy") == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 1}, (
+            "the second graph answers from its OWN history for this repository")
+        assert _repo_stats(sdk, "acme/legacy") == {
+            "repo": "acme/legacy", "prior_issues": 2, "open": 2}, (
+            "and the first graph's answer is unchanged by the second's history")
 
     def test_unattributable_retained_imports_are_not_an_absence_claim(
             self, sdk, monkeypatch):
         """A row this repo owns but cannot attribute is UNCERTAINTY, not zero.
 
-        The repository property matches but the URL names a different issue, so
-        the row is neither an issue nor a pull request for this repository. The
-        answer it might change is the count, so the read must take the existing
-        unavailable path rather than report a proven zero and advise setup.
-        """
-        # Three shapes reach the refusal from different doors, and each one alone
-        # would otherwise become a silently smaller population: a URL naming a
-        # different issue, a number that is not an integer at all (a props-door
-        # write can carry anything), and a state word outside the recorded
-        # vocabulary. All three are the same answer: uncertainty.
-        _legacy_observation(sdk, "acme/legacy", 105,
-                            url="https://github.com/acme/legacy/issues/106",
-                            created_at="2025-01-01T00:00:00.000000+00:00")
-        _legacy_observation(sdk, "acme/legacy", "not-a-number",
-                            content="[acme/legacy] Issue with no usable number",
-                            created_at="2025-01-01T00:00:00.000000+00:00")
-        _legacy_observation(sdk, "acme/legacy", 108, state="merged",
-                            created_at="2025-01-01T00:00:00.000000+00:00")
+        The repository property matches but the row cannot be attributed to an
+        issue identity, so the answer it might change is the count. The read must
+        take the existing unavailable path rather than report a proven zero and
+        advise setup.
 
-        with pytest.raises(RuntimeError):
-            sdk._issue_insight(title="anything at all", repo="acme/legacy")
+        ⛔ ONE REPOSITORY PER DOOR. Three shapes reach the refusal, and each alone
+        would otherwise become a silently smaller population; over ONE repository
+        any single door firing would satisfy a shared assertion, so two of the
+        three could be deleted with the suite still green (measured). Each door
+        therefore gets its own repository and its own assertion.
+        """
+        doors = {
+            "acme/url-door": dict(
+                number=105,
+                url="https://github.com/acme/url-door/issues/106"),
+            "acme/number-door": dict(
+                number="not-a-number",
+                content="[acme/number-door] Issue with no usable number"),
+            "acme/state-door": dict(number=108, state="merged"),
+        }
+        for repo, row in doors.items():
+            _legacy_observation(sdk, repo, created_at="2025-01-01T00:00:00.000000+00:00", **row)
+
+        for repo in doors:
+            with pytest.raises(RuntimeError):
+                sdk._issue_insight(title="anything at all", repo=repo)
 
         import tortoise.mcp_server as ms
         monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
-        result = ms.tortoise_issue_insight(title="anything at all", repo="acme/legacy")
+        result = ms.tortoise_issue_insight(
+            title="anything at all", repo="acme/url-door")
         assert result.get("error"), (
             "an attributable-but-inconsistent import must surface as an error, "
             f"never as setup advice: {result!r}")
         assert "repo_not_indexed" not in result
 
     def test_the_union_is_order_independent(self, sdk):
-        """Current-then-retained and retained-then-current resolve one identity.
+        """Two revisions of one issue, inserted in OPPOSITE orders, read the same.
 
         The plan's third surface: "count once regardless of insertion order across
-        formats". Both orders import the SAME closed current record for #7, one
-        before and one after the retained `open` row, so an order-sensitive union
-        (a joined query whose last row wins, a sequence-sensitive dedup) reports
-        `open=1` for one of them.
+        formats". Both repositories hold the SAME two revisions of #7 — open
+        imported first, closed imported second — but one writes them newest-first.
+        The rule is "the last unambiguous IMPORT TIME decides", so both must read
+        closed; a union whose last row wins (or whose first row wins) reads one of
+        them open. Neither row is covered by a current record, so this cannot be
+        satisfied without counting the retained population at all.
         """
-        closed = dict(state="closed", title="Old issue 7",
-                      closed_at="2026-12-02T00:00:00Z")
+        closed_body = ("\n\nRetitled: the panel overflowed on resize and was "
+                       "fixed by the container patch.")
+        open_body = "\n\nLogin crashes on refresh when the token is stale."
 
-        _legacy_observation(sdk, "acme/after", 7,
-                            created_at="2025-01-01T00:00:00.000000+00:00")
-        _import_issues(sdk, "acme/after", [gh_issue(7, repo="acme/after", **closed)])
+        _legacy_observation(  # newest first …
+            sdk, "acme/newest-first", 7, state=LEGACY_STATE_CLOSED,
+            content="[acme/newest-first] Issue 7" + closed_body, created_at="2025-01-02T00:00:00.000000+00:00")
+        _legacy_observation(
+            sdk, "acme/newest-first", 7,
+            content="[acme/newest-first] Issue 7" + open_body, created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(  # … and oldest first
+            sdk, "acme/oldest-first", 7,
+            content="[acme/oldest-first] Issue 7" + open_body, created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(
+            sdk, "acme/oldest-first", 7, state=LEGACY_STATE_CLOSED,
+            content="[acme/oldest-first] Issue 7" + closed_body, created_at="2025-01-02T00:00:00.000000+00:00")
 
-        _import_issues(sdk, "acme/before", [gh_issue(7, repo="acme/before", **closed)])
-        _legacy_observation(sdk, "acme/before", 7,
-                            created_at="2025-01-01T00:00:00.000000+00:00")
-
-        for repo in ("acme/after", "acme/before"):
+        for repo in ("acme/newest-first", "acme/oldest-first"):
+            assert _live_observation_rows(sdk, repo) == 2, (
+                f"precondition: both revisions of #7 are live rows in {repo} — a "
+                "folded row would make this test unable to discriminate order")
             assert _repo_stats(sdk, repo) == {
                 "repo": repo, "prior_issues": 1, "open": 0}, (
-                f"the current record decides #7 in either import order: {repo}")
+                f"the later import decides #7 in either insertion order: {repo}")
+
+    def test_a_population_above_the_display_limit_is_counted_completely(self, sdk):
+        """25 old-only issues — well past `limit` — are counted in full.
+
+        The plan's third surface names "a complete population above a normal display
+        limit", and its step 2 forbids a page-size cutoff. `limit` is the DISPLAY
+        cap, so a read that leaked it into the population would report 2 here; a
+        store-side row cap would report some fraction. The fixture mixes the shapes
+        that must not perturb the count: four edits (still open), a retired closed
+        revision (must not close its issue) and a pull request (not an issue).
+        """
+        closed_numbers = {21, 22, 23, 24, 25}
+        for number in range(1, 26):
+            _legacy_observation(
+                sdk, "acme/big", number,
+                state=(LEGACY_STATE_CLOSED if number in closed_numbers
+                       else LEGACY_STATE_OPEN),
+                created_at="2025-01-01T00:00:00.000000+00:00")
+        for number in (1, 2, 3, 4):        # edits, still open (a body change)
+            _legacy_observation(
+                sdk, "acme/big", number,
+                content=f"[acme/big] Issue {number}\n\nRetitled: the report now "
+                        f"names the endpoint that failed.",
+                created_at="2025-01-02T00:00:00.000000+00:00")
+        _legacy_observation(              # a retired closed revision of an open issue
+            sdk, "acme/big", 5, state=LEGACY_STATE_CLOSED,
+            content="[acme/big] Issue 5\n\nResolved upstream by the retry patch.",
+            status="superseded", created_at="2025-01-02T00:00:00.000000+00:00")
+        _legacy_observation(              # a pull request the feed embedded
+            sdk, "acme/big", 104, url="https://github.com/acme/big/pull/104",
+            created_at="2025-01-01T00:00:00.000000+00:00")
+
+        assert _live_observation_rows(sdk, "acme/big") == 30, (
+            "precondition: 25 issues + 4 edits + the pull request are live rows; "
+            "the retired revision is not")
+        assert _repo_stats(sdk, "acme/big") == {
+            "repo": "acme/big", "prior_issues": 25, "open": 20}, (
+            "every distinct old issue counted once; edits, the retired revision "
+            "and the pull request must not move either count")
 
     def test_conflicting_retained_states_are_uncertainty_only_when_uncovered(
             self, sdk):
         """A tie in import time with disagreeing states cannot be resolved —
         unless a CURRENT record covers that identity, which resolves it.
         """
-        for state in (LEGACY_STATE_OPEN, LEGACY_STATE_CLOSED):
+        for state, body in ((LEGACY_STATE_OPEN, "Login crashes on refresh."),
+                            (LEGACY_STATE_CLOSED, "Retitled: resolved by the patch.")):
             _legacy_observation(
                 sdk, "acme/legacy", 107, state=state,
-                content=f"[acme/legacy] Issue 107 ({state})",
+                content=f"[acme/legacy] Issue 107\n\n{body}",
                 created_at="2025-01-01T00:00:00.000000+00:00")
+        assert _live_observation_rows(sdk, "acme/legacy") == 2, (
+            "precondition: two live revisions with a conflicting state — a folded "
+            "row would turn the tie into a single row and hide the ambiguity")
 
         with pytest.raises(RuntimeError):
             sdk._issue_insight(title="anything at all", repo="acme/legacy")
