@@ -24898,14 +24898,15 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
 
         _ref = record_hosted_fault(
             surface="session_capture_unexpected", raw=e,
-            org_id=org.get("org_id"), session_id=body.session_id,
+            org_id=org.get("org_id"), session_id=_resolved_session_id,
             exc_info=True)
         try:
             _record_capture_last_error(
                 org["org_id"],
                 _observed_capture_harness(
                     org, body.harness,
-                    await _stored_session_harness(org, body.session_id)),
+                    await _stored_session_harness(
+                        org, _resolved_session_id)),
                 f"internal capture error ({_ref}) — quote this reference if "
                 f"you report this")
         except Exception:

@@ -16,6 +16,7 @@ import time
 import pytest
 
 import tortoise.hosted_api as ha
+from tests.test_9599_blank_session_id import _session_ids as _all_session_ids
 from tests.test_14232_ingest_ack_split import (
     _CONV,
     _await_phase_gone,
@@ -24,10 +25,11 @@ from tests.test_14232_ingest_ack_split import (
     _key_held,
     _non_turn_points,
     _ParkedExtractor,
-    _proj,
+    _patch_graph_query,
+    _seed_failed_v2_session,
     _session_row,
 )
-from tests.test_hosted_api import TEST_ORG_ID
+from tests.test_hosted_api import TEST_ORG_ID, _seed_capture_team_node
 from tests.test_hosted_api import client as client
 
 
@@ -37,8 +39,8 @@ def _offline_extractor(monkeypatch):
 
 
 def _session_ids() -> list[str]:
-    rows = _proj().g.query("MATCH (s:Session) RETURN s.id").result_set
-    return [r[0] for r in rows]
+    return [str(x) for x in _all_session_ids(
+        ha._make_sdk(namespace=TEST_ORG_ID))]
 
 
 def _new_session_id(before: set[str]) -> str:
@@ -187,9 +189,7 @@ def test_ordered_retry_holds_key_through_cleanup_and_preserves_live_retry(
         "conversation": _CONV, "session_id": sid})
     assert seed.status_code == 200, seed.text
     _drain_tails()
-    _proj().g.query(
-        "MATCH (s:Session {id:$sid}) SET s.capture_ok=false, "
-        "s.capture_extractor='v2'", params={"sid": sid})
+    _seed_failed_v2_session(sid)
 
     cleanup_entered = threading.Event()
     cleanup_release = threading.Event()
@@ -214,10 +214,7 @@ def test_ordered_retry_holds_key_through_cleanup_and_preserves_live_retry(
             assert extraction_release.wait(30.0), "test never released model"
         return orig_extract(sdk_self, *args, **kwargs)
 
-    graph_cls = type(_proj().g)
-    real_query = graph_cls.query
-
-    def _query(graph_self, statement, *args, **kwargs):
+    def _on_query(real_query, graph_self, statement, *args, **kwargs):
         params = kwargs.get("params") or {}
         if (controls["fail_terminal"]
                 and "s.capture_ok=$ok" in statement
@@ -228,7 +225,7 @@ def test_ordered_retry_holds_key_through_cleanup_and_preserves_live_retry(
 
     monkeypatch.setattr(ha, "_clear_capture_phase", _park_clear)
     monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", _extract)
-    monkeypatch.setattr(graph_cls, "query", _query)
+    _patch_graph_query(monkeypatch, _on_query)
     try:
         # Retry A: its terminal write fails; its cleanup parks.
         first = client.post("/v1/sessions", json={
@@ -389,11 +386,9 @@ def test_cancelled_terminal_success_survives_for_every_id_form(
     parked = threading.Event()
     release = threading.Event()
     target = {"sid": supplied_sid if id_form == "supplied" else None}
-    graph_cls = type(_proj().g)
-    real_query = graph_cls.query
     pushed = []
 
-    def _query(graph_self, statement, *args, **kwargs):
+    def _on_query(real_query, graph_self, statement, *args, **kwargs):
         params = kwargs.get("params") or {}
         if "s.capture_ok=$ok" in statement:
             sid = params.get("sid")
@@ -413,7 +408,7 @@ def test_cancelled_terminal_success_survives_for_every_id_form(
             pushed.append(kwargs.get("capture_diagnostics"))
         return orig_emit(sdk_self, event, *args, **kwargs)
 
-    monkeypatch.setattr(graph_cls, "query", _query)
+    _patch_graph_query(monkeypatch, _on_query)
     monkeypatch.setattr(TortoiseSDK, "_emit_event", _emit)
     monkeypatch.setattr(ha, "_capture_diagnostics_stored",
                         lambda collected: "diag-14280-terminal")
@@ -490,12 +485,10 @@ def test_cancelled_terminal_failure_records_marker_and_permits_retry(
     release = threading.Event()
     marker_release = threading.Event()
     target = {"sid": supplied_sid if id_form == "supplied" else None}
-    graph_cls = type(_proj().g)
-    real_query = graph_cls.query
     controls = {"fail_once": True}
     real_marker = ha._capture_abandoned_marker
 
-    def _query(graph_self, statement, *args, **kwargs):
+    def _on_query(real_query, graph_self, statement, *args, **kwargs):
         params = kwargs.get("params") or {}
         if controls["fail_once"] and "s.capture_ok=$ok" in statement:
             sid = params.get("sid")
@@ -515,7 +508,7 @@ def test_cancelled_terminal_failure_records_marker_and_permits_retry(
             assert marker_release.wait(30.0)
         return real_marker(proj, session_id, lane)
 
-    monkeypatch.setattr(graph_cls, "query", _query)
+    _patch_graph_query(monkeypatch, _on_query)
     monkeypatch.setattr(ha, "_capture_abandoned_marker", _parked_marker)
     monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 5.0)
 
@@ -811,9 +804,7 @@ def test_store_only_recapture_cancellation_never_degrades_prior(
             "conversation": _CONV, "session_id": failed_id, "harness": "pi"})
         assert seed.status_code == 200
         _drain_tails()
-        _proj().g.query(
-            "MATCH (s:Session {id:$sid}) SET s.capture_ok=false, "
-            "s.capture_extractor='v2'", params={"sid": failed_id})
+        _seed_failed_v2_session(failed_id)
         try:
             asyncio.run(_cancel({"conversation": _CONV,
                                  "session_id": failed_id, "harness": "pi"}))
@@ -1221,10 +1212,7 @@ def test_marker_submit_failure_does_not_misreport_parked_terminal(
     sid = "s-14280-marker-submit-pending"
     parked = threading.Event()
     release = threading.Event()
-    graph_cls = type(_proj().g)
-    real_query = graph_cls.query
-
-    def _query(graph_self, statement, *args, **kwargs):
+    def _on_query(real_query, graph_self, statement, *args, **kwargs):
         params = kwargs.get("params") or {}
         if ("s.capture_ok=$ok" in statement
                 and params.get("sid") == sid):
@@ -1239,7 +1227,7 @@ def test_marker_submit_failure_does_not_misreport_parked_terminal(
             raise RuntimeError("marker pool shut down (simulated)")
         return real_submit(executor, fn, *args, **kwargs)
 
-    monkeypatch.setattr(graph_cls, "query", _query)
+    _patch_graph_query(monkeypatch, _on_query)
     monkeypatch.setattr(ha, "_submit_off_loop", _submit)
     monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 5.0)
 
@@ -1293,9 +1281,7 @@ def lifespan_app(tmp_path, monkeypatch):
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     with patched_tortoise_sdk(str(tmp_path / "lifespan.db")):
         app.dependency_overrides[get_current_org] = lambda: dict(TEST_TEAM)
-        ha._make_sdk(namespace="registry")._get_registry().query(
-            "CREATE (t:Team {id:$id, onboarding_state:$st})",
-            params={"id": TEST_ORG_ID, "st": "{}"})
+        _seed_capture_team_node(ha, TEST_ORG_ID)
         ha._update_onboarding_state(TEST_ORG_ID, session_recording=True)
         try:
             yield app
