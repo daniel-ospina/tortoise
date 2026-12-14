@@ -7615,7 +7615,7 @@ _POINT_RANGE_INDEX_PROPS: tuple[str, ...] = (
 )
 
 _RANGE_INDEX_LABEL_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Meta", ("key",)),  # Explicit type assignments are checked on every typed write.
+    ("Meta", ("key", "sourceUrl", "sourceCanonicalUrl")),
     # #12047 review N5: ``canonical_name`` is the FOLDED key entity resolution
     # queries on every create (`entity_identity._live_holders_same_entity`, the
     # folded arm), and it was un-indexed — so that arm was a FULL LABEL SCAN
@@ -23013,6 +23013,8 @@ class FalkorProjection(
     #: was inert until these two entries were removed).
     _REQUIRED_RANGE_INDEXES = (
         ("Meta", "key", "RANGE"),
+        ("Meta", "sourceUrl", "RANGE"),
+        ("Meta", "sourceCanonicalUrl", "RANGE"),
         ("Point", "id", "RANGE"),
         ("Point", "pointKind", "RANGE"),
         ("Point", "content_hash", "RANGE"),
@@ -26085,7 +26087,10 @@ class FalkorProjection(
             # url-only :Source (no `id`; minted by `_link_source`) folds to a
             # MISS and `rebuild_all` resurrects it from the creation record.
             for match_prop in (prop, *secondary_entity_id_props(label)):
-                r = self._delete_typed_entity(label, match_prop, id_val, delete_missing=True)
+                r = self._delete_typed_entity(
+                    label, match_prop, id_val, delete_missing=True,
+                    legacy_only=label == "Source" and match_prop == "url",
+                )
                 deleted = (r.result_set[0][0] or 0) if r.result_set else 0
                 if deleted:
                     break
@@ -26220,6 +26225,7 @@ class FalkorProjection(
             # cannot retire them.
             from .entities import (  # local: #2662 cycle
                 _SERVER_MANAGED_PROPS_BY_LABEL,
+                _SOURCE_URL_WRITE,
                 _source_revision_props,
                 filter_source_props,
             )
@@ -26330,24 +26336,23 @@ class FalkorProjection(
             # live producer performed. #3998's :Source filter above feeds this
             # SAME loop — the two fixes are orthogonal, not alternatives.
             matched = 0
-            targets = [(prop, rid)]
+            matched_prop, matched_id = prop, rid
             for match_prop in (prop, *secondary_entity_id_props(label)):
-                # Older journals address Sources by their former URL. Once
-                # SET lands, only the IDs from this match reliably identify
-                # the renamed Sources. Aggregate so a reply cap loses none.
+                # Capture the ID before the former URL stops matching.
                 by_url = label == "Source" and match_prop == "url"
                 r = self.g.query(
-                    f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $s "
-                    "RETURN count(n)" + (", collect(n.id)" if by_url else ""),
+                    f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                    + (_SOURCE_URL_WRITE if by_url else "")
+                    + "SET n += $s RETURN count(n)" + (", n.id" if by_url else ""),
                     params={"id": rid, "s": state},
                 )
                 matched = (r.result_set[0][0] or 0) if r.result_set else 0
                 if matched:
-                    targets = [(match_prop, rid)]
                     if by_url:
-                        targets = [("id", sid) for sid in r.result_set[0][1] if sid]
-                        if not targets and state.get("url", rid):
-                            targets = [("url", state.get("url", rid))]
+                        sid = r.result_set[0][1]
+                        matched_prop, matched_id = ("id", sid) if sid else ("url", state.get("url", rid))
+                    else:
+                        matched_prop, matched_id = match_prop, rid
                     break
             if not matched:
                 _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
@@ -26358,23 +26363,22 @@ class FalkorProjection(
                     if label == "Source"
                     else None
                 )
-                for matched_prop, matched_id in targets:
-                    self._sync_entity_kind_concept_edges(
-                        label,
-                        matched_prop,
-                        matched_id,
-                        supplied=ev["state"], inferred=ev.get("_skos_inferred"),
-                        kind_concept_id=(
-                            _mut_kcid
-                            if isinstance(_mut_kcid, str) and _mut_kcid.strip()
-                            else None
-                        ),
-                        genre_concept_id=(
-                            _mut_gcid
-                            if isinstance(_mut_gcid, str) and _mut_gcid.strip()
-                            else None
-                        ),
-                    )
+                self._sync_entity_kind_concept_edges(
+                    label,
+                    matched_prop,
+                    matched_id,
+                    supplied=ev["state"], inferred=ev.get("_skos_inferred"),
+                    kind_concept_id=(
+                        _mut_kcid
+                        if isinstance(_mut_kcid, str) and _mut_kcid.strip()
+                        else None
+                    ),
+                    genre_concept_id=(
+                        _mut_gcid
+                        if isinstance(_mut_gcid, str) and _mut_gcid.strip()
+                        else None
+                    ),
+                )
             return matched or 0
 
         if op != "delete":

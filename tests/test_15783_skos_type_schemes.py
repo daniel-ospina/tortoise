@@ -2621,11 +2621,19 @@ def test_source_renames_keep_types_with_the_original_id(tmp_path: Path) -> None:
     log_path = str(journal / "events.jsonl")
     log = EventLog(log_path)
     cases = []
-    for mode in ("sdk", "by_url", "by_id"):
+    owners = {}
+    for mode in ("sdk", "by_url", "by_id", "collision", "reuse"):
         key = f"src_{mode}"
         old = f"https://example.test/old-{mode}"
         current = f"https://example.test/new-{mode}"
         url = current + "?utm_source=first"
+        owners[mode] = deterministic_source_id(old)
+        if mode == "reuse":
+            key = owners[mode]
+        if mode == "collision":
+            key = collision_url = old
+        if mode == "by_url":
+            current = "https://example.test/explicit-canonical"
         cases.append((mode, key, old, current, url))
         log.append({"type": "SourceCreated", "id": key, "url": old, "sourceKind": "document",
                     "kindConceptId": issue, "genreConceptId": brief})
@@ -2649,6 +2657,10 @@ def test_source_renames_keep_types_with_the_original_id(tmp_path: Path) -> None:
             params={"ids": [case[1] for case in cases]},
         ).result_set == sorted([key, url, current] for _, key, _, current, url in cases)
 
+        reused = cases[-1][2]
+        owners["reuse"] = sdk.register_source(reused, "document")["id"]
+        assert owners["reuse"] != deterministic_source_id(reused)
+
         def check_links():
             for mode, key, old, current, url in cases:
                 assert proj.g.ro_query(
@@ -2660,11 +2672,17 @@ def test_source_renames_keep_types_with_the_original_id(tmp_path: Path) -> None:
                     params={"events": [mode + "_new", mode + "_old"]},
                 ).result_set == [
                     [mode + "_new", key, url, current, issue, issue, brief, brief],
-                    [mode + "_old", deterministic_source_id(old), old, old,
+                    [mode + "_old", owners[mode], old, old,
                      document, document, None, None],
                 ]
 
-        _evict_sources(proj, [case[4] for case in cases])
+        owners["collision"] = sdk.register_source("https://example.test/other", "document")["id"]
+        sdk.update_knowledge(owners["collision"], url=collision_url)
+        _evict_sources(proj, [reused, *(case[4] for case in cases)])
+        # A cold ID still outranks the identical URL of a live replacement.
+        sdk.update_knowledge(collision_url, kindConceptId=issue, genreConceptId=brief)
+        assert not sdk._delete(collision_url)
+        _evict_sources(proj, [collision_url])
         for mode, _, old, current, _ in cases:
             for suffix, ref in (("_old", old), ("_new", current)):
                 sdk._apply_and_journal(proj, {"type": "EventRecorded", "id": mode + suffix,

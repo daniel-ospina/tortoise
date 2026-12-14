@@ -4720,7 +4720,7 @@ def _upsert_statement(
     # make a variant re-registration diverge between graph and Postgres.
     updates = ", ".join(
         f"{c} = COALESCE(NULLIF({node.table}.{c}, ''), EXCLUDED.{c})"
-        if (node.table == "source" and c == "url")
+        if (node.table == "source" and c in ("url", "canonical_url"))
         else f"{c} = EXCLUDED.{c}"
         for c in map(_node_column_sql, col_values)
     )
@@ -4758,6 +4758,21 @@ def _upsert_statement(
                      columns=tuple(param_columns) if exact else None)
 
 
+def _source_mutation_target(org_id: str, graph_id: str, key: str) -> _SqlExpr:
+    """Match the stable ID first, then one unambiguous former URL in this graph.
+
+    Use the indexed key for ordinary mutations. COALESCE only needs the
+    legacy lookup on a miss. Neither a missing nor a shared URL names a row.
+    """
+    return _SqlExpr(
+        "COALESCE((SELECT node_key FROM public.source "
+        "WHERE org_id = %s AND graph_id = %s AND node_key = %s), "
+        "(SELECT min(node_key) FROM public.source "
+        "WHERE org_id = %s AND graph_id = %s AND url = %s HAVING count(*) = 1))",
+        (org_id, graph_id, key, org_id, graph_id, key),
+    )
+
+
 def _patch_statement(
     org_id: str,
     graph_id: str,
@@ -4784,14 +4799,19 @@ def _patch_statement(
         # it a real statement so the caller still sees the record was consumed.
         sets.append("node_key = node_key")
     written_columns = tuple(param_columns)
-    params.extend([org_id, graph_id, *([key] * len(match))])
-    # `match` NAMES the predicate columns (`_ENTITY_MATCH_COLUMNS["source"]` is
-    # `("id", "node_key")`), so the names come from it — labelling every match
-    # parameter `node_key` would report an `id` predicate as `node_key`.
-    param_columns.extend(["org_id", "graph_id", *match])
-    predicate = " OR ".join(f"{c} = %s" for c in match)
-    if len(match) > 1:
-        predicate = f"({predicate})"
+    params.extend((org_id, graph_id))
+    param_columns.extend(("org_id", "graph_id"))
+    if node.table == "source":
+        target, values = _render_value(_source_mutation_target(org_id, graph_id, key))
+        predicate = f"node_key = {target}"
+        params.extend(values)
+        param_columns.extend(("org_id", "graph_id", "node_key", "org_id", "graph_id", "url"))
+    else:
+        params.extend([key] * len(match))
+        param_columns.extend(match)
+        predicate = " OR ".join(f"{c} = %s" for c in match)
+        if len(match) > 1:
+            predicate = f"({predicate})"
     sql = (
         f"UPDATE public.{node.table} SET {', '.join(sets)} "
         f"WHERE org_id = %s AND graph_id = %s AND {predicate}"
@@ -6116,6 +6136,8 @@ def _op_dispatch_statements(
         raise RecordProjectionError(f"EntityMutated op={op!r} carries no key")
     match = _ENTITY_MATCH_COLUMNS.get(table, ("node_key",))
     if op in dispatch.delete_ops:
+        # SDK deletes already journal the stable ID (a URL for ID-less
+        # legacy Sources). Retrying one must never resolve a new URL owner.
         return _delete_statements(org_id, graph_id, node, key, match=match,
                                   cache_tier=payload.get("cache_tier"))
     if op in dispatch.patch_ops:
@@ -6193,6 +6215,14 @@ def _op_dispatch_statements(
                 "graph's own fold does not read (#4769) and which would leave "
                 "the two stores disagreeing with no error at any layer. "
                 "Refusing here instead of emitting a 0-effect patch.")
+        if table == "source":
+            if ("url" in col_values and not col_values.get("canonical_url")
+                    and "canonical_url" in columns[table]):
+                col_values["canonical_url"] = _normalize_source_url(col_values["url"])
+            # The Source row's SKOS triggers sync both edges from the effective
+            # assignments and stable key. Re-resolving a former URL after the
+            # UPDATE could target a different Source or miss the row entirely.
+            return [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
         predicate = " OR ".join(f"{c} = %s" for c in match)
         if len(match) > 1:
             predicate = f"({predicate})"
@@ -8495,7 +8525,8 @@ def _declared_mutations(
             # would hold the id and the very subquery that resolves a URL
             # variant (`_source_key_resolution`) could no longer find the row.
             _canon = _normalize_source_url(_raw_url)
-            col_values.setdefault("canonical_url", _canon)
+            if not col_values.get("canonical_url"):
+                col_values["canonical_url"] = _canon
             # `url` is NOT NULL on the table and is the property every by-url
             # reader resolves, so a record that names its identity by `id`
             # alone (`DocumentCreated`) still lands one.

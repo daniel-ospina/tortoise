@@ -2881,6 +2881,99 @@ def test_skos_sdk_journal_keeps_inferred_types_revisable_by_legacy_writers(
         ])
 
 
+def test_source_rename_survives_record_and_native_restore(tenant, tmp_path):
+    """A legacy key names one Source in this graph, even after its URL is reused."""
+    from tests.test_15783_skos_type_schemes import _evict_sources
+    from tortoise.cache_projection import read_record_view
+    from tortoise.export import export_snapshot_from_record, serialize_export
+    from tortoise.hosted_backup import restore_graph
+    from tortoise.projection import FalkorProjection
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id as resolve
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+
+    org, graph = tenant
+    sibling = (org, graph + "-sibling")
+    old = "https://example.test/old"
+    moved = "https://example.test/current?utm_source=first"
+    canonical = "https://example.test/canonical"
+    issue = resolve("github_issue", table="source")
+    brief = resolve("brief", table="document")
+    document = resolve("document", table="source")
+    assert issue and brief and document
+    original = {"type": "SourceCreated", "id": "src_original", "url": old,
+                "sourceKind": "document", "title": "Initial"}
+
+    def revise(key, **state):
+        return {"type": "EntityMutated", "label": "Source", "op": "revise", "id": key, "state": state}
+
+    events = [
+        original,
+        revise(old, title="By URL"),
+        revise(old, url=moved, canonicalUrl=canonical, kindConceptId=issue),
+        {**original, "id": "src_reused", "url": old + "-temporary"},
+        # An ambiguous address must not select either row. An exact ID
+        # wins even while that same string is another Source's raw URL.
+        revise("src_reused", url=moved),
+        revise(moved, title="Ambiguous"),
+        revise("src_reused", url="src_original"),
+        revise("src_original", genreConceptId=brief),
+        revise("src_reused", url=old + "?utm_source=second"),
+        # A raw URL on another Source cannot displace a canonical match.
+        {**original, "id": "src_shadow", "url": old + "-other"},
+        revise("src_shadow", url=canonical, canonicalUrl=old + "-other"),
+        # Canonical ties follow the live resolver's stored URL order even
+        # when the first owner has been evicted and the second is still live.
+        {**original, "id": "src_tie", "url": old + "-tie"},
+        revise("src_tie", canonicalUrl=canonical),
+    ]
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        for pair in (tenant, sibling):
+            _seed_tenant(admin, pair)
+    with contextlib.closing(_record_replay_db()) as app, app:
+        seed_type_schemes_to_store(record_conn=app, org_id=org, graph_id=graph)
+        record_projection.replay([original], app, org_id=org, graph_id=sibling[1], position=False)
+        record_projection.replay(events, app, org_id=org, graph_id=graph, position=False)
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT graph_id,id,url,canonical_url,title FROM public.source "
+                        "WHERE org_id=%s ORDER BY graph_id,id", (org,))
+            assert cur.fetchall() == [
+                (graph, "src_original", moved, canonical, "By URL"),
+                (graph, "src_reused", old + "?utm_source=second", old, "Initial"),
+                (graph, "src_shadow", canonical, old + "-other", "Initial"),
+                (graph, "src_tie", old + "-tie", canonical, "Initial"),
+                (sibling[1], "src_original", old, old, "Initial"),
+            ]
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        snapshot = export_snapshot_from_record(app, org, graph)
+        dump, _ = serialize_export(snapshot, redact=False)
+        for options in ({"live_only": True}, {"exclude_episodic": True}, {"fmt": "jsonld"}, {"fmt": "turtle"}):
+            scoped, _ = serialize_export(snapshot, redact=False, **options)
+            assert b"skos:Source:" not in scoped
+
+    for mode in ("native", "record"):
+        with contextlib.closing(FalkorProjection(str(tmp_path / f"{mode}.db"))) as proj:
+            if mode == "native":
+                restore_graph(proj.g, json.loads(dump))
+            else:
+                proj.rebuild_from_record(view, confirm_destructive=True)
+            evicted = [moved, old + "?utm_source=second", canonical]
+            if mode == "native":
+                evicted.append(old + "-tie")
+            _evict_sources(proj, evicted)
+            for ref in (canonical, old):
+                proj.apply({"type": "EventRecorded", "eventKind": "decision", "id": ref, "sourceUrl": ref})
+            assert proj.g.ro_query(
+                "MATCH (s:Source)-[:references]->(e:Event) "
+                "OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                "RETURN e.eventId,s.id,s.url,s.canonicalUrl,s.kindConceptId,k.id,s.genreConceptId,g.id "
+                "ORDER BY e.eventId"
+            ).result_set == [
+                [canonical, "src_original", moved, canonical, issue, issue, brief, brief],
+                [old, "src_reused", old + "?utm_source=second", old, document, document, None, None],
+            ], mode
+
+
 def test_skos_upgrade_keeps_record_access_and_retries_without_reclassifying_live_rows(tenant):
     """#16191 — probe real file transaction boundaries on an isolated pre-SKOS record."""
     from concurrent.futures import ThreadPoolExecutor

@@ -256,6 +256,8 @@ from .projection.entities import (  # #3998: the declared :Source surface
     # the narrative onto the anchor §9.1(b) calls prose-free.
     _SERVER_MANAGED_PROPS_BY_LABEL,
     _SOURCE_NODE_PROP_NAMES,
+    _SOURCE_URL_WRITE,
+    _UNIQUE_SOURCE_MATCH,
     _source_revision_props,
     filter_source_props,
     label_set_publishable,
@@ -64321,6 +64323,7 @@ class TortoiseSDK:
         # covers `eventId` should that ban ever be lifted).
         post_write_id = id_val
         _landed: list[tuple[str, str, str]] = []
+        tag_target_found = False
         # ── #3590 / #3377: a rename is a JOURNALED mutation on the stable id ──
         # The graph write below applies `name` like any other prop, and the
         # `EntityMutated` record now carries it (the classifier returns `op=rename`
@@ -64826,6 +64829,7 @@ class TortoiseSDK:
                             state={"aliases": point_props["aliases"],
                                    "_aliasText": point_props.get("_aliasText")})
                     if _has_tags_prop and res.result_set and res.result_set[0][0]:
+                        tag_target_found = True
                         self._sync_entity_tags(
                             proj, "Point", _journal_id, _ue_point_tags,
                             emit=True, concept_map=_ue_point_concept_map,
@@ -64896,8 +64900,9 @@ class TortoiseSDK:
                         # the new URL could select a different Source.
                         by_url = label == "Source" and match_prop == "url"
                         res = proj.g.query(
-                            f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $props "
-                            "RETURN [k IN $keys | properties(n)[k]] AS vals"
+                            f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                            + (_SOURCE_URL_WRITE if by_url and keys else "")
+                            + "SET n += $props RETURN [k IN $keys | properties(n)[k]] AS vals"
                             + (", n.id" if by_url else ""),
                             params={"id": id_val, "props": label_props, "keys": keys},
                         )
@@ -64916,10 +64921,13 @@ class TortoiseSDK:
                             for match_prop in id_keys:
                                 _srow = _s_ro_q(
                                     f"MATCH (n:{label} {{{match_prop}:$id}}) "
-                                    f"RETURN coalesce(n.id, n.{match_prop}) LIMIT 1",
+                                    + (_UNIQUE_SOURCE_MATCH
+                                       if label == "Source" and match_prop == "url" else "")
+                                    + f"RETURN coalesce(n.id, n.{match_prop}) LIMIT 1",
                                     params={"id": id_val},
                                 ).result_set
                                 if _srow and _srow[0] and _srow[0][0]:
+                                    tag_target_found = True
                                     self._sync_entity_tags(
                                         proj, label, _srow[0][0],
                                         _raw_tags_prop or [], emit=True,
@@ -65032,6 +65040,10 @@ class TortoiseSDK:
         # exist is DEPENDENTS, and it is the one asserted in the tests.
         if _landed:
             self._mark_dirty(self._belief_point_ids(_landed))
+        elif _props_base or (_has_tags_prop and not tag_target_found):
+            # A read by URL can find an unrelated Source even though the
+            # guarded write found no target. Never acknowledge that as a hit.
+            return {}
         return self._get_entity(post_write_id)
 
     @_declares_apply_first_write_lane("_delete_entity")

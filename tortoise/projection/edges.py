@@ -24,7 +24,6 @@ from tortoise.projection.entities import (
     is_non_operator_payload,
 )
 from tortoise.source_identity import (
-    normalize_source_url,
     resolve_source,
     resolve_source_key,
 )
@@ -538,7 +537,7 @@ def _mint_source_stub(
     # id is the DETERMINISTIC `src_<sha256(canonical_url)[:16]>`, so a mint here
     # and the same mint on replay derive ONE key (#3590 D9 — a fold must never
     # mint a random ULID).
-    resolved, pinned_kind, pinned_genre = _resolve_source_stub(g, url)
+    resolved, canonical, pinned_kind, pinned_genre = _resolve_source_stub(g, url)
     key, sid = resolved.url, resolved.id
     # #7369: `sid` is the Source MERGE key (`MERGE (s:Source {id:$id})`); `key`
     # is the `url` property written beside it.
@@ -546,7 +545,6 @@ def _mint_source_stub(
     if not _writable_id(key) or not _writable_id(sid):
         _log_identity_skip("Source stub", key or sid, "id/url (MERGE key)")
         return None
-    canonical = normalize_source_url(key)
     # `raw_url` is the ALIAS to record: the caller's spelling, or the node's own
     # url when the caller named it by its identity (never the id — an identity
     # is not a spelling; see `source_identity.SourceKey.alias`).
@@ -3471,7 +3469,7 @@ class _EdgeHandlers:
         # #15702 slice 2: keyed on the IMMUTABLE canonical id; `key` (the mutable
         # `url` lookup property) is what the edge's MATCHes and the self-loop
         # guard below still compare.
-        _src, pinned_kind, pinned_genre = _resolve_source_stub(self.g, source_url)
+        _src, canonical, pinned_kind, pinned_genre = _resolve_source_stub(self.g, source_url)
         key, sid = _src.url, _src.id
         # #7369: `sid` is the Source MERGE key, and `source_url` is a
         # first-class JOURNALED field of `DocumentCreated` (sdk.py), forwarded
@@ -3482,7 +3480,6 @@ class _EdgeHandlers:
         if not _writable_id(key) or not _writable_id(sid):
             _log_identity_skip("Source link", key or sid, "id/url (MERGE key)")
             return
-        canonical = normalize_source_url(key)
         _sk_cid = pinned_kind
         if not _sk_cid and isinstance(source_kind, str) and source_kind.strip():
             _resolver = getattr(self, "_resolve_live_kind_concept_id", None)

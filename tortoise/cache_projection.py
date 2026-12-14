@@ -3016,6 +3016,10 @@ def node_from_row(label: str, row: Mapping[str, Any]) -> RecordNode:
             f"own CHECK would refuse the row, and a NULL key cannot be merged"
         )
     props = _props_from_row(table, row)
+    if label == "Source" and props.get("url") and not props.get("canonicalUrl"):
+        from tortoise.source_identity import normalize_source_url
+
+        props["canonicalUrl"] = normalize_source_url(props["url"])
     # The key column is a graph property too (`id`, `url`, `eventId` — the
     # contract's key columns; `name` stopped being one for `Object`/`Subject`
     # in #9881), so it is projected under its own name as well as being the
@@ -4160,6 +4164,16 @@ def stored_vector_props() -> frozenset[str]:
     return STORED_VECTOR_PROPS
 
 
+def _source_recovery_props(props: Mapping[str, Any]) -> dict[str, str]:
+    """Current Source identity and types, independent of explicit assignments."""
+    return {
+        field: props[prop] for field, prop in (
+            ("sourceUrl", "url"), ("sourceCanonicalUrl", "canonicalUrl"),
+            ("sourceKindId", "kindConceptId"), ("sourceGenreId", "genreConceptId"),
+        ) if props.get(prop)
+    }
+
+
 def node_statement(node: RecordNode) -> Statement:
     """Materialize ONE node — `MERGE` by the contract key, `SET` the record.
 
@@ -4219,6 +4233,12 @@ def node_statement(node: RecordNode) -> Statement:
         # a value the same statement withheld. A node that never had a vector
         # (`dropped` empty) keeps the marker exactly as before.
         props[VERBATIM_MARKER] = True
+    if node.label == "Source":
+        # Restore ownership in the node write, without a second round trip
+        # per Source. Explicit assignments are applied separately.
+        params["recovery"] = _source_recovery_props(props)
+        params["pinKey"] = f"skos:Source:{node.key}"
+        cypher += " WITH n MERGE (p:Meta {key:$pinKey}) SET p += $recovery"
     return Statement(cypher=cypher, params=params, dropped_vectors=dropped)
 
 

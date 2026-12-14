@@ -687,6 +687,7 @@ def export_snapshot_from_record(
         RecordNode,
         _explicit_type_pins,
         _lifecycle_events,
+        _source_recovery_props,
         apply_event_stream_folds,
         node_from_row,
     )
@@ -716,14 +717,15 @@ def export_snapshot_from_record(
         for row in rows:
             r_node = node_from_row(label, row)
             record_nodes.append(r_node)
-            if assignments := _explicit_type_pins(row):
+            assignments = _explicit_type_pins(row)
+            if label == "Source":
+                assignments |= _source_recovery_props(r_node.props)
+            if assignments:
                 # Mirror the projection's disconnected metadata for full native
                 # restores. Scoped and portable serializers omit this state.
                 owner = r_node.key
                 if label == "Event" and r_node.props.get("eventId") is not None:
                     owner = r_node.props["eventId"]
-                if label == "Source" and r_node.props.get("url") is not None:
-                    assignments["sourceUrl"] = r_node.props["url"]
                 pin_key = f"skos:{label}:{owner}"
                 pin_nodes.append(("Meta", pin_key, {"key": pin_key, **assignments}))
 

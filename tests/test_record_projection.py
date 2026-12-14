@@ -2349,20 +2349,6 @@ def test_entity_mutated_state_ops_match_the_entity_id_column_not_node_key():
         assert ident in node_delete.params
 
 
-def test_entity_mutated_matches_a_url_only_source_by_its_node_key_too():
-    """A url-only `:Source` carries no `id`, so the OR-set falls back to `url`."""
-    statements = rp.mutations_for(
-        {"type": "EntityMutated", "ts": "T", "id": "https://example.test/x",
-         "label": "Source", "op": "revise", "state": {"title": "t"}},
-        org_id="o", graph_id="g",
-    )
-    sql = statements[0].sql
-    assert sql.startswith("UPDATE public.source")
-    predicate = (sql.split(" WHERE ", 1)[1]
-                 .replace("org_id = %s", "").replace("graph_id = %s", ""))
-    assert "id = %s" in predicate and "node_key = %s" in predicate
-
-
 def test_direct_edge_repoint_delete_only_deletes_rather_than_upserts():
     """A `delete_only` descriptor is the graph's DELETE leg, not an edge write.
 
