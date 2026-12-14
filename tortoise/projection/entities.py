@@ -62,6 +62,7 @@ from tortoise.projection.nonfolded import (
     record_non_folded,
 )
 from tortoise.source_identity import (
+    SourceKey,
     normalize_source_url,
     resolve_source,
 )
@@ -2271,6 +2272,52 @@ def _or_absent(value: Any, default: Any) -> Any:
 # Both live writes and snapshot restores merge only explicit type IDs into
 # the disconnected metadata node. The entity's properties stay on n.
 _MERGE_TYPE_PINS = "MERGE (p:Meta {key:pinKey}) SET p += $pins "
+
+
+def _resolve_source_stub(
+    g: Any, ref: str, *, document: bool = False,
+) -> tuple[SourceKey, str | None, str | None]:
+    """Recover a cold Source's identity and explicit types for reference-only writes.
+
+    A reference supplies no Source assignments. In particular, the enclosing
+    Event's own kind must never pin the Source. Read the surviving metadata
+    before MERGE so even a URL-only reference can reuse an opaque id.
+    """
+    source = resolve_source(g, ref)
+    if source.exists:
+        return source, None, None
+
+    from tortoise.projection import _writable_id
+
+    if not _writable_id(ref):
+        return source, None, None
+    rows = _EntityHandlers._exec_skos_cypher(
+        g,
+        "MATCH (p:Meta) WHERE p.key STARTS WITH 'skos:Source:' AND "
+        "(p.sourceUrl = $ref OR p.sourceCanonicalUrl = $cu OR p.key = $key) "
+        "RETURN p.key, p.sourceUrl, p.kind, p.genre LIMIT 2",
+        {"ref": ref, "cu": normalize_source_url(ref), "key": f"skos:Source:{ref}"},
+    ).result_set
+    if not rows and not document:
+        # After a rename the old URL may still derive the very ID this writer
+        # will MERGE. A new Document instead uses its literal reference as ID.
+        rows = _EntityHandlers._exec_skos_cypher(
+            g,
+            "MATCH (p:Meta {key:$key}) WITH p LIMIT 2 "
+            "WITH collect(p) AS pins WHERE size(pins) = 1 "
+            "WITH pins[0] AS pin RETURN pin.key, pin.sourceUrl, pin.kind, pin.genre",
+            {"key": f"skos:Source:{source.id}"},
+        ).result_set
+    if len(rows) == 1:
+        key, url, kind, genre = rows[0]
+        sid = key.removeprefix("skos:Source:")
+        url = url or ref
+        return SourceKey(id=sid, url=url, alias=url if ref == sid else ref), kind, genre
+    # Only an unambiguous assignment can identify a missing Source. A
+    # document's own id is authoritative when minting a genuinely new stub.
+    if document:
+        source = SourceKey(id=ref, url=ref, alias=ref)
+    return source, None, None
 
 
 class _EntityHandlers:
@@ -7638,23 +7685,16 @@ class _EntityHandlers:
             # AND healed first — otherwise the write mints a SECOND node beside
             # it and the repair this clause exists for lands on the new one
             # while the old keeps `sourceKind = NULL`.
-            _evt_doc = resolve_source(self.g, obj)
-            # A document's own id IS an opaque, caller-minted identity
-            # (`doc_<rel-path>`, or the ULID `_create_document` mints) — the
-            # same rule `_upsert_document` applies (`doc_id = resolved.id if
-            # resolved.exists else did`). So a FRESH node is created under the
-            # document id, and a node that is already there keeps its own.
-            # A node that already owns this identity IS the identity — and see
-            # `_upsert_document` for the disclosed residual (a fold-minted stub
-            # arriving first) and for why re-keying it is unsound.
-            _evt_doc_id = _evt_doc.id if _evt_doc.exists else obj
+            _evt_doc, pinned_kind, pinned_genre = _resolve_source_stub(self.g, obj, document=True)
+            _evt_doc_id = _evt_doc.id
             from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
-            _evt_doc_kcid = resolve_kind_concept_id("document", table="source")
-            _evt_doc_gcid = resolve_kind_concept_id("transcript", table="document")
+            _evt_doc_kcid = pinned_kind or resolve_kind_concept_id("document", table="source")
+            _evt_doc_gcid = pinned_genre or resolve_kind_concept_id("transcript", table="document")
             _evt_res = self.g.query(
                 "MERGE (s:Source {id:$id}) "
-                "ON CREATE SET s.url=$id, s.title=$id, "
+                "ON CREATE SET s.url=$url, s.title=$id, "
+                "              s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
                 "              s.sourceKind=coalesce(s.sourceKind, 'document'), "
                 "              s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
                 "              s.documentKind='transcript', "
@@ -7670,7 +7710,8 @@ class _EntityHandlers:
                 "                 ELSE coalesce(s.genreConceptId, $gcid) END, "
                 "             s.ingestedAt=coalesce(s.ingestedAt, $iat) "
                 "RETURN s.kindConceptId, s.genreConceptId",
-                params={"id": _evt_doc_id,
+                params={"id": _evt_doc_id, "url": _evt_doc.url,
+                        "cu": normalize_source_url(_evt_doc.url), "raw_url": _evt_doc.alias,
                         "kcid": _evt_doc_kcid,
                         "gcid": _evt_doc_gcid,
                         "iat": record_ts if _usable_instant(record_ts) else _now_iso()},
@@ -7983,7 +8024,7 @@ class _EntityHandlers:
         # S0b (#5012): connector events are 100% of this choke point — resolve
         # the inbound spelling to the ONE node its canonical identity names, so
         # the connector registration path cannot mint a second :Source either.
-        _src = resolve_source(self.g, url)
+        _src, pinned_kind, pinned_genre = _resolve_source_stub(self.g, url)
         key, sid = _src.url, _src.id
         canonical = normalize_source_url(key)
         # #7369/#15702: `sid` is the Source MERGE key (`MERGE (s:Source {id:
@@ -8013,12 +8054,13 @@ class _EntityHandlers:
             if any(_is_real_source_url(row[0]) for row in existing):
                 return
         _conn_sk = sk or "document"
-        _conn_kcid = self._resolve_live_kind_concept_id(
+        _conn_kcid = pinned_kind or self._resolve_live_kind_concept_id(
             _conn_sk, table="source", fallback_to_other=False,
         )
         _conn_res = self.g.query(
             "MERGE (s:Source {id: $id}) "
-            "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.kindConceptId = $kcid, s.title = $url, "
+            "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.kindConceptId = $kcid, "
+            "    s.genreConceptId = $gcid, s.title = $url, "
             "    s.canonicalUrl = $cu, s.urlAliases = [$raw_url], "
             # #5214: the placeholder stays — the real content version, when one
             # exists, is written by the gated statement below (ONE home for the
@@ -8035,7 +8077,7 @@ class _EntityHandlers:
             "RETURN s.kindConceptId, s.genreConceptId",
             params={"id": sid, "url": key, "raw_url": _src.alias,
                     "cu": canonical,
-                    "sk": _conn_sk, "kcid": _conn_kcid, "now": _now_iso()},
+                    "sk": _conn_sk, "kcid": _conn_kcid, "gcid": pinned_genre, "now": _now_iso()},
         ).result_set
         _conn_eff_kcid = (_conn_res[0][0] if _conn_res else None) or _conn_kcid
         _conn_eff_gcid = _conn_res[0][1] if _conn_res else None
@@ -8946,14 +8988,15 @@ class _EntityHandlers:
         params: dict[str, Any] = {"id": value}
         if pins:
             query += _MERGE_TYPE_PINS
-            if label == "Source":
-                # SessionDeleted names the URL even if eviction removed the
-                # only node that could translate it to the opaque Source id.
-                query += "SET p.sourceUrl = n.url "
             query += "WITH n, p "
             params["pins"] = pins
         else:
             query += "MATCH (p:Meta {key:pinKey}) "
+        if label == "Source":
+            # A rename can move the URL without assigning either type. Keep
+            # existing pins addressable by references and SessionDeleted
+            # after eviction, without allocating metadata for defaults.
+            query += "SET p.sourceUrl = n.url, p.sourceCanonicalUrl = n.canonicalUrl "
         return self._exec_skos_cypher(
             self.g, query
             + "SET n.kindConceptId = coalesce(p.kind, n.kindConceptId), "
@@ -9744,6 +9787,13 @@ _SERVER_MANAGED_PROPS_BY_LABEL: dict[str, frozenset] = {
 _SOURCE_IDENTITY_PROPS: frozenset = frozenset({
     "url", "canonicalUrl", "urlAliases",
 })
+
+
+def _source_revision_props(props: dict) -> dict:
+    """Keep URL-only revisions coherent on live writes and in older journals."""
+    if "url" in props and "canonicalUrl" not in props:
+        return {**props, "canonicalUrl": normalize_source_url(props["url"])}
+    return props
 
 
 def filter_source_props(props: dict) -> tuple[dict, list[str]]:

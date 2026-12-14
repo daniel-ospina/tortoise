@@ -256,6 +256,7 @@ from .projection.entities import (  # #3998: the declared :Source surface
     # the narrative onto the anchor §9.1(b) calls prose-free.
     _SERVER_MANAGED_PROPS_BY_LABEL,
     _SOURCE_NODE_PROP_NAMES,
+    _source_revision_props,
     filter_source_props,
     label_set_publishable,
     publishable_payload,
@@ -64540,7 +64541,7 @@ class TortoiseSDK:
                     #     overwrites the typed Vectorf32 the upsert created
                     #     (`properties(n)` returns a vector as a plain list;
                     #     re-applying it would demote it and break the vector leg).
-                    label_props = props
+                    label_props = _source_revision_props(props) if label == "Source" else props
                     _mut_kind_keys = {
                         "Object": ("objectKind", "object_kind"),
                         "Subject": ("subjectKind", "subject_kind"),
@@ -64579,9 +64580,13 @@ class TortoiseSDK:
                     # #4649: OR-SET — primary identity key first, then the label's
                     # secondary key(s) only if the primary matched nothing.
                     for match_prop in id_keys:
+                        # Capture the matched Source itself. Looking its ID up by
+                        # the new URL could select a different Source.
+                        by_url = label == "Source" and match_prop == "url"
                         res = proj.g.query(
                             f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $props "
-                            "RETURN [k IN $keys | properties(n)[k]] AS vals",
+                            "RETURN [k IN $keys | properties(n)[k]] AS vals"
+                            + (", n.id" if by_url else ""),
                             params={"id": id_val, "props": label_props, "keys": keys},
                         )
                         # No match => [] for THIS form. Do NOT add `count(n)`: beside
@@ -64623,10 +64628,9 @@ class TortoiseSDK:
                     # against a value this label never carried — marking nothing
                     # (#15768 review P2, measured: a `:Source` url re-key beside a
                     # same-valued `:Event` landed on both and marked neither).
-                    _landed.append((
-                        label, match_prop,
-                        props[match_prop]
-                        if isinstance(props.get(match_prop), str) else id_val))
+                    landed_key = (props[match_prop]
+                                  if isinstance(props.get(match_prop), str) else id_val)
+                    _landed.append((label, match_prop, landed_key))
                     vals = list(res.result_set[0][0])
                     if len(vals) != len(keys):
                         # Impossible by construction — `[k IN $keys | ...]` is
@@ -64637,31 +64641,13 @@ class TortoiseSDK:
                             "state arity mismatch for %s %r: %d keys vs %d values "
                             "— journalling the shorter of the two",
                             label, id_val, len(keys), len(vals))
-                    # ⛔ #15735 review (P0) — the RECORD must carry the node's
-                    # CANONICAL id, not the spelling the caller used. This loop
-                    # tries the primary key first and the label's SECONDARY keys
-                    # only on a miss, so a `:Source` addressed by its `url`
-                    # matches on `url` while the row is filed under its `id` — and
-                    # the record's patch then matches `(id = <url> OR node_key =
-                    # <url>)`, i.e. ZERO rows, and nothing checks the rowcount, so
-                    # the record kept the OLD value for ever while the graph and
-                    # `rebuild_all` held the new one (measured against a real
-                    # Postgres: `affected 0`). `_delete_entity` was given this
-                    # same pre-read in this branch; the update door is its twin.
+                    # #15735: the record is keyed by canonical ID even when
+                    # the caller addressed the Source by its previous URL.
                     _journal_id = id_val
-                    if match_prop != id_keys[0]:
-                        # The node was addressed by a SECONDARY key, so the
-                        # record's coordinate has to be re-read from the node —
-                        # and the value to read it BY is the one the match column
-                        # holds NOW: a patch that MOVED that column (the URL
-                        # rename, the headline mutation of #15735) leaves the
-                        # caller's spelling matching nothing.
-                        # ⛔ NOT `post_write_id`: that is the value the WRITE left
-                        # on the match column (the new url), and journaling it
-                        # files the record under a url while the node -- and every
-                        # other record for it -- is keyed on its canonical `id`.
-                        # `coalesce(n.id, n.<match_prop>)` keeps a pre-#15735
-                        # id-less node addressable by the spelling it does carry.
+                    source_id = res.result_set[0][1] if by_url else None
+                    if source_id:
+                        _journal_id = source_id
+                    elif match_prop != id_keys[0] and not by_url:
                         _new_key = props.get(match_prop)
                         _probe = (_new_key if isinstance(_new_key, str) and _new_key
                                   else id_val)
@@ -64699,10 +64685,8 @@ class TortoiseSDK:
                         self._ensure_type_schemes_seeded()
                     proj._sync_entity_kind_concept_edges(
                         label,
-                        match_prop,
-                        label_props[match_prop]
-                        if isinstance(label_props.get(match_prop), str)
-                        else id_val,
+                        "id" if source_id else match_prop,
+                        source_id or landed_key,
                         supplied=props,
                         kind_concept_id=(
                             _np_kcid

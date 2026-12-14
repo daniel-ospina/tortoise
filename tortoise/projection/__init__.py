@@ -26220,6 +26220,7 @@ class FalkorProjection(
             # cannot retire them.
             from .entities import (  # local: #2662 cycle
                 _SERVER_MANAGED_PROPS_BY_LABEL,
+                _source_revision_props,
                 filter_source_props,
             )
 
@@ -26235,6 +26236,7 @@ class FalkorProjection(
                 # the bytes are already in the journal on any deployment that
                 # ran one. Denied keys are DROPPED and WARNED, never silently.
                 state, _denied = filter_source_props(state)
+                state = _source_revision_props(state)
             # The SERVER-MANAGED keys are dropped on EVERY label the table names
             # (#3998 review round 5 for `:Source`; #10389 review P2 for the
             # `:Event` half, whose deny set is `_EVENT_SERVER_MANAGED_PROPS`).
@@ -26246,18 +26248,8 @@ class FalkorProjection(
             # deleted raw on every rebuild. That is the silent loss this
             # issue exists to prevent, on the one path whose comment already
             # says a live-writer fix cannot retire the bytes.
-            # NOTE: `_SOURCE_IDENTITY_PROPS` is NOT dropped here. (This NOTE
-            # used to continue "although `entities._SOURCE_IDENTITY_PROPS`'
-            # docstring says it is" — #5196 removed that claim from the
-            # docstring, so the NOTE was citing text that no longer exists. It
-            # is corrected rather than left pointing at a vanished claim.)
-            # Making
-            # the code match that comment would change what an
-            # `EntityMutated` replay does with `url`/`canonicalUrl`/
-            # `urlAliases`, and `test_5026_b1_aboutdocument_replay_key_is_url_
-            # never_title` (a main-side pin) is exactly about the url replay
-            # key — so the change is deferred until it can be run against the
-            # docker lane rather than guessed at.
+            # URL edits are replayable identity changes, including when
+            # older writers recorded only the raw URL.
             _managed = _SERVER_MANAGED_PROPS_BY_LABEL.get(label)
             if _managed:
                 _sm = sorted(k for k in state if k in _managed)
@@ -26338,16 +26330,24 @@ class FalkorProjection(
             # live producer performed. #3998's :Source filter above feeds this
             # SAME loop — the two fixes are orthogonal, not alternatives.
             matched = 0
-            matched_prop = prop
+            targets = [(prop, rid)]
             for match_prop in (prop, *secondary_entity_id_props(label)):
+                # Older journals address Sources by their former URL. Once
+                # SET lands, only the IDs from this match reliably identify
+                # the renamed Sources. Aggregate so a reply cap loses none.
+                by_url = label == "Source" and match_prop == "url"
                 r = self.g.query(
                     f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $s "
-                    "RETURN count(n)",
+                    "RETURN count(n)" + (", collect(n.id)" if by_url else ""),
                     params={"id": rid, "s": state},
                 )
                 matched = (r.result_set[0][0] or 0) if r.result_set else 0
                 if matched:
-                    matched_prop = match_prop
+                    targets = [(match_prop, rid)]
+                    if by_url:
+                        targets = [("id", sid) for sid in r.result_set[0][1] if sid]
+                        if not targets and state.get("url", rid):
+                            targets = [("url", state.get("url", rid))]
                     break
             if not matched:
                 _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
@@ -26358,22 +26358,23 @@ class FalkorProjection(
                     if label == "Source"
                     else None
                 )
-                self._sync_entity_kind_concept_edges(
-                    label,
-                    matched_prop,
-                    rid,
-                    supplied=ev["state"], inferred=ev.get("_skos_inferred"),
-                    kind_concept_id=(
-                        _mut_kcid
-                        if isinstance(_mut_kcid, str) and _mut_kcid.strip()
-                        else None
-                    ),
-                    genre_concept_id=(
-                        _mut_gcid
-                        if isinstance(_mut_gcid, str) and _mut_gcid.strip()
-                        else None
-                    ),
-                )
+                for matched_prop, matched_id in targets:
+                    self._sync_entity_kind_concept_edges(
+                        label,
+                        matched_prop,
+                        matched_id,
+                        supplied=ev["state"], inferred=ev.get("_skos_inferred"),
+                        kind_concept_id=(
+                            _mut_kcid
+                            if isinstance(_mut_kcid, str) and _mut_kcid.strip()
+                            else None
+                        ),
+                        genre_concept_id=(
+                            _mut_gcid
+                            if isinstance(_mut_gcid, str) and _mut_gcid.strip()
+                            else None
+                        ),
+                    )
             return matched or 0
 
         if op != "delete":

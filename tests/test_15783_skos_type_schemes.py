@@ -2352,12 +2352,25 @@ def test_deduplicated_graph_only_points_keep_type_assignments_on_rebuild(tmp_pat
         assert types() == after
 
 
+def _evict_sources(proj: FalkorProjection, urls: list[str]) -> None:
+    """Drop only the cache copies and confirm every requested Source was present."""
+    from tortoise.projection import _replay_write_scope
+
+    with _replay_write_scope():
+        removed = proj.g.query(
+            "MATCH (s:Source) WHERE s.url IN $urls DETACH DELETE s RETURN count(s)",
+            params={"urls": urls},
+        )
+    assert removed.result_set == [[len(urls)]]
+
+
 def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> None:
     """#16191 — replay keeps the last explicit assignment until the id is deleted."""
     from contextlib import closing
     from copy import deepcopy
 
     from tortoise.projection import InMemoryProjection, fold
+    from tortoise.source_identity import deterministic_source_id
 
     goal = _cid("core:pointTypes", "core:goal")
     statement = _cid("core:pointTypes", "core:statement")
@@ -2369,14 +2382,51 @@ def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> 
         return {"type": "PointAdded", "point": {"id": key, "content": key, **props}}
 
     document = resolve_kind_concept_id("document", table="source")
-    assert document
+    transcript = resolve_kind_concept_id("transcript", table="document")
+    assert document and transcript and transcript != brief
+    issue = _cid("core:sourceTypes", "core:github_issue")
+    review = _cid("core:eventTypes", "core:review")
+    connector = "https://example.test/connector"
+    corpus = "https://example.test/corpus"
+    retired = "https://example.test/original"
+    former = "https://example.test/old"
+    current = "https://example.test/new"
+    derived_id = deterministic_source_id(former)
+    report = "report.md"
+    moved_report = "moved-report.md"
+    extraction = "https://example.test/extraction"
+    variant = "https://example.test/variant?utm_source=first"
+    evicted_sources = ["doc_abc", connector, corpus, current, extraction, variant, "session:one"]
     old = [
         point(key, pointKind="goal", kindConceptId=goal)
         for key in ("keep", "merged", "cold", "deleted", "bare", "id_only")
     ]
     old += [
+        {"type": "DocumentCreated", "id": "doc_abc", "title": "Decision",
+         "document_kind": "transcript", "genreConceptId": brief},
+        {"type": "SourceCreated", "url": connector, "sourceKind": "document",
+         "kindConceptId": issue},
+        {"type": "SourceCreated", "id": "src_corpus", "url": retired,
+         "sourceKind": "document", "kindConceptId": issue, "genreConceptId": brief},
+        {"type": "EntityMutated", "op": "revise", "label": "Source", "id": "src_corpus",
+         "state": {"url": corpus, "canonicalUrl": corpus}},
+        # Unlike src_corpus, this Source's old URL still computes its immutable ID.
+        {"type": "SourceCreated", "url": former, "sourceKind": "document",
+         "kindConceptId": issue, "genreConceptId": brief},
+        {"type": "EntityMutated", "op": "revise", "label": "Source", "id": derived_id,
+         "state": {"url": current, "canonicalUrl": current}},
+        {"type": "SourceCreated", "url": report, "sourceKind": "document",
+         "kindConceptId": issue, "genreConceptId": brief},
+        {"type": "EntityMutated", "op": "revise", "label": "Source",
+         "id": deterministic_source_id(report),
+         "state": {"url": moved_report, "canonicalUrl": moved_report}},
+        {"type": "SourceCreated", "id": "src_extract", "url": extraction, "sourceKind": "document",
+         "kindConceptId": issue, "genreConceptId": brief},
+        {"type": "SourceCreated", "id": "src_variant", "url": variant, "sourceKind": "document",
+         "kindConceptId": issue, "genreConceptId": brief},
         {"type": "SourceCreated", "id": "src_opaque", "url": "session:one",
-         "sourceKind": "document", "documentKind": "brief", "genreConceptId": brief},
+         "sourceKind": "document", "documentKind": "brief",
+         "kindConceptId": issue, "genreConceptId": brief},
         {"type": "EntityKindSet", "entityLabel": "Point", "entityId": "merged",
          "kindConceptId": goal},
         {"type": "PointRevised", "id": "deleted", "kindConceptId": goal},
@@ -2434,7 +2484,18 @@ def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> 
     ] + [
         point("bare"),
         point("id_only", kindConceptId=statement),
-        point("keep", pointKind="custom:unknown"),
+        # These references supply no Source assignments. Even the explicit
+        # review classification belongs to the Event alone.
+        {"type": "EventRecorded", "id": "e_abc", "eventKind": "decision",
+         "kindConceptId": review,
+         "objectType": "Document", "object": "doc_abc", "sourceUrl": connector},
+        {"type": "EventRecorded", "id": "e_retired", "eventKind": "decision", "sourceUrl": retired},
+        {"type": "EventRecorded", "id": "e_former", "eventKind": "decision", "sourceUrl": former},
+        # A Document reference uses its literal id, even if it was once another Source's URL.
+        {"type": "EventRecorded", "id": "e_report", "eventKind": "decision",
+         "objectType": "Document", "object": report},
+        {"type": "DocumentCreated", "id": "doc_child", "title": "Child", "source_url": corpus},
+        point("keep", pointKind="custom:unknown", extractedFrom=extraction),
         {"type": "EntityMutated", "op": "revise", "label": "Source", "id": "src_keep",
          "state": {"title": "v2", "kindConceptId": None, "genreConceptId": " ",
                    "documentKind": "unregistered"}},
@@ -2442,8 +2503,15 @@ def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> 
          "sourceKind": "document", "documentKind": "planDoc"},
         {"type": "PointRevised", "id": "revised", "pointKind": "observation"},
         {"type": "PointRevised", "id": "replaced", "pointKind": "observation"},
+        # Restore by id, revise just the genre, then restore through a URL variant.
+        {"type": "EventRecorded", "id": "e_id", "eventKind": "decision",
+         "objectType": "Document", "object": "src_variant"},
+        {"type": "EntityKindSet", "entityLabel": "Source", "entityId": "src_variant",
+         "genreConceptId": plan},
     ]
-    events = old + deletes + new
+    again = {"type": "EventRecorded", "id": "e_url", "eventKind": "decision",
+             "sourceUrl": "https://example.test/variant?utm_source=again"}
+    events = old + deletes + new + [again]
     log = EventLog(str(tmp_path / "events.jsonl"))
     for event in events:
         log.append(event)
@@ -2465,22 +2533,55 @@ def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> 
                 "RETURN n.id, n.pointKind ORDER BY n.id"
             ).result_set == [["bare", None], ["id_only", None]]
             assert proj.g.ro_query(
-                "MATCH (s:Source {url:'session:one'})-[:HAS_GENRE]->(c:Concept) "
-                "RETURN s.genreConceptId, c.id"
-            ).result_set == [[plan, plan]]
-            assert proj.g.ro_query(
                 "MATCH (s:Source {id:'src_keep'})-[:HAS_KIND]->(c:Concept), "
                 "(s)-[:HAS_GENRE]->(d:Concept) "
                 "RETURN s.title, s.kindConceptId, c.id, s.genreConceptId, d.id"
             ).result_set == [["v2", document, document, brief, brief]]
 
+            assert proj.g.ro_query(
+                "MATCH (e:Event {eventId:'e_abc'})-[:HAS_KIND]->(c:Concept) "
+                "RETURN e.kindConceptId, c.id"
+            ).result_set == [[review, review]]
+            assert proj.g.ro_query(
+                "MATCH (s:Source)-[:references]->(:Event {eventId:'e_url'}) "
+                "RETURN s.id, s.url"
+            ).result_set == [["src_variant", variant]]
+            assert proj.g.ro_query(
+                "MATCH (:Event {eventId:'e_report'})-[:produces]->(s:Source) "
+                "OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+                "OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                "RETURN s.id, s.url, s.kindConceptId, k.id, s.genreConceptId, g.id"
+            ).result_set == [[report, report, document, document, transcript, transcript]]
+            assert proj.g.ro_query(
+                "MATCH (s:Source)-[:references]->(:Event {eventId:'e_former'}) "
+                "RETURN s.id, s.url, s.canonicalUrl"
+            ).result_set == [[derived_id, current, current]]
+            assert proj.g.ro_query(
+                "MATCH (s:Source) WHERE s.url IN $urls "
+                "OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+                "OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                "RETURN s.id, s.kindConceptId, k.id, s.genreConceptId, g.id ORDER BY s.url",
+                params={"urls": [*evicted_sources, retired, former, again["sourceUrl"]]},
+            ).result_set == [
+                ["doc_abc", document, document, brief, brief],
+                [deterministic_source_id(connector), issue, issue, None, None],
+                ["src_corpus", issue, issue, brief, brief],
+                ["src_extract", issue, issue, brief, brief],
+                [derived_id, issue, issue, brief, brief],
+                [deterministic_source_id(retired), document, document, None, None],
+                ["src_variant", issue, issue, plan, plan],
+                ["src_opaque", document, document, plan, plan],
+            ]
+
         for event in old:
             proj.apply(deepcopy(event))
         # Drop the cache copies only. The keeper has no deletion record.
         proj.g.query("MATCH (n:Point) WHERE n.id IN ['keep', 'cold', 'deleted'] DETACH DELETE n")
-        proj.g.query("MATCH (s:Source {url:'session:one'}) DETACH DELETE s")
+        _evict_sources(proj, [*evicted_sources, moved_report])
         for event in deletes + new:
             proj.apply(deepcopy(event))
+        _evict_sources(proj, [variant])
+        proj.apply(deepcopy(again))
         check_types()
         proj.rebuild(log, confirm_destructive=True)
         check_types()
@@ -2503,3 +2604,73 @@ def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> 
         assert {key: row.get("kindConceptId") for key, row in points.items()} == {
             key: cid for key, cid, _ in expected
         }
+
+
+def test_source_renames_keep_types_with_the_original_id(tmp_path: Path) -> None:
+    """A reused address starts independently, including after eviction and replay."""
+    from contextlib import closing
+
+    from tortoise.source_identity import deterministic_source_id
+
+    issue = _cid("core:sourceTypes", "core:github_issue")
+    brief = resolve_kind_concept_id("brief", table="document")
+    document = resolve_kind_concept_id("document", table="source")
+    assert brief and document and document != issue
+    journal = tmp_path / "journal"
+    journal.mkdir()
+    log_path = str(journal / "events.jsonl")
+    log = EventLog(log_path)
+    cases = []
+    for mode in ("sdk", "by_url", "by_id"):
+        key = f"src_{mode}"
+        old = f"https://example.test/old-{mode}"
+        current = f"https://example.test/new-{mode}"
+        url = current + "?utm_source=first"
+        cases.append((mode, key, old, current, url))
+        log.append({"type": "SourceCreated", "id": key, "url": old, "sourceKind": "document",
+                    "kindConceptId": issue, "genreConceptId": brief})
+        if mode != "sdk":
+            # Older journals name a Source by URL or omit the derived field.
+            state = {"url": url}
+            if mode == "by_url":
+                state["canonicalUrl"] = current
+            log.append({"type": "EntityMutated", "label": "Source", "op": "revise",
+                        "id": old if mode == "by_url" else key, "state": state})
+
+    with closing(TortoiseSDK(str(tmp_path / "rename.db"), event_log_path=log_path,
+                             _skip_embed_warmup=True)) as sdk:
+        proj = sdk._get_proj()
+        proj.rebuild(log, confirm_destructive=True)
+        _, _, before, _, after = cases[0]
+        assert sdk.update_knowledge(before, url=after)["url"] == after
+        assert proj.g.ro_query(
+            "MATCH (s:Source) WHERE s.id IN $ids "
+            "RETURN s.id, s.url, s.canonicalUrl ORDER BY s.id",
+            params={"ids": [case[1] for case in cases]},
+        ).result_set == sorted([key, url, current] for _, key, _, current, url in cases)
+
+        def check_links():
+            for mode, key, old, current, url in cases:
+                assert proj.g.ro_query(
+                    "MATCH (s:Source)-[:references]->(e:Event) WHERE e.eventId IN $events "
+                    "OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+                    "OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                    "RETURN e.eventId, s.id, s.url, s.canonicalUrl, "
+                    "s.kindConceptId, k.id, s.genreConceptId, g.id ORDER BY e.eventId",
+                    params={"events": [mode + "_new", mode + "_old"]},
+                ).result_set == [
+                    [mode + "_new", key, url, current, issue, issue, brief, brief],
+                    [mode + "_old", deterministic_source_id(old), old, old,
+                     document, document, None, None],
+                ]
+
+        _evict_sources(proj, [case[4] for case in cases])
+        for mode, _, old, current, _ in cases:
+            for suffix, ref in (("_old", old), ("_new", current)):
+                sdk._apply_and_journal(proj, {"type": "EventRecorded", "id": mode + suffix,
+                                              "eventKind": "decision", "sourceUrl": ref})
+        check_links()
+        proj.rebuild(log, confirm_destructive=True)
+        check_links()
+        proj.rebuild_all(str(journal), confirm_destructive=True)
+        check_links()
