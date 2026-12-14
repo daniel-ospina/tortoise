@@ -243,8 +243,6 @@ ontology:
     scheme: core:objectTypes
     schemeRole: kind
     prefLabel: Workflow
-    altLabels:
-    - product-strategy:workflow
     definition: A reusable procedural sequence (core kind; chain step 4)
     scopeNote: Core procedural sequence kind customized with product-strategy prompt disambiguation (chain
       step 4).
