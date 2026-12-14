@@ -646,6 +646,57 @@ class TestScoping:
         assert "tortoise_manage_sources" not in str(faulted_current), (
             "the error envelope must not carry the setup advice either")
 
+        # ⛔ …and the same fault IN THE RETAINED BRANCH of the reader (#16206
+        # review B): when retained rows exist, the current Objects are read as
+        # identities (`RETURN o.id, (...) AS is_open`) instead of through the
+        # aggregate shortcut. Seed overlapping history so THIS read is the one
+        # that fails, and prove the mixed answer before and after.
+        monkeypatch.setattr(proj, "_ro_query", real_ro_query)
+        repo = "acme/current-identity-fault"
+        _legacy_observation(
+            sdk, repo, 101,
+            content=f"[{repo}] Issue 101\n\nRetained open login crash.",
+            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(
+            sdk, repo, 102,
+            content=f"[{repo}] Issue 102\n\nRetained open stylesheet overflow.",
+            created_at="2025-01-01T00:00:00.000000+00:00")
+        _import_issues(sdk, repo, [
+            gh_issue(101, state="closed", title="Old issue 101", repo=repo,
+                     closed_at="2026-12-01T00:00:00Z")])
+        assert _live_observation_rows(sdk, repo) == 2, (
+            "precondition: the retained rows must be present so the helper "
+            "takes the per-identity current-object read, not the aggregate")
+        assert _repo_stats(sdk, repo) == {
+            "repo": repo, "prior_issues": 2, "open": 1}, (
+            "precondition: two retained open issues beside a matching current "
+            "closed copy are 2 prior / 1 open")
+
+        monkeypatch.setattr(proj, "_ro_query", failing_current)
+        with pytest.raises(RuntimeError):
+            sdk._issue_insight(title="anything", repo=repo)
+
+        bound_error = ms.tortoise_issue_insight(title="anything", repo=repo)
+        assert bound_error.get("error"), (
+            "a failed CURRENT-IDENTITY read beside retained rows must surface "
+            f"as an error, not a partial or empty answer: {bound_error!r}")
+        assert "repo_not_indexed" not in bound_error
+        assert "no_prior_knowledge" not in bound_error
+        assert "has_prior" not in bound_error
+        assert "repo_stats" not in bound_error
+        assert "data_points" not in bound_error
+        assert "truncated" not in bound_error
+        assert "insight" not in bound_error
+        assert "tortoise_manage_sources" not in str(bound_error), (
+            "the error envelope must not carry setup advice")
+        assert "prior_issues" not in str(bound_error), (
+            "the error envelope must not carry partial issue counts")
+
+        monkeypatch.setattr(proj, "_ro_query", real_ro_query)
+        assert _repo_stats(sdk, repo) == {
+            "repo": repo, "prior_issues": 2, "open": 1}, (
+            "restoring the current read must return the original mixed answer")
+
 
 # ── #16172 — the pre-#1714 importer's observation Points ARE prior issues ────
 #
@@ -983,6 +1034,24 @@ class TestRetainedImportsArePriorIssues:
                 url="https://github.com/acme/bool-door/issues/1"),
             "acme/zero-door": dict(
                 number=0, url="https://github.com/acme/zero-door/issues/0"),
+            # ⛔ RETAINED github_number values reach Python's validator without
+            # a Cypher pre-filter (the Object id path has one; this population
+            # does not). Each row carries its CORRESPONDING issue URL, so only
+            # the canonical-number rule can reject it (#16206 review B).
+            "acme/pad-door": dict(
+                number="007",
+                url="https://github.com/acme/pad-door/issues/007"),
+            "acme/sign-door": dict(
+                number="+7",
+                url="https://github.com/acme/sign-door/issues/+7"),
+            "acme/trailing-door": dict(
+                number="7a",
+                url="https://github.com/acme/trailing-door/issues/7a"),
+            # Arabic-Indic seven: `str.isdigit()` accepts it and `int("\u0667")`
+            # aliases to 7, so only the ASCII-decimal rule rejects it.
+            "acme/non-ascii-door": dict(
+                number="\u0667",
+                url="https://github.com/acme/non-ascii-door/issues/\u0667"),
         }
         for repo, row in doors.items():
             _legacy_observation(sdk, repo, created_at="2025-01-01T00:00:00.000000+00:00", **row)
@@ -992,13 +1061,78 @@ class TestRetainedImportsArePriorIssues:
                 sdk._issue_insight(title="anything at all", repo=repo)
 
         # …and it refuses even when VALID issues stand beside the bad row: a
-        # partially readable repository is not a smaller population.
+        # partially readable repository is not a smaller population. Invalid
+        # historical numbers beside a genuine issue take the SAME unavailable
+        # path — they are never folded into the genuine issue or skipped.
+        for repo, bad in (
+            ("acme/pad-beside", dict(
+                number="007",
+                url="https://github.com/acme/pad-beside/issues/007")),
+            ("acme/non-ascii-beside", dict(
+                number="\u0667",
+                url="https://github.com/acme/non-ascii-beside/issues/\u0667")),
+            # A naive `int()` would map BOTH "007" and "\u0667" onto 7; with the
+            # genuine issue's own URL stored on the bad row, that alias would
+            # fold it into issue 7 instead of taking the unavailable path.
+            ("acme/fold-padded", dict(
+                number="007",
+                url="https://github.com/acme/fold-padded/issues/7")),
+            ("acme/fold-non-ascii", dict(
+                number="\u0667",
+                url="https://github.com/acme/fold-non-ascii/issues/7")),
+        ):
+            _legacy_observation(sdk, repo, 7,
+                                content=f"[{repo}] Issue 7\n\nGenuine open issue.",
+                                created_at="2025-01-01T00:00:00.000000+00:00")
+            _legacy_observation(sdk, repo,
+                                content=f"[{repo}] Bad retained number.",
+                                created_at="2025-01-01T00:00:00.000000+00:00", **bad)
+            assert _live_observation_rows(sdk, repo) == 2, (
+                "precondition: the genuine issue and the invalid row are both "
+                "live rows")
+            with pytest.raises(RuntimeError):
+                sdk._issue_insight(title="anything at all", repo=repo)
+
         _legacy_observation(sdk, "acme/mixed-door", 1, created_at="2025-01-01T00:00:00.000000+00:00")
         _legacy_observation(sdk, "acme/mixed-door", 2,
                             url="https://github.com/acme/mixed-door/issues/999",
                             created_at="2025-01-01T00:00:00.000000+00:00")
         with pytest.raises(RuntimeError):
             sdk._issue_insight(title="anything at all", repo="acme/mixed-door")
+
+        # Legal controls: a canonical positive ASCII decimal — however large — is
+        # a valid identity and must not be converted to a Python int (>4300
+        # digits raises) or rejected. The ordinary string and int spellings also
+        # succeed.
+        huge = "9" * 4600
+        _legacy_observation(sdk, "acme/oversized", huge,
+                            content="[acme/oversized] Issue with a 4600-digit number",
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/ordinary-string", "101",
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/ordinary-int", 102,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        assert _repo_stats(sdk, "acme/oversized") == {
+            "repo": "acme/oversized", "prior_issues": 1, "open": 1}
+        assert _repo_stats(sdk, "acme/ordinary-string") == {
+            "repo": "acme/ordinary-string", "prior_issues": 1, "open": 1}
+        assert _repo_stats(sdk, "acme/ordinary-int") == {
+            "repo": "acme/ordinary-int", "prior_issues": 1, "open": 1}
+
+        # …and the oversized suffix is also safe in the RETAINED-BRANCH
+        # current-identity read (the other call site of the Python validator):
+        # one retained row beside a current Object whose id carries the same
+        # 4600-digit suffix.
+        mixed = "acme/oversized-mixed"
+        _legacy_observation(sdk, mixed, 1,
+                            content="[acme/oversized-mixed] Issue 1\n\nRetained.",
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _object_with_id(sdk, mixed, 2, f"github-issue-{mixed}-{huge}",
+                        name=f"{mixed}#huge", state="open")
+        assert _repo_stats(sdk, mixed) == {
+            "repo": mixed, "prior_issues": 2, "open": 2}, (
+            "the retained-branch current-identity read must accept a canonical "
+            "4600-digit suffix without converting it to int")
 
         import tortoise.mcp_server as ms
         monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
@@ -1008,6 +1142,10 @@ class TestRetainedImportsArePriorIssues:
             "an attributable-but-inconsistent import must surface as an error, "
             f"never as setup advice: {result!r}")
         assert "repo_not_indexed" not in result
+        assert "no_prior_knowledge" not in result
+        assert "repo_stats" not in result
+        assert "data_points" not in result
+        assert "tortoise_manage_sources" not in str(result)
 
     def test_a_case_only_url_difference_is_the_same_repository(self, sdk):
         """GitHub's owner and repository names are case-insensitive.
