@@ -4167,6 +4167,57 @@ def _normalize_point_baseline(props: Mapping[str, Any]) -> dict[str, Any]:
     return remainder
 
 
+_POINT_ADDRESSES = ("source_turn_id", "span_start", "span_end")
+
+
+def _point_address(value: Any) -> Any:
+    """Recover integer evidence addresses from TEXT, preserving opaque ids."""
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 19:
+        number = int(value)
+        # Graph integers are signed 64-bit. Do not turn an opaque id into
+        # an unwritable value or collapse a zero-padded identifier.
+        if number < 2**63 and str(number) == value:
+            return number
+    return value
+
+
+# #9202: a numeric epoch names an instant, the same digits supplied as a
+# string do not. Preserve the original numeric type beside a TEXT window
+# column (including bool as in validity._names_an_instant). Rows without
+# that evidence remain text.
+_POINT_BOUNDS = {"valid_from": "validFrom", "valid_to": "validTo", "expired_at": "expiredAt"}
+
+
+def _point_bound(value: Any, original: Any) -> Any:
+    """Restore the input type only when the authoritative column agrees."""
+    if isinstance(original, bool) and value == str(original).lower():
+        return original
+    if type(original) in (int, float) and isinstance(value, str):
+        from decimal import Decimal, InvalidOperation
+
+        try:
+            if Decimal(value) == Decimal(str(original)):
+                return original
+        except InvalidOperation:
+            pass
+    return value
+
+
+def _merged_props(table: str, base: str, columns: Mapping, tail: Mapping) -> str:
+    """Replacing or clearing a window field also replaces its old type evidence."""
+    if table != "point":
+        return base
+    stale = [prop for column, prop in _POINT_BOUNDS.items() if column in columns and prop not in tail]
+    # PointInvalidated/Superseded and PointRevised spell these differently.
+    for name in ("validFromPrecision", "validToPrecision"):
+        if name in tail:
+            stale.append(snake(name))
+        elif snake(name) in tail:
+            stale.append(name)
+    # PostgreSQL binds subtraction more tightly than JSONB concatenation.
+    return f"({base})" + "".join(f" - '{key}'" for key in stale) if stale else base
+
+
 def _split_properties(
     table: str,
     props: Mapping[str, Any],
@@ -4267,6 +4318,11 @@ def _split_properties(
             continue
         else:
             tail[prop] = value
+    if table == "point":
+        for column, name in _POINT_BOUNDS.items():
+            number = col_values.get(column)
+            if isinstance(number, int) or (isinstance(number, float) and math.isfinite(number)):
+                tail[name] = number
     return col_values, tail
 
 
@@ -4709,7 +4765,8 @@ def _upsert_statement(
     # live and replay would then disagree on the very property the record exists to
     # reproduce. The union lives in the writer (`projection.entities`), which sees
     # the stored array; this layer stores what it was given.
-    updates += f"props = {node.table}.props || EXCLUDED.props"
+    merged = _merged_props(node.table, f"{node.table}.props || EXCLUDED.props", col_values, tail)
+    updates += f"props = {merged}"
     sql = (
         f"INSERT INTO public.{node.table} ({', '.join(map(_node_column_sql, columns))}) "
         f"VALUES ({placeholders}) "
@@ -4751,8 +4808,10 @@ def _patch_statement(
         sets.append(f"{_node_column_sql(column)} = %s")
         params.append(_jsonb_or_scalar(column, value))
         param_columns.append(column)
+    merged = _merged_props(node.table, "props || %s::jsonb" if tail else "props", col_values, tail)
+    if merged != "props":
+        sets.append(f"props = {merged}")
     if tail:
-        sets.append("props = props || %s::jsonb")
         params.append(json.dumps(tail))
         param_columns.append("props")
     if not sets:

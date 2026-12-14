@@ -205,6 +205,180 @@ def test_s9_the_record_answers_with_the_cache_destroyed(tenant):
                                sort_keys=True))
 
 
+@pytest.fixture
+def eviction_sdk(tenant, monkeypatch):
+    fly = tomllib.loads((Path(__file__).parents[1] / "fly.toml").read_text())["env"]
+    for key in ("TORTOISE_RESIDENCY", "TORTOISE_RECORD_TEXT_LEG",
+                "TORTOISE_GRAPH_FULLTEXT_INDEX", "TORTOISE_PROJECTION_EVICTION_ARMED"):
+        monkeypatch.setenv(key, fly[key])
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _record_app_dsn())
+    with closing(_sdk(tenant)) as sdk:
+        sdk._bind_record_tenant(*tenant)
+        yield sdk
+
+
+def _evict_batch(sdk, tenant, events, keys, mutate=None, before=None):
+    from types import SimpleNamespace
+
+    from tortoise.projection_eviction import _open_record_probe, make_room
+    from tortoise.read_ledger import LedgerFold, StockRow
+    from tortoise.record_projection import replay
+
+    with closing(pytest.importorskip("psycopg2").connect(_record_app_dsn())) as conn:
+        replay([{"ts": "2026-12-13T00:00:00Z", **e} for e in events], conn,
+               org_id=tenant[0], graph_id=tenant[1])
+        conn.commit()
+
+    if before:
+        before()
+    proj = sdk._get_proj()
+    fold = LedgerFold()
+    for label, key in keys:
+        fold.rows[(None, label, key)] = StockRow(label=label, key=key)
+
+    def measure():
+        rows = proj.g.ro_query("MATCH (n) WHERE NOT n:Meta RETURN count(n)").result_set
+        return SimpleNamespace(ok=True, total_mb=rows[0][0])
+
+    probe, close = _open_record_probe(*tenant)
+    try:
+        assert probe is not None
+
+        def verify():
+            probe.verify()
+            if mutate:
+                mutate()
+
+        return make_room(proj, target_mb=0.5, measure=measure, record_probe=probe.read,
+                         before_delete=verify, folded=fold, dry_run=False)
+    finally:
+        close()
+
+
+def test_event_eviction_requires_one_consistent_identity(eviction_sdk, tenant, monkeypatch):
+    from tortoise import projection
+
+    graph = eviction_sdk._get_proj().g
+    graph._query("CREATE (:Event {id:'legacy'}), (:Event {id:'same',eventId:'same'}), "
+                 "(:Event {id:'winner',eventId:'other',name:'unrelated',eventKind:'meeting'}), "
+                 "(:Event {id:'changed',eventId:'changed'}), "
+                 "(:Event {id:'duplicate'}), (:Event:Subject {id:'duplicate',eventId:'foreign'}), "
+                 "(:Event {id:'late'}), (:Event {id:'empty'})")
+
+    def race():
+        graph._query("MATCH (e:Event {id:'changed'}) SET e.eventId='renamed'")
+        graph._query("CREATE (:Event {id:'other-late', eventId:'late'})")
+
+    keys = ["legacy", "same", "winner", "changed", "duplicate", "late", "empty"]
+    events = [dict(type="EventRecorded", id=k, eventKind="meeting",
+                   subject=("windlass " if k in {"winner", "empty"} else "anchor ") + k)
+              for k in keys]
+    events[-1]["name"] = ""
+    report = _evict_batch(eviction_sdk, tenant, events, [("Event", k) for k in keys], race)
+    kept = graph.ro_query("MATCH (e:Event) RETURN e.id, e.eventId").result_set
+    assert (report.removed, {tuple(row) for row in kept}) == (3, {
+        ("winner", "other"), ("changed", "renamed"), ("duplicate", None),
+        ("duplicate", "foreign"), ("late", None), ("other-late", "late")})
+
+    def search(kind=None):
+        hits = eviction_sdk.search_knowledge("windlass", entity_type="event", kind=kind)
+        assert all(row.get("status") == "live" for row in hits), hits
+        return sorted((row["id"], row["content"], row.get("residency")) for row in hits)
+
+    expected = [("empty", "", "faulted-in"), ("winner", "windlass winner", "faulted-in")]
+    assert search() == expected
+    # Hybrid search also nominates the resident meeting by kind. It must
+    # keep its own eventId and text, never stand in for the record winner.
+    assert search("meeting") == sorted([*expected, ("other", "unrelated", None)])
+    assert not search("decision")
+
+    dispatch = projection._dispatch_decided
+
+    def timeout(graph, verb, statement, *args, **kwargs):
+        if "n:Event" in statement and "n.eventKind" in statement and "$ids" in statement:
+            raise TimeoutError("resident Event lookup unavailable")
+        return dispatch(graph, verb, statement, *args, **kwargs)
+
+    monkeypatch.setattr(projection, "_dispatch_decided", timeout)
+    for kind in ("meeting", None):
+        status = {}
+        assert not eviction_sdk._tortoise_fts_query(
+            "windlass", entity_type="event", kind=kind, _lexical_only=True, read_status_out=status)
+        assert status["status"] == "degraded"
+
+
+def test_keyword_evidence_and_current_answer_survive_eviction(eviction_sdk, tenant):
+    graph = eviction_sdk._get_proj().g
+    query = "what production database do we use for the billing ledger now?"
+    evidence = dict(quote="keelhaul anchor", source_turn_id=0, span_start=0, span_end=15)
+    points = [dict(id="current", content="billing ledger database", validFrom="2024-01-01"),
+              dict(id="future", content=query, validFrom="2099-01-01"),
+              dict(id="past", content=query, validTo="2023-06-01"),
+              dict(id="evidence", content="maritime policy", **evidence),
+              dict(id="withdrawn", content="capstan", validFrom="2024-01-01"),
+              dict(id="numeric", content="capstan", validTo=4070908800),
+              dict(id="text", content="capstan", validTo="4070908800")]
+    points = [dict(pointKind="claim", status="live", **p) for p in points]
+    sources = [dict(id="manual", url="https://example.org/manual", documentKind="research"),
+               dict(id="guide", url="https://example.org/guide"),
+               dict(id="https://example.org/same", url="https://example.org/same")]
+    sources = [dict(sourceKind="conversation", title="keelhaul " + s["id"],
+                    _searchText="keelhaul operations", **s) for s in sources]
+    graph._query("UNWIND $rows AS row CREATE (n:Point) SET n = row", {"rows": points})
+    graph._query("UNWIND $rows AS row CREATE (n:Source) SET n = row", {"rows": sources})
+    # A revision to the same digits as text must discard the old numeric
+    # type even when another property is merged into the same row.
+    events = [dict(type="PointAdded", id=p["id"],
+                   point=dict(p, validTo=4070908800) if p["id"] == "text" else p) for p in points]
+    events.append(dict(type="PointRevised", id="text", validTo="4070908800", validFromPrecision="day"))
+    events.append(dict(type="PointInvalidated", id="withdrawn", corrected_by="numeric",
+                       valid_to=None, valid_to_precision="unknown"))
+    graph._query("MATCH (n:Point {id:'withdrawn'}) SET n.outdated=true, n.validToPrecision='unknown'")
+    events += [dict(type="DocumentCreated" if "documentKind" in s else "SourceCreated", **s)
+               for s in sources]
+    keys = [("Point", p["id"]) for p in points[1:]] + [("Source", s["id"]) for s in sources]
+    search = eviction_sdk.search_knowledge
+
+    def check_windows(residency=None):
+        hits = search("keelhaul")
+        assert [(r["id"], r.get("residency")) for r in hits] == [("evidence", residency)]
+        assert {k: hits[0].get(k) for k in evidence} == evidence
+        history = {h["id"]: h for h in search("capstan", scope="all")}
+        assert history["withdrawn"].get("residency") == residency
+        assert history["withdrawn"]["end_state"] == "unknown"
+        assert history["withdrawn"]["valid_to_precision"] == "unknown"
+        assert history["numeric"]["end_state"] == "known"
+        assert history["text"]["end_state"] == "unknown"
+        assert search("what capstan do we use now?", limit=1)[0]["id"] == "numeric"
+
+    def check_resident():
+        check_windows()
+        assert [row["id"] for row in search(query, limit=1)] == ["current"]
+        for family in ("source", "document"):
+            hits = search("keelhaul", entity_type=family)
+            assert {(h["id"], h["content"], h.get("residency")) for h in hits} == {
+                (s["url"], s["title"], None)
+                for s in sources if ("documentKind" in s) == (family == "document")}
+
+    report = _evict_batch(eviction_sdk, tenant, events, keys, before=check_resident)
+    assert report.removed == len(keys), report
+    check_windows("faulted-in")
+    with closing(pytest.importorskip("psycopg2").connect(_record_app_dsn())) as conn:
+        refill = [rs.read_point(conn, org_id=tenant[0], graph_id=tenant[1], point_id=pid)
+                  for pid in ("withdrawn", "evidence")]
+    graph._query("UNWIND $rows AS row CREATE (n:Point) SET n = row", {"rows": refill})
+    check_windows()
+    assert [row["id"] for row in search(query, limit=1)] == ["current"]
+    dated = {r["id"]: r for r in search(query)}
+    assert dated["past"]["valid_to"] == "2023-06-01"
+    assert dated["future"]["valid_from"] == "2099-01-01"
+    for family in ("source", "document"):
+        hits = search("keelhaul", entity_type=family)
+        assert {(h["id"], h["content"], h["point_kind"], h.get("residency")) for h in hits} == {
+            (s["url"], s["title"], s.get("documentKind", s["sourceKind"]), "faulted-in")
+            for s in sources if ("documentKind" in s) == (family == "document")}
+
+
 def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
     """#15546 — exercise the deployed switches through ranking and hydration."""
     import asyncio

@@ -1026,11 +1026,20 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
         quoted = _quote_identifier(key_prop_for(item.label))
         # Reject ambiguous keys before probing. Filtering out multi-label
         # nodes in WHERE would hide a duplicate beside a single-label node.
-        projection = _UNIQUE_NODE + "RETURN id(n), size(labels(n))" if strict else "RETURN id(n) LIMIT 1"
+        match = f"n.{quoted} = $key"
+        projection = "RETURN id(n) LIMIT 1"
+        if strict:
+            projection = _UNIQUE_NODE
+            if candidate.population == "Event":
+                # A legacy meeting can share its id with another Event.
+                # Count all claimants before testing the sole survivor.
+                match = f"({match} OR n.eventId = $key)"
+                projection += "WHERE n.id = $key AND coalesce(n.eventId, n.id) = $key "
+            projection += "RETURN id(n), size(labels(n))"
         try:
             result = _graph_query(
                 graph,
-                f"MATCH (n:{label}) WHERE n.{quoted} = $key {projection}",
+                f"MATCH (n:{label}) WHERE {match} {projection}",
                 {"key": candidate.key},
             )
         except Exception:
@@ -1416,7 +1425,8 @@ def _open_record_probe(org_id: str, graph_id: str, deadline: float | None = None
         # A miss holds one key. An error can abort the lock transaction and
         # must invalidate the whole pending batch, including earlier successes.
         props = read_node(conn, org_id=org_id, graph_id=graph_id, label=label, key=key)
-        return props is not None and props.get(key_prop_for(label)) == key
+        return (props is not None and props.get(key_prop_for(label)) == key
+                and (label != "Event" or props.get("eventId") in (None, key)))
 
     return _RecordProbe(probe, verify), close
 

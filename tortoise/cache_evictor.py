@@ -734,8 +734,18 @@ def _delete_nodes(
         # together so no mutation precedes the last probe in the transaction.
         labels = sorted({c.population for c in rows})
         params["labels"] = labels
+        # #15734 unified new Event writes on id. An old or concurrently
+        # changed eventId must not license deletion under a different key.
+        # Keep the survivor read independent of this eligibility condition.
+        if "Event" in labels:
+            selection += "AND (r.label <> 'Event' OR coalesce(n.eventId, n.id) = r.key) "
+
+        def peer_match(label: str) -> str:
+            match = f"peer.{quote} = r.key"
+            return f"({match} OR peer.eventId = r.key)" if label == "Event" else match
+
         branches = " UNION ALL ".join(
-            f"WITH r MATCH (peer:{_key_property(label)}) WHERE peer.{quote} = r.key "
+            f"WITH r MATCH (peer:{_key_property(label)}) WHERE {peer_match(label)} "
             f"AND r.label = $labels[{i}] RETURN peer"
             for i, label in enumerate(labels)
         )

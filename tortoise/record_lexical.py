@@ -479,8 +479,9 @@ def _resolve_scope(carried: tuple[str, str] | None = None):
     return _one_resolver(carried)
 
 
-# A Point can enter the same ranked pool through any leg. Share the small
-# search projection, including typed session tags, without loading vectors.
+# Keep the winning row alongside its search key. Event and Source search
+# keys can differ from node_key (#15734/5), so looking up a URL as an id
+# can silently return a different row. Never fetch a vector for hydration.
 _POINT_FIELDS = {
     "content": "t.content",
     "pointKind": "t.point_kind",
@@ -492,8 +493,44 @@ _POINT_FIELDS = {
     "claimClass": "t.props->'claimClass'",
     "sessionId": "t.props->'sessionId'",
     "session_id": "t.props->'session_id'",
+    "quote": "t.quote",
+    "source_turn_id": "t.source_turn_id",
+    "span_start": "t.span_start",
+    "span_end": "t.span_end",
+    "validFrom": "t.valid_from",
+    "validTo": "t.valid_to",
+    "expiredAt": "t.expired_at",
+    "_start": "t.props->'validFrom'",
+    "_end": "t.props->'validTo'",
+    "_expiry": "t.props->'expiredAt'",
+    # Invalidation/supersession patches use snake case. An explicit null
+    # clears an earlier marker, so test membership before extracting text.
+    "validFromPrecision": "CASE WHEN t.props ? 'valid_from_precision' THEN t.props->>'valid_from_precision' "
+                          "ELSE t.props->>'validFromPrecision' END",
+    "validToPrecision": "CASE WHEN t.props ? 'valid_to_precision' THEN t.props->>'valid_to_precision' "
+                        "ELSE t.props->>'validToPrecision' END",
 }
-_POINT_COLUMNS = ", ".join(_POINT_FIELDS.values())
+_HIT_FIELDS = {
+    "point": _POINT_FIELDS,
+    "event": {"name": "t.name", "subject": "t.subject", "eventKind": "t.event_kind",
+              "status": "t.props->>'status'", "supersededBy": "t.props->>'supersededBy'"},
+    "source": {"title": "t.title", "sourceKind": "t.source_kind"},
+    "document": {"title": "t.title", "documentKind": "t.document_kind",
+                 "topics": "t.topics", "summary": "t.summary", "sessionId": "t.session_id",
+                 "eventId": "t.event_id", "sourcePath": "t.source_path"},
+}
+
+
+def _hit_properties(entity_type: str, values: Sequence) -> dict:
+    fields = dict(zip(_HIT_FIELDS[entity_type], values, strict=True))
+    if entity_type == "point":
+        from .record_projection import _POINT_ADDRESSES, _point_address, _point_bound
+
+        for field in _POINT_ADDRESSES:
+            fields[field] = _point_address(fields[field])
+        for prop, key in (("validFrom", "_start"), ("validTo", "_end"), ("expiredAt", "_expiry")):
+            fields[prop] = _point_bound(fields[prop], fields.pop(key))
+    return fields
 
 
 def _search_rows(cur: Any, sql: str, params: tuple) -> list:
@@ -506,8 +543,8 @@ def _search_rows(cur: Any, sql: str, params: tuple) -> list:
             f"the record's search statement failed ({type(e).__name__})") from e
 
 
-def _read_point_props(ids: list[str], *, carried: tuple[str, str] | None,
-                      timeout_ms: int) -> dict[str, dict]:
+def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str] | None,
+                    timeout_ms: int) -> dict[str, dict]:
     """Read the bounded set of cold candidates absent from the text response."""
     from .record_projection import scope_connection
     from .record_serve import open_record
@@ -516,24 +553,30 @@ def _read_point_props(ids: list[str], *, carried: tuple[str, str] | None,
     # Resolve on the request thread. A worker has no ambient tenant.
     scope = _resolve_scope(carried)
     if scope is None:
-        raise RecordTextDeclined("No tenant for Point lookup")
+        raise RecordTextDeclined("No tenant for candidate lookup")
+    table, key, _, _, partition = LABEL_SERVED[entity_type]
+    if entity_type == "point":
+        key = "t.node_key"  # use the indexed primary key for the Point batch
+    fields = _HIT_FIELDS[entity_type]
+    predicate = f" AND {partition}" if partition else ""
 
     def fetch() -> dict[str, dict]:
         with contextlib.closing(open_record(statement_timeout_ms=timeout_ms)) as conn:
             cur = scope_connection(conn, scope.org_id)
             rows = _search_rows(
                 cur,
-                f"SELECT t.node_key, {_POINT_COLUMNS} FROM public.point AS t "
-                "WHERE t.org_id = %s AND t.graph_id = %s AND t.node_key = ANY(%s)",
+                f"SELECT DISTINCT ON ({key}) {key}, {', '.join(fields.values())} "
+                f"FROM public.{table} AS t WHERE t.org_id = %s AND t.graph_id = %s "
+                f"AND {key} = ANY(%s){predicate} ORDER BY {key}, t.node_key",
                 (scope.org_id, scope.graph_id, ids))
-            return {row[0]: dict(zip(_POINT_FIELDS, row[1:], strict=True)) for row in rows}
+            return {row[0]: _hit_properties(entity_type, row[1:]) for row in rows}
 
     # The statement timeout starts after connection setup. Bound the entire
     # read so a late connection cannot hold up an already available page.
     pending: dict = {}
     with _leg_executor(1, pending) as pool:
         future = pool.submit(fetch)
-        pending[future] = "point_content"
+        pending[future] = f"{entity_type}_content"
         return future.result(timeout=timeout_ms / 1000)
 
 
@@ -547,7 +590,7 @@ def text_statement(
     key_params: Sequence[Any] = (),
     excluded_statuses: tuple | None = None,
     point_kinds: Sequence[str] | None = None,
-    include_point_props: bool = False,
+    include_hit_props: bool = False,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
 ) -> tuple[str, tuple[Any, ...]] | None:
@@ -668,7 +711,10 @@ def text_statement(
     elif created:
         tail.append(f"coalesce({created}, '') DESC")
     tail.append(f"coalesce({key_column}, '') DESC")
-    detail = f", {_POINT_COLUMNS}" if include_point_props and entity_type == "point" else ""
+    if entity_type in ("source", "document", "event"):
+        tail.append("t.node_key")
+    fields = _HIT_FIELDS.get(entity_type) if include_hit_props else None
+    detail = f", {', '.join(fields.values())}" if fields else ""
     sql = (
         f"SELECT {key_column} AS key, {score} AS score{detail} "
         f"FROM public.{table} AS t "
@@ -697,7 +743,7 @@ def text_search(
     record_dsn: str | None = None,
     excluded_statuses: tuple | None = None,
     point_kinds: Sequence[str] | None = None,
-    point_props: dict[str, dict] | None = None,
+    hit_props: dict[str, dict] | None = None,
     timeout_ms: int | None = None,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
@@ -782,7 +828,7 @@ def text_search(
                                   where=where, key_params=key_params,
                                   excluded_statuses=excluded_statuses,
                                   point_kinds=point_kinds,
-                                  include_point_props=point_props is not None,
+                                  include_hit_props=hit_props is not None,
                                   keep_numeric=keep_numeric,
                                   expansion_terms=expansion_terms)
         if statement is None:  # unreachable — LABEL_SERVED was checked above
@@ -800,8 +846,9 @@ def text_search(
             continue
         if key is None:
             continue
-        if point_props is not None and entity_type == "point":
-            point_props[str(key)] = dict(zip(_POINT_FIELDS, row[2:], strict=True))
+        if hit_props is not None and entity_type in _HIT_FIELDS:
+            # The first occurrence is the highest ranked for this search key.
+            hit_props.setdefault(str(key), _hit_properties(entity_type, row[2:]))
         out.append((str(key), float(score or 0.0)))
     return out
 
@@ -814,7 +861,7 @@ def searcher(
     carried: tuple[str, str] | None = None,
     timeout_ms: int | None = None,
     point_kinds: Sequence[str] | None = None,
-    point_props: dict[str, dict] | None = None,
+    hit_props: dict[str, dict] | None = None,
 ) -> TextSearcher | None:
     """A lexical searcher bound to this request's tenant, or ``None`` when unarmed.
 
@@ -852,7 +899,7 @@ def searcher(
             record_dsn=record_dsn,
             excluded_statuses=excluded_statuses,
             point_kinds=point_kinds,
-            point_props=point_props,
+            hit_props=hit_props,
             timeout_ms=timeout_ms,
             keep_numeric=keep_numeric,
             expansion_terms=expansion_terms,
