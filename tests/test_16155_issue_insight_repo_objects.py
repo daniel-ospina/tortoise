@@ -805,6 +805,25 @@ class TestRetainedImportsArePriorIssues:
         assert _repo_stats(sdk, "acme/legacy") == {
             "repo": "acme/legacy", "prior_issues": 3, "open": 3}
 
+        # The identity branch's lifecycle answer must honour the legacy WORD for a
+        # position-less current row too — not only a folded position (the one
+        # `open_clause` is shared by both reads, so the two can never drift).
+        from tortoise import github_map
+        proj = sdk._get_proj()
+        stale = github_map.issue_to_object(
+            gh_issue(109, title="Old closed issue", repo="acme/legacy"),
+            "acme/legacy")
+        stale["status"] = "completed"      # pre-S0 shape: word only, no position
+        proj.apply(stale)
+        assert proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-109'}) "
+            "RETURN o.pipelineSlot").result_set[0][0] is None, (
+            "precondition: a legacy row carries NO position")
+        assert _repo_stats(sdk, "acme/legacy") == {
+            "repo": "acme/legacy", "prior_issues": 4, "open": 3}, (
+            "a position-less current row with the legacy CLOSED word counts as "
+            "prior and NOT open on the union branch")
+
     def test_retained_imports_do_not_bleed_across_repositories_or_graphs(
             self, sdk, tmp_path):
         """Identity is (graph, repository, number) — never the number alone.
@@ -880,6 +899,18 @@ class TestRetainedImportsArePriorIssues:
                 number="not-a-number",
                 content="[acme/number-door] Issue with no usable number"),
             "acme/state-door": dict(number=108, state="merged"),
+            # ⛔ `int()` is LOSSY: a float, a bool or a zero would mint an
+            # identity from a number that is not one, and count the row whenever
+            # the URL happened to name the truncated integer. The URL is spelled
+            # to match the truncated value, so only a strict identity rejects it.
+            "acme/float-door": dict(
+                number=7.5,
+                url="https://github.com/acme/float-door/issues/7"),
+            "acme/bool-door": dict(
+                number=True,
+                url="https://github.com/acme/bool-door/issues/1"),
+            "acme/zero-door": dict(
+                number=0, url="https://github.com/acme/zero-door/issues/0"),
         }
         for repo, row in doors.items():
             _legacy_observation(sdk, repo, created_at="2025-01-01T00:00:00.000000+00:00", **row)
@@ -887,6 +918,15 @@ class TestRetainedImportsArePriorIssues:
         for repo in doors:
             with pytest.raises(RuntimeError):
                 sdk._issue_insight(title="anything at all", repo=repo)
+
+        # …and it refuses even when VALID issues stand beside the bad row: a
+        # partially readable repository is not a smaller population.
+        _legacy_observation(sdk, "acme/mixed-door", 1, created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/mixed-door", 2,
+                            url="https://github.com/acme/mixed-door/issues/999",
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        with pytest.raises(RuntimeError):
+            sdk._issue_insight(title="anything at all", repo="acme/mixed-door")
 
         import tortoise.mcp_server as ms
         monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
@@ -896,6 +936,31 @@ class TestRetainedImportsArePriorIssues:
             "an attributable-but-inconsistent import must surface as an error, "
             f"never as setup advice: {result!r}")
         assert "repo_not_indexed" not in result
+
+    def test_a_case_only_url_difference_is_the_same_repository(self, sdk):
+        """GitHub's owner and repository names are case-insensitive.
+
+        A retained row whose URL differs from the caller's key only in case names
+        the SAME repository, issue number and path — it must be recognised (and a
+        `/pull/` URL in another case excluded), never turned into a repository-wide
+        refusal. Only case is relaxed: the host, the `/issues/`-vs-`/pull/` path and
+        the number stay exact.
+        """
+        _legacy_observation(
+            sdk, "Ex-Org/Lake", 101,
+            url="https://github.com/ex-org/lake/issues/101",
+            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(
+            sdk, "Ex-Org/Lake", 102,
+            url="https://github.com/EX-ORG/LAKE/pull/102",
+            content="[Ex-Org/Lake] Issue 102\n\nA pull request, in another case.",
+            created_at="2025-01-01T00:00:00.000000+00:00")
+        assert _live_observation_rows(sdk, "Ex-Org/Lake") == 2
+
+        assert _repo_stats(sdk, "Ex-Org/Lake") == {
+            "repo": "Ex-Org/Lake", "prior_issues": 1, "open": 1}, (
+            "a case-only URL difference is the same repository's issue; the "
+            "case-variant /pull/ row is excluded as a pull request")
 
     def test_the_union_is_order_independent(self, sdk):
         """Two revisions of one issue, inserted in OPPOSITE orders, read the same.
@@ -1201,3 +1266,34 @@ class TestRetainedImportsArePriorIssues:
         assert _repo_stats(sdk, "acme/agreeing-tie") == {
             "repo": "acme/agreeing-tie", "prior_issues": 1, "open": 1}, (
             "a tie with agreeing states resolves to one issue in that state")
+
+        # ⛔ The import clock is compared as an INSTANT, never as a string.
+        # 1. An unusable stamp must not sort above a valid one and decide the
+        #    state: with more than one revision the order is undecidable.
+        _legacy_observation(sdk, "acme/bad-stamp", 40, created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/bad-stamp", 40, state=LEGACY_STATE_CLOSED,
+                            content="[acme/bad-stamp] Issue 40\n\nResolved.",
+                            created_at="unknown")
+        assert _live_observation_rows(sdk, "acme/bad-stamp") == 2
+        with pytest.raises(RuntimeError):
+            sdk._issue_insight(title="anything at all", repo="acme/bad-stamp")
+
+        # 2. Two spellings of ONE instant at different offsets are a TIE, so
+        #    disagreeing states stay irreconcilable instead of one "winning".
+        _legacy_observation(sdk, "acme/offset-tie", 41,
+                            content="[acme/offset-tie] Issue 41\n\nStill open.",
+                            created_at="2025-01-01T03:00:00.000000+02:00")
+        _legacy_observation(sdk, "acme/offset-tie", 41, state=LEGACY_STATE_CLOSED,
+                            content="[acme/offset-tie] Issue 41\n\nResolved.",
+                            created_at="2025-01-01T01:00:00.000000+00:00")
+        assert _live_observation_rows(sdk, "acme/offset-tie") == 2
+        with pytest.raises(RuntimeError):
+            sdk._issue_insight(title="anything at all", repo="acme/offset-tie")
+
+        # 3. A SINGLE revision needs no order, so an unstamped one is still its
+        #    own best evidence.
+        _legacy_observation(sdk, "acme/unstamped", 42, created_at="unknown")
+        assert _repo_stats(sdk, "acme/unstamped") == {
+            "repo": "acme/unstamped", "prior_issues": 1, "open": 1}, (
+            "one revision needs no ordering — an unusable stamp is not by itself "
+            "an ambiguity")

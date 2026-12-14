@@ -51904,18 +51904,49 @@ class TortoiseSDK:
             if name.startswith(object_params["prefix"])
             and name[len(object_params["prefix"]):].isdecimal()
         }
-        #: (issue number -> [(import time, state), …]) for the rows that ARE this
-        #: repository's issues. Several entries per number are EDITS.
-        retained_revisions: dict[int, list[tuple[str, str]]] = {}
+        #: The retained population's own import clock, parsed. A legacy row's
+        #: ``createdAt`` is the ONLY clock it holds, so it must be compared as an
+        #: INSTANT, never as a string: a malformed stamp sorts above every valid
+        #: one and would decide the state, and two spellings of the same instant
+        #: at different offsets would not tie.
+        def _import_instant(stamp: Any) -> Any:
+            from datetime import datetime  # local: the module imports only UTC
+
+            text = str(stamp or "").strip()
+            if not text:
+                return None
+            try:
+                parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            return parsed
+
+        #: (issue number -> [(import instant, state), …]) for the rows that ARE
+        #: this repository's issues. Several entries per number are EDITS.
+        retained_revisions: dict[int, list[tuple[Any, str]]] = {}
         unattributable = 0
         for row in retained:
             number = row[0] if len(row) > 0 else None
             url = str(row[1] or "") if len(row) > 1 else ""
             state = str(row[2] or "") if len(row) > 2 else ""
-            imported_at = str(row[3] or "") if len(row) > 3 else ""
-            try:
-                issue_number = int(number)
-            except (TypeError, ValueError):
+            imported_at = row[3] if len(row) > 3 else None
+            # ⛔ The identity is a POSITIVE INTEGER, taken as written. `int()` is
+            # lossy: `int(7.5) == 7`, `int(True) == 1`, `int(0) == 0` — each would
+            # mint an identity from a number that is not a GitHub issue number,
+            # and count the row whenever the URL happened to name the truncated
+            # integer. A decimal string is still accepted (a props door may store
+            # one), and its VALUE is what the URL must then spell.
+            if isinstance(number, bool):
+                issue_number = None
+            elif isinstance(number, int):
+                issue_number = number if number > 0 else None
+            elif isinstance(number, str) and number.isdecimal():
+                issue_number = int(number) if int(number) > 0 else None
+            else:
+                issue_number = None
+            if issue_number is None:
                 unattributable += 1
                 continue
             if issue_number in current_numbers:
@@ -51923,22 +51954,38 @@ class TortoiseSDK:
             # A PR is identified POSITIVELY (the issues feed embeds pull
             # requests, and the old importer stored them under their own URL) —
             # it is not an issue, and it is not an unattributable row either.
-            if url == f"https://github.com/{key}/pull/{issue_number}":
+            # The comparison is CASE-INSENSITIVE: GitHub's owner and repository
+            # names are (and so is the host NAME — DNS is), so a URL that differs
+            # only in case names the SAME repository, issue number and path.
+            # Nothing else is relaxed: a different host, repository, number or the
+            # `/pull/` path can never match the `/issues/` form.
+            if url.casefold() == f"https://github.com/{key}/pull/{issue_number}".casefold():
                 continue
-            if url != f"https://github.com/{key}/issues/{issue_number}":
+            if url.casefold() != f"https://github.com/{key}/issues/{issue_number}".casefold():
                 unattributable += 1
                 continue
             retained_revisions.setdefault(issue_number, []).append(
-                (imported_at, state))
+                (_import_instant(imported_at), state))
         irreconcilable = 0
         for revisions in retained_revisions.values():
-            latest = max(stamp for stamp, _ in revisions)
-            states = {state for stamp, state in revisions if stamp == latest}
-            state = states.pop() if len(states) == 1 else ""
+            stamps = [instant for instant, _ in revisions]
+            if any(instant is None for instant in stamps):
+                # An unusable import stamp with MORE THAN ONE revision leaves the
+                # order undecidable. A single revision needs no order, so an
+                # unstamped single row is still its own best evidence.
+                if len(revisions) > 1:
+                    irreconcilable += 1
+                    continue
+                state = revisions[0][1]
+            else:
+                latest = max(stamps)
+                states = {state for instant, state in revisions
+                          if instant == latest}
+                state = states.pop() if len(states) == 1 else ""
             if state not in ("open", "closed"):
-                # An unrecorded state word, or a tie at the last import time with
-                # disagreeing states. Import order is the only clock a legacy row
-                # holds, so a tie is genuinely undecidable here.
+                # An unrecorded state word, or a tie at the last import instant
+                # with disagreeing states. Import order is the only clock a
+                # legacy row holds, so a tie is genuinely undecidable here.
                 irreconcilable += 1
                 continue
             prior += 1
