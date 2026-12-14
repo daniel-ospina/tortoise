@@ -7158,7 +7158,11 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # codex and cursor moved here (the `tortoise-interp-guard` block).  Taking
 # either side alone would pin `pi` to a generation main has already passed and
 # leave the shell seams accepting an interpreter they cannot run.
-_EXPECTED_INSTALL_CONTRACT = {"claude": 13, "codex": 5, "cursor": 6,
+# ⚠️ The three shell-seam numbers below were bumped on main by #15973
+# (`294aad4`) without updating this table, which is the pre-existing main red
+# tracked by #15876; they are corrected here because this PR touches the Pi seam
+# and this suite is selected for it.
+_EXPECTED_INSTALL_CONTRACT = {"claude": 14, "codex": 6, "cursor": 7,
                              # #15607: the Antigravity seam's FIRST generation —
                              # both of its scripts carry the same number (the
                              # pair is graded as one contract, like Cursor's).
@@ -7169,7 +7173,7 @@ _EXPECTED_INSTALL_CONTRACT = {"claude": 13, "codex": 5, "cursor": 6,
                              # the old comment would otherwise be accused of
                              # being a LOCAL EDIT it never made.
                              "antigravity": 2,
-                             "pi": 38}
+                             "pi": 40}
 
 
 @pytest.mark.parametrize("harness", sorted(_EXPECTED_INSTALL_CONTRACT))
@@ -7291,7 +7295,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
     artifact, move the generation, update this pair — all three in one commit").
     What is never rewritten is a SHIPPED entry in ``_GENERATION_DIGESTS``.
     """
-    assert hook_install.read_hook_version(_PI_SRC) == 38
+    assert hook_install.read_hook_version(_PI_SRC) == 40
     assert hook_install.count_canonical_markers(_PI_SRC) == 1, (
         "the Pi seam must carry exactly ONE column-0 marker (a second one is a "
         "site marker that would be mistaken for the contract)")
@@ -7473,7 +7477,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    38, "d5cb03bee06f675cadd8d992da2c594e5ab7664e7710b8a69af445ea473d4ca7")
+    40, "b933d5d9f351505b58af928b885a34101b6fc62c874d089c9be80414a5562d9c")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7826,6 +7830,16 @@ _GENERATION_DIGESTS = {
     # restrict-only repo .tortoise-settings.json + vault-first credentials.json
     # + intent="auto" + visibility="marker" display; capture seam bumps in lockstep.
     38: "d5cb03bee06f675cadd8d992da2c594e5ab7664e7710b8a69af445ea473d4ca7",
+    # Generation 39 (#15973, `294aad4`): main's shipped bytes — the marker moved
+    # with the continuity-harness rollout, and this entry freezes that byte set
+    # so the v40 bump below cannot be confused with a re-cut of 39.
+    39: "5ac4cc54817ab315dd0572907a0847ead0780ed025946eff4fb1a37239731d16",
+    # Generation 40 (#14374): the capture spool writer links the old turn log
+    # into an orphan slot BEFORE the atomic replace, so the log is never absent
+    # (#14359/#14374), and the prune + saturation predicate share one per-session
+    # keep witness. Behaviour moved on shipped bytes; the READ half carries the
+    # same generation number.
+    40: "b933d5d9f351505b58af928b885a34101b6fc62c874d089c9be80414a5562d9c",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",
@@ -8078,13 +8092,19 @@ _READ_SEAM_GENERATION_DIGESTS = {
     # Generation 38 (#15816): split-plane inject settings + vault-first creds +
     # intent="auto" + visibility="marker" display.
     38: "0c35dae7763fed0d6bbf99e7884d4e72fa3b4284c8d5d880a3c6174f6f1d4ea1",
+    # Generation 39 (#15973, `294aad4`): main's shipped bytes — frozen here.
+    39: "12745dc48b962924a35360e4653ec45b8420544b678ac3bd3357120102aa4f23",
+    # Generation 40 (#14374): the READ half's behaviour is untouched; only the
+    # marker moves so `contract_version_for('pi')` still grades the pair as one
+    # contract (the capture half is the behavioural change).
+    40: "20479ea3b398db80ca51cc972791c6430407b893c1871db4e449c3ca5776e2f6",
 }
 
 #: The paired pin for the read half, mirroring
 #: ``_PINNED_PI_SEAM_INSTALL_CONTRACT`` above (and pinned to the SAME number,
 #: asserted by the test below: one seam, one contract).
 _PINNED_PI_READ_SEAM_INSTALL_CONTRACT = (
-    38, "0c35dae7763fed0d6bbf99e7884d4e72fa3b4284c8d5d880a3c6174f6f1d4ea1")
+    40, "20479ea3b398db80ca51cc972791c6430407b893c1871db4e449c3ca5776e2f6")
 
 
 def test_a_shipped_pi_seam_byte_change_moves_the_generation():
@@ -9067,29 +9087,29 @@ def test_a_SHIPPED_generation_is_frozen_and_the_bump_is_why():
     # 33 is `main`'s, not this branch's: the markers moved past it and the entry is
     # the digest `main` ships. Both halves are asserted because either one alone is
     # satisfiable by a re-cut that blocks installs.
-    assert hook_install.read_hook_version(_PI_SRC) == 38, (
+    assert hook_install.read_hook_version(_PI_SRC) == 40, (
         "the capture artifact must be a NEW generation, because 34..37 already shipped")
-    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 38, (
+    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 40, (
         "the read seam moved with it")
     # ⛔ THE COMPARISON MUST BE AGAINST THE LIVE GENERATION. Comparing two FROZEN
     # entries (34 vs 36, 35 vs 36) is a pin that cannot see this branch's bytes at
     # all: both operands are historical constants, so no re-cut under the live
     # number can ever red it. Retargeted to 38 when the bump landed (#15816).
     assert [g for g, d in _GENERATION_DIGESTS.items()
-            if d == _GENERATION_DIGESTS[38]] == [38], (
-        "a generation other than 38 carries this branch's digest, so a shipped "
+            if d == _GENERATION_DIGESTS[40]] == [40], (
+        "a generation other than 40 carries this branch's digest, so a shipped "
         "generation has been re-cut: every install made from `main` then grades as a "
         "blocking `modified-artifact` (33 is the case this row was written for)")
     assert [g for g, d in _READ_SEAM_GENERATION_DIGESTS.items()
-            if d == _READ_SEAM_GENERATION_DIGESTS[38]] == [38], (
-        "a READ-seam generation other than 38 carries this branch's digest — the "
+            if d == _READ_SEAM_GENERATION_DIGESTS[40]] == [40], (
+        "a READ-seam generation other than 40 carries this branch's digest — the "
         "same re-cut on the read half, which blocks installs exactly as the write "
         "half does")
-    assert set(_GENERATION_DIGESTS) == set(range(3, 39)), (
+    assert set(_GENERATION_DIGESTS) == set(range(3, 41)), (
         "a shipped WRITE-seam generation is missing from `_GENERATION_DIGESTS` — its "
         "bytes are then unrecorded, so re-cutting that generation is undetectable and "
         f"every install made from `main` grades as modified-artifact: {sorted(_GENERATION_DIGESTS)}")
-    assert set(_READ_SEAM_GENERATION_DIGESTS) == set(range(18, 39)), (
+    assert set(_READ_SEAM_GENERATION_DIGESTS) == set(range(18, 41)), (
         "a shipped READ-seam generation is missing from "
         "`_READ_SEAM_GENERATION_DIGESTS` — same consequence on the read half: "
         f"{sorted(_READ_SEAM_GENERATION_DIGESTS)}")

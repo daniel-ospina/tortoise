@@ -524,48 +524,49 @@ def test_a_REFUSED_write_does_not_quarantine_the_log_it_refuses_to_replace(tmp_p
 
 
 def test_a_FAILED_quarantine_refuses_instead_of_overwriting_the_log(tmp_path, monkeypatch):
-    """#14347 review F4 — `_quarantine_log` returns ``None`` for TWO outcomes.
+    """#14347 review F4 / #14374 — a failed orphan LINK refuses the write.
 
-    "Nothing to keep" and "the rename FAILED" were indistinguishable to the
-    caller, so a failed quarantine fell through to ``_atomic_write`` over the
-    still-present stored log: the turns were DESTROYED while the record said
-    ``retained: True`` (a destruction disclosed as a retention — fail-open). A
-    log that still has bytes after a failed quarantine is the third disposition:
-    REFUSE, entry byte-identical.
+    The old `_quarantine_log` returned ``None`` for TWO outcomes ("nothing to
+    keep" and "the rename FAILED"), and the caller accepted it and overwrote
+    the still-present stored log. Under link-then-replace the first step is
+    ``os.link(log, orphan)``; if that link fails, step 2 must never run: REFUSE,
+    record it as retained, and leave the entry byte-identical and non-terminal.
 
-    MUTATION THAT REDS THIS: accept ``None`` from ``_quarantine_log`` without
-    checking that the log is gone — `written` becomes True and the six stored
-    turns are replaced by one.
+    MUTATION THAT REDS THIS: ignore a failed `_link_log_orphan` (or accept None)
+    -> `written` becomes True and the six stored turns are replaced by one.
     """
     import tortoise.capture_spool as spool_mod
 
     locked = _write_meta(tmp_path, "sess-q")
     stored = [{"role": "user", "content": f"turn-{i}"} for i in range(6)]
     log = _write_turns(tmp_path, "sess-q", stored)
-    real_replace = spool_mod.os.replace
+    meta_before = locked.read_bytes()
+    log_before = log.read_bytes()
+    real_link = spool_mod.os.link
 
-    def refuse_orphan(src, dst, *a, **kw):
-        # Only the quarantine move fails; the tmp -> live-log replace still works,
-        # which is the exact shape that turned the failure into an overwrite.
+    def refuse_orphan_link(src, dst, *a, **kw):
         if str(dst).find(".orphan") >= 0:
             raise OSError(13, "Permission denied", str(dst))
-        return real_replace(src, dst, *a, **kw)
+        return real_link(src, dst, *a, **kw)
 
-    monkeypatch.setattr(spool_mod.os, "replace", refuse_orphan)
+    monkeypatch.setattr(spool_mod.os, "link", refuse_orphan_link)
     _lock(locked)
     try:
         res = write_spool_entry(tmp_path, _snapshot("sess-q", turns=stored[:1]), ROOMY)
     finally:
         _unlock(locked)
-        monkeypatch.setattr(spool_mod.os, "replace", real_replace)
+        monkeypatch.setattr(spool_mod.os, "link", real_link)
 
     assert res["written"] is False
     assert res["discards"][-1]["retained"] is True
-    assert "could not be moved aside" in res["discards"][-1]["detail"]
+    assert "could not be linked aside" in res["discards"][-1]["detail"]
     assert not list(_entries(tmp_path).glob("*.orphan*"))
-    assert len(log.read_text(encoding="utf-8").splitlines()) == len(stored), (
+    assert locked.read_bytes() == meta_before, (
+        "a refused write must leave the meta byte-identical (and non-terminal)")
+    assert "terminal_failure" not in locked.read_text(encoding="utf-8")
+    assert log.read_bytes() == log_before, (
         "a quarantine that failed must never be followed by an overwrite of the "
-        "very log it could not move")
+        "very log it could not link aside")
 
 
 # ── cycle 2 — the seams the THIRD state opens ───────────────────────────────
@@ -1339,3 +1340,198 @@ def test_the_cheap_scan_COUNTS_a_meta_less_log(tmp_path):
     _write_meta(ordinary, "sess-ok", capture_lane="hook")
     _write_turns(ordinary, "sess-ok", TURNS)
     assert _cheap_spool_scan(ordinary) == (1, _entry_bytes(ordinary, "sess-ok"))
+
+
+# ── #14374 — link-then-replace: the log is never absent, and one keep witness ──
+
+
+def test_the_log_is_never_absent_during_a_non_extending_rewrite(tmp_path, monkeypatch):
+    """The log KEEPS its name after the link and BEFORE the atomic replace.
+
+    `write_spool_entry` used to rename the unusable log to `.orphan` first, so a
+    drain could read (meta, no turn log) — the state that means "provably empty"
+    everywhere else — and unlink the entry. Link-then-replace removes the window:
+    `os.link(log, orphan)` runs first (the log still exists) and `os.replace`
+    then swaps the log's name in ONE atomic syscall.
+
+    MUTATION THAT REDS THIS: revert to move-aside-first (`_quarantine_log`,
+    which unlinks/renames the log before the rewrite) -> `log.exists()` is False
+    at the replace (or the observed replace never runs with an orphan present).
+    """
+    import tortoise.capture_spool as spool_mod
+
+    locked = _write_meta(tmp_path, "sess-window")
+    stored = [{"role": "user", "content": f"turn-{i}"} for i in range(6)]
+    log = _write_turns(tmp_path, "sess-window", stored)
+    log_before = log.read_bytes()
+    real_replace = spool_mod.os.replace
+    seen: list[bool] = []
+
+    def observed_replace(src, dst, *a, **kw):
+        if Path(dst) == log:
+            orphans = list(_entries(tmp_path).glob("*.orphan*"))
+            assert log.exists(), "the turn log must exist before the atomic replace"
+            assert log.read_bytes() == log_before, "…holding the old bytes at that moment"
+            assert len(orphans) == 1, "the old bytes must already be reachable as an orphan"
+            assert spool_mod._same_inode(log, orphans[0]), (
+                "the live log and the orphan are hard links to ONE inode")
+            seen.append(True)
+        return real_replace(src, dst, *a, **kw)
+
+    monkeypatch.setattr(spool_mod.os, "replace", observed_replace)
+    _lock(locked)
+    try:
+        res = write_spool_entry(tmp_path, _snapshot("sess-window", turns=stored[:1]), ROOMY)
+    finally:
+        _unlock(locked)
+        monkeypatch.setattr(spool_mod.os, "replace", real_replace)
+
+    assert res["written"] is True
+    assert seen == [True], "the atomic replace of the turn log must have been observed"
+    orphans = list(_entries(tmp_path).glob("*.orphan*"))
+    assert len(orphans) == 1 and orphans[0].read_bytes() == log_before
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_a_readable_meta_with_a_zero_turn_log_is_linked_as_an_orphan(tmp_path):
+    """#14359 shape 1 — a readable meta over a byte-bearing zero-parse log.
+
+    The byte gate lived only on the unusable-meta arm, so a READABLE meta beside
+    a log that holds bytes but parses to zero turns was overwritten silently.
+    Under #14374 the bytes are hard-linked to an orphan first and the log is then
+    replaced atomically; the record names the readable-meta arm honestly.
+
+    MUTATION THAT REDS THIS: gate the orphan link on `unusable` only -> written
+    True with no orphan and the 34 stored bytes are gone.
+    """
+    _write_meta(tmp_path, "sess-rz")
+    log = _log_path(tmp_path, "sess-rz")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    foreign = '{"note": "half-written"}\n[1, 2, 3]\n'
+    log.write_text(foreign, encoding="utf-8")
+    original = log.read_bytes()
+
+    res = write_spool_entry(tmp_path, _snapshot("sess-rz"), ROOMY)
+
+    assert res["written"] is True
+    orphans = list(_entries(tmp_path).glob("*.orphan*"))
+    assert len(orphans) == 1, "the stored bytes must be PRESERVED, not overwritten"
+    assert orphans[0].read_bytes() == original
+    detail = res["discards"][-1]["detail"]
+    assert "QUARANTINED" in detail
+    assert "is readable" in detail
+    assert "could not be read" not in detail, "the meta was readable; the record may not lie"
+    assert len(log.read_text(encoding="utf-8").splitlines()) == len(TURNS)
+
+
+def test_a_deliberate_window_shift_rewrite_keeps_no_orphan(tmp_path):
+    """A MAX_TURNS window shift replaces a complete, parsed log ON PURPOSE.
+
+    The orphan gate is the unusable-content class, not "not extends": copying a
+    whole log per turn of a long session would spend the byte ceiling on litter
+    (measured in #14370: 40 rewrites of a 110 KB log left 4.39 MB of orphans).
+
+    MUTATION THAT REDS THIS: widen the gate to `not extends` -> an orphan appears
+    on an ordinary history rewrite.
+    """
+    t = lambda n: {"role": "user", "content": f"t{n}"}  # noqa: E731
+    write_spool_entry(tmp_path, _snapshot("sess-shift", turns=[t(0), t(1), t(2)]), ROOMY)
+    res = write_spool_entry(
+        tmp_path, _snapshot("sess-shift", turns=[t(1), t(2), t(3), t(4)]), ROOMY)
+    assert res["written"] is True
+    assert not list(_entries(tmp_path).glob("*.orphan*")), (
+        "a deliberate rewrite of a complete parsed log must not litter an orphan")
+
+
+def test_prune_and_the_saturation_predicate_agree_on_the_kept_orphan(tmp_path):
+    """The orphan of the session being written is USAGE, never CREDIT.
+
+    `prune_spool(keep_session_id=S)` refuses to reclaim S's orphan; if the
+    saturation predicate still credited it, the write would be admitted over a
+    ceiling the prune cannot relieve (#14370 P1: six rewrites grew the spool to
+    7372 bytes past a 1674-byte ceiling with six orphans and no record). Both
+    must agree on the same hand-built state.
+
+    MUTATION THAT REDS THIS: credit every orphan in `_saturated_for_metas`
+    regardless of `keep_session_id` -> the predicate answers False where the
+    prune refuses to make room.
+    """
+    entries = _entries(tmp_path)
+    entries.mkdir(parents=True, exist_ok=True)
+    log = _log_path(tmp_path, "sess-own")
+    own = log.with_name(log.name + ".orphan")
+    own.write_bytes(b"o" * 500)
+    bounds = Bounds(max_entries=1000, max_total_bytes=400, max_entry_bytes=1 << 20)
+
+    assert spool_saturated(tmp_path, bounds, keep_session_id="sess-own") is True, (
+        "the kept orphan is counted in total and cannot be credited")
+    assert prune_spool(tmp_path, keep_session_id="sess-own", bounds=bounds) == []
+    assert own.exists(), "the prune keeps the orphan of the session being written"
+
+    # Without the keep witness the same orphan IS reclaimable room, so the
+    # predicate admits and prune is entitled to reap it.
+    assert spool_saturated(tmp_path, bounds) is False
+    out = prune_spool(tmp_path, None, bounds)
+    assert not own.exists(), "an unkept orphan is reaped under the byte ceiling"
+    assert [d["session_id"] for d in out] == [f"orphan:{own.name}"]
+
+
+def test_prune_reaps_another_sessions_orphan_while_keeping_the_written_one(tmp_path):
+    """The keep witness is PER SESSION, not 'keep every orphan'.
+
+    MUTATION THAT REDS THIS: skip ALL orphans in the prune whenever
+    `keep_session_id` is set -> `other` is never reaped.
+    """
+    entries = _entries(tmp_path)
+    entries.mkdir(parents=True, exist_ok=True)
+    own_log = _log_path(tmp_path, "sess-own")
+    other_log = _log_path(tmp_path, "sess-other")
+    own = own_log.with_name(own_log.name + ".orphan")
+    other = other_log.with_name(other_log.name + ".orphan")
+    own.write_bytes(b"o" * 500)
+    other.write_bytes(b"x" * 500)
+    bounds = Bounds(max_entries=1000, max_total_bytes=800, max_entry_bytes=1 << 20)
+
+    out = prune_spool(tmp_path, keep_session_id="sess-own", bounds=bounds)
+
+    assert own.exists(), "the session being written keeps its orphan"
+    assert not other.exists(), "another session's orphan is still evictable"
+    assert [d["session_id"] for d in out] == [f"orphan:{other.name}"]
+
+
+def test_quarantine_log_never_unlinks_a_log_that_landed_after_the_link(tmp_path, monkeypatch):
+    """#14370 P1-2 — the source NAME is unlinked only when it still holds our inode.
+
+    `_quarantine_log` (the corrupt-meta scan path) used to link the old log to an
+    orphan slot and then unlink the SOURCE NAME unconditionally, so a log another
+    writer landed between the link and the unlink was deleted with its bytes
+    nowhere. The unlink is now gated on dev+ino equality with the orphan.
+
+    MUTATION THAT REDS THIS: drop the `_same_inode(log, target)` guard -> the
+    newly landed log is unlinked and its bytes are gone.
+    """
+    import tortoise.capture_spool as spool_mod
+
+    old_log = _write_turns(tmp_path, "sess-race",
+                           [{"role": "user", "content": "old"}])
+    old_bytes = old_log.read_bytes()
+    real_link = spool_mod.os.link
+
+    def racing_link(src, dst, *a, **kw):
+        real_link(src, dst, *a, **kw)
+        if ".orphan" in str(dst):
+            # Another writer lands a NEW log at the source name after our link.
+            tmp = old_log.with_name(old_log.name + ".other")
+            tmp.write_bytes(b'{"role": "user", "content": "NEW"}\n')
+            spool_mod.os.replace(tmp, old_log)
+
+    monkeypatch.setattr(spool_mod.os, "link", racing_link)
+    try:
+        target = spool_mod._quarantine_log(old_log)
+    finally:
+        monkeypatch.setattr(spool_mod.os, "link", real_link)
+
+    assert target is not None
+    assert target.read_bytes() == old_bytes, "the OLD bytes are preserved in the orphan"
+    assert old_log.exists(), "the log another writer landed must NOT be unlinked"
+    assert b"NEW" in old_log.read_bytes()

@@ -6738,6 +6738,7 @@ test("a FAILED quarantine refuses instead of overwriting the log (#14347 F4 twin
   writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
   const stored = Array.from({ length: 6 }, (_, i) => ({ role: "user" as const, content: `turn-${i}` }));
   writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  const metaBefore = readFileSync(metaPath, "utf8");
   chmodSync(metaPath, 0o000);
   chmodSync(join(spool, "entries"), 0o500);
   let res: ReturnType<typeof writeSpoolEntry>;
@@ -6749,7 +6750,7 @@ test("a FAILED quarantine refuses instead of overwriting the log (#14347 F4 twin
   }
   assert.equal(res.written, false);
   assert.equal(res.discards.at(-1)?.retained, true);
-  assert.match(res.discards.at(-1)?.detail ?? "", /could not be moved aside/);
+  assert.match(res.discards.at(-1)?.detail ?? "", /could not be linked aside/);
   assert.equal(
     readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan")).length,
     0,
@@ -6759,6 +6760,8 @@ test("a FAILED quarantine refuses instead of overwriting the log (#14347 F4 twin
     stored.length,
     "a quarantine that failed must never be followed by an overwrite of the log",
   );
+  assert.equal(readFileSync(metaPath, "utf8"), metaBefore, "the meta is byte-identical");
+  assert.doesNotMatch(readFileSync(metaPath, "utf8"), /terminal_failure/);
 });
 
 test("the COUNT ceiling counts retained-unreadable entries (#12483, both ceilings)", () => {
@@ -10678,4 +10681,154 @@ test("#15002: hermeticDeps seals the resolver's home against the developer's box
   assert.notEqual(deps.home, homedir(), "the developer's home must never be the input");
   assert.equal(existsSync(join(deps.home, ".tortoise", "hook-src-dir")), false,
     "a recorded checkout from this box must not be reachable through the fixture");
+});
+
+// ── #14374 — link-then-replace: the log is never absent, and one keep witness ──
+
+test("#14374: the turn log is never absent during a non-extending rewrite", () => {
+  // The log KEEPS its name after the hard link and BEFORE the atomic replace.
+  // The old writer moved it aside first, so a drain could read (meta, no log) —
+  // "provably empty" everywhere else — and unlink the entry. Mirrors the Python
+  // pin `test_the_log_is_never_absent_during_a_non_extending_rewrite`.
+  //
+  // MUTATION THAT REDS THIS: revert to move-aside-first (rename the log before
+  // the rewrite) -> `existsSync(log)` is false at the after-link slot.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const sid = "sess-window";
+  const metaPath = join(dir, `${entryKey(sid)}.meta.json`);
+  const logPath = join(dir, `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+  const stored = Array.from({ length: 6 }, (_, i) => ({
+    role: "user" as const,
+    content: `turn-${i}`,
+  }));
+  const before = stored.map((t) => `${JSON.stringify(t)}\n`).join("");
+  writeFileSync(logPath, before);
+  chmodSync(metaPath, 0o000);
+  let observed = false;
+  let res: ReturnType<typeof writeSpoolEntry>;
+  try {
+    res = writeSpoolEntry(spool, snapshot(sid, stored.slice(0, 1)), undefined, {
+      afterLinkLogOrphan: (orphan, log) => {
+        observed = true;
+        assert.equal(log, logPath);
+        assert.equal(existsSync(log), true, "the log must exist after link and before replace");
+        assert.equal(readFileSync(log, "utf8"), before, "…still holding the old bytes");
+        assert.equal(existsSync(orphan), true, "the old bytes are already reachable as an orphan");
+        const a = statSync(orphan);
+        const b = statSync(log);
+        assert.equal(a.ino, b.ino, "the live log and the orphan are hard links to ONE inode");
+        assert.equal(a.dev, b.dev);
+      },
+    });
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  assert.equal(res.written, true);
+  assert.equal(observed, true, "the link-before-replace seam must have run");
+  const orphans = readdirSync(dir).filter((n) => n.includes(".orphan"));
+  assert.equal(orphans.length, 1);
+  assert.equal(readFileSync(join(dir, orphans[0]!), "utf8"), before);
+  assert.equal(readSpoolTurns(spool, sid).length, 1);
+});
+
+test("#14374: a readable meta over a zero-turn log links the bytes aside, then replaces", () => {
+  // #14359 shape 1: a readable meta beside a byte-bearing log that parses to
+  // zero turns was overwritten silently. The gate now covers the readable-meta
+  // arm too, through the same link-then-replace path.
+  //
+  // MUTATION THAT REDS THIS: gate the orphan link on `unusablePrior` only ->
+  // written true with no orphan and the stored bytes are gone.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const sid = "sess-rz";
+  writeFileSync(join(dir, `${entryKey(sid)}.meta.json`), JSON.stringify({ version: 1, session_id: sid }));
+  const logPath = join(dir, `${entryKey(sid)}.turns.jsonl`);
+  const foreign = '{"note": "half-written"}\n[1, 2, 3]\n';
+  writeFileSync(logPath, foreign);
+
+  const res = writeSpoolEntry(spool, snapshot(sid));
+
+  assert.equal(res.written, true);
+  const orphans = readdirSync(dir).filter((n) => n.includes(".orphan"));
+  assert.equal(orphans.length, 1, "the stored bytes must be PRESERVED, not overwritten");
+  assert.equal(readFileSync(join(dir, orphans[0]!), "utf8"), foreign);
+  const detail = res.discards.at(-1)?.detail ?? "";
+  assert.match(detail, /QUARANTINED/);
+  assert.match(detail, /is readable/);
+  assert.doesNotMatch(detail, /could not be read/, "the meta was readable; the record may not lie");
+  assert.equal(readSpoolTurns(spool, sid).length, 2);
+});
+
+test("#14374: a deliberate window-shift rewrite keeps no orphan", () => {
+  // The gate is the unusable-content class, not "not extends": a MAX_TURNS
+  // window shift replaces a complete, parsed log ON PURPOSE and must not copy a
+  // whole log onto the byte ceiling every turn. Mirrors the Python pin.
+  //
+  // MUTATION THAT REDS THIS: widen the gate to `!extendsLog` -> an orphan
+  // appears on an ordinary history rewrite.
+  const spool = tmpSpool();
+  const t = (n: number) => ({ role: "user" as const, content: `t${n}` });
+  writeSpoolEntry(spool, { ...snapshot("sess-shift"), turns: [t(0), t(1), t(2)] });
+  const res = writeSpoolEntry(spool, { ...snapshot("sess-shift"), turns: [t(1), t(2), t(3), t(4)] });
+  assert.equal(res.written, true);
+  assert.equal(
+    readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan")).length,
+    0,
+    "a deliberate rewrite of a complete parsed log must not litter an orphan",
+  );
+});
+
+test("#14374: prune and spoolSaturated agree on the kept orphan", () => {
+  // The orphan of the session being written is USAGE, never CREDIT: the prune
+  // keeps it, so the predicate must not count it as reclaimable room.
+  //
+  // MUTATION THAT REDS THIS: credit every orphan in `saturatedForMetas`
+  // regardless of `keepSessionId` -> the predicate answers false where the
+  // prune refuses to make room.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const own = join(dir, `${entryKey("sess-own")}.turns.jsonl.orphan`);
+  writeFileSync(own, "o".repeat(500));
+  const bounds = { maxEntries: 1000, maxTotalBytes: 400, maxEntryBytes: 1 << 20 };
+
+  assert.equal(
+    spoolSaturated(spool, bounds, { keepSessionId: "sess-own" }),
+    true,
+    "the kept orphan is counted in total and cannot be credited",
+  );
+  assert.deepEqual(pruneSpool(spool, "sess-own", bounds), []);
+  assert.equal(existsSync(own), true, "the prune keeps the orphan of the session being written");
+
+  assert.equal(spoolSaturated(spool, bounds), false);
+  const out = pruneSpool(spool, undefined, bounds);
+  assert.equal(existsSync(own), false, "an unkept orphan is reaped under the byte ceiling");
+  const name = own.slice(own.lastIndexOf("/") + 1);
+  assert.deepEqual(out.map((d) => d.session_id), [`orphan:${name}`]);
+});
+
+test("#14374: prune reaps another session's orphan while keeping the written one", () => {
+  // The keep witness is PER SESSION, not "keep every orphan".
+  //
+  // MUTATION THAT REDS THIS: skip ALL orphans whenever `keepSessionId` is set
+  // -> `other` is never reaped.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const own = join(dir, `${entryKey("sess-own")}.turns.jsonl.orphan`);
+  const other = join(dir, `${entryKey("sess-other")}.turns.jsonl.orphan`);
+  writeFileSync(own, "o".repeat(500));
+  writeFileSync(other, "x".repeat(500));
+  const bounds = { maxEntries: 1000, maxTotalBytes: 800, maxEntryBytes: 1 << 20 };
+
+  const out = pruneSpool(spool, "sess-own", bounds);
+
+  assert.equal(existsSync(own), true, "the session being written keeps its orphan");
+  assert.equal(existsSync(other), false, "another session's orphan is still evictable");
+  const name = other.slice(other.lastIndexOf("/") + 1);
+  assert.deepEqual(out.map((d) => d.session_id), [`orphan:${name}`]);
 });
