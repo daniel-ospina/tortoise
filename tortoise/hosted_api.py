@@ -1255,6 +1255,8 @@ class _CaptureAttempt:
         self._closed = False
         self._work_done = False
         self._logged = False
+        self._handed_off = False
+        self._pending_log_after_status = False
         self._extraction_task = None
         _capture_register_work(loop, self)
 
@@ -1292,12 +1294,23 @@ class _CaptureAttempt:
         return cfut
 
     def _status_done(self, cfut) -> None:
+        log_after = False
         with self.lock:
             self.status_futures.discard(cfut)
+            if (self._pending_log_after_status
+                    and not self.status_futures):
+                self._pending_log_after_status = False
+                log_after = True
         _capture_unregister_work(self.loop, cfut)
         if not cfut.cancelled():
             with suppress(Exception):
                 cfut.exception()
+        if log_after:
+            with self.lock:
+                attempted = bool(self.state.get("attempted"))
+                finalized = self.finalized or bool(
+                    self.state.get("finalized"))
+            self._log_completion_problem(attempted, finalized)
 
     # ── producer tasks ───────────────────────────────────────────────────
     def bind_task(self, task, *, role: str = "task") -> None:
@@ -1312,6 +1325,7 @@ class _CaptureAttempt:
     def mark_handed_off(self) -> None:
         with self.lock:
             self.producer_open = False
+            self._handed_off = True
         self._maybe_schedule_finalizer()
 
     def finish_inline(self) -> None:
@@ -1385,24 +1399,34 @@ class _CaptureAttempt:
             if not (cancelled or raised):
                 return
             self._logged = True
+        handed_off = self._handed_off
         if cancelled and not finalized:
-            _logger.warning(
-                "capture completion CANCELLED before its terminal record "
-                "(session %s) — shutdown in the middle of an extraction",
-                self.session_id)
+            if handed_off:
+                _logger.warning(
+                    "capture completion CANCELLED before its terminal record "
+                    "(session %s) — shutdown in the middle of an extraction",
+                    self.session_id)
+            else:
+                _logger.warning(
+                    "capture attempt CANCELLED before its terminal record "
+                    "(session %s)", self.session_id)
         elif raised:
             if finalized:
                 _logger.error(
                     "capture completion failed after its terminal record "
                     "landed (session %s)",
                     self.session_id, exc_info=exc)
-            else:
+            elif handed_off:
                 _logger.error(
                     "capture completion failed after its record landed "
                     "(session %s) — the client holds an `accepted` receipt; "
                     "the session's terminal state is the abandoned marker or "
                     "`capture_ok` is unrecorded",
                     self.session_id, exc_info=exc)
+            else:
+                _logger.error(
+                    "capture attempt failed before its terminal record "
+                    "(session %s)", self.session_id, exc_info=exc)
 
     def _submit_finalizer(self, pending_status: set, kind: str,
                           lane: str) -> None:
@@ -1432,13 +1456,17 @@ class _CaptureAttempt:
                 "capture cleanup submit failed (session %s)",
                 self.session_id)
             with self.lock:
-                attempted = bool(self.state.get("attempted"))
-                finalized = self.finalized or bool(
-                    self.state.get("finalized"))
-            self._log_completion_problem(attempted, finalized)
-            with self.lock:
+                self._pending_log_after_status = True
+                pending_left = bool(self.status_futures)
                 self._finalizer_done = True
                 self._work_done = True
+                if not pending_left:
+                    self._pending_log_after_status = False
+                    attempted = bool(self.state.get("attempted"))
+                    finalized = self.finalized or bool(
+                        self.state.get("finalized"))
+            if not pending_left:
+                self._log_completion_problem(attempted, finalized)
             _capture_unregister_work(self.loop, self)
             self._complete_slot_once()
             return

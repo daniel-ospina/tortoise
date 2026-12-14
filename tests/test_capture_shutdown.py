@@ -584,12 +584,13 @@ def test_cancelled_terminal_failure_records_marker_and_permits_retry(
 
 
 def test_fresh_store_only_cancellation_records_reason_and_is_retryable(
-        client, monkeypatch):
+        client, monkeypatch, caplog):
     """Fresh keyless/disabled captures arm abandonment on cancellation."""
     from tests.test_capture_loop_responsiveness import _verdict_async_client
     from tortoise.hosted_api import app
     from tortoise.sdk import _CAPTURE_EXTRACTOR_LANE_DISABLED
 
+    caplog.set_level("WARNING", logger="tortoise.hosted_api")
     monkeypatch.delenv("TORTOISE_SESSION_LLM_MOCK", raising=False)
     for key in (*ha._LLM_PROVIDER_KEYS, "TORTOISE_SESSION_API_KEY"):
         monkeypatch.delenv(key, raising=False)
@@ -709,6 +710,17 @@ def test_fresh_store_only_cancellation_records_reason_and_is_retryable(
             _drain_tails()
     finally:
         ha._update_onboarding_state(TEST_ORG_ID, capture_extract=True)
+    inline_cancel_logs = [
+        r.message for r in caplog.records
+        if r.name == "tortoise.hosted_api"
+        and "CANCELLED before its terminal record" in r.message]
+    assert inline_cancel_logs, [r.message for r in caplog.records]
+    assert all("capture attempt CANCELLED" in msg for msg in inline_cancel_logs), (
+        inline_cancel_logs)
+    assert not any(
+        "shutdown in the middle of an extraction" in msg
+        or "holds an `accepted` receipt" in msg
+        for msg in inline_cancel_logs), inline_cancel_logs
 
 
 def test_store_only_recapture_cancellation_never_degrades_prior(
@@ -1187,6 +1199,78 @@ def test_cleanup_submit_failure_releases_key_without_false_success(
     assert row and row[0][1] is not True, (
         "a failed cleanup submit must not be represented as a successful save: "
         f"{row}")
+
+
+def test_marker_submit_failure_does_not_misreport_parked_terminal(
+        client, monkeypatch, caplog):
+    """The submit-failure branch must not log before pending writes settle."""
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+    from tortoise.hosted_api import app
+
+    before_inflight = ha._CAPTURE_IN_FLIGHT
+    sid = "s-14280-marker-submit-pending"
+    parked = threading.Event()
+    release = threading.Event()
+    graph_cls = type(_proj().g)
+    real_query = graph_cls.query
+
+    def _query(graph_self, statement, *args, **kwargs):
+        params = kwargs.get("params") or {}
+        if ("s.capture_ok=$ok" in statement
+                and params.get("sid") == sid):
+            parked.set()
+            assert release.wait(30.0)
+        return real_query(graph_self, statement, *args, **kwargs)
+
+    real_submit = ha._submit_off_loop
+
+    def _submit(executor, fn, /, *args, **kwargs):
+        if executor is ha._CAPTURE_MARKER_EXECUTOR:
+            raise RuntimeError("marker pool shut down (simulated)")
+        return real_submit(executor, fn, *args, **kwargs)
+
+    monkeypatch.setattr(graph_cls, "query", _query)
+    monkeypatch.setattr(ha, "_submit_off_loop", _submit)
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 5.0)
+
+    async def _run():
+        async with _verdict_async_client(app, base_url="http://test") as ac:
+            task = asyncio.create_task(ac.post("/v1/sessions", json={
+                "conversation": _CONV, "session_id": sid, "harness": "pi"}))
+            for _ in range(600):
+                if parked.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert parked.is_set(), "terminal write never parked"
+            task.cancel()
+            await _await_cancelled(task)
+            release.set()
+            for _ in range(600):
+                if (not ha._CAPTURE_SESSIONS
+                        and before_inflight == ha._CAPTURE_IN_FLIGHT):
+                    break
+                await asyncio.sleep(0.02)
+            return dict(ha._CAPTURE_SESSIONS), ha._CAPTURE_IN_FLIGHT
+
+    try:
+        with caplog.at_level("ERROR", logger="tortoise.hosted_api"):
+            left, inflight = asyncio.run(_run())
+    finally:
+        release.set()
+        _drain_tails()
+    assert not left, left
+    assert inflight == before_inflight, (before_inflight, inflight)
+    messages = [r.message for r in caplog.records
+                if r.name == "tortoise.hosted_api"]
+    assert any("capture cleanup submit failed" in msg for msg in messages), (
+        messages)
+    assert not any(
+        "CANCELLED before its terminal record" in msg
+        or "capture completion failed" in msg
+        or "capture attempt failed" in msg
+        for msg in messages), messages
+    row = _await_phase_gone(sid)
+    assert row and row[0][1] is True and row[0][3] is None, row
 
 
 @pytest.fixture
@@ -1770,4 +1854,3 @@ def test_shutdown_drain_waits_for_cleanup_submitted_by_concurrent_cancel(
             marker_release.set()
 
     assert asyncio.run(_run()) is True
-
