@@ -49,6 +49,21 @@ import numpy as np
 import pytest
 
 from tortoise import embed_seam
+from tortoise import read_stages as rs
+
+
+@contextlib.contextmanager
+def _short_private_socket_root():
+    """A fresh private short-ASCII directory under /tmp with cleanup."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="t16223-") as raw:
+        root = str(raw)
+        assert root.isascii(), f"non-ASCII socket root: {root!r}"
+        assert (os.stat(root).st_mode & 0o777) == 0o700, (
+            f"socket root is not private: {root}")
+        yield root
+        assert os.listdir(root) == [], (
+            f"socket root was not cleaned before removal: {os.listdir(root)}")
+
 
 # ── doubles ──────────────────────────────────────────────────────────────────
 
@@ -1643,18 +1658,18 @@ class TestWorkerReadinessIsTheSocketExisting:
 
 
     def test_the_published_socket_path_is_connectable_the_moment_it_exists(
-            self, tmp_path, monkeypatch):
-        """Review F2: existence must imply LISTENING, not merely ``bind``ed.
+            self, monkeypatch):
+        """Cover both legal address lengths through the real worker and client.
 
-        ⛔ THE WIDENED WINDOW IS THE PROOF. ``bind()`` creates the path one
-        statement before ``listen()`` makes it connectable, so a client that won
-        the readiness poll could ``connect()`` to a bound-but-not-listening socket
-        and get ``ECONNREFUSED`` (``unix(7)``) — a DECLINE recorded against a
-        perfectly healthy worker, in ``last_decline``, where the runbook told an
-        operator to read it as a fault. The real gap is microseconds, so this row
-        delays ``listen`` by 0.4 s: pre-fix the published path exists during that
-        delay and the immediate connect is refused; post-fix the path the worker
-        binds is a SIBLING until after ``listen``, renamed into place atomically.
+        Short address: the worker can bind a sibling and rename only after
+        ``listen()``. Holding ``listen()`` proves the final path is NOT yet
+        observable; releasing it must make an immediate raw connect succeed.
+
+        Long address (98 encoded bytes): no sibling name fits, so the worker
+        binds the final path directly, before ``listen()``. A real client must
+        observe an actual refusal, then recover inside its existing grace once
+        the held ``listen()`` is released. Both cases use private roots under
+        /tmp, independent of the ambient temporary directory.
         """
         from tortoise import embed_worker
 
@@ -1663,88 +1678,181 @@ class TestWorkerReadinessIsTheSocketExisting:
         monkeypatch.setattr(embed_worker, "_watch_stdin", lambda *a, **k: None)
         monkeypatch.setattr(embed_worker, "_watch_parent", lambda *a, **k: None)
         monkeypatch.setattr(embed_worker, "_preload_encoder", lambda: True)
-
-        path = tmp_path / "ready.sock"
-        stop = threading.Event()
         real_socket = socket.socket
+        socket_module = socket
 
-        class _SlowListen:
-            """A real AF_UNIX listening socket whose ``listen`` is late."""
+        @contextlib.contextmanager
+        def _held_worker(final_path: str):
+            stop = threading.Event()
+            listen_entered = threading.Event()
+            release_listen = threading.Event()
+            listen_done = threading.Event()
+            bind_paths: list[str] = []
+            errors: list[BaseException] = []
 
-            def __init__(self) -> None:
-                self._sock = real_socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            class _HeldListen:
+                def __init__(self) -> None:
+                    self._sock = real_socket(socket_module.AF_UNIX,
+                                             socket_module.SOCK_STREAM)
 
-            def bind(self, path: str) -> None:
-                self._sock.bind(path)
+                def bind(self, path: str) -> None:
+                    bind_paths.append(path)
+                    self._sock.bind(path)
 
-            def listen(self, backlog: int) -> None:
-                time.sleep(0.4)
-                self._sock.listen(backlog)
+                def listen(self, backlog: int) -> None:
+                    listen_entered.set()
+                    if not release_listen.wait(timeout=10.0):
+                        raise TimeoutError(
+                            "the test never released the held listen()")
+                    self._sock.listen(backlog)
+                    listen_done.set()
 
-            def accept(self):
-                # ⛔ The fake worker must OUTLIVE the client's connect, and the
-                # bound is `stop` — the same signal the real serve loop is
-                # bounded by. It used to be a single 50 ms timeout whose expiry
-                # raised "stopped", so `serve` reached its `finally`
-                # (close → unlink) ~50 ms after the rename: on a loaded runner the
-                # row's own poll+connect lost that race and read ECONNREFUSED off
-                # a pathname with no listener — the row failing on ITS OWN fake
-                # worker, not on the defect it grades (#14645, `test (a)` red at
-                # run 45659928679: `test_the_published_socket_path_is_connectable_
-                # the_moment_it_exists`, [Errno 111] Connection refused).
-                self._sock.settimeout(0.05)
-                while not stop.is_set():
-                    try:
-                        return self._sock.accept()
-                    except TimeoutError:
-                        continue
-                raise OSError("stopped")
+                def accept(self):
+                    self._sock.settimeout(0.05)
+                    while not stop.is_set():
+                        try:
+                            return self._sock.accept()
+                        except TimeoutError:
+                            continue
+                    raise OSError("stopped")
 
-            def close(self) -> None:
-                self._sock.close()
+                def close(self) -> None:
+                    self._sock.close()
 
-        class _SocketShim:
-            AF_UNIX = socket.AF_UNIX
-            SOCK_STREAM = socket.SOCK_STREAM
+            class _WorkerSocketShim:
+                @staticmethod
+                def socket(*_a, **_k):
+                    return _HeldListen()
 
-            @staticmethod
-            def socket(*_a, **_k):
-                return _SlowListen()
+                def __getattr__(self, name: str):
+                    return getattr(socket_module, name)
 
-        # The module's REFERENCE, not the stdlib module (see the row above).
-        monkeypatch.setattr(embed_worker, "socket", _SocketShim())
+            monkeypatch.setattr(embed_worker, "socket", _WorkerSocketShim())
 
-        thread = threading.Thread(
-            target=embed_worker.serve,
-            kwargs={"socket_path": str(path), "parent_pid": os.getpid(),
-                    "stop": stop},
-            daemon=True)
-        thread.start()
-        try:
-            # EXACTLY what the client does, polls the path and nothing else.
-            deadline = time.monotonic() + 10.0
-            while time.monotonic() < deadline and not os.path.exists(path):
-                time.sleep(0.005)
-            assert os.path.exists(path), "the worker never published its socket"
-            # …and the instant it exists, a client must be able to connect.
-            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            client.settimeout(5.0)
+            def _serve() -> None:
+                try:
+                    embed_worker.serve(
+                        socket_path=final_path, parent_pid=os.getpid(),
+                        stop=stop)
+                except BaseException as exc:  # re-raised after cleanup
+                    errors.append(exc)
+
+            thread = threading.Thread(target=_serve, daemon=True)
+            thread.start()
+            state = {
+                "listen_entered": listen_entered,
+                "release_listen": release_listen,
+                "listen_done": listen_done,
+                "bind_paths": bind_paths,
+                "errors": errors,
+            }
             try:
-                client.connect(str(path))
-            except ConnectionRefusedError as exc:  # pragma: no cover — the defect
-                raise AssertionError(
-                    "the worker published its socket path while nothing was "
-                    "LISTENING on it — a client that wins the readiness poll "
-                    "gets ECONNREFUSED and records a decline on a healthy "
-                    f"worker (#14186 review F2): {exc}") from exc
+                yield state
             finally:
-                client.close()
-        finally:
-            stop.set()
-            thread.join(timeout=10.0)
+                release_listen.set()
+                stop.set()
+                thread.join(timeout=10.0)
+                if thread.is_alive():
+                    raise AssertionError(
+                        "embed_worker.serve did not stop after the test released "
+                        "its listen and stop events")
+
+        with _short_private_socket_root() as root:
+            short_path = os.path.join(root, "s")
+            assert len(os.fsencode(short_path)) < 98
+            with _held_worker(short_path) as state:
+                assert state["listen_entered"].wait(5.0), (
+                    "the worker never reached listen()")
+                assert not os.path.exists(short_path), (
+                    "the final socket path was observable while listen() was "
+                    "still held — existence no longer implies LISTENING")
+                assert state["bind_paths"], "the worker never bound a socket"
+                state["release_listen"].set()
+                deadline = time.monotonic() + 5.0
+                while not os.path.exists(short_path):
+                    assert time.monotonic() < deadline, (
+                        "the worker never published its short socket path")
+                    time.sleep(0.001)
+                assert state["listen_done"].is_set(), (
+                    "the final path appeared before listen() returned")
+                client = real_socket(socket_module.AF_UNIX,
+                                     socket_module.SOCK_STREAM)
+                client.settimeout(5.0)
+                try:
+                    client.connect(short_path)
+                finally:
+                    client.close()
+            assert not state["errors"], (
+                f"the short-address worker failed: {state['errors']!r}")
+
+        with _short_private_socket_root() as root:
+            basename_len = 98 - len(os.fsencode(root)) - 1
+            assert basename_len > 0
+            long_path = os.path.join(root, "x" * basename_len)
+            assert len(os.fsencode(long_path)) == 98, (
+                f"long test address must be 98 encoded bytes: "
+                f"{len(os.fsencode(long_path))}")
+            refusals: list[bool] = []
+
+            class _ObservingConnection:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def connect(self, address):
+                    try:
+                        return self._inner.connect(address)
+                    except ConnectionRefusedError:
+                        refusals.append(state["listen_done"].is_set())
+                        state["release_listen"].set()
+                        raise
+
+                def __getattr__(self, name: str):
+                    return getattr(self._inner, name)
+
+            class _ClientSocketShim:
+                @staticmethod
+                def socket(*_a, **_k):
+                    return _ObservingConnection(
+                        real_socket(socket_module.AF_UNIX,
+                                    socket_module.SOCK_STREAM))
+
+                def __getattr__(self, name: str):
+                    return getattr(socket_module, name)
+
+            with _held_worker(long_path) as state:
+                assert state["listen_entered"].wait(5.0), (
+                    "the worker never reached listen()")
+                assert state["bind_paths"] == [long_path], (
+                    "the 98-byte address did not take the direct-bind path: "
+                    f"{state['bind_paths']!r}")
+                assert os.path.exists(long_path), (
+                    "direct bind did not expose the long final path before "
+                    "listen()")
+                with monkeypatch.context() as client_mp:
+                    client_mp.setattr(embed_seam, "socket", _ClientSocketShim())
+                    stream = None
+                    try:
+                        stream = embed_seam._LineJSONClient(
+                            long_path).open_stream(timeout_s=5.0)
+                    except ConnectionRefusedError as exc:
+                        raise AssertionError(
+                            "the long-address client did not recover inside "
+                            "its existing grace after the real refusal: "
+                            f"{exc}") from exc
+                    finally:
+                        if stream is not None:
+                            stream.close()
+                assert refusals, (
+                    "the long-address client never observed a real refusal — "
+                    "the direct-bind/listen gap was not exercised")
+                assert refusals[0] is False, (
+                    "the client's first refusal happened after listen() was "
+                    "already released")
+            assert not state["errors"], (
+                f"the long-address worker failed: {state['errors']!r}")
 
     def test_a_client_retries_a_path_with_no_listener_behind_it(
-            self, tmp_path, monkeypatch):
+            self, monkeypatch):
         """The client half: a path can exist with NO listener, so retry briefly.
 
         A predecessor killed with SIGKILL leaves its socket FILE behind (nothing
@@ -1757,83 +1865,110 @@ class TestWorkerReadinessIsTheSocketExisting:
         Driven with a real stale socket file and a real listener that appears
         inside the grace: deterministic, no sleep-based race.
         """
-        path = str(tmp_path / "stale.sock")
-        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        stale.bind(path)
-        stale.close()  # the FILE remains — exactly a SIGKILLed worker's residue
-        assert os.path.exists(path), "the stale socket file did not survive close"
+        with _short_private_socket_root() as root:
+            path = os.path.join(root, "stale.sock")
+            stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                stale.bind(path)
+            finally:
+                stale.close()  # the FILE remains — a SIGKILLed worker's residue
+            assert os.path.exists(path), (
+                "the stale socket file did not survive close")
 
-        # ⛔ THE GRACE IS WIDENED FOR THIS ROW ONLY. The shipped grace is 250 ms
-        # and the fake listener appears after a 100 ms sleep, so on a loaded box
-        # overshooting 150 ms turned this row into an error rather than a signal
-        # (review P3) — the load-sensitivity class this PR already hardened in
-        # ``TestStopIsAStop``. The companion row below keeps the SHIPPED bound
-        # under test, so widening here does not unpin it.
-        monkeypatch.setattr(
-            embed_seam._LineJSONClient, "_CONNECT_REFUSED_GRACE_S", 2.0)
+            # ⛔ THE GRACE IS WIDENED FOR THIS ROW ONLY. The shipped grace is
+            # 250 ms and the fake listener appears after a 100 ms sleep, so on
+            # a loaded box overshooting 150 ms turned this row into an error
+            # rather than a signal (review P3) — the load-sensitivity class
+            # this PR already hardened in ``TestStopIsAStop``. The companion
+            # row below keeps the SHIPPED bound under test, so widening here
+            # does not unpin it.
+            monkeypatch.setattr(
+                embed_seam._LineJSONClient, "_CONNECT_REFUSED_GRACE_S", 2.0)
 
-        serving = threading.Event()
-        stop = threading.Event()
+            serving = threading.Event()
+            stop = threading.Event()
+            errors: list[BaseException] = []
 
-        def _listen_late() -> None:
-            assert serving.wait(5.0)
-            time.sleep(0.1)
-            if os.path.exists(path):
-                os.unlink(path)
-            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            server.bind(path)
-            server.listen(8)
-            server.settimeout(0.05)
-            while not stop.is_set():
+            def _listen_late() -> None:
+                server = None
                 try:
-                    conn, _addr = server.accept()
-                except TimeoutError:
-                    continue
-                except OSError:
-                    break
-                conn.close()
-            server.close()
-            with contextlib.suppress(OSError):
-                os.unlink(path)
+                    if not serving.wait(5.0):
+                        raise AssertionError("the test never released serving")
+                    time.sleep(0.1)
+                    if os.path.exists(path):
+                        os.unlink(path)
+                    server = socket.socket(socket.AF_UNIX,
+                                           socket.SOCK_STREAM)
+                    server.bind(path)
+                    server.listen(8)
+                    server.settimeout(0.05)
+                    while not stop.is_set():
+                        try:
+                            conn, _addr = server.accept()
+                        except TimeoutError:
+                            continue
+                        except OSError:
+                            break
+                        conn.close()
+                except BaseException as exc:  # re-raised after join
+                    errors.append(exc)
+                finally:
+                    if server is not None:
+                        server.close()
+                    with contextlib.suppress(OSError):
+                        os.unlink(path)
 
-        thread = threading.Thread(target=_listen_late, daemon=True)
-        thread.start()
-        client = embed_seam._LineJSONClient(path)
-        serving.set()
-        try:
-            stream = client.open_stream(timeout_s=5.0)
-            stream.close()
-        finally:
-            stop.set()
-            thread.join(timeout=5.0)
+            thread = threading.Thread(target=_listen_late, daemon=True)
+            thread.start()
+            client = embed_seam._LineJSONClient(path)
+            try:
+                serving.set()
+                stream = client.open_stream(timeout_s=5.0)
+                stream.close()
+            finally:
+                serving.set()
+                stop.set()
+                thread.join(timeout=5.0)
+            assert not thread.is_alive(), (
+                "the late listener thread did not stop")
+            if errors:
+                raise errors[0]
 
-    def test_a_dead_path_still_declines_within_the_grace(self, tmp_path):
+    def test_a_dead_path_still_declines_within_the_grace(self):
         """The belt is BOUNDED: no listener ever → raise, do not park.
 
         Without this the retry could be widened into the unbounded park the
         issue's contradiction test (a) forbids.
         """
-        path = str(tmp_path / "never.sock")
-        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        stale.bind(path)
-        stale.close()
-        started = time.monotonic()
-        with pytest.raises(ConnectionRefusedError):
-            embed_seam._LineJSONClient(path).open_stream(timeout_s=5.0)
-        elapsed = time.monotonic() - started
-        assert elapsed < 2.0, (
-            f"a path with no listener behind it parked for {elapsed:.1f}s — the "
-            "retry is not bounded")
-        # ⛔ AND THE SHIPPED BOUND ITSELF IS PINNED HERE (review P3). The row
-        # above proves the retry TERMINATES; without this line a regression that
-        # widened the grace to 1.9 s would pass both rows while quietly spending
-        # most of a request budget on a dead socket. The widened row above sets
-        # the constant for itself only (``monkeypatch``), so this reads the
-        # shipped value.
-        assert embed_seam._LineJSONClient._CONNECT_REFUSED_GRACE_S == 0.25, (
-            "the shipped connect-retry grace moved — it is bounded so a dead "
-            "path cannot park a request: "
-            f"{embed_seam._LineJSONClient._CONNECT_REFUSED_GRACE_S}")
+        with _short_private_socket_root() as root:
+            path = os.path.join(root, "never.sock")
+            stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                stale.bind(path)
+            finally:
+                stale.close()
+            try:
+                started = time.monotonic()
+                with pytest.raises(ConnectionRefusedError):
+                    embed_seam._LineJSONClient(path).open_stream(timeout_s=5.0)
+                elapsed = time.monotonic() - started
+                assert elapsed < 2.0, (
+                    f"a path with no listener behind it parked for {elapsed:.1f}s "
+                    "— the retry is not bounded")
+                # ⛔ AND THE SHIPPED BOUND ITSELF IS PINNED HERE (review P3).
+                # The row above proves the retry TERMINATES; without this line
+                # a regression that widened the grace to 1.9 s would pass both
+                # rows while quietly spending most of a request budget on a
+                # dead socket. The widened row above sets the constant for
+                # itself only (``monkeypatch``), so this reads the shipped
+                # value.
+                assert embed_seam._LineJSONClient._CONNECT_REFUSED_GRACE_S == 0.25, (
+                    "the shipped connect-retry grace moved — it is bounded so a "
+                    "dead path cannot park a request: "
+                    f"{embed_seam._LineJSONClient._CONNECT_REFUSED_GRACE_S}")
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
 
 
 class _FakeProc:
@@ -3195,19 +3330,6 @@ class TestThePrivateSocketDirectoryLifecycle:
         assert worker._socket_dir is None
 
 
-def _indent_at(source: str, offset: int) -> int:
-    """The leading-whitespace width of the line containing ``offset``.
-
-    Read from the WHOLE line, not the prefix before ``offset``: an offset that IS
-    a line start has an empty prefix, and the prefix form answers 0 for it — which
-    made a block-boundary scan end the block on its own first body line.
-    """
-    line_start = source.rfind("\n", 0, offset) + 1
-    line_end = source.find("\n", line_start)
-    line = source[line_start:line_end if line_end != -1 else len(source)]
-    return len(line) - len(line.lstrip())
-
-
 class TestTheReadinessBoundsKnowWhereTheEncoderLives:
     """#14186 review P1 — the write/read bounds must not kick a load that is not theirs.
 
@@ -3593,84 +3715,94 @@ class TestTheReadinessBoundsKnowWhereTheEncoderLives:
             "the IN-PROCESS backing stopped kicking its own warm-up — the cold "
             "window would now be paid synchronously by the first write")
 
-    def test_the_sdk_engine_kick_follows_the_backing(self, monkeypatch):
-        """``_embedder_engine_kick_allowed`` — the engine-init kick's decision.
+    def test_the_sdk_engine_init_kick_follows_the_backing_and_opt_outs(
+            self, tmp_path, monkeypatch):
+        """Real engine initialization: local warm-up only where it is allowed.
 
-        ⛔ FAIL-SAFE DIRECTION: an unreadable seam answers TRUE (warm), because a
-        silent skip is a load that never happens on the configuration that needs
-        it — the mirror of ``hosted_api._lifespan``'s arm, which keeps the
-        pre-warm ON when the seam cannot be read.
+        One table replaces the old source-substring pin and the helper-only row.
+        Each case gets a fresh store and isolated warm-up state; the real
+        ``start_warm_up`` thread runs and only the expensive model load
+        (``EmbeddingModel.warm_up``) is replaced by a signal. Startup completes
+        and any worker thread is joined before each assertion.
         """
-        from tortoise import sdk as sdk_module
+        from tortoise.embeddings import EmbeddingModel
+        from tortoise.sdk import TortoiseSDK
 
-        monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_WORKER)
-        assert sdk_module._embedder_engine_kick_allowed() is False
-        monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
-        assert sdk_module._embedder_engine_kick_allowed() is False
-        monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
-        assert sdk_module._embedder_engine_kick_allowed() is True
+        warm_state = {
+            "_instance": None,
+            "_model": None,
+            "_last_failed_at": None,
+            "_last_failure_kind": None,
+            "_last_error": None,
+            "_warm_up_started": False,
+            "_warm_up_thread": None,
+        }
+        for attr, value in warm_state.items():
+            monkeypatch.setattr(EmbeddingModel, attr, value, raising=False)
 
-        def _unreadable() -> bool:
-            raise RuntimeError("the seam cannot be read")
+        def _reset_warm_state() -> None:
+            for attr, value in warm_state.items():
+                setattr(EmbeddingModel, attr, value)
 
-        monkeypatch.setattr(embed_seam, "encodes_in_process", _unreadable)
-        assert sdk_module._embedder_engine_kick_allowed() is True, (
-            "an unreadable seam silently skipped the engine-init warm-up")
+        warmed = threading.Event()
+        warm_calls: list[tuple[float | None, str]] = []
 
-    def test_the_engine_init_site_CONSULTS_the_gate(self):
-        """The wiring, not just the decision (review P3).
+        def _record_load_only(cls, load_timeout=None):
+            warm_calls.append((load_timeout, threading.current_thread().name))
+            warmed.set()
+            return object()
 
-        Deleting the gate at the call site and calling
-        ``EmbeddingModel.start_warm_up()`` unconditionally left every suite green:
-        the helper's own row cannot see its caller. ``sdk.py`` is too large to
-        boot for a unit row, so this pins the ONE fact the wiring is — the
-        engine-init kick sits inside a branch on the helper, with the call in the
-        same block. Same source-level technique the runbook line-citation pin in
-        ``tests/test_fly_secret_drift.py`` used before `#14948` retired it.
-        """
-        import inspect
+        monkeypatch.setattr(
+            EmbeddingModel, "get", classmethod(_record_load_only))
 
-        from tortoise import sdk as sdk_module
+        cases = (
+            ("inprocess", embed_seam.BACKING_INPROCESS, False, "1", False, True),
+            ("unreadable", embed_seam.BACKING_INPROCESS, False, "1", True, True),
+            ("worker", embed_seam.BACKING_WORKER, False, "1", False, False),
+            ("external", embed_seam.BACKING_EXTERNAL, False, "1", False, False),
+            ("sdk_opt_out", embed_seam.BACKING_INPROCESS, True, "1", False, False),
+            ("env_disabled", embed_seam.BACKING_INPROCESS, False, "0", False, False),
+        )
+        for name, backing, skip_warmup, warmup_env, unreadable, expected in cases:
+            _reset_warm_state()
+            warmed.clear()
+            warm_calls.clear()
+            store = str(tmp_path / f"{name}.db")
+            with monkeypatch.context() as case_mp:
+                case_mp.setenv(embed_seam.ENV_BACKING, backing)
+                case_mp.setenv("TORTOISE_EMBEDDER_WARMUP", warmup_env)
+                if unreadable:
+                    def _unreadable() -> bool:
+                        raise RuntimeError("the seam cannot be read")
 
-        source = inspect.getsource(sdk_module)
-        gate = source.index("if _embedder_engine_kick_allowed():")
-        warm = source.index("EmbeddingModel.start_warm_up()", gate)
-        gate_line = source.rfind("\n", 0, gate) + 1
-        gate_indent = _indent_at(source, gate)
-        warm_indent = _indent_at(source, warm)
-        assert warm_indent > gate_indent, (
-            "the engine-init warm-up call is not guarded by "
-            "_embedder_engine_kick_allowed() — the SDK kick ignores the embed "
-            "backing again")
-
-        # ⛔ THE BLOCK BOUNDARY, not just the indent (review P3). An indent test
-        # alone passed `if gate(): pass` / `else: EmbeddingModel.start_warm_up()`
-        # — the call is deeper than the gate line but NOT inside its block — and
-        # passed a kick moved to any later deeper block. So: the gate's block ENDS
-        # at the first following line at (or left of) the gate's own indent, the
-        # call must fall inside it, and no `else:`/`elif:` may appear in it (that
-        # is the polarity inversion).
-        block_end = len(source)
-        cursor = gate_line
-        while True:
-            newline = source.find("\n", cursor)
-            if newline == -1:
-                break
-            cursor = newline + 1
-            line_end = source.find("\n", cursor)
-            line = source[cursor:line_end if line_end != -1 else len(source)]
-            if line.strip() and _indent_at(source, cursor) <= gate_indent:
-                block_end = cursor
-                break
-        assert source.count("EmbeddingModel.start_warm_up()") == 1, (
-            "the engine-init site calls start_warm_up() more than once — the "
-            "pin only inspects the first call after the gate, so an UNGATED kick "
-            "beside the gated one stays green (review P3)")
-        assert gate < warm < block_end, (
-            "the engine-init warm-up call is not INSIDE the "
-            "_embedder_engine_kick_allowed() block (an `else:`/`elif:` inversion "
-            "or a moved call both look guarded by indentation alone) — the SDK "
-            "kick ignores the embed backing again")
+                    case_mp.setattr(
+                        embed_seam, "encodes_in_process", _unreadable)
+                sdk = TortoiseSDK(store, _skip_embed_warmup=skip_warmup)
+                try:
+                    sdk._get_proj()
+                    thread = EmbeddingModel._warm_up_thread
+                    if thread is not None:
+                        thread.join(timeout=10.0)
+                        assert not thread.is_alive(), (
+                            f"{name}: the warm-up worker never finished")
+                    assert warmed.is_set() is expected, (
+                        f"{name}: warm-up work occurred={warmed.is_set()}, "
+                        f"expected {expected}; calls={warm_calls!r}")
+                    if expected:
+                        assert thread is not None, (
+                            f"{name}: the load ran without the real warm-up "
+                            "worker thread")
+                        assert warm_calls and warm_calls[0][1] == \
+                            "tortoise-embedder-warmup", (
+                                f"{name}: the load did not run on the real "
+                                f"warm-up worker thread: {warm_calls!r}")
+                    else:
+                        assert thread is None, (
+                            f"{name}: a warm-up worker was started for a "
+                            f"configuration that must not load: {thread}")
+                finally:
+                    sdk.close()
+                    _reset_warm_state()
 
 
 # ── the expansion pass states the cost it actually pays ─────────────────────
@@ -3744,3 +3876,655 @@ class TestTheExpansionPassStatesItsTrueCost:
             "a SECOND round trip on a remote backing — an operator arming "
             "TORTOISE_ENTITY_KEY_DENSE then has nothing at the call site telling "
             "them the encode is not free")
+
+
+# ── #16154: request-local encoding wait/call timing ──────────────────────────
+
+def _timing_detail(view):
+    detail = view.get(rs.ENCODE_TIMING_KEY)
+    assert isinstance(detail, dict), f"missing encode timing detail: {view}"
+    assert set(detail) == {"total_ms", "queue_ms", "call_ms", "other_ms"}
+    assert abs(detail["total_ms"] - (
+        detail["queue_ms"] + detail["call_ms"] + detail["other_ms"])) < 0.11
+    return detail
+
+
+def _wait_until(predicate, timeout_s: float = 10.0) -> bool:
+    """Real-time poll that never consults the patched ``time.monotonic``."""
+    steps = int(timeout_s / 0.005) + 1
+    for _ in range(steps):
+        if predicate():
+            return True
+        threading.Event().wait(0.005)
+    return predicate()
+
+
+def _safe_join(*threads, timeout: float = 10.0) -> None:
+    """Teardown join that skips a thread an early failure never started."""
+    for thread in threads:
+        if thread.ident is not None:
+            thread.join(timeout=timeout)
+
+
+def _queue_at_least(n: int) -> bool:
+    collector = embed_seam._collector
+    return collector is not None and len(collector._queue) >= n
+
+
+def _fake_seam_clock(monkeypatch):
+    clock = {"t": 0.0}
+    # `embed_seam.time` and `read_stages.time` are the same stdlib module; one
+    # patch drives both the collector event timestamps and the snapshot cut.
+    monkeypatch.setattr(embed_seam.time, "monotonic", lambda: clock["t"])
+    return clock
+
+
+class _FactoryDeliveryBacking:
+    name = "factory-delivery"
+
+    def __init__(self) -> None:
+        self.call_entered = threading.Event()
+        self.release_call = threading.Event()
+        self.delivery_entered = threading.Event()
+        self.release_delivery = threading.Event()
+
+    def encode(self, texts, *, timeout_s=None):
+        self.call_entered.set()
+        if not self.release_call.wait(15.0):
+            raise AssertionError("test never released the backing call")
+        return [[1.0] for _ in texts]
+
+    def last_startup_ms(self):
+        # Nonzero startup is INSIDE the backing call; the private call
+        # interval must include it (never subtract it like encode_ms does).
+        self.delivery_entered.set()
+        if not self.release_delivery.wait(15.0):
+            raise AssertionError("test never released post-return delivery")
+        return 250.0
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+def test_encode_timing_factory_and_delivery_stay_outside_call(monkeypatch):
+    """A held factory and a held post-return delivery grow `other` only; both
+    are outside the backing-call interval, which ends at the call's return."""
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    backing = _FactoryDeliveryBacking()
+    calls = {"n": 0}
+    factory_entered = threading.Event()
+    release_factory = threading.Event()
+
+    def _active():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return backing
+        factory_entered.set()
+        if not release_factory.wait(15.0):
+            raise AssertionError("test never released the backing factory")
+        return backing
+
+    monkeypatch.setattr(embed_seam, "active_backing", _active)
+    clock["t"] = 1000.0
+    timeline = rs.begin(started_at=1000.0)
+    outcome: dict = {}
+
+    def _worker():
+        try:
+            with rs.request_stages(timeline):
+                rs.mark(rs.STAGE_EMBED_ENCODE)
+                outcome["value"] = embed_seam.encode_query("query")
+        except BaseException as exc:  # asserted by the test
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    try:
+        worker.start()
+        assert factory_entered.wait(10.0), (
+            "the collector never reached factory resolution")
+        clock["t"] = 1000.5
+        held_factory = timeline.snapshot()
+        detail = _timing_detail(held_factory)
+        assert detail == {"total_ms": 500.0, "queue_ms": 0.0,
+                          "call_ms": 0.0, "other_ms": 500.0}
+        frozen = json.loads(json.dumps(held_factory))
+
+        release_factory.set()
+        assert backing.call_entered.wait(10.0), (
+            "the backing call never started after factory release")
+        clock["t"] = 1000.6
+        held_call = timeline.snapshot()
+        assert _timing_detail(held_call) == {
+            "total_ms": 600.0, "queue_ms": 0.0,
+            "call_ms": 100.0, "other_ms": 500.0}
+        clock["t"] = 1000.7
+        backing.release_call.set()
+        assert backing.delivery_entered.wait(10.0), (
+            "the collector never reached post-return delivery")
+        clock["t"] = 1001.2
+        during_delivery = timeline.snapshot()
+        detail = _timing_detail(during_delivery)
+        # The call returned at 1000.7 (200 ms after its 1000.5 start); the
+        # 500 ms delivery hold and the 250 ms reported startup must NOT grow
+        # or shrink call_ms.
+        assert detail == {"total_ms": 1200.0, "queue_ms": 0.0,
+                          "call_ms": 200.0, "other_ms": 1000.0}
+        assert json.loads(json.dumps(held_factory)) == frozen
+
+        backing.release_delivery.set()
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert outcome.get("value") == [1.0]
+        clock["t"] = 1001.3
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        final = _timing_detail(timeline.snapshot())
+        assert final == {"total_ms": 1300.0, "queue_ms": 0.0,
+                         "call_ms": 200.0, "other_ms": 1100.0}
+    finally:
+        release_factory.set()
+        backing.release_call.set()
+        backing.release_delivery.set()
+        _safe_join(worker)
+        embed_seam.reset_seam()
+
+
+class _BatchGateBacking:
+    name = "batch-gate"
+
+    def __init__(self) -> None:
+        self.first_entered = threading.Event()
+        self.release_first = threading.Event()
+        self.second_entered = threading.Event()
+        self.release_second = threading.Event()
+        self.batches: list[list[str]] = []
+        self._lock = threading.Lock()
+        self._calls = 0
+
+    def encode(self, texts, *, timeout_s=None):
+        with self._lock:
+            n = self._calls
+            self._calls += 1
+        if n == 0:
+            self.first_entered.set()
+            if not self.release_first.wait(15.0):
+                raise AssertionError("test never released the blocker")
+        elif n == 1:
+            with self._lock:
+                self.batches.append(list(texts))
+            self.second_entered.set()
+            if not self.release_second.wait(15.0):
+                raise AssertionError("test never released the shared batch")
+        else:
+            with self._lock:
+                self.batches.append(list(texts))
+        return [[float(ord(t[0]) if t else 0), float(len(t)), 0.0, 0.0]
+                for t in texts]
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+def test_shared_batch_keeps_own_queue_shared_call_and_distinct_vectors(
+        monkeypatch):
+    """Two staggered callers in one batch keep their own queue/age, share the
+    call interval, get their own vectors, and a direct bulk call stays apart."""
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    backing = _BatchGateBacking()
+    embed_seam.install_backing(backing)
+    blocker_out: dict = {}
+
+    def _blocker():
+        try:
+            blocker_out["value"] = embed_seam.encode_query("blocker")
+        except BaseException as exc:
+            blocker_out["error"] = exc
+
+    blocker = threading.Thread(target=_blocker, daemon=True)
+    timeline_a = rs.begin(started_at=1.0)
+    timeline_b = rs.begin(started_at=1.2)
+    out_a: dict = {}
+    out_b: dict = {}
+
+    def _query(timeline, text, out):
+        try:
+            with rs.request_stages(timeline):
+                rs.mark(rs.STAGE_EMBED_ENCODE)
+                out["value"] = embed_seam.encode_query(text)
+        except BaseException as exc:
+            out["error"] = exc
+
+    thread_a = threading.Thread(
+        target=_query, args=(timeline_a, "qA", out_a), daemon=True)
+    thread_b = threading.Thread(
+        target=_query, args=(timeline_b, "qBBB", out_b), daemon=True)
+    try:
+        clock["t"] = 0.0
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+
+        clock["t"] = 1.0
+        thread_a.start()
+        assert _wait_until(lambda: _queue_at_least(1)), (
+            "the first timed caller never queued")
+        clock["t"] = 1.2
+        thread_b.start()
+        assert _wait_until(lambda: _queue_at_least(2)), (
+            "the second timed caller never queued behind the blocker")
+
+        clock["t"] = 1.3
+        view_a = timeline_a.snapshot()
+        queued_a = _timing_detail(view_a)
+        queued_b = _timing_detail(timeline_b.snapshot())
+        assert queued_a == {"total_ms": 300.0, "queue_ms": 300.0,
+                            "call_ms": 0.0, "other_ms": 0.0}
+        assert queued_b == {"total_ms": 100.0, "queue_ms": 100.0,
+                            "call_ms": 0.0, "other_ms": 0.0}
+        frozen_a = json.loads(json.dumps(view_a))
+
+        clock["t"] = 1.5
+        backing.release_first.set()
+        assert backing.second_entered.wait(10.0), (
+            "the shared batch never entered the backing call")
+        blocker.join(timeout=10.0)
+        assert not isinstance(blocker_out.get("error"), BaseException)
+
+        clock["t"] = 1.9
+        running_a = _timing_detail(timeline_a.snapshot())
+        running_b = _timing_detail(timeline_b.snapshot())
+        assert running_a == {"total_ms": 900.0, "queue_ms": 500.0,
+                             "call_ms": 400.0, "other_ms": 0.0}
+        assert running_b == {"total_ms": 700.0, "queue_ms": 300.0,
+                             "call_ms": 400.0, "other_ms": 0.0}
+        assert running_a["call_ms"] == running_b["call_ms"], (
+            "one shared backing call must report the same call interval")
+        assert json.loads(json.dumps(view_a)) == frozen_a
+
+        clock["t"] = 2.0
+        backing.release_second.set()
+        thread_a.join(timeout=10.0)
+        thread_b.join(timeout=10.0)
+        assert not thread_a.is_alive() and not thread_b.is_alive()
+        assert out_a.get("value") == [113.0, 2.0, 0.0, 0.0]
+        assert out_b.get("value") == [113.0, 4.0, 0.0, 0.0]
+        delivered_a = _timing_detail(timeline_a.snapshot())
+        delivered_b = _timing_detail(timeline_b.snapshot())
+        assert delivered_a == {"total_ms": 1000.0, "queue_ms": 500.0,
+                               "call_ms": 500.0, "other_ms": 0.0}
+        assert delivered_b == {"total_ms": 800.0, "queue_ms": 300.0,
+                               "call_ms": 500.0, "other_ms": 0.0}
+
+        clock["t"] = 2.1
+        timeline_a.mark(rs.STAGE_RETRIEVAL)
+        timeline_b.mark(rs.STAGE_RETRIEVAL)
+        final_a = _timing_detail(timeline_a.snapshot())
+        final_b = _timing_detail(timeline_b.snapshot())
+        assert final_a == {"total_ms": 1100.0, "queue_ms": 500.0,
+                           "call_ms": 500.0, "other_ms": 100.0}
+        assert final_b == {"total_ms": 900.0, "queue_ms": 300.0,
+                           "call_ms": 500.0, "other_ms": 100.0}
+
+        # Direct bulk control: bypasses the queue and touches no caller timing.
+        before_a = json.loads(json.dumps(timeline_a.snapshot()))
+        assert embed_seam.encode_texts(["bulk"], timeout_s=1.0) == [
+            [98.0, 4.0, 0.0, 0.0]]
+        assert json.loads(json.dumps(timeline_a.snapshot())) == before_a
+        assert ["bulk"] in backing.batches
+    finally:
+        backing.release_first.set()
+        backing.release_second.set()
+        _safe_join(blocker, thread_a, thread_b)
+        embed_seam.reset_seam()
+
+
+class _TwoCallBacking:
+    name = "two-call"
+
+    def __init__(self, *, on_first_enter=None) -> None:
+        self.first_entered = threading.Event()
+        self.release_first = threading.Event()
+        self.second_entered = threading.Event()
+        self.release_second = threading.Event()
+        self._on_first_enter = on_first_enter
+        self._lock = threading.Lock()
+        self._calls = 0
+
+    def encode(self, texts, *, timeout_s=None):
+        with self._lock:
+            n = self._calls
+            self._calls += 1
+        if n == 0:
+            if self._on_first_enter is not None:
+                self._on_first_enter()
+            self.first_entered.set()
+            if not self.release_first.wait(15.0):
+                raise AssertionError("test never released the first call")
+            return [[9.0, 9.0, 0.0, 0.0] for _ in texts]
+        self.second_entered.set()
+        if not self.release_second.wait(15.0):
+            raise AssertionError("test never released the second call")
+        return [[float(ord(t[0]) if t else 0), float(len(t)), 0.0, 0.0]
+                for t in texts]
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+def test_local_wait_expiry_and_late_completion_do_not_affect_next_visit(
+        monkeypatch):
+    """A expires locally inside the backing; B starts on the same timeline,
+    queues behind A, runs, and delivers. A's late finish cannot alter B."""
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    # Only A gets the short local wait; B keeps the ordinary bound so a held
+    # backing call cannot race its own submit timeout. The backing records A's
+    # expiry instant INSIDE the call (before first_entered is signalled), so
+    # the clock cannot be set late by a scheduling stall.
+    def _on_first_enter():
+        clock["t"] = 10.3
+
+    backing = _TwoCallBacking(on_first_enter=_on_first_enter)
+    embed_seam.install_backing(backing)
+    expire_thread = {"worker": None}
+
+    def _wait_bound(*args, **kwargs):
+        return (0.2 if threading.current_thread() is expire_thread["worker"]
+                else 30.0)
+
+    monkeypatch.setattr(embed_seam, "resolve_ticket_wait_s", _wait_bound)
+    timeline = rs.begin(started_at=10.0)
+    out_a: dict = {}
+
+    def _worker_a():
+        try:
+            with rs.request_stages(timeline):
+                rs.mark(rs.STAGE_EMBED_ENCODE)
+                out_a["value"] = embed_seam.encode_query("A")
+        except BaseException as exc:
+            out_a["error"] = exc
+
+    worker_a = threading.Thread(target=_worker_a, daemon=True)
+    expire_thread["worker"] = worker_a
+    out_b: dict = {}
+
+    def _worker_b():
+        try:
+            with rs.request_stages(timeline):
+                out_b["value"] = embed_seam.encode_query("B")
+        except BaseException as exc:
+            out_b["error"] = exc
+
+    worker_b = threading.Thread(target=_worker_b, daemon=True)
+    try:
+        clock["t"] = 10.0
+        worker_a.start()
+        assert backing.first_entered.wait(10.0)
+        assert clock["t"] == 10.3, "the backing did not record A's expiry cut"
+        worker_a.join(timeout=10.0)
+        assert not worker_a.is_alive()
+        assert isinstance(out_a.get("error"), TimeoutError), out_a
+        assert "value" not in out_a, "an expired submitter was resumed"
+
+        clock["t"] = 10.4
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        first_view = timeline.snapshot()
+        first = _timing_detail(first_view)
+        assert first == {"total_ms": 400.0, "queue_ms": 0.0,
+                         "call_ms": 300.0, "other_ms": 100.0}
+        frozen_first = json.loads(json.dumps(first_view))
+
+        clock["t"] = 20.0
+        timeline.mark(rs.STAGE_EMBED_ENCODE)
+        worker_b.start()
+        assert _wait_until(lambda: _queue_at_least(1)), (
+            "B never queued behind A's still-running backing call")
+        clock["t"] = 20.2
+        queued_view = timeline.snapshot()
+        queued = _timing_detail(queued_view)
+        # A's completed visit (400 total / 300 call / 100 other) plus B queued
+        # 200 ms (20.0 -> 20.2); no call time for B yet.
+        assert queued == {"total_ms": 600.0, "queue_ms": 200.0,
+                          "call_ms": 300.0, "other_ms": 100.0}
+        frozen_b = json.loads(json.dumps(queued_view))
+
+        clock["t"] = 20.5
+        backing.release_first.set()
+        assert backing.second_entered.wait(10.0), (
+            "B never entered its own backing call")
+        clock["t"] = 20.7
+        running = _timing_detail(timeline.snapshot())
+        # B: 20.0 -> 20.7 = 700; queued 20.0 -> 20.5 = 500; call 20.5 ->
+        # 20.7 = 200. A's late finish at 20.5 did not alter any of B's parts.
+        assert running == {"total_ms": 1100.0, "queue_ms": 500.0,
+                           "call_ms": 500.0, "other_ms": 100.0}
+        assert json.loads(json.dumps(queued_view)) == frozen_b
+        assert json.loads(json.dumps(first_view)) == frozen_first
+
+        clock["t"] = 20.8
+        backing.release_second.set()
+        worker_b.join(timeout=10.0)
+        assert not worker_b.is_alive()
+        assert out_b.get("value") == [66.0, 1.0, 0.0, 0.0]
+        clock["t"] = 20.9
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        final = _timing_detail(timeline.snapshot())
+        assert final == {"total_ms": 1300.0, "queue_ms": 500.0,
+                         "call_ms": 600.0, "other_ms": 200.0}
+    finally:
+        backing.release_first.set()
+        backing.release_second.set()
+        _safe_join(worker_a, worker_b)
+        embed_seam.reset_seam()
+
+
+class _HoldThenRaiseBacking:
+    name = "hold-raise"
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def encode(self, texts, *, timeout_s=None):
+        self.entered.set()
+        if not self.release.wait(15.0):
+            raise AssertionError("test never released the failing call")
+        raise RuntimeError("sentinel-backing-error")
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+def test_pre_call_acquisition_hold_is_other_and_queue_starts_at_submission(
+        monkeypatch):
+    """Holding `active_backing()` at encode_query entry (before submission) is
+    pre-ticket `other`; the queue interval must not start at the stage mark."""
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    backing = _RecordingBacking(dim=4)
+    acquire_entered = threading.Event()
+    release_acquire = threading.Event()
+    calls = {"n": 0}
+
+    def _active():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            acquire_entered.set()
+            if not release_acquire.wait(15.0):
+                raise AssertionError("test never released pre-call acquisition")
+        return backing
+
+    monkeypatch.setattr(embed_seam, "active_backing", _active)
+    clock["t"] = 2000.0
+    timeline = rs.begin(started_at=2000.0)
+    outcome: dict = {}
+
+    def _worker():
+        try:
+            with rs.request_stages(timeline):
+                rs.mark(rs.STAGE_EMBED_ENCODE)
+                outcome["value"] = embed_seam.encode_query("q")
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    try:
+        worker.start()
+        assert acquire_entered.wait(10.0)
+        clock["t"] = 2000.4
+        held = _timing_detail(timeline.snapshot())
+        assert held == {"total_ms": 400.0, "queue_ms": 0.0,
+                        "call_ms": 0.0, "other_ms": 400.0}
+        release_acquire.set()
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert outcome.get("value") == [1.0, 113.0, 0.0, 0.0]
+        clock["t"] = 2000.6
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        final = _timing_detail(timeline.snapshot())
+        # Submission and batch fire happen together at 2000.4, so queue is 0
+        # even though the stage has been open since 2000.0.
+        assert final == {"total_ms": 600.0, "queue_ms": 0.0,
+                         "call_ms": 0.0, "other_ms": 600.0}
+    finally:
+        release_acquire.set()
+        _safe_join(worker)
+        embed_seam.reset_seam()
+
+
+def test_failed_backing_call_records_timing_without_leaking_exception(
+        monkeypatch):
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    backing = _HoldThenRaiseBacking()
+    embed_seam.install_backing(backing)
+    timeline = rs.begin(started_at=30.0)
+    outcome: dict = {}
+
+    def _worker():
+        try:
+            with rs.request_stages(timeline):
+                rs.mark(rs.STAGE_EMBED_ENCODE)
+                outcome["value"] = embed_seam.encode_query(
+                    "secret-query-text-sentinel")
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    try:
+        clock["t"] = 30.0
+        worker.start()
+        assert backing.entered.wait(10.0)
+        clock["t"] = 30.2
+        backing.release.set()
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert isinstance(outcome.get("error"), RuntimeError), outcome
+        assert "sentinel-backing-error" in str(outcome["error"])
+        clock["t"] = 30.3
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        snapshot = timeline.snapshot()
+        detail = _timing_detail(snapshot)
+        assert detail == {"total_ms": 300.0, "queue_ms": 0.0,
+                         "call_ms": 200.0, "other_ms": 100.0}
+        wire = timeline.wire_snapshot()
+        log = rs.log_suffix(snapshot)
+        rendered = json.dumps(snapshot) + json.dumps(wire) + log
+        assert "sentinel-backing-error" not in rendered
+        assert "secret-query-text-sentinel" not in rendered
+        assert rs.ENCODE_TIMING_KEY not in wire
+    finally:
+        backing.release.set()
+        _safe_join(worker)
+        embed_seam.reset_seam()
+
+
+def test_stopped_collector_closes_queued_timing_at_refusal(monkeypatch):
+    """A queued ticket declined by shutdown finishes observing at the caller's
+    refusal time, with no inferred call interval."""
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    backing = _TwoCallBacking()
+    embed_seam.install_backing(backing)
+    blocker = threading.Thread(
+        target=lambda: embed_seam.encode_query("blocker"), daemon=True)
+    timeline = rs.begin(started_at=40.0)
+    outcome: dict = {}
+
+    def _worker():
+        try:
+            with rs.request_stages(timeline):
+                outcome["value"] = embed_seam.encode_query("queued")
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    try:
+        clock["t"] = 40.0
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+        timeline.mark(rs.STAGE_EMBED_ENCODE)
+        worker.start()
+        assert _wait_until(lambda: _queue_at_least(1))
+        clock["t"] = 40.2
+        embed_seam._collector.stop(timeout_s=0.05)
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert isinstance(outcome.get("error"), RuntimeError), outcome
+        assert "stopped" in str(outcome["error"])
+        clock["t"] = 40.3
+        timeline.mark(rs.STAGE_RETRIEVAL)
+        detail = _timing_detail(timeline.snapshot())
+        assert detail == {"total_ms": 300.0, "queue_ms": 200.0,
+                          "call_ms": 0.0, "other_ms": 100.0}
+    finally:
+        backing.release_first.set()
+        backing.release_second.set()
+        _safe_join(blocker, worker)
+        embed_seam.reset_seam()
+
+
+def test_unmarked_and_direct_bulk_calls_keep_no_timing_detail(monkeypatch):
+    clock = _fake_seam_clock(monkeypatch)
+    embed_seam.reset_seam()
+    embed_seam.install_backing(_RecordingBacking(dim=4))
+    try:
+        clock["t"] = 50.0
+        assert embed_seam.encode_query("unbound") == [7.0, 117.0, 0.0, 0.0]
+        assert embed_seam.encode_texts(["bulk", "x"], timeout_s=1.0) == [
+            [4.0, 98.0, 0.0, 0.0], [1.0, 120.0, 0.0, 0.0]]
+
+        timeline = rs.begin(started_at=50.0)
+        with rs.request_stages(timeline):
+            clock["t"] = 50.1
+            rs.mark(rs.STAGE_RETRIEVAL)
+            clock["t"] = 50.2
+            assert embed_seam.encode_query("outside") == [
+                7.0, 111.0, 0.0, 0.0]
+        assert rs.ENCODE_TIMING_KEY not in timeline.snapshot()
+        assert rs.ENCODE_TIMING_KEY not in timeline.wire_snapshot()
+
+        direct = rs.begin(started_at=60.0)
+        with rs.request_stages(direct):
+            clock["t"] = 60.0
+            rs.mark(rs.STAGE_EMBED_ENCODE)
+            clock["t"] = 60.2
+            assert embed_seam.encode_texts(["direct"], timeout_s=1.0) == [
+                [6.0, 100.0, 0.0, 0.0]]
+            detail = _timing_detail(direct.snapshot())
+            assert detail == {"total_ms": 200.0, "queue_ms": 0.0,
+                              "call_ms": 0.0, "other_ms": 200.0}
+    finally:
+        embed_seam.reset_seam()

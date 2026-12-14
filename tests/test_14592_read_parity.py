@@ -1605,7 +1605,7 @@ def test_relations_never_publishes_a_legacy_Documents_stored_body(tmp_path):
     stored it, so this is the same disclosure class one label over — and the
     route's own docstring claimed the rule was "everything else by its name".
 
-    ⛔ The fallback is `_RELATION_ENDPOINT_NAME`'s ELSE arm — a name if the node
+    ⛔ The fallback is `_endpoint_name`'s ELSE arm — a name if the node
     has one, else its identity (`url`, `id`, then `eventId`). Nothing legitimate
     is lost — `:Event` keeps its narrative in `session_narrative`, never on the
     node — and this fixture passes through `m.id` either way, so the arm's exact
@@ -1640,6 +1640,88 @@ def test_relations_never_publishes_a_legacy_Documents_stored_body(tmp_path):
         assert other["label"] == "Document", other
         # It falls back to the node's own IDENTITY, so the row is still usable.
         assert other["name"] == legacy_id, other
+
+
+def test_relations_grades_the_neighbours_WHOLE_label_set(tmp_path):
+    """#14641: a neighbour's preview may read only what its WHOLE label set allows.
+
+    The neighbour half of `GET /v1/entities/{id}/relations` selected
+    `other.name` in Cypher from ONE label (`WHEN m:Source … WHEN m:Point …`),
+    so a `(:Point:Document)` neighbour took the `m:Point` arm and published its
+    stored `content` (up to `_ENDPOINT_NAME_MAX` characters) as `other.name`
+    while the ROOT half of the same response graded the label set through
+    `publishable_payload` and withheld it. `labels(m)` was already selected into
+    the row and simply never graded.
+
+    One test, three neighbours of one hub, each written below the doors and
+    linked by a real edge:
+      * `(:Point:Document)` — the measured hole: neither label is a Source, so
+        the `m:Source` arm cannot catch it; only the whole-set allow-list does;
+      * `(:Point:Source)` — a Point hybrid whose Source half must win the
+        selection (`url`, never `content`);
+      * `(:Object:Source)` — the production shape the issue names.
+    Assertions are on the WHOLE response plus the row that must stay usable, so
+    the disclosure half cannot pass vacuously by the neighbour being dropped.
+    """
+    secrets = {
+        "point_document": "HYBRID POINT-DOCUMENT BODY THAT MUST NOT RIDE",
+        "point_source": "HYBRID POINT-SOURCE BODY THAT MUST NOT RIDE",
+        "object_source": "HYBRID OBJECT-SOURCE BODY THAT MUST NOT RIDE",
+    }
+    point_document_id = "nbr-point-document-14641"
+    point_source_id = "nbr-point-source-14641"
+    object_source_id = "nbr-object-source-14641"
+    point_source_url = "https://example.test/nbr-point-source-14641"
+    object_source_url = "https://example.test/nbr-object-source-14641"
+    with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
+        hub = client.post("/v1/points", json={
+            "content": "the anchor", "kind": "statement"}).json()
+        sdk = _sdk(ha)
+        try:
+            g = sdk._get_proj().g
+            g._query(
+                "MATCH (a:Point {id:$a}) "
+                "CREATE (a)-[:related]->(d:Point:Document {id:$i}) "
+                "SET d.name = 'HYBRID NAME', d.content = $c",
+                params={"a": hub["id"], "i": point_document_id,
+                        "c": secrets["point_document"]},
+                read_only=False)
+            g._query(
+                "MATCH (a:Point {id:$a}) "
+                "CREATE (a)-[:related]->(s:Point:Source {id:$i, url:$u}) "
+                "SET s.content = $c, s.text = $c",
+                params={"a": hub["id"], "i": point_source_id,
+                        "u": point_source_url, "c": secrets["point_source"]},
+                read_only=False)
+            g._query(
+                "MATCH (a:Point {id:$a}) "
+                "CREATE (a)-[:related]->(s:Object:Source {id:$i, url:$u}) "
+                "SET s.content = $c, s.text = $c",
+                params={"a": hub["id"], "i": object_source_id,
+                        "u": object_source_url,
+                        "c": secrets["object_source"]},
+                read_only=False)
+        finally:
+            sdk.close()
+
+        r = client.get(f"/v1/entities/{hub['id']}/relations")
+        assert r.status_code == 200, r.text
+        # The fixture reached the neighbour arm — all three rows are present
+        # (a route that dropped them would otherwise pass the disclosure half).
+        by_id = {rel["other"]["id"]: rel["other"]
+                 for rel in r.json()["relations"]}
+        assert set(by_id) == {point_document_id, point_source_id,
+                              object_source_id}, by_id
+        # No denied payload appears anywhere in the response body.
+        for secret in secrets.values():
+            assert secret not in r.text, r.text
+        # …and each row is still USABLE: the non-denied name/identity answers.
+        assert by_id[point_document_id]["name"] == "HYBRID NAME", \
+            by_id[point_document_id]
+        assert by_id[point_source_id]["name"] == point_source_url, \
+            by_id[point_source_id]
+        assert by_id[object_source_id]["name"] == object_source_url, \
+            by_id[object_source_id]
 
 
 def test_relations_bounds_the_ROOT_the_same_way_it_bounds_a_neighbour(tmp_path):

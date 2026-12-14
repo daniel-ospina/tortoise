@@ -83,6 +83,7 @@ GH_JOBS = {
     "ci-timing.yml": ["measure", "refresh"],
     "injection-eval-ladder.yml": ["speed2-counterfactual-and-reopen-gate"],
     "mergify-guard-recut.yml": ["recut"],
+    "skills-parity.yml": ["report"],
     "availability-record.yml": ["record"],
     "welcome-e2e-monitor.yml": ["welcome-e2e"],
     "tenant-provision-monitor.yml": ["monitor"],

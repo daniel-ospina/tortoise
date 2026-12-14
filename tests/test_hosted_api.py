@@ -387,10 +387,7 @@ def client():
             # #1927: provision the Team node first (the state writer is
             # MATCH...SET — a silent no-op without it), then seed the flag so
             # the session-capture tests run deterministically.
-            ha_mod._make_sdk(namespace="registry")._get_registry().query(
-                "CREATE (t:Team {id:$id, onboarding_state:$st})",
-                params={"id": TEST_ORG_ID, "st": "{}"},
-            )
+            _seed_capture_team_node(ha_mod, TEST_ORG_ID)
             state = ha_mod._update_onboarding_state(
                 TEST_ORG_ID, session_recording=True)
             # #1950: self-verify the consent seed — if the write silently
@@ -6110,8 +6107,10 @@ class TestIssueInsightAPI:
         def _seed_issue(sdk, repo: str, number: int, *, state: str = "open",
                         closed_at: str | None = None) -> None:
             """The shape the GitHub indexer writes (#16155): an Object + its
-            lifecycle Event, state folded onto the position axis. Legacy
-            `observation` Points are NOT counted as imported issues."""
+            lifecycle Event, state folded onto the position axis. Retained
+            `observation` Points ARE counted too since #16172 (the same SDK read
+            unions them), so this helper seeds Objects only — the assertions below
+            are about the seeded Objects, not about excluding the retained rows."""
             issue = {
                 "number": number, "title": f"{repo} #{number} bug",
                 "state": state, "created_at": "2026-07-10T10:00:00Z",
@@ -10081,6 +10080,14 @@ class TestBodySweepCaps:
 # ═══════════════════════════════════════════════════════════════════════════════
 # C2 (#2111): provisioning service + graph lifecycle
 # ═══════════════════════════════════════════════════════════════════════════════
+
+def _seed_capture_team_node(ha_mod, org_id: str = TEST_ORG_ID) -> None:
+    """Provision the Team node the session-capture consent seed writes onto."""
+    ha_mod._make_sdk(namespace="registry")._get_registry().query(
+        "CREATE (t:Team {id:$id, onboarding_state:$st})",
+        params={"id": org_id, "st": "{}"},
+    )
+
 
 def _seed_team_graphs(sdk, org_id: str, tier: str, max_graphs,
                       max_api_keys: int = 20) -> None:

@@ -15327,6 +15327,10 @@ ROWED_BY_THIS_FOLD = (
     # every entry above states: the ENTRY-RULE pin iterates this EXPLICIT tuple, so a
     # file nobody listed has no `durations:` row and nothing reds.
     "test_14232_ingest_ack_split.py",
+    # #14280 — captured completion/shutdown; dual-registered on `api` + `core` with a
+    # flat-default `durations:` row in the same commit.
+    "test_capture_shutdown.py",
+    "test_capture_shutdown_process.py",
     # #14219 F4 (PR #14415) — the batch-ingest pair. A fold this PR ADDED, and the
     # registration half was incomplete in the FIRST cut of the merge fix: both files
     # went on `core` only, while they drive `tortoise/hosted_api.py` (an EXACT `api`
