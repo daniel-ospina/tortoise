@@ -54,8 +54,12 @@ concurrency:
 jobs:
   upstream:
     runs-on: ubuntu-latest
+    outputs:
+      verdict: ${{ steps.classify.outputs.verdict }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: '3.12'
@@ -64,16 +68,25 @@ jobs:
           # consulted here; the pin is about resolving reproducibly, not the lock.)
           version: '0.12.3'
       - name: The pin is honest, current and complete against the MIT repo (#4643)
+        id: probe
         # `--no-project --with pyyaml`: this tool's only third-party import is
         # pyyaml, so there is no reason to sync the project env (and its `dev`
         # group) once a day for a byte comparison. Same shape as the deploy step.
         run: |
           uv run --no-project --with pyyaml==6.0.3 python3 tools/served_skills_parity.py \
-            --check-upstream --report skills-parity-report.md
+            --check-upstream --report skills-parity-report.md --json > "$RUNNER_TEMP/parity.json"
         env:
           # The upstream `skills/` listing is the one GitHub API call in the
           # tool: 60 requests/hour unauthenticated, 5000/hour with a token.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Classify the upstream result without forwarding upstream text
+        id: classify
+        if: ${{ !cancelled() && (steps.probe.outcome == 'success' || steps.probe.outcome == 'failure') }}
+        env:
+          PROBE_OUTCOME: ${{ steps.probe.outcome }}
+        run: |
+          python3 .github/scripts/skills-parity-result.py "$PROBE_OUTCOME" \
+            < "$RUNNER_TEMP/parity.json" >> "$GITHUB_OUTPUT"
       # Evidence for a red run: the report distinguishes DRIFT (bytes disagree —
       # re-derive with `--sync`) from COULD NOT VERIFY (a side was unreadable —
       # re-run). It is uploaded only when the gate fails, so a human diagnosing
@@ -88,3 +101,43 @@ jobs:
           # #15851: 7 days (failure-only upload; the 90-day default billed a
           # daily cron for a report nobody reads after the red run is fixed).
           retention-days: 7
+
+  # Only the reporting job can write issues. An outage never closes an incident.
+  report:
+    needs: upstream
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          ((needs.upstream.result == 'failure' && needs.upstream.outputs.verdict == 'drift') ||
+           (needs.upstream.result == 'success' && needs.upstream.outputs.verdict == 'clean')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Ensure GitHub CLI is available for issue reporting
+        run: bash .github/scripts/runner-tools.sh ensure gh
+      - name: Record drift or resolve the existing incident
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERDICT: ${{ needs.upstream.outputs.verdict }}
+        run: |
+          set -euo pipefail
+          title='Served skills differ from the upstream pin contract'
+          helper=.github/scripts/auto-file-issue.sh
+          case "$VERDICT" in
+            drift)
+              body="$RUNNER_TEMP/parity-issue.md"
+              printf 'Confirmed drift in the upstream skills check. See the [run](%s/%s/actions/runs/%s) and its skills-parity-report artifact for details. Review the pin, mirrored files and derived archives together.\n' \
+                "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "$body"
+              bash "$helper" file --title "$title" --body-file "$body"
+              ;;
+            clean)
+              bash "$helper" resolve --title "$title" --why 'The upstream parity check passed.'
+              ;;
+            *) exit 1 ;;
+          esac
