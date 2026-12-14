@@ -67,9 +67,9 @@ class _Gate:
 class RefusalSignal:
     """One request-local (or child) final-refusal marker."""
 
-    __slots__ = ("_gate", "_refused_at", "_parent")
+    __slots__ = ("_gate", "_parent", "_refused_at")
 
-    def __init__(self, gate: _Gate, parent: "RefusalSignal | None") -> None:
+    def __init__(self, gate: _Gate, parent: RefusalSignal | None) -> None:
         self._gate = gate
         self._parent = parent
         self._refused_at: float | None = None
@@ -91,7 +91,7 @@ class RefusalSignal:
             if self._refused_at is None:
                 self._refused_at = time.monotonic()
 
-    def child(self) -> "RefusalSignal":
+    def child(self) -> RefusalSignal:
         """An independent child sharing this signal's ordering lock."""
         if not isinstance(self, RefusalSignal):  # pragma: no cover — defensive
             raise TypeError("child() requires a RefusalSignal")

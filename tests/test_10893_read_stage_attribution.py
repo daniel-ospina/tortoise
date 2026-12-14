@@ -1794,6 +1794,15 @@ def test_rest_search_final_refusal_omits_queued_query_and_keeps_late_normal(
     real_track = ha._track_wait_bound_request
     close_count = {"n": 0}
     real_close = ha.TortoiseSDK.close
+    offloads: list[tuple] = []
+    real_record_offload = monitoring.record_control_plane_offload
+
+    def _record_offload(op, duration_s, *, outcome, pool):
+        offloads.append((op, outcome, pool))
+        return real_record_offload(op, duration_s, outcome=outcome, pool=pool)
+
+    monkeypatch.setattr(monitoring, "record_control_plane_offload",
+                        _record_offload)
 
     def _track(task):
         late["tasks"].append(task)
@@ -1862,6 +1871,10 @@ def test_rest_search_final_refusal_omits_queued_query_and_keeps_late_normal(
         assert not backing.later_call.is_set(), backing.calls
         assert all("rest-search-sentinel-16154" not in " ".join(batch)
                    for batch in backing.calls), backing.calls
+        assert not [row for row in offloads
+                    if row[0] == "search" and row[1] == "domain_error"], (
+            f"an omitted search recorded a false domain_error offload: "
+            f"{offloads}")
     finally:
         backing.release_first.set()
         if blocker.is_alive():
@@ -1869,6 +1882,8 @@ def test_rest_search_final_refusal_omits_queued_query_and_keeps_late_normal(
         es.install_backing(None)
         monkeypatch.setattr(ha, "_track_wait_bound_request", real_track)
         monkeypatch.setattr(ha.TortoiseSDK, "close", real_close)
+        monkeypatch.setattr(monitoring, "record_control_plane_offload",
+                            real_record_offload)
 
     # Subsequent healthy request still answers (and respects its flag shape).
     monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 10.0)
@@ -2188,12 +2203,12 @@ def test_omission_never_enters_fallback_credits_or_faults(
             status_out: dict = {}
             trunc_out: dict = {}
             try:
-                with qr.bind_read_refusal(signal):
-                    with pytest.raises(qr.QueryOmitted):
-                        sdk._tortoise_fts_query(
-                            "zzzzqx missing token", limit=10,
-                            read_status_out=status_out,
-                            _truncation_out=trunc_out)
+                with (qr.bind_read_refusal(signal),
+                      pytest.raises(qr.QueryOmitted)):
+                    sdk._tortoise_fts_query(
+                        "zzzzqx missing token", limit=10,
+                        read_status_out=status_out,
+                        _truncation_out=trunc_out)
                 assert backing.calls == [], (remote, mode, backing.calls)
                 assert model.calls == [], (remote, mode, model.calls)
                 assert served == [], (remote, mode, served)
@@ -2279,9 +2294,9 @@ def test_live_decline_fallback_and_required_backing_keep_old_behaviour(
             assert served == []
         signal = qr.new_refusal_signal()
         signal.publish()
-        with qr.bind_read_refusal(signal):
-            with pytest.raises(qr.QueryOmitted):
-                sdk._tortoise_fts_query("zzzzqx missing token", limit=10)
+        with (qr.bind_read_refusal(signal),
+              pytest.raises(qr.QueryOmitted)):
+            sdk._tortoise_fts_query("zzzzqx missing token", limit=10)
         assert model.calls == []
         assert served == []
     finally:
@@ -2323,3 +2338,37 @@ async def test_extended_cold_setup_wait_that_answers_does_not_publish_refusal(
     assert captured["signal"] is not None
     assert captured["signal"].refused() is False, (
         "an extended wait that answered published a final refusal")
+
+
+@pytest.mark.asyncio
+async def test_task_done_timeout_recovery_does_not_publish_refusal(monkeypatch):
+    """#16154 R1: when the timeout race lands with task.done() true, the
+    middleware returns the handler's own result and publishes no refusal."""
+    from test_transport_wait_bound import _drive, _scope
+
+    from tortoise import query_refusal as qr
+
+    captured = {}
+
+    async def _quick_app(scope, receive, send):
+        captured["signal"] = qr.current_read_signal()
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": b"ok"})
+        return "done-before-timeout"
+
+    async def _timeout_after_task_done(task, timeout, **kwargs):
+        # Deterministically reach middleware's `except TimeoutError: if
+        # task.done(): return task.result()` branch: the child task has
+        # completed before the timeout is surfaced.
+        await task
+        raise TimeoutError()
+
+    monkeypatch.setattr(ha._mcp_auth, "await_under_wait_bound",
+                        _timeout_after_task_done)
+    rec = await _drive(ha.WaitBoundMiddleware(_quick_app),
+                       _scope("/v1/search"))
+    assert rec.status == 200, rec
+    assert captured["signal"] is not None
+    assert captured["signal"].refused() is False, (
+        "task-done timeout recovery published a final refusal")

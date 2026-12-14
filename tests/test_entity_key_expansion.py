@@ -990,9 +990,9 @@ def test_refused_read_omits_the_later_conditional_dense_expansion(
     import threading
     import time
 
+    import tortoise.search_engine as se
     from tortoise import embed_seam as es
     from tortoise import query_refusal as qr
-    import tortoise.search_engine as se
 
     _dense_encoder()
     monkeypatch.setenv("TORTOISE_ENTITY_KEY_DENSE", "1")

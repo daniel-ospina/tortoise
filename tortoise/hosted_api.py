@@ -463,10 +463,18 @@ else:  # pragma: no cover — Python < 3.9
 # The wait-bound refusal's log line and its analytics prop both read ONE closed
 # vocabulary (`read_stages`), so the capture path marks into THAT timeline
 # rather than growing a second instrument that could not publish at all.
-from tortoise.query_refusal import QueryOmitted as _QueryOmitted
-from tortoise.query_refusal import bind_read_refusal as _bind_read_refusal
-from tortoise.query_refusal import bind_transport_refusal as _bind_transport_refusal
-from tortoise.query_refusal import new_refusal_signal as _new_refusal_signal
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    QueryOmitted as _QueryOmitted,
+)
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    bind_read_refusal as _bind_read_refusal,
+)
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    bind_transport_refusal as _bind_transport_refusal,
+)
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    new_refusal_signal as _new_refusal_signal,
+)
 from tortoise.read_stages import (  # noqa: E402 — grouped with the capture seam
     STAGE_CAPTURE_EXTRACT,
     STAGE_CAPTURE_GATES,
@@ -7085,6 +7093,11 @@ _TRANSPORT_WAIT_BOUND_EXEMPT = frozenset({("POST", "/v1/context")})
 _QUERY_REFUSAL_REST_ROUTES = frozenset({
     ("GET", "/v1/search"), ("GET", "/v1/issue-insight"),
 })
+
+#: Private sentinel returned by an eligible read callable when it consumed a
+#: final-refusal omission; it distinguishes omitted work from a real offload
+#: domain_error without growing the published offload outcome vocabulary.
+_READ_QUERY_OMITTED = object()
 
 #: The PREFIX exemption — a CLASS, not another instance of the one above, and
 #: deliberately kept separate so the two readings stay distinguishable.
@@ -18793,16 +18806,26 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
             # executor, where this 40–80 ms round trip sat behind other tenants'
             # stalls and became a 3.7–14.6 s answer. Same callable, same result;
             # only WHERE it runs changes.
-            results = await _read_offload(
-                lambda: sdk._tortoise_fts_query(
-                    q, limit=limit, read_status_out=status_out,
-                    _truncation_out=trunc_out,
-                    _state_question_out=state_out),
-                op="search")
+            def _search_call():
+                try:
+                    return sdk._tortoise_fts_query(
+                        q, limit=limit, read_status_out=status_out,
+                        _truncation_out=trunc_out,
+                        _state_question_out=state_out)
+                except _QueryOmitted:
+                    # #16154: a private omission is not a failure of the
+                    # offload; return the private sentinel so the seam records
+                    # a completed call, then end this refused branch normally.
+                    return _READ_QUERY_OMITTED
+
+            results = await _read_offload(_search_call, op="search")
+            if results is _READ_QUERY_OMITTED:
+                # Consume the discarded outcome BEFORE iterating results or
+                # reading status/residency fields; the caller already has its
+                # final refusal.
+                return None
         except _QueryOmitted:
-            # #16154: consume the private omission only inside the already
-            # finally-refused REST exchange; end this abandoned branch normally
-            # BEFORE iterating results or reading status/residency fields.
+            # Defensive: the wrapper above consumes it; keep the branch normal.
             return None
         except HTTPException:
             # #10602 review P1: the read lane's capacity refusal is an
