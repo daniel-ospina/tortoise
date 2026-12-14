@@ -1956,9 +1956,11 @@ class PackManifest:
 
     # Ontology
     object_kinds: list[str] = dataclasses.field(default_factory=list)
+    subject_kinds: list[str] = dataclasses.field(default_factory=list)
     event_kinds: list[str] = dataclasses.field(default_factory=list)
     point_kinds: list[str] = dataclasses.field(default_factory=list)
     document_kinds: list[str] = dataclasses.field(default_factory=list)
+    source_kinds: list[str] = dataclasses.field(default_factory=list)
     action_kinds: list[str] = dataclasses.field(default_factory=list)
     relations: list[dict] = dataclasses.field(default_factory=list)
     #: #14924 — the pack's DECLARED business-logic constraints (sum bounds, capacity,
@@ -1973,6 +1975,9 @@ class PackManifest:
     # pipeline (#2792), values (#2818 — the per-kind value-field declaration;
     # vocabulary + shape rules in ``tortoise/pack_values.py``).
     kind_defs: dict[str, dict] = dataclasses.field(default_factory=dict)
+
+    # Phase 3 (#15783): optional native SKOS ``ontology.concepts:`` declarations.
+    concepts: list[dict] | dict | None = None
 
     # Manifest v3 (R6 §3.2): first-class business-logic chains.
     # [{id, name?, description?, steps[], enforcement?, edges?}]
@@ -2269,6 +2274,8 @@ class PackRegistry:
         self.lifecycle_warnings: dict[str, list[str]] = {}
         # #2729: lazily compiled `StatusFoldIndex` (invalidated on reload).
         self._status_fold_index = None
+        # #15783: lazily hydrated SKOS `ConceptCache` (invalidated on reload).
+        self._concept_cache = None
         # #1930: set by domain_loader._get_registry when the TORTOISE_PACKS_DIR
         # leg was unusable (0 valid packs / load failure) and the registry
         # fell back to the default catalog — a queryable diagnostic for ops.
@@ -2320,6 +2327,7 @@ class PackRegistry:
         self.guard_warnings: dict[str, list[str]] = {}
         self._pending_lifecycle_warnings = {}
         self._status_fold_index = None
+        self._concept_cache = None
         count = 0
         for manifest_path in sorted(self.packs_dir.glob("*/manifest.yaml")):
             ns = manifest_path.parent.name
@@ -2422,6 +2430,18 @@ class PackRegistry:
         return count
 
     @property
+    def concept_cache(self):
+        """#15783: compiled SKOS ``ConceptCache`` for Core + loaded packs."""
+        if self._concept_cache is None:
+            from tortoise.skos_type_seeder import seed_concept_cache
+
+            self._concept_cache = seed_concept_cache(
+                self.packs,
+                apply_shipped_rulings=True,
+            )
+        return self._concept_cache
+
+    @property
     def status_fold_index(self) -> StatusFoldIndex:
         """#2729: the compiled pack-declared ``event kind → status`` surface.
 
@@ -2432,7 +2452,9 @@ class PackRegistry:
         index from the same pack set.
         """
         if self._status_fold_index is None:
-            self._status_fold_index = build_status_fold_index(self.packs)
+            self._status_fold_index = build_status_fold_index(
+                self.packs, concept_cache=self.concept_cache,
+            )
         return self._status_fold_index
 
     def _load_one(self, path: Path) -> PackManifest:
@@ -2449,14 +2471,17 @@ class PackRegistry:
             tier=raw.get("tier", "free"),
             description=raw.get("description", ""),
             path=path.parent,
-            object_kinds=ont.get("objectKinds", []),
-            event_kinds=ont.get("eventKinds", []),
-            point_kinds=ont.get("pointKinds", []),
-            document_kinds=ont.get("documentKinds", []),
-            action_kinds=ont.get("actionKinds", []),
+            object_kinds=ont.get("objectKinds", []) or [],
+            subject_kinds=ont.get("subjectKinds", []) or [],
+            event_kinds=ont.get("eventKinds", []) or [],
+            point_kinds=ont.get("pointKinds", []) or [],
+            document_kinds=ont.get("documentKinds", []) or [],
+            source_kinds=ont.get("sourceKinds", []) or [],
+            action_kinds=ont.get("actionKinds", []) or [],
             relations=ont.get("relations", []),
             constraints=ont.get("constraints", []) or [],
             kind_defs=ont.get("kindDefs", {}),
+            concepts=ont.get("concepts"),
             chains=ont.get("chains", []),
             guards=ont.get("guards", []) or [],
             hierarchies=ont.get("hierarchies", []),
@@ -2575,6 +2600,11 @@ class PackRegistry:
             if _kf in ont and not isinstance(ont[_kf], dict):
                 errors.append(f"ontology.{_kf} must be a mapping — got "
                               f"{type(ont[_kf]).__name__}")
+        if "concepts" in ont and ont["concepts"] is not None:
+            _concepts_val = ont["concepts"]
+            if not isinstance(_concepts_val, (list, dict)):
+                errors.append("ontology.concepts must be a list or mapping — got "
+                              f"{type(_concepts_val).__name__}")
         # ⛔ AND THE ELEMENTS, one level below the container (round-13 review P3,
         # measured): `relations: [1]` passed the list arm and then surfaced
         # `"'int' object has no attribute 'get'"` from the loop below — the exact
@@ -4668,6 +4698,33 @@ class PackRegistry:
         does (``core:organization``, ``core:team``, …).
         """
         bare = parent_kind[5:] if parent_kind.startswith("core:") else parent_kind
+        cache = self.concept_cache
+        parent_recs = (
+            cache.resolve_by_label(parent_kind)
+            or cache.resolve_by_label(f"core:{bare}")
+            or cache.resolve_by_label(bare)
+        )
+        parent_rec = next(
+            (r for r in parent_recs if r.slug in (parent_kind, f"core:{bare}", bare)),
+            parent_recs[0] if parent_recs else None,
+        )
+        if parent_rec is not None:
+            core_subs: list[str] = []
+            pack_subs: list[str] = []
+            seen: set[str] = set()
+            for child_cid in cache._narrower.get(parent_rec.id, ()):
+                child_rec = cache.get_concept(child_cid)
+                if child_rec is None:
+                    continue
+                is_core = child_rec.slug.startswith("core:")
+                slug = child_rec.slug[5:] if is_core else child_rec.slug
+                if slug not in seen:
+                    seen.add(slug)
+                    if is_core:
+                        core_subs.append(slug)
+                    else:
+                        pack_subs.append(slug)
+            return sorted(core_subs) + sorted(pack_subs)
         result = list(CORE_SUBCLASSES.get(bare, ()))
         for p in self.packs.values():
             ns = p.namespace
@@ -4890,19 +4947,26 @@ class PackRegistry:
                 gained |= _equivalence_class(member)
             return gained
 
-        # ONTOLOGY §6's core rows are the first half of the subclass relation.
-        for core_parent, core_children in CORE_SUBCLASSES.items():
-            for child in core_children:
-                direct_parents.setdefault(child, set()).add(core_parent)
-                direct_children.setdefault(core_parent, set()).add(child)
+        # Phase 3 (#15783): SKOS ConceptCache is the single source of truth for
+        # BROADER hierarchy and EXACT_MATCH equivalences across Core + packs.
+        # (`load_all()` already resets `self._concept_cache = None`, so callers
+        # or test fixtures injecting a pre-built cache keep it.)
+        cache = self.concept_cache
+        for rec in cache._concepts.values():
+            expansions.setdefault(rec.slug, [rec.slug])
+            for parent_cid in cache._broader.get(rec.id, ()):
+                parent_rec = cache.get_concept(parent_cid)
+                if parent_rec is not None:
+                    direct_parents.setdefault(rec.slug, set()).add(parent_rec.slug)
+                    direct_children.setdefault(parent_rec.slug, set()).add(rec.slug)
+            for peer_cid in cache._exact_match.get(rec.id, ()):
+                peer_rec = cache.get_concept(peer_cid)
+                if peer_rec is not None:
+                    _equivalent(rec.slug, peer_rec.slug)
 
-        # …and the pack's declared `subclassOf` is the second.
-        for p in self.packs.values():
-            ns = p.namespace
-            for child, parent in p.kind_subclasses.items():
-                full_child = f"{ns}:{child}"
-                direct_parents.setdefault(full_child, set()).add(parent)
-                direct_children.setdefault(parent, set()).add(full_child)
+        # Preserve action kinds (which are outside entity SKOS Type Schemes).
+        for core_act in CANONICAL_ACTION_KINDS:
+            expansions.setdefault(core_act, [core_act])
 
         # The `core:`-prefixed spelling is one of the three equivalence families
         # (`equivalentTo`, `LEGACY_KIND_ALIASES`, and this seed), and a
@@ -4912,78 +4976,44 @@ class PackRegistry:
         # `EVENTS`), by the open write doors
         # (`create_object(objectKind="core:organization")`), and
         # `subject_binding._normalize_kind` folds the prefix back for comparison.
-        # Rows are STORED in either spelling, so a bucket carrying only the bare
-        # form returns nothing for a `core:`-kinded row — without this seed the
-        # widening is inert on the `search`/object path, where `core:WorkItem` is
-        # the spelling the classifier actually emits.
-        #
-        # It is declared HERE, as an equivalence, rather than copied into each
-        # `core:` bucket afterwards, and that is what makes it transitive: the
-        # closure seeds every endpoint named in `equivalences`, then re-adds
-        # `_equivalence_class(member)` for everything a bucket gains, so a bucket
-        # reaches the other spelling AND every stored legacy spelling of it
-        # (`expand_kind("core:deployment")` carries `dev:deployment`) whatever
-        # order the constants are folded in. A post-closure copy pass used to sit
-        # below the closure claiming to be load-bearing; it appended nothing to
-        # any of the 311 buckets and was deleted (post-merge review of #11667).
         for kind in CORE_ALIASED_KINDS:
             _equivalent(kind, f"core:{kind}")
+        # Ensure every seeded core concept (including #15783 additions such as
+        # core:budget and core:spec) is symmetric between bare and core: forms.
+        for rec in cache._concepts.values():
+            if rec.slug.startswith("core:"):
+                _equivalent(rec.slug.split(":", 1)[1], rec.slug)
 
-        # Core kinds: expand to [self] + all pack subclasses (all 5 categories)
+        # Core kinds: expand to [self] + all SKOS descendants (all 6 roots & canonical sets)
         all_canonical: list[str] = []
         for kind_set in (CANONICAL_OBJECT_KINDS, CANONICAL_POINT_KINDS,
                           CANONICAL_EVENT_KINDS, CANONICAL_DOCUMENT_KINDS,
                           CANONICAL_ACTION_KINDS):
             all_canonical.extend(kind_set)
-        # R6 §6.2a (#949): core ENTITY types are subclass parents too —
-        # `architecture: Document` (until #15643 removed that pair) validated but
-        # did NOT expand because Document/Source/Subject/Point/Event were not
-        # expansion roots.
         all_canonical.extend(CORE_ENTITY_TYPES)
+        all_canonical.extend(["budget", "spec"])
         for parent in all_canonical:
-            subs = self.get_subclasses(parent)
-            expansions[parent] = [parent] + subs  # noqa: RUF005
+            if parent not in expansions:
+                expansions[parent] = [parent]
 
-        # Pack kinds: each maps to [self] initially (all 5 categories)
+        # Pack kinds: ensure every declared pack kind has a membership bucket
         for p in self.packs.values():
             ns = p.namespace
             for kind_list in (p.object_kinds, p.point_kinds, p.event_kinds,
                                p.document_kinds, p.action_kinds):
                 for kind in kind_list:
                     full = f"{ns}:{kind}"
-                    expansions[full] = [full]
+                    expansions.setdefault(full, [full])
 
-        # The declared `subclassOf` parent is supplied by the closure's UP walk
-        # below, which reads `direct_parents` straight from `kind_subclasses`.
-        #
-        # ⚠️ A loop used to sit here appending `parent` to the child's bucket, and
-        # it WAS the `#11000` Leg A bug: `parent` was bound and never read (a
-        # `B007` suppression on the loop was the tell), so a pack's declared
-        # business vocabulary was loaded, validated, and invisible to every read
-        # — `expand_kind("dev:issue")` carried only its `equivalentTo` peer
-        # (`pm:issue`) and never `WorkItem`. That loop is now content-redundant:
-        # the closure adds the same name PLUS the parent's ancestors, so removing
-        # it leaves every bucket's MEMBERSHIP identical (only list order shifts —
-        # verified by deleting it, suite green, because the property and not the
-        # loop is the contract). Removed rather than left as dead weight; the
-        # property is still pinned by
-        # `test_every_declared_parent_is_in_its_child_expansion`.
-        #
-        # ⛔ The PARENT NAME only, never the parent's bucket: a `dev:issue` is a
-        # `WorkItem`, but it is not a `dev:pullRequest`. That is exactly what the
-        # closure's DIRECTIONAL split enforces (up = names, down = subtree).
-
-        # Apply equivalentTo: bidirectional
+        # Apply equivalentTo: bidirectional (already in ConceptCache for shipped
+        # packs; also preserve explicit pack equivalentTo targets cleanly).
         for p in self.packs.values():
             ns = p.namespace
             for kind, targets in p.kind_equivalences.items():
                 full_kind = f"{ns}:{kind}"
                 for target in targets:
-                    # Add target to this kind's expansion
-                    if full_kind in expansions:  # noqa: SIM102
-                        if target not in expansions[full_kind]:
-                            expansions[full_kind].append(target)
-                    # Add this kind to target's expansion (bidirectional)
+                    if full_kind in expansions and target not in expansions[full_kind]:
+                        expansions[full_kind].append(target)
                     if target not in expansions:
                         expansions[target] = [target]
                     if full_kind not in expansions[target]:

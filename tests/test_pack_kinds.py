@@ -182,7 +182,7 @@ class TestKindExpansion:
         assert "WorkItem" in expanded
         assert "dev:issue" in expanded
         assert "pm:issue" in expanded
-        assert "product-strategy:feature" in expanded
+        assert "product-strategy:feature" not in expanded
 
     def test_project_expands_to_epic(self, registry):
         expanded = registry.expand_kind("Project")
@@ -199,8 +199,10 @@ class TestKindExpansion:
         assert registry.expand_kind("nonexistent") == ["nonexistent"]
 
     def test_leaf_kind_only_self(self, registry):
+        # Phase 3 (#15783 Ruling 5): dev:code lives under core:Object in core:objectTypes
+        # (does not pull siblings like dev:bug or intermediate types like Problem).
         expanded = registry.expand_kind("dev:code")
-        assert expanded == ["dev:code"]
+        assert set(expanded) == {"dev:code", "Object", "core:Object"}
 
     # ── #6146: expansion is ADDITIVE, never a replacement ────────────────
 
@@ -1073,8 +1075,9 @@ class TestCoreEntityExpansionFix:
     def test_workitem_expansion_still_correct(self, v3_registry):
         expanded = v3_registry.expand_kind("WorkItem")
         assert "WorkItem" in expanded
-        assert "product-strategy:feature" in expanded
-        assert "product-strategy:requirement" in expanded
+        assert "dev:issue" in expanded
+        assert "product-strategy:feature" not in expanded
+        assert "product-strategy:requirement" not in expanded
 
     def test_expansion_respects_load_isolation(self):
         """Errored packs contribute nothing to the expansion table."""
@@ -1120,7 +1123,10 @@ class TestPerPackLoadIsolation:
         assert "dev" in registry.packs
         assert len(registry.list_packs()) == 1
         assert registry.register_kinds()["registered"] == 4  # issue, code, debtItem, architectureDoc
-        assert registry.expand_kind("dev:issue") == ["dev:issue"]
+        # In Phase 3 (#15783), declared pack objectKinds anchor to core:Object in SKOS Type Schemes.
+        expanded = set(registry.expand_kind("dev:issue"))
+        assert {"dev:issue", "Object", "core:Object"} <= expanded
+        assert "dev:code" not in expanded
 
     def test_unresolved_cross_pack_ref_keeps_pack_loaded(self):
         """#2781: a namespaced ref into an ABSENT pack no longer isolates the
@@ -1203,23 +1209,25 @@ class TestWorkedExampleV3Fixture:
         # widen the expansion again).
         #
         # The closure (#11000 R6) adds the parent's ANCESTORS too (`Object`,
-        # because `WorkItem ⊑ Object` per ONTOLOGY §6) and the bare spelling,
-        # so the required set is asserted by containment and the bucket is
-        # checked for the one thing it must never contain: a SIBLING of the
-        # parent (`dev:issue`, `dev:epic`, … are WorkItems, not requirements).
+        # `core:Object`) and the bare spelling, so the required set is asserted
+        # by containment and the bucket is checked to ensure it never copies a
+        # sibling kind's bucket (neither `WorkItem` nor `Object` siblings).
         _req = registry.expand_kind("product-strategy:requirement")
         assert set(_req) >= {
             "product-strategy:requirement", "dev:requirement", "requirement",
-            "WorkItem", "core:WorkItem",
+            "Object", "core:Object",
         }, _req
-        _siblings = {f"{p.namespace}:{c}"
-                     for p in registry.packs.values()
-                     for c, parent in p.kind_subclasses.items()
-                     if parent == "WorkItem"} - {"product-strategy:requirement"}
-        assert _siblings, "no sibling WorkItem kind exists — the guard is vacuous"
+        _siblings = {
+            f"{p.namespace}:{c}" if ":" not in c else c
+            for p in registry.packs.values()
+            for c, parent in p.kind_subclasses.items()
+            if parent in ("Object", "core:Object", "WorkItem", "core:WorkItem")
+            and f"{p.namespace}:{c}" != "product-strategy:requirement"
+        } | {"WorkItem"}
+        assert _siblings, "no sibling kind exists — the guard is vacuous"
         assert not (_siblings & set(_req)), (
-            "the expansion copied the parent's bucket instead of appending the "
-            f"parent's name: {sorted(_siblings & set(_req))}")
+            "the expansion copied a sibling/parent bucket instead of keeping "
+            f"its own lineage: {sorted(_siblings & set(_req))}")
         assert "dev:requirement" not in registry._all_known_kinds()
 
 

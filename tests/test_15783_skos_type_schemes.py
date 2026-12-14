@@ -1,0 +1,2185 @@
+"""#15783 — #15705 Phase 3: unify all core & pack kinds onto SKOS Type Schemes.
+
+Covers the Phase 3 behavior contract end-to-end:
+1. All 6 Type Schemes (`core:objectTypes`, `core:subjectTypes`, `core:pointTypes`,
+   `core:eventTypes`, `core:sourceTypes`, `core:documentGenres`) + Core + all 7
+   shipped packs seeded deterministically, implementing all 10 owner-approved
+   hierarchy rulings + `core:budget` (with `altLabels`) + `core:spec`.
+2. `"deprecated"` lifecycle status: widened CHECK in SQL migration
+   `20261213000010_record_skos_type_schemes.sql`, `ConceptCache.VALID_CONCEPT_STATUSES`,
+   `core:tag` & 8 legacy `pointKinds` seeded `deprecated` while `core:statement` is
+   `live`, excluded by default from active extraction/menus (`include_deprecated=False`)
+   and included for legacy read/replay compat (`include_deprecated=True`).
+3. Dual YAML compiler (`ontology.concepts:` + legacy YAML) and `BehaviorConflictError`
+   guard across multi-parent `BROADER` inheritance.
+4. `PackRegistry` integration (`concept_cache`, `expand_kind`, `read_filter_kinds`)
+   and `StatusFoldIndex` Concept-ID dispatch + upward `BROADER` inheritance +
+   collision isolation across packs sharing bare kind names.
+5. `effective_value_fields` and `source_credibility.resolve_tier` Concept-ID
+   inheritance (preserving `#398` `agentSession` guard).
+6. `value_extractor.compile_kind_index_spec` (`altLabels`, deprecated exclusion,
+   `#15715` kindDef-less kNN suppression for `dev:api` under `product-strategy:interface`).
+7. FalkorDB `apply()` vs `rebuild_all()` parity + `HAS_KIND`/`HAS_GENRE` dual-write
+   + `core:other` fallback + `EntityKindSet` + Postgres `record_projection` parity.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from operator import methodcaller
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from tortoise import record_projection as rp  # noqa: E402
+from tortoise.concept_cache import (  # noqa: E402
+    VALID_CONCEPT_STATUSES,
+    BehaviorConflictError,
+    ConceptCache,
+)
+from tortoise.ids import (  # noqa: E402
+    deterministic_concept_id,
+    deterministic_scheme_id,
+)
+from tortoise.kind_layers import resolve_layer_kind_concept  # noqa: E402
+from tortoise.log import EventLog  # noqa: E402
+from tortoise.pack_registry import (  # noqa: E402
+    PackManifest,
+    PackRegistry,
+    default_packs_dir,
+)
+from tortoise.pack_values import effective_value_fields  # noqa: E402
+from tortoise.projection import FalkorProjection  # noqa: E402
+from tortoise.sdk import TortoiseSDK  # noqa: E402
+from tortoise.skos_kind_resolver import (  # noqa: E402
+    ALL_TYPE_SCHEME_SLUGS,
+    CORE_OTHER_CONCEPT_ID,
+    SCHEME_IDS,
+    resolve_kind_concept_id,
+)
+from tortoise.skos_type_seeder import (  # noqa: E402
+    build_type_scheme_seed_events,
+    compile_manifest_ontology,
+    get_default_concept_cache,
+    seed_concept_cache,
+    seed_type_schemes_to_store,
+)
+from tortoise.source_credibility import resolve_tier  # noqa: E402
+from tortoise.status_folds import build_status_fold_index  # noqa: E402
+from tortoise.value_extractor import compile_kind_index_spec  # noqa: E402
+
+MIGRATION_15783 = (
+    REPO_ROOT
+    / "supabase"
+    / "migrations"
+    / "20261213000010_record_skos_type_schemes.sql"
+)
+
+
+def _cid(scheme_slug: str, slug: str) -> str:
+    return deterministic_concept_id(scheme_slug, slug)
+
+
+def _broader_ids(cache: ConceptCache, scheme_slug: str, slug: str) -> set[str]:
+    return set(cache.broader_parents(_cid(scheme_slug, slug)))
+
+
+def _narrower_ids(cache: ConceptCache, scheme_slug: str, slug: str) -> set[str]:
+    return set(cache.narrower_children(_cid(scheme_slug, slug)))
+
+
+def test_type_schemes_seeded_and_all_10_owner_rulings_applied() -> None:
+    cache = get_default_concept_cache()
+    # All 6 Type Schemes exist with canonical cs_* IDs
+    for slug in ALL_TYPE_SCHEME_SLUGS:
+        sid = SCHEME_IDS[slug]
+        assert sid == deterministic_scheme_id(slug)
+        assert cache.get_scheme(sid) is not None, f"Missing scheme {slug}"
+
+    obj = "core:objectTypes"
+    subj = "core:subjectTypes"
+    pt = "core:pointTypes"
+    doc = "core:documentGenres"
+
+    # Ruling 1: Problem <- bug, technicalDebt, customerProblem; incident & risk -> Object
+    problem_narrower = _narrower_ids(cache, obj, "core:Problem")
+    for child in ("dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"):
+        assert _cid(obj, child) in problem_narrower
+    for detached in ("dev:incident", "dev:risk"):
+        assert _cid(obj, "core:Object") in _broader_ids(cache, obj, detached)
+        assert _cid(obj, detached) not in problem_narrower
+
+    # Ruling 2: feature & requirement detached under Object; condition -> requirement;
+    # core:rule promoted to core:objectTypes directly under core:Object (RELATED <-> core:standard, #14936)
+    for detached in ("product-strategy:feature", "product-strategy:requirement"):
+        assert _cid(obj, "core:Object") in _broader_ids(cache, obj, detached)
+    assert _cid(obj, "product-strategy:requirement") in _broader_ids(
+        cache, obj, "venture:condition"
+    )
+    assert _cid(obj, "core:Object") in _broader_ids(cache, obj, "core:rule")
+    assert _cid(obj, "core:standard") not in _broader_ids(cache, obj, "core:rule")
+    assert _cid(obj, "core:standard") in set(cache._related.get(_cid(obj, "core:rule"), ()))
+    for rule_label in ("rule", "agent-ops:rule", "policy", "principle"):
+        hits = cache.resolve_by_label(rule_label, scheme_id=SCHEME_IDS[obj])
+        assert hits and hits[0].id == _cid(obj, "core:rule")
+    assert cache.get_concept(_cid(obj, "agent-ops:rule")) is None
+    assert resolve_kind_concept_id("agent-ops:rule", table="object") == _cid(obj, "core:rule")
+
+    # Ruling 3: customer & competitor in core:subjectTypes under core:Subject; audience RELATED customerSegment
+    subj_narrower = _narrower_ids(cache, subj, "core:Subject")
+    for sk in ("product-strategy:customer", "product-strategy:competitor"):
+        assert _cid(subj, sk) in subj_narrower
+        assert cache.get_concept(_cid(subj, sk)).scheme_id == SCHEME_IDS[subj]
+    rel_ids = set(cache._related.get(_cid(obj, "marketing:audience"), ()))
+    assert _cid(obj, "product-strategy:customerSegment") in rel_ids
+
+    # Ruling 4: Project, WorkItem, sprint
+    proj_narrower = _narrower_ids(cache, obj, "core:Project")
+    for ch in ("dev:epic", "venture:program", "marketing:campaign"):
+        assert _cid(obj, ch) in proj_narrower
+    wi_narrower = _narrower_ids(cache, obj, "core:WorkItem")
+    for ch in (
+        "dev:issue",
+        "dev:pullRequest",
+        "pm:issue",
+        "pm:card",
+        "marketing:content",
+        "venture:actionItem",
+    ):
+        assert _cid(obj, ch) in wi_narrower
+    exact_ids = cache._exact_match_closure({_cid(obj, "dev:issue")})
+    assert _cid(obj, "pm:issue") in exact_ids
+    assert _cid(obj, "core:Object") in _broader_ids(cache, obj, "pm:sprint")
+
+    # Ruling 5: api -> interface; software -> component; database -> infrastructure; code -> Object
+    assert _cid(obj, "product-strategy:interface") in _broader_ids(cache, obj, "dev:api")
+    assert _cid(obj, "product-strategy:component") in _broader_ids(cache, obj, "dev:software")
+    assert _cid(obj, "dev:infrastructure") in _broader_ids(cache, obj, "dev:database")
+    assert _cid(obj, "core:Object") in _broader_ids(cache, obj, "dev:code")
+
+    # Ruling 6: agreement <- fundingAgreement, mandate; investment/tranche/asset -> Object
+    agr_narrower = _narrower_ids(cache, obj, "core:agreement")
+    assert _cid(obj, "venture:fundingAgreement") in agr_narrower
+    assert _cid(obj, "portfolio:mandate") in agr_narrower
+    for sib in ("venture:investment", "venture:tranche", "venture:asset"):
+        assert _cid(obj, "core:Object") in _broader_ids(cache, obj, sib)
+
+    # Ruling 7: documentGenres + core:spec (exact directional broader/narrower assertions)
+    assert _cid(doc, "dev:runbook") in _broader_ids(cache, doc, "dev:deployRunbook")
+    assert _broader_ids(cache, doc, "dev:deployRunbook") == {_cid(doc, "dev:runbook")}
+    assert _cid(doc, "dev:deployRunbook") in _narrower_ids(cache, doc, "dev:runbook")
+    for rootless_genre in (
+        "dev:runbook",
+        "marketing:contentCalendar",
+        "marketing:performanceReport",
+        "marketing:brandGuide",
+    ):
+        assert _broader_ids(cache, doc, rootless_genre) == set(), (
+            f"{rootless_genre} must remain rootless (broader=[])"
+        )
+    reg = PackRegistry(default_packs_dir())
+    reg.load_all()
+    assert reg.read_filter_kinds("Document") == ["Document", "core:Document"]
+    assert _cid(doc, "core:research") in _broader_ids(cache, doc, "product-strategy:marketResearch")
+    assert _cid(doc, "core:research") in _broader_ids(cache, doc, "product-strategy:competitiveAnalysis")
+    assert _cid(doc, "core:brief") in _broader_ids(cache, doc, "marketing:contentBrief")
+    spec_narrower = _narrower_ids(cache, doc, "core:spec")
+    for sp_kind in (
+        "product-strategy:productSpec",
+        "product-strategy:featureSpec",
+        "dev:apiSpec",
+        "dev:architectureDoc",
+    ):
+        assert _cid(doc, sp_kind) in spec_narrower
+
+    # Ruling 8: theme & keyword stay in objectTypes; core:tag retired (deprecated)
+    assert cache.get_concept(_cid(obj, "dev:theme")) is not None
+    assert cache.get_concept(_cid(obj, "marketing:keyword")) is not None
+    tag = cache.get_concept(_cid(obj, "core:tag"))
+    assert tag is not None and tag.status == "deprecated"
+
+    # Ruling 9: core:statement live; 8 legacy pointKinds deprecated
+    stmt = cache.get_concept(_cid(pt, "core:statement"))
+    assert stmt is not None and stmt.status == "live"
+    for legacy_pt in (
+        "vision",
+        "goal",
+        "plan",
+        "strategy",
+        "target",
+        "decision",
+        "observation",
+        "hypothesis",
+    ):
+        c = cache.get_concept(_cid(pt, f"core:{legacy_pt}"))
+        assert c is not None and c.status == "deprecated"
+
+    # Scope addition: core:budget with altLabels
+    budget = cache.get_concept(_cid(obj, "core:budget"))
+    assert budget is not None and budget.status == "live"
+    assert _cid(obj, "core:Object") in _broader_ids(cache, obj, "core:budget")
+    for label in ("spending envelope", "budget envelope", "cost budget"):
+        resolved = cache.resolve_by_label(label, scheme_id=SCHEME_IDS[obj])
+        assert resolved and resolved[0].id == budget.id
+
+    # Unknown kind resolves to core:other via resolve_kind_or_other & skos_kind_resolver
+    fallback = cache.resolve_kind_or_other("nonexistentKindXYZ", scheme_id=SCHEME_IDS[obj])
+    assert fallback is not None and fallback.id == CORE_OTHER_CONCEPT_ID
+    assert resolve_kind_concept_id("completelyUnknownKind", table="object") == CORE_OTHER_CONCEPT_ID
+
+
+def test_deprecated_status_exclusion_and_migration_contract() -> None:
+    assert "deprecated" in VALID_CONCEPT_STATUSES
+    cache = get_default_concept_cache()
+    obj_scheme = SCHEME_IDS["core:objectTypes"]
+    pt_scheme = SCHEME_IDS["core:pointTypes"]
+
+    # Active extraction / prompt views exclude deprecated concepts by default
+    assert all(c.status != "deprecated" for c in cache.concepts_in_scheme(obj_scheme))
+    assert all(c.status != "deprecated" for c in cache.concepts_in_scheme(pt_scheme))
+    assert not cache.resolve_by_label("tag", scheme_id=obj_scheme, include_deprecated=False)
+    assert not cache.resolve_by_label("vision", scheme_id=pt_scheme, include_deprecated=False)
+
+    # Legacy read/replay path includes deprecated when include_deprecated=True
+    assert any(
+        c.id == _cid("core:objectTypes", "core:tag")
+        for c in cache.concepts_in_scheme(obj_scheme, include_deprecated=True)
+    )
+    assert any(
+        c.id == _cid("core:pointTypes", "core:vision")
+        for c in cache.resolve_by_label("vision", scheme_id=pt_scheme, include_deprecated=True)
+    )
+
+    # Migration 20261213000010 registration
+    assert "20261213000010_record_skos_type_schemes.sql" in rp.RECORD_MIGRATIONS
+    assert MIGRATION_15783.exists()
+
+
+def test_dual_yaml_compiler_and_behavior_conflict_guard() -> None:
+    # Native ontology.concepts compilation with bare sibling broader & cross-scheme links
+    native_manifest = {
+        "namespace": "custom",
+        "ontology": {
+            "concepts": {
+                "objectTypes": [
+                    {
+                        "slug": "custom:feature",
+                        "prefLabel": "Feature",
+                        "broader": ["core:Object"],
+                    },
+                    {
+                        "slug": "custom:widget",
+                        "prefLabel": "Widget",
+                        "altLabels": ["gizmo"],
+                        "broader": ["feature", "customer", "agent-ops:rule"],
+                        "related": ["product-strategy:customer"],
+                        "exactMatch": ["pm:issue"],
+                        "behavior": {"values": [{"key": "price", "type": "number"}]},
+                    },
+                ]
+            }
+        },
+    }
+    specs = compile_manifest_ontology(native_manifest)
+    widget_spec = specs[("core:objectTypes", "custom:widget")]
+    assert "gizmo" in widget_spec.alt_labels
+    assert ("core:objectTypes", "custom:feature") in widget_spec.broader
+    assert ("core:subjectTypes", "product-strategy:customer") in widget_spec.broader
+    assert ("core:objectTypes", "core:rule") in widget_spec.broader
+    assert ("core:subjectTypes", "product-strategy:customer") in widget_spec.related
+    assert ("core:objectTypes", "pm:issue") in widget_spec.exact_match
+    assert widget_spec.behavior == {"values": [{"key": "price", "type": "number"}]}
+
+    # A local parent shadows the global customer alias in either declaration order.
+    for kinds in (["vip", "customer"], ["customer", "vip"]):
+        local = compile_manifest_ontology({
+            "namespace": "acme",
+            "ontology": {"objectKinds": kinds, "subclassOf": {"vip": "customer"}},
+        })
+        assert local[("core:objectTypes", "acme:vip")].broader == [
+            ("core:objectTypes", "acme:customer"),
+        ]
+
+    for kinds in (["vip", "client"], ["client", "vip"]):
+        chain = compile_manifest_ontology({
+            "namespace": "acme",
+            "ontology": {
+                "objectKinds": kinds,
+                "subclassOf": {"vip": "client", "client": "customer"},
+                "concepts": {"objectTypes": [{"slug": "offer", "related": ["vip"]}]},
+            },
+        })
+        vip = ("core:subjectTypes", "acme:vip")
+        client = ("core:subjectTypes", "acme:client")
+        assert chain[("core:objectTypes", "acme:offer")].related == [vip]
+        assert chain[vip].broader == [client]
+        assert chain[client].broader == [("core:subjectTypes", "product-strategy:customer")]
+
+    # Multi-parent conflicting behavior raises BehaviorConflictError
+    cache = ConceptCache()
+    scheme_id = SCHEME_IDS["core:objectTypes"]
+    cache.apply_event({
+        "type": "ConceptSchemeCreated",
+        "id": scheme_id,
+        "slug": "core:objectTypes",
+        "title": "Object Types",
+        "role": "kind",
+        "governance_mode": "open",
+        "origin": "core",
+    })
+    for slug, bhv in (
+        ("p:a", {"statuses": ["open", "closed"]}),
+        ("p:b", {"statuses": ["queued", "done"]}),
+        ("p:child", {}),
+    ):
+        cache.apply_event({
+            "type": "ConceptCreated",
+            "id": _cid("core:objectTypes", slug),
+            "scheme_id": scheme_id,
+            "slug": slug,
+            "pref_label": slug,
+            "origin": "pack",
+            "status": "live",
+            "behavior": bhv,
+        })
+    for parent in ("p:a", "p:b"):
+        cache.apply_event({
+            "type": "ConceptLinked",
+            "src_id": _cid("core:objectTypes", "p:child"),
+            "tgt_id": _cid("core:objectTypes", parent),
+            "rel_type": "BROADER",
+        })
+    with pytest.raises(BehaviorConflictError):
+        cache.effective_behavior(_cid("core:objectTypes", "p:child"))
+
+
+def test_pack_registry_uses_concept_cache_for_expansion_and_filters() -> None:
+    reg = PackRegistry(default_packs_dir())
+    reg.load_all()
+    assert reg.concept_cache is not None
+    expanded_problem = set(reg.expand_kind("Problem"))
+    assert {"dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"}.issubset(expanded_problem)
+    assert "dev:incident" not in expanded_problem
+    assert "dev:risk" not in expanded_problem
+
+    filter_problem = set(reg.read_filter_kinds("Problem"))
+    assert {"dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"}.issubset(filter_problem)
+    assert "dev:incident" not in filter_problem
+
+    filter_subj = set(reg.read_filter_kinds("Subject"))
+    assert {"product-strategy:customer", "product-strategy:competitor"}.issubset(filter_subj)
+
+    # Ruling 7 + #15783: genres expand within core:documentGenres without leaking into Document
+    from tortoise.pack_registry import CANONICAL_DOCUMENT_KINDS
+
+    doc_expanded = set(reg.expand_kind("Document"))
+    assert not ((set(CANONICAL_DOCUMENT_KINDS) - {"Document"}) & doc_expanded)
+    assert not ((set(CANONICAL_DOCUMENT_KINDS) - {"Document"}) & set(reg.read_filter_kinds("Document")))
+    assert {"research", "core:research", "product-strategy:marketResearch",
+            "product-strategy:competitiveAnalysis"} <= set(reg.expand_kind("research"))
+    assert {"spec", "core:spec", "product-strategy:productSpec", "product-strategy:featureSpec",
+            "dev:apiSpec", "dev:architectureDoc"} <= set(reg.expand_kind("spec"))
+    assert {"brief", "core:brief", "marketing:contentBrief"} <= set(reg.expand_kind("brief"))
+    assert {"dev:runbook", "dev:deployRunbook"} <= set(reg.expand_kind("dev:runbook"))
+
+
+def test_status_fold_concept_id_inheritance_and_no_bare_collision() -> None:
+    cache = seed_concept_cache()
+    # Add venture:grantTranche BROADER -> venture:tranche (which declares a pipeline)
+    obj_scheme = SCHEME_IDS["core:objectTypes"]
+    grant_tranche_id = _cid("core:objectTypes", "venture:grantTranche")
+    tranche_id = _cid("core:objectTypes", "venture:tranche")
+    cache.apply_event({
+        "type": "ConceptCreated",
+        "id": grant_tranche_id,
+        "scheme_id": obj_scheme,
+        "slug": "venture:grantTranche",
+        "pref_label": "grantTranche",
+        "alt_labels": ["venture:grantTranche", "grantTranche"],
+        "origin": "pack",
+        "pack_id": "venture",
+        "status": "live",
+        "behavior": {},
+    })
+    cache.apply_event({
+        "type": "ConceptLinked",
+        "src_id": grant_tranche_id,
+        "tgt_id": tranche_id,
+        "rel_type": "BROADER",
+    })
+
+    # Add two packs that declare the same bare kind name `ticket` with disjoint pipelines
+    p_alpha = PackManifest(
+        namespace="alpha",
+        name="Alpha",
+        version="1.0.0",
+        tier="starter",
+        description="Alpha test pack",
+        path=Path("/tmp/alpha"),
+        object_kinds={"ticket"},
+        kind_defs={
+            "ticket": {
+                "statuses": ["alpha_new", "alpha_done"],
+                "folds": [{"event": "AlphaClosed", "status": "alpha_done"}],
+            }
+        },
+    )
+    p_beta = PackManifest(
+        namespace="beta",
+        name="Beta",
+        version="1.0.0",
+        tier="starter",
+        description="Beta test pack",
+        path=Path("/tmp/beta"),
+        object_kinds={"ticket"},
+        kind_defs={
+            "ticket": {
+                "statuses": ["beta_open", "beta_closed"],
+                "folds": [{"event": "BetaResolved", "status": "beta_closed"}],
+            }
+        },
+    )
+    base_reg = PackRegistry(default_packs_dir())
+    base_reg.load_all()
+    # Build index including shipped packs + custom grantTranche inheriting pipeline from venture:tranche
+    idx = build_status_fold_index(base_reg.packs, concept_cache=cache)
+    assert tranche_id in idx.pipelines_by_concept
+    assert grant_tranche_id in idx.pipelines_by_concept
+    assert idx.pipeline_for("venture:grantTranche", kind_concept_id=grant_tranche_id) == idx.pipeline_for("venture:tranche", kind_concept_id=tranche_id)
+    assert idx.statuses_for("venture:grantTranche", kind_concept_id=grant_tranche_id) == idx.statuses_for("venture:tranche", kind_concept_id=tranche_id)
+    assert grant_tranche_id in idx.owns_concept_ids
+
+    colliding_cache = ConceptCache()
+    colliding_cache.apply_event({
+        "type": "ConceptSchemeCreated",
+        "id": obj_scheme,
+        "slug": "core:objectTypes",
+        "title": "Object Types",
+        "role": "kind",
+        "governance_mode": "open",
+        "origin": "core",
+    })
+    alpha_cid = _cid("core:objectTypes", "alpha:ticket")
+    beta_cid = _cid("core:objectTypes", "beta:ticket")
+    for cid, ns, st, ev_name, end_st in (
+        (alpha_cid, "alpha", ["alpha_new", "alpha_done"], "AlphaClosed", "alpha_done"),
+        (beta_cid, "beta", ["beta_open", "beta_closed"], "BetaResolved", "beta_closed"),
+    ):
+        colliding_cache.apply_event({
+            "type": "ConceptCreated",
+            "id": cid,
+            "scheme_id": obj_scheme,
+            "slug": f"{ns}:ticket",
+            "pref_label": "ticket",
+            "alt_labels": [f"{ns}:ticket", "ticket"],
+            "origin": "pack",
+            "pack_id": ns,
+            "status": "live",
+            "behavior": {"statuses": st, "folds": [{"event": ev_name, "status": end_st}]},
+        })
+    c_idx = build_status_fold_index(
+        {"alpha": p_alpha, "beta": p_beta},
+        concept_cache=colliding_cache,
+    )
+    assert c_idx.statuses_for("alpha:ticket", kind_concept_id=alpha_cid) == ("alpha_new", "alpha_done")
+    assert c_idx.statuses_for("beta:ticket", kind_concept_id=beta_cid) == ("beta_open", "beta_closed")
+    assert [f.status for f in c_idx.folds_for_event("AlphaClosed", kind_concept_id=alpha_cid)] == ["alpha_done"]
+    assert c_idx.folds_for_event("AlphaClosed", kind_concept_id=beta_cid) == []
+
+
+def test_value_fields_and_source_credibility_inherit_via_concept_cache() -> None:
+    cache = seed_concept_cache()
+    obj_scheme = SCHEME_IDS["core:objectTypes"]
+    src_scheme = SCHEME_IDS["core:sourceTypes"]
+
+    # effective_value_fields inherits parent valueFields across BROADER
+    sec_cap_id = _cid("core:objectTypes", "portfolio:sectorCap")
+    alloc_id = _cid("core:objectTypes", "portfolio:allocationTarget")
+    cache.apply_event({
+        "type": "ConceptCreated",
+        "id": sec_cap_id,
+        "scheme_id": obj_scheme,
+        "slug": "portfolio:sectorCap",
+        "pref_label": "sectorCap",
+        "origin": "pack",
+        "status": "live",
+        "behavior": {},
+    })
+    cache.apply_event({
+        "type": "ConceptLinked",
+        "src_id": sec_cap_id,
+        "tgt_id": alloc_id,
+        "rel_type": "BROADER",
+    })
+    parent_fields = effective_value_fields(
+        "allocationTarget", concept_cache=cache, concept_id=alloc_id
+    )
+    inherited = effective_value_fields(
+        "sectorCap", concept_cache=cache, concept_id=sec_cap_id
+    )
+    assert inherited == parent_fields and len(inherited) > 0
+
+    # source_credibility inherits credibilityTier while preserving #398 agentSession low guard
+    parent_src = _cid("core:sourceTypes", "pack:curatedSource")
+    child_src = _cid("core:sourceTypes", "pack:childCuratedSource")
+    cache.apply_event({
+        "type": "ConceptCreated",
+        "id": parent_src,
+        "scheme_id": src_scheme,
+        "slug": "pack:curatedSource",
+        "pref_label": "curatedSource",
+        "origin": "pack",
+        "status": "live",
+        "behavior": {"credibilityTier": "T1"},
+    })
+    cache.apply_event({
+        "type": "ConceptCreated",
+        "id": child_src,
+        "scheme_id": src_scheme,
+        "slug": "pack:childCuratedSource",
+        "pref_label": "childCuratedSource",
+        "origin": "pack",
+        "status": "live",
+        "behavior": {},
+    })
+    cache.apply_event({
+        "type": "ConceptLinked",
+        "src_id": child_src,
+        "tgt_id": parent_src,
+        "rel_type": "BROADER",
+    })
+    assert resolve_tier(None, "childCuratedSource", concept_cache=cache, kind_concept_id=child_src) == "T1"
+    # #398 invariant preserved: agentSession resolves neutral even with ConceptCache inheritance
+    assert resolve_tier(
+        None,
+        "agentSession",
+        concept_cache=cache,
+        kind_concept_id=child_src,
+    ) is None
+
+
+def test_value_extractor_alt_labels_deprecated_filter_and_15715(tmp_path: Path) -> None:
+    spec = compile_kind_index_spec()
+    assert "core:tag" not in spec
+    assert spec["core:plan"]["section"] == "objects"
+    assert spec["core:decision"]["section"] == "events"
+    assert "core:budget" in spec
+    assert "spending envelope" in spec["core:budget"]["text"].lower()
+    assert "spending envelope" in spec["core:budget"]["synonyms"]
+    # #15715 suppression: dev:api suppressed in favor of product-strategy:interface,
+    # while active subtypes dev:software and dev:database stay in the spec.
+    assert "product-strategy:interface" in spec
+    assert "dev:api" not in spec
+    assert "dev:software" in spec
+    assert "dev:database" in spec
+    # Deprecated pack concepts are excluded from active kNN extraction
+    pack_dir = tmp_path / "packs"
+    custom_dir = pack_dir / "custom"
+    custom_dir.mkdir(parents=True)
+    (custom_dir / "manifest.yaml").write_text(
+        "namespace: custom\nname: Custom\nversion: 0.1.0\ntier: free\n"
+        "description: Custom\n"
+        "ontology:\n"
+        "  extends: core\n"
+        "  objectKinds: [legacyKind, activeKind]\n"
+        "  subclassOf:\n"
+        "    legacyKind: Object\n"
+        "    activeKind: Object\n"
+        "  concepts:\n"
+        "    - slug: custom:legacyKind\n"
+        "      status: deprecated\n"
+        "    - slug: custom:activeKind\n"
+        "      altLabels: [live syn]\n",
+        encoding="utf-8",
+    )
+    from tortoise.value_extractor import _clear_kind_spec_cache
+
+    _clear_kind_spec_cache()
+    try:
+        custom_spec = compile_kind_index_spec(packs_dir=pack_dir)
+        assert "custom:activeKind" in custom_spec
+        assert "live syn" in custom_spec["custom:activeKind"]["synonyms"]
+        assert "custom:legacyKind" not in custom_spec
+    finally:
+        _clear_kind_spec_cache()
+    # Kind layer mapping uses ConceptCache for canonical ID resolution
+    resolved = resolve_layer_kind_concept("budget", layer="semantic")
+    assert resolved == _cid("core:objectTypes", "core:budget")
+
+
+def test_falkor_projection_dual_write_parity_and_record_projection() -> None:
+    db_dir = tempfile.mkdtemp(prefix="tortoise_15783_fk_")
+    log_path = os.path.join(db_dir, "events.jsonl")
+    log = EventLog(log_path)
+    proj = FalkorProjection(os.path.join(db_dir, "g.db"), graph_name="test")
+
+    seed_summary = seed_type_schemes_to_store(projection=proj, journal=log)
+    assert seed_summary["schemes"] == len(ALL_TYPE_SCHEME_SLUGS)
+
+    events = [
+        {
+            "type": "ObjectRegistered",
+            "id": "obj_1",
+            "name": "Payment Latency Bug",
+            "objectKind": "bug",
+            "summary": "p99 spike",
+        },
+        {
+            "type": "ObjectRegistered",
+            "id": "obj_unknown",
+            "name": "Mystery Item",
+            "objectKind": "mysteryUnmappedKind",
+        },
+        {
+            "type": "SubjectAdded",
+            "id": "subj_1",
+            "name": "Acme Corp",
+            "subjectKind": "customer",
+        },
+        {
+            "type": "PointAdded",
+            "id": "pt_1",
+            "point": {
+                "id": "pt_1",
+                "content": "P99 latency must stay below 150ms",
+                "pointKind": "statement",
+            },
+            "aboutEntityIds": ["obj_1"],
+        },
+        {
+            "type": "EventRecorded",
+            "id": "evt_1",
+            "event": {
+                "id": "evt_1",
+                "eventId": "evt_1",
+                "eventKind": "deployment",
+                "summary": "Deployed v2",
+                "startedAt": "2026-12-12T10:00:00Z",
+            },
+        },
+        {
+            "type": "SourceCreated",
+            "id": "src_1",
+            "url": "https://example.com/rfc",
+            "sourceKind": "document",
+            "documentKind": "apiSpec",
+            "title": "API Spec",
+        },
+        {
+            "type": "EntityKindSet",
+            "entityId": "obj_unknown",
+            "entityLabel": "Object",
+            "kindConceptId": _cid("core:objectTypes", "core:budget"),
+        },
+    ]
+    for ev in events:
+        log.append(ev)
+        proj.apply(ev)
+
+    # Verify live Falkor properties & HAS_KIND/HAS_GENRE edges
+    rows = methodcaller(
+        "query",
+        "MATCH (o:Object {id:'obj_1'})-[:HAS_KIND]->(c:Concept) RETURN o.kindConceptId, c.id",
+    )(proj.g).result_set
+    assert rows == [[_cid("core:objectTypes", "dev:bug"), _cid("core:objectTypes", "dev:bug")]]
+
+    unknown_rows = methodcaller(
+        "query",
+        "MATCH (o:Object {id:'obj_unknown'})-[:HAS_KIND]->(c:Concept) RETURN o.kindConceptId, c.id",
+    )(proj.g).result_set
+    assert unknown_rows == [[_cid("core:objectTypes", "core:budget"), _cid("core:objectTypes", "core:budget")]]
+
+    subj_rows = methodcaller(
+        "query",
+        "MATCH (s:Subject {id:'subj_1'})-[:HAS_KIND]->(c:Concept) RETURN s.kindConceptId, c.id",
+    )(proj.g).result_set
+    assert subj_rows == [[_cid("core:subjectTypes", "product-strategy:customer"), _cid("core:subjectTypes", "product-strategy:customer")]]
+
+    src_rows = methodcaller(
+        "query",
+        "MATCH (s:Source {id:'src_1'})-[:HAS_KIND]->(kc:Concept), (s)-[:HAS_GENRE]->(gc:Concept) "
+        "RETURN s.kindConceptId, kc.id, s.genreConceptId, gc.id",
+    )(proj.g).result_set
+    assert src_rows == [[
+        _cid("core:sourceTypes", "core:document"),
+        _cid("core:sourceTypes", "core:document"),
+        _cid("core:documentGenres", "dev:apiSpec"),
+        _cid("core:documentGenres", "dev:apiSpec"),
+    ]]
+
+    # Live == rebuild_all parity check on HAS_KIND / HAS_GENRE & kindConceptId
+    proj_rebuild = FalkorProjection(os.path.join(db_dir, "rebuild.db"), graph_name="test")
+    try:
+        proj_rebuild.rebuild_all(db_dir, confirm_destructive=True)
+        live_pairs = methodcaller(
+            "query",
+            "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+            "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r)",
+        )(proj.g).result_set
+        reb_pairs = methodcaller(
+            "query",
+            "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+            "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r)",
+        )(proj_rebuild.g).result_set
+        assert live_pairs == reb_pairs and len(live_pairs) >= 6
+
+        # _upsert_document metered-genre #5140 guard preserves genreConceptId & HAS_GENRE
+        doc_url = "https://example.com/metered-report"
+        proj.apply({
+            "type": "DocumentCreated",
+            "ts": "2026-12-12T01:00:00Z",
+            "id": doc_url,
+            "title": "Q4 Spec",
+            "document_kind": "spec",
+        })
+        proj.apply({
+            "type": "DocumentCreated",
+            "ts": "2026-12-12T02:00:00Z",
+            "id": doc_url,
+            "title": "Q4 Spec Retried",
+            "document_kind": "transcript",
+        })
+        metered_rows = methodcaller(
+            "query",
+            "MATCH (s:Source {url: $u})-[:HAS_GENRE]->(c:Concept) "
+            "RETURN s.documentKind, s.genreConceptId, c.id",
+            params={"u": doc_url},
+        )(proj.g).result_set
+        spec_cid = resolve_kind_concept_id("spec", table="document")
+        assert metered_rows == [[
+            "spec",
+            spec_cid,
+            spec_cid,
+        ]]
+    finally:
+        proj_rebuild.close()
+        proj.close()
+
+    # Record projection dual-write & EntityKindSet verification (pure SQL plan)
+    plan_stmts = []
+    for ev in events:
+        plan_stmts.extend(rp.mutations_for(ev, org_id="o1", graph_id="g1"))
+
+    def _col_map(stmt: rp.Statement) -> dict[str, object]:
+        return (
+            dict(zip(stmt.param_columns, stmt.params, strict=True))
+            if stmt.param_columns
+            else {}
+        )
+
+    # Unrecognized objectKind on ObjectRegistered omits kind_concept_id (fallback_to_other=False),
+    # matching the live FalkorDB writer (_resolve_live_kind_concept_id(..., fallback_to_other=False)).
+    unknown_stmt = next(
+        s for s in plan_stmts
+        if "public.object" in s.sql and _col_map(s).get("id") == "obj_unknown"
+    )
+    assert _col_map(unknown_stmt).get("kind_concept_id") is None
+    assert not any(
+        "public.relation" in s.sql and "HAS_KIND" in s.params and "obj_unknown" in s.params
+        for s in rp.mutations_for(events[1], org_id="o1", graph_id="g1")
+    )
+    # Recognized objectKind on ObjectRegistered sets kind_concept_id AND emits HAS_KIND DELETE+INSERT.
+    bug_obj_stmts = rp.mutations_for(events[0], org_id="o1", graph_id="g1")
+    bug_stmt = next(s for s in bug_obj_stmts if "public.object" in s.sql)
+    assert _col_map(bug_stmt)["kind_concept_id"] == _cid("core:objectTypes", "dev:bug")
+    assert any(
+        "DELETE FROM public.relation" in s.sql and "HAS_KIND" in s.params
+        for s in bug_obj_stmts
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_KIND" in s.params
+        and _cid("core:objectTypes", "dev:bug") in s.params
+        for s in bug_obj_stmts
+    )
+    # Customer Subject gets core:subjectTypes concept ID + HAS_KIND relation
+    cust_stmt = next(
+        s for s in plan_stmts
+        if "public.subject" in s.sql and _col_map(s).get("id") == "subj_1"
+    )
+    assert _col_map(cust_stmt)["kind_concept_id"] == _cid("core:subjectTypes", "product-strategy:customer")
+    # SourceCreated with recognized sourceKind + documentKind emits both HAS_KIND and HAS_GENRE
+    src_stmts = rp.mutations_for(events[5], org_id="o1", graph_id="g1")
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_KIND" in s.params
+        and _cid("core:sourceTypes", "core:document") in s.params
+        for s in src_stmts
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_GENRE" in s.params
+        and _cid("core:documentGenres", "dev:apiSpec") in s.params
+        for s in src_stmts
+    )
+    # EntityMutated with recognized vs unrecognized objectKind
+    em_recognized = rp.mutations_for(
+        {
+            "type": "EntityMutated",
+            "op": "revise",
+            "label": "Object",
+            "id": "obj_1",
+            "state": {"objectKind": "budget"},
+        },
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert any(
+        "UPDATE public.object" in s.sql and _cid("core:objectTypes", "core:budget") in s.params
+        for s in em_recognized
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_KIND" in s.params
+        and _cid("core:objectTypes", "core:budget") in s.params
+        for s in em_recognized
+    )
+    em_unrecognized = rp.mutations_for(
+        {
+            "type": "EntityMutated",
+            "op": "revise",
+            "label": "Object",
+            "id": "obj_1",
+            "state": {"objectKind": "mysteryUnmappedKind"},
+        },
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert not any("public.relation" in s.sql for s in em_unrecognized)
+    # DocumentCreated with recognized documentKind emits HAS_GENRE
+    doc_stmts = rp.mutations_for(
+        {
+            "type": "DocumentCreated",
+            "id": "https://example.com/brief.md",
+            "url": "https://example.com/brief.md",
+            "documentKind": "brief",
+            "title": "Q4 Brief",
+        },
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_GENRE" in s.params
+        and _cid("core:documentGenres", "core:brief") in s.params
+        for s in doc_stmts
+    )
+    # PointRevised emits HAS_KIND when pointKind/kindConceptId changes, and omits it for content-only edits
+    pr_kind = rp.mutations_for(
+        {"type": "PointRevised", "id": "pt_1", "pointKind": "observation"},
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert any(
+        "UPDATE public.point" in s.sql and _cid("core:pointTypes", "core:observation") in s.params
+        for s in pr_kind
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_KIND" in s.params
+        and _cid("core:pointTypes", "core:observation") in s.params
+        for s in pr_kind
+    )
+    pr_content_only = rp.mutations_for(
+        {"type": "PointRevised", "id": "pt_1", "new_content": "Updated claim"},
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert not any("public.relation" in s.sql for s in pr_content_only)
+    # EntityKindSet produces object kind_concept_id UPDATE + HAS_KIND public.relation upsert
+    eks_stmts = rp.mutations_for(events[-1], org_id="o1", graph_id="g1")
+    assert any(
+        "public.object" in s.sql and _cid("core:objectTypes", "core:budget") in s.params
+        for s in eks_stmts
+    )
+    assert any(
+        "public.relation" in s.sql and "HAS_KIND" in s.params
+        for s in eks_stmts
+    )
+    assert any(
+        "DELETE FROM public.relation" in s.sql and "tgt_key <> %s" in s.sql
+        for s in eks_stmts
+    )
+
+    assert len(build_type_scheme_seed_events()) > 100
+
+
+def test_sdk_live_kind_updates_and_rebuild_parity(tmp_path):
+    """Live update / PointRevised / EntityMutated clean up stale HAS_KIND edges and match rebuild_all."""
+    from operator import methodcaller
+
+    from tortoise.projection import FalkorProjection, _replay_write_scope
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+
+    sdk_dir = str(tmp_path / "sdk_live")
+    sdk = TortoiseSDK(sdk_dir, event_log_path=str(tmp_path / "sdk_events.jsonl"))
+    try:
+        with _replay_write_scope():
+            seed_type_schemes_to_store(
+                projection=sdk._get_proj(),
+                journal=sdk._get_event_log(),
+            )
+        ent_res = sdk.create_entity("object", "API Latency", objectKind="budget")
+        ent_id = ent_res["node"]["id"]
+        sdk._update_entity(ent_id, objectKind="bug")
+        pt_res = sdk._create_point("statement", "Some claim")
+        pt_id = pt_res["id"]
+        sdk._update_point(pt_id, pointKind="observation")
+        src_res = sdk.register_source("https://example.com/budget-rfc", "document", documentKind="apiSpec")
+        assert src_res
+
+        live_sdk_edges = methodcaller(
+            "query",
+            "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+            "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r), c.id",
+        )(sdk._get_proj().g).result_set
+        assert ["Object", ent_id, "HAS_KIND", _cid("core:objectTypes", "dev:bug")] in live_sdk_edges
+        assert ["Object", ent_id, "HAS_KIND", _cid("core:objectTypes", "core:budget")] not in live_sdk_edges
+        assert ["Point", pt_id, "HAS_KIND", _cid("core:pointTypes", "core:observation")] in live_sdk_edges
+        assert ["Point", pt_id, "HAS_KIND", _cid("core:pointTypes", "core:statement")] not in live_sdk_edges
+    finally:
+        sdk.close()
+
+    sdk_reb = FalkorProjection(str(tmp_path / "sdk_reb.db"), graph_name="test")
+    try:
+        sdk_reb.rebuild_all(str(tmp_path), confirm_destructive=True)
+        reb_sdk_edges = methodcaller(
+            "query",
+            "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+            "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r), c.id",
+        )(sdk_reb.g).result_set
+        assert live_sdk_edges == reb_sdk_edges
+    finally:
+        sdk_reb.close()
+
+
+def test_runtime_pack_values_and_source_credibility_inherit_via_concept_cache(tmp_path):
+    """compile_value_brief & sdk source prior resolve BROADER behavior inheritance."""
+    from operator import methodcaller
+
+    from tortoise.projection import _replay_write_scope
+    from tortoise.sdk import _get_kind_expander
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+    from tortoise.value_extractor import compile_value_brief
+
+    tenant_manifest = """
+name: acme
+namespace: acme
+version: "1.0.0"
+ontology:
+  objectKinds: [specialTarget]
+  subclassOf:
+    specialTarget: portfolio:allocationTarget
+  kindDefs:
+    specialTarget:
+      description: "Custom portfolio target subtype inheriting parent values"
+"""
+    brief = compile_value_brief(tenant_manifests={"acme": tenant_manifest})
+    special = brief["acme:specialTarget"]
+    assert special.get("values"), "expected inherited values from portfolio:allocationTarget"
+
+    # Source credibility: Concept in core:sourceTypes inheriting credibilityTier via BROADER
+    store_dir = str(tmp_path / "cred_db")
+    sdk = TortoiseSDK(store_dir, event_log_path=str(tmp_path / "cred.jsonl"))
+    cc = _get_kind_expander().concept_cache
+    orig_concepts = dict(cc._concepts)
+    orig_broader = dict(cc._broader)
+    orig_narrower = dict(cc._narrower)
+    try:
+        with _replay_write_scope():
+            seed_type_schemes_to_store(
+                projection=sdk._get_proj(),
+                journal=sdk._get_event_log(),
+            )
+
+            parent_src_cid = _cid("core:sourceTypes", "core:T1")
+            child_src_cid = _cid("core:sourceTypes", "acme:preprint")
+            from operator import methodcaller
+
+            methodcaller(
+                "query",
+                "MATCH (p:Concept {id: $pid}) "
+                "CREATE (c:Concept {id: $cid, slug: 'acme:preprint', prefLabel: 'Preprint', "
+                "schemeId: p.schemeId, status: 'live'}) "
+                "CREATE (c)-[:BROADER]->(p) "
+                "RETURN c.id",
+                params={"pid": parent_src_cid, "cid": child_src_cid},
+            )(sdk._get_proj().g)
+        cc.apply_event({
+            "type": "ConceptCreated",
+            "id": child_src_cid,
+            "scheme_id": SCHEME_IDS["core:sourceTypes"],
+            "slug": "acme:preprint",
+            "pref_label": "Preprint",
+            "alt_labels": ["acme:preprint", "preprint"],
+            "origin": "pack",
+            "pack_id": "acme",
+            "status": "live",
+            "behavior": {},
+        })
+        cc.apply_event({
+            "type": "ConceptLinked",
+            "src_id": child_src_cid,
+            "tgt_id": parent_src_cid,
+            "rel_type": "BROADER",
+        })
+        src_url = "https://arxiv.org/abs/2612.00001"
+        sdk.register_source(src_url, "preprint")
+        methodcaller(
+            "query",
+            "MATCH (s:Source {url: $u}) SET s.kindConceptId = $kcid",
+            params={"u": src_url, "kcid": child_src_cid},
+        )(sdk._get_proj().g)
+        prior = sdk._compute_source_prior(src_url)
+        assert prior is not None and prior["tier"] == "T1"
+    finally:
+        cc._concepts = orig_concepts
+        cc._broader = orig_broader
+        cc._narrower = orig_narrower
+        sdk.close()
+
+
+def test_behavior_conflict_degrades_in_aggregators_while_cache_stays_fail_closed(caplog):
+    """ConceptCache.effective_behavior still raises BehaviorConflictError; aggregators degrade with warning."""
+    import logging
+
+    import pytest
+
+    from tortoise.concept_cache import BehaviorConflictError
+    from tortoise.source_credibility import resolve_tier
+
+    cache = seed_concept_cache()
+    obj_scheme = SCHEME_IDS["core:objectTypes"]
+    src_scheme = SCHEME_IDS["core:sourceTypes"]
+
+    # Create two Object concepts with conflicting behavior keys + child without override
+    p1_id = _cid("core:objectTypes", "acme:parentOne")
+    p2_id = _cid("core:objectTypes", "acme:parentTwo")
+    child_id = _cid("core:objectTypes", "acme:conflictedChild")
+    tranche_id = _cid("core:objectTypes", "venture:tranche")
+    for cid, slug, behavior in (
+        (
+            p1_id,
+            "acme:parentOne",
+            {
+                "statuses": ["open", "closed"],
+                "values": [{"name": "budget", "valueKind": "money"}],
+            },
+        ),
+        (
+            p2_id,
+            "acme:parentTwo",
+            {
+                "statuses": ["draft", "final"],
+                "values": [{"name": "pct", "valueKind": "percent"}],
+            },
+        ),
+        (
+            child_id,
+            "acme:conflictedChild",
+            {"values": [{"name": "localFee", "valueKind": "money"}]},
+        ),
+    ):
+        cache.apply_event({
+            "type": "ConceptCreated",
+            "id": cid,
+            "scheme_id": obj_scheme,
+            "slug": slug,
+            "pref_label": slug.split(":", 1)[-1],
+            "alt_labels": [slug, slug.split(":", 1)[-1]],
+            "origin": "pack",
+            "pack_id": "acme",
+            "status": "live",
+            "behavior": behavior,
+        })
+    for pid in (p1_id, p2_id):
+        cache.apply_event({
+            "type": "ConceptLinked",
+            "src_id": child_id,
+            "tgt_id": pid,
+            "rel_type": "BROADER",
+        })
+
+    # 1. ConceptCache.effective_behavior remains strictly fail-closed
+    with pytest.raises(BehaviorConflictError):
+        cache.effective_behavior(child_id)
+
+    # 2. build_status_fold_index degrades with warning & continues serving healthy kinds
+    base_reg = PackRegistry(default_packs_dir())
+    base_reg.load_all()
+    with caplog.at_level(logging.WARNING):
+        idx = build_status_fold_index(base_reg.packs, concept_cache=cache)
+    assert tranche_id in idx.pipelines_by_concept
+    assert child_id not in idx.statuses_by_concept
+    assert any(
+        child_id in rec.message and "acme:conflictedChild" in rec.message
+        for rec in caplog.records
+    )
+
+    # 3. effective_value_fields logs warning & falls back to child's own behavior values
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        eff_vals = effective_value_fields(
+            "acme:conflictedChild", concept_cache=cache, concept_id=child_id,
+        )
+    assert [v["name"] for v in eff_vals] == ["localFee"]
+    assert any(child_id in rec.message for rec in caplog.records)
+
+    # 4. resolve_tier logs warning & falls back to child's own credibilityTier
+    s_p1 = _cid("core:sourceTypes", "acme:srcOne")
+    s_p2 = _cid("core:sourceTypes", "acme:srcTwo")
+    s_child = _cid("core:sourceTypes", "acme:srcConflicted")
+    for cid, slug, tier in (
+        (s_p1, "acme:srcOne", "T1"),
+        (s_p2, "acme:srcTwo", "T3"),
+        (s_child, "acme:srcConflicted", None),
+    ):
+        cache.apply_event({
+            "type": "ConceptCreated",
+            "id": cid,
+            "scheme_id": src_scheme,
+            "slug": slug,
+            "pref_label": slug.split(":", 1)[-1],
+            "alt_labels": [slug],
+            "origin": "pack",
+            "pack_id": "acme",
+            "status": "live",
+            "behavior": {"credibilityTier": tier} if tier else {},
+        })
+    for pid in (s_p1, s_p2):
+        cache.apply_event({
+            "type": "ConceptLinked",
+            "src_id": s_child,
+            "tgt_id": pid,
+            "rel_type": "BROADER",
+        })
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        resolved = resolve_tier(None, "document", concept_cache=cache, kind_concept_id=s_child)
+    assert resolved is None
+    assert any(s_child in rec.message for rec in caplog.records)
+
+
+def test_sql_backfill_case_insensitive_and_seeder_relation_backfill(tmp_path: Path, caplog):
+    """Migration CASE lower(btrim(...)) matches Python resolver; seeder backfills HAS_KIND/HAS_GENRE."""
+    import hashlib
+    import logging
+    import re
+    from operator import methodcaller
+
+    from tortoise.skos_kind_resolver import TABLE_KIND_MAPS
+    from tortoise.skos_type_seeder import backfill_kind_concept_relations
+
+    sql_text = MIGRATION_15783.read_text(encoding="utf-8")
+    case_blocks = re.findall(
+        r"CASE lower\(btrim\((\w+)\)\)(.*?)ELSE 'core:objectTypes:core:other'",
+        sql_text,
+        re.S,
+    )
+    assert {col for col, _ in case_blocks} == {
+        "object_kind",
+        "subject_kind",
+        "point_kind",
+        "event_kind",
+        "source_kind",
+        "document_kind",
+    }
+    col_to_table = {
+        "object_kind": "object",
+        "subject_kind": "subject",
+        "point_kind": "point",
+        "event_kind": "event",
+        "source_kind": "source",
+        "document_kind": "document",
+    }
+    for col, body in case_blocks:
+        tbl = col_to_table[col]
+        pairs = re.findall(r"WHEN '([^']+)' THEN '([^']+)'", body)
+        sql_map = {}
+        for k, target in pairs:
+            assert k == k.lower(), f"non-lowercase SQL WHEN key {k!r} for {col}"
+            sql_map[k] = "cpt_" + hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
+        expected_map = {k.lower(): v for k, v in TABLE_KIND_MAPS[tbl].items()}
+        assert sql_map == expected_map, (
+            f"SQL WHEN map drifted from TABLE_KIND_MAPS[{tbl!r}]: "
+            f"sql_only={sorted(set(sql_map) - set(expected_map))}, "
+            f"py_only={sorted(set(expected_map) - set(sql_map))}"
+        )
+        for raw_key, expected_cid in TABLE_KIND_MAPS[tbl].items():
+            assert resolve_kind_concept_id(raw_key.upper(), table=tbl) == expected_cid
+            assert resolve_kind_concept_id(raw_key.swapcase(), table=tbl) == expected_cid
+
+    # applied == 0 when no store is passed
+    dry = seed_type_schemes_to_store()
+    assert dry["applied"] == 0
+    assert dry["backfilled_relations"] == 0
+
+    # backfill_kind_concept_relations runs all 6 table relation inserts scoped to (org_id, graph_id)
+    executed: list[tuple[str, tuple]] = []
+
+    class _FakeCursor:
+        rowcount = 1
+
+        def execute(self, sql, params=None):
+            executed.append((sql, tuple(params or ())))
+
+        def fetchone(self):
+            return ("org_test", False)
+
+        def fetchall(self):
+            return []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCursor()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+    bf_count = backfill_kind_concept_relations(_FakeConn(), org_id="org_test", graph_id="graph_test")
+    assert bf_count == 6
+    assert len(executed) == 6
+    for sql, params in executed:
+        assert "INSERT INTO public.relation" in sql
+        assert "JOIN public.concept" in sql
+        assert "ON CONFLICT" in sql
+        assert params[2:] == ("org_test", "graph_test")
+
+    # seed_type_schemes_to_store with record_conn runs replay_seed_events + backfill_kind_concept_relations
+    executed.clear()
+    res = seed_type_schemes_to_store(
+        record_conn=_FakeConn(), org_id="org_test", graph_id="graph_test",
+    )
+    assert res["applied"] > 0
+    assert res["backfilled_relations"] == 6
+    assert any("INSERT INTO public.relation" in sql for sql, _ in executed)
+
+    # _link_entity_kind_concept logs a warning when matched == 0 (missing Concept / entity)
+    proj = FalkorProjection(str(tmp_path / "warn.db"), graph_name="test")
+    try:
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            linked = proj._link_entity_kind_concept(
+                "Object", "id", "missing_obj", "HAS_KIND", "cpt_nonexistent",
+            )
+        assert linked == 0
+        assert any("_link_entity_kind_concept" in r.message for r in caplog.records)
+    finally:
+        proj.close()
+
+    # Production SDK auto-seeds ConceptSchemes & Concepts once per instance on write without journal bloat
+    sdk_dir = str(tmp_path / "sdk_autoseed")
+    log_path = str(tmp_path / "sdk_autoseed.jsonl")
+    sdk = TortoiseSDK(sdk_dir, event_log_path=log_path)
+    try:
+        ent = sdk.create_entity("object", "AutoSeed Bug", objectKind="bug")["node"]
+        schemes = methodcaller(
+            "query", "MATCH (cs:ConceptScheme) RETURN count(cs)",
+        )(sdk._get_proj().g).result_set
+        assert schemes and int(schemes[0][0]) == 6
+        edge_rows = methodcaller(
+            "query",
+            "MATCH (o:Object {id: $id})-[:HAS_KIND]->(c:Concept) RETURN o.kindConceptId, c.id",
+            params={"id": ent["id"]},
+        )(sdk._get_proj().g).result_set
+        assert edge_rows == [[_cid("core:objectTypes", "dev:bug"), _cid("core:objectTypes", "dev:bug")]]
+        # A type assignment alone must not make a new Object a retrieval hub.
+        from tortoise.subgraph import _hub_degrees
+
+        assert _hub_degrees(sdk._get_proj().g, {ent["id"]}).get(ent["id"], 0) == 0
+        # Journal stayed free of ConceptSchemeUpserted bloat
+        assert sdk._type_schemes_seeded is True
+
+        # Re-ingesting an existing github_issue :Source with default sourceKind='document'
+        # preserves its stored kindConceptId and HAS_KIND edge (_upsert_source ON MATCH).
+        gh_url = "https://github.com/org/repo/issues/42"
+        sdk._create_source(gh_url, "github_issue", title="Issue 42")
+        sdk._get_proj()._upsert_source({
+            "url": gh_url,
+            "title": "Issue 42 updated",
+            "contentHash": "hash_v2",
+        })
+        gh_rows = methodcaller(
+            "query",
+            "MATCH (s:Source {url: $url})-[:HAS_KIND]->(c:Concept) "
+            "RETURN s.sourceKind, s.kindConceptId, c.id",
+            params={"url": gh_url},
+        )(sdk._get_proj().g).result_set
+        expected_gh_cid = _cid("core:sourceTypes", "core:github_issue")
+        assert gh_rows == [["github_issue", expected_gh_cid, expected_gh_cid]]
+    finally:
+        sdk.close()
+
+
+def test_custom_pack_runtime_subkind_folds_and_pre_upgrade_consistency(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """Custom packs, runtime sub-kinds, live fallback_to_other=False, and consistency parity."""
+    from operator import methodcaller
+
+    import yaml
+
+    from tortoise import consistency, domain_loader
+    from tortoise.projection import _replay_write_scope
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    # Live fallback_to_other=False returns None for unregistered kinds instead of core:other
+    assert resolve_kind_concept_id("completelyUnknownKind", table="object", fallback_to_other=False) is None
+
+    # 1. Runtime narrower sub-kind (grantTranche BROADER -> venture:tranche) inherits stage fold
+    sdk = TortoiseSDK(str(tmp_path / "runtime_fold"), event_log_path=str(tmp_path / "runtime_fold.jsonl"))
+    try:
+        sdk._ensure_type_schemes_seeded()
+        grant_cid = "cpt_runtime_grant_tranche"
+        tranche_cid = _cid("core:objectTypes", "venture:tranche")
+        with _replay_write_scope():
+            sdk._get_proj().apply({
+                "type": "ConceptCreated",
+                "id": grant_cid,
+                "scheme_id": SCHEME_IDS["core:objectTypes"],
+                "scheme_slug": "core:objectTypes",
+                "scheme_role": "kind",
+                "slug": "venture:grantTranche",
+                "pref_label": "grantTranche",
+                "alt_labels": ["grantTranche"],
+                "origin": "runtime",
+                "status": "live",
+            })
+            sdk._get_proj().apply({
+                "type": "ConceptLinked",
+                "src_id": grant_cid,
+                "tgt_id": tranche_cid,
+                "rel_type": "BROADER",
+            })
+
+        grant_obj = sdk.create_entity("object", "Alpha Grant", objectKind="grantTranche")["node"]
+        assert grant_obj["kindConceptId"] == grant_cid
+        assert grant_obj["kindConceptId"] != CORE_OTHER_CONCEPT_ID
+
+        sdk.create_entity(
+            "event",
+            "Disbursement 1",
+            eventKind="disbursement",
+            object="Alpha Grant",
+        )
+        rows = methodcaller(
+            "query",
+            "MATCH (o:Object {id: $id}) RETURN o.pipelineStageId, o.pipelineStageKey, o.isClosed",
+            params={"id": grant_obj["id"]},
+        )(sdk._get_proj().g).result_set
+        assert rows == [["released", "venture:tranche", True]]
+
+        # Pre-upgrade :Point (journal record also lacks kindConceptId) produces zero divergence
+        legacy_pid = "pt-legacy-pre15783"
+        sdk._get_event_log().append({
+            "type": "PointAdded",
+            "point": {
+                "id": legacy_pid,
+                "content": "Pre-upgrade point parity",
+                "pointKind": "statement",
+                "status": "live",
+                "is_operator": False,
+                "ep_alpha": 1.0,
+                "ep_beta": 1.0,
+            },
+        })
+        with _replay_write_scope():
+            methodcaller(
+                "query",
+                "CREATE (p:Point {id: $id, content: 'Pre-upgrade point parity', "
+                "pointKind: 'statement', status: 'live', is_operator: false, "
+                "ep_alpha: 1.0, ep_beta: 1.0})",
+                params={"id": legacy_pid},
+            )(sdk._get_proj().g)
+        report = consistency.check_consistency(str(sdk._get_event_log().path), sdk._get_proj())
+        assert report["divergent_point_count"] == 0, report
+        assert "kindConceptId" in report["one_sided_fields"]
+    finally:
+        sdk.close()
+
+    # 2. Custom pack declaring status lifecycle + fold (no core:other veto) & pack sub-kind
+    custom_packs_dir = tmp_path / "custom_packs"
+    acme_dir = custom_packs_dir / "acme"
+    acme_dir.mkdir(parents=True)
+    (acme_dir / "manifest.yaml").write_text(
+        yaml.safe_dump({
+            "namespace": "acme",
+            "name": "Acme Pack",
+            "version": "1.0.0",
+            "ontology": {
+                "extends": "core",
+                "objectKinds": ["widget", "proWidget"],
+                "eventKinds": ["ship"],
+                "concepts": {
+                    "objectTypes": [
+                        {"slug": "acme:proWidget", "broader": ["widget"]},
+                    ]
+                },
+                "kindDefs": {
+                    "widget": {
+                        "description": "Custom trackable widget.",
+                        "statuses": ["queued", "shipped"],
+                        "folds": [{"event": "acme:ship", "status": "shipped"}],
+                    }
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TORTOISE_PACKS_DIR", str(custom_packs_dir))
+    monkeypatch.setattr(domain_loader, "_registry", None)
+    try:
+        sdk_custom = TortoiseSDK(
+            str(tmp_path / "custom_fold"),
+            event_log_path=str(tmp_path / "custom_fold.jsonl"),
+        )
+        try:
+            w_node = sdk_custom.create_entity("object", "Widget One", objectKind="acme:widget")["node"]
+            pw_node = sdk_custom.create_entity("object", "Pro Widget One", objectKind="acme:proWidget")["node"]
+            assert w_node["kindConceptId"] == _cid("core:objectTypes", "acme:widget")
+            assert pw_node["kindConceptId"] == _cid("core:objectTypes", "acme:proWidget")
+            sdk_custom.create_entity("event", "Ship Widgets", eventKind="acme:ship", object="Widget One")
+            sdk_custom.create_entity("event", "Ship Pro", eventKind="acme:ship", object="Pro Widget One")
+            w_rows = methodcaller(
+                "query",
+                "MATCH (o:Object) WHERE o.id IN $ids RETURN o.id, o.status ORDER BY o.id",
+                params={"ids": sorted([w_node["id"], pw_node["id"]])},
+            )(sdk_custom._get_proj().g).result_set
+            expected = sorted([[w_node["id"], "shipped"], [pw_node["id"], "shipped"]])
+            assert w_rows == expected
+        finally:
+            sdk_custom.close()
+    finally:
+        monkeypatch.setattr(domain_loader, "_registry", None)
+
+
+def test_f1_f3_source_writers_sync_has_kind_and_preserve_non_transcript_genre(
+    tmp_path,
+) -> None:
+    """F1 & F3: _event_plain_merge, connector, and session Source writers sync HAS_KIND
+    across live == rebuild_all and preserve non-transcript documentKind/genreConceptId."""
+    from tortoise.log import EventLog
+    from tortoise.projection import FalkorProjection, _replay_write_scope
+
+    db_path = str(tmp_path / "f1f3.db")
+    log_dir = tmp_path / "journal"
+    log_dir.mkdir(parents=True)
+    log_path = str(log_dir / "events.jsonl")
+
+    sdk = TortoiseSDK(db_path, event_log_path=log_path)
+    try:
+        proj = sdk._get_proj()
+        brief_cid = resolve_kind_concept_id("brief", table="document")
+        doc_src_cid = resolve_kind_concept_id("document", table="source")
+        sess_src_cid = resolve_kind_concept_id("agentSession", table="source")
+        gh_src_cid = resolve_kind_concept_id("github_issue", table="source")
+        assert brief_cid and doc_src_cid and sess_src_cid and gh_src_cid
+
+        # 1. Non-transcript document source via register_source:
+        doc_res = sdk.register_source(
+            "https://example.com/brief-live.md",
+            "document",
+            documentKind="brief",
+            title="Brief Live",
+        )
+        assert doc_res["genreConceptId"] == brief_cid
+
+        # 2 & 3. Event plain merge + Connector Source materialization set kindConceptId and HAS_KIND
+        with _replay_write_scope():
+            proj.apply({
+                "event_id": "evt-plain-1",
+                "type": "EventRecorded",
+                "id": "evt-plain-1",
+                "name": "Kickoff",
+                "eventKind": "meeting",
+                "object": "doc-transcript-1",
+                "objectType": "Document",
+            })
+            proj._materialize_connector_source(
+                {
+                    "sourceKind": "github_issue",
+                    "sourceUrl": "https://github.com/acme/repo/issues/42",
+                    "url": "https://github.com/acme/repo/issues/42",
+                },
+                "evt-plain-1",
+            )
+
+        # 4. Session source materialization sets HAS_KIND -> agentSession concept
+        sdk._materialize_session_source(
+            "sess-f1-1",
+            None,
+            "2026-12-13T00:00:00Z",
+            [{"role": "user", "content": "Hello F1"}],
+        )
+
+        rows = methodcaller(
+            "query",
+            "MATCH (s:Source)-[:HAS_KIND]->(c:Concept) "
+            "RETURN s.url, c.id ORDER BY s.url",
+        )(proj.g).result_set
+        edge_by_url = {r[0]: r[1] for r in rows}
+        assert edge_by_url["https://github.com/acme/repo/issues/42"] == gh_src_cid
+        assert edge_by_url["doc-transcript-1"] == doc_src_cid
+        assert edge_by_url["session:sess-f1-1"] == sess_src_cid
+
+        # F3: Event plain merge ON MATCH against a brief document preserves brief genreConceptId
+        sdk.register_source(
+            "doc-brief-preserve",
+            "document",
+            documentKind="brief",
+            title="Keep Brief",
+        )
+        with _replay_write_scope():
+            proj.apply({
+                "event_id": "evt-plain-2",
+                "type": "EventRecorded",
+                "id": "evt-plain-2",
+                "name": "Review",
+                "eventKind": "meeting",
+                "object": "doc-brief-preserve",
+                "objectType": "Document",
+            })
+        b_rows = methodcaller(
+            "query",
+            "MATCH (s:Source {url: 'doc-brief-preserve'}) "
+            "OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+            "RETURN s.documentKind, s.genreConceptId, g.id",
+        )(proj.g).result_set
+        assert b_rows == [["brief", brief_cid, brief_cid]]
+
+        # Rebuild parity check for session + brief document sources
+        log = EventLog(log_path)
+        rebuilt = FalkorProjection(str(tmp_path / "f1f3_rebuilt.db"))
+        try:
+            rebuilt.rebuild(log, confirm_destructive=True)
+            rebuilt_sess = methodcaller(
+                "query",
+                "MATCH (s:Source {url: 'session:sess-f1-1'})-[:HAS_KIND]->(c:Concept) "
+                "RETURN c.id",
+            )(rebuilt.g).result_set
+            assert rebuilt_sess == [[sess_src_cid]]
+        finally:
+            rebuilt.close()
+    finally:
+        sdk.close()
+
+
+def test_f2_rolled_back_or_refused_write_retries_seeding_on_next_write(
+    monkeypatch,
+) -> None:
+    """F2: a refused/rolled-back write must not mark _SEEDED_RECORD_TENANTS."""
+    from tests.test_record_writer_seam import FakeConnection
+    from tortoise import record_writer, skos_type_seeder
+
+    calls: list[tuple[str, str, bool]] = []
+
+    def fake_seed(conn, *, org_id="", graph_id="", cache_key="", defer_mark=False):
+        calls.append((org_id, graph_id, defer_mark))
+        return {"applied": 1}
+
+    marks: list[tuple[str, str, str]] = []
+
+    def fake_mark(*, org_id="", graph_id="", cache_key=""):
+        marks.append((cache_key, org_id, graph_id))
+
+    class _FakeConn(FakeConnection):
+        def __init__(self, *, fail_commit: bool = False):
+            super().__init__()
+            self.fail_commit = fail_commit
+
+        def commit(self):
+            if self.fail_commit:
+                raise RuntimeError("simulated commit failure")
+            super().commit()
+
+    monkeypatch.setattr(skos_type_seeder, "ensure_record_type_schemes_seeded", fake_seed)
+    monkeypatch.setattr(skos_type_seeder, "mark_record_type_schemes_seeded", fake_mark)
+    monkeypatch.setenv(record_writer.RECORD_DSN_ENV, "postgresql://fake/db")
+    monkeypatch.setattr(record_writer, "_default_connect", lambda dsn: _FakeConn(fail_commit=True))
+
+    res1 = record_writer.write_live_record(
+        {"type": "ObjectRegistered", "id": "o1", "name": "Obj", "objectKind": "workflow"},
+        seq=1,
+        tenant=("org-f2", "graph-f2"),
+    )
+    assert res1 is not None and res1.refusal == "write_failed"
+    assert len(calls) == 1 and calls[0][2] is True
+    assert marks == []
+
+    # Second write succeeds and commits -> now marks tenant seeded
+    monkeypatch.setattr(record_writer, "_default_connect", lambda dsn: _FakeConn(fail_commit=False))
+    res2 = record_writer.write_live_record(
+        {"type": "ObjectRegistered", "id": "o1", "name": "Obj", "objectKind": "workflow"},
+        seq=1,
+        tenant=("org-f2", "graph-f2"),
+    )
+    assert res2 is not None and res2.outcome is record_writer.RecordWriteOutcome.APPLIED
+    assert len(calls) == 2
+    assert len(marks) == 1 and marks[0][1:] == ("org-f2", "graph-f2")
+
+
+def test_f6_pack_registry_get_subclasses_matches_skos_rulings() -> None:
+    """F6: PackRegistry.get_subclasses derives from ConceptCache (no stale CORE_SUBCLASSES contradiction)."""
+    from pathlib import Path
+
+    from tortoise.pack_registry import PackRegistry
+
+    reg = PackRegistry(Path("packs"))
+    reg.load_all()
+    problem_subs = set(reg.get_subclasses("Problem"))
+    assert {"dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"} <= problem_subs
+    assert "dev:incident" not in problem_subs
+    assert "dev:risk" not in problem_subs
+    work_subs = set(reg.get_subclasses("WorkItem"))
+    assert {"dev:issue", "dev:pullRequest", "pm:card", "marketing:content", "venture:actionItem"} <= work_subs
+    assert "product-strategy:feature" not in work_subs
+    assert "product-strategy:requirement" not in work_subs
+    assert "pm:sprint" not in work_subs
+    assert "product-strategy:customer" in set(reg.get_subclasses("Subject"))
+    assert "product-strategy:competitor" in set(reg.get_subclasses("Subject"))
+
+
+def test_p2_rebuild_recover_point_revised_and_update_entity_parity(tmp_path: Path) -> None:
+    """[P2] 1/2/4: runtime BROADER across rebuild_all & recover_from_log,
+    PointRevised kindConceptId consistency parity, and _update_entity state emission."""
+    import json
+    from operator import methodcaller
+
+    from tortoise import consistency
+    from tortoise.log import EventLog
+    from tortoise.projection import FalkorProjection, _replay_write_scope
+
+    # [P2] 1: Runtime ConceptCreated + ConceptLinked BROADER -> venture:tranche
+    # + ObjectRegistered + EventRecorded stage fold match across live, rebuild_all, recover_from_log
+    log_dir = tmp_path / "p2_1_log"
+    log_dir.mkdir(parents=True)
+    log_path = str(log_dir / "events.jsonl")
+    sdk = TortoiseSDK(str(tmp_path / "p2_1_live.db"), event_log_path=log_path)
+    try:
+        sdk._ensure_type_schemes_seeded()
+        grant_cid = "cpt_p2_runtime_grant"
+        tranche_cid = _cid("core:objectTypes", "venture:tranche")
+        c_ev = {
+            "type": "ConceptCreated",
+            "id": grant_cid,
+            "scheme_id": SCHEME_IDS["core:objectTypes"],
+            "scheme_slug": "core:objectTypes",
+            "scheme_role": "kind",
+            "slug": "venture:grantTranche",
+            "pref_label": "grantTranche",
+            "alt_labels": ["grantTranche"],
+            "origin": "runtime",
+            "status": "live",
+        }
+        # The pack parent has a deterministic ID even when omitted in the journal.
+        parent_slug = "venture:fundingTranche"
+        parent_cid = _cid("core:objectTypes", parent_slug)
+        parent_ev = {
+            "type": "ConceptCreated", "origin": "pack", "slug": parent_slug,
+            "scheme_id": SCHEME_IDS["core:objectTypes"],
+            "scheme_slug": "core:objectTypes", "scheme_role": "kind",
+        }
+        links = [
+            {"type": "ConceptLinked", "src_id": src, "tgt_id": tgt, "rel_type": "BROADER"}
+            for src, tgt in ((parent_cid, tranche_cid), (grant_cid, parent_cid))
+        ]
+        log = sdk._get_event_log()
+        with _replay_write_scope():
+            for event in (parent_ev, c_ev, *links):
+                log.append(event)
+                sdk._get_proj().apply(event)
+
+        grant_obj = sdk.create_entity("object", "Beta Grant", objectKind="grantTranche")["node"]
+        sdk.create_entity(
+            "event",
+            "Disbursement P2",
+            eventKind="disbursement",
+            object="Beta Grant",
+        )
+        stage_q = (
+            "MATCH (o:Object {id: $id}) "
+            "RETURN o.pipelineStageId, o.pipelineStageKey, o.isClosed"
+        )
+        broader_q = (
+            "MATCH (s:Concept {id: $src})-[:BROADER]->(t:Concept {id: $tgt}) "
+            "RETURN count(*)"
+        )
+        assert methodcaller("query", stage_q, params={"id": grant_obj["id"]})(
+            sdk._get_proj().g
+        ).result_set == [["released", "venture:tranche", True]]
+        assert methodcaller(
+            "query", broader_q, params={"src": grant_cid, "tgt": parent_cid},
+        )(sdk._get_proj().g).result_set == [[1]]
+
+        # [P2] 2: PointRevised updates pointKind -> check_consistency ok=True
+        pt = sdk.create_entity("point", "Revise kind check", pointKind="statement")["node"]
+        sdk._update_point(pt["id"], pointKind="observation")
+        rep = consistency.check_consistency(log_path, sdk._get_proj())
+        assert rep["ok"] is True, rep
+        assert rep["divergent_point_count"] == 0, rep
+
+        # [P2] 4: _update_entity(objectKind=...) / _update_entity(documentKind=...) emit derived IDs
+        upd_obj = sdk.create_entity("object", "Upd Entity Obj", objectKind="workflow")["node"]
+        sdk._update_entity(upd_obj["id"], objectKind="bug")
+        upd_src = sdk.register_source(
+            "https://example.com/p2-4-src", "document", documentKind="report", title="P2 4",
+        )
+        sdk._update_entity(upd_src["id"], documentKind="brief")
+        muts = [
+            json.loads(line)
+            for line in Path(log_path).read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        obj_muts = [
+            e for e in muts if e.get("type") == "EntityMutated" and e.get("id") == upd_obj["id"]
+        ]
+        src_muts = [
+            e for e in muts if e.get("type") == "EntityMutated" and e.get("id") == upd_src["id"]
+        ]
+        assert obj_muts and obj_muts[-1]["state"]["kindConceptId"] == _cid(
+            "core:objectTypes", "dev:bug",
+        )
+        assert src_muts and src_muts[-1]["state"]["genreConceptId"] == _cid(
+            "core:documentGenres", "core:brief",
+        )
+    finally:
+        sdk.close()
+
+    # Verify rebuild_all reproduces runtime BROADER edge and folded stage
+    rebuilt_all = FalkorProjection(str(tmp_path / "p2_1_rebuilt_all.db"))
+    try:
+        rebuilt_all.rebuild_all(str(log_dir), confirm_destructive=True)
+        assert methodcaller(
+            "query", broader_q, params={"src": grant_cid, "tgt": parent_cid},
+        )(rebuilt_all.g).result_set == [[1]]
+        assert methodcaller("query", stage_q, params={"id": grant_obj["id"]})(
+            rebuilt_all.g
+        ).result_set == [["released", "venture:tranche", True]]
+    finally:
+        rebuilt_all.close()
+
+    # Verify recover_from_log reproduces runtime BROADER edge and folded stage
+    rec_proj = FalkorProjection(str(tmp_path / "p2_1_recover.db"))
+    try:
+        rec_proj._wipe_all_nodes(confirm_destructive=True, operation="test recover")
+        rec = consistency.recover_from_log(str(log_dir), rec_proj)
+        assert rec["recovered"] is True, rec
+        assert methodcaller(
+            "query", broader_q, params={"src": grant_cid, "tgt": parent_cid},
+        )(rec_proj.g).result_set == [[1]]
+        assert methodcaller("query", stage_q, params={"id": grant_obj["id"]})(
+            rec_proj.g
+        ).result_set == [["released", "venture:tranche", True]]
+    finally:
+        rec_proj.close()
+
+    # Verify rebuild() (_replay_log) reproduces runtime BROADER edge and folded stage
+    rebuilt_one = FalkorProjection(str(tmp_path / "p2_1_rebuild.db"))
+    try:
+        rebuilt_one.rebuild(EventLog(log_path), confirm_destructive=True)
+        assert methodcaller(
+            "query", broader_q, params={"src": grant_cid, "tgt": parent_cid},
+        )(rebuilt_one.g).result_set == [[1]]
+        assert methodcaller("query", stage_q, params={"id": grant_obj["id"]})(
+            rebuilt_one.g
+        ).result_set == [["released", "venture:tranche", True]]
+    finally:
+        rebuilt_one.close()
+
+
+def test_p2_resolver_strict_scheme_pref_only_and_seeding_degradation(
+    tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    """[P2] resolver never crosses schemes or matches altLabels; [P3] consistency catches
+    explicitly journaled kindConceptId loss & failed graph seeding degrades without aborting."""
+    import logging
+    from operator import methodcaller
+
+    from tortoise import consistency, skos_type_seeder
+    from tortoise.projection import _replay_write_scope
+    from tortoise.skos_kind_resolver import (
+        CORE_OTHER_CONCEPT_ID,
+        resolve_kind_concept_id,
+    )
+
+    cache = seed_concept_cache()
+    # "policy" is only an altLabel of core:rule, NOT a slug or prefLabel -> never maps to core:rule
+    assert resolve_kind_concept_id("policy", table="object", concept_cache=cache, fallback_to_other=False) is None
+    assert resolve_kind_concept_id("policy", table="object", concept_cache=cache, fallback_to_other=True) == CORE_OTHER_CONCEPT_ID
+    assert resolve_kind_concept_id("policy", table="object", concept_cache=cache, fallback_to_other=True) != _cid(
+        "core:objectTypes", "core:rule",
+    )
+    # Cross-scheme subject kind must NEVER resolve when table="object"
+    assert resolve_kind_concept_id("core:organization", table="object", concept_cache=cache, fallback_to_other=False) is None
+    assert resolve_kind_concept_id("core:organization", table="object", concept_cache=cache, fallback_to_other=True) == CORE_OTHER_CONCEPT_ID
+
+    # Explicitly journaled kindConceptId removed from graph node MUST still flag a divergence
+    log_path = str(tmp_path / "explicit_kcid.jsonl")
+    sdk = TortoiseSDK(str(tmp_path / "explicit_kcid.db"), event_log_path=log_path)
+    try:
+        pt = sdk.create_entity("point", "Explicit kcid check", pointKind="statement")["node"]
+        with _replay_write_scope():
+            methodcaller(
+                "query",
+                "MATCH (p:Point {id: $id}) REMOVE p.kindConceptId",
+                params={"id": pt["id"]},
+            )(sdk._get_proj().g)
+        rep = consistency.check_consistency(log_path, sdk._get_proj())
+        assert rep["ok"] is False, rep
+        assert rep["divergent_point_count"] == 1
+        assert "kindConceptId" in rep["divergent_points"][0]["fields"]
+    finally:
+        sdk.close()
+
+    # Best-effort graph seeding failure warns and retries instead of failing a valid write
+    seed_dir = tmp_path / "seed_fail_dir"
+    seed_dir.mkdir(parents=True)
+    sdk2 = TortoiseSDK(str(seed_dir / "seed_fail.db"), event_log_path=str(seed_dir / "seed_fail.jsonl"))
+    try:
+        attempts = {"n": 0}
+
+        def flaky_seed(proj, **kw):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise RuntimeError("transient seed outage")
+            return 0
+
+        monkeypatch.setattr(skos_type_seeder, "ensure_graph_type_schemes_seeded", flaky_seed)
+        with caplog.at_level(logging.WARNING):
+            p1 = sdk2._create_point("statement", "Survives seed outage")
+        assert p1["id"]
+        assert not getattr(sdk2, "_type_schemes_seeded", False)
+        assert any("did not run" in rec.message for rec in caplog.records)
+        p2 = sdk2._create_point("statement", "Retries seed on next write")
+        assert p2["id"]
+        assert attempts["n"] >= 2
+        assert getattr(sdk2, "_type_schemes_seeded", False) is True
+    finally:
+        sdk2.close()
+
+
+def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """Track B: negative-miss cache avoids repeated graph loads; EntityKindSet keys on id;
+    _apply_one PointRevised resolves pointKind directly."""
+    from tortoise.concept_cache import ConceptCache
+    from tortoise.projection import FalkorProjection, _apply_one, _live_write_scope
+
+    # 1. Negative-miss cache on _resolve_live_kind_concept_id
+    proj = FalkorProjection(str(tmp_path / "neg_miss.db"), graph_name="test")
+    try:
+        seed_type_schemes_to_store(projection=proj)
+        load_calls = {"n": 0}
+        orig_load = ConceptCache.load_from_graph
+
+        @classmethod
+        def counted_load(cls, g):
+            load_calls["n"] += 1
+            return orig_load(g)
+
+        monkeypatch.setattr(ConceptCache, "load_from_graph", counted_load)
+
+        # First lookup per unknown kind does initial load + at most 1 refresh
+        assert proj._resolve_live_kind_concept_id("event", table="point") is None
+        after_first_event = load_calls["n"]
+        assert after_first_event <= 2
+        # Repeated lookups for "event" hit negative-miss cache with 0 extra graph loads
+        for _ in range(5):
+            assert proj._resolve_live_kind_concept_id("event", table="point") is None
+            assert proj._resolve_live_kind_concept_id("  EVENT ", table="point") is None
+        assert load_calls["n"] == after_first_event
+
+        # Second distinct unknown kind triggers at most 1 refresh, then is cached too
+        assert proj._resolve_live_kind_concept_id("assessment", table="point") is None
+        after_first_assess = load_calls["n"]
+        assert after_first_assess == after_first_event + 1
+        for _ in range(5):
+            assert proj._resolve_live_kind_concept_id("assessment", table="point") is None
+        assert load_calls["n"] == after_first_assess
+
+        # Upserting a new Concept for "assessment" clears _unresolved_kind_misses
+        with _live_write_scope():
+            proj._upsert_concept({
+                "id": _cid("core:pointTypes", "custom:assessment"),
+                "scheme_id": SCHEME_IDS["core:pointTypes"],
+                "slug": "custom:assessment",
+                "pref_label": "assessment",
+                "origin": "runtime",
+                "status": "live",
+            })
+        assert proj._resolve_live_kind_concept_id("assessment", table="point") == _cid(
+            "core:pointTypes", "custom:assessment",
+        )
+        # EntityKindSet matches live writers with fallback_to_other=False
+        assert proj._fold_entity_kind_set({
+            "type": "EntityKindSet",
+            "entityId": "obj_missing_1",
+            "entityLabel": "Object",
+            "objectKind": "unmapped_legacy_kind_xyz",
+        }) == 0
+    finally:
+        proj.close()
+
+    # 2. EntityKindSet matches Object/Subject on `id` (distinct from `node_key`) and writes relation
+    kcid = _cid("core:objectTypes", "core:budget")
+    obj_eks = rp.mutations_for(
+        {
+            "type": "EntityKindSet",
+            "entityId": "obj_stable_id_1",
+            "entityLabel": "Object",
+            "kindConceptId": kcid,
+        },
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert any(
+        "UPDATE public.object SET kind_concept_id = %s WHERE org_id = %s AND graph_id = %s AND id = %s"
+        in s.sql
+        and s.params == (kcid, "o1", "g1", "obj_stable_id_1")
+        for s in obj_eks
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql
+        and "FROM (SELECT node_key FROM public.object WHERE org_id = %s AND graph_id = %s AND id = %s) src"
+        in s.sql
+        and "obj_stable_id_1" in s.params
+        for s in obj_eks
+    )
+    src_eks = rp.mutations_for(
+        {
+            "type": "EntityKindSet",
+            "entityId": "src_stable_id_1",
+            "entityLabel": "Source",
+            "kindConceptId": _cid("core:sourceTypes", "core:document"),
+        },
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert any(
+        "UPDATE public.source" in s.sql
+        and "(id = %s OR node_key = %s OR url = %s)" in s.sql
+        for s in src_eks
+    )
+    import pytest as _pytest
+
+    with _pytest.raises(rp.RecordProjectionError):
+        rp.mutations_for(
+            {
+                "type": "EntityKindSet",
+                "entityId": "obj_stable_id_1",
+                "entityLabel": "Object",
+                "objectKind": "unmapped_legacy_kind_xyz",
+            },
+            org_id="o1",
+            graph_id="g1",
+        )
+
+    # 3. _apply_one PointRevised directly resolves pointKind -> kindConceptId
+    pts: dict[str, dict] = {}
+    _apply_one(pts, {
+        "type": "PointAdded",
+        "id": "p_rev_1",
+        "point": {"id": "p_rev_1", "content": "Initial", "pointKind": "statement"},
+    })
+    _apply_one(pts, {
+        "type": "PointRevised",
+        "id": "p_rev_1",
+        "pointKind": "observation",
+    })
+    assert pts["p_rev_1"]["pointKind"] == "observation"
+    assert pts["p_rev_1"]["kindConceptId"] == _cid("core:pointTypes", "core:observation")
+    # Revising to an unmapped legacy pointKind preserves existing kindConceptId (coalesce parity with _revise_point)
+    _apply_one(pts, {
+        "type": "PointRevised",
+        "id": "p_rev_1",
+        "pointKind": "unmapped_legacy_kind_xyz",
+    })
+    assert pts["p_rev_1"]["pointKind"] == "unmapped_legacy_kind_xyz"
+    assert pts["p_rev_1"]["kindConceptId"] == _cid("core:pointTypes", "core:observation")
+
+
+def test_upsert_effective_kcid_link_source_to_entity_and_stub_memoization(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """[P2]/[P3] _upsert_* RETURN effective kindConceptId, link_source_to_entity syncs HAS_KIND
+    only when source_kind is provided, and _resolve_source_kind_concept_id memoizes misses."""
+    from operator import methodcaller
+
+    from tortoise.concept_cache import ConceptCache
+    from tortoise.projection import FalkorProjection, _live_write_scope
+    from tortoise.projection.edges import _resolve_source_kind_concept_id
+
+    proj = FalkorProjection(str(tmp_path / "eff_kcid.db"), graph_name="test")
+    try:
+        seed_type_schemes_to_store(projection=proj)
+        bug_cid = _cid("core:objectTypes", "dev:bug")
+        cust_cid = _cid("core:subjectTypes", "product-strategy:customer")
+        stmt_cid = _cid("core:pointTypes", "core:statement")
+        slack_cid = _cid("core:sourceTypes", "core:slack_message")
+        gh_cid = _cid("core:sourceTypes", "core:github_issue")
+
+        with _live_write_scope():
+            # _upsert_object preserves stored kindConceptId & syncs HAS_KIND on unmapped re-mention
+            proj._upsert_object({"id": "obj_eff_1", "name": "Obj Eff", "objectKind": "dev:bug"})
+            proj._upsert_object({"id": "obj_eff_1", "name": "Obj Eff", "objectKind": "unmapped_xyz"})
+            assert methodcaller(
+                "query",
+                "MATCH (o:Object {id: 'obj_eff_1'})-[:HAS_KIND]->(c:Concept) RETURN o.kindConceptId, c.id",
+            )(proj.g).result_set == [[bug_cid, bug_cid]]
+
+            # _upsert_subject preserves stored kindConceptId & syncs HAS_KIND on unmapped re-mention
+            proj._upsert_subject({"id": "subj_eff_1", "name": "Subj Eff", "subject_kind": "customer"})
+            proj._upsert_subject({"id": "subj_eff_1", "name": "Subj Eff", "subject_kind": "unmapped_xyz"})
+            assert methodcaller(
+                "query",
+                "MATCH (s:Subject {id: 'subj_eff_1'})-[:HAS_KIND]->(c:Concept) RETURN s.kindConceptId, c.id",
+            )(proj.g).result_set == [[cust_cid, cust_cid]]
+
+            # _upsert_point_props preserves stored kindConceptId & syncs HAS_KIND on unmapped re-mention
+            proj._upsert_point_props({"id": "pt_eff_1", "content": "Claim", "pointKind": "statement"})
+            proj._upsert_point_props({"id": "pt_eff_1", "content": "Claim", "pointKind": "unmapped_xyz"})
+            assert methodcaller(
+                "query",
+                "MATCH (p:Point {id: 'pt_eff_1'})-[:HAS_KIND]->(c:Concept) RETURN p.kindConceptId, c.id",
+            )(proj.g).result_set == [[stmt_cid, stmt_cid]]
+
+            # link_source_to_entity with explicit source_kind="slack_message" sets prop & HAS_KIND
+            slack_url = "https://example.com/slack-msg-1"
+            methodcaller(
+                "link_source_to_entity", slack_url, "obj_eff_1", "Object",
+                source_kind="slack_message",
+            )(proj)
+            assert methodcaller(
+                "query",
+                "MATCH (s:Source {url: $u})-[:HAS_KIND]->(c:Concept) RETURN s.kindConceptId, c.id",
+                params={"u": slack_url},
+            )(proj.g).result_set == [[slack_cid, slack_cid]]
+
+            # link_source_to_entity with omitted source_kind=None leaves kindConceptId NULL & 0 HAS_KIND
+            untyped_url = "https://example.com/untyped-src-1"
+            methodcaller(
+                "link_source_to_entity", untyped_url, "obj_eff_1", "Object",
+                source_kind=None,
+            )(proj)
+            assert methodcaller(
+                "query",
+                "MATCH (s:Source {url: $u}) OPTIONAL MATCH (s)-[r:HAS_KIND]->(:Concept) "
+                "RETURN s.kindConceptId, count(r)",
+                params={"u": untyped_url},
+            )(proj.g).result_set == [[None, 0]]
+
+            # Later _upsert_source can stamp real sourceKind & HAS_KIND on the kind-less stub
+            proj._upsert_source({
+                "url": untyped_url,
+                "sourceKind": "github_issue",
+                "title": "GH Issue",
+            })
+            assert methodcaller(
+                "query",
+                "MATCH (s:Source {url: $u})-[:HAS_KIND]->(c:Concept) RETURN s.kindConceptId, c.id",
+                params={"u": untyped_url},
+            )(proj.g).result_set == [[gh_cid, gh_cid]]
+
+            # _resolve_source_kind_concept_id memoizes misses per graph until invalidated
+            load_calls = {"n": 0}
+            orig_load = ConceptCache.load_from_graph
+
+            @classmethod
+            def counted_load(cls, g):
+                load_calls["n"] += 1
+                return orig_load(g)
+
+            monkeypatch.setattr(ConceptCache, "load_from_graph", counted_load)
+            proj._invalidate_graph_concept_cache()
+            for _ in range(5):
+                assert _resolve_source_kind_concept_id(proj.g, "custom_unknown_src") is None
+            assert load_calls["n"] == 1
+
+            # Upserting the custom source Concept clears the memoized miss cache
+            proj._upsert_concept({
+                "id": _cid("core:sourceTypes", "custom:unknown_src"),
+                "scheme_id": SCHEME_IDS["core:sourceTypes"],
+                "slug": "custom_unknown_src",
+                "pref_label": "Custom Unknown Src",
+                "origin": "runtime",
+                "status": "live",
+            })
+            assert _resolve_source_kind_concept_id(proj.g, "custom_unknown_src") == _cid(
+                "core:sourceTypes", "custom:unknown_src",
+            )
+            assert load_calls["n"] == 2
+    finally:
+        proj.close()
+
+
+def test_status_fold_owns_state_authoritative_kcid_and_object_kind_forms_scope() -> None:
+    """[P2] owns_state honors authoritative kind_concept_id and never matches altLabels;
+    [P3] _object_kind_forms includes core:budget and excludes document-genre core:spec."""
+    from tortoise.extractor_v2 import _object_kind_forms
+    from tortoise.pack_registry import PackRegistry
+
+    reg = PackRegistry(REPO_ROOT / "packs")
+    reg.load_all()
+    idx = reg.status_fold_index
+
+    assert idx.owns_state("product") is False
+    assert idx.owns_state("product-strategy:product") is False
+    assert idx.owns_state("requirement") is False
+    assert idx.owns_state("product-strategy:requirement") is False
+
+    product_cid = _cid("core:objectTypes", "product-strategy:product")
+    assert idx.owns_state("product", kind_concept_id=product_cid) is False
+    assert idx.owns_state("venture:asset") is True
+    assert idx.owns_state("venture:tranche") is True
+    assert idx.owns_state("dev:bug") is False
+
+    # Authoritative kind_concept_id never falls through when a colliding bare name exists
+    custom_cache = seed_concept_cache()
+    grant_cid = _cid("core:objectTypes", "venture:grantTranche")
+    tranche_cid = _cid("core:objectTypes", "venture:tranche")
+    custom_cache.apply_event({
+        "type": "ConceptCreated",
+        "id": grant_cid,
+        "scheme_id": SCHEME_IDS["core:objectTypes"],
+        "slug": "venture:grantTranche",
+        "pref_label": "Grant Tranche",
+        "origin": "runtime",
+        "status": "live",
+        "behavior": {},
+    })
+    custom_cache.apply_event({
+        "type": "ConceptLinked",
+        "src_id": grant_cid,
+        "rel_type": "BROADER",
+        "tgt_id": tranche_cid,
+    })
+    colliding_asset_cid = _cid("core:objectTypes", "custom:product")
+    custom_cache.apply_event({
+        "type": "ConceptCreated",
+        "id": colliding_asset_cid,
+        "scheme_id": SCHEME_IDS["core:objectTypes"],
+        "slug": "custom:product",
+        "pref_label": "product",
+        "origin": "runtime",
+        "status": "live",
+        "behavior": {"statuses": ["custom_open", "custom_closed"]},
+    })
+    c_idx = build_status_fold_index(reg.packs, concept_cache=custom_cache)
+    assert c_idx.owns_state("venture:grantTranche", kind_concept_id=grant_cid) is True
+    assert c_idx.owns_state("product", kind_concept_id=product_cid) is False
+    assert c_idx.statuses_for("product", kind_concept_id=product_cid) == ()
+    assert c_idx.pipeline_for("product", kind_concept_id=product_cid) is None
+    assert c_idx.owns_state("product", kind_concept_id=colliding_asset_cid) is True
+
+    # _object_kind_forms includes core:budget and omits document genre core:spec
+    forms = _object_kind_forms({})
+    assert "budget" in forms and "core:budget" in forms
+    assert "spec" not in forms and "core:spec" not in forms

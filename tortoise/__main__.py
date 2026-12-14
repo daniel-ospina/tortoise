@@ -987,17 +987,62 @@ def _cmd_record_reconcile(args):
         namespace_from_control_plane,
     )
     from tortoise.projection import FalkorProjection
-    from tortoise.residency import read_declaration
+    from tortoise.residency import clear_residency, read_declaration, residency_snapshot
 
-    # ONE read, so the stated-name warning and the resolution cannot disagree.
-    # `None` when the control plane is disabled or cannot answer — which is why
-    # the derived arm below is still reachable and still labelled.
-    namespace_fact = namespace_from_control_plane(args.org, args.graph)
+    # ONE read FOR THE RESOLUTION, so the stated-name warning and the resolution
+    # cannot disagree. `None` when the control plane is disabled or cannot answer
+    # — which is why the derived arm below is still reachable and still labelled.
+    # (The refusal path below may take a SECOND, raw read purely to name a cause;
+    # it runs only after the resolution has already failed, so it can neither
+    # change this value nor the verdict.)
+    confirmation = getattr(args, "confirm_complete", None)
+    recover = confirmation is not None
+    namespace_fact = (namespace_from_control_plane(args.org, args.graph, confirmed=confirmation)
+                      if recover else namespace_from_control_plane(args.org, args.graph))
     declared = declared_cache_graph(
         org_id=args.org, graph_id=args.graph,
         cache_graph=args.cache_graph,
         read_namespace=lambda _org, _gid: namespace_fact)
     cache_graph = declared.name
+    stopped = getattr(args, "writers_stopped", False)
+    outcome = None
+    if recover or stopped:
+        from tortoise.graph_identity import GraphIdentityError, accepts_as_namespace
+
+        try:
+            valid = (stopped and args.org.strip() and args.graph.strip()
+                     and (args.cache_graph is None or args.cache_graph == confirmation)
+                     and confirmation == namespace_fact == cache_graph
+                     and accepts_as_namespace(args.org, args.graph, cache_graph))
+        except GraphIdentityError:
+            valid = False
+        if not valid:
+            # ⛔ NAME ONLY THE CAUSE THAT WAS ACTUALLY OBSERVED (#16166 review,
+            # cycle 2). The strict read above answers `None` for FOUR different
+            # reasons — a padded `confirmed`, a padded stored row, `total != 1`
+            # active owners, or a row whose `status` is not active — so inferring
+            # "the column is padded" from the TRIMMED reporting read asserts a
+            # cause it never measured, on exactly the anomaly classes plan rule R1
+            # exists to surface. The raw read is the only one that can answer the
+            # padding question, and it is taken here, on the refusal path only, so
+            # it cannot influence the resolution or the verdict.
+            raw_fact = (namespace_from_control_plane(args.org, args.graph, raw=True)
+                        if recover and namespace_fact is None else None)
+            stated = (confirmation or "").strip()
+            if (isinstance(raw_fact, str) and raw_fact != raw_fact.strip()
+                    and raw_fact.strip() == stated):
+                print(
+                    f"the control plane stores the namespace for {args.graph} as "
+                    f"{raw_fact!r} — surrounding whitespace, which a maintenance "
+                    "write cannot confirm. THIS COLUMN NAMES THE GRAPH, so do not "
+                    "edit it to make this pass unless the graph itself is named "
+                    f"{stated!r}; the read that accepts a padded row is #16218.",
+                    file=sys.stderr)
+                return EXIT_UNAVAILABLE
+            print("Recovery requires --writers-stopped and --confirm-complete "
+                  "with the exact control-plane namespace for this org and graph.",
+                  file=sys.stderr)
+            return EXIT_UNAVAILABLE
     # ⛔ THE WARNING IS ROUTED OFF THE RESOLVED SOURCE, NOT OFF `args.cache_graph`
     # (#14068 review P3-3b). A whitespace-only `--cache-graph "   "` is TRUTHY,
     # so keying on the raw flag both fired a disagreement warning about a name the
@@ -1056,7 +1101,24 @@ def _cmd_record_reconcile(args):
 
     conn = None
     proj = None
+    before = None
     try:
+        if recover:
+            # Snapshot before EITHER scan. Health probes and index setup can
+            # create an absent graph, so leave both off during recovery.
+            try:
+                proj = FalkorProjection.from_uri(
+                    args.db, graph_name=cache_graph, skip_health_check=True,
+                    ensure_indexes=False)
+                if proj.graph_name != cache_graph or not any(
+                        name in (cache_graph, cache_graph.encode()) for name in proj.list_graphs()):
+                    raise ReconciliationUnavailable("confirmed graph is missing or mismatched")
+                before = residency_snapshot(proj.g, timeout_ms=timeout_ms)
+            except ReconciliationUnavailable:
+                raise
+            except Exception as e:
+                raise ReconciliationUnavailable(
+                    f"cache or residency marker could not be verified ({type(e).__name__})") from e
         try:
             # ⛔ `_connect_record`, never `connect(options=…)`: the keyword form
             # REPLACES a DSN's own `options`, which is where the record's
@@ -1073,20 +1135,22 @@ def _cmd_record_reconcile(args):
                 f"record is unreadable ({type(e).__name__}) — divergence is "
                 f"UNKNOWN, not zero") from e
 
-        try:
-            proj = FalkorProjection.from_uri(args.db, graph_name=cache_graph)
-        except Exception as e:
-            raise ReconciliationUnavailable(
-                f"cache {cache_graph!r} could not be opened "
-                f"({type(e).__name__}) — divergence is UNKNOWN, not zero") from e
-        declaration = read_declaration(proj.g)
+        if proj is None:
+            try:
+                proj = FalkorProjection.from_uri(args.db, graph_name=cache_graph)
+            except Exception as e:
+                raise ReconciliationUnavailable(
+                    f"cache {cache_graph!r} could not be opened "
+                    f"({type(e).__name__}) — divergence is UNKNOWN, not zero") from e
+        # An ordinary clean verdict can exclude every missing cold key.
+        declaration = None if recover else read_declaration(proj.g)
         # ONE cache read: the full property maps PLUS, per key, the names the
         # record PLACES for that label. The `placed` half is what keeps §17.5's
         # cache-owned scalars (the EP/derived properties the record schema
         # REFUSES by name) out of `field_mismatches` — without it every
         # journal-projected point reports a permanent mismatch and this verb
         # exits 3 forever on a healthy pair (#9196 review, P1).
-        scan = scan_cache_view(proj.g, timeout_ms=timeout_ms)
+        scan = scan_cache_view(proj.g, timeout_ms=timeout_ms, read_only=recover)
         # #13331 — the THIRD leg: does the record hold every position the JOURNAL
         # holds? A journal position the record never consumed is invisible to the
         # record↔cache comparison (both sides can agree perfectly while a whole
@@ -1162,6 +1226,28 @@ def _cmd_record_reconcile(args):
             placed=scan.placed,
             journal=journal_leg,
         )
+        if recover and result.verdict() == VERDICT_CLEAN:
+            if namespace_from_control_plane(args.org, args.graph, confirmed=cache_graph) != cache_graph:
+                raise ReconciliationUnavailable("namespace changed during verification")
+            try:
+                if before is not None and before.declaration.partial:
+                    clear_residency(proj.g, expected=before, timeout_ms=timeout_ms)
+                    outcome = "completed"
+                else:
+                    if residency_snapshot(proj.g, timeout_ms=timeout_ms) != before:
+                        raise ValueError("declaration changed")
+                    outcome = "undeclared" if before is None else "already-complete"
+            except Exception as e:
+                raise ReconciliationUnavailable(
+                    f"residency recovery unverified ({type(e).__name__}). Keep "
+                    "writers stopped and recheck the marker before resuming.") from e
+        if recover and before is not None:
+            from dataclasses import replace
+
+            observed = before.declaration
+            if outcome == "completed":
+                observed = replace(result.declaration, source=observed.source)
+            result = replace(result, declaration=observed)
     except ReconciliationUnavailable as e:
         print(f"Record↔cache reconciliation UNAVAILABLE: {e}", file=sys.stderr)
         return EXIT_UNAVAILABLE
@@ -1189,6 +1275,8 @@ def _cmd_record_reconcile(args):
         "cache_graph_source": declared.source,
         "cache_graph_detail": declared.detail,
     }
+    if outcome:
+        declaration_fields["residency_recovery"] = outcome
     if args.json:
         payload = result.as_dict()
         payload.update(declaration_fields)
@@ -1196,6 +1284,8 @@ def _cmd_record_reconcile(args):
     else:
         print(line)
         print(f"  cache graph   {declared.name} ({declared.source})")
+        if outcome:
+            print(f"  residency recovery   {outcome}")
         if result.verdict() == VERDICT_CLEAN:
             # ⛔ `not_hot > 0` means keys were NOT compared: after a `partial`
             # declaration they were removed from the truth side, so this run
@@ -15727,21 +15817,107 @@ def _cmd_verify(args):
     return 0
 
 
-def _cmd_export(args) -> int:
-    """tortoise export — versioned, encrypted, portable graph artifact (#1388).
+def _cmd_export_decrypt(args) -> int:
+    """tortoise export decrypt <file> --output <out> (#15704).
 
-    Wraps the production-verified logical dump (hosted_backup.dump_graph) in a
-    ``tortoise-export-v1`` envelope and encrypts by default (AES-256-GCM).
+    Verifies the ``tortoise-export-v1`` integrity chain (blob_sha256 -> decrypt ->
+    payload_sha256 -> content_sha256) and writes the plaintext payload (JSON-LD 1.1,
+    Turtle, or logical dump JSON) with ``0o600`` permissions.
+    """
+    import base64 as _b64
+    import hashlib as _hashlib
+    import json as _json
+    import os as _os
+    from pathlib import Path
+
+    from tortoise.export import (
+        open_portable_or_dump_payload,
+        parse_artifact,
+        write_secure_bytes,
+    )
+
+    src = Path(args.file)
+    try:
+        raw = src.read_bytes()
+    except OSError as e:
+        print(f"Error: cannot read {src}: {e}", file=sys.stderr)
+        return 1
+
+    try:
+        artifact = parse_artifact(raw)
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    key: bytes | None = None
+    if artifact.get("encrypted"):
+        raw_key = getattr(args, "key", None) or _os.environ.get("TORTOISE_BACKUP_KEY", "")
+        if not raw_key:
+            print(
+                "Error: encrypted export requires --key or TORTOISE_BACKUP_KEY",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            key = _b64.b64decode(raw_key.strip(), validate=True)
+            if len(key) != 32:
+                raise ValueError(f"expected 32-byte key, got {len(key)} bytes")
+        except Exception as e:
+            print(f"Error: invalid export key: {e}", file=sys.stderr)
+            return 1
+
+    try:
+        content_fmt, out_bytes = open_portable_or_dump_payload(artifact, key=key)
+    except Exception as e:
+        print(f"Error: decrypt/verify failed: {e}", file=sys.stderr)
+        return 1
+
+    out = Path(args.output)
+    try:
+        write_secure_bytes(out, out_bytes)
+    except OSError as e:
+        print(f"Error: cannot write {out}: {e}", file=sys.stderr)
+        return 1
+
+    summary = {
+        "status": "ok",
+        "output": str(out),
+        "format": content_fmt,
+        "bytes": len(out_bytes),
+        "sha256": _hashlib.sha256(out_bytes).hexdigest(),
+    }
+    if getattr(args, "json", True):
+        print(_json.dumps(summary))
+    else:
+        print(f"Decrypted ({content_fmt}, {len(out_bytes)} bytes) → {out}")
+    return 0
+
+
+def _cmd_export(args) -> int:
+    """tortoise export — versioned, encrypted, portable graph artifact (#1388, #15704).
+
+    Supports ``tortoise`` (``tortoise-export-v1`` logical dump), ``jsonld``
+    (JSON-LD 1.1 with offline ``@context``), and ``turtle`` (RDF Turtle with
+    reified operators/edges). Encrypts by default (AES-256-GCM, ``0o600`` mode).
+    Secret redaction (``tortoise.security.redact_secrets``) is ON by default for the
+    portable formats and OFF by default for the ``tortoise`` DR artifact (pre-#15704
+    behaviour — a redacted DR payload restores lossily); ``--redact`` / ``--no-redact``
+    override either way.
     Key: TORTOISE_BACKUP_KEY env if set, else a fresh ephemeral key printed
     once on the stdout JSON line (never written to disk).
 
     Exit codes: 0 ok · 1 pre-walk or graph-unavailable failure.
     Stdout: ONE JSON line (machine contract) unless --no-json.
     """
-    import base64 as _b64  # noqa: I001
+    if getattr(args, "export_cmd", None) == "decrypt":
+        return _cmd_export_decrypt(args)
+
+    import base64 as _b64
+    import hashlib as _hashlib
     import json as _json
     import os as _os
-    from datetime import datetime, timezone as _tz
+    from datetime import datetime
+    from datetime import timezone as _tz
     from pathlib import Path
 
     from tortoise.config import is_db_uri, resolve_db_path
@@ -15750,30 +15926,103 @@ def _cmd_export(args) -> int:
         EXPORT_FORMAT,
         artifact_bytes,
         build_artifact,
+        build_portable_artifact,
+        export_snapshot,
+        serialize_export,
+        write_secure_bytes,
     )
-    from tortoise.hosted_backup import dump_graph
     from tortoise.projection import FalkorProjection
 
+    fmt = getattr(args, "format", "tortoise")
+    live_only = bool(getattr(args, "live_only", False))
+    exclude_episodic = bool(getattr(args, "exclude_episodic", False))
+    # ⛔ REDACTION IS FOR PUBLICATION, NOT FOR THE DR/LOGICAL DUMP (#15704 review).
+    # The `tortoise` artifact is the selfhost→hosted migration / disaster-recovery
+    # copy `docs/quickstart-cloud.md` documents as ingestible by
+    # `POST /v1/organizations/{org_id}/import` — mutating its content silently
+    # would restore `[REDACTED:…]` where the user's data was, with the artifact
+    # as the only copy. That contract predates this verb's portable formats and is
+    # preserved by leaving it UNREDACTED unless asked; `jsonld`/`turtle` are the
+    # sharing formats, so those redact by default. `--redact` / `--no-redact`
+    # override either direction explicitly — the default is per format, so a
+    # single boolean flag could no longer express it.
+    redact_arg = getattr(args, "redact", None)
+    redact = (fmt != "tortoise") if redact_arg is None else bool(redact_arg)
     encrypted = not args.no_encrypt
 
-    try:
-        target = _resolve_db_target(args.db)
-    except ValueError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-
-    is_uri = is_db_uri(target)
-    try:
-        proj = (
-            FalkorProjection.from_uri(target)
-            if is_uri
-            else FalkorProjection(resolve_db_path(target))
+    org_id = getattr(args, "org_id", None)
+    graph_id = getattr(args, "graph_id", None)
+    if bool(org_id) != bool(graph_id):
+        # ⛔ EITHER BOTH OR NEITHER (review P2): `use_record` was an AND, so a
+        # half-specified record export silently fell through to the LOCAL graph and
+        # reported `source_surface: embedded` — the silent-wrong-source shape this
+        # feature refuses everywhere else.
+        missing = "--graph-id" if org_id else "--org-id"
+        print(
+            f"Error: --org-id and --graph-id select the Postgres record together; "
+            f"{missing} is missing (omit both to export the local graph)",
+            file=sys.stderr,
         )
-    except Exception as e:
-        print(f"Error: cannot open graph {target!r}: {e}", file=sys.stderr)
         return 1
+    use_record = bool(org_id and graph_id)
 
-    source_surface = "selfhost" if is_uri else "embedded"
+    proj = None
+    conn = None
+    if use_record:
+        from tortoise.event_record import open_record_for_read
+        try:
+            conn = open_record_for_read()
+        except Exception as e:
+            # ⛔ The record DSN carries a password and a driver's error text often
+            # quotes it. The shared predicate the rest of this CLI uses is
+            # `_redact_db_value`, NOT a second, narrower one (#2987).
+            print(
+                "Error: cannot open Postgres record: "
+                + _redact_db_value(f"{e}", _os.environ.get("TORTOISE_RECORD_DSN")),
+                file=sys.stderr,
+            )
+            return 1
+        source_surface = "postgres_record"
+    else:
+        try:
+            # ⛔ `_resolve_db_target` hands an explicit value to
+            # `resolve_db_path`, which REFUSES a URI ("route it through
+            # FalkorProjection.from_uri() instead") — so `--db docker://…`, which
+            # this verb's own help advertises, could never reach a URI graph. A
+            # URI-shaped `--db` is therefore taken VERBATIM here and the embedded
+            # path stays the resolver's job (the routing #715 made one choke-point).
+            target = (
+                args.db
+                if (args.db and is_db_uri(args.db))
+                else _resolve_db_target(args.db)
+            )
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
+
+        is_uri = is_db_uri(target)
+        try:
+            proj = (
+                FalkorProjection.from_uri(target)
+                if is_uri
+                else FalkorProjection(resolve_db_path(target))
+            )
+        except Exception as e:
+            # ⛔ The target is a CONNECTION string and may carry a password
+            # (`docker://:pw@host:port/db`); the driver's own text often quotes it
+            # too. An error path is what a user pastes into a bug report, so it is
+            # the LAST place a credential may appear (CodeQL
+            # py/clear-text-logging-sensitive-data). `_redact_db_value` is this
+            # CLI's ONE predicate for that cut.
+            detail = _redact_db_value(
+                f"cannot open graph {target!r}: {e}",
+                target,
+                _os.environ.get("TORTOISE_DB_URI"),
+                _os.environ.get("TORTOISE_DB_PATH"),
+            )
+            print(f"Error: {detail}", file=sys.stderr)
+            return 1
+        source_surface = "selfhost" if is_uri else "embedded"
 
     if encrypted:
         try:
@@ -15783,54 +16032,146 @@ def _cmd_export(args) -> int:
             )
         except Exception as e:
             print(f"Error: {e}", file=sys.stderr)
-            proj.close()
+            if proj is not None:
+                proj.close()
+            if conn is not None:
+                conn.close()
             return 1
     else:
         key, ephemeral = None, False
 
     try:
-        dump = dump_graph(proj.g, graph_name=proj.graph_name)
-        # #1936: pack-config block rides INSIDE the payload (same integrity
-        # hash as the dump — additive v1.1, never an envelope sibling).
-        from tortoise.export import collect_pack_config
-        dump["pack_config"] = collect_pack_config(proj)
+        snapshot = export_snapshot(
+            conn=conn,
+            org_id=org_id,
+            graph_id=graph_id,
+            proj=proj,
+        )
     except Exception as e:
-        print(f"Error: graph dump failed: {e}", file=sys.stderr)
-        proj.close()
+        print(
+            "Error: graph dump failed: "
+            + _redact_db_value(
+                f"{e}",
+                target if not use_record else None,
+                _os.environ.get("TORTOISE_DB_URI"),
+                _os.environ.get("TORTOISE_DB_PATH"),
+                _os.environ.get("TORTOISE_RECORD_DSN"),
+            ),
+            file=sys.stderr,
+        )
+        # ⛔ NO CLOSES HERE — the `finally` below runs on this path too, so closing
+        # both handles in the handler closed each of them TWICE. It was harmless only
+        # because `FalkorProjection.close()` happens to be idempotent (and the record
+        # connection is a third-party handle we should not double-close at all).
         return 1
-    proj.close()
+    finally:
+        if proj is not None:
+            proj.close()
+        if conn is not None:
+            conn.close()
 
     try:
-        artifact = build_artifact(
-            dump, key=key, source_surface=source_surface, encrypted=encrypted
+        raw_bytes, stats = serialize_export(
+            snapshot,
+            fmt=fmt,
+            live_only=live_only,
+            exclude_episodic=exclude_episodic,
+            redact=redact,
         )
+    except Exception as e:
+        print(f"Error: export serialization failed: {e}", file=sys.stderr)
+        return 1
+
+    # ⛔ A REDACTED ARTIFACT SAYS SO ON STDERR, not only to a `--json` consumer:
+    # redaction MUTATES the user's content, so a `--no-json` run that only printed
+    # "Exported N nodes" would leave the mutation invisible in the one place a
+    # human looks (review P1).
+    if stats.get("redaction_total"):
+        print(
+            f"note: {stats['redaction_total']} credential span(s) were "
+            "redacted in this export; `--no-redact` (or omitting `--redact` for "
+            "--format tortoise) keeps them",
+            file=sys.stderr,
+        )
+
+    try:
+        if fmt == "tortoise":
+            dump_for_art = _json.loads(raw_bytes.decode("utf-8"))
+            artifact = build_artifact(
+                dump_for_art,
+                key=key,
+                source_surface=source_surface,
+                encrypted=encrypted,
+            )
+            out_bytes = artifact_bytes(artifact)
+            default_ext = "tortoise"
+        elif encrypted:
+            artifact = build_portable_artifact(
+                raw_bytes,
+                content_format=fmt,
+                key=key,
+                source_surface=source_surface,
+                encrypted=True,
+            )
+            out_bytes = artifact_bytes(artifact)
+            default_ext = ("jsonld" if fmt == "jsonld" else "ttl") + ".tortoise"
+        else:
+            artifact = None
+            out_bytes = raw_bytes
+            default_ext = "jsonld" if fmt == "jsonld" else "ttl"
     except Exception as e:
         print(f"Error: envelope build failed: {e}", file=sys.stderr)
         return 1
 
     if args.output is None:
-        args.output = f"graph-{datetime.now(_tz.utc).strftime('%Y-%m-%d')}.tortoise"  # noqa: UP017
+        args.output = f"graph-{datetime.now(_tz.utc).strftime('%Y-%m-%d')}.{default_ext}"  # noqa: UP017
     out = Path(args.output)
     try:
-        out.write_bytes(artifact_bytes(artifact))
+        write_secure_bytes(out, out_bytes)
     except OSError as e:
         print(f"Error: cannot write {out}: {e}", file=sys.stderr)
         return 1
 
-    summary = {
-        "status": "ok",
-        "output": str(out),
-        "format": EXPORT_FORMAT,
-        "artifact_version": ARTIFACT_VERSION,
-        "encrypted": encrypted,
-        "algorithm": artifact["algorithm"],
-        "key_fingerprint": artifact["key_fingerprint"],
-        "source_surface": source_surface,
-        "node_count": dump["node_count"],
-        "edge_count": dump["edge_count"],
-        "blob_sha256": artifact["blob_sha256"],
-        "exported_at": artifact["exported_at"],
-    }
+    if artifact is not None:
+        summary = {
+            "status": "ok",
+            "output": str(out),
+            "format": EXPORT_FORMAT,
+            "content_format": fmt,
+            "artifact_version": ARTIFACT_VERSION,
+            "encrypted": encrypted,
+            "algorithm": artifact["algorithm"],
+            "key_fingerprint": artifact["key_fingerprint"],
+            "source_surface": source_surface,
+            "node_count": stats["node_count"],
+            "edge_count": stats["edge_count"],
+            "live_only": live_only,
+            "exclude_episodic": exclude_episodic,
+            "redacted": stats["redacted"],
+            "redaction_total": stats["redaction_total"],
+            "blob_sha256": artifact["blob_sha256"],
+            "exported_at": artifact["exported_at"],
+        }
+    else:
+        summary = {
+            "status": "ok",
+            "output": str(out),
+            "format": fmt,
+            "content_format": fmt,
+            "artifact_version": ARTIFACT_VERSION,
+            "encrypted": False,
+            "algorithm": None,
+            "key_fingerprint": None,
+            "source_surface": source_surface,
+            "node_count": stats["node_count"],
+            "edge_count": stats["edge_count"],
+            "live_only": live_only,
+            "exclude_episodic": exclude_episodic,
+            "redacted": stats["redacted"],
+            "redaction_total": stats["redaction_total"],
+            "payload_sha256": _hashlib.sha256(out_bytes).hexdigest(),
+            "exported_at": snapshot.get("dumped_at"),
+        }
     if ephemeral:
         # The one and only place the fresh key is printed — never persisted.
         summary["key_b64"] = _b64.b64encode(key).decode("ascii")
@@ -15838,7 +16179,7 @@ def _cmd_export(args) -> int:
         print(_json.dumps(summary))
     else:
         print(
-            f"Exported {dump['node_count']} nodes / {dump['edge_count']} edges → {out}"
+            f"Exported {stats['node_count']} nodes / {stats['edge_count']} edges ({fmt}) → {out}"
         )
     if ephemeral:
         print(
@@ -20175,14 +20516,47 @@ def main(argv: list[str] | None = None) -> int:
     vf = sp.add_parser("verify", help="Write/read/delete test Point — health check")
     vf.add_argument("--db", required=True, help="FalkorDB docker:// URI")
     # tortoise validate --domain <slug> (#405) — advisory domain integrity
-    # tortoise export (#1388, epic #1230 Task 1) — versioned encrypted artifact
+    # tortoise export (#1388, #15704) — versioned encrypted artifact + open portable formats
     ex = sp.add_parser(
         "export",
-        help="Export the graph as a versioned, encrypted artifact (tortoise-export-v1)",
+        help="Export the graph (tortoise-export-v1, JSON-LD 1.1, or Turtle)",
     )
     ex.add_argument(
+        "--format", "-f", choices=["tortoise", "jsonld", "turtle"], default="tortoise",
+        help="Export format: tortoise (default logical dump), jsonld (JSON-LD 1.1), or turtle",
+    )
+    ex.add_argument(
+        "--live-only", action="store_true",
+        help="Exclude draft, superseded, deprecated, retracted, or expired entities",
+    )
+    ex.add_argument(
+        "--exclude-episodic", action="store_true",
+        help="Exclude episodic Sessions, capture turns, and episodic Sources",
+    )
+    # ⛔ AN EXPLICIT PAIR, BECAUSE THE DEFAULT DEPENDS ON THE FORMAT: `tortoise`
+    # (the DR/migration artifact that must restore byte-faithfully) is UNREDACTED by
+    # default, `jsonld`/`turtle` redact by default. `--no-redact` alone could not
+    # express the first case any more, and a silent default is what the review
+    # flagged.
+    redact_grp = ex.add_mutually_exclusive_group()
+    redact_grp.add_argument(
+        "--redact", dest="redact", action="store_true",
+        help=(
+            "Redact credential-shaped values (default for --format jsonld/turtle; "
+            "opt IN for --format tortoise, whose artifact is the DR/migration copy)"
+        ),
+    )
+    redact_grp.add_argument(
+        "--no-redact", dest="redact", action="store_false",
+        help=(
+            "Disable secret redaction (default for --format tortoise; for "
+            "jsonld/turtle this writes credentials in the clear)"
+        ),
+    )
+    ex.set_defaults(redact=None)
+    ex.add_argument(
         "--output", "-o", default=None,
-        help="Output artifact path (default: graph-<YYYY-MM-DD>.tortoise)",
+        help="Output artifact path (default: graph-<YYYY-MM-DD>.<ext>)",
     )
     ex.add_argument(
         "--no-encrypt", action="store_true",
@@ -20194,7 +20568,35 @@ def main(argv: list[str] | None = None) -> int:
         "(default: TORTOISE_DB_URI / FALKORDB_* / embedded path)",
     )
     ex.add_argument(
+        "--org-id", default=None,
+        help="Organization ID for Postgres System-of-Record export (requires TORTOISE_RECORD_DSN + --graph-id)",
+    )
+    ex.add_argument(
+        "--graph-id", default=None,
+        help="Graph ID for Postgres System-of-Record export (requires TORTOISE_RECORD_DSN + --org-id)",
+    )
+    ex.add_argument(
         "--json", action=argparse.BooleanOptionalAction, default=True,
+        help="Machine-readable JSON stdout (default: on; --no-json for human text)",
+    )
+    ex_sp = ex.add_subparsers(dest="export_cmd")
+    ex_dec = ex_sp.add_parser(
+        "decrypt",
+        help="Decrypt an encrypted tortoise export artifact (.tortoise) to plaintext",
+    )
+    ex_dec.add_argument("file", help="Path to encrypted export artifact")
+    ex_dec.add_argument("--output", "-o", required=True, help="Plaintext output path")
+    ex_dec.add_argument(
+        "--key", default=None,
+        help="Base64 32-byte export key (defaults to TORTOISE_BACKUP_KEY env)",
+    )
+    ex_dec.add_argument(
+        # ⛔ `default=SUPPRESS`, NOT `default=True`: a duplicated flag on the
+        # subparser overwrote a `--no-json` given BEFORE the subcommand with the
+        # subparser's own default, so `export --no-json decrypt` printed JSON
+        # anyway (review P2). SUPPRESS leaves the parent's parsed value in place
+        # unless this subparser is actually given the flag.
+        "--json", action=argparse.BooleanOptionalAction, default=argparse.SUPPRESS,
         help="Machine-readable JSON stdout (default: on; --no-json for human text)",
     )
     vld = sp.add_parser("validate", help="Advisory domain integrity validation (graph-global rules, read-only)")
@@ -20243,6 +20645,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="Postgres record DSN (default: $TORTOISE_RECORD_DSN)")
     rr.add_argument("--org", required=True, help="Record org_id (the scope)")
     rr.add_argument("--graph", required=True, help="Record graph_id (the scope)")
+    rr.add_argument("--confirm-complete", metavar="NAME",
+                    help="Offline only. Verify every graph-tier record node against "
+                         "this exact control-plane namespace and mark a verified "
+                         "refill complete. Requires --writers-stopped.")
+    rr.add_argument("--writers-stopped", action="store_true",
+                    help="Confirm writers, rebuilds and eviction are stopped for "
+                         "the entire recovery. This takes no lock.")
     rr.add_argument("--cache-graph", default=None,
                     help="Cache graph name — OPTIONAL when the control plane "
                          "can answer; NEVER derived. Without it the name is "

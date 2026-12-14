@@ -402,6 +402,7 @@ def test_a_name_link_replays_the_REL_and_NODE_live_produced(wired) -> None:
     def edges() -> list:
         return proj.g.query(
             "MATCH (e:Event {name:'m'})-[r]->(t) "
+            "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
             "RETURN type(r), labels(t), t.name").result_set
 
     sdk._create_event("m", "event", aboutObject="Acme")   # no Acme node yet
@@ -437,6 +438,7 @@ def test_a_name_link_to_an_EXISTING_node_replays_onto_that_node(wired) -> None:
     def edges() -> list:
         return proj.g.query(
             "MATCH (e:Event {name:'n'})-[r]->(t) "
+            "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
             "RETURN type(r), labels(t), t.id").result_set
 
     live = edges()
@@ -600,7 +602,9 @@ def test_a_LEGACY_name_link_record_still_replays(wired) -> None:
                                "how": "name"}]}
     assert proj.replay_about_links(payload) == (1, 0)
     assert proj.g.query(
-        "MATCH (e:Event {id:$id})-[r]->(t) RETURN type(r), labels(t), t.name",
+        "MATCH (e:Event {id:$id})-[r]->(t) "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+        "RETURN type(r), labels(t), t.name",
         params={"id": ev}).result_set == [["aboutSubject", ["Subject"], "Legacy"]], (
         "the legacy name link did not replay through the cascade")
 
@@ -855,7 +859,9 @@ def test_a_non_list_targets_on_a_pinned_link_is_a_COUNTED_failure(
         assert proj.replay_about_links(payload) == (0, 1), (
             f"targets={bad!r} was not counted as exactly one loss")
     assert proj.g.query(
-        "MATCH (e:Event {id:$id})-[r]->() RETURN count(r)",
+        "MATCH (e:Event {id:$id})-[r]->() "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+        "RETURN count(r)",
         params={"id": ev}).result_set == [[0]], (
         "the malformed record wired an edge from a single-character target")
 
@@ -1189,7 +1195,9 @@ def test_an_EMPTY_pinned_targets_never_mints_and_is_a_COUNTED_loss(
 
     def _edges() -> int:
         return proj.g.query(
-            "MATCH (e:Event {id:$id})-[r]->() RETURN count(r)",
+            "MATCH (e:Event {id:$id})-[r]->() "
+            "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+            "RETURN count(r)",
             params={"id": ev}).result_set[0][0]
 
     for mint in (True, False):
@@ -1277,7 +1285,9 @@ def test_an_ALL_STALE_pinned_link_is_not_repaired_from_its_key(wired) -> None:
         "an ALL-STALE pinned link was repaired from its key instead of being "
         f"recognised as stale: wired={wired_n} failed={failed_n}")
     assert proj.g.query(
-        "MATCH (e:Event {id:$id})-[r]->() RETURN count(r)",
+        "MATCH (e:Event {id:$id})-[r]->() "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+        "RETURN count(r)",
         params={"id": ev}).result_set[0][0] == 0, (
         "the replay wired an edge from a link whose endpoints are all "
         "hard-deleted")
@@ -1431,6 +1441,7 @@ def test_a_name_equal_to_the_Events_OWN_name_resolves_to_the_SUBJECT_arm(
 
     rows = proj.g.query(
         "MATCH (e:Event {id:$id})-[r]->(t) "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
         "RETURN type(r), labels(t), t.id, t.name",
         params={"id": ev}).result_set
     assert rows == [["aboutSubject", ["Subject"], "SelfName", "SelfName"]], (
@@ -1449,6 +1460,7 @@ def test_a_name_equal_to_the_Events_OWN_name_resolves_to_the_SUBJECT_arm(
     proj.rebuild_all(str(events), confirm_destructive=True)
     assert proj.g.query(
         "MATCH (e:Event {id:$id})-[r]->(t) "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
         "RETURN type(r), labels(t), t.id, t.name",
         params={"id": ev}).result_set == rows, (
         "the resolved link did not survive rebuild_all")

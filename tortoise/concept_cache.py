@@ -39,7 +39,7 @@ _logger = logging.getLogger(__name__)
 
 VALID_SCHEME_ROLES = frozenset({"kind", "topic"})
 VALID_GOVERNANCE_MODES = frozenset({"open", "governed", "locked"})
-VALID_CONCEPT_STATUSES = frozenset({"live", "draft", "superseded"})
+VALID_CONCEPT_STATUSES = frozenset({"live", "draft", "deprecated", "superseded"})
 VALID_CONCEPT_ORIGINS = frozenset({"core", "pack", "runtime"})
 SKOS_REL_TYPES = frozenset({"BROADER", "RELATED", "EXACT_MATCH"})
 PACK_OR_ADMIN_ORIGINS = frozenset({"core", "pack"})
@@ -741,28 +741,42 @@ class ConceptCache:
                     queue.append(peer)
         return visited
 
-    def _is_readable(self, cid: str, *, include_superseded: bool) -> bool:
+    def _is_readable(
+        self,
+        cid: str,
+        *,
+        include_superseded: bool,
+        include_deprecated: bool = False,
+    ) -> bool:
         rec = self._concepts.get(cid)
         if rec is None:
             return False
         if rec.status == "draft":
             return False
-        return not (not include_superseded and rec.status == "superseded")
+        if not include_superseded and rec.status == "superseded":
+            return False
+        return not (not include_deprecated and rec.status == "deprecated")
 
     def read_filter_concepts(
         self,
         concept_id: str,
         *,
         include_superseded: bool = True,
+        include_deprecated: bool = False,
     ) -> frozenset[str]:
         """Return concept IDs for downward read filtering + ``EXACT_MATCH`` closure.
 
         - Walks downward only (``narrower`` = reverse of ``BROADER``) plus
           symmetric ``EXACT_MATCH`` equivalence edges.
         - Never traverses ``BROADER`` upward and never traverses ``RELATED``.
-        - Excludes ``draft`` concepts (and ``superseded`` if *include_superseded* is False).
+        - Excludes ``draft`` concepts (and ``superseded`` / ``deprecated`` unless
+          the corresponding include flag is True).
         """
-        if not self._is_readable(concept_id, include_superseded=include_superseded):
+        if not self._is_readable(
+            concept_id,
+            include_superseded=include_superseded,
+            include_deprecated=include_deprecated,
+        ):
             return frozenset()
         visited: set[str] = {concept_id}
         queue: deque[str] = deque([concept_id])
@@ -771,7 +785,9 @@ class ConceptCache:
             neighbors = set(self._narrower.get(cur, ())) | set(self._exact_match.get(cur, ()))
             for nxt in neighbors:
                 if nxt not in visited and self._is_readable(
-                    nxt, include_superseded=include_superseded
+                    nxt,
+                    include_superseded=include_superseded,
+                    include_deprecated=include_deprecated,
                 ):
                     visited.add(nxt)
                     queue.append(nxt)
@@ -817,18 +833,28 @@ class ConceptCache:
         concept_id: str,
         *,
         include_superseded: bool = False,
+        include_deprecated: bool = False,
     ) -> frozenset[str]:
         """Expand *concept_id* upward (``BROADER``), downward (narrower), and via ``EXACT_MATCH``.
 
         Does not bounce from an ancestor down into unrelated sibling subtrees.
-        Excludes ``draft`` concepts.
+        Excludes ``draft`` concepts (and ``superseded`` / ``deprecated`` unless
+        requested).
         """
-        if not self._is_readable(concept_id, include_superseded=include_superseded):
+        if not self._is_readable(
+            concept_id,
+            include_superseded=include_superseded,
+            include_deprecated=include_deprecated,
+        ):
             return frozenset()
 
         eq_seed = {
             c for c in self._exact_match_closure([concept_id])
-            if self._is_readable(c, include_superseded=include_superseded)
+            if self._is_readable(
+                c,
+                include_superseded=include_superseded,
+                include_deprecated=include_deprecated,
+            )
         }
 
         upward: set[str] = set(eq_seed)
@@ -837,7 +863,9 @@ class ConceptCache:
             cur = q_up.popleft()
             for parent in self._broader.get(cur, ()):
                 if parent not in upward and self._is_readable(
-                    parent, include_superseded=include_superseded
+                    parent,
+                    include_superseded=include_superseded,
+                    include_deprecated=include_deprecated,
                 ):
                     upward.add(parent)
                     q_up.append(parent)
@@ -848,28 +876,29 @@ class ConceptCache:
             cur = q_down.popleft()
             for child in self._narrower.get(cur, ()):
                 if child not in downward and self._is_readable(
-                    child, include_superseded=include_superseded
+                    child,
+                    include_superseded=include_superseded,
+                    include_deprecated=include_deprecated,
                 ):
                     downward.add(child)
                     q_down.append(child)
 
         combined = {
             c for c in self._exact_match_closure(upward | downward)
-            if self._is_readable(c, include_superseded=include_superseded)
+            if self._is_readable(
+                c,
+                include_superseded=include_superseded,
+                include_deprecated=include_deprecated,
+            )
         }
         return frozenset(combined)
 
-    def effective_behavior(self, concept_id: str) -> dict[str, Any]:
-        """Resolve effective ``behavior`` by walking upward along ``BROADER``.
-
-        - Child properties override/extend parent properties.
-        - If multiple ``BROADER`` parents specify conflicting values for a key not
-          explicitly overridden on the child, raises :class:`BehaviorConflictError`.
-        """
-        memo: dict[str, dict[str, Any]] = {}
+    def _effective_behavior_entries(self, concept_id: str) -> dict[str, tuple[Any, str]]:
+        """Resolve effective ``behavior`` items paired with the defining Concept ID."""
+        memo: dict[str, dict[str, tuple[Any, str]]] = {}
         visiting: set[str] = set()
 
-        def _resolve(cid: str) -> dict[str, Any]:
+        def _resolve(cid: str) -> dict[str, tuple[Any, str]]:
             if cid in memo:
                 return dict(memo[cid])
             if cid in visiting:
@@ -880,15 +909,16 @@ class ConceptCache:
             visiting.add(cid)
             try:
                 parents = sorted(self._broader.get(cid, ()))
-                parent_maps = [_resolve(pid) for pid in parents]
+                parent_entries = [_resolve(pid) for pid in parents]
+                parent_maps = [{k: v for k, (v, _) in pm.items()} for pm in parent_entries]
                 own = dict(rec.behavior)
                 _check_parent_behavior_conflicts(cid, parents, parent_maps, own)
-                merged: dict[str, Any] = {}
-                for pm in parent_maps:
-                    for k, v in pm.items():
-                        merged[k] = v
+                merged: dict[str, tuple[Any, str]] = {}
+                for pe in parent_entries:
+                    for pk, pv in pe.items():
+                        merged[pk] = pv
                 for k, v in own.items():
-                    merged[k] = v
+                    merged[k] = (v, cid)
                 memo[cid] = merged
                 return dict(merged)
             finally:
@@ -896,12 +926,49 @@ class ConceptCache:
 
         return _resolve(concept_id)
 
+    def effective_behavior(self, concept_id: str) -> dict[str, Any]:
+        """Resolve effective ``behavior`` by walking upward along ``BROADER``.
+
+        - Child properties override/extend parent properties.
+        - If multiple ``BROADER`` parents specify conflicting values for a key not
+          explicitly overridden on the child, raises :class:`BehaviorConflictError`.
+        """
+        return {k: v for k, (v, _) in self._effective_behavior_entries(concept_id).items()}
+
+    def effective_behavior_sources(self, concept_id: str) -> dict[str, str]:
+        """Return ``{behavior_key: defining_concept_id}`` along ``BROADER``."""
+        return {k: src for k, (_, src) in self._effective_behavior_entries(concept_id).items()}
+
+    def concepts_in_scheme(
+        self,
+        scheme_id: str,
+        *,
+        include_draft: bool = False,
+        include_deprecated: bool = False,
+        include_superseded: bool = False,
+    ) -> tuple[ConceptRecord, ...]:
+        """Return all Concepts in *scheme_id* matching the status filters."""
+        out: list[ConceptRecord] = []
+        for rec in self._concepts.values():
+            if rec.scheme_id != scheme_id:
+                continue
+            if rec.status == "draft" and not include_draft:
+                continue
+            if rec.status == "deprecated" and not include_deprecated:
+                continue
+            if rec.status == "superseded" and not include_superseded:
+                continue
+            out.append(rec)
+        out.sort(key=lambda r: (r.slug, r.id))
+        return tuple(out)
+
     def resolve_by_label(
         self,
         text: str,
         *,
         scheme_id: str | None = None,
         include_draft: bool = False,
+        include_deprecated: bool = False,
         include_superseded: bool = False,
     ) -> tuple[ConceptRecord, ...]:
         """Resolve concepts matching *text* on ``slug``, ``pref_label``, or ``alt_labels``."""
@@ -913,6 +980,8 @@ class ConceptCache:
             if scheme_id is not None and rec.scheme_id != scheme_id:
                 continue
             if rec.status == "draft" and not include_draft:
+                continue
+            if rec.status == "deprecated" and not include_deprecated:
                 continue
             if rec.status == "superseded" and not include_superseded:
                 continue
@@ -927,6 +996,53 @@ class ConceptCache:
                 scored.append((tier, rec.id, rec))
         scored.sort(key=lambda item: (item[0], item[1]))
         return tuple(item[2] for item in scored)
+
+    def resolve_kind_or_other(
+        self,
+        text: str | None,
+        *,
+        scheme_id: str | None = None,
+        include_deprecated: bool = False,
+    ) -> ConceptRecord | None:
+        """Resolve *text* to a Concept in this cache, falling back to ``core:other``.
+
+        Returns ``None`` if *text* is empty or blank. When *text* matches no
+        concept in the cache (and fallback ``core:other`` exists in cache),
+        returns the ``core:other`` ConceptRecord; otherwise checks the static
+        resolver for deterministic Concept ID lookup inside this cache.
+        """
+        if not isinstance(text, str) or not text.strip():
+            return None
+        matches = self.resolve_by_label(
+            text,
+            scheme_id=scheme_id,
+            include_deprecated=include_deprecated,
+        )
+        if matches:
+            return matches[0]
+        if ":" not in text.strip():
+            prefixed = self.resolve_by_label(
+                f"core:{text.strip()}",
+                scheme_id=scheme_id,
+                include_deprecated=include_deprecated,
+            )
+            if prefixed:
+                return prefixed[0]
+        from tortoise.skos_kind_resolver import (
+            CORE_OTHER_CONCEPT_ID,
+            resolve_kind_concept_id,
+        )
+
+        det_id = resolve_kind_concept_id(text)
+        if det_id and det_id != CORE_OTHER_CONCEPT_ID:
+            rec = self._concepts.get(det_id)
+            if (
+                rec is not None
+                and (include_deprecated or rec.status != "deprecated")
+                and rec.status != "draft"
+            ):
+                return rec
+        return self._concepts.get(CORE_OTHER_CONCEPT_ID)
 
     # ── Event Folding & Store Hydration ──────────────────────────────────────
 

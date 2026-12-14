@@ -328,6 +328,7 @@ restating it), and it adds no MCP tool and no public ``TortoiseSDK`` method.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -489,8 +490,38 @@ def read_cache_view(g: Any, *, labels: Iterable[str] | None = None,
                            timeout_ms=timeout_ms).view
 
 
+def _recovery_rows(g: Any, label: str, timeout_ms: int) -> list[tuple[object]]:
+    """Read a whole label under its original timeout, even below the page size."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    [(expected,)] = g.ro_query(
+        f"MATCH (n:{label}) RETURN count(n)", timeout=timeout_ms,
+    ).result_set
+    if type(expected) is not int or expected < 0:
+        raise ValueError("invalid graph count")
+    rows: list[tuple[object]] = []
+    cursor = 0
+    while len(rows) < expected:
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            raise TimeoutError("cache scan expired")
+        page = g.ro_query(
+            f"MATCH (n:{label}) WHERE id(n) >= $cursor "
+            "RETURN id(n), properties(n) ORDER BY id(n) LIMIT 1000",
+            params={"cursor": cursor}, timeout=remaining,
+        ).result_set
+        if not page or len(rows) + len(page) > expected:
+            raise ValueError("inconsistent graph count")
+        for node_id, props in page:
+            if type(node_id) is not int or node_id < cursor:
+                raise ValueError("invalid graph cursor")
+            cursor = node_id + 1
+            rows.append((props,))
+    return rows
+
+
 def scan_cache_view(g: Any, *, labels: Iterable[str] | None = None,
-                    scope: str = "", timeout_ms: int = CACHE_READ_TIMEOUT_MS
+                    scope: str = "", timeout_ms: int = CACHE_READ_TIMEOUT_MS,
+                    read_only: bool = False
                     ) -> CacheScan:
     """Read the CACHE side ONCE, split into the view and its placement marks.
 
@@ -499,13 +530,10 @@ def scan_cache_view(g: Any, *, labels: Iterable[str] | None = None,
     part of a Cypher statement, and the only labels this check may read are the
     ones the projection writes.
 
-    ⚠️ **The read is never TRUNCATED — and it is BOUNDED.** A ``LIMIT`` would
-    need truncation detection of its own to stay honest, and a silently
-    truncated read UNDERCOUNTS ``extra_in_cache`` — the one number a second
-    writer shows up in. What bounds the sweep is a wall-clock ``timeout_ms``
-    (the CLI's ``--timeout-ms``, default :data:`CACHE_READ_TIMEOUT_MS`), which
-    either returns the whole answer or REFUSES: it can never return a partial
-    one, so bounding the cost cannot bias the count.
+    The diagnostic read uses one query per label. Recovery needs proof that
+    the engine did not silently cap a result set. Under stopped writers it
+    compares pages against an independent aggregate count per label and
+    shares the label's timeout across those queries.
 
     ⚠️ **The cache side is the labels the RECORD places** (``NODE_TABLES``). A
     node under any other label is outside this comparison — see the module
@@ -578,10 +606,11 @@ def scan_cache_view(g: Any, *, labels: Iterable[str] | None = None,
             - RECORD_HELD_VECTOR_COLUMNS.get(NODE_TABLES[label], frozenset())
         ) | {KEY_PROPERTY[label]}
         try:
-            rows = g.query(
-                f"MATCH (n:{label}) RETURN properties(n)",
-                timeout=int(timeout_ms),
-            ).result_set
+            if read_only:
+                rows = _recovery_rows(g, label, int(timeout_ms))
+            else:
+                rows = g.query(f"MATCH (n:{label}) RETURN properties(n)",
+                               timeout=int(timeout_ms)).result_set
         except Exception as e:
             # The driver's own message can carry the connection string (the
             # cache DSN holds a password), so only the TYPE is reported — the

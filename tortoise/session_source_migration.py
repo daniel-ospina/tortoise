@@ -198,15 +198,17 @@ _REF_TARGET_SESSIONS = (
 
 _OUT_TYPES = (
     "MATCH (old:Source {url:$u})-[r]->(t) "
+    "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
     "RETURN DISTINCT type(r) ORDER BY type(r)"
 )
 _IN_TYPES = (
     "MATCH (n)-[r]->(old:Source {url:$u}) "
+    "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
     "RETURN DISTINCT type(r) ORDER BY type(r)"
 )
 _DEGREE = (
     "MATCH (old:Source {url:$u}) "
-    "WITH old, size([(old)-[x]-(y) | x]) AS deg RETURN deg"
+    "WITH old, size([(old)-[x]-(y) WHERE NOT type(x) IN ['HAS_KIND', 'HAS_GENRE'] | x]) AS deg RETURN deg"
 )
 
 
@@ -535,11 +537,11 @@ def reconcile_after_replay(projection, *, engine: str) -> dict | None:
 
 
 def _delete_if_orphan(g, url: str) -> bool:
-    """DETACH DELETE the legacy node ONLY once nothing is left on it."""
+    """DETACH DELETE the legacy node ONLY once no domain edges remain on it."""
     rows = _rows(
         g,
         "MATCH (old:Source {url:$u}) "
-        "WITH old, size([(old)-[x]-(y) | x]) AS deg "
+        "WITH old, size([(old)-[x]-(y) WHERE NOT type(x) IN ['HAS_KIND', 'HAS_GENRE'] | x]) AS deg "
         "WHERE deg = 0 DETACH DELETE old RETURN old.url", u=url)
     return bool(rows)
 

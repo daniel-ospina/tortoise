@@ -1787,7 +1787,9 @@ def _supersession_evidence(
 
     try:
         edges = sdk._get_proj().g.query(
-            "MATCH (p:Point {id:$i})-[r]-() RETURN type(r) LIMIT 1",
+            "MATCH (p:Point {id:$i})-[r]-() "
+            "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+            "RETURN type(r) LIMIT 1",
             params={"i": successor_id},
         ).result_set
     except Exception:

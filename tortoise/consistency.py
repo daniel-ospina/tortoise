@@ -926,6 +926,7 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
                    uncarried: dict | None = None,
                    projection=None,
                    retracted: dict | None = None,
+                   derived_kcid_ids: set[str] | frozenset[str] | None = None,
                    ) -> tuple[list[dict], int, int, dict, dict]:
     """The field-aware verdict, the per-id/field diagnosis, and what was excluded.
 
@@ -991,6 +992,14 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
         for k in sorted(set(jf) | set(gf)):
             in_journal, in_graph = k in jf, k in gf
             if in_journal != in_graph:
+                if (k == "kindConceptId" and in_journal and not in_graph
+                        and derived_kcid_ids is not None and pid in derived_kcid_ids):
+                    one_sided_seen.setdefault(
+                        k,
+                        "#15783 — derived deterministically from kind on journal fold "
+                        "for pre-#15783 graph nodes lacking stored property",
+                    )
+                    continue
                 if k in _ONE_SIDED_REASONS:
                     one_sided_seen.setdefault(k, _ONE_SIDED_REASONS[k])
                     continue
@@ -1532,7 +1541,8 @@ class _RestampSignatureError(TypeError):
     """
 
 
-def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict:
+def _fold_journal(events: list[dict], retracted_out: dict | None = None,
+                  derived_kcid_ids: set[str] | None = None) -> dict:
     """The journal side of the comparison: the writer's own fold, PLUS the
     lifecycle arms `fold` does not have.
 
@@ -1936,6 +1946,30 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict
                         _prev_content, _prev_keys)
                     if stale:
                         retracted_out.setdefault(_pid0, set()).update(stale)
+    from .skos_kind_resolver import resolve_kind_concept_id
+
+    _cc = None
+    try:
+        from .domain_loader import _get_registry
+
+        _reg = _get_registry()
+        if _reg is not None:
+            _cc = _reg.concept_cache
+    except Exception:
+        _cc = None
+
+    for _pid, _entry in by_id.items():
+        if not isinstance(_entry, dict) or "kindConceptId" in _entry:
+            continue
+        _pk = _entry.get("pointKind")
+        if isinstance(_pk, str) and _pk.strip():
+            _kcid = resolve_kind_concept_id(
+                _pk, table="point", concept_cache=_cc, fallback_to_other=False,
+            )
+            if _kcid:
+                _entry["kindConceptId"] = _kcid
+                if derived_kcid_ids is not None:
+                    derived_kcid_ids.add(_pid)
     return by_id
 
 
@@ -3105,7 +3139,10 @@ def check_consistency(log_path: str, projection, *,
         # comparison then canonicalise them away — see
         # `strip_identifier_aliases(extra=…)`.
         retracted: dict[str, set[str]] = {}
-        journal_by_id = _fold_journal(events, retracted_out=retracted)
+        derived_kcid_ids: set[str] = set()
+        journal_by_id = _fold_journal(
+            events, retracted_out=retracted, derived_kcid_ids=derived_kcid_ids,
+        )
         # #3585 review: the ENTITY reference fold belongs inside the collector
         # too — a fold that cannot resolve an entity is the same class of event,
         # and outside the block its `record_non_folded` calls would be no-ops.
@@ -3191,7 +3228,8 @@ def check_consistency(log_path: str, projection, *,
     uncarried = _uncarried(journal_by_id)
     (mismatches, divergent_count, compared_embeddings, excluded_seen,
      one_sided_seen) = _compare_views(journal_by_id, graph_by_id, uncarried,
-                                      projection, retracted)
+                                      projection, retracted,
+                                      derived_kcid_ids=derived_kcid_ids)
     counts_ok = log_count == db_count
     hash_ok = not mismatches
     # #3585: the non-Point leg. `_fold_journal`/`_compare_views` above are
@@ -4273,9 +4311,51 @@ def recover_from_log(events_dir: str, projection) -> dict:
     # collector, not a fold into `collect_identity_skips`: a malformed envelope
     # has no identity to attribute, and conflating the two causes would tell an
     # operator to look for an unwritable key on a record that has none.
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _replay_log_scope():
+        projection._in_replay_log = True
+        try:
+            yield
+        finally:
+            projection._in_replay_log = False
+
     with collect_non_folded() as _nf_entries, \
             collect_identity_skips() as _id_skips, \
-            collect_malformed_envelopes() as _malformed:
+            collect_malformed_envelopes() as _malformed, \
+            _replay_log_scope():
+        _has_concept_events = any(
+            isinstance(_ev, dict)
+            and _ev.get("type") in (
+                "ConceptSchemeUpserted", "ConceptCreated",
+                "ConceptUpdated", "ConceptSuperseded", "ConceptLinked",
+            )
+            for _ev in events
+        )
+        from tortoise.skos_type_seeder import journal_needs_shipped_type_schemes
+
+        _needs_shipped = journal_needs_shipped_type_schemes(events)
+        if _has_concept_events and _needs_shipped and callable(getattr(projection, "_fold_concept_linked", None)):
+            from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(projection)
+                for _cev in events:
+                    if not isinstance(_cev, dict):
+                        continue
+                    _ct = _cev.get("type")
+                    if _ct == "ConceptSchemeUpserted" and callable(getattr(projection, "_upsert_concept_scheme", None)):
+                        projection._upsert_concept_scheme(_cev)
+                    elif _ct == "ConceptCreated" and callable(getattr(projection, "_upsert_concept", None)):
+                        projection._upsert_concept(_cev)
+                    elif _ct == "ConceptUpdated" and callable(getattr(projection, "_update_concept", None)):
+                        projection._update_concept(_cev)
+                    elif _ct == "ConceptSuperseded" and callable(getattr(projection, "_fold_concept_superseded", None)):
+                        projection._fold_concept_superseded(_cev)
+                for _cev in events:
+                    if isinstance(_cev, dict) and _cev.get("type") == "ConceptLinked":
+                        projection._fold_concept_linked(_cev)
         # #3305: the Point lifecycle terminalizers are folded by the SHARED
         # whole-journal plan, not by ``apply()``'s inline branch — that branch
         # folds every terminalizer, while ``rebuild_all`` deliberately drops the
@@ -4485,6 +4565,16 @@ def recover_from_log(events_dir: str, projection) -> dict:
     # from a loud refusal to a SILENT skip on the DB-recovery path.
     assert_no_non_folded(_nf_entries, engine="recover_from_log")
     ok = applied > 0 and after is not None and after > 0
+    if ok and _needs_shipped:
+        from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        with _replay_write_scope():
+            ensure_graph_type_schemes_seeded(projection, only_if_entities=True)
+            _mat_edges = getattr(
+                projection, "_materialize_rebuild_kind_concept_edges", None,
+            )
+            if callable(_mat_edges):
+                _mat_edges()
     if refused:
         logger.warning(
             "recover_from_log: %d record(s) NOT replayed — the store's numeric "

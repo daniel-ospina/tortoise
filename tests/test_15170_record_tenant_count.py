@@ -2808,3 +2808,51 @@ def test_the_runnable_recipe_never_asks_for_the_operand_the_help_forbids():
         assert "six-label" in near, (
             "the recipe's node-count mention must be scoped to the six labels; "
             "an all-labels count can exceed the record instead", near)
+
+
+def test_rows_nodes_scoped_excludes_concept_rows_from_floor_warning(
+    armed, monkeypatch, capsys,
+):
+    """#15783: SKOS `'Concept'` rows in `node_identity` count in `tables['node_identity']`
+    but are excluded from `rows_nodes_scoped` so ~170 Concept rows never hide a shortfall."""
+    from tortoise import record_writer
+
+    total_identity_rows = 173  # e.g. 3 entity/point rows + 170 Concept rows
+    six_label_identity_rows = 3
+    seen_filtered_queries: list[tuple[str, object]] = []
+
+    class _ConceptAwareCursor(_Cursor):
+        def fetchone(self):
+            sql, params = self._conn.statements[-1]
+            if "node_label = ANY(%s)" in sql and "public.node_identity" in sql:
+                seen_filtered_queries.append((sql, params))
+                return (six_label_identity_rows,)
+            return super().fetchone()
+
+    class _ConceptAwareConn(_Conn):
+        def cursor(self):
+            return _ConceptAwareCursor(self)
+
+    armed["scoped_by_table"] = {
+        "node_identity": total_identity_rows,
+        "point": 3,
+    }
+    monkeypatch.setattr(
+        record_writer, "_default_connect",
+        lambda dsn, **_kw: _ConceptAwareConn(
+            scoped_by_table=armed["scoped_by_table"],
+        ),
+    )
+
+    result = rtc.measure(org_id=ORG, graph_id=GRAPH)
+    assert result["tables"]["node_identity"] == total_identity_rows
+    assert result["rows_nodes_scoped"] == six_label_identity_rows
+    assert len(seen_filtered_queries) == 1
+    _sql, _params = seen_filtered_queries[0]
+    assert _params == (ORG, GRAPH, list(rtc.identity_labels()))
+    assert "Concept" not in _params[2]
+
+    rc = rtc.main(["--org-id", ORG, "--graph-id", GRAPH, "--graph-resident", "10"])
+    assert rc == rtc.EXIT_OK
+    out = capsys.readouterr().out
+    assert "identity rows (3)" in out and "FLOOR" in out, out

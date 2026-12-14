@@ -292,7 +292,22 @@ def test_get_entity_parity_all_types(sdk):
     rows = proj.g.query(
         "MATCH (n) RETURN n.id, labels(n)[0], n.url, n.eventId").result_set
     assert rows, "no nodes created"
-    INTERNAL = {"GraphEvent", "GraphEventMeta", "EpMeta", "Meta"}
+    INTERNAL = {
+        "GraphEvent", "GraphEventMeta", "EpMeta", "Meta",
+        # "Concept"/"ConceptScheme" (#15783, FK to #15705): the SKOS Type
+        # Scheme vocabulary (6 schemes + their concepts) that the SDK seeds
+        # into a store on its first entity write, so a kind can resolve to a
+        # real Concept ID. They are vocabulary metadata, exactly like
+        # `:EpMeta` above, not canonical entities: `_get_entity`'s documented
+        # scope is Point/Subject/Object/Document/Event/Source (see its
+        # docstring's "Session/APIKey/Org/Tag nodes are intentionally
+        # excluded" note), and a Concept is addressed by `get_concept`-style
+        # reads, not by entity resolution. Listing them here keeps this
+        # sweep's population control over the six CANONICAL labels instead of
+        # reddening on a node class the product never promised `get_entity`
+        # would resolve.
+        "Concept", "ConceptScheme",
+    }
     # "Meta" (epic #1541): the FTS migration markers (:Meta {key:
     # 'point_fts_v2'|'event_fts_v2'}) are internal bookkeeping written by
     # _ensure_indexes on fresh DBs — same class as EpMeta, never a user

@@ -1,0 +1,1327 @@
+"""Unified SKOS Type Scheme Seeder & Dual Manifest Compiler (#15783).
+
+Ref: #15705 Phase 3 — unifies all core & expansion-pack entity/document/source
+kinds onto the six governed SKOS Type Schemes:
+
+- ``core:objectTypes`` (root ``core:Object``)
+- ``core:subjectTypes`` (root ``core:Subject``)
+- ``core:pointTypes`` (root ``core:Point``)
+- ``core:eventTypes`` (root ``core:Event``)
+- ``core:sourceTypes`` (root ``core:Source``)
+- ``core:documentGenres`` (root ``core:Document``)
+
+Supports dual compilation of:
+1. Native SKOS ``ontology.concepts:`` blocks in pack manifests, AND
+2. Legacy pack YAML (``objectKinds``, ``pointKinds``, ``eventKinds``,
+   ``documentKinds``, ``sourceKinds``, ``subclassOf``, ``equivalentTo``,
+   ``kindDefs``), applying the 10 owner-approved hierarchy rulings for the
+   7 shipped packs without mutating ``docs/ONTOLOGY.md``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import threading
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from tortoise.concept_cache import (
+    SKOS_REL_TYPES,
+    ConceptCache,
+    deterministic_concept_id,
+    deterministic_scheme_id,
+)
+from tortoise.skos_kind_resolver import (
+    ALL_TYPE_SCHEME_SLUGS,
+    CORE_DOCUMENT_GENRES_SCHEME,
+    CORE_EVENT_TYPES_SCHEME,
+    CORE_OBJECT_TYPES_SCHEME,
+    CORE_OTHER_SLUG,
+    CORE_POINT_TYPES_SCHEME,
+    CORE_SOURCE_TYPES_SCHEME,
+    CORE_SUBJECT_TYPES_SCHEME,
+    SCHEME_IDS,
+)
+
+log = logging.getLogger(__name__)
+
+#: Metadata for each of the 6 Core Type Schemes.
+SCHEME_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        CORE_OBJECT_TYPES_SCHEME,
+        "Object Types",
+        "Semantic Object kind taxonomy rooted at core:Object.",
+        "core:Object",
+    ),
+    (
+        CORE_SUBJECT_TYPES_SCHEME,
+        "Subject Types",
+        "Semantic Subject kind taxonomy rooted at core:Subject.",
+        "core:Subject",
+    ),
+    (
+        CORE_POINT_TYPES_SCHEME,
+        "Point Types",
+        "Epistemic Point kind taxonomy rooted at core:Point.",
+        "core:Point",
+    ),
+    (
+        CORE_EVENT_TYPES_SCHEME,
+        "Event Types",
+        "Episodic Event kind taxonomy rooted at core:Event.",
+        "core:Event",
+    ),
+    (
+        CORE_SOURCE_TYPES_SCHEME,
+        "Source Types",
+        "Provenance Source kind taxonomy rooted at core:Source.",
+        "core:Source",
+    ),
+    (
+        CORE_DOCUMENT_GENRES_SCHEME,
+        "Document Genres",
+        "Document genre taxonomy rooted at core:Document.",
+        "core:Document",
+    ),
+)
+
+_SHIPPED_PACK_NAMESPACES: frozenset[str] = frozenset({
+    "agent-ops",
+    "dev",
+    "portfolio",
+    "marketing",
+    "product-strategy",
+    "pm",
+    "venture",
+})
+
+# CORE_DOCUMENT_GENRES_SCHEME is deliberately omitted so top-level document
+# genres and pack documentKinds without overrides remain rootless (broader=[])
+# and never leak into core:Document entity-kind expansion / read_filter_kinds.
+_CORE_ENTITY_ROOT_BY_SCHEME: dict[str, str] = {
+    CORE_OBJECT_TYPES_SCHEME: "core:Object",
+    CORE_SUBJECT_TYPES_SCHEME: "core:Subject",
+    CORE_POINT_TYPES_SCHEME: "core:Point",
+    CORE_EVENT_TYPES_SCHEME: "core:Event",
+    CORE_SOURCE_TYPES_SCHEME: "core:Source",
+}
+
+_SCHEME_FOR_CORE_PARENT_NAME: dict[str, str] = {
+    # Object roots & children
+    "Object": CORE_OBJECT_TYPES_SCHEME,
+    "Problem": CORE_OBJECT_TYPES_SCHEME,
+    "WorkItem": CORE_OBJECT_TYPES_SCHEME,
+    "Project": CORE_OBJECT_TYPES_SCHEME,
+    "agreement": CORE_OBJECT_TYPES_SCHEME,
+    "standard": CORE_OBJECT_TYPES_SCHEME,
+    "rule": CORE_OBJECT_TYPES_SCHEME,
+    "budget": CORE_OBJECT_TYPES_SCHEME,
+    "indicator": CORE_OBJECT_TYPES_SCHEME,
+    "target": CORE_OBJECT_TYPES_SCHEME,
+    "goal": CORE_OBJECT_TYPES_SCHEME,
+    "outcome": CORE_OBJECT_TYPES_SCHEME,
+    "plan": CORE_OBJECT_TYPES_SCHEME,
+    "strategy": CORE_OBJECT_TYPES_SCHEME,
+    "skill": CORE_OBJECT_TYPES_SCHEME,
+    "tool": CORE_OBJECT_TYPES_SCHEME,
+    "user": CORE_OBJECT_TYPES_SCHEME,
+    "workflow": CORE_OBJECT_TYPES_SCHEME,
+    "other": CORE_OBJECT_TYPES_SCHEME,
+    "tag": CORE_OBJECT_TYPES_SCHEME,
+    # Subject
+    "Subject": CORE_SUBJECT_TYPES_SCHEME,
+    "naturalPerson": CORE_SUBJECT_TYPES_SCHEME,
+    "legalPerson": CORE_SUBJECT_TYPES_SCHEME,
+    "organization": CORE_SUBJECT_TYPES_SCHEME,
+    "team": CORE_SUBJECT_TYPES_SCHEME,
+    "role": CORE_SUBJECT_TYPES_SCHEME,
+    "agent": CORE_SUBJECT_TYPES_SCHEME,
+    # Point
+    "Point": CORE_POINT_TYPES_SCHEME,
+    "statement": CORE_POINT_TYPES_SCHEME,
+    # Event
+    "Event": CORE_EVENT_TYPES_SCHEME,
+    # Source
+    "Source": CORE_SOURCE_TYPES_SCHEME,
+    # Document
+    "Document": CORE_DOCUMENT_GENRES_SCHEME,
+    "research": CORE_DOCUMENT_GENRES_SCHEME,
+    "brief": CORE_DOCUMENT_GENRES_SCHEME,
+    "spec": CORE_DOCUMENT_GENRES_SCHEME,
+}
+
+# Owner-approved hierarchy overrides for the 7 shipped packs (#15783 Rulings 1-8).
+# Maps full kind slug -> (scheme_slug, broader_parent_slug).
+_SHIPPED_PARENT_OVERRIDES: dict[str, tuple[str, str]] = {
+    # Ruling 1: Problem subtree & detach incident/risk to Object
+    "dev:bug": (CORE_OBJECT_TYPES_SCHEME, "core:Problem"),
+    "dev:technicalDebt": (CORE_OBJECT_TYPES_SCHEME, "core:Problem"),
+    "product-strategy:customerProblem": (CORE_OBJECT_TYPES_SCHEME, "core:Problem"),
+    "dev:incident": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
+    "dev:risk": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
+    # Ruling 2: feature/requirement detached to Object; condition -> requirement;
+    # core:rule lives directly under core:Object (linked RELATED <-> core:standard, #14936)
+    "product-strategy:feature": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
+    "product-strategy:requirement": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
+    "venture:condition": (CORE_OBJECT_TYPES_SCHEME, "product-strategy:requirement"),
+    # Ruling 3: customer/competitor moved to core:subjectTypes under core:Subject
+    "product-strategy:customer": (CORE_SUBJECT_TYPES_SCHEME, "core:Subject"),
+    "product-strategy:competitor": (CORE_SUBJECT_TYPES_SCHEME, "core:Subject"),
+    # Ruling 4: Project / WorkItem consolidation; pm:sprint directly under Object
+    "dev:epic": (CORE_OBJECT_TYPES_SCHEME, "core:Project"),
+    "venture:program": (CORE_OBJECT_TYPES_SCHEME, "core:Project"),
+    "marketing:campaign": (CORE_OBJECT_TYPES_SCHEME, "core:Project"),
+    "dev:issue": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
+    "dev:pullRequest": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
+    "pm:issue": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
+    "pm:card": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
+    "marketing:content": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
+    "venture:actionItem": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
+    "pm:sprint": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
+    # Ruling 5: technical component/interface/infrastructure/code hierarchy
+    "dev:api": (CORE_OBJECT_TYPES_SCHEME, "product-strategy:interface"),
+    "dev:software": (CORE_OBJECT_TYPES_SCHEME, "product-strategy:component"),
+    "dev:database": (CORE_OBJECT_TYPES_SCHEME, "dev:infrastructure"),
+    "dev:code": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
+    # Ruling 6: agreements & venture siblings under Object
+    "venture:fundingAgreement": (CORE_OBJECT_TYPES_SCHEME, "core:agreement"),
+    "portfolio:mandate": (CORE_OBJECT_TYPES_SCHEME, "core:agreement"),
+    "venture:investment": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
+    "venture:tranche": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
+    "venture:asset": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
+    # Ruling 7: core:documentGenres hierarchy
+    "dev:deployRunbook": (CORE_DOCUMENT_GENRES_SCHEME, "dev:runbook"),
+    "product-strategy:marketResearch": (CORE_DOCUMENT_GENRES_SCHEME, "core:research"),
+    "product-strategy:competitiveAnalysis": (CORE_DOCUMENT_GENRES_SCHEME, "core:research"),
+    "marketing:contentBrief": (CORE_DOCUMENT_GENRES_SCHEME, "core:brief"),
+    "product-strategy:productSpec": (CORE_DOCUMENT_GENRES_SCHEME, "core:spec"),
+    "product-strategy:featureSpec": (CORE_DOCUMENT_GENRES_SCHEME, "core:spec"),
+    "dev:apiSpec": (CORE_DOCUMENT_GENRES_SCHEME, "core:spec"),
+    "dev:architectureDoc": (CORE_DOCUMENT_GENRES_SCHEME, "core:spec"),
+    # Ruling 8: theme & keyword directly under core:Object
+    "dev:theme": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
+    "marketing:keyword": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
+    # Preserved pack-declared subtypes in core:objectTypes
+    "dev:doraMetric": (CORE_OBJECT_TYPES_SCHEME, "core:indicator"),
+    "portfolio:allocationTarget": (CORE_OBJECT_TYPES_SCHEME, "core:target"),
+    "product-strategy:capability": (CORE_OBJECT_TYPES_SCHEME, "core:other"),  # #15684 (packs/product-strategy/manifest.yaml:59) pins capability -> other
+}
+
+_SHIPPED_RELATED_LINKS: tuple[tuple[str, str, str], ...] = (
+    # Ruling 3: marketing:audience RELATED <-> product-strategy:customerSegment
+    (
+        CORE_OBJECT_TYPES_SCHEME,
+        "marketing:audience",
+        "product-strategy:customerSegment",
+    ),
+    # #14936 / Phase 3 reconciliation: core:rule RELATED <-> core:standard (distinct from BROADER)
+    (
+        CORE_OBJECT_TYPES_SCHEME,
+        "core:rule",
+        "core:standard",
+    ),
+)
+
+_SHIPPED_EXACT_MATCH_LINKS: tuple[tuple[str, str, str], ...] = (
+    # Ruling 4: dev:issue EXACT_MATCH <-> pm:issue
+    (CORE_OBJECT_TYPES_SCHEME, "dev:issue", "pm:issue"),
+)
+
+
+@dataclass
+class ConceptSeedSpec:
+    """In-memory blueprint for one seeded SKOS Concept and its outgoing links."""
+
+    scheme_slug: str
+    slug: str
+    pref_label: str
+    alt_labels: list[str] = field(default_factory=list)
+    definition: str | None = None
+    origin: str = "core"
+    status: str = "live"
+    pack_id: str | None = None
+    behavior: dict[str, Any] = field(default_factory=dict)
+    broader: list[tuple[str, str]] = field(default_factory=list)  # (scheme_slug, slug)
+    related: list[tuple[str, str]] = field(default_factory=list)
+    exact_match: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def scheme_id(self) -> str:
+        return SCHEME_IDS.get(self.scheme_slug) or deterministic_scheme_id(self.scheme_slug)
+
+    @property
+    def concept_id(self) -> str:
+        return deterministic_concept_id(self.scheme_slug, self.slug)
+
+
+def _human_label(name: str) -> str:
+    """Turn a camelCase or prefixed slug into a clean human prefLabel."""
+    bare = name.split(":", 1)[-1]
+    if not bare:
+        return name
+    out: list[str] = []
+    for i, ch in enumerate(bare):
+        if i > 0 and ch.isupper() and (bare[i - 1].islower() or bare[i - 1].isdigit()):
+            out.append(" ")
+        out.append(ch)
+    text = "".join(out).replace("_", " ").strip()
+    if not text:
+        return bare
+    return text[0].upper() + text[1:]
+
+
+def _dedupe_str_list(items: Iterable[Any], *, exclude: Iterable[str] = ()) -> list[str]:
+    excl = {e.strip().lower() for e in exclude if isinstance(e, str) and e.strip()}
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key in excl or key in seen:
+            continue
+        seen.add(key)
+        out.append(cleaned)
+    return out
+
+
+def _kind_def_to_behavior_and_alts(
+    kind_def: Mapping[str, Any],
+) -> tuple[dict[str, Any], list[str], str | None]:
+    """Convert a pack ``kindDefs`` entry to ``(behavior, alt_labels, definition)``."""
+    behavior: dict[str, Any] = {"kindDefDeclared": True}
+    for key in (
+        "description",
+        "synonyms",
+        "examples",
+        "nearMisses",
+        "extractable",
+        "storeAs",
+        "enforcement",
+        "statuses",
+        "folds",
+        "pipeline",
+        "values",
+        "credibilityTier",
+    ):
+        if key in kind_def and kind_def[key] is not None:
+            behavior[key] = kind_def[key]
+    raw_syns = kind_def.get("synonyms") or []
+    alts = [str(s).strip() for s in raw_syns if isinstance(s, str) and s.strip()]
+    defn = kind_def.get("description")
+    definition = str(defn).strip() if isinstance(defn, str) and defn.strip() else None
+    return behavior, alts, definition
+
+
+def _add_or_merge_spec(
+    specs: dict[tuple[str, str], ConceptSeedSpec],
+    spec: ConceptSeedSpec,
+) -> ConceptSeedSpec:
+    key = (spec.scheme_slug, spec.slug)
+    existing = specs.get(key)
+    if existing is None:
+        specs[key] = spec
+        return spec
+    if spec.definition and not existing.definition:
+        existing.definition = spec.definition
+    if spec.alt_labels:
+        existing.alt_labels = _dedupe_str_list(
+            [*existing.alt_labels, *spec.alt_labels],
+            exclude=(existing.slug, existing.pref_label),
+        )
+    if spec.behavior:
+        existing.behavior = {**existing.behavior, **spec.behavior}
+    for rel_list_attr in ("broader", "related", "exact_match"):
+        cur_list = getattr(existing, rel_list_attr)
+        for edge in getattr(spec, rel_list_attr):
+            if edge not in cur_list:
+                cur_list.append(edge)
+    return existing
+
+
+def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
+    """Build ConceptSeedSpecs for all 6 Core Type Schemes (Phase 3 rules)."""
+    from tortoise.pack_registry import (
+        CANONICAL_DOCUMENT_KINDS,
+        CANONICAL_EVENT_KINDS,
+        CANONICAL_OBJECT_KINDS,
+        CORE_SUBCLASSES,
+    )
+    from tortoise.source_credibility import SOURCE_KIND_DEFAULTS
+
+    specs: dict[tuple[str, str], ConceptSeedSpec] = {}
+
+    # 1. Root Concepts for each of the 6 schemes
+    for scheme_slug, _title, _desc, root_slug in SCHEME_SPECS:
+        bare_root = root_slug.split(":", 1)[-1]
+        _add_or_merge_spec(
+            specs,
+            ConceptSeedSpec(
+                scheme_slug=scheme_slug,
+                slug=root_slug,
+                pref_label=bare_root,
+                alt_labels=[bare_root] if root_slug != bare_root else [],
+                origin="core",
+                status="live",
+                pack_id="core",
+            ),
+        )
+
+    # 2. core:objectTypes
+    core_object_kinds = set(CANONICAL_OBJECT_KINDS) | {"budget"}
+    core_obj_alts: dict[str, tuple[str, ...]] = {
+        "budget": ("budget", "spending envelope", "budget envelope", "cost budget"),
+        "other": ("other", "Other"),
+        "rule": (
+            "rule",
+            "agent-ops:rule",
+            "policy",
+            "principle",
+            "directive",
+            "invariant",
+        ),
+        "WorkItem": ("WorkItem", "work item"),
+        "workflow": ("workflow", "product-strategy:workflow"),
+    }
+    core_obj_defs: dict[str, str] = {
+        "budget": "Spending envelope, cost cap, or financial allocation for a project or organization.",
+        "other": "Universal fallback Object kind when no narrower type matches.",
+        "Problem": "A defect, technical debt item, or customer problem needing resolution.",
+        "WorkItem": "An actionable piece of work tracked to completion.",
+        "Project": "A multi-item initiative, epic, program, or campaign.",
+        "agreement": "A governing mandate, contract, or funding agreement.",
+        "rule": (
+            "An atomic, durable operational directive or invariant governing how "
+            "people, teams, or systems act (distinct from core:standard). "
+            "Encompasses principles and actionable policy clauses."
+        ),
+        "standard": "A formalized consensus specification or benchmark (distinct from core:rule).",
+        "tag": "Retired legacy object tag kind (deprecated in Phase 3).",
+    }
+    for kind in sorted(core_object_kinds):
+        slug = f"core:{kind}"
+        status = "deprecated" if kind == "tag" else "live"
+        alts = list(core_obj_alts.get(kind, (kind,)))
+        _add_or_merge_spec(
+            specs,
+            ConceptSeedSpec(
+                scheme_slug=CORE_OBJECT_TYPES_SCHEME,
+                slug=slug,
+                pref_label=_human_label(kind),
+                alt_labels=_dedupe_str_list(alts, exclude=(slug, _human_label(kind))),
+                definition=core_obj_defs.get(kind),
+                origin="core",
+                status=status,
+                pack_id="core",
+                broader=[(CORE_OBJECT_TYPES_SCHEME, "core:Object")],
+            ),
+        )
+
+    # 3. core:subjectTypes
+    subj_alts: dict[str, tuple[str, ...]] = {
+        "naturalPerson": ("naturalPerson", "person"),
+        "organization": ("organization", "org"),
+    }
+    for kind in sorted(CORE_SUBCLASSES.get("Subject", ())):
+        slug = f"core:{kind}"
+        alts = list(subj_alts.get(kind, (kind,)))
+        _add_or_merge_spec(
+            specs,
+            ConceptSeedSpec(
+                scheme_slug=CORE_SUBJECT_TYPES_SCHEME,
+                slug=slug,
+                pref_label=_human_label(kind),
+                alt_labels=_dedupe_str_list(alts, exclude=(slug, _human_label(kind))),
+                origin="core",
+                status="live",
+                pack_id="core",
+                broader=[(CORE_SUBJECT_TYPES_SCHEME, "core:Subject")],
+            ),
+        )
+
+    # 4. core:pointTypes (Ruling 9: statement=live, 8 legacy pointKinds=deprecated)
+    deprecated_point_kinds = {
+        "vision", "goal", "plan", "strategy",
+        "target", "decision", "observation", "hypothesis",
+    }
+    for kind in sorted(deprecated_point_kinds | {"statement"}):
+        slug = f"core:{kind}"
+        status = "deprecated" if kind in deprecated_point_kinds else "live"
+        _add_or_merge_spec(
+            specs,
+            ConceptSeedSpec(
+                scheme_slug=CORE_POINT_TYPES_SCHEME,
+                slug=slug,
+                pref_label=_human_label(kind),
+                alt_labels=_dedupe_str_list([kind], exclude=(slug, _human_label(kind))),
+                definition=(
+                    "General epistemic claim, observation, or statement."
+                    if kind == "statement"
+                    else f"Legacy point kind '{kind}' (deprecated in #15783; use core:statement)."
+                ),
+                origin="core",
+                status=status,
+                pack_id="core",
+                broader=[(CORE_POINT_TYPES_SCHEME, "core:Point")],
+            ),
+        )
+
+    # 5. core:eventTypes
+    for kind in sorted(CANONICAL_EVENT_KINDS):
+        slug = f"core:{kind}"
+        alts = [kind]
+        if kind == "deployment":
+            alts.append("dev:deployment")
+        _add_or_merge_spec(
+            specs,
+            ConceptSeedSpec(
+                scheme_slug=CORE_EVENT_TYPES_SCHEME,
+                slug=slug,
+                pref_label=_human_label(kind),
+                alt_labels=_dedupe_str_list(alts, exclude=(slug, _human_label(kind))),
+                origin="core",
+                status="live",
+                pack_id="core",
+                broader=[(CORE_EVENT_TYPES_SCHEME, "core:Event")],
+            ),
+        )
+
+    # 6. core:sourceTypes (#398: preserve null tier priors except T0..T4)
+    from tortoise.pack_registry import KNOWN_SOURCE_TYPES
+
+    all_source_kinds = set(KNOWN_SOURCE_TYPES) | set(SOURCE_KIND_DEFAULTS)
+    for kind in sorted(all_source_kinds):
+        slug = f"core:{kind}"
+        tier = SOURCE_KIND_DEFAULTS.get(kind)
+        behavior: dict[str, Any] = {}
+        if tier is not None:
+            behavior["credibilityTier"] = tier
+        _add_or_merge_spec(
+            specs,
+            ConceptSeedSpec(
+                scheme_slug=CORE_SOURCE_TYPES_SCHEME,
+                slug=slug,
+                pref_label=kind,
+                alt_labels=_dedupe_str_list([kind], exclude=(slug, kind)),
+                origin="core",
+                status="live",
+                pack_id="core",
+                behavior=behavior,
+                broader=[(CORE_SOURCE_TYPES_SCHEME, "core:Source")],
+            ),
+        )
+
+    # 7. core:documentGenres (Ruling 7: includes new core:spec; top-level genres stay
+    # rootless in SKOS rather than BROADER -> core:Document so Document entity expansion
+    # never absorbs documentKind genres)
+    all_doc_genres = set(CANONICAL_DOCUMENT_KINDS) | {"spec", "research", "brief"}
+    for kind in sorted(all_doc_genres):
+        slug = f"core:{kind}"
+        _add_or_merge_spec(
+            specs,
+            ConceptSeedSpec(
+                scheme_slug=CORE_DOCUMENT_GENRES_SCHEME,
+                slug=slug,
+                pref_label=_human_label(kind),
+                alt_labels=_dedupe_str_list([kind], exclude=(slug, _human_label(kind))),
+                definition=(
+                    "Technical or product specification genre (architecture, API, product, or feature spec)."
+                    if kind == "spec"
+                    else None
+                ),
+                origin="core",
+                status="live",
+                pack_id="core",
+                broader=[],
+            ),
+        )
+
+    return specs
+
+
+@lru_cache(maxsize=1)
+def _canonical_type_refs() -> dict[str, tuple[str, str]]:
+    """Index canonical slugs by ID. An alias itself hashes to a different ID."""
+    from tortoise.skos_kind_resolver import TABLE_KIND_MAPS
+
+    return {
+        cid: (scheme, slug)
+        for mapping in TABLE_KIND_MAPS.values()
+        for slug, cid in mapping.items() if ":" in slug
+        for scheme in ALL_TYPE_SCHEME_SLUGS
+        if deterministic_concept_id(scheme, slug) == cid
+    }
+
+
+def _known_type_ref(
+    slug: str,
+    *,
+    default_scheme: str,
+    known_slugs_by_scheme: Mapping[str, set[str]],
+) -> tuple[str, str] | None:
+    if slug in known_slugs_by_scheme.get(default_scheme, ()):
+        return default_scheme, slug
+    for sch, slug_set in known_slugs_by_scheme.items():
+        if slug in slug_set:
+            return sch, slug
+    from tortoise.skos_kind_resolver import _TABLE_DEFAULT_SCHEME, resolve_kind_concept_id
+
+    table = next((t for t, scheme in _TABLE_DEFAULT_SCHEME.items() if scheme == default_scheme), None)
+    cid = resolve_kind_concept_id(slug, table=table, fallback_to_other=False)
+    if cid is None and table is not None:
+        # An explicit cross-scheme link may target a different table.
+        cid = resolve_kind_concept_id(slug, fallback_to_other=False)
+    return _canonical_type_refs().get(cid) if cid else None
+
+
+def _resolve_parent_ref(
+    raw_parent: str,
+    *,
+    default_scheme: str,
+    ns: str,
+    known_slugs_by_scheme: Mapping[str, set[str]],
+) -> tuple[str, str]:
+    """Resolve a YAML parent reference to ``(scheme_slug, concept_slug)``."""
+    cleaned = raw_parent.strip()
+    if cleaned in _SCHEME_FOR_CORE_PARENT_NAME:
+        scheme = _SCHEME_FOR_CORE_PARENT_NAME[cleaned]
+        return scheme, f"core:{cleaned}"
+    if cleaned.startswith("core:"):
+        bare = cleaned.split(":", 1)[1]
+        scheme = _SCHEME_FOR_CORE_PARENT_NAME.get(bare)
+        if scheme:
+            return scheme, cleaned
+    if ":" in cleaned:
+        return _known_type_ref(
+            cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
+        ) or (default_scheme, cleaned)
+    prefixed = f"{ns}:{cleaned}"
+    if prefixed in known_slugs_by_scheme.get(default_scheme, ()):
+        return default_scheme, prefixed
+    for sch, slug_set in known_slugs_by_scheme.items():
+        if prefixed in slug_set:
+            return sch, prefixed
+    resolved = _known_type_ref(
+        cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
+    )
+    if resolved:
+        return resolved
+    root = _CORE_ENTITY_ROOT_BY_SCHEME.get(default_scheme)
+    return default_scheme, (root if root else prefixed)
+
+
+def _resolve_concept_link_target(
+    raw_target: str,
+    *,
+    default_scheme: str,
+    ns: str,
+    known_slugs_by_scheme: Mapping[str, set[str]],
+) -> tuple[str, str]:
+    """Resolve a native YAML ``related`` / ``exactMatch`` target to ``(scheme_slug, slug)``."""
+    cleaned = raw_target.strip()
+    if ":" in cleaned:
+        if cleaned.startswith("core:"):
+            bare = cleaned.split(":", 1)[1]
+            core_sch = _SCHEME_FOR_CORE_PARENT_NAME.get(bare)
+            if core_sch:
+                return core_sch, cleaned
+        return _known_type_ref(
+            cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
+        ) or (default_scheme, cleaned)
+    prefixed = f"{ns}:{cleaned}"
+    if prefixed in known_slugs_by_scheme.get(default_scheme, ()):
+        return default_scheme, prefixed
+    for sch, slug_set in known_slugs_by_scheme.items():
+        if prefixed in slug_set:
+            return sch, prefixed
+    if cleaned in _SCHEME_FOR_CORE_PARENT_NAME:
+        return _SCHEME_FOR_CORE_PARENT_NAME[cleaned], f"core:{cleaned}"
+    return _known_type_ref(
+        cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
+    ) or (default_scheme, prefixed)
+
+
+def _native_entries(
+    ns: str, raw_concepts: Any,
+) -> list[tuple[str, str, Mapping[str, Any]]]:
+    """Parse declarations before resolving any references between the two formats."""
+    entries: list[tuple[str | None, Mapping[str, Any]]] = []
+    if isinstance(raw_concepts, list):
+        for item in raw_concepts:
+            if isinstance(item, Mapping):
+                entries.append((None, item))
+    elif isinstance(raw_concepts, Mapping):
+        for k, v in raw_concepts.items():
+            if isinstance(v, Mapping):
+                entries.append((str(k), v))
+            elif isinstance(v, list):
+                scheme_hint = str(k).strip()
+                if ":" not in scheme_hint:
+                    scheme_hint = f"core:{scheme_hint}"
+                for item in v:
+                    if isinstance(item, Mapping):
+                        enriched = dict(item)
+                        if not any(sk in enriched for sk in ("scheme", "scheme_slug", "schemeSlug")):
+                            enriched["scheme"] = scheme_hint
+                        entries.append((None, enriched))
+
+    parsed_entries: list[tuple[str, str, Mapping[str, Any]]] = []
+    for key_slug, item in entries:
+        raw_slug = str(item.get("slug") or key_slug or "").strip()
+        if not raw_slug:
+            continue
+        slug = raw_slug if ":" in raw_slug else f"{ns}:{raw_slug}"
+        scheme_slug = str(
+            item.get("scheme")
+            or item.get("scheme_slug")
+            or item.get("schemeSlug")
+            or CORE_OBJECT_TYPES_SCHEME
+        ).strip()
+        if scheme_slug not in ALL_TYPE_SCHEME_SLUGS:
+            scheme_slug = CORE_OBJECT_TYPES_SCHEME
+        parsed_entries.append((slug, scheme_slug, item))
+    return parsed_entries
+
+
+def _compile_native_concepts(
+    parsed_entries: list[tuple[str, str, Mapping[str, Any]]],
+    ns: str,
+    specs: dict[tuple[str, str], ConceptSeedSpec],
+    known_slugs_by_scheme: Mapping[str, set[str]],
+) -> None:
+
+    for slug, scheme_slug, item in parsed_entries:
+        bare_tail = slug.split(":", 1)[-1]
+        pref_label = str(
+            item.get("prefLabel") or item.get("pref_label") or _human_label(bare_tail)
+        ).strip()
+        raw_alts = item.get("altLabels") or item.get("alt_labels") or []
+        alt_labels = _dedupe_str_list(
+            [bare_tail, *(raw_alts if isinstance(raw_alts, list) else [])],
+            exclude=(slug, pref_label),
+        )
+        definition = item.get("definition") or item.get("description")
+        status = str(item.get("status") or "live").strip()
+        behavior = dict(item["behavior"]) if isinstance(item.get("behavior"), Mapping) else {}
+        for bk in (
+            "statuses", "folds", "pipeline", "values", "credibilityTier",
+            "extractable", "storeAs", "enforcement", "examples", "nearMisses",
+        ):
+            if bk in item and item[bk] is not None and bk not in behavior:
+                behavior[bk] = item[bk]
+        spec = ConceptSeedSpec(
+            scheme_slug=scheme_slug,
+            slug=slug,
+            pref_label=pref_label,
+            alt_labels=alt_labels,
+            definition=str(definition).strip() if isinstance(definition, str) and definition.strip() else None,
+            origin="pack",
+            status=status,
+            pack_id=ns,
+            behavior=behavior,
+        )
+        raw_broader = item.get("broader") or item.get("subclassOf") or []
+        if isinstance(raw_broader, str):
+            raw_broader = [raw_broader]
+        if isinstance(raw_broader, list) and raw_broader:
+            for parent_ref in raw_broader:
+                if isinstance(parent_ref, str) and parent_ref.strip():
+                    p_scheme, p_slug = _resolve_parent_ref(
+                        parent_ref,
+                        default_scheme=scheme_slug,
+                        ns=ns,
+                        known_slugs_by_scheme=known_slugs_by_scheme,
+                    )
+                    spec.broader.append((p_scheme, p_slug))
+        else:
+            root = _CORE_ENTITY_ROOT_BY_SCHEME.get(scheme_slug)
+            if root and slug != root:
+                spec.broader.append((scheme_slug, root))
+        for rel_key, attr in (("related", "related"), ("exactMatch", "exact_match")):
+            raw_targets = item.get(rel_key) or []
+            if isinstance(raw_targets, str):
+                raw_targets = [raw_targets]
+            for tgt in raw_targets:
+                if isinstance(tgt, str) and tgt.strip():
+                    t_scheme, t_slug = _resolve_concept_link_target(
+                        tgt,
+                        default_scheme=scheme_slug,
+                        ns=ns,
+                        known_slugs_by_scheme=known_slugs_by_scheme,
+                    )
+                    getattr(spec, attr).append((t_scheme, t_slug))
+        _add_or_merge_spec(specs, spec)
+
+
+def _legacy_entries(
+    ns: str, ont: Mapping[str, Any], known: dict[str, set[str]], apply_shipped_rulings: bool,
+) -> list[tuple[str, str, str, tuple[str, str] | None]]:
+    """Resolve inherited schemes before binding either legacy or native links."""
+    raw_subclasses = ont.get("subclassOf") or {}
+    category_schemes: tuple[tuple[str, str], ...] = (
+        ("objectKinds", CORE_OBJECT_TYPES_SCHEME),
+        ("subjectKinds", CORE_SUBJECT_TYPES_SCHEME),
+        ("pointKinds", CORE_POINT_TYPES_SCHEME),
+        ("eventKinds", CORE_EVENT_TYPES_SCHEME),
+        ("sourceKinds", CORE_SOURCE_TYPES_SCHEME),
+        ("documentKinds", CORE_DOCUMENT_GENRES_SCHEME),
+    )
+
+    declared = []
+    for yaml_key, scheme in category_schemes:
+        kinds = ont.get(yaml_key)
+        if not isinstance(kinds, list):
+            continue
+        for raw_kind in kinds:
+            kind = str(raw_kind).strip()
+            if kind:
+                declared.append((kind, kind if ":" in kind else f"{ns}:{kind}", scheme))
+
+    # Each pass propagates the parent's scheme down one more level. Rebuild
+    # the index so that moving a parent never leaves its old address behind.
+    schemes = [scheme for _, _, scheme in declared]
+    for _ in range(len(declared) + 1):
+        index = {scheme: set(slugs) for scheme, slugs in known.items()}
+        for (_, slug, _default), scheme in zip(declared, schemes, strict=True):
+            index.setdefault(scheme, set()).add(slug)
+        entries = []
+        for kind, slug, default in declared:
+            parent = None
+            scheme = default
+            if apply_shipped_rulings and slug in _SHIPPED_PARENT_OVERRIDES:
+                parent = _SHIPPED_PARENT_OVERRIDES[slug]
+                scheme = parent[0]
+            elif kind in raw_subclasses:
+                parent = _resolve_parent_ref(
+                    str(raw_subclasses[kind]).strip(), default_scheme=default,
+                    ns=ns, known_slugs_by_scheme=index,
+                )
+                scheme = parent[0]
+            elif root := _CORE_ENTITY_ROOT_BY_SCHEME.get(default):
+                parent = (default, root)
+            entries.append((kind, slug, scheme, parent))
+        resolved = [entry[2] for entry in entries]
+        if resolved == schemes:
+            for scheme, slugs in index.items():
+                known[scheme] = slugs
+            return entries
+        schemes = resolved
+    raise ValueError(f"Conflicting inherited type schemes in {ns}")
+
+
+def _compile_legacy_pack(
+    ns: str,
+    ont: Mapping[str, Any],
+    *,
+    specs: dict[tuple[str, str], ConceptSeedSpec],
+    entries: list[tuple[str, str, str, tuple[str, str] | None]],
+) -> None:
+    """Compile legacy YAML keys into *specs* alongside Phase-3 rulings."""
+    raw_kind_defs = ont.get("kindDefs") or {}
+    raw_equiv = ont.get("equivalentTo") or {}
+
+    for kind, full_slug, scheme_slug, parent_ref in entries:
+        kd = raw_kind_defs.get(kind) if isinstance(raw_kind_defs, Mapping) else None
+        behavior: dict[str, Any] = {}
+        alts: list[str] = [kind]
+        defn: str | None = None
+        if isinstance(kd, Mapping):
+            behavior, kd_alts, defn = _kind_def_to_behavior_and_alts(kd)
+            alts.extend(kd_alts)
+        if full_slug == "product-strategy:component":
+            alts.extend(["component", "architecture"])
+        pref = _human_label(kind)
+        _add_or_merge_spec(
+            specs,
+            ConceptSeedSpec(
+                scheme_slug=scheme_slug,
+                slug=full_slug,
+                pref_label=pref,
+                alt_labels=_dedupe_str_list(alts, exclude=(full_slug, pref)),
+                definition=defn,
+                origin="pack",
+                status="live",
+                pack_id=ns,
+                behavior=behavior,
+                broader=[parent_ref] if parent_ref else [],
+            ),
+        )
+
+
+    # Core kinds customized in a pack's kindDefs (e.g. product-strategy workflow)
+    if isinstance(raw_kind_defs, Mapping):
+        for kd_name, kd_val in raw_kind_defs.items():
+            if not isinstance(kd_val, Mapping):
+                continue
+            core_key = ("core:objectTypes", f"core:{kd_name}")
+            existing = specs.get(core_key)
+            if existing is None:
+                continue
+            behavior, kd_alts, defn = _kind_def_to_behavior_and_alts(kd_val)
+            _add_or_merge_spec(
+                specs,
+                ConceptSeedSpec(
+                    scheme_slug=CORE_OBJECT_TYPES_SCHEME,
+                    slug=f"core:{kd_name}",
+                    pref_label=existing.pref_label,
+                    alt_labels=kd_alts,
+                    definition=defn,
+                    origin=existing.origin,
+                    status=existing.status,
+                    pack_id=existing.pack_id,
+                    behavior=behavior,
+                ),
+            )
+
+    # equivalentTo links
+    if isinstance(raw_equiv, Mapping):
+        for kind, targets in raw_equiv.items():
+            full_src = f"{ns}:{kind}" if ":" not in str(kind) else str(kind)
+            src_spec = next((sp for (_, s), sp in specs.items() if s == full_src), None)
+            if src_spec is None:
+                continue
+            target_list = targets if isinstance(targets, list) else [targets]
+            for tgt in target_list:
+                tgt_str = str(tgt).strip()
+                if not tgt_str:
+                    continue
+                tgt_spec = next((sp for (_, s), sp in specs.items() if s == tgt_str), None)
+                tgt_scheme = tgt_spec.scheme_slug if tgt_spec else src_spec.scheme_slug
+                if (tgt_scheme, tgt_str) not in src_spec.exact_match:
+                    src_spec.exact_match.append((tgt_scheme, tgt_str))
+
+
+def compile_manifest_ontology(
+    manifest_data: Mapping[str, Any],
+    *,
+    specs: dict[tuple[str, str], ConceptSeedSpec] | None = None,
+    apply_shipped_rulings: bool = False,
+) -> dict[tuple[str, str], ConceptSeedSpec]:
+    """Compile one parsed YAML manifest dict into *specs* (dual loader)."""
+    if specs is None:
+        specs = _build_core_specs()
+    ns = str(manifest_data.get("namespace") or "").strip()
+    ont = manifest_data.get("ontology")
+    if not ns or not isinstance(ont, Mapping):
+        return specs
+    native = _native_entries(ns, ont.get("concepts"))
+    known: dict[str, set[str]] = {}
+    for scheme, slug in specs:
+        known.setdefault(scheme, set()).add(slug)
+    for slug, scheme, _item in native:
+        known.setdefault(scheme, set()).add(slug)
+    legacy = _legacy_entries(ns, ont, known, apply_shipped_rulings)
+    _compile_native_concepts(native, ns, specs, known)
+    _compile_legacy_pack(ns, ont, specs=specs, entries=legacy)
+    return specs
+
+
+def _specs_from_pack_manifests(
+    packs: Mapping[str, Any] | None = None,
+    *,
+    packs_dir: Path | None = None,
+    include_packs: bool = True,
+    apply_shipped_rulings: bool = True,
+) -> dict[tuple[str, str], ConceptSeedSpec]:
+    """Assemble full ConceptSeedSpecs from Core + loaded or YAML-parsed packs."""
+    specs = _build_core_specs()
+    if not include_packs:
+        return specs
+
+    if packs is not None:
+        for ns, pack in packs.items():
+            ont = {
+                "objectKinds": list(getattr(pack, "object_kinds", [])),
+                "subjectKinds": list(getattr(pack, "subject_kinds", [])),
+                "pointKinds": list(getattr(pack, "point_kinds", [])),
+                "eventKinds": list(getattr(pack, "event_kinds", [])),
+                "documentKinds": list(getattr(pack, "document_kinds", [])),
+                "sourceKinds": list(getattr(pack, "source_kinds", [])),
+                "subclassOf": dict(getattr(pack, "kind_subclasses", {})),
+                "equivalentTo": dict(getattr(pack, "kind_equivalences", {})),
+                "kindDefs": dict(getattr(pack, "kind_defs", {})),
+            }
+            raw_concepts = getattr(pack, "concepts", None)
+            if raw_concepts is not None:
+                ont["concepts"] = raw_concepts
+            is_shipped = apply_shipped_rulings and (ns in _SHIPPED_PACK_NAMESPACES)
+            compile_manifest_ontology(
+                {"namespace": ns, "ontology": ont},
+                specs=specs,
+                apply_shipped_rulings=is_shipped,
+            )
+    else:
+        import yaml
+
+        base_dir = packs_dir or (Path(__file__).resolve().parent.parent / "packs")
+        if base_dir.exists():
+            for manifest_path in sorted(base_dir.glob("*/manifest.yaml")):
+                folder = manifest_path.parent.name
+                if folder.startswith("_") or folder.startswith("."):
+                    continue
+                data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+                if not isinstance(data, Mapping):
+                    continue
+                ns = str(data.get("namespace") or "").strip()
+                is_shipped = apply_shipped_rulings and (ns in _SHIPPED_PACK_NAMESPACES)
+                compile_manifest_ontology(
+                    data, specs=specs, apply_shipped_rulings=is_shipped,
+                )
+
+    if apply_shipped_rulings:
+        for scheme_slug, src_slug, tgt_slug in _SHIPPED_RELATED_LINKS:
+            src_spec = specs.get((scheme_slug, src_slug))
+            tgt_spec = specs.get((scheme_slug, tgt_slug))
+            if (
+                src_spec is not None
+                and tgt_spec is not None
+                and (scheme_slug, tgt_slug) not in src_spec.related
+            ):
+                src_spec.related.append((scheme_slug, tgt_slug))
+        for scheme_slug, src_slug, tgt_slug in _SHIPPED_EXACT_MATCH_LINKS:
+            src_spec = specs.get((scheme_slug, src_slug))
+            tgt_spec = specs.get((scheme_slug, tgt_slug))
+            if (
+                src_spec is not None
+                and tgt_spec is not None
+                and (scheme_slug, tgt_slug) not in src_spec.exact_match
+            ):
+                src_spec.exact_match.append((scheme_slug, tgt_slug))
+
+    return specs
+
+
+def build_type_scheme_seed_events(
+    packs: Mapping[str, Any] | None = None,
+    *,
+    packs_dir: Path | None = None,
+    include_packs: bool = True,
+    apply_shipped_rulings: bool = True,
+) -> list[dict[str, Any]]:
+    """Generate deterministic SKOS events for Core + Packs in topological order."""
+    specs = _specs_from_pack_manifests(
+        packs,
+        packs_dir=packs_dir,
+        include_packs=include_packs,
+        apply_shipped_rulings=apply_shipped_rulings,
+    )
+    events: list[dict[str, Any]] = []
+
+    # 1. Schemes
+    for scheme_slug, title, description, _root in SCHEME_SPECS:
+        events.append({
+            "type": "ConceptSchemeUpserted",
+            "id": deterministic_scheme_id(scheme_slug),
+            "slug": scheme_slug,
+            "role": "kind",
+            "governance_mode": "governed",
+            "title": title,
+            "description": description,
+        })
+
+    # 2. Concepts (nodes before edges)
+    for (_scheme_slug, _slug), spec in sorted(specs.items(), key=lambda kv: kv[0]):
+        ev: dict[str, Any] = {
+            "type": "ConceptCreated",
+            "id": spec.concept_id,
+            "scheme_id": spec.scheme_id,
+            "scheme_slug": spec.scheme_slug,
+            "scheme_role": "kind",
+            "slug": spec.slug,
+            "pref_label": spec.pref_label,
+            "alt_labels": list(spec.alt_labels),
+            "origin": spec.origin,
+            "status": spec.status,
+            "behavior": dict(spec.behavior),
+        }
+        if spec.definition is not None:
+            ev["definition"] = spec.definition
+        if spec.pack_id is not None:
+            ev["pack_id"] = spec.pack_id
+        events.append(ev)
+
+    # 3. Edges (BROADER / RELATED / EXACT_MATCH)
+    seen_edges: set[tuple[str, str, str]] = set()
+    for (_scheme_slug, _slug), spec in sorted(specs.items(), key=lambda kv: kv[0]):
+        edge_groups: tuple[tuple[str, list[tuple[str, str]]], ...] = (
+            ("BROADER", spec.broader),
+            ("RELATED", spec.related),
+            ("EXACT_MATCH", spec.exact_match),
+        )
+        for rel_type, targets in edge_groups:
+            if rel_type not in SKOS_REL_TYPES:
+                continue
+            for tgt_scheme, tgt_slug in targets:
+                tgt_spec = specs.get((tgt_scheme, tgt_slug))
+                if tgt_spec is None:
+                    continue
+                edge_key = (spec.concept_id, rel_type, tgt_spec.concept_id)
+                if edge_key in seen_edges:
+                    continue
+                seen_edges.add(edge_key)
+                events.append({
+                    "type": "ConceptLinked",
+                    "src_id": spec.concept_id,
+                    "tgt_id": tgt_spec.concept_id,
+                    "rel_type": rel_type,
+                })
+
+    return events
+
+
+def seed_concept_cache(
+    packs: Mapping[str, Any] | None = None,
+    *,
+    packs_dir: Path | None = None,
+    include_packs: bool = True,
+    apply_shipped_rulings: bool = True,
+    target_cache: ConceptCache | None = None,
+) -> ConceptCache:
+    """Hydrate and return a :class:`ConceptCache` with Core + Pack Type Schemes."""
+    cache = target_cache if target_cache is not None else ConceptCache()
+    for ev in build_type_scheme_seed_events(
+        packs,
+        packs_dir=packs_dir,
+        include_packs=include_packs,
+        apply_shipped_rulings=apply_shipped_rulings,
+    ):
+        cache.apply_event(ev)
+    return cache
+
+
+@lru_cache(maxsize=1)
+def get_default_concept_cache() -> ConceptCache:
+    """Return a cached :class:`ConceptCache` seeded with Core + shipped 7 packs."""
+    return seed_concept_cache()
+
+
+_SHIPPED_SCHEME_AND_CONCEPT_IDS: frozenset[str] | None = None
+_SHIPPED_ENTITY_EVENT_TYPES: frozenset[str] = frozenset({
+    "PointAdded",
+    "OperatorAdded",
+    "PointRevised",
+    "PointPromoted",
+    "OperatorPromoted",
+    "ObjectRegistered",
+    "SubjectAdded",
+    "EventRecorded",
+    "SourceCreated",
+    "DocumentCreated",
+    "EntityMutated",
+    "EntityKindSet",
+})
+
+
+def _shipped_vocabulary_ids() -> frozenset[str]:
+    global _SHIPPED_SCHEME_AND_CONCEPT_IDS
+    if _SHIPPED_SCHEME_AND_CONCEPT_IDS is None:
+        ids: set[str] = set(SCHEME_IDS.values())
+        for ev in build_type_scheme_seed_events():
+            ev_id = ev.get("id")
+            if isinstance(ev_id, str) and ev_id:
+                ids.add(ev_id)
+        _SHIPPED_SCHEME_AND_CONCEPT_IDS = frozenset(ids)
+    return _SHIPPED_SCHEME_AND_CONCEPT_IDS
+
+
+def journal_needs_shipped_type_schemes(events: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> bool:
+    """True when *events* writes entity/point rows or links against shipped SKOS IDs."""
+    shipped_ids = _shipped_vocabulary_ids()
+    for raw in events:
+        if not isinstance(raw, dict):
+            continue
+        ev = raw.get("point") if isinstance(raw.get("point"), dict) and "type" not in raw else raw
+        t = raw.get("type") or (ev.get("type") if isinstance(ev, dict) else None)
+        if t in _SHIPPED_ENTITY_EVENT_TYPES:
+            return True
+        if t in (
+            "ConceptSchemeUpserted",
+            "ConceptCreated",
+            "ConceptUpdated",
+            "ConceptSuperseded",
+            "ConceptLinked",
+        ):
+            for key in ("id", "scheme_id", "schemeId", "src_id", "srcId", "tgt_id", "tgtId"):
+                val = raw.get(key)
+                if isinstance(val, str) and val in shipped_ids:
+                    return True
+    return False
+
+
+_RECORD_SEED_LOCK = threading.Lock()
+_SEEDED_RECORD_TENANTS: set[tuple[str, str, str]] = set()
+
+_BACKFILL_REL_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("object", "Object", "HAS_KIND", "kind_concept_id"),
+    ("subject", "Subject", "HAS_KIND", "kind_concept_id"),
+    ("point", "Point", "HAS_KIND", "kind_concept_id"),
+    ("event", "Event", "HAS_KIND", "kind_concept_id"),
+    ("source", "Source", "HAS_KIND", "kind_concept_id"),
+    ("source", "Source", "HAS_GENRE", "genre_concept_id"),
+)
+
+
+def backfill_kind_concept_relations(
+    record_conn: Any,
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+) -> int:
+    """Idempotently backfill ``HAS_KIND``/``HAS_GENRE`` rows in ``public.relation``.
+
+    Scoped to ``(org_id, graph_id)`` so migration ``20261213000010`` (which sets
+    ``kind_concept_id``/``genre_concept_id`` before concepts are seeded) can be
+    completed once ``public.concept`` rows exist.
+    """
+    inserted = 0
+    with record_conn.cursor() as cur:
+        for table, entity_label, rel_type, col in _BACKFILL_REL_SPECS:
+            sql = (
+                "INSERT INTO public.relation "
+                "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+                f"SELECT e.org_id, e.graph_id, %s, %s, e.node_key, 'Concept', e.{col}, 0, '{{}}'::jsonb "
+                f"FROM public.{table} e "
+                "JOIN public.concept c "
+                f"  ON c.org_id = e.org_id AND c.graph_id = e.graph_id AND c.node_key = e.{col} "
+                f"WHERE e.org_id = %s AND e.graph_id = %s AND e.{col} IS NOT NULL "
+                "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
+                "DO NOTHING"
+            )
+            cur.execute(sql, (rel_type, entity_label, org_id, graph_id))
+            if getattr(cur, "rowcount", None) and cur.rowcount > 0:
+                inserted += int(cur.rowcount)
+    return inserted
+
+
+def seed_type_schemes_to_store(
+    *,
+    projection: Any = None,
+    journal: Any = None,
+    record_conn: Any = None,
+    org_id: str = "",
+    graph_id: str = "",
+    packs: Mapping[str, Any] | None = None,
+    include_packs: bool = True,
+    apply_shipped_rulings: bool = True,
+    backfill_relations: bool = True,
+) -> dict[str, int]:
+    """Idempotently seed Type Schemes & Concepts into FalkorDB/Journal/Postgres."""
+    events = build_type_scheme_seed_events(
+        packs, include_packs=include_packs, apply_shipped_rulings=apply_shipped_rulings,
+    )
+    applied = 0
+    backfilled_relations = 0
+    if journal is not None:
+        for ev in events:
+            journal.append(ev)
+    if projection is not None:
+        for ev in events:
+            projection.apply(ev)
+            applied += 1
+    if record_conn is not None:
+        from tortoise.live_write import replay_seed_events
+
+        projected = replay_seed_events(
+            events, record_conn, org_id=org_id, graph_id=graph_id,
+        )
+        if applied == 0:
+            applied = projected
+        if backfill_relations:
+            backfilled_relations = backfill_kind_concept_relations(
+                record_conn, org_id=org_id, graph_id=graph_id,
+            )
+    return {
+        "schemes": len(SCHEME_SPECS),
+        "concepts": sum(1 for e in events if e["type"] == "ConceptCreated"),
+        "links": sum(1 for e in events if e["type"] == "ConceptLinked"),
+        "events": len(events),
+        "applied": applied,
+        "backfilled_relations": backfilled_relations,
+    }
+
+
+def ensure_graph_type_schemes_seeded(
+    projection: Any, *, only_if_entities: bool = False,
+) -> int:
+    """Idempotently seed Type Schemes & Concepts into *projection* if not yet present."""
+    if projection is None:
+        return 0
+    graph = getattr(projection, "g", None)
+    if graph is None:
+        return 0
+    exec_fn = getattr(projection, "_exec_skos_cypher", None)
+    if exec_fn is not None:
+        res = exec_fn(
+            graph,
+            "MATCH (cs:ConceptScheme {id: $id}) RETURN count(cs)",
+            {"id": SCHEME_IDS[CORE_OBJECT_TYPES_SCHEME]},
+        )
+        rows = getattr(res, "result_set", None) or ()
+        if rows and rows[0] and int(rows[0][0] or 0) > 0:
+            return 0
+        if only_if_entities:
+            ent_res = exec_fn(
+                graph,
+                "MATCH (n) WHERE (n:Object OR n:Subject OR n:Point OR n:Event OR n:Source) "
+                "AND (n.kindConceptId IS NOT NULL OR n.genreConceptId IS NOT NULL) "
+                "RETURN count(n) LIMIT 1",
+                {},
+            )
+            ent_rows = getattr(ent_res, "result_set", None) or ()
+            if not (ent_rows and ent_rows[0] and int(ent_rows[0][0] or 0) > 0):
+                return 0
+    summary = seed_type_schemes_to_store(projection=projection)
+    with contextlib.suppress(Exception):
+        projection._type_schemes_seeded = True
+    return int(summary.get("applied", 0))
+
+
+def mark_record_type_schemes_seeded(
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+    cache_key: str = "",
+) -> None:
+    """Record a tenant as seeded AFTER its Postgres transaction commits."""
+    if not cache_key:
+        return
+    key = (cache_key, org_id, graph_id)
+    with _RECORD_SEED_LOCK:
+        _SEEDED_RECORD_TENANTS.add(key)
+
+
+def ensure_record_type_schemes_seeded(
+    record_conn: Any,
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+    cache_key: str = "",
+    defer_mark: bool = False,
+) -> dict[str, int] | None:
+    """Seed Postgres SKOS Type Schemes + backfill ``HAS_KIND``/``HAS_GENRE`` once per tenant."""
+    if record_conn is None:
+        return None
+    key = (cache_key or str(id(record_conn)), org_id, graph_id)
+    with _RECORD_SEED_LOCK:
+        if key in _SEEDED_RECORD_TENANTS:
+            return None
+        summary = seed_type_schemes_to_store(
+            record_conn=record_conn,
+            org_id=org_id,
+            graph_id=graph_id,
+            backfill_relations=True,
+        )
+        if not defer_mark:
+            _SEEDED_RECORD_TENANTS.add(key)
+        return summary
+
+
+def _find_core_other_slug() -> str:
+    return CORE_OTHER_SLUG

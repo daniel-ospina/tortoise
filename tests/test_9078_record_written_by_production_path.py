@@ -502,6 +502,14 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # `concept` if dropped or absent.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261212000010_record_skos_concept_foundation.sql", None),
+    # #15783 (#15705 Phase 3) — SKOS Type Schemes schema extension & idempotent
+    # backfill: widens `concept.status` CHECK with `'deprecated'`, adds nullable
+    # `kind_concept_id` / `genre_concept_id` columns + indexes with `IF NOT
+    # EXISTS`, backfills deterministic `cpt_*` IDs, and inserts `HAS_KIND` /
+    # `HAS_GENRE` `relation` rows `ON CONFLICT DO NOTHING`. `creates=None` is
+    # required because this migration alters existing tables cleanly on replay.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261213000010_record_skos_type_schemes.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
@@ -2491,11 +2499,33 @@ def _ensure_record_schema(conn) -> None:
     """
     from tortoise.record_writer import _release_pooled_connections
 
+    _RETIRED_KEY_PROPERTY_REAPPLIES = frozenset({
+        "20261027000001_record_semantic_id_key.sql",
+        "20261210000005_record_event_id_key.sql",
+        "20261212000001_record_source_id_key.sql",
+    })
+
     _release_pooled_connections()
     with conn.cursor() as cur:
         cur.execute("SELECT to_regclass('public.journal_event')")
         if cur.fetchone()[0] is not None:
+            cur.execute(
+                "SELECT pg_get_expr(d.adbin, d.adrelid) "
+                "FROM pg_attrdef d "
+                "JOIN pg_attribute a "
+                "  ON a.attrelid = d.adrelid AND a.attnum = d.adnum "
+                "WHERE d.adrelid = to_regclass('public.node_identity') "
+                "  AND a.attname = 'key_property'"
+            )
+            key_prop_row = cur.fetchone()
+            has_concept_key_prop = bool(
+                key_prop_row
+                and isinstance(key_prop_row[0], str)
+                and "'Concept'" in key_prop_row[0]
+            )
             for path, creates in RECORD_REAPPLY_STEPS:
+                if has_concept_key_prop and path.name in _RETIRED_KEY_PROPERTY_REAPPLIES:
+                    continue
                 if creates is not None:
                     # The relation name is inlined, never passed as a parameter,
                     # so the stubbed cursor can see WHICH probe was answered

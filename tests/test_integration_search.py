@@ -792,28 +792,38 @@ class TestKindExpansionAllCategories:
         return r
 
     def test_object_kinds_expand(self):
-        """Object kinds (WorkItem, Project) expand via subclassOf."""
+        """Object kinds (WorkItem, Project) expand via SKOS BROADER / subclassOf."""
         registry = self._registry()
 
-        # WorkItem → [WorkItem, dev:issue, pm:issue, product-strategy:feature]
+        # WorkItem → includes dev:issue, dev:pullRequest, pm:issue, pm:card, marketing:content, venture:actionItem
+        # (product-strategy:feature was detached to core:Object per #15783 Owner Ruling #2)
         expanded = registry.expand_kind("WorkItem")
         assert "WorkItem" in expanded
         assert "dev:issue" in expanded
+        assert "dev:pullRequest" in expanded
         assert "pm:issue" in expanded
-        assert "product-strategy:feature" in expanded
+        assert "pm:card" in expanded
+        assert "product-strategy:feature" not in expanded
+        assert "product-strategy:feature" in registry.expand_kind("Object")
 
-        # Project → [Project, dev:epic]
+        # Project → includes dev:epic, venture:program, marketing:campaign
         expanded = registry.expand_kind("Project")
         assert "Project" in expanded
         assert "dev:epic" in expanded
+        assert "venture:program" in expanded
 
     def test_point_kinds_expand(self):
-        """Point kinds (jobToBeDone, useCase) expand to [self]."""
+        """Promoted object kinds expand to Object root; read filters stay narrow (#11679)."""
         registry = self._registry()
 
-        # Pack-registered pointKind — should be queryable but expands to [self]
+        # product-strategy:jobToBeDone was promoted to objectKinds (#15147 S11),
+        # so SKOS BROADER includes Object/core:Object while read_filter_kinds stays self-scoped.
         expanded = registry.expand_kind("product-strategy:jobToBeDone")
-        assert expanded == ["product-strategy:jobToBeDone"]
+        assert "product-strategy:jobToBeDone" in expanded
+        assert "Object" in expanded
+        assert "product-strategy:jobToBeDone" in registry.read_filter_kinds(
+            "product-strategy:jobToBeDone"
+        )
 
     def test_event_kinds_listable(self):
         """Event kinds are registered and listable via list_all_kinds()."""
