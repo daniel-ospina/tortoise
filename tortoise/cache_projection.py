@@ -265,9 +265,9 @@ _SKOS_PROVENANCE: Mapping[str, frozenset[str]] = {
     **{table: _KIND_PROVENANCE for table in _SKOS_KIND_TABLES},
     "source": _KIND_PROVENANCE | {"_skos_old_genre", "_skos_genre_auto"},
 }
-# Open properties can contain any of these names, even on a different label.
-# Actual columns still require the owning table below.
-SKOS_PRIVATE_PROPS = frozenset().union(*_SKOS_PROVENANCE.values())
+# Older writers may retain the journal-only inference hint in open properties.
+# Unlike the provenance columns it has no owning table.
+SKOS_PRIVATE_PROPS = frozenset({"_skos_inferred"}).union(*_SKOS_PROVENANCE.values())
 
 _logger = logging.getLogger(__name__)
 #: The same object under its public name, so a caller outside this module reads
@@ -2869,7 +2869,7 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
         # would let a forbidden AMBIGUOUS column walk through the tail while the
         # column door stayed shut — a deny that stops denying without reddening.
         # Both spellings, derived from the same table the column door reads.
-        tail_denied = forbidden | SKOS_PRIVATE_PROPS | {
+        tail_denied = forbidden | SKOS_PRIVATE_PROPS | skip | {
             spelled for column in forbidden
             for spelled in placement_spellings().get(table, {}).get(column, ())
         }
@@ -3084,11 +3084,21 @@ def relation_from_row(row: Mapping[str, Any]) -> RecordRelation:
         idx = int(idx_raw)
     except (TypeError, ValueError) as e:
         raise UnprojectableRecord(f"relation: idx {idx_raw!r} is not an int") from e
-    props = _props_from_row(
-        RELATION_TABLE, row,
-        skip=frozenset({"rel_type", "src_label", "src_key", "tgt_label",
-                        "tgt_key", "idx"}),
-    )
+    props, dropped = relation_properties_from_row(row)
+    return RecordRelation(rel_type=rel_type, src_label=src_label, src_key=src_key,
+                          tgt_label=tgt_label, tgt_key=tgt_key, idx=idx,
+                          props=props, dropped_vectors=dropped)
+
+
+def relation_properties_from_row(
+    row: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Map edge attributes and vector drops independently of endpoint labels.
+
+    The endpoint coordinates are bookkeeping. The index is also part of the
+    MERGE key, so neither the column nor a legacy JSON copy may enter SET.
+    """
+    props = _props_from_row(RELATION_TABLE, row, skip=frozenset({"idx"}))
     # ⛔ `#12015`: an edge carries the row's open-set tail VERBATIM, and
     # `chk_relation_props_no_derived` refuses only the four EP names — so
     # `embedding` is a legal key here and would land a vector on a RELATIONSHIP,
@@ -3103,16 +3113,14 @@ def relation_from_row(row: Mapping[str, Any]) -> RecordRelation:
     for prop in sorted(relation_vector_declined_properties()):
         if props.pop(prop, None) is None:
             continue
-        dropped[prop] = _relation_vector_reason(rel_type)
+        dropped[prop] = _relation_vector_reason(row["rel_type"])
     if dropped:
         # ⛔ `#12015` review: the marker ASSERTED a storage form for a value the same
         # statement withheld — the exact bug `node_statement`'s ``and not dropped``
         # clause exists to prevent (`#11747`), one object over. A relation row's tail
         # is an open set, so both keys can arrive together.
         props.pop(VERBATIM_MARKER, None)
-    return RecordRelation(rel_type=rel_type, src_label=src_label, src_key=src_key,
-                          tgt_label=tgt_label, tgt_key=tgt_key, idx=idx,
-                          props=props, dropped_vectors=dropped)
+    return props, dropped
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -4064,8 +4072,10 @@ def _read_skos_view_with_cursor(
         "ORDER BY rel_type, src_key, tgt_key",
         (org_id, graph_id, org_id, graph_id),
     )
+    # Concept endpoints need their own fold, but the rows still obey the
+    # public.relation column contract. Reject unknown columns at read time.
     relations = tuple(
-        r for r in raw_relations
+        {**r, "props": relation_properties_from_row(r)[0]} for r in raw_relations
         if r.get("src_label") == "Concept" or r.get("tgt_label") == "Concept"
     )
     return {"schemes": schemes, "concepts": concepts, "relations": relations}

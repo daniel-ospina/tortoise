@@ -478,8 +478,8 @@ def test_type_upgrade_preserves_cached_properties_across_reader_versions():
                             ({"_skos_kind_auto": True}, {"_skos_genre_auto": False})):
             provenance = kind | genre if label == "Source" else kind
             assert _node(label, base | dict.fromkeys(fields | provenance)) == before
-            # Legacy open properties can carry either private field on any label.
-            tail = {**base["props"], **kind, **genre}
+            # Older writers can also leave the journal's inference hint in props.
+            tail = {**base["props"], **kind, **genre, "_skos_inferred": ["kind"]}
             expanded = _node(label, {"props": tail, **fields, **provenance})
             assert expanded == replace(before, props=before.props | expected)
 

@@ -602,11 +602,13 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
         "journal_event": [],
         "relation": [
             {"rel_type": "HAS_KIND", "src_label": "Point", "src_key": "pt-1",
-             "tgt_label": "Concept", "tgt_key": "kind-1", "idx": 0,
-             "props": {"_skos_kind_auto": True, "_skos_old_genre": "news", "weight": 2}},
+             "tgt_label": "Concept", "tgt_key": "kind-1", "idx": 4,
+             "weight": 2, "confidence": 0.5, "label": "primary", "source_version": "v1",
+             "props": {"_skos_kind_auto": True, "_skos_old_genre": "news",
+                       "_skos_inferred": ["kind"], "idx": 91, "weight": 7, "extra": "kept"}},
             {"rel_type": "HAS_GENRE", "src_label": "Source", "src_key": "src-1",
              "tgt_label": "Concept", "tgt_key": "genre-1", "idx": 0,
-             "props": '{"_skos_genre_auto":false,"_skos_old_kind":"legacy","weight":3}'},
+             "props": '{"_skos_genre_auto":false,"_skos_old_kind":"legacy","_skos_inferred":["genre"],"weight":3}'},
             {"rel_type": "aboutObject", "src_label": "Point", "src_key": "pt-1",
              "tgt_label": "Object", "tgt_key": "obj-1", "idx": 0, "props": {}},
             {"rel_type": "TAGGED", "src_label": "Point", "src_key": "pt-1",
@@ -681,6 +683,7 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
     assert sorted(r["src_label"] for r in skos_view["relations"] if r["rel_type"] == "TAGGED") == [
         "Object", "Point",
     ]
+    assert all("_skos_inferred" not in r["props"] for r in skos_view["relations"])
 
     rec_view = cp.read_record_view(_FakeConn(), org_id="org-1", graph_id="graph-1")
     assert len(rec_view.relations) == 1
@@ -692,7 +695,8 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
         "MATCH (e)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
         "RETURN e.id, type(r), c.id, properties(r) ORDER BY e.id"
     ).result_set == [
-        ["pt-1", "HAS_KIND", "kind-1", {"idx": 0, "weight": 2}],
+        ["pt-1", "HAS_KIND", "kind-1", {"idx": 4, "weight": 2, "confidence": 0.5,
+                                       "label": "primary", "sourceVersion": "v1", "extra": "kept"}],
         ["src-1", "HAS_GENRE", "genre-1", {"idx": 0, "weight": 3}],
     ]
     restored_tags = p_restore.g.ro_query(
@@ -704,6 +708,23 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
     assert restored_tags[0][1] == "Use for X"
     assert "embedding" not in restored_tags[0][2]
     assert all(row[3] == {} for row in restored_tags)
+
+    # A private key in JSON is filtered, but a physical column on the wrong
+    # table must stop the read, even when NULL and before any graph write.
+    kind_edge = fake_tables["relation"][0]
+    for column in ("_skos_old_kind", "_skos_genre_auto"):
+        fake_tables["relation"][0] = {**kind_edge, column: None}
+        with pytest.raises(cp.UnknownRecordColumn, match=column):
+            cp.read_skos_view(_FakeConn(), org_id="org-1", graph_id="graph-1")
+        # Directly supplied views bypass the SQL reader. Rejection must
+        # leave the previously restored graph intact for both edge families.
+        for label in ("Point", "Concept"):
+            bad = cp.RecordView(skos_relations=({**kind_edge, "src_label": label, column: None},))
+            with pytest.raises(cp.UnknownRecordColumn, match=column):
+                p_restore.rebuild_from_record(bad, confirm_destructive=True)
+            assert p_restore.g.ro_query(
+                "MATCH (:Point {id:'pt-1'})-[r:HAS_KIND]->(:Concept {id:'kind-1'}) RETURN r.idx"
+            ).result_set == [[4]]
 
 
 # ── 6. EP inertness ──────────────────────────────────────────────────────────

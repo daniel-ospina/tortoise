@@ -21104,16 +21104,15 @@ class FalkorProjection(
         self,
         view: Any,
         *,
+        skos_rels: tuple[dict, ...],
         kept_nodes: set[tuple[str, str]] | None = None,
     ) -> None:
         """Materialize SKOS schemes, concepts, and Concept-endpoint edges from *view* (#15782)."""
-        from tortoise.cache_projection import KEY_PROPERTY, SKOS_PRIVATE_PROPS
+        from tortoise.cache_projection import KEY_PROPERTY
         from tortoise.concept_cache import TOPIC_ENTITY_LABELS
-        from tortoise.security import validate_rel_type
 
         schemes = tuple(getattr(view, "skos_schemes", ()) or ())
         concepts = tuple(getattr(view, "skos_concepts", ()) or ())
-        skos_rels = tuple(getattr(view, "skos_relations", ()) or ())
         if not schemes and not concepts and not skos_rels:
             return
 
@@ -21178,19 +21177,9 @@ class FalkorProjection(
             ):
                 if kept_nodes is not None and (src_label, src_key) not in kept_nodes:
                     continue
-                validate_rel_type(rel_type)
                 src_kp = KEY_PROPERTY[src_label]
-                idx = int(rel.get("idx") or 0)
-                props = rel.get("props")
-                if isinstance(props, str):
-                    try:
-                        props = json.loads(props)
-                    except Exception:
-                        props = {}
-                props_dict = dict(props) if isinstance(props, dict) else {}
-                props_dict.pop("embedding", None)
-                for name in SKOS_PRIVATE_PROPS:
-                    props_dict.pop(name, None)
+                idx = rel["idx"]
+                props_dict = rel["props"]
                 if rel_type == "TAGGED":
                     cypher = (
                         f"MATCH (src:{src_label} {{{src_kp}:$src_key}}), "
@@ -21234,7 +21223,9 @@ class FalkorProjection(
             apply_event_stream_folds,
             project_records,
             record_plan,
+            relation_properties_from_row,
         )
+        from tortoise.security import validate_rel_type
 
         # #10198: the record's EVENT STREAM derives the connector/pack lifecycle
         # onto the Objects it names. `read_record_view` already applied it, and
@@ -21319,6 +21310,14 @@ class FalkorProjection(
         nodes = fill_missing_row_vectors(
             nodes, width=getattr(self, "required_embedding_dim", None))
         plan = record_plan(nodes, relations)  # raises BEFORE any wipe
+        # Callers can supply raw SKOS rows without going through the SQL
+        # reader. Validate both entity and Concept edges while the old graph
+        # is intact and pass only the prepared values to the writer.
+        skos_rels = []
+        for row in getattr(view, "skos_relations", ()) or ():
+            attributes, _ = relation_properties_from_row(row)
+            validate_rel_type(row["rel_type"])
+            skos_rels.append({**row, "idx": int(row.get("idx") or 0), "props": attributes})
 
         self._wipe_all_nodes(confirm_destructive=confirm_destructive,
                              operation="rebuild_from_record")
@@ -21347,6 +21346,7 @@ class FalkorProjection(
                     self._hydrated_baselines)
             self._materialize_skos_from_record_view(
                 view,
+                skos_rels=tuple(skos_rels),
                 kept_nodes=(
                     {(n.label, n.key) for n in nodes} if limit is not None else None
                 ),
