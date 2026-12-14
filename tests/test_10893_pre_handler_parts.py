@@ -962,7 +962,7 @@ def test_mcp_capture_breach_attributes_gates_without_storing_session(
     # The disabled verdict raises before any Session write, even after release.
     sdk = ha._make_sdk(namespace=tid)
     try:
-        rows = sdk._get_proj().g.query(
+        rows = sdk._get_proj().g.ro_query(
             "MATCH (s:Session {id:$sid}) RETURN count(s)",
             params={"sid": session_id}).result_set
     finally:
