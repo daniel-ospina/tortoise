@@ -375,15 +375,19 @@ class TestDeprovisionOnDelete:
     def test_an_uncertified_acl_walk_DROPS_what_it_saw_and_says_SO(self, monkeypatch, caplog):
         """The policy is best-effort — recorded by C4 in `e2131c6847`, "Best-effort per
         graph (a committed purge never fails on a drop)" — so an uncertified walk
-        must NOT raise. It must be LOUD instead: the ids it saw are a LOWER
-        BOUND, and the credential on any graph past it outlives every way to name
-        it (the operator can only drop it by hand if the bound is announced).
+        must NOT raise. It must be LOUD instead, and it must return a verdict the
+        CALLER refuses on (#13287): the ids it saw are a LOWER BOUND, so the
+        users it saw are still dropped (best-effort, `e2131c6847`), but the
+        graphs those ids do NOT cover may never be deleted — after
+        `purge_org_control_plane` nothing can name them.
 
-        Mutant: delete the `if not complete:` block — the drop still happens, so
-        this reds on the LOG assertion, which is why the assertion is the log and
-        not the exception: making this raise would reverse that policy (`e2131c6847`),
-        which is a docstring review finding, NOT a decision stated on #2113 (see the
-        function's own docstring).
+        ⛔ THE TWO HALVES DID NOT CONFLICT: `e2131c6847` is a DROP policy (a
+        committed purge never fails on a drop), and #13287 is about the READ.
+        This function still does not raise, which is what that policy governs;
+        the caller refuses on `False`, which is the new contract.
+
+        Mutant: `return complete` → `return True` — reds on the verdict assertion.
+        Mutant: delete the `if not complete:` warning — reds on the log assertion.
         """
         from tortoise import hosted_api as ha
 
@@ -402,10 +406,11 @@ class TestDeprovisionOnDelete:
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
                             lambda: _CP())
         caplog.set_level(logging.WARNING, logger="tortoise.hosted_api")
-        ha._drop_org_acl_users("o1")           # must NOT raise (`e2131c6847`)
+        assert ha._drop_org_acl_users("o1") is False  # no raise (`e2131c6847`)
         assert dropped == ["g_1"], dropped     # best-effort still drops what it saw
         text = " ".join(r.getMessage() for r in caplog.records)
         assert "LOWER BOUND" in text and "o1" in text, text
+        assert "REFUSED" in text, text          # the caller's refusal is announced
 
     def test_a_seam_without_query_all_is_ANNOUNCED_not_silent(self, monkeypatch, caplog):
         """⛔ THE FAILURE MODE THE DELETED `getattr` SEAM INTRODUCED (#13205
@@ -425,7 +430,8 @@ class TestDeprovisionOnDelete:
 
         Mutant: delete the `_logger.warning` in the handler (keep the `return`)
         — reds on the log assertion here, while the sweep still does not raise
-        (`e2131c6847`; not a decision stated on #2113).
+        from THIS function (`e2131c6847`; not a decision stated on #2113). Since
+        #13287 it returns False, so the CALLER refuses the graph drops.
         """
         from tortoise import hosted_api as ha
 
@@ -443,21 +449,21 @@ class TestDeprovisionOnDelete:
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
                             lambda: _NoWalker())
         caplog.set_level(logging.WARNING, logger="tortoise.hosted_api")
-        ha._drop_org_acl_users("o1")       # must NOT raise (`e2131c6847`)
+        assert ha._drop_org_acl_users("o1") is False  # no raise (`e2131c6847`)
         assert dropped == [], dropped      # nothing was named, nothing dropped
         text = " ".join(r.getMessage() for r in caplog.records)
         assert "ACL-user enumeration failed" in text and "o1" in text, text
         assert "query_all" in text, text   # names the seam that cannot walk
 
     def test_a_FAILED_acl_enumeration_is_ANNOUNCED_and_not_silent(self, monkeypatch, caplog):
-        """⛔ The `except` arm is a fail-open that #13287 owns, and it is the
-        WORSE of the two: `query_all` RAISES on an outage by contract, so this arm
-        returns with `ids == []` and the caller still drops EVERY graph and
-        cascades the naming rows. It cannot refuse (`e2131c6847`, best-effort), so the
-        least it must do is SAY so — and it never reaches the `LOWER BOUND`
-        warning below, so without a sentence of its own the total loss of every
-        `tenant_<gid>` credential is completely silent.
+        """⛔ The `except` arm was THE FAIL-OPEN #13287 filed, and the WORSE of the
+        two: `query_all` RAISES on an outage by contract, so this arm returned
+        with `ids == []` while the caller went on to drop EVERY graph and cascade
+        the rows naming them. It now returns False and the caller raises, so the
+        org row stays as the #926 retry anchor — and it is still LOUD, because
+        nothing else announces that this pass enumerated nothing at all.
 
+        Mutant: `return False` → `return True` — reds on the verdict assertion.
         Mutant: restore the bare `"team ACL-user enumeration failed … : %s"`
         message — this reds on the missing clause.
         """
@@ -472,10 +478,10 @@ class TestDeprovisionOnDelete:
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
                             lambda: _Broken())
         caplog.set_level(logging.WARNING, logger="tortoise.hosted_api")
-        assert ha._drop_org_acl_users("o1") is None   # must not raise (`e2131c6847`)
+        assert ha._drop_org_acl_users("o1") is False  # no raise (`e2131c6847`)
         text = " ".join(r.getMessage() for r in caplog.records)
-        assert "NOT blocked" in text, text
-        assert "tenant_*" in text and "13287" in text, text
+        assert "REFUSED" in text, text
+        assert "tenant_<gid>" in text and "13287" in text, text
 
 
     def test_an_unreadable_enumeration_REFUSES_rather_than_erasing_a_subset(self, monkeypatch):
@@ -540,13 +546,144 @@ class TestDeprovisionOnDelete:
                             lambda: True)
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
                             lambda: _CP())
-        monkeypatch.setattr(ha, "_drop_org_acl_users", lambda oid: None)
+        monkeypatch.setattr(ha, "_drop_org_acl_users", lambda oid: True)
         monkeypatch.setattr("tortoise.supabase_control.purge_org_control_plane",
                             lambda cp, oid: purged.append(oid))
         ha._purge_deleted_orgs()
         assert purged == [], (
             "the control-plane rows were deleted after a failed enumeration — "
             "the custom graphs are now unrecoverable")
+
+    def _purge_with(self, monkeypatch, *, acl_verdict, acl_ids=("g_1",)):
+        """Drive the REAL sweep for one past-grace org with a fake control plane.
+
+        Returns ``(acl_drops, graph_drops, cascades)`` — what the purge actually
+        did — so a test can assert on the ORDER of its three irreversible halves
+        as well as on whether each happened.
+        """
+        from tortoise import hosted_api as ha
+
+        rows = [{"id": "o1", "graph_name": "org_o1",
+                 "deleted_at": "2000-01-01T00:00:00+00:00", "grace_hours": 0}]
+        acl_drops: list[str] = []
+        graph_drops: list[str] = []
+        cascades: list[str] = []
+
+        class _CP:
+            def query(self, table, **kw):
+                return rows if table == "organizations" else []
+
+            def query_all(self, table, **kw):
+                assert kw.get("cursor") == "id", kw.get("cursor")
+                if acl_verdict is None:
+                    raise RuntimeError("postgrest 503 on the graphs walk")
+                return [{"id": gid} for gid in acl_ids], acl_verdict
+
+        monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                            lambda: True)
+        monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
+                            lambda: _CP())
+        monkeypatch.setattr(ha, "_acl_user_drop_hook", acl_drops.append)
+        monkeypatch.setattr(ha, "_drop_org_graphs_strict",
+                            lambda oid, gn=None: graph_drops.append(oid))
+        monkeypatch.setattr("tortoise.supabase_control.purge_org_control_plane",
+                            lambda cp, oid: cascades.append(oid))
+        ha._purge_deleted_orgs()
+        return acl_drops, graph_drops, cascades
+
+    def test_an_OUTAGE_in_the_acl_walk_refuses_the_graphs_and_the_cascade(self, monkeypatch):
+        """⛔ THE ISSUE'S OWN FAILURE, END TO END, pinned (#13287).
+
+        `query_all` raises on an outage by contract (`supabase_control`:
+        "Failures RAISE … an outage is not an incomplete result"), so the ACL
+        pass enumerates NOTHING. Before the fix the sweep went on to drop EVERY
+        graph and cascade the rows that carried their gids one statement later —
+        every `tenant_<gid>` credential of the org orphaned, and the purge had
+        COMMITTED, so the #926 retry anchor was gone too.
+
+        What protects the invariant is the ORDER, not just the refusal: the ACL
+        pass runs first, so refusing there is refusing before anything is
+        irreversible.
+
+        Mutant: `return False` → `return True` in `_drop_org_acl_users` (or a
+        caller that ignores the verdict) — reds on BOTH the graph-drop and the
+        cascade assertion.
+        """
+        acl_drops, graph_drops, cascades = self._purge_with(
+            monkeypatch, acl_verdict=None)
+        assert acl_drops == [], acl_drops
+        assert graph_drops == [], (
+            "the graphs were dropped after an ACL enumeration that certified "
+            "nothing — their `tenant_<gid>` credentials are now orphaned with "
+            "the rows that named them cascaded away (#13287)")
+        assert cascades == [], cascades
+
+    def test_an_UNCERTIFIED_acl_walk_refuses_the_graphs_and_the_cascade(self, monkeypatch):
+        """⛔ #13287's second arm — the partial one (its comment (b)).
+
+        `complete=False` is an anomaly the client DETECTED (a page not strictly
+        ascending, or a filter the server did not apply), so the ids it returned
+        are a LOWER BOUND and the graphs past it were never enumerated. The users
+        it saw are still dropped (best-effort per graph, `e2131c6847`) — but the
+        graphs may not be deleted on a gid set that is missing some, because the
+        row cascade then erases the only record of the missing ones.
+
+        Mutant: `return complete` → `return True` — reds on graph_drops/cascades
+        (the `acl_drops == ["g_1"]` assertion is unchanged by that mutant and
+        exists to keep the DROP policy honest).
+        """
+        acl_drops, graph_drops, cascades = self._purge_with(
+            monkeypatch, acl_verdict=False)
+        assert acl_drops == ["g_1"], acl_drops  # drops stay best-effort
+        assert graph_drops == [], graph_drops
+        assert cascades == [], cascades
+
+    def test_a_CERTIFIED_acl_walk_still_purges_org_acls_then_graphs_then_rows(self, monkeypatch):
+        """NO OVER-BLOCK: the refusal above must not stall a healthy purge.
+
+        The certified arm is the one every real purge takes, so the fix would be
+        worthless if it refused here — and the ORDER is the C4 contract (#2113):
+        the ACL users go BEFORE the graphs (the enumeration reads what the graph
+        drop removes), which go before the row cascade (#926: the org row is the
+        retry anchor, so it is deleted LAST).
+
+        Mutant: refuse on the certified verdict too (e.g. `if not complete or
+        True:`) — reds here.
+        """
+        acl_drops, graph_drops, cascades = self._purge_with(
+            monkeypatch, acl_verdict=True)
+        assert acl_drops == ["g_1"], acl_drops
+        assert graph_drops == ["o1"], graph_drops
+        assert cascades == ["o1"], cascades
+
+    def test_the_REGISTRY_lane_refuses_before_it_deletes_its_nodes(self, monkeypatch):
+        """#13287 on the registry lane: the ``Graph`` nodes are the only place the
+        custom namespaces are named, so an uncertified ACL pass must refuse
+        BEFORE the ``DETACH DELETE``s — after them, both lists are gone and the
+        cascade has committed.
+
+        Mutant: ignore the verdict in `_purge_registry_org` — reds on the
+        `RuntimeError` AND on `queries` (the nodes get deleted).
+        """
+        from tortoise import hosted_api as ha
+
+        queries: list[str] = []
+
+        class _Reg:
+            def query(self, statement, **kw):
+                queries.append(statement)
+                return type("R", (), {"result_set": []})()
+
+        class _SDK:
+            def _get_registry(self):
+                return _Reg()
+
+        monkeypatch.setattr(ha, "_drop_org_acl_users", lambda oid: False)
+        with pytest.raises(RuntimeError, match="could not be certified"):
+            ha._purge_registry_org(_SDK(), "o1", "org_o1")
+        assert queries == [], (
+            "the registry nodes were deleted after an ACL enumeration that "
+            "certified nothing — the custom namespaces are gone (#13287)")
 
     def test_the_whole_org_is_ACTUALLY_GONE_from_a_live_store(self, monkeypatch):
         """THE FALSIFIER for the ordering rule — a live store, the real seam.
