@@ -34,6 +34,7 @@ import json
 import os
 import secrets
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -303,6 +304,12 @@ def write_secure_bytes(path: Path | str, data: bytes) -> None:
     target = os.fspath(path)
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
+        # ⛔ `fchmod` BEFORE the first byte (review P2): the mode passed to
+        # `os.open` applies only on CREATION, so re-writing a pre-existing
+        # `0o644` path left the plaintext graph world-readable for the whole
+        # write and only `os.chmod`-ed it afterwards.
+        with suppress(OSError):
+            os.fchmod(fd, 0o600)
         view = memoryview(data)
         total = 0
         while total < len(view):
@@ -312,6 +319,8 @@ def write_secure_bytes(path: Path | str, data: bytes) -> None:
             total += written
     finally:
         os.close(fd)
+    # Keep the post-close chmod: it is what an `fchmod`-refusing filesystem falls
+    # back to, and it is the assertion the tests read back.
     os.chmod(target, 0o600)
 
 
@@ -816,6 +825,11 @@ def serialize_export(
     if fmt not in PORTABLE_EXPORT_FORMATS:
         raise ExportError(f"Unsupported export format: {fmt!r}")
 
+    # ⛔ NORMALIZED ONCE (review P2): the portable serializers used to normalize
+    # the snapshot a SECOND time for their own use, doubling the deep copy +
+    # `redact_secrets` pass over every node and edge — pure duplicated cost and
+    # peak memory on exactly the whole-graph exports this feature exists for.
+    # The IR is deterministic, so handing it over changes no output.
     normalized = normalize_snapshot(
         snapshot,
         live_only=live_only,
@@ -836,6 +850,7 @@ def serialize_export(
             live_only=live_only,
             exclude_episodic=exclude_episodic,
             redact=redact,
+            normalized=normalized,
         )
         return text.encode("utf-8"), stats
 
@@ -845,6 +860,7 @@ def serialize_export(
             live_only=live_only,
             exclude_episodic=exclude_episodic,
             redact=redact,
+            normalized=normalized,
         )
         return text.encode("utf-8"), stats
 

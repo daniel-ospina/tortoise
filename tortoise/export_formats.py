@@ -1252,14 +1252,21 @@ def serialize_jsonld(
     live_only: bool = False,
     exclude_episodic: bool = False,
     redact: bool = True,
+    normalized: Mapping[str, Any] | None = None,
 ) -> str:
-    """Serialize a graph snapshot to deterministic JSON-LD 1.1 (100% offline)."""
-    normalized = normalize_snapshot(
-        snapshot,
-        live_only=live_only,
-        exclude_episodic=exclude_episodic,
-        redact=redact,
-    )
+    """Serialize a graph snapshot to deterministic JSON-LD 1.1 (100% offline).
+
+    ``normalized`` lets a caller that already holds this snapshot's IR (see
+    ``tortoise.export.serialize_export``) skip the second normalization pass —
+    the IR is deterministic, so the output does not depend on who built it.
+    """
+    if normalized is None:
+        normalized = normalize_snapshot(
+            snapshot,
+            live_only=live_only,
+            exclude_episodic=exclude_episodic,
+            redact=redact,
+        )
     model = _build_rdf_model(normalized)
 
     # Index direct outgoing edges by subject IRI so they attach cleanly on nodes
@@ -1397,14 +1404,19 @@ def serialize_turtle_star(
     live_only: bool = False,
     exclude_episodic: bool = False,
     redact: bool = True,
+    normalized: Mapping[str, Any] | None = None,
 ) -> str:
-    """Serialize a graph snapshot to deterministic Turtle with reified epistemic edges."""
-    normalized = normalize_snapshot(
-        snapshot,
-        live_only=live_only,
-        exclude_episodic=exclude_episodic,
-        redact=redact,
-    )
+    """Serialize a graph snapshot to deterministic Turtle with reified epistemic edges.
+
+    ``normalized`` is the same pass-through ``serialize_jsonld`` takes.
+    """
+    if normalized is None:
+        normalized = normalize_snapshot(
+            snapshot,
+            live_only=live_only,
+            exclude_episodic=exclude_episodic,
+            redact=redact,
+        )
     model = _build_rdf_model(normalized)
 
     lines: list[str] = []

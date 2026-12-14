@@ -39983,31 +39983,30 @@ def _export_portable_payload_sync(
     """Read authoritative snapshot (Postgres SOR when armed, else FalkorDB) and serialize."""
     from tortoise import event_record as _event_record
     from tortoise.export import export_snapshot, serialize_export
-    from tortoise.record_writer import record_dsn
 
-    dsn = record_dsn()
+    # ⛔ THE RUNG PREDICATE IS `reads_from_record()`, NOT `record_dsn()` (review P1).
+    # `record_dsn()` only says the record is ARMED for writing: a deployment that
+    # writes the record while its readers still read the graph would have its
+    # portable export served from a store nothing else reads. Every other record
+    # reader in the tree gates on the read mode, so this one does too.
     sdk = None
     try:
-        if dsn:
+        if _event_record.reads_from_record():
+            # ⛔ THE TENANT IS RESOLVED THE WAY EVERY OTHER DEFAULT-GRAPH LANE
+            # DOES IT (#10047), not by the Supabase control plane alone: with the
+            # record armed on a deployment whose control plane is the registry,
+            # `_resolve_default_record_graph_id_sync` answers None for a tenant
+            # that IS resolvable, and refusing there would 500 a perfectly healthy
+            # record deployment (review P1).
+            sdk = _make_sdk(graph_name=graph_name)
+            proj = sdk._get_proj()
             if not record_graph_id:
-                # ⛔ THE TENANT IS RESOLVED THE WAY EVERY OTHER DEFAULT-GRAPH LANE
-                # DOES IT (#10047), not by the Supabase control plane alone: with
-                # the record armed on a deployment whose control plane is the
-                # registry, `_resolve_default_record_graph_id_sync` answers None
-                # for a tenant that IS resolvable, and refusing there would 500 a
-                # perfectly healthy record deployment (review P1). Only a tenant
-                # that NEITHER resolution finds is refused — serving the FalkorDB
-                # cache instead would return a document claiming to be the
-                # System-of-Record snapshot (the shape `_export_graph_snapshot`
-                # refuses, #13094).
-                sdk = _make_sdk(graph_name=graph_name)
-                proj = sdk._get_proj()
                 try:
                     tenant = _event_record.resolve_tenant_for_proj(proj)
                     if tenant is None and org_id:
                         _bind_default_graph_record_tenant(sdk, org_id)
                         tenant = _event_record.resolve_tenant_for_proj(proj)
-                except Exception as exc:
+                except Exception as exc:  # classified then re-raised
                     _raise_503_if_cp_outage(exc)
                     raise
                 if tenant is None:
@@ -40018,16 +40017,42 @@ def _export_portable_payload_sync(
                         "document that claims to be the System-of-Record snapshot "
                         "(#15704)"
                     )
-                org_id, record_graph_id = tenant
+                tenant_org, tenant_graph = tenant
+            else:
+                # The route supplied the graph id; the ORG still has to be the
+                # authenticated one.
+                tenant_org, tenant_graph = org_id, record_graph_id
+            if tenant_org != org_id:
+                # ⛔ CROSS-TENANT REFUSAL (review P2): the resolved tenant can be the
+                # process-AMBIENT `TORTOISE_RECORD_ORG_ID` pair, which on a box that
+                # set it and also carries a second org is a WRONG tenant that fails
+                # silently — the export would carry org X's rows under org A's body
+                # and audit row.
+                raise RuntimeError(
+                    "the resolved record tenant "
+                    f"({tenant_org!r}, {tenant_graph!r}) is NOT the authenticated "
+                    f"org {org_id!r} — refusing to export another tenant's graph "
+                    "(#15704)"
+                )
+            # ⛔ THE COVERAGE GATE (the sibling reader's own, #15857): a record that
+            # does not provably cover this graph would answer with an EMPTY snapshot,
+            # and a well-formed empty artifact certifying itself as
+            # `postgres_record` is indistinguishable from a genuinely empty graph —
+            # the exact "REFUSED, NOT EMPTIED" shape this module already binds for
+            # the event feed (review P1). It raises `RecordCoverageRefused` itself.
+            _event_record.require_record_coverage(
+                proj, tenant=(tenant_org, tenant_graph)
+            )
+
             from tortoise.event_record import open_record_for_read
 
             conn = open_record_for_read()
             try:
                 snapshot = export_snapshot(
                     conn=conn,
-                    org_id=org_id,
-                    graph_id=record_graph_id,
-                    proj=sdk._get_proj() if sdk is not None else None,
+                    org_id=tenant_org,
+                    graph_id=tenant_graph,
+                    proj=proj,
                     graph_name=graph_name,
                 )
             finally:

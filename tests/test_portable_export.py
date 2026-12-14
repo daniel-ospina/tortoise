@@ -959,7 +959,12 @@ def test_hosted_export_uses_postgres_sor_when_armed(hosted_export_client, monkey
     )
     conn.commit()
 
-    monkeypatch.setattr("tortoise.record_writer.record_dsn", lambda: "postgresql://app@localhost/tortoise")
+    # ⛔ The RUNG predicate, not the write-side arming: a box that writes the record
+    # while its readers still read the graph must export what its readers see.
+    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
+    monkeypatch.setattr(
+        "tortoise.event_record.require_record_coverage", lambda *a, **k: None
+    )
     monkeypatch.setattr("tortoise.event_record.open_record_for_read", lambda: _PgLikeConn(conn))
     monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
 
@@ -1039,10 +1044,7 @@ def test_hosted_portable_export_refuses_when_the_record_tenant_is_unresolvable(
     shape the sibling reader in the same module refuses (#13094, review P2).
     """
     tc, _fake, _db_path, _audit = hosted_export_client
-    monkeypatch.setattr(
-        "tortoise.record_writer.record_dsn",
-        lambda: "postgresql://app@localhost/tortoise",
-    )
+    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
     monkeypatch.setattr(
         ha_mod, "_resolve_default_record_graph_id_sync", lambda _org: None
     )
@@ -1129,8 +1131,11 @@ def test_hosted_portable_export_resolves_the_tenant_without_a_supabase_control_p
     )
     conn.commit()
 
+    # The RECORD-READING rung is what makes this the System of Record (not the
+    # write-side `record_dsn`), and the coverage gate is the sibling reader's own.
+    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
     monkeypatch.setattr(
-        "tortoise.record_writer.record_dsn", lambda: "postgresql://app@localhost/tortoise"
+        "tortoise.event_record.require_record_coverage", lambda *a, **k: None
     )
     # The Supabase-only resolution finds nothing (the shape that used to 500) …
     monkeypatch.setattr(ha_mod, "_resolve_default_record_graph_id_sync", lambda _org: None)
@@ -1176,3 +1181,68 @@ def test_hosted_filtered_export_still_reports_a_truncated_event_feed(
     assert summary["events_total"] == unfiltered["events_total"]
     assert summary["events_total"] > 1, summary
     assert summary.get("events_truncated") is True, summary
+
+
+def _record_rung(monkeypatch, *, tenant, coverage=None):
+    """Put the process on the RECORD-READING rung with a stubbed tenant/gate."""
+    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
+    monkeypatch.setattr(
+        "tortoise.event_record.resolve_tenant_for_proj", lambda _proj: tenant
+    )
+    monkeypatch.setattr(
+        "tortoise.event_record.require_record_coverage", coverage or (lambda *a, **k: None)
+    )
+
+
+def test_hosted_portable_export_refuses_an_uncovered_graph(
+    hosted_export_client, monkeypatch
+):
+    """A record that does not cover the graph must refuse, not emit an empty artifact.
+
+    An empty-but-well-formed document that certifies itself as `postgres_record` is
+    indistinguishable from a genuinely empty graph — the same "REFUSED, NOT EMPTIED"
+    shape the sibling event-feed reader binds (#13094 / #15857, review P1).
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    from tortoise.event_store import RecordCoverageRefused
+
+    def _refuse(*_a, **_k):
+        raise RecordCoverageRefused("the record does not cover g-custom-2")
+
+    _record_rung(monkeypatch, tenant=(ORG_ID, "g-custom-2"), coverage=_refuse)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=jsonld")
+    assert r.status_code == 500, r.text
+    assert "@graph" not in r.text
+
+
+def test_hosted_portable_export_refuses_a_tenant_that_is_not_the_authenticated_org(
+    hosted_export_client, monkeypatch
+):
+    """The resolved tenant may be the process-AMBIENT pair; it must match the org."""
+    tc, _fake, _db_path, _audit = hosted_export_client
+    _record_rung(monkeypatch, tenant=("some-other-org", "g-custom-2"))
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=jsonld")
+    assert r.status_code == 500, r.text
+    assert "@graph" not in r.text
+
+
+def test_cli_export_refuses_a_half_specified_record_target(tmp_path, capsys, monkeypatch):
+    """`--org-id` alone must not silently export the LOCAL graph instead."""
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    db_path = str(tmp_path / "half.db")
+    sdk = TortoiseSDK(db_path=db_path)
+    try:
+        sdk._create_point("statement", "local knowledge")
+    finally:
+        sdk.close()
+    out = tmp_path / "half.jsonld"
+    rc = cli_main([
+        "export", "--db", db_path, "--format", "jsonld",
+        "--org-id", ORG_ID, "--output", str(out),
+    ])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "--graph-id" in err
+    assert not out.exists()
