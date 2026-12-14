@@ -15862,6 +15862,18 @@ def _cmd_export(args) -> int:
 
     org_id = getattr(args, "org_id", None)
     graph_id = getattr(args, "graph_id", None)
+    if bool(org_id) != bool(graph_id):
+        # ⛔ EITHER BOTH OR NEITHER (review P2): `use_record` was an AND, so a
+        # half-specified record export silently fell through to the LOCAL graph and
+        # reported `source_surface: embedded` — the silent-wrong-source shape this
+        # feature refuses everywhere else.
+        missing = "--graph-id" if org_id else "--org-id"
+        print(
+            f"Error: --org-id and --graph-id select the Postgres record together; "
+            f"{missing} is missing (omit both to export the local graph)",
+            file=sys.stderr,
+        )
+        return 1
     use_record = bool(org_id and graph_id)
 
     proj = None

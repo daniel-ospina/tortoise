@@ -34,6 +34,7 @@ import json
 import os
 import secrets
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -303,6 +304,13 @@ def write_secure_bytes(path: Path | str, data: bytes) -> None:
     target = os.fspath(path)
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
+        # ⛔ `fchmod` BEFORE the first byte (review P2): the mode passed to
+        # `os.open` applies only on CREATION, so re-writing a pre-existing `0o644`
+        # path left the plaintext graph world-readable for the whole write and only
+        # `os.chmod`-ed it afterwards. The post-close chmod below stays: it is the
+        # read-back the tests assert and the fallback for an `fchmod` refusal.
+        with suppress(OSError):
+            os.fchmod(fd, 0o600)
         view = memoryview(data)
         total = 0
         while total < len(view):

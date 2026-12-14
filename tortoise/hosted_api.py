@@ -40051,15 +40051,19 @@ def _export_portable_payload_sync(
     sdk = None
     try:
         if _event_record.reads_from_record():
-            proj_for_pack = None
+            # ⛔ ONE PROJECTION FOR THE WHOLE RECORD RUNG. `pack_config` is read from
+            # the projection (the SOR holds no pack-install rows), so building it
+            # only on the tenant-RESOLUTION branch made the same request emit or
+            # drop the pack ontology depending on which branch supplied the graph id
+            # (review P2).
+            sdk = _make_sdk(graph_name=graph_name)
+            proj_for_pack = sdk._get_proj()
             if not record_graph_id:
-                sdk = _make_sdk(graph_name=graph_name)
-                proj = sdk._get_proj()
                 try:
-                    tenant = _event_record.resolve_tenant_for_proj(proj)
+                    tenant = _event_record.resolve_tenant_for_proj(proj_for_pack)
                     if tenant is None and org_id:
                         _bind_default_graph_record_tenant(sdk, org_id)
-                        tenant = _event_record.resolve_tenant_for_proj(proj)
+                        tenant = _event_record.resolve_tenant_for_proj(proj_for_pack)
                 except Exception as exc:
                     _raise_503_if_cp_outage(exc)
                     raise
@@ -40072,10 +40076,22 @@ def _export_portable_payload_sync(
                         "would ship a document that claims to be the System-of-Record "
                         "snapshot (#15704)"
                     )
-                org_id, record_graph_id = tenant
-                # The projection is already open and its tenant is bound, so it can
-                # also answer `pack_config` — the SOR holds no pack-install rows.
-                proj_for_pack = sdk._get_proj()
+                tenant_org, tenant_graph = tenant
+            else:
+                tenant_org, tenant_graph = org_id, record_graph_id
+            if tenant_org != org_id:
+                # ⛔ CROSS-TENANT REFUSAL (review P2). The resolved tenant can be the
+                # process-AMBIENT `TORTOISE_RECORD_ORG_ID` pair; on a box that set it
+                # and also serves a second org that is a WRONG tenant which fails
+                # silently, and the export would carry org X's rows under org A's
+                # body and audit row.
+                raise RuntimeError(
+                    "the resolved record tenant "
+                    f"({tenant_org!r}, {tenant_graph!r}) is NOT the authenticated "
+                    f"org {org_id!r} — refusing to export another tenant's graph "
+                    "(#15704)"
+                )
+            org_id, record_graph_id = tenant_org, tenant_graph
             from tortoise.event_record import open_record_for_read
 
             conn = open_record_for_read()

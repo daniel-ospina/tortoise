@@ -1618,3 +1618,58 @@ def test_hosted_filtered_export_still_reports_a_truncated_event_feed(
     assert summary["events_total"] == unfiltered["events_total"]
     assert summary["events_total"] > 1, summary
     assert summary.get("events_truncated") is True, summary
+
+
+def test_hosted_portable_export_refuses_a_tenant_that_is_not_the_authenticated_org(
+    hosted_export_client, monkeypatch
+):
+    """The resolved tenant may be the process-AMBIENT pair; it must match the org.
+
+    `resolve_tenant_for_proj` falls back to `record_tenant()` — the process-global
+    `TORTOISE_RECORD_ORG_ID`/`_GRAPH_ID` — which on a box serving two orgs is a
+    WRONG tenant that fails silently: the export would carry org X's rows under
+    org A's body and audit row (review P2).
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    conn = _init_record_sqlite()
+    conn.execute("INSERT INTO node_identity VALUES ('other-org', 'g-custom-2', 'Point', 'pt-x')")
+    conn.execute(
+        "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
+        "VALUES ('other-org', 'g-custom-2', 'pt-x', 'pt-x', 'another org row', 'statement', 'live', 'graph')"
+    )
+    conn.commit()
+
+    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
+    monkeypatch.setattr(
+        "tortoise.event_record.resolve_tenant_for_proj",
+        lambda _proj: ("other-org", "g-custom-2"),
+    )
+    monkeypatch.setattr(
+        "tortoise.event_record.open_record_for_read", lambda: _PgLikeConn(conn)
+    )
+    monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r.status_code == 500, r.text
+    assert "another org row" not in r.text
+
+
+def test_cli_export_refuses_a_half_specified_record_target(tmp_path, capsys, monkeypatch):
+    """`--org-id` alone must not silently export the LOCAL graph instead."""
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    db_path = str(tmp_path / "half.db")
+    sdk = TortoiseSDK(db_path=db_path)
+    try:
+        sdk._create_point("statement", "local knowledge")
+    finally:
+        sdk.close()
+    out = tmp_path / "half.jsonld"
+    rc = cli_main([
+        "export", "--db", db_path, "--format", "jsonld",
+        "--org-id", ORG_ID, "--output", str(out),
+    ])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "--graph-id" in err
+    assert not out.exists()
