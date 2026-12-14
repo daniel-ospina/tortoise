@@ -1564,9 +1564,13 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
     # `_searchText`); and the portable document carries no events at all, which the
     # tortoise body does. Measured on the same node with a credential in
     # `_searchText`: portable 0, tortoise 1. This fixture happens to produce the same
-    # number on both (no `_searchText`, no events), so the equality would pass — and
-    # would then red on the first event-bearing or FalkorDB-derived fixture. What is
-    # owed here is that each arm's header is its OWN digit-shaped measurement.
+    # number on both — it seeds no `_searchText`, and its one `PointAdded` event
+    # carries no credential (it is dropped from the portable document all the same:
+    # measured, `"PointAdded"` is absent from the JSON-LD body) — so the equality would
+    # pass. It would red on a fixture whose EVENT or dropped internal prop carries a
+    # credential, which is the discriminator: credential-bearing content in a population
+    # only one arm ships. What is owed here is that each arm's header is its OWN
+    # digit-shaped measurement.
     for r_portable in (r_jld, r_graph):
         assert r_portable.headers.get(count_header, "").isdigit(), dict(
             r_portable.headers
