@@ -33,6 +33,8 @@ Each test below is a falsifier for one claim the check makes:
 | `test_a_group_closer_inside_a_BODY_does_not_end_that_body` | a `}`'s owner decides what it closes | a group's closer inside a function or control-flow body spends the BODY's depth, so its later siblings read as top level and are credited |
 | `test_a_redefined_stage_name_resolves_to_the_MOST_RECENT_stage` | the image channel's stage model agrees with Docker | a repeated `AS <name>` is resolved to the FIRST definition, so a dead stage's `ENV` grades the image |
 | `test_a_trailing_guard_operator_is_consumed_by_the_next_statement` | a guard applies to the next statement, not the rest of the file | `carried` leaks past the statement it guards, or stops guarding across a blank line |
+| `test_a_block_keyword_right_after_a_group_brace_is_not_invisible` | a GROUP's `{`…`}` body runs in the current shell, but the block it opens still counts | the block keyword behind a group brace is invisible, so its closer spends a level nobody opened |
+| `test_a_block_keyword_right_after_a_FUNCTION_BODY_brace_is_not_invisible` | a `{` that survives the prefix strip is still not a statement start | a block opened on a header/`{` line (`arm() { case …`, `f(){case`) never opens, so its closer spends the FUNCTION BODY's level and a never-called helper's exports are credited |
 | `test_a_case_ARM_PATTERN_is_neither_a_closer_nor_an_opener` | a `case` PATTERN's words are DATA | a pattern spelled `done|stop)`/`if|while)`/`esac|stop)` is read as that keyword, so a never-running arm's exports are credited (or a phantom block is opened) |
 | `test_a_case_dispatch_does_not_refuse_the_top_level_exports_below_it` | …and the `case`'s own level is still closed | masking the pattern stops `esac` from closing the `case`, so every later top-level `=1` is refused |
 | `test_a_value_made_of_SEVERAL_expansions_states_nothing` | a value is literal only where literal TEXT survives | `"${VA}${VB}"`, `` "`id -u`" `` or an unparseable `${…}` is credited although the process resolves it EMPTY |
@@ -2714,6 +2716,98 @@ def test_a_block_keyword_right_after_a_group_brace_is_not_invisible():
         "mkdir -p {if,while}\nexport TORTOISE_VALUE_GATE=1\n" + 'exec "$@"\n'
     )
     assert expansion == {"TORTOISE_VALUE_GATE": "1"}, expansion
+
+
+def test_a_block_keyword_right_after_a_FUNCTION_BODY_brace_is_not_invisible():
+    """``#12997`` (measured, both directions) — the PREFIX STRIP does not reach a body brace.
+
+    `test_a_block_keyword_right_after_a_group_brace_is_not_invisible` fixed the GROUP spelling by
+    scanning the openers on the prefix-stripped view — and that fix cannot reach the shape where a
+    FUNCTION HEADER precedes the brace, because nothing strips `arm() { `. So `arm() { case …`
+    never opened the `case` while its `esac` WAS counted by `_SHELL_CLOSERS`: the closer spent the
+    body's own level (`opened_fn`), `depth` returned to 0, and every statement after the block —
+    still inside a helper nobody calls — was credited `STATED`. Measured on `main` at `b320c8b7da`:
+    gate `ok … =1 =1`, exit 0, while `env -i … bash entrypoint.sh /usr/bin/env` printed NO
+    `TORTOISE_*` at all. That is the fail-OPEN the module docstring says it refuses.
+
+    ``f(){case`` (no space) and `arm() { { case …`` are the same root: the first is not even a
+    GROUP opener (it is followed by a letter), the second hides the keyword behind a second brace.
+
+    The honest mirror is asserted too, because the fix must not over-refuse: a helper that DOES
+    open a block and IS called, with its switches stated at top level, must stay credited —
+    measured on the same box, bash arms both. ⛔ ``if true; then { case … }; export …; fi`` is NOT
+    in either list on purpose: it is refused by the BRANCH rule (measured — deleting the `case`
+    from it changes nothing), which is a different, deliberate model (`a branch is not the shipped
+    configuration stating a value`) and must not be relaxed to make this test read as symmetric.
+    """
+    for block in (
+        'case "${1:-}" in a) : ;; esac',
+        "if false; then :; fi",
+        "while false; do :; done",
+        "until false; do break; done",
+        "for x in a; do :; done",
+        "select x in a; do :; done",
+    ):
+        script = (
+            "#!/bin/bash\n"
+            f"arm() {{ {block}; export TORTOISE_VALUE_GATE=1; export TORTOISE_EMBED_GATE=1; }}\n"
+            'exec "$@"\n'
+        )
+        stated, ambiguous = gate._shell_assignments(script)
+        assert stated == {}, f"`arm` is never called, so neither export reaches the process: {block}"
+        assert {"TORTOISE_VALUE_GATE", "TORTOISE_EMBED_GATE"} <= ambiguous, (block, ambiguous)
+
+    for label, body in (
+        (
+            "no space between the body brace and the keyword",
+            'arm(){case "$1" in a) : ;; esac;export TORTOISE_VALUE_GATE=1; '
+            "export TORTOISE_EMBED_GATE=1;}",
+        ),
+        (
+            "a GROUP brace inside the never-called body",
+            'arm() { { case "$1" in a) : ;; esac; }; export TORTOISE_VALUE_GATE=1; '
+            "export TORTOISE_EMBED_GATE=1; }",
+        ),
+    ):
+        statement = f"#!/bin/bash\n{body}\n" + 'exec "$@"\n'
+        stated, ambiguous = gate._shell_assignments(statement)
+        assert stated == {}, f"{label}: the body never runs, so nothing is credited: {stated}"
+        assert {"TORTOISE_VALUE_GATE", "TORTOISE_EMBED_GATE"} <= ambiguous, (label, ambiguous)
+
+    honest = (
+        "#!/bin/bash\n"
+        'arm() { case "${1:-}" in\n'
+        "  start) echo go ;;\n"
+        "esac\n"
+        "  echo armed\n"
+        "}\n"
+        "arm\n"
+        "export TORTOISE_VALUE_GATE=1\n"
+        "export TORTOISE_EMBED_GATE=1\n"
+        'exec "$@"\n'
+    )
+    stated, ambiguous = gate._shell_assignments(honest)
+    assert stated == {"TORTOISE_VALUE_GATE": "1", "TORTOISE_EMBED_GATE": "1"}, (
+        f"the body's block closes before the top-level exports; an honest file must stay: {stated}"
+    )
+    assert ambiguous == set(), ambiguous
+
+    # ⛔ …and the OVER-BLOCK mirror of the same count. With the opener invisible the closer spent
+    # the BODY's level, so the helper read as TOP LEVEL and its own `unset` RETRACTED a top-level
+    # `=1` — a false refusal whose message blamed the value. The helper is never called, so the
+    # process really does receive both switches (`env -i … bash` on this script prints both).
+    retraction = (
+        "#!/bin/bash\n"
+        "export TORTOISE_VALUE_GATE=1\n"
+        "export TORTOISE_EMBED_GATE=1\n"
+        'arm() { case "${1:-}" in a) : ;; esac; unset TORTOISE_VALUE_GATE; }\n'
+        'exec "$@"\n'
+    )
+    stated, ambiguous = gate._shell_assignments(retraction)
+    assert stated == {"TORTOISE_VALUE_GATE": "1", "TORTOISE_EMBED_GATE": "1"}, (
+        f"a never-called helper's `unset` must not retract a top-level export: {stated}"
+    )
+    assert ambiguous == set(), ambiguous
 
 
 def test_a_dockerfile_comment_ending_in_backslash_does_not_swallow_the_next_line():

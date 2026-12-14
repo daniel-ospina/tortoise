@@ -2857,6 +2857,25 @@ def test_skos_sdk_journal_keeps_inferred_types_revisable_by_legacy_writers(
                             "WHERE org_id=%s AND graph_id=%s ORDER BY seq", tenant)
                 events = [dict(payload, type=kind, ts=ts.isoformat()) for kind, payload, ts in cur.fetchall()]
 
+        # A full native export must preserve the distinction on the next edit,
+        # even when the old writer changed the raw kind after the SDK write.
+        from tortoise.export import export_snapshot_from_record, serialize_export
+        from tortoise.hosted_backup import restore_graph
+
+        dump, _ = serialize_export(export_snapshot_from_record(app, org, graph), redact=False)
+    with contextlib.closing(FalkorProjection(str(path.parent / "restored.db"))) as restored:
+        restore_graph(restored.g, json.loads(dump))
+        for key in (point, pinned):
+            restored.apply({"type": "PointRevised", "id": key, "pointKind": "decision"})
+        restored.apply({"type": "EntityMutated", "op": "revise", "label": "Source", "id": repeat,
+                        "state": {"sourceKind": "github_issue", "documentKind": "decisionDoc"}})
+        assert [r[:4] for r in graph_types(restored) if r[0] in (point, pinned, repeat)] == sorted([
+            [point, "HAS_KIND", resolve("decision", table="point"), resolve("decision", table="point")],
+            [pinned, "HAS_KIND", goal, goal],
+            [repeat, "HAS_KIND", document, document],
+            [repeat, "HAS_GENRE", brief, brief],
+        ])
+
 
 def test_skos_upgrade_keeps_record_access_and_retries_without_reclassifying_live_rows(tenant):
     """#16191 — probe real file transaction boundaries on an isolated pre-SKOS record."""

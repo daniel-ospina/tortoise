@@ -244,6 +244,31 @@ from .stored_form import STORED_VECTOR_PROPS, VERBATIM_MARKER, is_verbatim
 #: record row read would raise on the first row after the migration applied.
 _GENERATED_COLUMNS = _rp.GENERATED_COLUMNS
 
+# #16197: a running reader can see the expanded rows before its packaged
+# placement table knows these IDs. Only Source has a genre, so every entry below
+# is scoped to the table that OWNS it — a column these tables do not have must
+# keep falling through to the loud raise, not be swallowed by a global allow.
+_SKOS_KIND_TABLES = frozenset({"point", "subject", "object", "event", "source"})
+#: The type IDs the rollout adds, per owning table, with the canonical property
+#: each is projected under (the names `20261214022242_record_skos_columns.sql`
+#: adds: `kind_concept_id` on the five entities, `genre_concept_id` on Source).
+_SKOS_TYPE_COLUMNS: Mapping[str, dict[str, str]] = {
+    **{table: {"kind_concept_id": "kindConceptId"} for table in _SKOS_KIND_TABLES},
+    "source": {"kind_concept_id": "kindConceptId",
+               "genre_concept_id": "genreConceptId"},
+}
+# Both #16191 schemas can reach a reader that selects full rows. The original
+# backfill snapshots the old values. The mixed-writer upgrade keeps inference
+# flags through the application handoff. Neither belongs on a graph node.
+_KIND_PROVENANCE = frozenset({"_skos_old_kind", "_skos_kind_auto"})
+_SKOS_PROVENANCE: Mapping[str, frozenset[str]] = {
+    **{table: _KIND_PROVENANCE for table in _SKOS_KIND_TABLES},
+    "source": _KIND_PROVENANCE | {"_skos_old_genre", "_skos_genre_auto"},
+}
+# Older writers may retain the journal-only inference hint in open properties.
+# Unlike the provenance columns it has no owning table.
+SKOS_PRIVATE_PROPS = frozenset({"_skos_inferred"}).union(*_SKOS_PROVENANCE.values())
+
 _logger = logging.getLogger(__name__)
 #: The same object under its public name, so a caller outside this module reads
 #: the ONE declaration rather than a copy (`tests/test_cache_projection.py`'s
@@ -2701,30 +2726,50 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
                     skip: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Project a record row's columns + `props` tail into graph properties.
 
-    FIVE destinations, and no sixth. The first three were the contract before
-    §9.1/D1; the fourth is #10853's declared NARROWING and the fifth is
-    #10394's declared NON-PROJECTABILITY. Both of the last two are destinations
-    rather than absences ON PURPOSE — a name either one refuses must be nameable
-    here, or the next reader takes "no further destination" as proof that a
-    property cannot be lost on this door:
+    SEVEN destinations, and no eighth. The first three were the contract before
+    §9.1/D1; the fourth is #10853's declared NARROWING, the fifth is #10394's
+    declared NON-PROJECTABILITY, and the sixth and seventh are #16197's
+    upgrade-window pair. Every one of the last four is a destination rather than
+    an absence ON PURPOSE — a name any of them refuses must be nameable here, or
+    the next reader takes "no further destination" as proof that a property
+    cannot be lost on this door:
 
     * a column the placement table spells → that property, under its name —
       **unless** the row is an EPISODIC Source and the column is in
       :data:`_EPISODIC_SOURCE_PROSE_COLUMNS`, which is the fourth destination
       below (`episodic_source_declined_properties()` is its declared set);
+    * a column the PACKAGED placement table PREDATES but the database already
+      serves — the SKOS type IDs of #16197 (sixth destination) → its canonical
+      property, from :data:`_SKOS_TYPE_COLUMNS`. This is a NARROWING and not a
+      widening: the mapping is declared per OWNING table, so a type ID on a
+      table that has no such column still reaches the raise below;
     * a column the schema REFUSES (the EP carve-out, the projection caches) →
       dropped, by name — never stored as authority (S3's contract clause);
+    * a MIGRATION-ONLY or MIXED-WRITER SKOS provenance column of #16197 (seventh
+      destination) → dropped, by name and per OWNING table, from
+      :data:`_SKOS_PROVENANCE`: `_skos_old_kind` / `_skos_old_genre` are the
+      backfill's snapshots and `_skos_kind_auto` / `_skos_genre_auto` are the
+      inference flags the mixed-version writer hands off. Postgres owns all four,
+      none may reach a node, and a table that does not OWN one still reaches the
+      raise below — which is why the column door reads `_SKOS_PROVENANCE`
+      (per-table) while only the open-set tail reads :data:`SKOS_PRIVATE_PROPS`
+      (the union, because a tail key has no owning table; `_skos_inferred` is
+      there with no column at all). `SKOS_PRIVATE_PROPS` is also subtracted from
+      the GENERATED branch below, so a globally listed writer flag cannot
+      authorise a wrong-table column by joining that set;
     * a column `CACHE_FORBIDDEN_COLUMNS` names → dropped, by name, and for the
       OPPOSITE reason to the line above: it IS authority in the record and the
       cache is the one place it must not land (§9.1/D1, `#10394` door 2);
     * the `props` tail → the open-set surface, unmapped. ⚠️ It is not written
       "verbatim" any more, and the order matters: the tail is seeded **first**
       and a column value **overwrites** it (the row-ordering collision resolved
-      once — see the seed comment below). TWO name sets are filtered out of that
-      seed: for an EPISODIC Source the declined names, in both spellings, and
-      the not-projectable set in every spelling the placement table declares
-      (#10394 — the tail is an open set keyed by GRAPH names, so a column-name
-      deny alone would leave the back door open);
+      once — see the seed comment below). `tail_denied` filters that seed: the
+      not-projectable set in every spelling the placement table declares (#10394
+      — the tail is an open set keyed by GRAPH names, so a column-name deny alone
+      would leave the back door open), :data:`SKOS_PRIVATE_PROPS` (label-
+      independent for the reason above), and the caller's own `skip`. An EPISODIC
+      Source's declined names are popped immediately after the seed, before the
+      column loop, so they too never reach the node;
     * an EPISODIC Source's §9.1/D1 turn prose (`summary`, `_search_text` /
       `_searchText`) → **declined**, whatever build wrote the row, from the
       column door AND from the tail door;
@@ -2846,7 +2891,7 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
         # would let a forbidden AMBIGUOUS column walk through the tail while the
         # column door stayed shut — a deny that stops denying without reddening.
         # Both spellings, derived from the same table the column door reads.
-        tail_denied = forbidden | {
+        tail_denied = forbidden | SKOS_PRIVATE_PROPS | skip | {
             spelled for column in forbidden
             for spelled in placement_spellings().get(table, {}).get(column, ())
         }
@@ -2924,7 +2969,20 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
         if column in placed:
             # A placed column the schema does NOT authorise: DERIVED/VOLATILE.
             continue
-        if column in _GENERATED_COLUMNS:
+        skos_type = _SKOS_TYPE_COLUMNS.get(table, {})
+        if column in skos_type:
+            # #16197 — a type ID this reader's packaged placement table predates.
+            # Project it under its canonical name so normal read/rebuild works.
+            if value is not None:
+                out[skos_type[column]] = _scalar(value)
+            continue
+        if column in _SKOS_PROVENANCE.get(table, frozenset()):
+            # Postgres owns the type provenance.
+            continue
+        # The mixed-version writer also lists both flags as generated to
+        # prevent caller bindings. That global list cannot authorize them
+        # on another table after the scoped check above.
+        if column in _GENERATED_COLUMNS and column not in SKOS_PRIVATE_PROPS:
             # #11642 — a GENERATED column is DERIVED, and Postgres owns it.
             # `public.point/source/event.embedding_vec` is
             # `GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED`,
@@ -3048,11 +3106,21 @@ def relation_from_row(row: Mapping[str, Any]) -> RecordRelation:
         idx = int(idx_raw)
     except (TypeError, ValueError) as e:
         raise UnprojectableRecord(f"relation: idx {idx_raw!r} is not an int") from e
-    props = _props_from_row(
-        RELATION_TABLE, row,
-        skip=frozenset({"rel_type", "src_label", "src_key", "tgt_label",
-                        "tgt_key", "idx"}),
-    )
+    props, dropped = relation_properties_from_row(row)
+    return RecordRelation(rel_type=rel_type, src_label=src_label, src_key=src_key,
+                          tgt_label=tgt_label, tgt_key=tgt_key, idx=idx,
+                          props=props, dropped_vectors=dropped)
+
+
+def relation_properties_from_row(
+    row: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Map edge attributes and vector drops independently of endpoint labels.
+
+    The endpoint coordinates are bookkeeping. The index is also part of the
+    MERGE key, so neither the column nor a legacy JSON copy may enter SET.
+    """
+    props = _props_from_row(RELATION_TABLE, row, skip=frozenset({"idx"}))
     # ⛔ `#12015`: an edge carries the row's open-set tail VERBATIM, and
     # `chk_relation_props_no_derived` refuses only the four EP names — so
     # `embedding` is a legal key here and would land a vector on a RELATIONSHIP,
@@ -3067,16 +3135,14 @@ def relation_from_row(row: Mapping[str, Any]) -> RecordRelation:
     for prop in sorted(relation_vector_declined_properties()):
         if props.pop(prop, None) is None:
             continue
-        dropped[prop] = _relation_vector_reason(rel_type)
+        dropped[prop] = _relation_vector_reason(row["rel_type"])
     if dropped:
         # ⛔ `#12015` review: the marker ASSERTED a storage form for a value the same
         # statement withheld — the exact bug `node_statement`'s ``and not dropped``
         # clause exists to prevent (`#11747`), one object over. A relation row's tail
         # is an open set, so both keys can arrive together.
         props.pop(VERBATIM_MARKER, None)
-    return RecordRelation(rel_type=rel_type, src_label=src_label, src_key=src_key,
-                          tgt_label=tgt_label, tgt_key=tgt_key, idx=idx,
-                          props=props, dropped_vectors=dropped)
+    return props, dropped
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -3892,6 +3958,15 @@ def apply_event_stream_folds(
     return tuple(out)
 
 
+def _explicit_type_pins(row: Mapping[str, Any]) -> dict[str, str]:
+    """Only an explicit assignment must survive a later raw kind change."""
+    return {
+        axis: row[f"{axis}_concept_id"]
+        for axis in ("kind", "genre")
+        if row.get(f"_skos_{axis}_auto") is False and row.get(f"{axis}_concept_id")
+    }
+
+
 def read_record_view(conn: Any, *, org_id: str, graph_id: str,
                      labels: Iterable[str] = tuple(NODE_TABLES)) -> RecordView:
     """Read the record's node and relation state for ONE scope.
@@ -3955,9 +4030,8 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
                          (org_id, graph_id)):
             node = node_from_row(label, row)
             nodes.append(node)
-            for axis in ("kind", "genre"):
-                if row.get(f"_skos_{axis}_auto") is False and row.get(f"{axis}_concept_id"):
-                    pins.setdefault((label, node.key), {})[axis] = row[f"{axis}_concept_id"]
+            if assignments := _explicit_type_pins(row):
+                pins[(label, node.key)] = assignments
     # …and its EDGES go with it (#10017 R2 review): a CONTAINS edge to a
     # `record_only` turn is planned against a node this view deliberately does
     # not project, so `rebuild_from_record` records it in
@@ -4044,8 +4118,10 @@ def _read_skos_view_with_cursor(
         "ORDER BY rel_type, src_key, tgt_key",
         (org_id, graph_id, org_id, graph_id),
     )
+    # Concept endpoints need their own fold, but the rows still obey the
+    # public.relation column contract. Reject unknown columns at read time.
     relations = tuple(
-        r for r in raw_relations
+        {**r, "props": relation_properties_from_row(r)[0]} for r in raw_relations
         if r.get("src_label") == "Concept" or r.get("tgt_label") == "Concept"
     )
     return {"schemes": schemes, "concepts": concepts, "relations": relations}
@@ -4102,7 +4178,11 @@ def node_statement(node: RecordNode) -> Statement:
     on :attr:`Statement.dropped_vectors`, never performed silently.
     """
     key_prop = KEY_PROPERTY[node.label]
-    props = dict(node.props)
+    # MERGE owns the key. A direct view can carry a stale copy in its
+    # property map, which would leave subsequent edge matches without a node.
+    props = {k: v for k, v in node.props.items() if k not in SKOS_PRIVATE_PROPS}
+    if key_prop in props:
+        props[key_prop] = node.key
     verbatim = is_verbatim(props)
     props.pop(VERBATIM_MARKER, None)
     cypher = f"MERGE (n:{node.label} {{{key_prop}:$key}}) SET n += $props"
@@ -4173,7 +4253,9 @@ def relation_statement(rel: RecordRelation) -> Statement:
         ) from e
     src_kp = KEY_PROPERTY[rel.src_label]
     tgt_kp = KEY_PROPERTY[rel.tgt_label]
-    props = dict(rel.props)
+    # Direct RecordView inputs bypass the row mapper. The MERGE index
+    # belongs to the relationship identity and must survive SET unchanged.
+    props = {k: v for k, v in rel.props.items() if k != "idx" and k not in SKOS_PRIVATE_PROPS}
     dropped: dict[str, str] = dict(rel.dropped_vectors)
     for prop in sorted(relation_vector_declined_properties()):
         if props.pop(prop, None) is None:

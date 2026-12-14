@@ -4541,6 +4541,9 @@ even when green, so the bound being approached is visible before it is crossed.
 
 ## 9. Restore a lost cache graph from the record (#9556 / R8)
 
+If the graph is already refilled but still marked `partial`, use
+[§9a](#9a-verify-node-residency-after-a-full-refill). Keep the existing graph.
+
 **When to run this.** The FalkorDB (hot) graph for an org is gone, corrupt, or
 wrong, and the **Postgres record is intact** — the record is the truth store and
 the graph is the derived cache (§2.0 of `STORAGE-ARCHITECTURE.md`: *"data goes
@@ -4760,11 +4763,57 @@ not put them in this section, where they would rot.
 - **It does not serve reads** — that is #7970. It does not reconcile
   (`record-reconcile`) and it does not write the record (`record_writer`).
   ⚠️ **§9.4's verbatim fetch is its own verb, `record-text` (#9555 / R7)** — see
-  the section immediately below. This one restores the CACHE; that one serves the
+  §9b below. This one restores the CACHE; that one serves the
   RECORD's text, and neither reads the other's store.
 - **It is not a backup of the record.** Restoring the *record* itself is the
   backup/restore posture in #9557; this verb restores the **cache** from an
   already-restored record.
+
+## 9a. Verify node residency after a full refill
+
+Use this offline procedure after repairing an **existing** graph (#16070).
+Changing eviction flags or running `rebuild_all` preserves a partial declaration.
+Ordinary `record-reconcile` can exclude cold keys, so a clean result alone
+cannot prove a full refill. Recovery checks **all graph-tier node keys and
+placed values** for the scope, including cold keys. It changes only the
+residency marker. It neither checks relations nor repairs data. Never use
+the destructive `record-restore` on a production graph.
+
+1. Stop and drain **all** writers to the record and cache, including workers,
+   rebuilds and evictors. Prevent graph drops and remapping through verification.
+   `--writers-stopped` is your confirmation. The command takes no maintenance lock.
+2. Use a trusted environment with the Supabase control plane enabled,
+   `SUPABASE_URL` and its service key configured, and read access to the
+   active graph rows. The confirmed namespace must have exactly one active
+   owner, matching the supplied org and graph before and after the scan.
+   Registry mode cannot verify a namespace.
+3. Export `TORTOISE_RECORD_DSN` with the app role's connection string (§9).
+   Verify that `FALKORDB_URI` points to the correct instance (`docker://…`).
+   For the target `ORG_ID` and `GRAPH_ID`, copy `NAME` from the control plane's
+   `public.graphs.namespace`. Both flags must match this exact name.
+
+```bash
+python -m tortoise record-reconcile --db "$FALKORDB_URI" \
+    --org "$ORG_ID" --graph "$GRAPH_ID" --cache-graph "$NAME" \
+    --confirm-complete "$NAME" --writers-stopped --json
+```
+
+Recovery reads nodes in ID order and checks each label against its total
+count. A short page alone does not prove that the scan finished. If a label
+times out, keep writers stopped and rerun with a larger `--timeout-ms`.
+
+Add `--journal "$JOURNAL"` to check the tenant's journal for lag. Omitting
+it leaves lag unmeasured. Check the exit code and JSON before resuming writes.
+
+| Exit | What to do |
+|---|---|
+| `0` | Confirm a nonempty match and read `residency_recovery`. `completed` means the command changed the partial marker to complete and verified it by reading it back. `already-complete` and `undeclared` mean no write was needed. In the latter case the graph still has no marker. |
+| `3` | Fix the reported divergence or journal lag separately, then repeat the offline check. The marker was not changed. |
+| `2` | Recovery was refused or inconclusive. Check the namespace, graph, record scope, access and marker. An empty comparison or a malformed, duplicate or changed marker cannot authorize recovery. |
+
+After an interruption, timeout or failed readback, **the write may have landed**.
+Keep writers stopped, resolve the cause and rerun the same command. If the
+transition succeeded, expect `already-complete`. Never clear the marker by hand.
 
 ## 9b. Serve §9.4's VERBATIM source text from the record (#9555 / R7)
 
