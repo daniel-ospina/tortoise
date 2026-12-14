@@ -2773,7 +2773,7 @@ def test_skos_sdk_journal_keeps_inferred_types_revisable_by_legacy_writers(
         point = sdk._create_point("statement", "A revisable claim.")["id"]
         sdk._update_point(point, pointKind="goal", kind_concept_id=" ")
         pinned = sdk._create_point("goal", "An explicitly classified claim.")["id"]
-        sdk._update_entity(pinned, pointKind="goal", kindConceptId=goal, _skos_inferred=["kind"])
+        sdk._update_entity(pinned, pointKind="goal", kindConceptId=f" {goal} ", _skos_inferred=["kind"])
         sdk._update_point(pinned, pointKind="observation", kindConceptId=None)
         created = sdk._create_point("goal", "A claim with no subsequent SDK revision.")["id"]
         unassigned = sdk._create_point("statement", "A claim with no explicit ID.")["id"]
@@ -2785,13 +2785,13 @@ def test_skos_sdk_journal_keeps_inferred_types_revisable_by_legacy_writers(
         sdk._update_entity(source, sourceKind="github_issue", documentKind="decisionDoc",
                            kindConceptId=None, genreConceptId=" ")
         other = sdk.register_source("https://example.test/genre", "document", documentKind="brief")["id"]
-        sdk._update_entity(other, genreConceptId=brief)
+        sdk._update_entity(other, genreConceptId=f"\t{brief} ")
         sdk._update_entity(other, sourceKind="github_issue", documentKind="planDoc")
         url = "https://example.test/repeat"
         repeat = sdk.register_source(url, "document", documentKind="brief")["id"]
         for _ in range(2):
             sdk.register_source(url, "document", documentKind="brief",
-                                kindConceptId=document, genre_concept_id=brief)
+                                kindConceptId=f" {document} ", genre_concept_id=f" {brief} ")
         sdk._update_entity(repeat, sourceKind="github_issue", documentKind="decisionDoc")
         live = graph_types(sdk._get_proj())
 

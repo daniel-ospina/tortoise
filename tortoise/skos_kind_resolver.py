@@ -291,6 +291,8 @@ def _normalize_type_ids(props: dict, *, axes: tuple[str, ...] = ("kind", "genre"
             value = props.get(key)
             if value is None or (isinstance(value, str) and not value.strip()):
                 props.pop(key, None)
+            elif isinstance(value, str):
+                props[key] = value.strip()
         if alias in props:
             props.setdefault(canonical, props.pop(alias))
 
@@ -304,7 +306,7 @@ def explicit_type_ids(props: dict, inferred: object = None) -> dict[str, str]:
         for key in (f"{axis}ConceptId", f"{axis}_concept_id"):
             value = props.get(key)
             if isinstance(value, str) and value.strip():
-                pins[axis] = value
+                pins[axis] = value.strip()
                 break
     return pins
 

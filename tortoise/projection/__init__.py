@@ -14375,7 +14375,7 @@ class FalkorProjection(
                     where="FalkorProjection.apply")
             return _skip()
         if t in (
-            "PointAdded", "OperatorAdded", "ObjectRegistered", "SubjectAdded",
+            *_JOURNAL_POINT_MATERIALIZATION_TYPES, "ObjectRegistered", "SubjectAdded",
             "EventRecorded", "SourceCreated", "DocumentCreated",
             "EntityMutated", "EntityKindSet",
         ):
@@ -16057,16 +16057,20 @@ class FalkorProjection(
                 # Collect all JSONL events to find which IDs are already
                 # represented in the log.
                 log_point_ids: set[str] = set()
+                promoted_ids: set[str] = set()
                 for fname in sorted(os.listdir(log_dir)):
                     if fname.endswith('.jsonl'):
                         # #5612: salvage — a damaged line must not abort this
                         # pre-wipe probe over a graph that is still intact.
                         for ev in read_for_replay(EventLog(os.path.join(
                                 log_dir, fname))):
-                            if ev.get("type") in ("PointAdded", "OperatorAdded"):
+                            if ev.get("type") in _JOURNAL_POINT_MATERIALIZATION_TYPES:
                                 p = ev.get("point", {})
-                                if isinstance(p, dict) and p.get("id"):
-                                    log_point_ids.add(p["id"])
+                                if isinstance(p, dict) and _writable_id(p.get("id")):
+                                    if ev["type"] in ("PointAdded", "OperatorAdded"):
+                                        log_point_ids.add(p["id"])
+                                    else:
+                                        promoted_ids.add(p["id"])
                 # Generate synthetic events for graph-only points
                 for pid, props in existing_points.items():
                     if pid in log_point_ids:
@@ -16141,6 +16145,10 @@ class FalkorProjection(
                         "type": ev_type,
                         "point": clean,
                         "projection_version": 2,
+                        # A promotion can be the only journal snapshot.
+                        # Keep graph-only properties, but let the journal
+                        # establish whether the current ID was explicit.
+                        **({"_skos_inferred": ["kind"]} if pid in promoted_ids else {}),
                     })
         except Exception as e:
             # Graph may be corrupt — see the capture_failed gate below.
@@ -17151,9 +17159,16 @@ class FalkorProjection(
         # incarnation), not a bare upsert. #3860: keyed by (kind, id), so a
         # foreign-kind delete cannot advance the POINT annotator boundary.
         pending_deleted: set[tuple[str, str]] = set()
+        first_journal_point: dict[str, int] = {}
         for seq, ev in enumerate(events):
             ev = self._norm(ev)
             t = ev.get("type")
+            # A pre-wipe copy preserves properties but cannot establish that
+            # a Point already existed before its first journal snapshot.
+            if synthetic_events and event_source[seq] is not None and t in _JOURNAL_POINT_MATERIALIZATION_TYPES:
+                snapshot = ev.get("point")
+                if isinstance(snapshot, dict) and _writable_id(snapshot.get("id")):
+                    first_journal_point.setdefault(snapshot["id"], seq)
             # #3689 review P2: observe hard deletes in the same ordered scan
             # (EntityMutated delete is the #3299 record; PointsMerged deletes
             # every merge_id in pass-1b) so a following creation can be told
@@ -17678,10 +17693,16 @@ class FalkorProjection(
             # order alone cannot establish that for a cross-file revision.
             identity = ("Point", rid)
             src = event_source[seq]
-            first = first_materialized.get(identity)
-            if (seq < last_ann_drop_seq.get(identity, -1)
-                    or (first is not None and seq < first and event_source[first] == src)):
+            first = first_journal_point.get(rid, first_materialized.get(identity))
+            if first is not None and seq < first and event_source[first] == src:
                 return True, True
+            if seq < last_ann_drop_seq.get(identity, -1):
+                # A promotion can materialize a new Point *before* the
+                # next hoisted Add. Only its surviving lifetime can write.
+                creates, deletes = epistemic_existence.get(identity, ((), ()))
+                if (_hard_delete_suppresses(hard_delete_seqs, rid, "Point", seq)
+                        or _existence_state(creates, deletes, seq) != _EXISTENCE_EXISTS):
+                    return True, True
             if src is None:
                 return False, False
             key = (identity, src)
@@ -17690,6 +17711,28 @@ class FalkorProjection(
             writes = (last_kind_pin_by_source if "kind" in explicit_type_ids(props, inferred)
                       else last_kind_id_by_source)
             return seq < last_raw_kind_by_source.get(key, -1), seq < writes.get(key, -1)
+
+        def replay_kind_fields(
+            rid: str, seq: int, props: dict, inferred: object, *, state_patch: bool = False,
+        ) -> tuple[dict, object, bool]:
+            # Pass 1a has already installed the later creation. A promotion
+            # or state patch can still write other fields, but must respect
+            # independent boundaries for the raw kind and its Concept.
+            skip_raw, skip_id = kind_boundaries(rid, seq, props, inferred)
+            patch = dict(props)
+            if skip_id:
+                patch.pop("kindConceptId", None)
+                patch.pop("kind_concept_id", None)
+            if skip_raw:
+                # Only state patches resolve the raw snake_case alias.
+                alias = patch.pop("point_kind", None) if state_patch else None
+                raw = patch.pop("pointKind", alias)
+                if not skip_id and "kind" not in explicit_type_ids(patch):
+                    resolved = self._resolve_live_kind_concept_id(raw, table="point")
+                    if resolved:
+                        patch["kindConceptId"] = resolved
+                        inferred = ["kind"]
+            return patch, inferred, skip_id
 
         # Pass 1b: apply revisions + other non-edge events AFTER all nodes exist
         for seq, ev in enumerate(events):
@@ -17782,8 +17825,10 @@ class FalkorProjection(
                         _promote_folds.setdefault(p["id"], []).append((seq, p))
                     _prom_props = gated_promote_payload(
                         _prom_props, self._point_status(p["id"]))
+                    _prom_props, inferred, skip_id = replay_kind_fields(
+                        p["id"], seq, _prom_props, ev.get("_skos_inferred"))
                     wrote_embedding, wrote_content_hash, _prom_extras = (
-                        self._upsert_point_props(_prom_props, inferred=ev.get("_skos_inferred")))
+                        self._upsert_point_props(_prom_props, inferred=inferred, skip_kind_resolution=skip_id))
                     # #4305: id-wide journal-owned derived marks. #5004: the
                     # payload carrying the key is itself ownership, even when
                     # the fold refused to write it (wrong width, or an owned
@@ -17814,9 +17859,10 @@ class FalkorProjection(
                 if isinstance(p, dict) and _writable_id(p.get("id")):
                     if ev.get("projection_version", 0) >= 2:
                         p.pop("context", None)
-                    op_p = _promotion_point_with_operator(p)
+                    op_p, inferred, skip_id = replay_kind_fields(
+                        p["id"], seq, _promotion_point_with_operator(p), ev.get("_skos_inferred"))
                     wrote_embedding, wrote_content_hash, _prom_extras = (
-                        self._upsert_point_props(op_p, inferred=ev.get("_skos_inferred")))
+                        self._upsert_point_props(op_p, inferred=inferred, skip_kind_resolution=skip_id))
                     # #4305: id-wide journal-owned derived marks. #5004: the
                     # payload carrying the key is itself ownership, even when
                     # the fold refused to write it (wrong width, or an owned
@@ -17947,21 +17993,13 @@ class FalkorProjection(
                             first_materialized, seq, ev.get("label"), rid):
                         continue
                     if ev.get("label") == "Point" and isinstance(ev.get("state"), dict):
-                        patch = dict(ev["state"])
-                        skip_raw, skip_id = kind_boundaries(rid, seq, patch, ev.get("_skos_inferred"))
-                        if skip_id:
-                            patch.pop("kindConceptId", None)
-                            patch.pop("kind_concept_id", None)
-                        if skip_raw:
-                            raw = patch.pop("pointKind", patch.pop("point_kind", None))
-                            if not skip_id and "kind" not in explicit_type_ids(patch):
-                                resolved = self._resolve_live_kind_concept_id(raw, table="point")
-                                if resolved:
-                                    patch["kindConceptId"] = resolved
-                                    ev = {**ev, "_skos_inferred": ["kind"]}
-                        if not patch and (skip_raw or skip_id):
+                        patch, inferred, skip_id = replay_kind_fields(
+                            rid, seq, ev["state"], ev.get("_skos_inferred"), state_patch=True)
+                        if not patch and ev["state"]:
                             continue
                         ev = {**ev, "state": patch}
+                        if inferred is not None:
+                            ev["_skos_inferred"] = inferred
                     # A supersession pass may reapply ordinary state later.
                     # Reapplying its type would undo subsequent revisions.
                     restamp = ev

@@ -2146,6 +2146,72 @@ def test_pack_point_kinds_agree_across_live_and_journal_folds(tmp_path: Path, mo
     assert ids(injected) == expected
 
 
+def test_promoted_point_types_follow_the_surviving_lifetime(tmp_path: Path) -> None:
+    """A promotion can be the first, only or last snapshot of a Point."""
+    from contextlib import closing
+    from copy import deepcopy
+
+    log = EventLog(str(tmp_path / "events.jsonl"))
+    goal = _cid("core:pointTypes", "core:goal")
+    statement = _cid("core:pointTypes", "core:statement")
+    observation = resolve_kind_concept_id("observation", table="point")
+    events = []
+    before, after = [], []
+    for event_type in ("PointPromoted", "OperatorPromoted"):
+        for inferred in (True, False):
+            for order in ("only", "before_delete", "after_delete"):
+                key = f"{event_type}_{inferred}_{order}"
+                point = {"id": key, "content": key}
+                promote = {"type": event_type, "point": {
+                    **point, "pointKind": "goal", "kindConceptId": goal,
+                }}
+                if inferred:
+                    promote["_skos_inferred"] = ["kind"]
+                add = {"type": "PointAdded", "point": {**point, "pointKind": "statement"}}
+                delete = {"type": "EntityMutated", "op": "delete", "label": "Point", "id": key}
+                if order == "only":
+                    # An assignment before the first real snapshot had no target.
+                    events.append({"type": "PointRevised", "id": key, "kindConceptId": statement})
+                    events.append(promote)
+                elif order == "before_delete":
+                    events.extend([add, promote, delete, deepcopy(add)])
+                else:
+                    events.extend([add, delete, promote, {"type": "PointAdded", "point": point}])
+                kind, cid = ("statement", statement) if order == "before_delete" else ("goal", goal)
+                before.append([key, kind, cid, cid])
+                revised = observation if inferred or order == "before_delete" else goal
+                after.append([key, "observation", revised, revised])
+
+    # Only state patches accept the raw point_kind alias. An unrecognized
+    # later kind must not cause replay to derive an ID the live writer ignored.
+    events.extend([
+        {"type": "PointPromoted", "point": {"id": "alias", "content": "text", "point_kind": "goal"}},
+        {"type": "PointAdded", "point": {"id": "alias", "content": "text", "pointKind": "custom:unmapped"}},
+    ])
+    before.append(["alias", "custom:unmapped", None, None])
+    after.append(["alias", "observation", observation, observation])
+    with closing(FalkorProjection(str(tmp_path / "promotions.db"), graph_name="test")) as proj:
+        def types():
+            return proj.g.ro_query(
+                "MATCH (n:Point) OPTIONAL MATCH (n)-[:HAS_KIND]->(c:Concept) "
+                "RETURN n.id, n.pointKind, n.kindConceptId, c.id ORDER BY n.id"
+            ).result_set
+
+        for event in events:
+            log.append(event)
+            proj.apply(deepcopy(event))
+        assert types() == sorted(before)
+        proj.rebuild(log, confirm_destructive=True)
+        assert types() == sorted(before)
+        # A malformed promotion cannot suppress reconstruction of valid rows.
+        log.append({"type": "PointPromoted", "point": {"id": ["invalid"]}})
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert types() == sorted(before)
+        for key, *_ in before:
+            proj.apply({"type": "PointRevised", "id": key, "pointKind": "observation"})
+        assert types() == sorted(after)
+
+
 def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> None:
     """#16191 — replay keeps the last explicit assignment until the id is deleted."""
     from contextlib import closing

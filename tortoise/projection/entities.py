@@ -3281,6 +3281,7 @@ class _EntityHandlers:
             self, p: dict, *,
             from_prewipe_snapshot: bool = False,
             inferred: object = None,
+            skip_kind_resolution: bool = False,
     ) -> tuple[bool, bool, frozenset]:
         """Write all Point node properties (no edges).
 
@@ -3733,7 +3734,7 @@ class _EntityHandlers:
                 params["alias_text"] = _alias_text
         from tortoise.skos_kind_resolver import explicit_type_ids
 
-        _pk_cid = self._resolve_live_kind_concept_id(
+        _pk_cid = None if skip_kind_resolution else self._resolve_live_kind_concept_id(
             p.get("pointKind"),
             table="point",
             explicit_id=explicit_type_ids(p).get("kind"),
