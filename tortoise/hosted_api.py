@@ -39919,12 +39919,29 @@ EXPORT_REDACTED_HEADER = "X-Export-Redacted"
 #: `redact_secrets` tallies `pattern.subn` per rule, so ONE value carrying two
 #: credential spans counts 2. A caller reading this as "N values changed" would be
 #: off by the extra matches.
+#:
+#: ⛔ AND `0` MEANS "THIS REDACTION PASS REWROTE NOTHING" — NOT "THE BYTES ARE YOUR
+#: STORED BYTES" (#16192 review, P3). The two portable arms run `normalize_snapshot`,
+#: which is a PROJECTION: it drops `_`-prefixed internal props and bookkeeping nodes
+#: (`GraphEvent` among them) and strips bytes and non-finite floats BEFORE this count
+#: is taken, so a portable document can lack whole events while reporting 0
+#: (measured: a credential inside `_searchText` gives portable 0, tortoise 1). The
+#: number is a redaction count; it is NOT a completeness guarantee, and nothing in
+#: this surface may imply one.
 EXPORT_REDACTIONS_HEADER = "X-Export-Redactions"
 
 
 def _export_security_headers(
-    *, filename: str | None = None, redactions: int = 0
+    *, redactions: int, filename: str | None = None
 ) -> dict[str, str]:
+    """Security headers for an export response.
+
+    `redactions` is REQUIRED — deliberately (#16192 review, P3). It defaults to
+    nothing because `0` is the strongest benign claim this surface can make ("this
+    pass rewrote nothing"), so a new export arm that forgot the argument would
+    publish a FALSE disclosure indistinguishable from a true one — the fail-open
+    shape. A required keyword makes that arm fail at its own call site instead.
+    """
     headers = {
         "Cache-Control": "no-store, private",
         "Pragma": "no-cache",

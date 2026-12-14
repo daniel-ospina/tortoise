@@ -1519,11 +1519,13 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
 
     # ⛔ THE BOOLEAN HEADER ALONE DISCLOSES NOTHING (#16186 review, P3): it is a
     # constant, so it reads identically on an export that rewrote credentials and on
-    # one that rewrote nothing. The COUNT is the informative number — `0` means the
-    # bytes are the stored bytes, `N>0` means N credential spans were rewritten
-    # (`redact_secrets` counts rule MATCHES via `pattern.subn`, so one value carrying
-    # two spans counts 2) — carried on every format, with the same number in the
-    # `tortoise` body's summary.
+    # one that rewrote nothing. The COUNT is the informative number — `0` means THIS
+    # REDACTION PASS rewrote nothing (it is not a claim that the document is the
+    # stored bytes: the portable arms project out internal props, bookkeeping nodes
+    # and non-finite values before the count is taken), `N>0` means N credential
+    # spans were rewritten (`redact_secrets` counts rule MATCHES via `pattern.subn`,
+    # so one value carrying two spans counts 2) — carried on every format, with the
+    # same number in that arm's `tortoise` body summary.
     #
     # ALL FOUR call sites (org+graph × portable+tortoise) are exercised below, and
     # every one of them must report the seeded credential: that is what makes
