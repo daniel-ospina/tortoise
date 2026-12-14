@@ -9,7 +9,6 @@ disposable HOME.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import threading
 import time
 from contextlib import suppress
@@ -450,37 +449,61 @@ def test_cancelled_terminal_success_survives_for_every_id_form(
     assert replay.json()["extraction_mode"] == "replayed", replay.json()
 
 
+@pytest.mark.parametrize("id_form", ["supplied", "omitted", "null", "empty"])
 def test_cancelled_terminal_failure_records_marker_and_permits_retry(
-        client, monkeypatch):
-    """A failed terminal write on a cancelled attempt abandons truthfully."""
+        client, monkeypatch, id_form):
+    """A failed cancelled terminal write abandons; key stays held through cleanup."""
     from tests.test_capture_loop_responsiveness import _verdict_async_client
     from tortoise.hosted_api import app
 
-    sid = "s-14280-cancel-terminal-fail"
+    supplied_sid = "s-14280-cancel-terminal-fail"
+    before_ids = set(_session_ids())
     before_inflight = ha._CAPTURE_IN_FLIGHT
     parked = threading.Event()
+    marker_entered = threading.Event()
     release = threading.Event()
+    marker_release = threading.Event()
+    target = {"sid": supplied_sid if id_form == "supplied" else None}
     graph_cls = type(_proj().g)
     real_query = graph_cls.query
     controls = {"fail_once": True}
+    real_marker = ha._capture_abandoned_marker
 
     def _query(graph_self, statement, *args, **kwargs):
         params = kwargs.get("params") or {}
-        if (controls["fail_once"] and "s.capture_ok=$ok" in statement
-                and params.get("sid") == sid):
-            controls["fail_once"] = False
-            parked.set()
-            assert release.wait(30.0)
-            raise RuntimeError("simulated terminal failure")
+        if controls["fail_once"] and "s.capture_ok=$ok" in statement:
+            sid = params.get("sid")
+            if (id_form == "supplied" and sid == supplied_sid) or (
+                    id_form != "supplied" and target["sid"] is None
+                    and sid not in before_ids):
+                target["sid"] = sid
+                controls["fail_once"] = False
+                parked.set()
+                assert release.wait(30.0)
+                raise RuntimeError("simulated terminal failure")
         return real_query(graph_self, statement, *args, **kwargs)
 
+    def _parked_marker(proj, session_id, lane):
+        if session_id == target["sid"]:
+            marker_entered.set()
+            assert marker_release.wait(30.0)
+        return real_marker(proj, session_id, lane)
+
     monkeypatch.setattr(graph_cls, "query", _query)
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", _parked_marker)
     monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 5.0)
+
+    payload = {"conversation": _CONV, "harness": "pi"}
+    if id_form == "supplied":
+        payload["session_id"] = supplied_sid
+    elif id_form == "null":
+        payload["session_id"] = None
+    elif id_form == "empty":
+        payload["session_id"] = ""
 
     async def _run():
         async with _verdict_async_client(app, base_url="http://test") as ac:
-            task = asyncio.create_task(ac.post("/v1/sessions", json={
-                "conversation": _CONV, "session_id": sid, "harness": "pi"}))
+            task = asyncio.create_task(ac.post("/v1/sessions", json=payload))
             for _ in range(600):
                 if parked.is_set():
                     break
@@ -491,25 +514,49 @@ def test_cancelled_terminal_failure_records_marker_and_permits_retry(
                 await task
             release.set()
             for _ in range(600):
+                if marker_entered.is_set():
+                    break
+                await asyncio.sleep(0.02)
+            assert marker_entered.is_set(), (
+                "the cleanup did not wait for the failed terminal write before "
+                "announcing the marker")
+            found = target["sid"]
+            held = dict(ha._CAPTURE_SESSIONS)
+            retry = await asyncio.wait_for(ac.post(
+                "/v1/sessions", json={"conversation": _CONV,
+                                      "session_id": found, "harness": "pi"}),
+                timeout=10.0)
+            marker_release.set()
+            for _ in range(600):
                 if (before_inflight == ha._CAPTURE_IN_FLIGHT
                         and not ha._CAPTURE_SESSIONS):
                     break
                 await asyncio.sleep(0.02)
-            return dict(ha._CAPTURE_SESSIONS), ha._CAPTURE_IN_FLIGHT
+            return held, retry, dict(ha._CAPTURE_SESSIONS), ha._CAPTURE_IN_FLIGHT
 
     try:
-        left, inflight = asyncio.run(_run())
+        held, retry, left, inflight = asyncio.run(_run())
     finally:
         release.set()
+        marker_release.set()
         _drain_tails()
+    sid = target["sid"]
+    assert sid, "the parked terminal write never identified its session"
+    if id_form != "supplied":
+        assert sid.startswith("session_"), sid
+    assert any(k.endswith(":" + sid) for k in held), (
+        "the key released after the first (terminal) future completed while the "
+        f"cleanup future was still parked: {held}")
+    _assert_inflight_conflict(retry)
     assert not left, left
     assert inflight == before_inflight, (before_inflight, inflight)
     row = _await_phase_gone(sid)
     assert row and row[0][1] is False and row[0][2] == "v2", row
     assert row[0][3] is None and row[0][4] is None, row
-    retry = client.post("/v1/sessions", json={
+    retry_ok = client.post("/v1/sessions", json={
         "conversation": _CONV, "session_id": sid, "harness": "pi"})
-    assert retry.status_code == 200 and retry.json()["extraction_mode"] != "replayed"
+    assert retry_ok.status_code == 200, retry_ok.text[:300]
+    assert retry_ok.json()["extraction_mode"] != "replayed", retry_ok.json()
     _drain_tails()
     row = _await_phase_gone(sid)
     assert row and row[0][1] is True and row[0][3] is None, row
@@ -534,7 +581,11 @@ def test_fresh_store_only_cancellation_records_reason_and_is_retryable(
 
     async def _parked_audit(*args, **kwargs):
         entered.set()
-        assert release.wait(30.0), "test never released audit"
+        for _ in range(3000):
+            if release.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert release.is_set(), "test never released audit"
         return await real_audit(*args, **kwargs)
 
     monkeypatch.setattr(ha, "_async_audit", _parked_audit)
@@ -645,7 +696,11 @@ def test_store_only_recapture_cancellation_never_degrades_prior(
 
     async def _parked_audit(*args, **kwargs):
         entered.set()
-        assert release.wait(30.0)
+        for _ in range(3000):
+            if release.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert release.is_set(), "test never released audit"
         return await real_audit(*args, **kwargs)
 
     monkeypatch.setattr(ha, "_async_audit", _parked_audit)
@@ -741,8 +796,10 @@ def test_failed_partial_m2_then_v2_replays_without_duplicate_claims(
                "session_id": sid}
     r1 = client.post("/v1/sessions", json=payload)
     assert r1.status_code == 200 and r1.json()["errors"], r1.text
+    assert r1.json()["extracted"] >= 1, r1.json()
     _drain_tails()
     before_claims = _non_turn_points(sid)
+    assert before_claims >= 1, before_claims
     row1 = _session_row(sid)
     assert row1 and row1[0][1] is False and row1[0][2] == "m2", row1
 
@@ -760,8 +817,8 @@ def test_failed_partial_m2_then_v2_replays_without_duplicate_claims(
     assert r2.json()["extraction_mode"] == "replayed", r2.json()
     _drain_tails()
     assert calls["n"] == 1 and v2_calls["n"] == 0, (calls, v2_calls)
-    before_claims = max(before_claims, _non_turn_points(sid))
-    assert _non_turn_points(sid) == before_claims
+    assert _non_turn_points(sid) == before_claims, (
+        before_claims, _non_turn_points(sid))
     row2 = _session_row(sid)
     assert row2 and row2[0][1] is False and row2[0][2] == "m2", row2
 
@@ -825,12 +882,11 @@ def test_deferred_continuation_cancelled_before_start_does_not_release_early(
 def test_shutdown_drain_waits_for_short_capture_work_and_shares_telemetry(
         monkeypatch):
     """Short capture work finishes within the shared budget; telemetry doesn't
-    buy a second window; foreign loops are never touched."""
+    buy a second window; foreign loops complete on their own loop untouched."""
     import tortoise.hosted_api as ha_mod
 
     async def _run():
         loop = asyncio.get_running_loop()
-        # A short capture-like future registered on this loop.
         done_flag = threading.Event()
 
         def _short():
@@ -838,25 +894,37 @@ def test_shutdown_drain_waits_for_short_capture_work_and_shares_telemetry(
             done_flag.set()
 
         cfut = loop.run_in_executor(None, _short)
-        # loop.run_in_executor returns an asyncio Future; register directly.
         ha_mod._capture_register_work(loop, cfut)
         cfut.add_done_callback(
             lambda f: ha_mod._capture_unregister_work(loop, f))
-        # A concurrent future on another live loop, and a closed-loop item,
-        # must be left alone / pruned without being awaited or cancelled.
+
         started = threading.Event()
+        foreign = {"done": False, "cancelled": False, "result": None}
 
         async def _foreign_main():
-            fut = asyncio.get_running_loop().create_future()
-            ha_mod._capture_register_work(asyncio.get_running_loop(), fut)
+            floop = asyncio.get_running_loop()
+            fut = floop.create_future()
+            ha_mod._capture_register_work(floop, fut)
             started.set()
-            await asyncio.sleep(0.4)
-            ha_mod._capture_unregister_work(asyncio.get_running_loop(), fut)
+            try:
+                await asyncio.sleep(0.8)
+                if fut.cancelled():
+                    foreign["cancelled"] = True
+                else:
+                    fut.set_result("foreign-result")
+                    foreign["result"] = fut.result()
+                    foreign["done"] = True
+            finally:
+                ha_mod._capture_unregister_work(floop, fut)
 
         th = threading.Thread(target=lambda: asyncio.run(_foreign_main()))
         th.start()
-        assert started.wait(5.0)
-        # Pending detached telemetry on this loop shares the deadline.
+        for _ in range(250):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.02)
+        assert started.is_set()
+
         tel_gate = threading.Event()
 
         async def _telemetry():
@@ -864,19 +932,31 @@ def test_shutdown_drain_waits_for_short_capture_work_and_shares_telemetry(
 
         tel = asyncio.ensure_future(_telemetry())
         ha_mod._detach_telemetry(tel)
+        timer = threading.Timer(0.2, tel_gate.set)
+        timer.start()
         start = time.monotonic()
-        drain = asyncio.create_task(ha_mod._drain_shutdown_work(loop))
-        await asyncio.sleep(0.05)
-        tel_gate.set()
-        await asyncio.wait_for(drain, timeout=3.0)
+        await asyncio.wait_for(
+            ha_mod._drain_shutdown_work(loop), timeout=3.0)
         elapsed = time.monotonic() - start
+        timer.cancel()
+        tel_gate.set()
         assert done_flag.is_set(), "the short capture work was not waited on"
         assert not ha_mod._capture_pending_for_loop(loop)
+        assert elapsed >= 0.15, (
+            "the drain did not wait for the short telemetry write")
+        assert elapsed < 0.6, (
+            "the drain waited on the foreign loop's work instead of only this "
+            f"loop's: {elapsed:.3f}s")
         th.join(timeout=5.0)
+        assert not th.is_alive(), "the foreign loop did not finish on its own"
+        assert foreign["done"] is True, foreign
+        assert foreign["result"] == "foreign-result", foreign
+        assert foreign["cancelled"] is False, (
+            "the drain cancelled or disturbed the foreign loop's task")
         return elapsed
 
     elapsed = asyncio.run(_run())
-    assert elapsed >= 0.10, elapsed
+    assert 0.15 <= elapsed < 0.6, elapsed
 
 
 def test_shutdown_drain_expiry_warns_count_only_and_does_not_cancel_capture(
@@ -896,82 +976,80 @@ def test_shutdown_drain_expiry_warns_count_only_and_does_not_cancel_capture(
         short_release = threading.Event()
         short_done = threading.Event()
 
-        async def _stuck_task():
-            try:
-                entered.set()
+        try:
+            async def _stuck_task():
+                try:
+                    entered.set()
+                    await asyncio.to_thread(release.wait, 30.0)
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    raise
+
+            task = asyncio.create_task(_stuck_task())
+            ha_mod._capture_register_work(loop, task)
+            task.add_done_callback(
+                lambda t: ha_mod._capture_unregister_work(loop, t))
+
+            def _blocked_marker():
+                marker_entered.set()
+                marker_release.wait(30.0)
+                return "marker-finished"
+
+            marker_fut = ha_mod._CAPTURE_MARKER_EXECUTOR.submit(_blocked_marker)
+            ha_mod._capture_register_work(loop, marker_fut)
+            marker_fut.add_done_callback(
+                lambda f: ha_mod._capture_unregister_work(loop, f))
+
+            def _short_marker():
+                short_release.wait(30.0)
+                short_done.set()
+                return "short-finished"
+
+            short_fut = ha_mod._CAPTURE_EXECUTOR.submit(_short_marker)
+            ha_mod._capture_register_work(loop, short_fut)
+            short_fut.add_done_callback(
+                lambda f: ha_mod._capture_unregister_work(loop, f))
+
+            async def _telemetry_stuck():
                 await asyncio.to_thread(release.wait, 30.0)
-            except asyncio.CancelledError:
-                cancelled.set()
-                raise
 
-        task = asyncio.create_task(_stuck_task())
-        ha_mod._capture_register_work(loop, task)
-        task.add_done_callback(
-            lambda t: ha_mod._capture_unregister_work(loop, t))
+            tel = asyncio.ensure_future(_telemetry_stuck())
+            ha_mod._detach_telemetry(tel)
+            for _ in range(250):
+                if entered.is_set() and marker_entered.is_set():
+                    break
+                await asyncio.sleep(0.02)
+            assert entered.is_set() and marker_entered.is_set()
 
-        # A real marker-pool future, blocked past the deadline: it must NOT be
-        # cancelled and its worker must finish when released.
-        def _blocked_marker():
-            marker_entered.set()
-            marker_release.wait(30.0)
-            return "marker-finished"
+            def _release_short():
+                time.sleep(0.05)
+                short_release.set()
 
-        marker_fut = ha_mod._CAPTURE_MARKER_EXECUTOR.submit(_blocked_marker)
-        ha_mod._capture_register_work(loop, marker_fut)
-        marker_fut.add_done_callback(
-            lambda f: ha_mod._capture_unregister_work(loop, f))
-
-        # An independently released short marker (different pool) completes
-        # while the drain is still waiting on the blocked work.
-        def _short_marker():
-            short_release.wait(30.0)
-            short_done.set()
-            return "short-finished"
-
-        short_fut = ha_mod._CAPTURE_EXECUTOR.submit(_short_marker)
-        ha_mod._capture_register_work(loop, short_fut)
-        short_fut.add_done_callback(
-            lambda f: ha_mod._capture_unregister_work(loop, f))
-
-        async def _telemetry_stuck():
-            await asyncio.to_thread(release.wait, 30.0)
-
-        tel = asyncio.ensure_future(_telemetry_stuck())
-        ha_mod._detach_telemetry(tel)
-        for _ in range(250):
-            if entered.is_set() and marker_entered.is_set():
-                break
-            await asyncio.sleep(0.02)
-        assert entered.is_set() and marker_entered.is_set()
-
-        def _release_short():
-            time.sleep(0.05)
+            threading.Thread(target=_release_short, daemon=True).start()
+            start = time.monotonic()
+            with caplog.at_level("WARNING", logger="tortoise.api"):
+                await asyncio.wait_for(ha_mod._drain_shutdown_work(loop),
+                                       timeout=3.0)
+            elapsed = time.monotonic() - start
+            assert 0.2 <= elapsed < 2.0, elapsed
+            assert not cancelled.is_set(), (
+                "capture work was cancelled to enforce the shutdown deadline")
+            assert not marker_fut.cancelled(), (
+                "a pending marker future was cancelled by the shutdown wait")
+            assert short_done.is_set(), (
+                "the independently released short marker did not progress")
+            await asyncio.sleep(0)
+            assert tel.cancelled() or tel.done()
+            release.set()
+            marker_release.set()
+            await asyncio.wait_for(task, timeout=3.0)
+            assert marker_fut.result(timeout=5.0) == "marker-finished"
+            assert short_fut.result(timeout=5.0) == "short-finished"
+            return elapsed
+        finally:
+            release.set()
+            marker_release.set()
             short_release.set()
-
-        threading.Thread(target=_release_short, daemon=True).start()
-        start = time.monotonic()
-        with caplog.at_level("WARNING", logger="tortoise.api"):
-            await asyncio.wait_for(ha_mod._drain_shutdown_work(loop),
-                                   timeout=3.0)
-        elapsed = time.monotonic() - start
-        assert 0.2 <= elapsed < 2.0, elapsed
-        assert not cancelled.is_set(), (
-            "capture work was cancelled to enforce the shutdown deadline")
-        assert not marker_fut.cancelled(), (
-            "a pending marker future was cancelled by the shutdown wait")
-        assert short_done.is_set(), (
-            "the independently released short marker did not progress")
-        # Telemetry keeps its own cancellation policy.
-        await asyncio.sleep(0)
-        assert tel.cancelled() or tel.done()
-        # After releasing the holds the continuing process makes progress and
-        # the blocked marker worker returns its real result.
-        release.set()
-        marker_release.set()
-        await asyncio.wait_for(task, timeout=3.0)
-        assert marker_fut.result(timeout=5.0) == "marker-finished"
-        assert short_fut.result(timeout=5.0) == "short-finished"
-        return elapsed
 
     elapsed = asyncio.run(_run())
     warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
@@ -983,43 +1061,57 @@ def test_shutdown_drain_expiry_warns_count_only_and_does_not_cancel_capture(
         f"the shutdown warning must be count-only, got: {joined}")
     assert elapsed < 2.0
 
-def test_cleanup_submit_failure_does_not_strand_key_or_capacity(monkeypatch,
-                                                                caplog):
-    """A failed marker submit still completes the slot exactly once."""
-    import tortoise.hosted_api as ha_mod
 
-    before = ha_mod._CAPTURE_IN_FLIGHT
-    key = f"{TEST_ORG_ID}:unit:submit-fail-14280"
-    slot = ha_mod._reserve_capture_slot(key)
-    state = {"attempted": True, "proj": None, "lane": "v2"}
-    real_submit = ha_mod._submit_off_loop
+def test_cleanup_submit_failure_releases_key_without_false_success(
+        client, monkeypatch, caplog):
+    """A failed marker submit still returns key+capacity and invents no success."""
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+    from tortoise.hosted_api import app
+
+    before = ha._CAPTURE_IN_FLIGHT
+    sid = "s-14280-marker-submit-fail"
+    real_submit = ha._submit_off_loop
 
     def _submit(executor, fn, /, *args, **kwargs):
-        if executor is ha_mod._CAPTURE_MARKER_EXECUTOR:
+        if executor is ha._CAPTURE_MARKER_EXECUTOR:
             raise RuntimeError("marker pool shut down (simulated)")
         return real_submit(executor, fn, *args, **kwargs)
 
-    monkeypatch.setattr(ha_mod, "_submit_off_loop", _submit)
+    monkeypatch.setattr(ha, "_submit_off_loop", _submit)
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 5.0)
 
     async def _run():
-        loop = asyncio.get_running_loop()
-        attempt = ha_mod._CaptureAttempt(
-            loop, slot, None, "s-unit-submit-fail", state)
-        slot.hand_off()
-        slot.tail_pending()
-        attempt.mark_cancelled()
-        attempt.finish_inline()
-        slot.release()
-        await asyncio.sleep(0)
-        return attempt.done(), dict(ha_mod._CAPTURE_SESSIONS),             ha_mod._CAPTURE_IN_FLIGHT
+        async with _verdict_async_client(app, base_url="http://test") as ac:
+            with _ParkedExtractor() as parked:
+                task = asyncio.create_task(ac.post("/v1/sessions", json={
+                    "conversation": _CONV, "session_id": sid,
+                    "harness": "pi"}))
+                for _ in range(600):
+                    if parked.started.is_set():
+                        break
+                    await asyncio.sleep(0.02)
+                assert parked.started.is_set()
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+                parked.release.set()
+                for _ in range(600):
+                    if (not ha._CAPTURE_SESSIONS
+                            and before == ha._CAPTURE_IN_FLIGHT):
+                        break
+                    await asyncio.sleep(0.02)
+                return dict(ha._CAPTURE_SESSIONS), ha._CAPTURE_IN_FLIGHT
 
-    with caplog.at_level("ERROR", logger="tortoise.api"):
-        done, left, inflight = asyncio.run(_run())
-    assert done is True
+    with caplog.at_level("ERROR"):
+        left, inflight = asyncio.run(_run())
     assert not left, left
     assert inflight == before, (before, inflight)
     assert any("capture cleanup submit failed" in r.message
-               for r in caplog.records)
+               for r in caplog.records), [r.message for r in caplog.records]
+    row = _session_row(sid)
+    assert row and row[0][1] is not True, (
+        "a failed cleanup submit must not be represented as a successful save: "
+        f"{row}")
 
 
 @pytest.fixture
@@ -1083,34 +1175,6 @@ def test_real_lifespan_repeats_and_keeps_capture_capacity(lifespan_app,
     assert ha._CAPTURE_EXECUTOR._max_workers == before_max
 
 # ── R2: every hold counts, not just the first completed future ─────────────
-
-
-def test_slot_holds_do_not_release_on_the_first_completed_future():
-    """The key stays held until the LAST submitted status/cleanup future lands."""
-    before = ha._CAPTURE_IN_FLIGHT
-    key = f"{TEST_ORG_ID}:unit:multi-hold-14280"
-    slot = ha._reserve_capture_slot(key)
-    assert key in ha._CAPTURE_SESSIONS
-    slot.hand_off()
-    slot.tail_pending()
-    slot.release()
-    slot.worker_done()
-    first: concurrent.futures.Future = concurrent.futures.Future()
-    second: concurrent.futures.Future = concurrent.futures.Future()
-    slot.hold_until(first)
-    slot.hold_until(second)
-    slot.complete_tail()
-    assert before == ha._CAPTURE_IN_FLIGHT
-    first.set_result(None)
-    time.sleep(0.05)
-    assert key in ha._CAPTURE_SESSIONS, (
-        "the first completed hold released the key while another future was "
-        "still pending")
-    second.set_result(None)
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline and key in ha._CAPTURE_SESSIONS:
-        time.sleep(0.01)
-    assert key not in ha._CAPTURE_SESSIONS
 
 
 def test_generated_id_retry_during_the_report_half_is_refused(
@@ -1216,17 +1280,11 @@ def test_lifespan_shutdown_waits_for_real_marker_write(lifespan_app, mode,
                     else:
                         resp = await task
                         assert resp.status_code == 200, resp.text[:300]
-                        follow = None
-                        for _ in range(100):
-                            for t in list(ha._CAPTURE_TAIL_TASKS):
-                                if getattr(t.get_coro(), "cr_code", None) and \
-                                        t.get_coro().cr_code.co_name == "_finish":
-                                    follow = t
-                            if follow is not None:
-                                break
-                            await asyncio.sleep(0.02)
-                        assert follow is not None, "continuation task not found"
-                        follow.cancel()
+                        active = [t for t in list(ha._CAPTURE_TAIL_TASKS)
+                                  if not t.done()]
+                        assert active, "no continuation task was running"
+                        for tail_task in active:
+                            tail_task.cancel()
                     for _ in range(400):
                         if marker_entered.is_set():
                             break
@@ -1258,4 +1316,173 @@ def test_lifespan_shutdown_waits_for_real_marker_write(lifespan_app, mode,
         time.sleep(0.02)
     assert before == ha._CAPTURE_IN_FLIGHT
     assert not ha._CAPTURE_SESSIONS
+
+async def _wait_event(ev, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if ev.is_set():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("event never set")
+
+
+def test_lifespan_shutdown_waits_for_raised_tail_clear(lifespan_app,
+                                                       monkeypatch):
+    """A raised tail's pending phase-clear is drained by lifespan shutdown."""
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.setattr(ha, "_CAPTURE_SHUTDOWN_BUDGET_S", 2.0)
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _r: 0.0)
+    sid = "s-14280-life-raised"
+    entered = threading.Event()
+    release = threading.Event()
+    real_clear = ha._clear_capture_phase
+
+    def _parked_clear(proj, session_id):
+        if session_id == sid:
+            entered.set()
+            assert release.wait(30.0)
+        return real_clear(proj, session_id)
+
+    def _raise_extract(*args, **kwargs):
+        raise RuntimeError("simulated raised tail")
+
+    monkeypatch.setattr(ha, "_clear_capture_phase", _parked_clear)
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", _raise_extract)
+    before = ha._CAPTURE_IN_FLIGHT
+
+    async def _run():
+        async with ha._lifespan(lifespan_app):
+            async with _verdict_async_client(
+                    lifespan_app, base_url="http://test") as ac:
+                r = await ac.post("/v1/sessions", json={
+                    "conversation": _CONV, "session_id": sid,
+                    "harness": "pi"})
+                assert r.status_code == 200, r.text[:300]
+                await _wait_event(entered)
+            timer = threading.Timer(0.15, release.set)
+            timer.start()
+            t0 = time.monotonic()
+        return time.monotonic() - t0
+
+    try:
+        elapsed = asyncio.run(_run())
+    finally:
+        release.set()
+        _drain_tails()
+    assert elapsed >= 0.10, elapsed
+    row = _await_phase_gone(sid)
+    assert row and row[0][1] is None and row[0][3] is None, row
+    assert row[0][4] is None, row
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and (
+            ha._CAPTURE_SESSIONS or before != ha._CAPTURE_IN_FLIGHT):
+        time.sleep(0.02)
+    assert not ha._CAPTURE_SESSIONS
+    assert before == ha._CAPTURE_IN_FLIGHT
+
+
+@pytest.mark.parametrize("mode", ["held_phase_write", "prestart_follow"])
+def test_lifespan_shutdown_drains_held_phase_and_prestart_follow(
+        lifespan_app, monkeypatch, mode):
+    """Cancellation with an earlier write / pre-start follow drains at shutdown."""
+    from tests.test_capture_loop_responsiveness import _verdict_async_client
+
+    monkeypatch.setattr(ha, "_CAPTURE_SHUTDOWN_BUDGET_S", 2.0)
+    grace = {"v": 5.0 if mode == "held_phase_write" else 0.0}
+    monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _r: grace["v"])
+    sid = f"s-14280-life-{mode}"
+    before = ha._CAPTURE_IN_FLIGHT
+    phase_entered = threading.Event()
+    phase_release = threading.Event()
+    marker_entered = threading.Event()
+    marker_release = threading.Event()
+    prestart_cancelled = threading.Event()
+    real_write = ha._write_capture_phase
+    real_marker = ha._capture_abandoned_marker
+    real_schedule = ha._schedule_capture_completion
+
+    def _parked_phase(proj, session_id, phase, at):
+        if session_id == sid and phase == "extracting":
+            phase_entered.set()
+            assert phase_release.wait(30.0)
+        return real_write(proj, session_id, phase, at)
+
+    def _parked_marker(proj, session_id, lane):
+        if session_id == sid:
+            marker_entered.set()
+            assert marker_release.wait(30.0)
+        return real_marker(proj, session_id, lane)
+
+    def _schedule_and_cancel(task, report, slot, proj, session_id, state,
+                             attempt=None):
+        before_tasks = set(ha._CAPTURE_TAIL_TASKS)
+        real_schedule(task, report, slot, proj, session_id, state,
+                      attempt=attempt)
+        for t in list(ha._CAPTURE_TAIL_TASKS):
+            if t not in before_tasks:
+                t.cancel()
+        prestart_cancelled.set()
+
+    monkeypatch.setattr(ha, "_write_capture_phase", _parked_phase)
+    monkeypatch.setattr(ha, "_capture_abandoned_marker", _parked_marker)
+    if mode == "prestart_follow":
+        monkeypatch.setattr(ha, "_schedule_capture_completion",
+                            _schedule_and_cancel)
+
+    async def _run():
+        async with ha._lifespan(lifespan_app):
+            if mode == "held_phase_write":
+                async with _verdict_async_client(
+                        lifespan_app, base_url="http://test") as ac:
+                    task = asyncio.create_task(ac.post("/v1/sessions", json={
+                        "conversation": _CONV, "session_id": sid,
+                        "harness": "pi"}))
+                    await _wait_event(phase_entered)
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+                    held = dict(ha._CAPTURE_SESSIONS)
+                    assert any(k.endswith(":" + sid) for k in held), held
+                    retry = await asyncio.wait_for(ac.post(
+                        "/v1/sessions", json={"conversation": _CONV,
+                                              "session_id": sid,
+                                              "harness": "pi"}),
+                        timeout=10.0)
+                    _assert_inflight_conflict(retry)
+                timer = threading.Timer(0.15, phase_release.set)
+                timer.start()
+            else:
+                with _ParkedExtractor() as parked:
+                    async with _verdict_async_client(
+                            lifespan_app, base_url="http://test") as ac:
+                        r = await ac.post("/v1/sessions", json={
+                            "conversation": _CONV, "session_id": sid,
+                            "harness": "pi"})
+                        assert r.status_code == 200, r.text[:300]
+                        await _wait_event(prestart_cancelled)
+                        await _wait_event(marker_entered)
+                        parked.release.set()
+                    timer = threading.Timer(0.15, marker_release.set)
+                    timer.start()
+            t0 = time.monotonic()
+        return time.monotonic() - t0
+
+    try:
+        elapsed = asyncio.run(_run())
+    finally:
+        phase_release.set()
+        marker_release.set()
+        _drain_tails()
+    assert elapsed >= 0.10, (mode, elapsed)
+    row = _await_phase_gone(sid)
+    assert row and row[0][1] is False and row[0][2] == "v2", (mode, row)
+    assert row[0][3] is None and row[0][4] is None, (mode, row)
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and (
+            ha._CAPTURE_SESSIONS or before != ha._CAPTURE_IN_FLIGHT):
+        time.sleep(0.02)
+    assert not ha._CAPTURE_SESSIONS, (mode, ha._CAPTURE_SESSIONS)
+    assert before == ha._CAPTURE_IN_FLIGHT
 

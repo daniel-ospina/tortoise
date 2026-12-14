@@ -316,38 +316,35 @@ def _run_two_process_case(tmp_path: Path, *, delay_s: float, short: bool):
             ref_after = _get_session(fbase, ref_id, key)
             assert ref_after["extraction"]["status"] == "stored-and-processed"
         else:
-            # The blocked save has no successful result to serve.
-            assert before["extraction"].get("status") != "stored-and-processed", (
-                before)
+            # The blocked save has no successful result to serve, and the
+            # fresh status is truthful (unknown outcome, live phase) before and
+            # after the identical replay.
+            assert before["extraction"]["outcome_known"] is False, before
+            assert before["extraction"]["status"] == "stored", before
+            assert before["extraction"].get("phase") in (
+                "queued", "extracting"), before
             replay = _post_capture(fbase, key, target_id)
             assert replay.status_code == 200, replay.text[:400]
+            assert replay.json().get("extraction_mode") == "replayed", (
+                replay.json())
             after = _get_session(fbase, target_id, key)
-            if after["extraction"].get("status") == "stored-and-processed":
-                # Only a genuine retry may produce success after the cutoff.
-                assert replay.json().get("extraction_mode") != "replayed", (
-                    "a replay claimed processed while the interrupted attempt "
-                    f"had no successful result: {replay.json()}")
-            else:
-                assert after["extraction"].get("outcome_known") is not True or (
-                    after["extraction"].get("status") != "stored-and-processed")
+            assert after["extraction"]["outcome_known"] is False, after
+            assert after["extraction"]["status"] == "stored", after
+            assert after["extraction"].get("phase") in (
+                "queued", "extracting"), after
             ref_after = _get_session(fbase, ref_id, key)
             assert ref_after["extraction"]["status"] == "stored-and-processed"
     finally:
         for p, lg in ((proc, log), (fresh, flog)):
             if p is not None and p.poll() is None:
-                with suppress_errors():
-                    p.terminate()
+                p.terminate()
+                try:
+                    p.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    p.kill()
                     p.wait(timeout=5.0)
             if lg is not None and not lg.closed:
                 lg.close()
-
-
-class suppress_errors:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return True
 
 
 def test_real_sigterm_drains_a_short_reporting_delay(tmp_path):

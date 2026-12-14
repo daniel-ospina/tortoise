@@ -1337,14 +1337,15 @@ def test_a_cancelled_request_during_the_join_returns_capacity_and_the_key(
     parked = threading.Event()          # the phase write is IN FLIGHT
     release = threading.Event()         # …and stays there until we say so
     target = "s-14232-cancel-pre-submit"
+    real_write_phase = ha._write_capture_phase
 
-    def _parked_phase(_proj, _session_id, phase, _at):
-        """Park ONLY the target's `extracting` write."""
+    def _parked_phase(proj, _session_id, phase, at):
+        """Park ONLY the target's `extracting` write, then really write it."""
         if phase != "extracting" or _session_id != target:
-            return None
+            return real_write_phase(proj, _session_id, phase, at)
         parked.set()
         assert release.wait(30.0), "test never released the phase writer"
-        return None
+        return real_write_phase(proj, _session_id, phase, at)
 
     monkeypatch.setattr(ha, "_write_capture_phase", _parked_phase)
     monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 5.0)
