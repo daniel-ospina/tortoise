@@ -108,6 +108,9 @@ from tortoise.mcp_auth import ERR_UNAUTHORIZED  # noqa: F401  (archived-handler 
 # FastAPI app — and a patch of the canonical constant reaches this surface.
 from tortoise import mcp_auth as _mcp_auth
 from tortoise import embed_metering as _embed_metering  # #4488 encode measurement
+from tortoise.query_refusal import QueryOmitted as _QueryOmitted
+from tortoise.query_refusal import bind_read_refusal as _bind_read_refusal
+from tortoise.query_refusal import current_transport_signal as _current_transport_signal
 
 _log = logging.getLogger(__name__)
 
@@ -643,6 +646,13 @@ _WAIT_BOUND_REFUSED_KEY = "_wait_bound_refused"
 #: seam's deadline has not collapsed and it can win the race).
 #: Same literal as ``hosted_api._WAIT_BOUND_COUNTED_STATE``.
 _WAIT_BOUND_COUNTED_KEY = "_wait_bound_counted"
+
+#: #16154 — only these MCP tools may bind a child refusal signal.
+#: Separately named tools (including recall) keep their work live even
+#: when they reach the same collector.
+_QUERY_REFUSAL_TOOLS = frozenset({
+    "tortoise_search_knowledge", "tortoise_issue_insight",
+})
 
 
 def _wait_bound_state() -> dict | None:
@@ -1825,6 +1835,16 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     # THIS dispatch owns, never a concurrent request's.
     from tortoise.embeddings import request_load_owner
     owner = object()
+    # #16154: capture the per-exchange parent and create an independent child
+    # signal BEFORE task creation, only for a recognized hosted MCP search /
+    # issue read. The child (or None for any other tool / stdio) is bound for
+    # the task's copied context and reset immediately after task creation; the
+    # pending ticket keeps the signal object itself.
+    _parent_refusal = _current_transport_signal()
+    _child_refusal = (
+        _parent_refusal.child()
+        if _parent_refusal is not None and name in _QUERY_REFUSAL_TOOLS
+        else None)
     with request_load_owner(owner):
         # #9762: a graph-bearing dispatch is created from `_scoped_dispatch`,
         # so the resolution rides the task that owns the scope. A call that
@@ -1861,7 +1881,8 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # relied on at ``tortoise_session_capture``'s cancellation note.
         bound_token = _WAIT_BOUND_DEADLINE.set(_time.monotonic() + remaining)
         try:
-            task = asyncio.ensure_future(dispatch)
+            with _bind_read_refusal(_child_refusal):
+                task = asyncio.ensure_future(dispatch)
         finally:
             _WAIT_BOUND_DEADLINE.reset(bound_token)
     try:
@@ -1949,6 +1970,11 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
             "MCP tools/call %s refused at the transport while this seam "
             "waited; this seam's refusal is redundant", safe_name)
     else:
+        # #16154: snapshots above are already captured; publish the FINAL inner
+        # timeout for this child before handing off the refusal. A later refusal
+        # can then omit only still-pending inputs of THIS dispatch.
+        if _child_refusal is not None:
+            _child_refusal.publish()
         # The SAME breach writer the REST arm uses — one emit site, one prop
         # vocabulary — scheduled OFF the loop (see
         # ``_emit_mcp_wait_bound_breach_off_loop``): the fast path must not pay
@@ -4432,6 +4458,10 @@ def _safe(fn, *args, **kwargs):
     try:
         result = fn(*args, **kwargs)
         return result
+    except _QueryOmitted:
+        # #16154: a private omission from an already-refused exchange is not an
+        # SDK failure — never record an error/fault for it.
+        raise
     except Exception as e:
         monitoring.record_error()
         from tortoise.exceptions import BundleValidationError
@@ -6985,7 +7015,13 @@ def tortoise_issue_insight(title: str, body: str | None = None,
     no_prior_knowledge; populated graph + repo with zero imported issues ->
     repo_not_indexed. Returns {has_prior, data_points, insight, more_in_graph}.
     """
-    return _safe(_get_org_sdk()._issue_insight, title, body=body, repo=repo, limit=limit)
+    try:
+        return _safe(_get_org_sdk()._issue_insight, title, body=body,
+                     repo=repo, limit=limit)
+    except _QueryOmitted:
+        # #16154: consume the private omission only inside the already-refused
+        # dispatch; the caller already has its final refusal.
+        return {}
 
 
 def tortoise_ingest_corpus(directory: str) -> dict:
@@ -9281,15 +9317,21 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # the list arms (`hybrid`, `sessions`, `entry_points`) ship `{"result": [...]}`
     # exactly as the doors they absorbed did; the dict arms (`tag`'s page,
     # `issue_insight`) and any `_SafeError` refusal pass through untouched.
-    payload = _row_section_envelope(_safe(
-        _get_org_sdk().search_knowledge, query, mode, kind=kind, tag=tag,
-        entity_type=entity_type, limit=limit, offset=offset,
-        include_retracted=include_retracted, scope=_scope_fwd,
-        min_confidence=min_confidence,
-        order_by=order_by, threshold=threshold,
-        relationship_filter=relationship_filter,
-        traversal_path=traversal_path, agent=agent, topics=topics, after=after,
-        before=before, title=title, body=body, repo=repo))
+    try:
+        _search_result = _safe(
+            _get_org_sdk().search_knowledge, query, mode, kind=kind, tag=tag,
+            entity_type=entity_type, limit=limit, offset=offset,
+            include_retracted=include_retracted, scope=_scope_fwd,
+            min_confidence=min_confidence,
+            order_by=order_by, threshold=threshold,
+            relationship_filter=relationship_filter,
+            traversal_path=traversal_path, agent=agent, topics=topics,
+            after=after, before=before, title=title, body=body, repo=repo)
+    except _QueryOmitted:
+        # #16154: consume the private omission only inside the already-refused
+        # dispatch; end this abandoned tool branch before any notice/envelope.
+        return {}
+    payload = _row_section_envelope(_search_result)
     # ── THE UNCERTAINTY LINE (owner decision 2026-12-07, condition 1) ──
     #
     # "Omitting it must never be wrong silently." When the caller never named a

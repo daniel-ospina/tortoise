@@ -1039,11 +1039,13 @@ class _MCPGateBacking:
         self.later_call = threading.Event()
         self._lock = threading.Lock()
         self._calls = 0
+        self.calls: list[list[str]] = []
 
     def encode(self, texts, *, timeout_s=None):
         with self._lock:
             n = self._calls
             self._calls += 1
+            self.calls.append(list(texts))
         if n == 0:
             self.first_entered.set()
             if not self.release_first.wait(15.0):
@@ -1092,6 +1094,26 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
         es.install_backing(backing)
         blocker = None
         response: dict = {}
+        late: dict = {"tasks": [], "done": threading.Event()}
+        real_hold = ms._hold_mcp_dispatch_after_request
+
+        def _observe_hold(task, *, _late=late, _real_hold=real_hold):
+            _late["tasks"].append(task)
+
+            def _completed(t):
+                _late["cancelled"] = t.cancelled()
+                try:
+                    _late["error"] = t.exception()
+                except BaseException as exc:  # pragma: no cover
+                    _late["error"] = exc
+                finally:
+                    _late["done"].set()
+
+            task.add_done_callback(_completed)
+            _real_hold(task)
+
+        monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
+                            _observe_hold)
         try:
             if hold == "queued":
                 blocker = threading.Thread(
@@ -1172,9 +1194,25 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
             backing.release_first.set()
             if blocker is not None:
                 blocker.join(timeout=10.0)
-                assert backing.later_call.wait(10.0)
+            # #16154: a final refusal that wins while the query was pending
+            # omits its model input. The abandoned dispatch still completes
+            # NORMALLY (no exception, not cancelled) and the refused text
+            # never reaches the backing.
+            assert late["done"].wait(15.0), (
+                f"the abandoned MCP dispatch never completed for {tool}/{hold}")
+            assert late["tasks"], "no abandoned MCP dispatch task was observed"
+            assert late.get("cancelled") is False, late
+            assert late.get("error") is None, late
             _drain_mcp_dispatch(ms)
+            if hold == "queued":
+                assert not backing.later_call.is_set(), (
+                    f"a finally-refused pending query reached the backing "
+                    f"for {tool}: {backing.calls}")
+                assert all("sentinel" not in " ".join(batch)
+                           for batch in backing.calls), backing.calls
         finally:
+            monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
+                                real_hold)
             backing.release_first.set()
             if blocker is not None:
                 blocker.join(timeout=10.0)
@@ -1199,3 +1237,132 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
     assert not [r for r in caplog.records
                 if "transport wait bound" in r.getMessage()]
     assert not [ev for ev, _ in seen if ev == ha._TRANSPORT_WAIT_BOUND_EVENT]
+
+
+def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
+        authenticated_mcp, force_embedder_on, monkeypatch):
+    """#16154: the recognized search tool's modes that submit a dense query
+    (sessions, entry_points, issue_insight) each omit only their own pending
+    input after a final inner timeout; the separately named recall tool still
+    reaches its queued encode and runs."""
+    from tortoise import embed_seam as es
+
+    tc, _org, key, ha, ms = authenticated_mcp
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    cases = [
+        ("tortoise_search_knowledge",
+         {"query": "sessions-mode-sentinel-16154", "mode": "sessions"},
+         "sessions-mode-sentinel-16154", True),
+        ("tortoise_search_knowledge",
+         {"query": "entry-points-sentinel-16154", "mode": "entry_points"},
+         "entry-points-sentinel-16154", True),
+        ("tortoise_search_knowledge",
+         {"title": "issue-mode-sentinel-16154", "mode": "issue_insight",
+          "limit": 2},
+         "issue-mode-sentinel-16154", True),
+        ("tortoise_recall",
+         {"query": "recall-live-sentinel-16154", "mode": "state"},
+         "recall-live-sentinel-16154", False),
+    ]
+    for tool, arguments, sentinel, eligible in cases:
+        backing = _MCPGateBacking()
+        es.install_backing(backing)
+        blocker = threading.Thread(
+            target=lambda: es.encode_query("mode-blocker"), daemon=True)
+        late: dict = {"tasks": [], "done": threading.Event()}
+        real_hold = ms._hold_mcp_dispatch_after_request
+
+        def _observe_hold(task, *, _late=late, _real_hold=real_hold):
+            _late["tasks"].append(task)
+
+            def _completed(t):
+                _late["cancelled"] = t.cancelled()
+                try:
+                    _late["error"] = t.exception()
+                except BaseException as exc:  # pragma: no cover
+                    _late["error"] = exc
+                finally:
+                    _late["done"].set()
+
+            task.add_done_callback(_completed)
+            _real_hold(task)
+
+        monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
+                            _observe_hold)
+        response: dict = {}
+        try:
+            blocker.start()
+            assert backing.first_entered.wait(10.0), (
+                "the mode blocker never entered the backing")
+
+            def _request() -> None:
+                try:
+                    response["body"] = _post_mcp_tool(tc, key, tool, arguments)
+                except BaseException as exc:
+                    response["error"] = exc
+
+            request_thread = threading.Thread(target=_request, daemon=True)
+            request_thread.start()
+            def _queued() -> bool:
+                collector = es._collector
+                return collector is not None and len(collector._queue) >= 1
+            for _ in range(4000):
+                if _queued():
+                    break
+                threading.Event().wait(0.005)
+            assert _queued(), f"{tool} {arguments} never queued behind the blocker"
+            request_thread.join(timeout=15.0)
+            assert not request_thread.is_alive()
+            assert "error" not in response, response
+            body = response["body"]
+            assert body["result"]["isError"] is True, body
+
+            backing.release_first.set()
+            blocker.join(timeout=10.0)
+            assert late["done"].wait(15.0), (
+                f"the abandoned {tool} {arguments} dispatch never completed")
+            assert late.get("cancelled") is False, late
+            assert late.get("error") is None, late
+            _drain_mcp_dispatch(ms)
+            if eligible:
+                assert not backing.later_call.is_set(), (
+                    f"refused {tool} {arguments} still reached the backing: "
+                    f"{backing.calls}")
+                assert all(sentinel not in " ".join(batch)
+                           for batch in backing.calls), backing.calls
+            else:
+                assert backing.later_call.wait(10.0), (
+                    f"the separately named {tool} was suppressed: "
+                    f"{backing.calls}")
+                assert any(sentinel in " ".join(batch)
+                           for batch in backing.calls), backing.calls
+        finally:
+            monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
+                                real_hold)
+            backing.release_first.set()
+            if blocker.is_alive():
+                blocker.join(timeout=10.0)
+            es.install_backing(None)
+
+
+def test_safe_private_omission_does_not_record_an_error_or_fault(monkeypatch):
+    """#16154 R4: _safe re-raises the private omission without calling
+    monitoring.record_error; an ordinary exception keeps recording as before."""
+    from tortoise import query_refusal as qr
+    from tortoise import mcp_server as ms
+
+    recorded: list = []
+    monkeypatch.setattr(ms.monitoring, "record_error",
+                        lambda *a, **k: recorded.append((a, k)))
+    token = ms._transport_mode.set("http")
+    try:
+        with pytest.raises(qr.QueryOmitted):
+            ms._safe(lambda: (_ for _ in ()).throw(qr.QueryOmitted()))
+        assert recorded == [], (
+            "a private omission recorded a hosted fault/error")
+        res = ms._safe(lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+        assert isinstance(res, ms._SafeError), res
+        assert len(recorded) == 1, (
+            "the live ordinary-exception error recording was lost")
+    finally:
+        ms._transport_mode.reset(token)

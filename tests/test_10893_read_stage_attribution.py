@@ -1711,3 +1711,615 @@ async def test_reverse_order_breach_with_timing_detail_counts_once_and_logs_once
                 - baseline["by_surface"].get("rest", 0)) == 0
     finally:
         ms._pending_mcp_wait_bound_telemetry.clear()
+
+
+# ── #16154: real mounted REST/MCP final refusal omission controls ───────────
+
+class _RestGateBacking:
+    """First encode blocks (blocker); later calls record inputs and answer."""
+
+    name = "rest-gate"
+
+    def __init__(self) -> None:
+        self.first_entered = threading.Event()
+        self.release_first = threading.Event()
+        self.later_call = threading.Event()
+        self.calls: list[list[str]] = []
+        self._lock = threading.Lock()
+        self._n = 0
+
+    def encode(self, texts, *, timeout_s=None):
+        with self._lock:
+            n = self._n
+            self._n += 1
+            self.calls.append(list(texts))
+        if n == 0:
+            self.first_entered.set()
+            if not self.release_first.wait(15.0):
+                raise AssertionError("test never released the held encode")
+        else:
+            self.later_call.set()
+        return [[0.5] * 384 for _ in texts]
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+@pytest.fixture
+def hosted_rest_client(tmp_path, monkeypatch):
+    """Real FastAPI hosted app over a disposable embedded DB, with auth
+    overridden to the test team (same shape as tests/test_hosted_api.client)."""
+    from fastapi.testclient import TestClient
+
+    from tests.test_hosted_api import (
+        TEST_TEAM,
+        _patch_tortoise_sdk_init,
+        _pin_db_path,
+        _restore_db_path,
+        _restore_tortoise_sdk_init,
+    )
+
+    db_path = str(tmp_path / "issue-16154-rest.db")
+    orig_init = _patch_tortoise_sdk_init(db_path)
+    prev_db = _pin_db_path(db_path)
+    ha.app.dependency_overrides[ha.get_current_org] = lambda: dict(TEST_TEAM)
+    try:
+        with TestClient(ha.app, raise_server_exceptions=False) as tc:
+            yield tc
+    finally:
+        ha.app.dependency_overrides.clear()
+        _restore_db_path(prev_db)
+        _restore_tortoise_sdk_init(orig_init)
+
+
+@pytest.mark.parametrize("status_on", [False, True], ids=["status-off", "status-on"])
+def test_rest_search_final_refusal_omits_queued_query_and_keeps_late_normal(
+        hosted_rest_client, force_embedder_on, monkeypatch, status_on):
+    """#16154 R1: a real outer HTTP 504 on GET /v1/search omits the queued
+    query before the model, preserves the wire refusal, closes the SDK, lets
+    the abandoned task complete normally, drains the tracker and recovers."""
+    if status_on:
+        monkeypatch.setenv("TORTOISE_READ_STATUS", "1")
+    else:
+        monkeypatch.delenv("TORTOISE_READ_STATUS", raising=False)
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    backing = _RestGateBacking()
+    es.install_backing(backing)
+    blocker = threading.Thread(
+        target=lambda: es.encode_query("rest-blocker"), daemon=True)
+    late: dict = {"tasks": [], "done": threading.Event()}
+    real_track = ha._track_wait_bound_request
+    close_count = {"n": 0}
+    real_close = ha.TortoiseSDK.close
+
+    def _track(task):
+        late["tasks"].append(task)
+
+        def _completed(t):
+            late["cancelled"] = t.cancelled()
+            try:
+                late["error"] = t.exception()
+            except BaseException as exc:  # pragma: no cover
+                late["error"] = exc
+            finally:
+                late["done"].set()
+
+        task.add_done_callback(_completed)
+        real_track(task)
+
+    def _close(self):
+        close_count["n"] += 1
+        return real_close(self)
+
+    monkeypatch.setattr(ha, "_track_wait_bound_request", _track)
+    monkeypatch.setattr(ha.TortoiseSDK, "close", _close)
+    response: dict = {}
+    try:
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+
+        def _request():
+            try:
+                response["r"] = hosted_rest_client.get(
+                    "/v1/search", params={
+                        "q": "rest-search-sentinel-16154", "limit": 3})
+            except BaseException as exc:
+                response["error"] = exc
+
+        request_thread = threading.Thread(target=_request, daemon=True)
+        request_thread.start()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            collector = es._collector
+            if collector is not None and len(collector._queue) >= 1:
+                break
+            threading.Event().wait(0.005)
+        assert es._collector is not None and len(es._collector._queue) >= 1, (
+            "the REST search query never queued behind the held batch")
+        request_thread.join(timeout=15.0)
+        assert not request_thread.is_alive()
+        assert "error" not in response, response
+        r = response["r"]
+        assert r.status_code == 504, r.text
+        assert "encode_timing" not in r.text
+        assert "rest-search-sentinel-16154" not in r.text
+        assert "rest-blocker" not in r.text
+        assert len(late["tasks"]) == 1, late
+
+        backing.release_first.set()
+        blocker.join(timeout=10.0)
+        assert late["done"].wait(15.0), (
+            "the abandoned REST search task never completed")
+        assert late.get("cancelled") is False, late
+        assert late.get("error") is None, late
+        assert not ha._pending_wait_bound_requests, (
+            f"the wait-bound tracker did not drain: "
+            f"{ha._pending_wait_bound_requests!r}")
+        assert close_count["n"] >= 1, "the REST search did not close its SDK"
+        assert not backing.later_call.is_set(), backing.calls
+        assert all("rest-search-sentinel-16154" not in " ".join(batch)
+                   for batch in backing.calls), backing.calls
+    finally:
+        backing.release_first.set()
+        if blocker.is_alive():
+            blocker.join(timeout=10.0)
+        es.install_backing(None)
+        monkeypatch.setattr(ha, "_track_wait_bound_request", real_track)
+        monkeypatch.setattr(ha.TortoiseSDK, "close", real_close)
+
+    # Subsequent healthy request still answers (and respects its flag shape).
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 10.0)
+    r = hosted_rest_client.get(
+        "/v1/search", params={"q": "healthy rest recovery", "limit": 3})
+    assert r.status_code == 200, r.text
+    assert "results" in r.json()
+
+
+def test_rest_issue_insight_final_refusal_omits_queued_query(
+        hosted_rest_client, force_embedder_on, monkeypatch):
+    """#16154 R1: the outer HTTP 504 on GET /v1/issue-insight omits the queued
+    semantic query, leaves the wire refusal clean and lets the late task end
+    normally without a false 500."""
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    backing = _RestGateBacking()
+    es.install_backing(backing)
+    blocker = threading.Thread(
+        target=lambda: es.encode_query("rest-blocker"), daemon=True)
+    late: dict = {"tasks": [], "done": threading.Event()}
+    real_track = ha._track_wait_bound_request
+
+    def _track(task):
+        late["tasks"].append(task)
+
+        def _completed(t):
+            late["cancelled"] = t.cancelled()
+            try:
+                late["error"] = t.exception()
+            except BaseException as exc:  # pragma: no cover
+                late["error"] = exc
+            finally:
+                late["done"].set()
+
+        task.add_done_callback(_completed)
+        real_track(task)
+
+    monkeypatch.setattr(ha, "_track_wait_bound_request", _track)
+    response: dict = {}
+
+    def _request():
+        try:
+            response["r"] = hosted_rest_client.get(
+                "/v1/issue-insight",
+                params={"title": "rest-issue-sentinel-16154", "limit": 2})
+        except BaseException as exc:
+            response["error"] = exc
+
+    try:
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+        request_thread = threading.Thread(target=_request, daemon=True)
+        request_thread.start()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            collector = es._collector
+            if collector is not None and len(collector._queue) >= 1:
+                break
+            threading.Event().wait(0.005)
+        assert es._collector is not None and len(es._collector._queue) >= 1, (
+            "the issue-insight query never queued behind the held batch")
+        request_thread.join(timeout=15.0)
+        assert not request_thread.is_alive()
+        assert "error" not in response, response
+        r = response["r"]
+        assert r.status_code == 504, r.text
+        assert "rest-issue-sentinel-16154" not in r.text
+        assert len(late["tasks"]) == 1, late
+
+        backing.release_first.set()
+        blocker.join(timeout=10.0)
+        assert late["done"].wait(15.0), (
+            "the abandoned REST issue-insight task never completed")
+        assert late.get("cancelled") is False, late
+        assert late.get("error") is None, late
+        assert not ha._pending_wait_bound_requests
+        assert not backing.later_call.is_set(), backing.calls
+        assert all("rest-issue-sentinel-16154" not in " ".join(batch)
+                   for batch in backing.calls), backing.calls
+    finally:
+        backing.release_first.set()
+        if blocker.is_alive():
+            blocker.join(timeout=10.0)
+        es.install_backing(None)
+        monkeypatch.setattr(ha, "_track_wait_bound_request", real_track)
+
+
+def test_rest_read_pool_timeout_is_not_a_final_transport_refusal(
+        hosted_rest_client, force_embedder_on, monkeypatch):
+    """#16154 R1: the real 8 s read-pool bound wins with 503 while a query is
+    pending; it does not publish transport refusal, so the query still encodes
+    after release and transport breach accounting is unchanged."""
+    assert monitoring.read_offload_timeout_s() == 8.0
+    backing = _RestGateBacking()
+    es.install_backing(backing)
+    blocker = threading.Thread(
+        target=lambda: es.encode_query("rest-blocker"), daemon=True)
+    response: dict = {}
+
+    def _request():
+        try:
+            response["r"] = hosted_rest_client.get(
+                "/v1/search",
+                params={"q": "read-pool-sentinel-16154", "limit": 3})
+        except BaseException as exc:
+            response["error"] = exc
+
+    baseline = monitoring.wait_bound_breach_counts()["total"]
+    try:
+        blocker.start()
+        assert backing.first_entered.wait(10.0)
+        request_thread = threading.Thread(target=_request, daemon=True)
+        request_thread.start()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            collector = es._collector
+            if collector is not None and len(collector._queue) >= 1:
+                break
+            threading.Event().wait(0.005)
+        assert es._collector is not None and len(es._collector._queue) >= 1, (
+            "the REST query never queued behind the held batch")
+        request_thread.join(timeout=15.0)
+        assert not request_thread.is_alive()
+        assert "error" not in response, response
+        r = response["r"]
+        assert r.status_code == 503, r.text
+        assert monitoring.wait_bound_breach_counts()["total"] == baseline, (
+            "a read-pool 503 was counted as a transport wait-bound refusal")
+        backing.release_first.set()
+        blocker.join(timeout=10.0)
+        assert backing.later_call.wait(10.0), (
+            "the pending query was omitted by the read-pool 503 instead of "
+            f"encoding after release: {backing.calls}")
+        assert any("read-pool-sentinel-16154" in " ".join(batch)
+                   for batch in backing.calls), backing.calls
+    finally:
+        backing.release_first.set()
+        if blocker.is_alive():
+            blocker.join(timeout=10.0)
+        es.install_backing(None)
+
+
+@pytest.mark.asyncio
+async def test_response_started_and_completed_paths_do_not_publish_refusal(
+        monkeypatch):
+    """#16154 R1: a started response (outer wait elapsed while answer still
+    viable) and a completed task in the timeout race never publish a refusal;
+    a live query in the started continuation still encodes."""
+    from test_transport_wait_bound import _drive, _scope
+
+    from tortoise import query_refusal as qr
+
+    class _LiveBacking:
+        name = "live"
+
+        def __init__(self):
+            self.calls = []
+
+        def encode(self, texts, *, timeout_s=None):
+            self.calls.append(list(texts))
+            return [[1.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    backing = _LiveBacking()
+    es.install_backing(backing)
+    captured = {}
+    started = threading.Event()
+    release = threading.Event()
+
+    async def _streaming_app(scope, receive, send):
+        captured["signal"] = qr.current_read_signal()
+        captured["timeline"] = rs.current_stages()
+        if captured["timeline"] is not None:
+            mark(STAGE_EMBED_ENCODE)
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"text/plain")]})
+        started.set()
+        await asyncio.to_thread(release.wait, 10.0)
+        captured["value"] = es.encode_query("started-live-sentinel")
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 0.1)
+    try:
+        drive = asyncio.ensure_future(
+            _drive(ha.WaitBoundMiddleware(_streaming_app),
+                   _scope("/v1/search")))
+        assert await asyncio.to_thread(started.wait, 10.0)
+        await asyncio.sleep(0.25)
+        assert not drive.done(), (
+            "the middleware completed before the started response was released")
+        release.set()
+        rec = await asyncio.wait_for(drive, timeout=10.0)
+        assert rec.starts, "the started response was never written"
+        assert captured["signal"] is not None
+        assert captured["signal"].refused() is False, (
+            "response-start continuation published a final refusal")
+        assert captured.get("value") == [1.0]
+        assert backing.calls == [["started-live-sentinel"]]
+
+        # Completed-before-timeout control: no publish either.
+        captured.clear()
+
+        async def _quick_app(scope, receive, send):
+            captured["signal"] = qr.current_read_signal()
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"text/plain")]})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        rec2 = await _drive(ha.WaitBoundMiddleware(_quick_app),
+                            _scope("/v1/search"))
+        assert rec2.status == 200
+        assert captured["signal"] is not None
+        assert captured["signal"].refused() is False
+    finally:
+        release.set()
+        es.install_backing(None)
+
+
+class _R4CountingModel:
+    """A tiny deterministic chatty encoder that counts every direct model call."""
+
+    def encode(self, texts, show_progress_bar=False, **kwargs):
+        self.calls.append(list(texts))
+        return [[1.0] + [0.0] * 383 for _ in texts]
+
+    def __init__(self):
+        self.calls: list[list[str]] = []
+
+
+class _R4NullBacking:
+    name = "r4-null"
+
+    def __init__(self):
+        self.calls: list[list[str]] = []
+
+    def encode(self, texts, *, timeout_s=None):
+        self.calls.append(list(texts))
+        return None
+
+    def close(self):
+        return None
+
+    def describe(self):
+        return {"backing": self.name}
+
+
+def _setup_r4_sdk(tmp_path, monkeypatch, *, remote):
+    """A populated no-match SDK graph plus counting model/backing seams."""
+    import tortoise.embeddings as emb
+    import tortoise.fallback_snapshot as fs
+    from tortoise import embed_seam as es
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.setattr(emb, "compute_embedding",
+                        staticmethod(lambda *a, **k: None))
+    model = _R4CountingModel()
+    monkeypatch.setattr(
+        emb.EmbeddingModel, "get",
+        classmethod(lambda cls, load_timeout=None: model))
+    monkeypatch.setattr(
+        es, "resolve_backing",
+        lambda *a, **k: es.BACKING_WORKER if remote else es.BACKING_INPROCESS)
+    backing = _R4NullBacking()
+    es.install_backing(backing)
+    sdk = TortoiseSDK(str(tmp_path / f"r4-{'remote' if remote else 'local'}.db"))
+    sdk._create_point(
+        "statement", "pricing memory tier one", id="r4pointone",
+        status="draft")
+    sdk._create_point(
+        "statement", "pricing memory tier two", id="r4pointtwo",
+        status="draft")
+    proj = sdk._get_proj()
+    return sdk, model, backing, fs, proj
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["inprocess", "remote"])
+def test_omission_never_enters_fallback_credits_or_faults(
+        tmp_path, remote, monkeypatch):
+    """#16154 R4: for both primary encode paths and cold/warm/unavailable
+    fallback snapshot states, an omitted read reaches no model route, records
+    no served/ledger credit or status/truncation marker and raises no error."""
+    import importlib
+
+    from tortoise import embed_seam as es
+    from tortoise import query_refusal as qr
+
+    monkeypatch.setenv("TORTOISE_EMBEDDING_MODEL_REQUIRED", "1")
+    sdk, model, backing, fs, proj = _setup_r4_sdk(
+        tmp_path, monkeypatch, remote=remote)
+    sdk_mod = importlib.import_module("tortoise.sdk")
+    served: list = []
+    real_served = sdk_mod._usage_record_served
+    monkeypatch.setattr(
+        sdk_mod, "_usage_record_served",
+        lambda *a, **k: served.append((a, k)))
+    key = fs.snapshot_key(proj, sdk._namespace)
+    try:
+        for mode in ("cold", "warm", "unavailable"):
+            fs._store.clear()
+            backing.calls.clear()
+            model.calls.clear()
+            served.clear()
+            if mode == "warm":
+                assert fs.get_or_build(proj, key) is not None
+                model.calls.clear()
+            real_get = fs.get_or_build
+            if mode == "unavailable":
+                monkeypatch.setattr(fs, "get_or_build",
+                                    lambda *a, **k: None)
+            signal = qr.new_refusal_signal()
+            signal.publish()
+            status_out: dict = {}
+            trunc_out: dict = {}
+            try:
+                with qr.bind_read_refusal(signal):
+                    with pytest.raises(qr.QueryOmitted):
+                        sdk._tortoise_fts_query(
+                            "zzzzqx missing token", limit=10,
+                            read_status_out=status_out,
+                            _truncation_out=trunc_out)
+                assert backing.calls == [], (remote, mode, backing.calls)
+                assert model.calls == [], (remote, mode, model.calls)
+                assert served == [], (remote, mode, served)
+                assert status_out == {}, (remote, mode, status_out)
+                assert trunc_out.get("truncated") is False, (
+                    remote, mode, trunc_out)
+                assert "total_available" not in trunc_out, trunc_out
+                assert embed_seam_last_decline_unchanged() is True
+            finally:
+                monkeypatch.setattr(fs, "get_or_build", real_get)
+    finally:
+        monkeypatch.setattr(sdk_mod, "_usage_record_served", real_served)
+        sdk.close()
+        es.install_backing(None)
+        es.reset_seam()
+
+
+def embed_seam_last_decline_unchanged() -> bool:
+    """#16154: omission never records a fake encoder decline."""
+    from tortoise import embed_seam as es
+    status = es.seam_status()
+    return status.get("last_decline") is None and status["latency"]["declines"] == 0
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["inprocess", "remote"])
+def test_live_decline_fallback_and_required_backing_keep_old_behaviour(
+        tmp_path, remote, monkeypatch):
+    """#16154 R4: a normal live None decline still uses the cold/warm/
+    unavailable fallback model routes and records served credit; a required-
+    backing decline still raises on a live caller while omission does not."""
+    import importlib
+
+    from tortoise import embed_seam as es
+    from tortoise import query_refusal as qr
+    from tortoise.exceptions import EmbedderUnavailableError
+
+    monkeypatch.delenv("TORTOISE_EMBEDDING_MODEL_REQUIRED", raising=False)
+    sdk, model, backing, fs, proj = _setup_r4_sdk(
+        tmp_path, monkeypatch, remote=remote)
+    sdk_mod = importlib.import_module("tortoise.sdk")
+    served: list = []
+    real_served = sdk_mod._usage_record_served
+    monkeypatch.setattr(
+        sdk_mod, "_usage_record_served",
+        lambda *a, **k: served.append((a, k)))
+    key = fs.snapshot_key(proj, sdk._namespace)
+    try:
+        for mode in ("cold", "warm", "unavailable"):
+            fs._store.clear()
+            backing.calls.clear()
+            model.calls.clear()
+            served.clear()
+            if mode == "warm":
+                assert fs.get_or_build(proj, key) is not None
+                model.calls.clear()
+            real_get = fs.get_or_build
+            if mode == "unavailable":
+                monkeypatch.setattr(fs, "get_or_build",
+                                    lambda *a, **k: None)
+            status_out: dict = {}
+            trunc_out: dict = {}
+            try:
+                rows = sdk._tortoise_fts_query(
+                    "zzzzqx missing token", limit=10,
+                    read_status_out=status_out,
+                    _truncation_out=trunc_out)
+                assert model.calls, (remote, mode, "fallback never called model")
+                assert served, (remote, mode, "live fallback recorded no credit")
+                assert rows, (remote, mode, "live fallback lost its rows")
+                assert "status" in status_out, (remote, mode, status_out)
+                assert "truncated" in trunc_out, (remote, mode, trunc_out)
+            finally:
+                monkeypatch.setattr(fs, "get_or_build", real_get)
+
+        # Required-backing refusal: the live decline raises, omission does not.
+        monkeypatch.setenv("TORTOISE_EMBEDDING_MODEL_REQUIRED", "1")
+        served.clear()
+        model.calls.clear()
+        if remote:
+            with pytest.raises(EmbedderUnavailableError):
+                sdk._tortoise_fts_query("zzzzqx missing token", limit=10)
+            assert model.calls == []
+            assert served == []
+        signal = qr.new_refusal_signal()
+        signal.publish()
+        with qr.bind_read_refusal(signal):
+            with pytest.raises(qr.QueryOmitted):
+                sdk._tortoise_fts_query("zzzzqx missing token", limit=10)
+        assert model.calls == []
+        assert served == []
+    finally:
+        monkeypatch.setattr(sdk_mod, "_usage_record_served", real_served)
+        sdk.close()
+        es.install_backing(None)
+        es.reset_seam()
+
+
+@pytest.mark.asyncio
+async def test_extended_cold_setup_wait_that_answers_does_not_publish_refusal(
+        monkeypatch):
+    """#16154 R1: the transport helper's one cold-setup re-arm can extend a
+    wait and still serve the answer; no final refusal is published."""
+    from test_transport_wait_bound import _drive, _scope
+
+    from tortoise import query_refusal as qr
+
+    captured = {}
+
+    async def _slow_app(scope, receive, send):
+        captured["signal"] = qr.current_read_signal()
+        await asyncio.sleep(0.15)
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 0.1)
+    monkeypatch.setattr(ha._mcp_auth, "_cold_setup_ran_during",
+                        lambda *a, **k: True)
+
+    async def _drain():
+        return None
+
+    monkeypatch.setattr(ha._mcp_auth, "_drain_cold_setup", _drain)
+    rec = await _drive(ha.WaitBoundMiddleware(_slow_app),
+                       _scope("/v1/search"))
+    assert rec.status == 200, rec
+    assert captured["signal"] is not None
+    assert captured["signal"].refused() is False, (
+        "an extended wait that answered published a final refusal")

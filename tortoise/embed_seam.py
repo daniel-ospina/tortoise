@@ -122,6 +122,8 @@ import urllib.request
 from collections.abc import Sequence
 from typing import Any, Protocol
 
+from .query_refusal import QueryOmitted, RefusalChoice
+from .query_refusal import current_read_signal as _current_read_signal
 from .read_stages import current_encode_operation as _current_encode_operation
 
 _logger = logging.getLogger(__name__)
@@ -1388,19 +1390,23 @@ class _swallow_oserror:
 class _Ticket:
     """One queued query embed: its text, its result, and the event that fires it."""
 
-    __slots__ = ("done", "error", "future", "submitted_at", "text", "timing",
-                 "vectors")
+    __slots__ = ("choice", "done", "error", "future", "omitted",
+                 "submitted_at", "text", "timing", "vectors")
 
-    def __init__(self, text: str, *, timing=None) -> None:
+    def __init__(self, text: str, *, timing=None, refusal=None) -> None:
         self.text = text
         self.submitted_at = time.monotonic()
         #: A bounded reference to the request-local encoding operation (or
         #: ``None`` when the caller is not inside a marked encoding stage). The
         #: ticket carries no request/tenant identifier or text metadata for it.
         self.timing = timing
+        #: Per-ticket ordered refusal choice (#16154). Data-free; unmarked
+        #: tickets carry a signal-less choice that always behaves as before.
+        self.choice = RefusalChoice(refusal)
         self.done = threading.Event()
         self.vectors: list[list[float]] | None = None
         self.error: BaseException | None = None
+        self.omitted = False
         #: How long this ticket waited before its batch fired (ms). Measured,
         #: not inferred: it is the number that shows whether the bound is being
         #: respected, and the p95 of it is what the operator watches.
@@ -1554,10 +1560,15 @@ class _Collector:
     # ── submission (any thread) ─────────────────────────────────────────
 
     def submit(self, text: str, *, timeout_s: float,
-               timing=None) -> list[list[float]] | None:
+               timing=None, refusal=None) -> list[list[float]] | None:
         """Queue one query embed and block until its batch has answered."""
-        ticket = _Ticket(text, timing=timing)
+        ticket = _Ticket(text, timing=timing, refusal=refusal)
         try:
+            # Ordered admission: a final refusal already published wins even
+            # before submission (no queue entry, no submission observation).
+            if not ticket.choice.admit():
+                self._deliver_omission(ticket)
+                raise QueryOmitted()
             started = False
             with self._wakeup:
                 if not self._closed:
@@ -1580,6 +1591,9 @@ class _Collector:
                 # after teardown — one nothing would ever close (the 432 MB leak
                 # ``reset_seam`` promises not to leave). ``stop()`` is TERMINAL; both
                 # windows decline by name instead.
+                if ticket.choice.local_exit():
+                    self._deliver_omission(ticket)
+                    raise QueryOmitted()
                 raise RuntimeError(_COLLECTOR_CLOSED)
             # ⛔ The wait is bounded by the collection window PLUS the budget of the
             # PHASE it is guarding — the start-up budget while a worker boot is in
@@ -1589,6 +1603,14 @@ class _Collector:
             # lane worker, which is the #13528 shape this seam sits under.
             fired_by = resolve_ticket_wait_s(timeout_s)
             if not ticket.done.wait(fired_by):
+                # #16154: decide the ordered choice BEFORE removing/declining.
+                # A prior final refusal wins over local waiter expiry, even
+                # when the best-effort queue removal loses its race.
+                if ticket.choice.local_exit():
+                    with self._lock, _swallow_value_error():
+                        self._queue.remove(ticket)
+                    self._deliver_omission(ticket)
+                    raise QueryOmitted()
                 # Drop it so the collector does not encode a text nobody is waiting
                 # for (the caller has already declined).
                 with self._lock, _swallow_value_error():
@@ -1604,6 +1626,8 @@ class _Collector:
                     f"answered")
                 _note_decline(timed_out)
                 raise timed_out
+            if ticket.omitted:
+                raise QueryOmitted()
             if ticket.error is not None:
                 raise ticket.error
             return ticket.vectors
@@ -1663,12 +1687,49 @@ class _Collector:
                     self._decline(ticket, _BATCH_FAULTED)
 
     @staticmethod
+    def _deliver_omission(ticket: _Ticket) -> None:
+        """Complete one waiter with the private omission outcome (idempotent)."""
+        ticket.vectors = None
+        ticket.error = None
+        ticket.omitted = True
+        ticket.done.set()
+
+    @staticmethod
     def _decline(ticket: _Ticket, message: str) -> None:
         """Hand ``ticket`` a named error instead of an answer. Idempotent."""
         if ticket.done.is_set():
             return
+        # #16154: order a prior final refusal against this genuine local exit.
+        # If refusal won, deliver omission once; a later refusal never relabels
+        # an earlier local exit.
+        if ticket.choice.local_exit():
+            _Collector._deliver_omission(ticket)
+            return
+        if ticket.done.is_set():
+            return
         ticket.error = RuntimeError(message)
         ticket.done.set()
+
+    def _record_batch_metrics(self, tickets: list[_Ticket]) -> None:
+        """Record batch count/size/coalescing for ACTUAL model participants."""
+        self.batches += 1
+        self.batch_size.note(float(len(tickets)))
+        self.coalesced += len(tickets) - 1
+
+    def _note_encode_ms(self, backing: EmbeddingBacking | None,
+                        started: float) -> None:
+        """Publish one encode_ms sample for a batch that reached preparation.
+
+        Preserved verbatim from #14186/#16154: startup reported by the backing
+        is subtracted, and ``started`` precedes factory resolution as before.
+        """
+        bootstrap_ms = 0.0
+        startup_probe = getattr(backing, "last_startup_ms", None)
+        if callable(startup_probe):
+            with _swallow_base_exception():
+                bootstrap_ms = float(startup_probe())
+        self.encode_ms.note(
+            max(0.0, (time.monotonic() - started) * 1000.0 - bootstrap_ms))
 
     def _collect(self) -> list[_Ticket] | None:
         """Take the next batch, honouring the hard window. ``None`` ⇒ stop."""
@@ -1740,14 +1801,25 @@ class _Collector:
         if self._window_opened_at is not None:
             self.collect_ms.note((fired_at - self._window_opened_at) * 1000.0)
             self._window_opened_at = None
+        # #16154: one ordered choice per ticket BEFORE resolving the backing.
+        # A refused pending member is omitted; a live neighbor with another
+        # signal (or none) is untouched, and an earlier local exit is not
+        # relabelled by a later refusal.
+        live: list[_Ticket] = []
+        for ticket in batch:
+            if ticket.choice.cancel_if_refused():
+                self._deliver_omission(ticket)
+            else:
+                live.append(ticket)
+        # Preserve real submission/wait observations for the batch.
         for ticket in batch:
             ticket.future = (fired_at - ticket.submitted_at) * 1000.0
             self.wait_ms.note(ticket.future)
+        for ticket in live:
             if ticket.timing is not None:
                 _observe_timing(ticket.timing.on_batch_fired, fired_at)
-        self.batches += 1
-        self.batch_size.note(float(len(batch)))
-        self.coalesced += len(batch) - 1
+        if not live:
+            return
         started = time.monotonic()
         backing: EmbeddingBacking | None = None
         rows = None
@@ -1757,10 +1829,44 @@ class _Collector:
             # OUTSIDE the measured backing-call interval; they belong to the
             # request's unclassified `other` time, never to execution.
             backing = self._backing_factory()
-            call_texts = [t.text for t in batch]
             call_budget = resolve_timeout_s()
+        except BaseException as exc:
+            error = exc
+            # Ordered per-ticket outcome for a genuine setup/budget failure:
+            # a prior final refusal wins while the ticket is still pending.
+            affected: list[_Ticket] = []
+            for ticket in live:
+                if ticket.choice.local_exit():
+                    self._deliver_omission(ticket)
+                else:
+                    affected.append(ticket)
+            if affected:
+                self._record_batch_metrics(affected)
+                self.declines += 1
+                _note_decline(exc)
+                self._note_encode_ms(backing, started)
+                for ticket in affected:
+                    ticket.error = error
+                    ticket.done.set()
+            return
+        # #16154: recheck after ALL blocking preparation, at final per-ticket
+        # commitment. Once committed, the call keeps running and the row
+        # mapping stays fixed.
+        participants: list[_Ticket] = []
+        for ticket in live:
+            if ticket.choice.commit():
+                participants.append(ticket)
+            else:
+                self._deliver_omission(ticket)
+        if not participants:
+            # All participants were omitted after preparation: return without an
+            # empty model call or empty batch metrics.
+            return
+        self._record_batch_metrics(participants)
+        call_texts = [t.text for t in participants]
+        try:
             call_started_at = time.monotonic()
-            for ticket in batch:
+            for ticket in participants:
                 if ticket.timing is not None:
                     _observe_timing(ticket.timing.on_call_started,
                                     call_started_at)
@@ -1768,37 +1874,38 @@ class _Collector:
                 rows = backing.encode(call_texts, timeout_s=call_budget)
             finally:
                 call_finished_at = time.monotonic()
-                for ticket in batch:
+                for ticket in participants:
                     if ticket.timing is not None:
                         _observe_timing(ticket.timing.on_call_finished,
                                         call_finished_at)
-            if rows is not None and len(rows) != len(batch):
+            if rows is not None and len(rows) != len(participants):
                 raise ValueError(
-                    f"backing returned {len(rows)} row(s) for {len(batch)} "
-                    f"text(s)")
+                    f"backing returned {len(rows)} row(s) for "
+                    f"{len(participants)} text(s)")
         except BaseException as exc:
             rows = None
             error = exc
             self.declines += 1
             _note_decline(exc)
-        # ⛔ ``encode_ms`` MEASURES THE ENCODE, NOT THE BOOT (review F4). The
-        # clock above starts before the backing is resolved, and for a worker that
-        # call begins with ``_ensure_started(600 s)`` — so a cold first sample was
-        # the 156.5 s import plus the model load, charged to a number
-        # ``docs/infra-runbook.md`` tells operators is "directly comparable across
-        # backings" and which the switching decision rests on. The backing says
-        # how much of this call was spent reaching READY; subtract it. Nearest-rank
-        # makes the tail worse (``_percentile`` is ``ceil(q*n)``, so for ``n < 20``
-        # the published p95 IS the largest sample), and the first reading after a
-        # switch is exactly the one taken on ``n = 1``.
-        bootstrap_ms = 0.0
-        startup_probe = getattr(backing, "last_startup_ms", None)
-        if callable(startup_probe):
-            with _swallow_base_exception():
-                bootstrap_ms = float(startup_probe())
-        self.encode_ms.note(
-            max(0.0, (time.monotonic() - started) * 1000.0 - bootstrap_ms))
-        for index, ticket in enumerate(batch):
+            # ⛔ ``encode_ms`` MEASURES THE ENCODE, NOT THE BOOT (review F4). The
+            # clock above starts before the backing is resolved, and for a worker that
+            # call begins with ``_ensure_started(600 s)`` — so a cold first sample was
+            # the 156.5 s import plus the model load, charged to a number
+            # ``docs/infra-runbook.md`` tells operators is "directly comparable across
+            # backings" and which the switching decision rests on. The backing says
+            # how much of this call was spent reaching READY; subtract it. Nearest-rank
+            # makes the tail worse (``_percentile`` is ``ceil(q*n)``, so for ``n < 20``
+            # the published p95 IS the largest sample), and the first reading after a
+            # switch is exactly the one taken on ``n = 1``.
+            self._note_encode_ms(backing, started)
+            for ticket in participants:
+                ticket.error = error
+                ticket.done.set()
+            return
+        # Same encode_ms contract for the success path (the boot-time subtraction
+        # runs before rows are handed to waiters, as it always has).
+        self._note_encode_ms(backing, started)
+        for index, ticket in enumerate(participants):
             if error is None and rows is not None:
                 ticket.vectors = [rows[index]]
             else:
@@ -2149,15 +2256,28 @@ def encode_query(text: str) -> list[float] | None:
     Resolving first makes that retirement a no-op, because ``_fire`` then finds a
     backing that already matches the lever.
     """
-    active_backing()
-    collector = _collector_for()
     # #16154: bind only an EXISTING, currently encoding request, on this
     # submitter's thread. Unmarked callers get None and behave identically.
     try:
         timing = _current_encode_operation()
     except Exception:  # pragma: no cover — defensive instrument boundary
         timing = None
-    rows = collector.submit(text, timeout_s=resolve_timeout_s(), timing=timing)
+    # #16154: only an eligible hosted read carries a private final-refusal
+    # signal. A refusal already published wins before any backing/prep work,
+    # and is rechecked after blocking backing resolution before submission.
+    signal = _current_read_signal()
+    if signal is not None and signal.refused():
+        _observe_timing(timing.on_submission_finished if timing else None,
+                        time.monotonic())
+        raise QueryOmitted()
+    active_backing()
+    if signal is not None and signal.refused():
+        _observe_timing(timing.on_submission_finished if timing else None,
+                        time.monotonic())
+        raise QueryOmitted()
+    collector = _collector_for()
+    rows = collector.submit(text, timeout_s=resolve_timeout_s(),
+                            timing=timing, refusal=signal)
     if rows is None:
         return None
     return rows[0]

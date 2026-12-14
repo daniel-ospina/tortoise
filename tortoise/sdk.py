@@ -197,6 +197,7 @@ from .read_stages import mark as _mark_read_stage
 # `from .embed_seam import BACKING_INPROCESS` would freeze the comparison at
 # import time and make a mid-process backing switch invisible here.
 from . import embed_seam as _embed_seam
+from .query_refusal import QueryOmitted as _QueryOmitted
 from .raw_state import (  # #3998: the absent-raw state
     WRITABLE_RAW_STATES,
     raw_entry,
@@ -53869,6 +53870,10 @@ class TortoiseSDK:
                 # synonym for "the encode produced nothing" would split one
                 # population into two.
                 _declined = query_vec is None
+            except _QueryOmitted:
+                # #16154: a private omission is NOT a decline or failure; let it
+                # end the already-refused read before fallback/credit/faults.
+                raise
             except Exception:  # noqa: BLE001, RUF100
                 _declined = True
             if _declined:
@@ -53973,6 +53978,8 @@ class TortoiseSDK:
                     query_vec = _embed_seam.encode_query(_dense_query)
                     if query_vec is None:
                         _vec_reason = "encode_failed"
+                except _QueryOmitted:
+                    raise
                 except Exception:  # noqa: BLE001, RUF100
                     _vec_reason = "encode_failed"
         if _vec_reason is not None and status_trace is not None:
@@ -56822,6 +56829,10 @@ class TortoiseSDK:
             expanded_vec = _embed_seam.encode_query(composed)
             if expanded_vec is None:
                 return None
+        except _QueryOmitted:
+            # #16154: propagate a late omission from the conditional expansion
+            # to its caller — do not fall back or count the abandoned read.
+            raise
         except Exception:  # noqa: BLE001, RUF100
             _logger.warning(
                 "C2 dense expansion encode failed — keeping the original "
