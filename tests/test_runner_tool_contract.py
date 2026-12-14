@@ -84,6 +84,7 @@ GH_JOBS = {
     "ci-queue-health.yml": ["queue-health"],
     "ci-timing.yml": ["measure", "refresh"],
     "mergify-guard-recut.yml": ["recut"],
+    "skills-parity.yml": ["report"],
     "availability-record.yml": ["record"],
     "welcome-e2e-monitor.yml": ["welcome-e2e"],
     "tenant-provision-monitor.yml": ["monitor"],

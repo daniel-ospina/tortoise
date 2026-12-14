@@ -118,6 +118,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Ensure GitHub CLI is available for issue reporting
+        run: bash .github/scripts/runner-tools.sh ensure gh
       - name: Record drift or resolve the existing incident
         shell: bash
         env:

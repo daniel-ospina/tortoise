@@ -3626,7 +3626,8 @@ def test_8748_reporter_isolated_from_probe():
     assert "--json" in steps["probe"]["run"]
     assert "skills-parity-result.py" in steps["classify"]["run"]
     assert "!cancelled()" in steps["classify"]["if"]
-    checkout, notify = reporter["steps"]
+    checkout, setup, notify = reporter["steps"]
+    assert setup["run"] == "bash .github/scripts/runner-tools.sh ensure gh"
     assert checkout["with"]["persist-credentials"] is False
     assert checkout["with"]["ref"] == "${{ github.sha }}"
     assert notify["env"]["GH_TOKEN"] == "${{ github.token }}"
