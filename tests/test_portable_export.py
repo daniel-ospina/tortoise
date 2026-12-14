@@ -1967,7 +1967,10 @@ def test_non_finite_doubles_never_reach_the_document():
     # The non-finite value SURVIVES — it is not silently dropped …
     nonfin = [o for o in jld_conf if str(o) == "nan"]
     assert len(nonfin) == 1, jld_conf
-    # … and it is NOT typed `xsd:double` (the assertion that fails pre-fix).
+    # … and it is NOT typed `xsd:double`. This row is ALSO false pre-fix, but it is
+    # never reached: reverting `_build_rdf_model`'s `isfinite` arm reddens the
+    # bare-token guard (`assert "NaN" not in jld_text`) above first — measured, and the
+    # reason this row is not the one that proves the guard.
     assert [o.datatype for o in nonfin] == [None], nonfin
     # … while the finite control is kept AND typed.
     fin = [o for o in jld_conf if str(o) == "0.75"]
