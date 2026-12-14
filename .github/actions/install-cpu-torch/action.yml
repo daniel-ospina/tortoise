@@ -12,8 +12,8 @@ description: >
   "GPU farm" matches in `tortoise/model_adapters.py` are not `cuda` at all, and
   nothing under `tortoise/` reads `torch.cuda`. (`uv.lock` does carry cuda/nvidia
   entries; that is exactly the stack this action stops installing.) The shipped
-  surfaces are CPU-only: `fly.toml` sizes the hosted VM at `memory_mb → 4096`
-  around "torch + sentence-transformers + the 90MB model" with no GPU, and
+  surfaces are CPU-only: `fly.toml` sizes the hosted VM around
+  "torch + sentence-transformers + the 90MB model" with no GPU, and
   `deploy-hosted.yml` / `docker-compose.yml` / `fly.toml` contain no
   `gpu`/`cuda`/`accelerator` reference at all. The recorded embedder decision
   agrees: `docs/research/2026-08-17-1349-embedder-selection.md` pre-registers the

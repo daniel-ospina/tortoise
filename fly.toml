@@ -274,7 +274,9 @@ kill_timeout = 30
 [[vm]]
   cpu_kind = "shared"
   cpus = 4
-  memory_mb = 4096
+  memory_mb = 8192
+  # 2026-12-14 (#16154). Six memory exits prompted the increase from 4096 to
+  # 8192 MB on the same four shared CPUs (#13722). CPU limits are unchanged.
   # memory_mb 512→2048→4096: torch + sentence-transformers + the 90MB model +
   # the app consistently OOM-crash-loops on 2GB cold boots (#545) — cold
   # machines died (deploy health-check timeout), warm machines survived,
