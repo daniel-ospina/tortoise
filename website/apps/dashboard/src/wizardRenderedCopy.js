@@ -137,6 +137,11 @@ export const IMPORTED_NAMES = Object.freeze([
   'harnessConnectionEvidence',
   'harnessSeenLine',
   'harnessNotSeenLine',
+  // #16016: the two Antigravity notes are prose written FOR main.jsx's connect
+  // step (the OAuth facts and the optional-lane trade), so they are rendered
+  // here and pinned as the string a user reads.
+  'ANTIGRAVITY_OAUTH_NOTE',
+  'ANTIGRAVITY_LOCAL_NOTE',
   // #4915: `HARNESS_CAPTURE_INSTALL` was here. The per-harness status rows (and
   // with them the one node that rendered it — `<pre className="snippet">`) moved
   // out of main.jsx into its own module (`harnessStatusCard.jsx`), so this gate —

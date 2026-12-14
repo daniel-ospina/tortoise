@@ -271,6 +271,50 @@
       ]
     },
     {
+      "family": "wizard-note",
+      "kind": "expression",
+      "renders": [
+        {
+          "label": "",
+          "text": "This connection signs in with OAuth, so no API key is created or stored. If Antigravity marks the server as needing authentication, choose Authenticate in Customizations → Installed → MCP Servers (or /mcp in the Antigravity CLI), sign in to Tortoise, pick your Organization, then Authorize. Antigravity may ask you to paste the authorization code back into Antigravity. To disconnect, remove the tortoise entry from that file.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "wizard-note",
+      "kind": "expression",
+      "renders": [
+        {
+          "label": "",
+          "text": "Off by default. Show instructions to install the Tortoise CLI, three skills and session capture hooks on this machine. Local setup needs a Tortoise API key. Hiding these instructions leaves existing installations and capture settings unchanged. The hosted connection uses OAuth.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "wizard-note",
+      "kind": "local-const",
+      "renders": [
+        {
+          "label": "",
+          "text": "Visible only while you're on this step. Save it in your password manager (like 1Password) now, because we can't show it again after you leave setup. You can create another key from the API Keys page; rotating replaces this key, so your agent would need the new one.",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "family": "wizard-caption",
+      "kind": "data",
+      "renders": [
+        {
+          "label": "",
+          "text": "Paste this into your agent to add the local setup:",
+          "tags": []
+        }
+      ]
+    },
+    {
       "family": "wizard-caption",
       "kind": "data",
       "renders": [

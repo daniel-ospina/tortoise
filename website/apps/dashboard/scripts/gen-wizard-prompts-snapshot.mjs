@@ -38,8 +38,12 @@ import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
+  ANTIGRAVITY_LOCAL_NOTE,
+  ANTIGRAVITY_OAUTH_NOTE,
   ONBOARDING_INSTRUCTIONS,
   WIZARD_CAPTIONS,
+  WIZARD_LEDE,
+  antigravityLocalSetupText,
   wizardPromptText,
   wizardWorkflowsText,
 } from '../src/wizardPrompts.js'
@@ -64,6 +68,7 @@ const HARNESSES = [...HARNESS_SELF_INSTALL, 'claude-desktop', 'claude-web', 'cha
 // Both are live: main.jsx:2906 `useState('included')`, passed to every prompt.
 const MODES = ['included', 'separate']
 const KEY = 'tk_snapshot' // deterministic: the renders must not depend on a real key
+const ORG = 'abcdef0123456789abcdef0123' // synthetic signed-in Organization
 
 const prompts = {}
 const promptsSeparate = {}
@@ -110,6 +115,23 @@ const snapshot = {
   harnessSteps,
   captureInstall: HARNESS_CAPTURE_INSTALL,
   piCaptureInstall: PI_CAPTURE_INSTALL,
+  // #16016: the optional Antigravity local lane is a LIVE agent-facing surface
+  // (main.jsx renders it when the user selects the switch), so both key modes are
+  // pinned. Its `separate` render is pinned with a KEY passed in, because the
+  // property that matters is that separate mode IGNORES it.
+  antigravityLocalSetup: {
+    included: antigravityLocalSetupText(KEY, 'included'),
+    separate: antigravityLocalSetupText(KEY, 'separate'),
+  },
+  // prompts and promptsSeparate already cover the manual confirmation path.
+  antigravityOrganizationCheck: {
+    included: wizardPromptText('antigravity', 2, KEY, 'included', ORG),
+    separate: wizardPromptText('antigravity', 2, KEY, 'separate', ORG),
+  },
+  // …and the two human-facing notes plus the two lede sentences, so the copy a
+  // user reads is a reviewed diff even though it lives in JSX-consumed constants.
+  antigravityNotes: { oauth: ANTIGRAVITY_OAUTH_NOTE, local: ANTIGRAVITY_LOCAL_NOTE },
+  wizardLede: WIZARD_LEDE,
 }
 
 const out = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'wizardPrompts.snapshot.json')
