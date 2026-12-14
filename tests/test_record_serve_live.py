@@ -277,6 +277,7 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                  "session_id": "SS13"},
                 {"id": "SS14_t9", "content": "compass", "sessionId": 42},
                 {"id": "portside", "content": "portside"},
+                {"id": "refilled", "content": "midstream", "claimClass": "derived"},
                 {"id": "starboard", "content": "starboard"},
             ]
             events = [{"type": "PointAdded", "ts": "2026-12-13T00:00:00Z",
@@ -520,6 +521,11 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
 
             def refill_after_lookup(graph, ids):
                 classes = lookup(graph, ids)
+                if "refilled" in ids:
+                    _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                                   "pointKind:'claim', status:'live', claimClass:'derived', sessionId:'SS16'})",
+                                   [{"id": "refilled", "content": "midstream resident"}])
+                    return classes
                 _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
                                "pointKind:'decision', status:'live'})",
                                [{"id": "logbook", "content": "logbook resident"}])
@@ -527,7 +533,9 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
 
             refill.setattr(claim_class, "classes_for_ids", refill_after_lookup)
             after_refill = claim_hits("logbook", "derived")
+            same_class = claim_hits("midstream", "derived")
         assert (after_timeout, after_refill) == ([("logentry", None, "SS13")], [])
+        assert same_class == [("refilled", "derived", "SS16")]
         assert claim_hits("logbook", "asserted") == [("logbook", "asserted", "")]
         _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
                        "pointKind:'claim', status:'live', claimClass:'derived', sessionId:'SS15'})",
@@ -621,6 +629,104 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         assert keyword("absentword", _truncation_out=marker) == ([], "empty")
         assert not marker["truncated"], marker
         assert sdk.search_knowledge("absentword") == []
+
+        # A vector-only hit ranks above the lexical match. Only the query
+        # encoder is fixed here. Both legs read the tenant's real record.
+        closed_vec = [1.0, 0.0] + [0.0] * 382
+        open_vec = [0.0, 1.0] + [0.0] * 382
+        missing_vec = [0.0, 0.0, 1.0] + [0.0] * 381
+        vectors = [
+            {"id": "shut", "content": "retired", "embedding": closed_vec, "isClosed": True},
+            {"id": "sess_t3", "content": "[user] afloat", "embedding": open_vec,
+             "status": "draft", "claimClass": "derived"},
+            {"id": "unresolved", "embedding": missing_vec},
+        ]
+        with closing(pytest.importorskip("psycopg2").connect(_record_app_dsn())) as conn:
+            replay([{"type": "PointAdded", "ts": "2026-12-13T00:02:00Z", "id": p["id"],
+                     "point": {"pointKind": "claim", "status": "live", **p}} for p in vectors],
+                   conn, org_id=tenant[0], graph_id=tenant[1], start_seq=len(events) + 1)
+            conn.commit()
+
+        with monkeypatch.context() as hybrid:
+            hybrid.setenv("TORTOISE_EMBED_BACKING", "external")
+            hybrid.setenv("TORTOISE_VECTOR_MIN_SIMILARITY", "0.9")
+            embeddings = {"nungwi": closed_vec, "portside": open_vec, "compass": missing_vec,
+                          "rigging": open_vec}
+            hybrid.setattr("tortoise.embed_seam.encode_query", embeddings.__getitem__)
+
+            def mixed(term, size=1, *, unresolved=False, **filters):
+                resident_timeout.clear()
+                marker, status = {}, {}
+                rows = sdk._tortoise_fts_query(term, limit=size, _truncation_out=marker,
+                                               read_status_out=status, **filters)
+                degraded = resident_timeout.is_set() or unresolved
+                assert status["status"] == ("degraded" if degraded else "available"), (term, status)
+                return ([(r["id"], r.get("claim_class")) for r in rows],
+                        marker["truncated"], marker.get("total_available"))
+
+            assert mixed("nungwi", include_terminal=True) == ([("shut", None)], True, 2)
+            # A confidence timeout supplies no evidence for a positive floor.
+            # With the floor off, both lexical and vector hits still qualify.
+            with monkeypatch.context() as unavailable:
+                def fail_confidence(graph, verb, statement, *args, **kwargs):
+                    if "AS impl_count" in statement and "AS nand_count" in statement:
+                        raise TimeoutError("confidence unavailable")
+                    return dispatch(graph, verb, statement, *args, **kwargs)
+
+                unavailable.setattr(projection, "_dispatch_decided", fail_confidence)
+                assert set(first("winch", limit=3)) == {"cap-c", "cap-d", "cap-e"}
+                status = {}
+                assert first("winch", limit=3, min_confidence=0.7, read_status_out=status) == []
+                assert status["status"] == "degraded"
+                assert mixed("portside", min_confidence=0.7, unresolved=True) == ([], True, None)
+            for lookup in (dispatch, fail_resident):
+                hybrid.setattr(projection, "_dispatch_decided", lookup)
+                for term, options, expected in (
+                    ("nungwi", {}, ([("cold", None)], False, None)),
+                    ("nungwi", {"size": 10}, ([("cold", None)], False, None)),
+                    ("portside", {"kind": "claim"}, ([("sess_t3", None)], True, None)),
+                    ("portside", {"claim_class": "derived"}, ([("sess_t3", "derived")], False, None)),
+                    ("portside", {"claim_class": "asserted"}, ([("portside", "asserted")], False, None)),
+                    ("portside", {"exclude_status": ["draft"]}, ([("portside", None)], False, None)),
+                    ("portside", {"exclude_turn_echo_session": "sess"}, ([("portside", None)], False, None)),
+                    ("compass", {"unresolved": True}, ([("SS14_t9", None)], True, None)),
+                ):
+                    actual = mixed(term, **options)
+                    assert resident_timeout.is_set() == (lookup is fail_resident)
+                    assert actual == expected, (term, options, actual)
+
+            # A newer resident closure overrides an otherwise eligible vector
+            # even when only the vector leg uses the record.
+            with monkeypatch.context() as graph_text:
+                graph_text.setenv("TORTOISE_RECORD_TEXT_LEG", "0")
+                graph_text.setattr(projection, "_dispatch_decided", dispatch)
+                assert mixed("rigging") == ([("sess_t3", None)], True, 2)
+                _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                               "pointKind:'claim', status:'live', isClosed:true})", [vectors[1]])
+                assert mixed("rigging") == ([("cap-c", None)], False, None)
+
+            # The record disappears after retrieval. The cached lexical
+            # match survives, but the unresolved vector hit keeps the total unknown.
+            entered, release, finished = Event(), Event(), Event()
+
+            def lose_record(*args, **kwargs):
+                entered.set()
+                release.wait(5)
+                finished.set()
+                raise TimeoutError("record unavailable after retrieval")
+
+            def disconnect_after_retrieval(graph, verb, statement, *args, **kwargs):
+                if "n.id, n.pointKind," in statement and "n.status" in statement:
+                    hybrid.setattr(rs, "open_record", lose_record)
+                return dispatch(graph, verb, statement, *args, **kwargs)
+
+            hybrid.setattr(projection, "_dispatch_decided", disconnect_after_retrieval)
+            try:
+                assert mixed("nungwi", unresolved=True) == ([("cold", None)], True, None)
+                assert entered.is_set() and not finished.is_set()
+            finally:
+                release.set()
+            assert finished.wait(2)
 
         # Losing the record after ranking must not cost a one-slot page.
         open_record = rs.open_record

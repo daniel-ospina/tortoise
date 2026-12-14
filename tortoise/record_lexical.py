@@ -479,6 +479,64 @@ def _resolve_scope(carried: tuple[str, str] | None = None):
     return _one_resolver(carried)
 
 
+# A Point can enter the same ranked pool through any leg. Share the small
+# search projection, including typed session tags, without loading vectors.
+_POINT_FIELDS = {
+    "content": "t.content",
+    "pointKind": "t.point_kind",
+    "status": "t.status",
+    "outdated": "t.outdated",
+    "isClosed": "t.props->'isClosed'",
+    "pipelineSlot": "t.props->>'pipelineSlot'",
+    "superseded_by": "t.props->>'superseded_by'",
+    "claimClass": "t.props->'claimClass'",
+    "sessionId": "t.props->'sessionId'",
+    "session_id": "t.props->'session_id'",
+}
+_POINT_COLUMNS = ", ".join(_POINT_FIELDS.values())
+
+
+def _search_rows(cur: Any, sql: str, params: tuple) -> list:
+    """Keep record read failures distinct from an answered empty search."""
+    try:
+        cur.execute(sql, params)
+        return cur.fetchall()
+    except Exception as e:  # noqa: BLE001, RUF100
+        raise RecordTextError(
+            f"the record's search statement failed ({type(e).__name__})") from e
+
+
+def _read_point_props(ids: list[str], *, carried: tuple[str, str] | None,
+                      timeout_ms: int) -> dict[str, dict]:
+    """Read the bounded set of cold candidates absent from the text response."""
+    from .record_projection import scope_connection
+    from .record_serve import open_record
+    from .search_engine import _leg_executor
+
+    # Resolve on the request thread. A worker has no ambient tenant.
+    scope = _resolve_scope(carried)
+    if scope is None:
+        raise RecordTextDeclined("No tenant for Point lookup")
+
+    def fetch() -> dict[str, dict]:
+        with contextlib.closing(open_record(statement_timeout_ms=timeout_ms)) as conn:
+            cur = scope_connection(conn, scope.org_id)
+            rows = _search_rows(
+                cur,
+                f"SELECT t.node_key, {_POINT_COLUMNS} FROM public.point AS t "
+                "WHERE t.org_id = %s AND t.graph_id = %s AND t.node_key = ANY(%s)",
+                (scope.org_id, scope.graph_id, ids))
+            return {row[0]: dict(zip(_POINT_FIELDS, row[1:], strict=True)) for row in rows}
+
+    # The statement timeout starts after connection setup. Bound the entire
+    # read so a late connection cannot hold up an already available page.
+    pending: dict = {}
+    with _leg_executor(1, pending) as pool:
+        future = pool.submit(fetch)
+        pending[future] = "point_content"
+        return future.result(timeout=timeout_ms / 1000)
+
+
 def text_statement(
     entity_type: str,
     scope: Any,
@@ -610,15 +668,7 @@ def text_statement(
     elif created:
         tail.append(f"coalesce({created}, '') DESC")
     tail.append(f"coalesce({key_column}, '') DESC")
-    # The SDK can hydrate an evicted Point from this same scoped snapshot.
-    # Keep the identity values typed so the SDK can reject non-string tags.
-    # Select individual properties only, never vectors or the raw props map.
-    detail = ""
-    if include_point_props and entity_type == "point":
-        detail = (", t.content, t.point_kind, t.status, t.outdated, "
-                  "t.props->'isClosed', t.props->>'pipelineSlot', "
-                  "t.props->>'superseded_by', t.props->'claimClass', "
-                  "t.props->'sessionId', t.props->'session_id'")
+    detail = f", {_POINT_COLUMNS}" if include_point_props and entity_type == "point" else ""
     sql = (
         f"SELECT {key_column} AS key, {score} AS score{detail} "
         f"FROM public.{table} AS t "
@@ -737,14 +787,7 @@ def text_search(
                                   expansion_terms=expansion_terms)
         if statement is None:  # unreachable — LABEL_SERVED was checked above
             return []
-        sql, params = statement
-        try:
-            cur.execute(sql, params)
-            rows = cur.fetchall()
-        except Exception as e:  # noqa: BLE001, RUF100
-            raise RecordTextError(
-                f"the record's lexical statement failed "
-                f"({type(e).__name__}) — the fault-in leg did not answer") from e
+        rows = _search_rows(cur, *statement)
     finally:
         # a failed close is not a read failure
         with contextlib.suppress(Exception):
@@ -758,10 +801,7 @@ def text_search(
         if key is None:
             continue
         if point_props is not None and entity_type == "point":
-            point_props[str(key)] = dict(zip(
-                ("content", "pointKind", "status", "outdated", "isClosed",
-                 "pipelineSlot", "superseded_by", "claimClass", "sessionId",
-                 "session_id"), row[2:], strict=True))
+            point_props[str(key)] = dict(zip(_POINT_FIELDS, row[2:], strict=True))
         out.append((str(key), float(score or 0.0)))
     return out
 

@@ -2374,6 +2374,10 @@ def test_four_active_graphs_drain_using_only_their_own_postgres_rows(monkeypatch
 
         with monkeypatch.context() as patch:
             patch.setattr(record_serve, "read_node", recycle)
+            # This pass checks every survivor across four graphs. Give the
+            # 200 real record probes time to finish on a busy runner. The
+            # expiry and lease cases above exercise the bounded stop.
+            patch.setenv(pe.EVICTION_TIME_BUDGET_ENV, "30")
             assert hook(None, org, target, target * 1.5)
         assert recycled == [True]
         assert invalidated == {r["namespace"] for r in rows}
