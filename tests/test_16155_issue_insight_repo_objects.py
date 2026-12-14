@@ -597,7 +597,7 @@ LEGACY_STATE_OPEN = "open"
 LEGACY_STATE_CLOSED = "closed"
 
 
-def _legacy_observation(sdk, repo: str, number: int, *,
+def _legacy_observation(sdk, repo: str, number: int | str, *,
                         state: str = LEGACY_STATE_OPEN,
                         content: str | None = None,
                         url: str | None = None,
@@ -606,8 +606,14 @@ def _legacy_observation(sdk, repo: str, number: int, *,
     """Store one row with the historical writer's exact property shape.
 
     `status` is the row's Point lifecycle status (a SUPERSEDED observation is a
-    retired revision of the same issue, not a second issue); `created_at` stamps
-    the import time the old importer could not record beyond its own clock.
+    retired revision of the same issue, not a second issue); `created_at` overrides
+    the import clock the writer stamped. `number` is deliberately not narrowed to
+    `int`: a props-door write can carry anything, and the read must treat a number
+    it cannot parse as uncertainty rather than drop the row.
+
+    ⛔ Import times use the WRITER's format (`…+00:00`, `_now_iso`), not a trailing
+    `Z` — the read compares those stamps as strings, so a fixture format the
+    writers never emit could not express a mixed-format ordering at all.
     """
     props = {
         "source": "github",
@@ -635,29 +641,45 @@ def _repo_stats(sdk, repo: str) -> dict:
 
 class TestRetainedImportsArePriorIssues:
     def test_a_graph_holding_only_retained_imports_is_recognized(self, sdk):
-        """The field state: two old issues (one edited) and nothing else.
+        """The field state: two old issues (one edited and since closed) and nothing else.
 
         The population is the one the OLD importer left — an edited issue is two
-        rows for one number, a retired row is a revision rather than an issue,
-        and the issues feed's pull requests are not issues at all.
+        rows for one number, a retired row is a revision rather than an issue, and
+        the issues feed's pull requests are not issues at all.
+
+        ⛔ The edit CHANGES STATE (`open` imported first, `closed` imported later),
+        which is what makes the "last unambiguous import time decides" rule visible:
+        an oldest-wins pick answers `open=2` here. And #102 proves the other
+        direction — its only later revision is RETIRED, so the surviving `open`
+        revision still decides the status.
         """
-        _legacy_observation(sdk, "acme/legacy", 101, created_at="2025-01-01T00:00:00Z")
-        _legacy_observation(  # the same issue, edited: a second row, same identity
-            sdk, "acme/legacy", 101, content="[acme/legacy] Issue 101 (retitled)",
-            created_at="2025-01-02T00:00:00Z")
-        _legacy_observation(sdk, "acme/legacy", 102, created_at="2025-01-01T00:00:00Z")
+        _legacy_observation(sdk, "acme/legacy", 101,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(  # the same issue, edited and closed at the later import
+            sdk, "acme/legacy", 101, state=LEGACY_STATE_CLOSED,
+            content="[acme/legacy] Issue 101 (closed)",
+            created_at="2025-01-02T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/legacy", 102,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
         _legacy_observation(  # a later revision the graph RETIRED (superseded)
             sdk, "acme/legacy", 102, state=LEGACY_STATE_CLOSED,
             content="[acme/legacy] Issue 102 (closed)", status="superseded",
-            created_at="2025-01-03T00:00:00Z")
+            created_at="2025-01-03T00:00:00.000000+00:00")
         _legacy_observation(  # the issues feed embeds pull requests
             sdk, "acme/legacy", 104,
             url="https://github.com/acme/legacy/pull/104",
-            created_at="2025-01-01T00:00:00Z")
+            created_at="2025-01-01T00:00:00.000000+00:00")
+        # A repository whose WHOLE retained history is closed is still prior
+        # knowledge — dropping closed rows would tell it to run setup again.
+        _legacy_observation(sdk, "acme/closed-only", 5, state=LEGACY_STATE_CLOSED,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
 
         result = sdk._issue_insight(title="anything at all", repo="acme/legacy")
+        _assert_recognized(result, "acme/legacy", prior=2, open_=1)
 
-        _assert_recognized(result, "acme/legacy", prior=2, open_=2)
+        closed_only = sdk._issue_insight(title="anything at all",
+                                         repo="acme/closed-only")
+        _assert_recognized(closed_only, "acme/closed-only", prior=1, open_=0)
 
     def test_the_current_record_is_authoritative_on_overlap(self, sdk):
         """Close → reopen → add, over the same retained history.
@@ -667,8 +689,8 @@ class TestRetainedImportsArePriorIssues:
         decides its own status — and the surviving old-only issue is still
         counted.  A reopen and a genuinely new current issue then move both counts.
         """
-        _legacy_observation(sdk, "acme/legacy", 101, created_at="2025-01-01T00:00:00Z")
-        _legacy_observation(sdk, "acme/legacy", 102, created_at="2025-01-01T00:00:00Z")
+        _legacy_observation(sdk, "acme/legacy", 101, created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/legacy", 102, created_at="2025-01-01T00:00:00.000000+00:00")
         assert _repo_stats(sdk, "acme/legacy") == {
             "repo": "acme/legacy", "prior_issues": 2, "open": 2}
 
@@ -698,16 +720,31 @@ class TestRetainedImportsArePriorIssues:
 
     def test_retained_imports_do_not_bleed_across_repositories_or_graphs(
             self, sdk, tmp_path):
-        """Identity is (graph, repository, number) — never the number alone."""
-        _legacy_observation(sdk, "acme/legacy", 101, created_at="2025-01-01T00:00:00Z")
-        _legacy_observation(sdk, "acme/legacy", 102, created_at="2025-01-01T00:00:00Z")
-        _legacy_observation(sdk, "acme/legacy2", 101, created_at="2025-01-01T00:00:00Z")
+        """Identity is (graph, repository, number) — never the number alone.
+
+        The neighbour deliberately holds BOTH the same number as this repository
+        (#101, the plan's cross-repository cross-check) and one this repository
+        does not have (#103). The shared number proves the identity is not
+        graph-global; the extra one is what makes a prefix- or repository-blind
+        match VISIBLE — such a match donates #103 onto this repository's identity
+        set, where a same-number-only fixture would hide it inside the grouping.
+        """
+        _legacy_observation(sdk, "acme/legacy", 101,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/legacy", 102,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/legacy2", 101,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/legacy2", 103,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
 
         assert _repo_stats(sdk, "acme/legacy") == {
-            "repo": "acme/legacy", "prior_issues": 2, "open": 2}
+            "repo": "acme/legacy", "prior_issues": 2, "open": 2}, (
+            "acme/legacy2 holds a number this repository lacks (#103); a "
+            "prefix- or repository-blind match would donate it")
         assert _repo_stats(sdk, "acme/legacy2") == {
-            "repo": "acme/legacy2", "prior_issues": 1, "open": 1}, (
-            "a prefix of another repository's name must not donate its issues")
+            "repo": "acme/legacy2", "prior_issues": 2, "open": 2}, (
+            "the same number in two repositories is two issues, one per repository")
 
         other = _sdk(tmp_path)          # a different GRAPH, same store
         other_result = other._issue_insight(title="anything at all",
@@ -726,9 +763,19 @@ class TestRetainedImportsArePriorIssues:
         answer it might change is the count, so the read must take the existing
         unavailable path rather than report a proven zero and advise setup.
         """
+        # Three shapes reach the refusal from different doors, and each one alone
+        # would otherwise become a silently smaller population: a URL naming a
+        # different issue, a number that is not an integer at all (a props-door
+        # write can carry anything), and a state word outside the recorded
+        # vocabulary. All three are the same answer: uncertainty.
         _legacy_observation(sdk, "acme/legacy", 105,
                             url="https://github.com/acme/legacy/issues/106",
-                            created_at="2025-01-01T00:00:00Z")
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/legacy", "not-a-number",
+                            content="[acme/legacy] Issue with no usable number",
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _legacy_observation(sdk, "acme/legacy", 108, state="merged",
+                            created_at="2025-01-01T00:00:00.000000+00:00")
 
         with pytest.raises(RuntimeError):
             sdk._issue_insight(title="anything at all", repo="acme/legacy")
@@ -741,6 +788,31 @@ class TestRetainedImportsArePriorIssues:
             f"never as setup advice: {result!r}")
         assert "repo_not_indexed" not in result
 
+    def test_the_union_is_order_independent(self, sdk):
+        """Current-then-retained and retained-then-current resolve one identity.
+
+        The plan's third surface: "count once regardless of insertion order across
+        formats". Both orders import the SAME closed current record for #7, one
+        before and one after the retained `open` row, so an order-sensitive union
+        (a joined query whose last row wins, a sequence-sensitive dedup) reports
+        `open=1` for one of them.
+        """
+        closed = dict(state="closed", title="Old issue 7",
+                      closed_at="2026-12-02T00:00:00Z")
+
+        _legacy_observation(sdk, "acme/after", 7,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+        _import_issues(sdk, "acme/after", [gh_issue(7, repo="acme/after", **closed)])
+
+        _import_issues(sdk, "acme/before", [gh_issue(7, repo="acme/before", **closed)])
+        _legacy_observation(sdk, "acme/before", 7,
+                            created_at="2025-01-01T00:00:00.000000+00:00")
+
+        for repo in ("acme/after", "acme/before"):
+            assert _repo_stats(sdk, repo) == {
+                "repo": repo, "prior_issues": 1, "open": 0}, (
+                f"the current record decides #7 in either import order: {repo}")
+
     def test_conflicting_retained_states_are_uncertainty_only_when_uncovered(
             self, sdk):
         """A tie in import time with disagreeing states cannot be resolved —
@@ -750,7 +822,7 @@ class TestRetainedImportsArePriorIssues:
             _legacy_observation(
                 sdk, "acme/legacy", 107, state=state,
                 content=f"[acme/legacy] Issue 107 ({state})",
-                created_at="2025-01-01T00:00:00Z")
+                created_at="2025-01-01T00:00:00.000000+00:00")
 
         with pytest.raises(RuntimeError):
             sdk._issue_insight(title="anything at all", repo="acme/legacy")

@@ -51591,10 +51591,13 @@ class TortoiseSDK:
 
     #: The RETAINED population the pre-#1725 indexer left: unkeyed
     #: `Point(pointKind='observation')` rows with `source='github'` and the issue's
-    #: `github_*` properties. `observation` is a kind ONTOLOGY §5 REMOVED and NO
-    #: writer mints one — the names are read, never written, because the recorded
-    #: decision on those nodes is LEAVE-AS-IS for live graphs
-    #: (`graph-scripts/1714_dedup_observation.py`). #16172.
+    #: `github_*` properties. `observation` is a kind ONTOLOGY §5 REMOVED for
+    #: EXTRACTION, and **no GITHUB producer mints one** since #1725 replaced that
+    #: indexer (`github_map.issue_to_statements` writes `source='github:{repo}'`) —
+    #: other producers (`session_continuity`, the `init` welcome Point) still do,
+    #: which is exactly why the `source='github'` conjunct is required. The names
+    #: are read, never written: the recorded decision on those nodes is LEAVE-AS-IS
+    #: for live graphs (`graph-scripts/1714_dedup_observation.py`). #16172.
     _ISSUE_INSIGHT_REPO_LEGACY_KIND = "observation"
     _ISSUE_INSIGHT_REPO_LEGACY_SOURCE = "github"
 
@@ -51723,8 +51726,19 @@ class TortoiseSDK:
 
         Both populations are read as ROWS with compact projections and no limit,
         so the answer is complete by construction and CONSTANT in database round
-        trips — three, whatever either population's size: no per-issue query, no
-        cross-product, no page cutoff.
+        trips — at most three, whatever either population's size (two when the
+        repository holds no retained rows and no current ones): no per-issue
+        query, no cross-product, no page cutoff. What that does NOT make constant is transfer:
+        each row is a few properties, but the row SET is the population. The
+        retained scan is bounded by the `Point(pointKind)` range index and then
+        filtered by source/repository (neither of which is indexed — the index
+        block deliberately declines kind-field indexes, #522), so its cost is
+        proportional to the `observation` population of the graph, not to its
+        total size. That is why the retained population is read FIRST: when it is
+        empty for the repository this helper keeps the shipped aggregate form, so a
+        graph that never ran the old importer pays what it always paid. The
+        measured comparison (base / no retained rows / 20k retained rows) is
+        recorded on the PR (#16206 comment 7689167156) rather than guessed here.
         A zero here is still a PROVEN zero, so ``repo_not_indexed`` keeps its
         meaning — it is reached only when both populations are completely read
         and both are empty for this repository. Any fault, and any uncertainty
@@ -51737,81 +51751,13 @@ class TortoiseSDK:
         # which is the one owner of it; this helper re-checks only emptiness, so
         # a second normalisation cannot drift from the first (#16155 review A).
         key = repo or ""
-        params: dict[str, Any] = {"kind": self._ISSUE_INSIGHT_REPO_OBJECT_KIND,
-                                  "prefix": f"{key}#"}
+        object_params: dict[str, Any] = {
+            "kind": self._ISSUE_INSIGHT_REPO_OBJECT_KIND, "prefix": f"{key}#"}
         if not key:
             return {"repo": key, "prior_issues": 0, "open": 0}
-        # The IDENTITIES, not a count: the union below is de-duplicated on
-        # `(repository, number)` BEFORE anything is counted (#16172). The read is
-        # still complete — every matching row is returned, no `limit`, no window.
-        rows = proj._ro_query(
-            "MATCH (o:Object) WHERE o.objectKind = $kind "
-            "AND o.name STARTS WITH $prefix RETURN o.name",
-            params=params,
-        ).result_set
-        object_names = [str(row[0]) for row in rows if row and row[0] is not None]
-        prior = len(object_names)
-        #: The issue numbers a CURRENT record already answers for. A current
-        #: record is authoritative on overlap, so a retained row for one of these
-        #: adds neither a second issue nor a status (`#16172` decision).
-        current_numbers = {
-            int(name[len(params["prefix"]):])
-            for name in object_names
-            if name.startswith(params["prefix"])
-            and name[len(params["prefix"]):].isdigit()
-        }
-        # `github_indexer` imports `tortoise.sdk` at module scope, so this import
-        # MUST stay function-local: at `sdk.py` module scope it is a cycle.
-        from .indexer.github_indexer import _STATUS_TO_STATE
-        legacy_closed = sorted(
-            word for word, state in _STATUS_TO_STATE.items() if state == "closed")
-        rows = proj._ro_query(
-            "MATCH (o:Object) WHERE o.objectKind = $kind "
-            "AND o.name STARTS WITH $prefix AND "
-            # ⛔ DEFAULT family and flag: the De Morgan dual of `ended.py`'s
-            # selector, for EVERY family (#13034). This is what makes
-            # `status='outdated'` — a word the ended read hides, and one the
-            # producer's wide-term arm answers `closed` — unreachable below. See
-            # the docstring: the Object read-leg vocabulary was the measured
-            # defect `commitments.py` records.
-            + _terminal_excluded("o.status")
-            # ⛔ The legacy WORD is a FALLBACK, never an override: it applies only
-            # where the row carries NO position. ANDed unconditionally it counted
-            # a REOPENED pre-S0 row — `status='completed'` left behind, position
-            # since folded to `active` — as closed (#16155 review C).
-            # ⛔ The position test is the SLOT, never the `isClosed` marker and
-            # never the stage ID alone:
-            #   * the marker cannot serve — a stored `False` (a props door relays
-            #     `isClosed=0` verbatim) carries the SAME position answer as an
-            #     absent value, so `isClosed IS NOT NULL` answered OPEN for a row
-            #     the producer answers `closed`;
-            #   * the stage ID cannot serve either — it is consulted for PRESENCE
-            #     here, and `live._terminal_excluded`'s position arm cannot see it
-            #     (`coalesce(isClosed,false) = false AND coalesce(pipelineSlot,'')
-            #     <> 'terminal'`), so a row written `pipelineStageId='done'` with
-            #     no slot prop skipped this fallback and was counted OPEN while
-            #     the producer, which RESOLVES the id against the declaration,
-            #     answers `closed`. Only the slot carries the polarity a Cypher
-            #     conjunct can read.
-            #   * the slot is sufficient for every fold-written row: `stage_move_props`
-            #     writes `pipelineStageId`, `pipelineSlot` and `isClosed` together
-            #     (`pipeline.py`), so no fold produces a slot-less position.
-            # The residual this does NOT cover, stated rather than hidden: the
-            # SLOT prop decides the polarity in BOTH directions, so a stale-live
-            # slot whose id resolves terminal reads OPEN here (producer: closed)
-            # and a stale `terminal` slot whose id resolves live reads CLOSED here
-            # (producer: open). `ended.py`'s read agrees on both, so #13034's dual
-            # holds; closing the gap needs the declaration joined into the read,
-            # filed with #16155. It is the shared position arm's residual
-            # (`live._terminal_excluded`), not one this read introduces.
-            + " AND (o.pipelineSlot IS NOT NULL "
-            "OR o.status IS NULL OR NOT (o.status IN $legacy_closed)) "
-            "RETURN count(o)",
-            params={**params, "legacy_closed": legacy_closed},
-        ).result_set
-        open_issues = int(rows[0][0]) if rows else 0
 
-        # ── #16172: the retained pre-#1714 imports, as ISSUE IDENTITIES ──────
+        # ── #16172: the retained pre-#1714 imports, as ISSUE IDENTITIES ───────
+        # Read FIRST, because its emptiness is what decides how the rest is read.
         # One row per retained observation of THIS repository, compact and
         # un-limited (complete by construction). The URL, number and state are
         # CLASSIFIED in Python rather than filtered in Cypher precisely so a row
@@ -51832,6 +51778,114 @@ class TortoiseSDK:
                     "source": self._ISSUE_INSIGHT_REPO_LEGACY_SOURCE,
                     "repo": key},
         ).result_set
+
+        # `github_indexer` imports `tortoise.sdk` at module scope, so this import
+        # MUST stay function-local: at `sdk.py` module scope it is a cycle.
+        from .indexer.github_indexer import _STATUS_TO_STATE
+        legacy_closed = sorted(
+            word for word, state in _STATUS_TO_STATE.items() if state == "closed")
+
+        def _read_objects(return_clause: str,
+                          params: dict[str, Any] | None = None) -> list[Any]:
+            """One repository-scoped read of the CURRENT issue Objects."""
+            return proj._ro_query(
+                "MATCH (o:Object) WHERE o.objectKind = $kind "
+                "AND o.name STARTS WITH $prefix" + return_clause,
+                params=object_params if params is None else params,
+            ).result_set
+
+        def _read_open() -> int:
+            """The repository's OPEN current issues — the shipped lifecycle rule."""
+            rows = _read_objects((" AND "
+                # ⛔ DEFAULT family and flag: the De Morgan dual of `ended.py`'s
+                # selector, for EVERY family (#13034). This is what makes
+                # `status='outdated'` — a word the ended read hides, and one the
+                # producer's wide-term arm answers `closed` — unreachable below. See
+                # the docstring: the Object read-leg vocabulary was the measured
+                # defect `commitments.py` records.
+                + _terminal_excluded("o.status")
+                # ⛔ The legacy WORD is a FALLBACK, never an override: it applies only
+                # where the row carries NO position. ANDed unconditionally it counted
+                # a REOPENED pre-S0 row — `status='completed'` left behind, position
+                # since folded to `active` — as closed (#16155 review C).
+                # ⛔ The position test is the SLOT, never the `isClosed` marker and
+                # never the stage ID alone:
+                #   * the marker cannot serve — a stored `False` (a props door relays
+                #     `isClosed=0` verbatim) carries the SAME position answer as an
+                #     absent value, so `isClosed IS NOT NULL` answered OPEN for a row
+                #     the producer answers `closed`;
+                #   * the stage ID cannot serve either — it is consulted for PRESENCE
+                #     here, and `live._terminal_excluded`'s position arm cannot see it
+                #     (`coalesce(isClosed,false) = false AND coalesce(pipelineSlot,'')
+                #     <> 'terminal'`), so a row written `pipelineStageId='done'` with
+                #     no slot prop skipped this fallback and was counted OPEN while
+                #     the producer, which RESOLVES the id against the declaration,
+                #     answers `closed`. Only the slot carries the polarity a Cypher
+                #     conjunct can read.
+                #   * the slot is sufficient for every fold-written row: `stage_move_props`
+                #     writes `pipelineStageId`, `pipelineSlot` and `isClosed` together
+                #     (`pipeline.py`), so no fold produces a slot-less position.
+                # The residual this does NOT cover, stated rather than hidden: the
+                # SLOT prop decides the polarity in BOTH directions, so a stale-live
+                # slot whose id resolves terminal reads OPEN here (producer: closed)
+                # and a stale `terminal` slot whose id resolves live reads CLOSED here
+                # (producer: open). `ended.py`'s read agrees on both, so #13034's dual
+                # holds; closing the gap needs the declaration joined into the read,
+                # filed with #16155. It is the shared position arm's residual
+                # (`live._terminal_excluded`), not one this read introduces.
+                + " AND (o.pipelineSlot IS NOT NULL "
+                "OR o.status IS NULL OR NOT (o.status IN $legacy_closed)) "
+                "RETURN count(o)"),
+                {**object_params, "legacy_closed": legacy_closed},
+            )
+            return int(rows[0][0]) if rows else 0
+
+        def _read_names() -> list[str]:
+            """The repository's current issue IDENTITIES (one row per issue)."""
+            return [str(row[0]) for row in _read_objects(" RETURN o.name")
+                    if row and row[0] is not None]
+
+        if not retained:
+            # ⛔ NO retained history for this repository, so the current records are
+            # the WHOLE population and this read keeps the shipped aggregate form —
+            # and its cost. Reading every name instead would make a graph that never
+            # ran the old importer pay a population-sized row TRANSFER for a
+            # de-duplication it does not need; the measured comparison of the three
+            # shapes is on the PR (#16206 comment 7689167156).
+            rows = _read_objects(" RETURN count(o)")
+            prior = int(rows[0][0]) if rows else 0
+            return {"repo": key, "prior_issues": prior,
+                    "open": _read_open() if prior else 0}
+
+        # Retained history exists: identities are needed on BOTH sides, because the
+        # union is de-duplicated on `(repository, number)` BEFORE anything is
+        # counted (#16172). The read is still complete — every matching row is
+        # returned, no `limit`, no window. One row is one issue in this population
+        # by construction: the producer derives the id from the identity
+        # (`github_map.issue_to_object` → `github-issue-{repo}-{n}`), so the
+        # projection holds one node per issue and this count and the `open`
+        # aggregate can never disagree.
+        object_names = _read_names()
+        prior = len(object_names)
+        #: The issue numbers a CURRENT record already answers for. A current
+        #: record is authoritative on overlap, so a retained row for one of these
+        #: adds neither a second issue nor a status (`#16172` decision) — and, for
+        #: the same reason, needs no URL evidence: GitHub issue and pull-request
+        #: numbers share ONE sequence per repository, so a current `pm:issue` #n
+        #: settles what a retained row numbered n is. (`test_issue_insight.py`'s
+        #: legacy fixture is exactly this shape: observation rows written without a
+        #: URL beside the current records for the same numbers.)
+        current_numbers = {
+            int(name[len(object_params["prefix"]):])
+            for name in object_names
+            # `isdecimal()` — NOT `isdigit()`, for the reason this module records
+            # elsewhere: `'²'.isdigit()` is True while `int('²')` raises, so an
+            # `isdigit()` guard would admit a suffix this parse cannot convert.
+            if name.startswith(object_params["prefix"])
+            and name[len(object_params["prefix"]):].isdecimal()
+        }
+        open_issues = _read_open()
+
         #: (issue number -> [(import time, state), …]) for the rows that ARE this
         #: repository's issues. Several entries per number are EDITS.
         retained_revisions: dict[int, list[tuple[str, str]]] = {}
@@ -51846,13 +51900,6 @@ class TortoiseSDK:
             except (TypeError, ValueError):
                 unattributable += 1
                 continue
-            # ⛔ A CURRENT record answers this identity, so this row adds no issue
-            # and no status — and needs no URL evidence to be judged: GitHub
-            # issue and pull-request numbers share ONE sequence per repository,
-            # so a current `pm:issue` #n settles what a retained row numbered n
-            # is. (`test_issue_insight.py`'s legacy fixture is exactly this
-            # shape: observation rows written without a URL beside the current
-            # records for the same numbers.)
             if issue_number in current_numbers:
                 continue
             # A PR is identified POSITIVELY (the issues feed embeds pull
