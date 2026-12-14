@@ -4373,7 +4373,22 @@ app.add_middleware(
     # session-auth 503 carries (#3284) — the "retryable, not an outage" signal
     # would exist only for non-browser clients. Starlette emits
     # ``Access-Control-Expose-Headers`` only for listed names.
-    expose_headers=["Retry-After"],
+    #
+    # ⛔ THE EXPORT DISCLOSURE HEADERS ARE THE SAME DEFECT (#16192 review, P2).
+    # ``X-Export-Redacted`` (the POLICY statement) and ``X-Export-Redactions``
+    # (the OUTCOME count) ride every export response, and for
+    # ``format=jsonld|turtle`` the body IS the document — so the header is the
+    # ONLY channel that carries the number. An unexposed header is unreadable to
+    # a cross-origin ``fetch()``, which is exactly the caller class
+    # (``app.premiselabs.co``, allowed at ``_ALLOWED_ORIGINS``) these headers
+    # exist to inform. Literal names, not the constants below: this middleware is
+    # constructed ~35k lines BEFORE ``EXPORT_REDACTIONS_HEADER`` is bound, and
+    # ``tests/test_portable_export.py`` asserts the two stay equal.
+    expose_headers=[
+        "Retry-After",
+        "X-Export-Redacted",
+        "X-Export-Redactions",
+    ],
 )
 
 
@@ -6684,6 +6699,7 @@ _WAIT_BOUND_LONG_ROUTES = (
     re.compile(r"^/webhooks/stripe/?$"),
     # whole-graph operations (a full dump, or a whole-graph rebuild)
     re.compile(r"^/v1/organizations/[^/]+/export/?$"),
+    re.compile(r"^/v1/graphs/[^/]+/export/?$"),
     re.compile(r"^/(v1/)?backups(/restore)?/?$"),
     re.compile(r"^/v1/dream/?$"),
     re.compile(r"^/v1/graphs/[^/]+/promote/?$"),
@@ -39873,23 +39889,390 @@ def _export_graph_snapshot(graph_name: str, org_id: str | None = None):
     return summary, points, entities, events, edges
 
 
+def _safe_export_filename_part(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value)).strip("._-")
+    return cleaned or "graph"
+
+
+#: ⛔ THE EXPORT DISCLOSES THAT IT MUTATED CONTENT, IN THE RESPONSE ITSELF (#16186
+#: review, P2). Every hosted export runs `tortoise.security.redact_secrets` over every
+#: point, entity and edge property, and before this header the only trace was a
+#: server-side audit `detail` the caller never sees — so a client diffing two exports
+#: could not tell "redaction happened" from "my data is gone". The redaction itself
+#: STAYS: "hosted API never disables redaction" is the recorded decision (the CLI's
+#: `--no-redact` is a self-host escape hatch, and the hosted route has no equivalent
+#: by design). Disclosure is the part that was missing, not an opt-out.
+EXPORT_REDACTED_HEADER = "X-Export-Redacted"
+
+#: ⛔ THE BOOLEAN HEADER ABOVE CANNOT DISCLOSE ANYTHING ON ITS OWN (#16186 review,
+#: P3): it is an unconditional constant, so it reads identically on an export that
+#: rewrote four credentials and on one that rewrote nothing. The informative number
+#: already existed — `stats["redaction_total"]` on the portable arms and the same
+#: sum over `_redact_export_value` on the `tortoise` arms — but it only reached the
+#: audit log, which the caller never sees. This header carries it to the CALLER, on
+#: every format, so `0` (this pass rewrote nothing) is distinguishable
+#: from `N>0` (redaction happened) — which is the whole point of the disclosure.
+#: `X-Export-Redacted` keeps its meaning as the POLICY statement ("this surface
+#: redacts, it cannot be turned off"); this one states the OUTCOME.
+#:
+#: ⛔ AND THE UNIT IS CREDENTIAL SPANS, NOT VALUES (#16192 review, P3):
+#: `redact_secrets` tallies `pattern.subn` per rule, so ONE value carrying two
+#: credential spans counts 2. A caller reading this as "N values changed" would be
+#: off by the extra matches.
+#:
+#: ⛔ AND `0` MEANS "THIS REDACTION PASS REWROTE NOTHING" — NOT "THE BYTES ARE YOUR
+#: STORED BYTES" (#16192 review, P3). The two portable arms run a PROJECTION:
+#: `normalize_snapshot` / `_strip_and_redact_value` drop internal props (whatever
+#: `_is_internal_prop` names: `_`-prefixed keys AND the `INTERNAL_STRIP_PROPS` set),
+#: bookkeeping nodes, bytes, non-finite floats, null-valued props, and edges whose
+#: endpoints did not survive: all BEFORE this count is taken. So a portable document
+#: can lack whole events while reporting 0 (measured: a credential inside
+#: `_searchText`, or in `embedding`, gives portable 0, tortoise 1). The number is a
+#: redaction count; it is NOT a completeness guarantee, and nothing in this surface
+#: may imply one.
+EXPORT_REDACTIONS_HEADER = "X-Export-Redactions"
+
+
+def _export_security_headers(
+    *, redactions: int, filename: str | None = None
+) -> dict[str, str]:
+    """Security headers for an export response.
+
+    `redactions` is REQUIRED — deliberately (#16192 review, P3). It defaults to
+    nothing because `0` is the strongest benign claim this surface can make ("this
+    pass rewrote nothing"), so a new export arm that forgot the argument would
+    publish a FALSE disclosure indistinguishable from a true one — the fail-open
+    shape. A required keyword makes that arm fail at its own call site instead.
+    """
+    headers = {
+        "Cache-Control": "no-store, private",
+        "Pragma": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+        EXPORT_REDACTED_HEADER: "true",
+        EXPORT_REDACTIONS_HEADER: str(max(0, int(redactions))),
+    }
+    if filename is not None:
+        headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return headers
+
+
+def _redact_export_value(val, *, counts: dict[str, int] | None = None):
+    """Redact credential-shaped spans, tallying WHAT was changed when asked.
+
+    `counts` is the caller's accumulator: `redact_secrets` is idempotent and returns
+    per-kind counts only where a rule actually matched, so a zero after a full pass
+    means THIS PASS REWROTE NOTHING — the claim `X-Export-Redactions: 0` makes. It is
+    not a claim of byte-faithfulness (see `EXPORT_REDACTIONS_HEADER`): the portable
+    arms run a PROJECTION — `normalize_snapshot` / `_strip_and_redact_value` drop
+    internal props (whatever `_is_internal_prop` names: `_`-prefixed keys AND the
+    `INTERNAL_STRIP_PROPS` set), bookkeeping nodes, bytes, non-finite floats,
+    null-valued props, and edges whose endpoints did not survive, all before this
+    count is taken.
+    """
+    from tortoise.security import redact_secrets
+
+    if isinstance(val, str):
+        redacted, found = redact_secrets(val)
+        if counts is not None:
+            for kind, n in found.items():
+                counts[kind] = counts.get(kind, 0) + n
+        return redacted
+    if isinstance(val, list):
+        return [_redact_export_value(item, counts=counts) for item in val]
+    if isinstance(val, dict):
+        return {k: _redact_export_value(v, counts=counts) for k, v in val.items()}
+    return val
+
+
+def _filter_tortoise_export_snapshot(
+    points: list[dict],
+    entities: list[dict],
+    events: list[dict],
+    edges: list[dict],
+    *,
+    live_only: bool = False,
+    exclude_episodic: bool = False,
+) -> tuple[list[dict], list[dict], list[dict], list[dict], dict[str, int]]:
+    from tortoise.export_formats import _is_episodic_node, _is_non_live_node
+
+    #: One accumulator for the whole export, so the count the caller is told is the
+    #: number of credential spans this response actually rewrote (see
+    #: EXPORT_REDACTIONS_HEADER; a span is a rule MATCH, so one value carrying two
+    #: credentials contributes 2).
+    redaction_counts: dict[str, int] = {}
+
+    def _keep_node(labels: list[str], props: dict) -> bool:
+        if live_only and _is_non_live_node(props):
+            return False
+        return not (exclude_episodic and _is_episodic_node(labels, props))
+
+    kept_points = [
+        _redact_export_value(p, counts=redaction_counts) for p in points
+        if _keep_node(["Point"], p)
+    ]
+    kept_entities = [
+        _redact_export_value(e, counts=redaction_counts) for e in entities
+        if _keep_node(list(e.get("labels") or []), e)
+    ]
+    # ⛔ EVENTS GO THROUGH THE SAME PREDICATE AS POINTS AND ENTITIES (#16186 review,
+    # P2). This was `[] if exclude_episodic else [...]` — which dropped EVERY event,
+    # decision and provenance alike, while `_is_episodic_node` (imported two lines up
+    # and used for the other two lists) excludes only `eventKind ∈ {turn,
+    # sessionCaptured, AgentSession}`. So `?exclude_episodic=true` on
+    # `format=tortoise` quietly emptied `events` while the SAME flag on
+    # `format=jsonld`/`turtle` kept the non-episodic ones — one endpoint, two
+    # answers. `live_only` had the symmetric gap (no non-live test on events at all),
+    # and `_keep_node` already applies both.
+    kept_events = [
+        _redact_export_value(ev, counts=redaction_counts) for ev in events
+        if _keep_node(["Event"], ev)
+    ]
+
+    kept_ids: set[str] = set()
+    for p in kept_points:
+        for k in ("id", "name"):
+            if p.get(k):
+                kept_ids.add(str(p[k]))
+    for e in kept_entities:
+        for k in ("id", "eventId", "url", "name"):
+            if e.get(k):
+                kept_ids.add(str(e[k]))
+    # ⛔ EVENTS ARE SURVIVING NODES TOO (review P3). The edge filter below drops an
+    # edge whose endpoint is not in `kept_ids`, so leaving the surviving events out
+    # made `live_only`/`exclude_episodic` lose every edge INTO a kept Event — one
+    # endpoint, two answers, the same shape the event list was fixed for above.
+    for ev in kept_events:
+        for k in ("id", "eventId", "name"):
+            if ev.get(k):
+                kept_ids.add(str(ev[k]))
+
+    if live_only or exclude_episodic:
+        kept_edges = [
+            _redact_export_value(edge, counts=redaction_counts) for edge in edges
+            if str(edge.get("source")) in kept_ids and str(edge.get("target")) in kept_ids
+        ]
+    else:
+        kept_edges = [
+            _redact_export_value(edge, counts=redaction_counts) for edge in edges
+        ]
+
+    summary = {
+        "nodes": len(kept_points) + len(kept_entities) + len(kept_events),
+        "points": len(kept_points),
+        "entities": len(kept_entities),
+        "edges": len(kept_edges),
+        "events": len(kept_events),
+        # ⛔ THE COUNT, IN THE BODY (#16186 review, P3). The `tortoise` body is JSON and
+        # can carry the number natively; the portable formats' body IS the document, so
+        # the same number travels in `X-Export-Redactions` on every format.
+        "redaction_total": sum(redaction_counts.values()),
+    }
+    return kept_points, kept_entities, kept_events, kept_edges, summary
+
+
+def _resolve_default_record_graph_id_sync(org_id: str) -> str | None:
+    """Resolve the org's System-of-Record graph id, or ``None`` when it does not apply.
+
+    ⛔ THE SWALLOW IS SCOPED TO THE RUNG. On a GRAPH-reading deployment the record id
+    is a label (filename, audit field) and a control-plane fault must not fail the
+    export, so ``None`` is the right answer. On a RECORD-reading rung
+    (``record_read`` / ``record_only``) the record is the ONLY complete copy, so
+    ``None`` does not mean "not applicable" — it means the caller would fall through
+    to the graph, which on ``record_only`` holds nothing, and answer 200 with a
+    confidently EMPTY artifact. A control-plane/graph fault must not look green
+    (the rule ``_deferred_sensitive_op`` enforces for 5xx), so there it RAISES and
+    the endpoint classifies it as 500 instead of falling through.
+    """
+    try:
+        from tortoise.supabase_control import (
+            default_graph_id_for,
+            get_control_plane,
+            is_supabase_enabled,
+        )
+        if not is_supabase_enabled():
+            return None
+        return default_graph_id_for(get_control_plane(), org_id)
+    except Exception as exc:
+        from tortoise import event_record as _event_record
+
+        if _event_record.reads_from_record():
+            # A control-plane TRANSPORT outage is a typed 503 (#2380) rather than a
+            # generic 500; anything else stays loud and is classified 500 by the
+            # endpoint. Either way it is NOT swallowed into a graph fallback here.
+            _raise_503_if_cp_outage(exc)
+            raise
+        return None
+
+
+def _export_portable_payload_sync(
+    graph_name: str,
+    *,
+    org_id: str,
+    record_graph_id: str | None,
+    fmt: str,
+    live_only: bool,
+    exclude_episodic: bool,
+) -> tuple[bytes, dict]:
+    """Read the authoritative snapshot (Postgres SOR when armed, else FalkorDB) and serialize.
+
+    ⛔ THE READ RUNG IS THE DECLARED RUNG, NOT THE PRESENCE OF A DSN (#15704 review).
+    This branched on ``record_dsn() and record_graph_id``, which answers a different
+    question from "where is the authority?": on ``record_read``/``record_only`` a
+    control-plane fault that resolves ``record_graph_id`` to ``None`` (or a DSN that
+    is configured but rejected) silently produced a FALKORDB read — a 200 whose
+    artifact looks complete and is not the thing a restore would copy. The sibling
+    ``_export_graph_snapshot`` reads the record whenever
+    ``event_record.reads_from_record()`` holds, so the two formats of one endpoint
+    now agree on which store answered.
+
+    ⛔ AND A MISSING TENANT IS RESOLVED BEFORE IT IS REFUSED (#15704 review P1). The
+    Supabase control plane is not the only resolver a record-armed box has: on a
+    registry control plane it legitimately answers ``None`` for a tenant that IS
+    resolvable, and refusing there would 500 a healthy deployment. The tenant is
+    therefore resolved the way every other default-graph lane resolves it (#10047) —
+    ``resolve_tenant_for_proj``, then ``_bind_default_graph_record_tenant`` — and only
+    a tenant BOTH resolutions miss is refused: serving the FalkorDB cache instead
+    would ship a document claiming to be the System-of-Record snapshot (#13094).
+    """
+    from tortoise import event_record as _event_record
+    from tortoise.export import export_snapshot, serialize_export
+
+    sdk = None
+    try:
+        if _event_record.reads_from_record():
+            # ⛔ ONE PROJECTION FOR THE WHOLE RECORD RUNG. `pack_config` is read from
+            # the projection (the SOR holds no pack-install rows), so building it
+            # only on the tenant-RESOLUTION branch made the same request emit or
+            # drop the pack ontology depending on which branch supplied the graph id
+            # (review P2).
+            sdk = _make_sdk(graph_name=graph_name)
+            proj_for_pack = sdk._get_proj()
+            if not record_graph_id:
+                try:
+                    tenant = _event_record.resolve_tenant_for_proj(proj_for_pack)
+                    if tenant is None and org_id:
+                        _bind_default_graph_record_tenant(sdk, org_id)
+                        tenant = _event_record.resolve_tenant_for_proj(proj_for_pack)
+                except Exception as exc:
+                    _raise_503_if_cp_outage(exc)
+                    raise
+                if tenant is None:
+                    raise RuntimeError(
+                        "this deployment reads the System of Record "
+                        f"({_event_record.MODE_ENV}={_event_record.event_store_mode()}) "
+                        f"and no (org_id, graph_id) tenant is resolvable for this "
+                        f"{fmt} export of org {org_id!r} — exporting the graph instead "
+                        "would ship a document that claims to be the System-of-Record "
+                        "snapshot (#15704)"
+                    )
+                tenant_org, tenant_graph = tenant
+            else:
+                tenant_org, tenant_graph = org_id, record_graph_id
+            if tenant_org != org_id:
+                # ⛔ CROSS-TENANT REFUSAL (review P2). The resolved tenant can be the
+                # process-AMBIENT `TORTOISE_RECORD_ORG_ID` pair; on a box that set it
+                # and also serves a second org that is a WRONG tenant which fails
+                # silently, and the export would carry org X's rows under org A's
+                # body and audit row.
+                raise RuntimeError(
+                    "the resolved record tenant "
+                    f"({tenant_org!r}, {tenant_graph!r}) is NOT the authenticated "
+                    f"org {org_id!r} — refusing to export another tenant's graph "
+                    "(#15704)"
+                )
+            org_id, record_graph_id = tenant_org, tenant_graph
+            # ⛔ THE COVERAGE GATE (the sibling reader's own, #15857), and it is NOT
+            # redundant with the reader's empty-pair refusal: that one refuses only
+            # when the record returns ZERO rows EVERYWHERE, so a PARTIALLY backfilled
+            # record (the documented #15857 state) answers with a silently partial
+            # document that certifies itself `postgres_record` — while the SAME URL's
+            # `format=tortoise` refuses here, one function above. Two guards for two
+            # different shapes, the way the sibling binds them.
+            _event_record.require_record_coverage(
+                proj_for_pack, tenant=(tenant_org, tenant_graph)
+            )
+            from tortoise.event_record import open_record_for_read
+
+            conn = open_record_for_read()
+            try:
+                snapshot = export_snapshot(
+                    conn=conn,
+                    org_id=org_id,
+                    graph_id=record_graph_id,
+                    proj=proj_for_pack,
+                    graph_name=graph_name,
+                )
+            finally:
+                with suppress(Exception):
+                    conn.close()
+        else:
+            sdk = _make_sdk(graph_name=graph_name)
+            snapshot = export_snapshot(
+                proj=sdk._get_proj(),
+                org_id=org_id,
+                graph_id=record_graph_id or "default",
+                graph_name=graph_name,
+            )
+    finally:
+        if sdk is not None:
+            with suppress(Exception):
+                sdk.close()
+
+    return serialize_export(
+        snapshot,
+        fmt=fmt,
+        live_only=live_only,
+        exclude_episodic=exclude_episodic,
+        redact=True,
+    )
+
+
+def _export_failure(exc: BaseException, *, what: str) -> HTTPException:
+    """Classify an export failure ONCE, for every format of both export routes.
+
+    ⛔ ONE STATUS PER CONDITION, NOT ONE PER FORMAT (review P2). A
+    `ChangeFeedDegraded` (the record does not provably cover the graph, #15857) is a
+    DEGRADED STORE, not a bad request: `GET /v1/events` answers 503 for it, so the
+    export routes do too — on `format=tortoise` exactly as on `jsonld`/`turtle`.
+    ⛔ And a `RuntimeError` is NOT a control-plane outage: the portable path raises it
+    for two PERMANENT refusals (no resolvable tenant, cross-tenant), so mapping every
+    `RuntimeError` to `control_plane_unavailable` told the caller to retry something
+    that can never succeed. Transport faults are already classified where they are
+    raised (`_resolve_default_record_graph_id_sync` → `_raise_503_if_cp_outage`), so
+    they arrive here as `HTTPException`.
+    """
+    from tortoise.event_store import ChangeFeedDegraded
+
+    if isinstance(exc, ChangeFeedDegraded):
+        logging.getLogger("tortoise.api").warning("%s refused: %s", what, exc)
+        return HTTPException(
+            status_code=503,
+            detail="Export unavailable: the record does not cover this graph yet",
+        )
+    logging.getLogger("tortoise.api").exception(what)
+    return HTTPException(status_code=500, detail="Export failed")
+
+
 @app.get("/v1/organizations/{org_id}/export")
 @_deferred_sensitive_op("export")
-async def export_org(org_id: str, request: Request,
-                      user: dict = Depends(get_current_user)):  # noqa: B008
-    """E2E-6-D — owner-only JSON export of the org graph + control plane.
+async def export_org(
+    org_id: str,
+    request: Request,
+    user: dict = Depends(get_current_user),  # noqa: B008
+    format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
+    live_only: bool = False,
+    exclude_episodic: bool = False,
+):
+    """E2E-6-D + #15704 — owner-only export of the org graph + control plane.
 
-    Full data surface: every Point (full properties incl. confidence
-    scores), every relationship, entity nodes, and the recent event log
-    (capped at _EXPORT_MAX_EVENTS, newest-by-seq kept — events are a
-    rolling 30d window), plus control-plane metadata (org row, members,
-    plan/tier limits).
+    Supports ``format=tortoise`` (JSON snapshot + control-plane metadata),
+    ``format=jsonld`` (JSON-LD 1.1 with offline ``@context``), and
+    ``format=turtle`` (RDF Turtle with reified operators/edges). Hosted exports
+    always redact secrets via ``tortoise.security.redact_secrets``.
 
     AuthZ-first (security review, PR #873): a non-owner gets 403 whether
     or not the org exists or is delete-pending — no existence oracle.
-    Owner-only; per-IP rate limited; audit logged (org_export,
-    actor_user_id); idempotent by nature (GET). The graph read runs on a
-    worker thread (never blocks the event loop).
+    Owner-only; per-IP rate limited; audit logged; idempotent by nature (GET).
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
@@ -39906,15 +40289,66 @@ async def export_org(org_id: str, request: Request,
     # same disambiguation the rest of this module uses: keep the typed refusal typed, and classify
     # only a genuine read failure as 500.
     live = _org_graph_name(org_node, org_id)
+
+    if format in ("jsonld", "turtle"):
+        # ⛔ RESOLUTION AND EXPORT IN ONE `try` (#15704 review). A record-reading rung
+        # makes `_resolve_default_record_graph_id_sync` RAISE rather than answer None,
+        # and outside the `try` that raise escaped unclassified. The typed
+        # `HTTPException` (409 locator refusal, 404/410 above) still wins, and a
+        # genuine control-plane/read fault becomes the classified 500 below.
+        try:
+            record_graph_id = await asyncio.to_thread(
+                _resolve_default_record_graph_id_sync, org_id
+            )
+            payload_bytes, stats = await asyncio.to_thread(
+                _export_portable_payload_sync,
+                live,
+                org_id=org_id,
+                record_graph_id=record_graph_id,
+                fmt=format,
+                live_only=live_only,
+                exclude_episodic=exclude_episodic,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _export_failure(exc, what="team portable export failed") from None
+
+        await _async_audit(
+            request, org_id, "team_export",
+            resource_type="team", resource_id=org_id,
+            actor_user_id=user["user_id"],
+            detail={
+                "format": format,
+                "encrypted": False,
+                "redacted": stats["redacted"],
+                "redaction_total": stats["redaction_total"],
+                "live_only": live_only,
+                "exclude_episodic": exclude_episodic,
+                "node_count": stats["node_count"],
+                "edge_count": stats["edge_count"],
+            },
+        )
+        ext = "jsonld" if format == "jsonld" else "ttl"
+        media = "application/ld+json" if format == "jsonld" else "text/turtle; charset=utf-8"
+        safe_id = _safe_export_filename_part(record_graph_id or org_id)
+        return Response(
+            content=payload_bytes,
+            media_type=media,
+            headers=_export_security_headers(
+                filename=f"tortoise-export-{safe_id}.{ext}",
+                redactions=stats["redaction_total"],
+            ),
+        )
+
     try:
         summary, points, entities, events, edges = await asyncio.to_thread(
             _export_graph_snapshot, live, org_id
         )
     except HTTPException:
         raise
-    except Exception:
-        logging.getLogger("tortoise.api").exception("team export failed")
-        raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
+    except Exception as exc:
+        raise _export_failure(exc, what="team export failed") from None
 
     # #13094 PR 1: the record arm may have read only its newest window, so the
     # TOTAL comes from the summary it derived in one snapshot; the graph arm sets
@@ -39929,6 +40363,26 @@ async def export_org(org_id: str, request: Request,
         summary["events_total"] = total_events
         summary["events_truncated"] = True
 
+    points, entities, events, edges, filtered_summary = _filter_tortoise_export_snapshot(
+        points,
+        entities,
+        events,
+        edges,
+        live_only=live_only,
+        exclude_episodic=exclude_episodic,
+    )
+    # ⛔ THE TRUNCATION RECORD SURVIVES A FILTERED EXPORT (#15704 review, P2/P3).
+    # Replacing `summary` with `filtered_summary` wholesale on `live_only` /
+    # `exclude_episodic` dropped `events_total`/`events_truncated` — keys the
+    # truncation pass above had just set — so a TRUNCATED filtered export reported
+    # itself as complete. A filter narrows WHAT is exported; it never un-truncates
+    # the read, and the two are different claims. Re-attach unconditionally.
+    if "events_total" in summary:
+        filtered_summary["events_total"] = summary["events_total"]
+        if summary.get("events_truncated"):
+            filtered_summary["events_truncated"] = True
+    summary = filtered_summary
+
     from tortoise.pricing import tier_limits
     tier = org_node.get("tier", "free")
     plan = {"tier": tier, "limits": tier_limits(tier)}
@@ -39937,20 +40391,203 @@ async def export_org(org_id: str, request: Request,
         request, org_id, "team_export",
         resource_type="team", resource_id=org_id,
         actor_user_id=user["user_id"],
+        detail={
+            "format": "tortoise",
+            "encrypted": False,
+            "redacted": True,
+            "live_only": live_only,
+            "exclude_episodic": exclude_episodic,
+            "redaction_total": summary["redaction_total"],
+            "node_count": summary["nodes"],
+            "edge_count": summary["edges"],
+        },
     )
-    return {
-        "schema_version": 1,
-        "org_id": org_id,
-        "exported_at": datetime.now(UTC).isoformat(),
-        "summary": summary,
-        "points": points,
-        "entities": entities,
-        "edges": edges,
-        "events": events,
-        "team": org_node,
-        "members": members,
-        "plan": plan,
-    }
+    safe_org = _safe_export_filename_part(org_id)
+    return JSONResponse(
+        content={
+            "schema_version": 1,
+            "org_id": org_id,
+            # Disclosure, not decoration: `points`/`entities`/`edges` below carry
+            # `[REDACTED:<kind>]` where a credential-shaped value was (#16186 review,
+            # P2). The header says the same thing for the portable formats, whose
+            # body is the document and has nowhere to put a field.
+            "redacted": True,
+            "exported_at": datetime.now(UTC).isoformat(),
+            "summary": summary,
+            "points": points,
+            "entities": entities,
+            "edges": edges,
+            "events": events,
+            "team": org_node,
+            "members": members,
+            "plan": plan,
+        },
+        headers=_export_security_headers(
+            filename=f"tortoise-export-{safe_org}.json",
+            redactions=summary["redaction_total"],
+        ),
+    )
+
+
+@app.get("/v1/graphs/{graph_id}/export")
+@_deferred_sensitive_op("export")
+async def export_graph(
+    graph_id: str,
+    request: Request,
+    org_id: str,
+    user: dict = Depends(get_current_user),  # noqa: B008
+    format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
+    live_only: bool = False,
+    exclude_episodic: bool = False,
+):
+    """#15704 — owner-only per-graph export (tortoise JSON, JSON-LD 1.1, or Turtle).
+
+    AuthZ-first (no existence oracle): non-owners get 403 before org/graph existence
+    checks. Enforces strict ``(org_id, graph_id)`` tenant isolation, secret
+    redaction, rate limiting, security headers, and audit logging.
+    """
+    org_node = await _org_node(org_id)
+    deleted_at = org_node.get("deleted_at") if org_node else None
+    await _require_owner(user["user_id"], org_id, allow_removed=deleted_at)
+    if org_node is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    if deleted_at:
+        raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
+
+    namespace = await _resolve_graph_data_namespace(org_id, graph_id)
+    if namespace is None:
+        raise HTTPException(status_code=404, detail="Unknown graph")
+
+    if format in ("jsonld", "turtle"):
+        # ⛔ THE RESOLUTION IS INSIDE THE `try` THAT CLASSIFIES FAILURES (review P3).
+        # On a record-reading rung `_resolve_default_record_graph_id_sync` RAISES
+        # rather than answering None, so awaiting it OUTSIDE this `try` let the fault
+        # escape as the framework's unclassified 500 — no typed detail, no log line,
+        # no audit — exactly the defect `export_org` fixed one function up
+        # (:40170-40180). The `try` opens before the resolver so both the resolver
+        # and the reader are classified the same way.
+        try:
+            if graph_id == "default":
+                record_graph_id = await asyncio.to_thread(
+                    _resolve_default_record_graph_id_sync, org_id
+                )
+            else:
+                record_graph_id = graph_id
+            payload_bytes, stats = await asyncio.to_thread(
+                _export_portable_payload_sync,
+                namespace,
+                org_id=org_id,
+                record_graph_id=record_graph_id,
+                fmt=format,
+                live_only=live_only,
+                exclude_episodic=exclude_episodic,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _export_failure(exc, what="graph portable export failed") from None
+        await _async_audit(
+            request, org_id, "graph_export",
+            resource_type="graph", resource_id=graph_id,
+            actor_user_id=user["user_id"],
+            detail={
+                "format": format,
+                "encrypted": False,
+                "redacted": stats["redacted"],
+                "redaction_total": stats["redaction_total"],
+                "live_only": live_only,
+                "exclude_episodic": exclude_episodic,
+                "node_count": stats["node_count"],
+                "edge_count": stats["edge_count"],
+                "graph_id": record_graph_id or graph_id,
+            },
+        )
+        ext = "jsonld" if format == "jsonld" else "ttl"
+        media = "application/ld+json" if format == "jsonld" else "text/turtle; charset=utf-8"
+        safe_id = _safe_export_filename_part(record_graph_id or graph_id)
+        return Response(
+            content=payload_bytes,
+            media_type=media,
+            headers=_export_security_headers(
+                filename=f"tortoise-export-{safe_id}.{ext}",
+                redactions=stats["redaction_total"],
+            ),
+        )
+
+    try:
+        summary, points, entities, events, edges = await asyncio.to_thread(
+            _export_graph_snapshot, namespace, org_id
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _export_failure(exc, what="graph export failed") from None
+
+    total_events = int(summary.get("events_total") or len(events))
+    if total_events > _EXPORT_MAX_EVENTS:
+        events.sort(key=lambda e: e.get("seq") or 0, reverse=True)
+        events = events[:_EXPORT_MAX_EVENTS]
+        summary["events"] = len(events)
+        summary["events_total"] = total_events
+        summary["events_truncated"] = True
+
+    points, entities, events, edges, filtered_summary = _filter_tortoise_export_snapshot(
+        points,
+        entities,
+        events,
+        edges,
+        live_only=live_only,
+        exclude_episodic=exclude_episodic,
+    )
+    # ⛔ THE TRUNCATION RECORD SURVIVES A FILTERED EXPORT — see the twin block in
+    # `export_org` for the reasoning (#15704 review, P2/P3).
+    if "events_total" in summary:
+        filtered_summary["events_total"] = summary["events_total"]
+        if summary.get("events_truncated"):
+            filtered_summary["events_truncated"] = True
+    summary = filtered_summary
+
+    await _async_audit(
+        request, org_id, "graph_export",
+        resource_type="graph", resource_id=graph_id,
+        actor_user_id=user["user_id"],
+        detail={
+            "format": "tortoise",
+            "encrypted": False,
+            "redacted": True,
+            "live_only": live_only,
+            "exclude_episodic": exclude_episodic,
+            "redaction_total": summary["redaction_total"],
+            "node_count": summary["nodes"],
+            "edge_count": summary["edges"],
+            # ⛔ THE REQUESTED GRAPH ID, NOT THE RECORD'S (review P3). This branch never
+            # touches the record: resolving `_resolve_default_record_graph_id_sync`
+            # here aborted a format that works whenever that resolver raised (it
+            # raises by design on a record rung), for a value used only in a filename
+            # and an audit label. The body already reports `graph_id`, so the audit
+            # row names the same graph the caller asked for.
+            "graph_id": graph_id,
+        },
+    )
+    safe_gid = _safe_export_filename_part(graph_id)
+    return JSONResponse(
+        content={
+            "schema_version": 1,
+            "org_id": org_id,
+            "graph_id": graph_id,
+            "redacted": True,  # see the twin block in `export_org` (#16186 review, P2)
+            "exported_at": datetime.now(UTC).isoformat(),
+            "summary": summary,
+            "points": points,
+            "entities": entities,
+            "edges": edges,
+            "events": events,
+        },
+        headers=_export_security_headers(
+            filename=f"tortoise-export-{safe_gid}.json",
+            redactions=summary["redaction_total"],
+        ),
+    )
 
 
 # ── Graph import endpoint (#1230 Task 2) ─────────────────────────────────

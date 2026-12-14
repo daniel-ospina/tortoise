@@ -274,15 +274,16 @@ class TestReliabilityAPI:
             assert r["components"]["reason"] == "untiered"
 
     def test_tiered_reliability_matches_prior_mean(self):
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
         with fresh_sdk() as sdk:
             url = "https://tiered.example"
             sdk._create_point("statement", "tiered claim", extractedFrom=url)
-            now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
+            now = datetime.now(timezone.utc)  # noqa: UP017
             sdk._get_proj().g.query(
                 "MATCH (s:Source {url:$url}) SET s.credibilityTier = 'T1', s.sourceDate = $ts, "
-                "s.ingestedAt = $ts",
-                params={"url": url, "ts": now},
+                "s.ingestedAt = $ingested",
+                params={"url": url, "ts": (now - timedelta(seconds=1)).isoformat(),
+                        "ingested": now.isoformat()},
             )
             r = sdk._get_source_reliability(url)
             assert r["reliability"] == pytest.approx(5.0 / 6.0, rel=5e-4)  # mean Beta(5,1) @ decay~1

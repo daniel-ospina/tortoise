@@ -545,6 +545,7 @@ class RecordWrite:
     #: a caller that injected ``conn=`` owns that decision itself.
     written_bytes: int = 0
     written_rows: int = 0
+    seed_cache_key: str = field(default="", repr=False)
     #: WHY an ARMED call did not write — one of the tokens
     #: ``monitoring.metrics()["record_write_failures"]`` / ``["record_non_journal_skips"]``
     #: is counted under (``malformed_dsn``, ``no_durable_journal``, ``no_tenant``,
@@ -2165,6 +2166,7 @@ class RecordWriter:
         position: bool = True,
         allocate: bool = False,
         carried_positions: bool = False,
+        defer_seed_mark: bool = True,
     ) -> RecordWrite:
         """Apply `records` to the record, on a transaction the CALLER owns.
 
@@ -2295,6 +2297,37 @@ class RecordWriter:
                     _logger.debug(
                         "record embedding not derived (%s): %s",
                         won.skipped, record.get("type"))
+            seeded_cache_key = ""
+            if conn is None and self.connect is None:
+                # Seeding shares the record transaction (#15783). If provisioning
+                # cannot start (e.g. a handle without a cursor), still run replay
+                # so an invalid plan can report plan_refused. A database error
+                # during seeding can abort this transaction. Subsequent SQL then
+                # fails and the caller sees write_failed.
+                # The seed is idempotent and retried on the NEXT write when it
+                # fails. `defer_seed_mark` defaults to `True` because
+                # `RecordWriter.write` returns any opened connection uncommitted
+                # to its caller: the live door (and any committing caller) marks
+                # `_SEEDED_RECORD_TENANTS` only after `connection.commit()`
+                # succeeds so a rolled-back transaction retries seeding on the
+                # next write. Pass `defer_seed_mark=False` only when the caller
+                # guarantees the seed transaction commits or manages marking.
+                from .skos_type_seeder import ensure_record_type_schemes_seeded
+
+                try:
+                    ensure_record_type_schemes_seeded(
+                        target, org_id=org_id, graph_id=graph_id, cache_key=dsn,
+                        defer_mark=defer_seed_mark,
+                    )
+                    seeded_cache_key = dsn
+                except Exception as seed_exc:
+                    # Provisioning is best-effort; the write below is what this call is FOR.
+                    _logger.warning(
+                        "SKOS Type Scheme seeding did not run for %s/%s (%s: %s) "
+                        "— the record write proceeds, and the vocabulary is "
+                        "retried on the next write",
+                        org_id, graph_id, type(seed_exc).__name__, seed_exc,
+                    )
             report = record_projection.replay(
                 records, target, org_id=org_id, graph_id=graph_id,
                 start_seq=first_seq, position=position, allocate=allocate,
@@ -2401,6 +2434,7 @@ class RecordWriter:
             connection=opened,
             written_bytes=written.row_bytes if written is not None else 0,
             written_rows=written.rows if written is not None else 0,
+            seed_cache_key=seeded_cache_key,
         )
 
 
@@ -2509,6 +2543,7 @@ def write_records(
     allocate: bool = False,
     writer: RecordWriter | None = None,
     carried_positions: bool = False,
+    defer_seed_mark: bool = True,
 ) -> RecordWrite:
     """One-call form of :meth:`RecordWriter.write` — the chokepoint's entry point.
 
@@ -2527,6 +2562,7 @@ def write_records(
         records, org_id=org_id, graph_id=graph_id, first_seq=first_seq,
         conn=conn, position=position, allocate=allocate,
         carried_positions=carried_positions,
+        defer_seed_mark=defer_seed_mark,
     )
 
 
@@ -4190,6 +4226,7 @@ def _write_records_with_retry(
     first_seq: int,
     allocate: bool,
     lost: bool,
+    defer_seed_mark: bool = True,
 ) -> Any:
     """One record, written with a BOUNDED retry of an aborted transaction (#14860).
 
@@ -4225,6 +4262,7 @@ def _write_records_with_retry(
         try:
             write = write_records(
                 [record], org_id=org_id, graph_id=graph_id,
+                defer_seed_mark=defer_seed_mark,
                 position=position, first_seq=first_seq, allocate=allocate)
         except Exception as exc:
             reason = _retryable_cause(exc)
@@ -4680,6 +4718,7 @@ def write_live_record(record: Mapping[str, Any], *,
             position=True if allocate else seq is not None,
             first_seq=(1 if allocate
                        else (seq if seq is not None else 1)),
+            defer_seed_mark=True,
             allocate=allocate, lost=journal_skipped)
         _close_live_breaker()
         connection = write.connection
@@ -4878,6 +4917,12 @@ def write_live_record(record: Mapping[str, Any], *,
                 return _refused("write_failed", seq)
         if connection is not None:
             connection.commit()
+            if getattr(write, "seed_cache_key", ""):
+                from .skos_type_seeder import mark_record_type_schemes_seeded
+
+                mark_record_type_schemes_seeded(
+                    org_id=org_id, graph_id=graph_id, cache_key=write.seed_cache_key,
+                )
             # AFTER the commit, and only when the seam's OWN connection
             # committed: this is the record's positive channel (#9548). Every
             # other record counter is a failure/decline channel, so without

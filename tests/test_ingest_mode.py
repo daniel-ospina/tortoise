@@ -136,6 +136,10 @@ def _graph_signature(sdk):
         if "GraphEvent" in labels:
             continue
         props = props or {}
+        # The cache revision is random per graph. Keep the marker and token
+        # presence in the signature, comparing only semantic values.
+        if "Meta" in labels and props.get("key") == "skos_revision" and props.get("token"):
+            props = {**props, "token": "<revision>"}
         clean = tuple(sorted(
             (k, str(v)) for k, v in props.items() if k not in _VOLATILE_PROPS))
         node_keys[nid] = (labels, clean)

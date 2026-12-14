@@ -106,6 +106,9 @@ MIGRATIONS = sorted(
         # (`id IS NOT NULL AND url IS NOT NULL AND node_key = id`), so leaving
         # it out makes the directory read and this list disagree.
         "20261212000001_record_source_id_key.sql",
+        # #15783 (#15705 Phase 3) — adds `kind_concept_id` across the 5 entity
+        # tables and `genre_concept_id` on `source`.
+        "20261213000010_record_skos_type_schemes.sql",
     )
 )
 
@@ -152,11 +155,13 @@ CONDITIONAL = {("Point", "baseline_source")}  # PRIMARY only when author-set
 
 # The resolved totals (02-identity-and-placement.md §2.7). Asserting them is what
 # catches a change to the TABLE as well as to the SQL.
-EXPECTED_TOTALS = {"P": 191, "D": 29, "U": 0}
+EXPECTED_TOTALS = {"P": 197, "D": 29, "U": 0}
 #: 216 from the `#7955` pass + the 5 `#2782` money rows (all PRIMARY)
 #: − the 1 row `#11827` RETIRES (`asOf`, a second name for the carrier's
-#: valid-time start; its column is dropped by a forward migration).
-EXPECTED_TOTAL_NAMES = 220
+#: valid-time start; its column is dropped by a forward migration)
+#: + the 6 `#15783` SKOS kind/genre Concept ID rows (`kindConceptId` on
+#: Event/Source/Object/Subject/Point and `genreConceptId` on Source).
+EXPECTED_TOTAL_NAMES = 226
 
 _SECTION_RE = re.compile(r"^## (Event|Source|Session|Object|Subject|Point) \(node\)")
 _EDGES_RE = re.compile(r"^## Edges / operators")

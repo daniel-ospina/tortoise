@@ -66,7 +66,8 @@ def _make_sdk(tmp_path: Path, name: str, *, journal: bool = True) -> tuple[Torto
         log_dir.mkdir(parents=True, exist_ok=True)
     sdk = TortoiseSDK(
         str(tmp_path / f"{name}.db"),
-        namespace=f"test_15782_{name}",
+        # A Docker lane reuses the server across runs even when tmp_path changes.
+        namespace=f"test_15782_{name}_{os.urandom(6).hex()}",
         event_log_path=str(log_dir / "events.jsonl") if journal else None,
     )
     return sdk, log_dir
@@ -561,6 +562,17 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
             "id": "pt-legacy-1",
             "tags": ["Alpha"],
         },
+        # A future alias must not capture an earlier legacy tag during type seeding.
+        {
+            "seq": 3,
+            "ts": "2026-12-01T00:02:00Z",
+            "type": "ConceptCreated",
+            "id": deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "later-topic"),
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": "later-topic",
+            "pref_label": "Later topic",
+            "alt_labels": ["Alpha", "Beta"],
+        },
     ]
     log_dir = tmp_path / "legacy_log"
     log_dir.mkdir()
@@ -1053,7 +1065,8 @@ def test_live_tag_writes_journal_concepts_before_entities_and_replay_zero_duplic
         live_concepts = {
             (r[0], r[1], r[2])
             for r in proj.g.ro_query(
-                "MATCH (c:Concept) RETURN c.id, c.slug, coalesce(c.status, 'live')"
+                "MATCH (c:Concept {schemeId:$sid}) RETURN c.id, c.slug, coalesce(c.status, 'live')",
+                params={"sid": DEFAULT_TOPIC_SCHEME_ID},
             ).result_set
         }
         live_edges = {
@@ -1102,7 +1115,8 @@ def test_live_tag_writes_journal_concepts_before_entities_and_replay_zero_duplic
             arm_concepts = {
                 (r[0], r[1], r[2])
                 for r in rp_proj.g.ro_query(
-                    "MATCH (c:Concept) RETURN c.id, c.slug, coalesce(c.status, 'live')"
+                    "MATCH (c:Concept {schemeId:$sid}) RETURN c.id, c.slug, coalesce(c.status, 'live')",
+                    params={"sid": DEFAULT_TOPIC_SCHEME_ID},
                 ).result_set
             }
             arm_edges = {

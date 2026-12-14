@@ -67,7 +67,10 @@ re-implemented beside it.
 """
 from __future__ import annotations
 
+import logging
 import re
+
+_log = logging.getLogger(__name__)
 
 #: A declared value field's name is a BARE property identifier: it is rendered
 #: raw into the extraction prompt, and it becomes a node property / index key
@@ -281,3 +284,47 @@ def value_field_annotations(value: dict) -> str:
         parts.append("many")
     name = str(value.get("name", ""))
     return f"{name}({', '.join(p for p in parts if p)})"
+
+
+def effective_value_fields(
+    kind: str,
+    *,
+    concept_cache=None,
+    concept_id: str | None = None,
+) -> list[dict]:
+    """Resolve normalized value fields for *kind* via SKOS ``BROADER`` inheritance (#15783).
+
+    Reads ``ConceptCache.effective_behavior`` so a child Concept (e.g.
+    ``acme:specialTarget BROADER -> portfolio:allocationTarget``) inherits its
+    parent's ``values`` declarations unless overridden.
+    """
+    if concept_cache is None:
+        from tortoise.skos_type_seeder import get_default_concept_cache
+
+        concept_cache = get_default_concept_cache()
+    cid = concept_id
+    if not cid and isinstance(kind, str) and kind.strip():
+        hits = concept_cache.resolve_by_label(kind.strip(), include_deprecated=True)
+        if not hits and ":" not in kind.strip():
+            hits = concept_cache.resolve_by_label(
+                f"core:{kind.strip()}", include_deprecated=True,
+            )
+        if hits:
+            cid = hits[0].id
+    if not cid:
+        return []
+    rec = concept_cache.get_concept(cid)
+    if rec is None:
+        return []
+    from tortoise.concept_cache import BehaviorConflictError
+
+    try:
+        eff = concept_cache.effective_behavior(cid)
+    except BehaviorConflictError as exc:
+        _log.warning(
+            "pack_values: concept %r (%s) has conflicting BROADER behaviors "
+            "(%s) — falling back to own behavior only",
+            rec.id, rec.slug, exc,
+        )
+        eff = dict(rec.behavior)
+    return declared_value_fields({"values": eff.get("values")})

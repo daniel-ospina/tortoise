@@ -2321,7 +2321,9 @@ try {
     { encoding: 'utf8' },
   ));
   const relationCount = emitted.plan
-    .filter((x) => x.sql.startsWith('INSERT INTO public.relation')).length;
+    .filter((x) => x.sql.startsWith('INSERT INTO public.relation')
+      && !(Array.isArray(x.params) && (x.params[2] === 'HAS_KIND' || x.params[2] === 'HAS_GENRE')))
+    .length;
   if (relationCount !== 9) {
     throw new Error(`expected 9 relation statements (3 IMPL + 3 INPUT + `
       + `IMPL/INPUT/mitigated_by for the mitigation), got ${relationCount} — the `
@@ -2339,6 +2341,7 @@ try {
     `SELECT rel_type, src_label, src_key, tgt_label, tgt_key, idx
        FROM public.relation
       WHERE org_id = $1 AND graph_id = $2
+        AND rel_type NOT IN ('HAS_KIND', 'HAS_GENRE')
       ORDER BY rel_type, idx, src_key`, tenant);
   await applySegment();
   const first = await readEdges();

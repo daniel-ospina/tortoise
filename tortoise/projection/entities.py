@@ -2392,6 +2392,7 @@ class _EntityHandlers:
         # exact array the live write unioned. `_aliasText` is the derived flat
         # mirror RediSearch can index (#5444); it is never caller-supplied.
         "aliases", "_aliasText",
+        "kindConceptId", "kind_concept_id",
     })
     _OBJECT_HANDLED: frozenset = frozenset({
         "id", "name", "object_kind", "objectKind", "createdAt", "title",
@@ -2405,6 +2406,7 @@ class _EntityHandlers:
         # (the clobber guard: superseded stays superseded on re-mention).
         # #15708: own union clause, exactly as on :Subject above.
         "aliases", "_aliasText",
+        "kindConceptId", "kind_concept_id",
     })
     _DOCUMENT_HANDLED: frozenset = frozenset({
         "id", "title", "document_kind", "documentKind", "content",
@@ -2417,12 +2419,14 @@ class _EntityHandlers:
         # node props (_persist_extra_props skip-set membership).
         "source_url",
         "suppress_embedding",
+        "kindConceptId", "kind_concept_id", "genreConceptId", "genre_concept_id",
     })
     _EVENT_HANDLED: frozenset = frozenset({
         "id", "eventId", "eventKind", "event",
         "subject", "object", "startedAt", "endedAt",
         "parentEvent", "participants", "classificationLevel",
         "format", "embedding",
+        "kindConceptId", "kind_concept_id",
         "aboutSubject", "aboutObject", "objectType", "uses",
         "childEvents", "scopedFacts",
         # #8019: the connector content carrier. `itemState` is the canonical
@@ -2585,6 +2589,7 @@ class _EntityHandlers:
         # silently loses a property that is on the node.
         "domain", "status", "embedding", "about_entities",
         "documentKind", "document_kind",
+        "kindConceptId", "genreConceptId",
         # #3998: the DOCUMENT writer's own payload (`api.DocumentCreated` →
         # `_upsert_document`, whose passthrough passes no `allow_keys`, so every
         # one of these lands on the document `:Source`). They are the same
@@ -2659,6 +2664,7 @@ class _EntityHandlers:
     _SOURCE_HANDLED: frozenset = frozenset({
         "id", "url", "sourceKind", "contentHash",
         "title", "ingestedAt", "version", "externalId", "updatedAt",
+        "kindConceptId", "kind_concept_id", "genreConceptId", "genre_concept_id",
         # #5024: the version-transition record's own key. It describes the
         # TRANSITION (which version this one superseded), never a node property
         # — it is the fact that keeps the prior version addressable from the
@@ -2863,6 +2869,7 @@ class _EntityHandlers:
     _POINT_HANDLED: frozenset = frozenset({
         "id",  # MERGE key (n:Point {id:$id}) — not a SET clause
         "content", "is_operator", "op_type", "pointKind", "status",
+        "kindConceptId", "kind_concept_id",
         # #8488 scope 1 (schema A′): the enriched text a captured turn's vector
         # describes, stored on the node beside ``content`` (which stays raw and
         # keyword-searchable). Own clause in ``_upsert_point_props``, so the
@@ -3723,6 +3730,15 @@ class _EntityHandlers:
             if _alias_text:
                 set_clauses.append("n._aliasText=$alias_text")
                 params["alias_text"] = _alias_text
+        _pk_cid = self._resolve_live_kind_concept_id(
+            p.get("pointKind"),
+            table="point",
+            explicit_id=p.get("kindConceptId") or p.get("kind_concept_id"),
+            fallback_to_other=False,
+        )
+        if isinstance(_pk_cid, str) and _pk_cid.strip():
+            set_clauses.append("n.kindConceptId=coalesce($kcid, n.kindConceptId)")
+            params["kcid"] = _pk_cid
         # Phase 2 #49: context removed — never written
         # #4457/#4520: the shared clear-then-set seam (`tortoise/vector_write.py`)
         # clears the property FIRST, in the same atomic query, so the
@@ -3731,11 +3747,17 @@ class _EntityHandlers:
         # guard fires only when a real vector is written, so the CASE's
         # preserve-the-existing-value branch is unaffected and a `MERGE`-created
         # node simply has nothing to remove.
-        self.g.query(
+        _pt_res = self.g.query(
             "MERGE (n:Point {id:$id}) " + clear_then_set_prefix("n")
-            + "SET " + ", ".join(set_clauses),
+            + "SET " + ", ".join(set_clauses) + " RETURN n.kindConceptId",
             params=params,
         )
+        _pt_rows = getattr(_pt_res, "result_set", None) or ()
+        _eff_pk_cid = _pt_rows[0][0] if _pt_rows and _pt_rows[0] else _pk_cid
+        if isinstance(_eff_pk_cid, str) and _eff_pk_cid.strip():
+            self._sync_entity_kind_concept_edges(
+                "Point", "id", p["id"], kind_concept_id=_eff_pk_cid,
+            )
         # Ontology v2.1: also store extractedFrom as property for query convenience.
         # #3263: many-to-many — the EDGES are authoritative (see
         # _upsert_point_edges). This scalar/array prop is a query convenience
@@ -5493,7 +5515,7 @@ class _EntityHandlers:
         if not incoming:
             return
         name = str(ev.get("name") or "")
-        existing_rows = self.g.ro_query(
+        existing_rows = self._ro_query(
             f"MATCH (n:{label} {{id: $id}}) RETURN n.aliases",
             params={"id": node_id},
         ).result_set
@@ -5630,7 +5652,14 @@ class _EntityHandlers:
         clear_embedding(self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
                         {"key": merge_value}, embedding)
         _set_emb = set_embedding_clause("s")
-        self.g.query(
+        _sk = ev.get("subject_kind") or ev.get("subjectKind")
+        _sk_cid = self._resolve_live_kind_concept_id(
+            _sk,
+            table="subject",
+            explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
+            fallback_to_other=False,
+        )
+        _subj_res = self.g.query(
             f"MERGE (s:Subject {{{merge_key}:$key}}) "
             "ON CREATE SET s.id=$id, s.name=$name, "
             # #9572: the discriminator is written ON MATCH as
@@ -5643,6 +5672,7 @@ class _EntityHandlers:
             # `other` (the Object arm already coalesced here — the Subject twin
             # was the gap).
             "s.subjectKind=coalesce($sk, 'other'), "
+            "s.kindConceptId=$kcid, "
             "s.createdAt=coalesce($ca, $now), "
             # #1423: status ON CREATE only — the Subject twin of the #1350
             # Object clause. Before this, `status` rode the extra-props lane
@@ -5685,6 +5715,7 @@ class _EntityHandlers:
             # `_stub`, so this is a no-op there.
             "            s._stub=NULL, "
             "            s.subjectKind=coalesce($sk, s.subjectKind), "
+            "            s.kindConceptId=coalesce($kcid, s.kindConceptId), "
             # #2295: ON MATCH createdAt ADOPTS only when absent
             # (coalesce(s.createdAt, $ca) — existing value wins): mirrors the
             # #2194 Object clause (_upsert_object) for the Subject stub-
@@ -5696,16 +5727,23 @@ class _EntityHandlers:
             # stubs — a createdAt-CARRYING EventAPI-first node keeps its own
             # value under existing-wins (accepted divergence, #2295 plan).
             "            s.createdAt=coalesce(s.createdAt, $ca), "
-            "            " + _set_emb,
+            "            " + _set_emb + " RETURN s.kindConceptId",
             params={"key": merge_value, "id": sid, "name": name,
                     # #9572: NULL default — see the ON CREATE clause above. A
                     # fabricated default here is the defect, not the fix.
                     "sk": ev.get("subject_kind"),
+                    "kcid": _sk_cid,
                     "ca": ev.get("createdAt"), "now": _now_iso(),
                     "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE / fill-only ON MATCH
                     "st": ev.get("status"),  # #1423: status ON CREATE only
                     "embedding": embedding},
         )
+        _subj_rows = getattr(_subj_res, "result_set", None) or ()
+        _eff_sk_cid = _subj_rows[0][0] if _subj_rows and _subj_rows[0] else _sk_cid
+        if isinstance(_eff_sk_cid, str) and _eff_sk_cid.strip():
+            self._sync_entity_kind_concept_edges(
+                "Subject", "id", sid, kind_concept_id=_eff_sk_cid,
+            )
         # #228: persist arbitrary caller-supplied props. The anchor is the
         # entity's id (#3590) — the same node the MERGE above keyed, so the
         # caller's props land on exactly one entity.
@@ -5819,9 +5857,16 @@ class _EntityHandlers:
         clear_embedding(self.g, f"(o:Object {{{merge_key}:$key}})", "o",
                         {"key": merge_value}, embedding)
         _set_emb = set_embedding_clause("o")
-        self.g.query(
+        _ok_eff = ok if ok is not None else ev.get("objectKind")
+        _ok_cid = self._resolve_live_kind_concept_id(
+            _ok_eff,
+            table="object",
+            explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
+            fallback_to_other=False,
+        )
+        _obj_res = self.g.query(
             f"MERGE (o:Object {{{merge_key}:$key}}) "
-            "ON CREATE SET o.id=$id, o.name=$name, o.objectKind=coalesce($ok, 'other'), o.createdAt=coalesce($ca, $now), o.title=coalesce($title, ''), "
+            "ON CREATE SET o.id=$id, o.name=$name, o.objectKind=coalesce($ok, 'other'), o.kindConceptId=$kcid, o.createdAt=coalesce($ca, $now), o.title=coalesce($title, ''), "
             # #9974 R1: DERIVED-OR-ABSENT, never defaulted — the Object twin of
             # the Subject clause above (``$st`` is the creation record's own
             # payload; NULL leaves the property absent, which reads LIVE).
@@ -5839,11 +5884,13 @@ class _EntityHandlers:
             # first-registration probe excludes (see _upsert_subject).
             "            o._stub=NULL, "
             "            o.objectKind=coalesce($ok, o.objectKind), "
+            "            o.kindConceptId=coalesce($kcid, o.kindConceptId), "
             "            o.createdAt=coalesce(o.createdAt, $ca), "
             "            o.title=coalesce($title, o.title), "
-            "            " + _set_emb,
+            "            " + _set_emb + " RETURN o.kindConceptId",
             params={"key": merge_value, "id": oid, "name": name,
                     "ok": ok,
+                    "kcid": _ok_cid,
                     "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE / fill-only ON MATCH
                     "st": ev.get("status"),  # #1350: status ON CREATE only —
                     # ON MATCH never touches it (the clobber guard: a
@@ -5864,6 +5911,12 @@ class _EntityHandlers:
                     "title": title,
                     "embedding": embedding},
         )
+        _obj_rows = getattr(_obj_res, "result_set", None) or ()
+        _eff_ok_cid = _obj_rows[0][0] if _obj_rows and _obj_rows[0] else _ok_cid
+        if isinstance(_eff_ok_cid, str) and _eff_ok_cid.strip():
+            self._sync_entity_kind_concept_edges(
+                "Object", "id", oid, kind_concept_id=_eff_ok_cid,
+            )
         # #228: persist arbitrary caller-supplied props on the entity the MERGE
         # above addressed by id (#3590).
         self._union_entity_aliases("Object", oid, ev)
@@ -6352,7 +6405,20 @@ class _EntityHandlers:
         # written, so the ``ELSE s.embedding`` preserve branch is untouched.
         # #5026/D10: the node is the document ``:Source`` (retired ``:Document``),
         # so the REMOVE and the SET list both bind ``s``.
-        self.g.query(
+        _dk_eff = ev.get("document_kind") or ev.get("documentKind")
+        _doc_gcid = self._resolve_live_kind_concept_id(
+            _dk_eff,
+            table="document",
+            explicit_id=ev.get("genreConceptId") or ev.get("genre_concept_id"),
+            fallback_to_other=False,
+        )
+        _doc_kcid = self._resolve_live_kind_concept_id(
+            "document",
+            table="source",
+            explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
+            fallback_to_other=False,
+        )
+        _doc_res = self.g.query(
             "MERGE (s:Source {id:$id}) " + clear_then_set_prefix("s") +
             # #15702 slice 2: `url` is a LOOKUP property, written on CREATE and
             # never moved by a re-write (a rename is the one write that DOES move
@@ -6397,6 +6463,7 @@ class _EntityHandlers:
             # `sourceKind` (a stub, a connector Source, a session Source)
             # keeps it, and a partial re-write cannot change it.
             "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
+            "    s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
             # #5422: the document :Source's version anchor (ONTOLOGY §4.6 —
             # the hash names a version, identity is `url`). Gated so a write
             # that CARRIES no hash ($ch IS NULL) or an EMPTY one ($ch = '' —
@@ -6448,6 +6515,15 @@ class _EntityHandlers:
             "        WHEN s.contentHash IS NULL OR s.contentHash = '' "
             "             OR s.contentHash <> $ch THEN $ch "
             "        ELSE s.contentHash END, "
+            # ⛔ #5140/#8870 order: `s.genreConceptId` reads `s.documentKind`, so it
+            # MUST precede the `s.documentKind` write below (left-to-right SET on
+            # FalkorDB server) to honor the same metered-genre demotion guard.
+            "    s.genreConceptId=CASE "
+            "        WHEN s.documentKind IS NOT NULL "
+            "             AND s.documentKind <> 'transcript' "
+            "             AND $dk = 'transcript' "
+            "        THEN s.genreConceptId "
+            "        ELSE coalesce($gcid, s.genreConceptId) END, "
             # D10 B3 (adversarial): the three-argument coalesce gives a
             # document node a NON-NULL kind on CREATE. `$dk` is Cypher null
             # for an explicit `document_kind: null` (ingest's YAML `type:`
@@ -6516,7 +6592,8 @@ class _EntityHandlers:
             # the retirement, so a member added to `_DOC_RETIRED_KEYS` would
             # not have been scrubbed here.
             "REMOVE " + ", ".join(
-                f"s.{k}" for k in sorted(self._DOC_RETIRED_KEYS)),
+                f"s.{k}" for k in sorted(self._DOC_RETIRED_KEYS)) + " "
+            "RETURN s.kindConceptId, s.genreConceptId",
             params={"id": doc_id, "url": did_url,
                     "title": ev.get("title", did),
                     # S0a/S0b: the identity form and the RAW spelling this
@@ -6531,12 +6608,22 @@ class _EntityHandlers:
                     # term ("") only on CREATE, so a partial re-write cannot
                     # wipe the stored kind (see the clause comment above).
                     "dk": ev.get("document_kind"),
+                    "kcid": _doc_kcid,
+                    "gcid": _doc_gcid,
                     "fmt": ev.get("format", "markdown"),
                     "topics": topics, "summary": summary, "sid": sid,
                     "eid": eid, "nx": nx, "st": st, "sp": sp,
                     "ch": ch,
                     "embedding": embedding,
                     "now": _now_iso()},
+        )
+        _doc_rows = getattr(_doc_res, "result_set", None) or ()
+        _eff_kcid = _doc_rows[0][0] if _doc_rows and _doc_rows[0] else _doc_kcid
+        _eff_gcid = _doc_rows[0][1] if _doc_rows and _doc_rows[0] else _doc_gcid
+        self._sync_entity_kind_concept_edges(
+            "Source", "id", doc_id,
+            kind_concept_id=_eff_kcid if isinstance(_eff_kcid, str) and _eff_kcid.strip() else None,
+            genre_concept_id=_eff_gcid if isinstance(_eff_gcid, str) and _eff_gcid.strip() else None,
         )
         # #228: persist arbitrary caller-supplied props (before edge wiring
         # so that extra props land on the Source node regardless of edge
@@ -6742,6 +6829,15 @@ class _EntityHandlers:
                 inner.get("classificationLevel"), "internal"),
             "format": _or_absent(inner.get("format"), "jsonl"),
         }
+        _ev_kind = inner.get("eventKind")
+        _ev_kcid = self._resolve_live_kind_concept_id(
+            _ev_kind,
+            table="event",
+            explicit_id=inner.get("kindConceptId") or inner.get("kind_concept_id"),
+            fallback_to_other=False,
+        )
+        if isinstance(_ev_kcid, str) and _ev_kcid.strip():
+            props["kindConceptId"] = _ev_kcid
         if not guard:
             # ── PLAIN path — legacy/replay calls, byte-identical (SC4) ──
             # #5140: the record's OWN instant, for the document `:Source` this
@@ -6753,6 +6849,10 @@ class _EntityHandlers:
             self._event_plain_merge(eid, props, embedding, inner,
                                     record_ts=event.get("ts"),
                                     encode_attempted=_encode_attempted)
+            if isinstance(_ev_kcid, str) and _ev_kcid.strip():
+                self._sync_entity_kind_concept_edges(
+                    "Event", "id", eid, kind_concept_id=_ev_kcid,
+                )
             # #388: connector Source materialization at the choke point (all
             # connector events flow here via proj.apply; the guarded meeting
             # path never carries connector metadata, so the gate is plain-path
@@ -6761,7 +6861,13 @@ class _EntityHandlers:
             self._materialize_connector_source(inner, eid)
             return None
         # ── MEETING GUARD path (cycle-12/13/17/18; the ONLY guard consumer) ──
-        return self._event_guarded_merge(inner, eid, props, guard_source_file)
+        _g_res = self._event_guarded_merge(inner, eid, props, guard_source_file)
+        if isinstance(_ev_kcid, str) and _ev_kcid.strip():
+            _g_eid = _g_res[0] if isinstance(_g_res, tuple) and _g_res else eid
+            self._sync_entity_kind_concept_edges(
+                "Event", "id", _g_eid, kind_concept_id=_ev_kcid,
+            )
+        return _g_res
 
     def _fold_object_status(self, name: str | None, event_kind: str, *,
                             about_names=(), object_id: str | None = None,
@@ -6837,6 +6943,7 @@ class _EntityHandlers:
         )
 
         excluded = _terminal_object_statuses()
+        live_cc = self._active_concept_cache()
         declared = index.folds_for_event(event_kind)
         builtin_stage = builtin_fold_stage(event_kind)
         # #3590: the fold addresses an ENTITY, so it addresses the entity's id.
@@ -6905,7 +7012,15 @@ class _EntityHandlers:
             for _key_prop, key_value, report, target_name in targets:
                 for fold_target in declared:
                     target_kind = fold_target.kind
-                    kinds = index.kind_forms_for(target_kind)
+                    kinds = index.kind_forms_for(
+                        target_kind, concept_cache=live_cc, include_descendants=True,
+                    )
+                    _target_kcid = getattr(index, "concept_ids_by_kind", {}).get(target_kind)
+                    _target_kcids = (
+                        index.concept_ids_for(target_kind, concept_cache=live_cc)
+                        if hasattr(index, "concept_ids_for")
+                        else ([_target_kcid] if _target_kcid else [])
+                    )
                     if fold_target.axis == FOLD_AXIS_STAGE:
                         # ── #11824 S0: the POSITION axis ──
                         # A migrated kind's words are its pipeline stages, so
@@ -6919,9 +7034,17 @@ class _EntityHandlers:
                         applied = self._fold_object_stage(
                             key_value, kinds,
                             pipeline_key=target_kind,
-                            decl=index.pipeline_for(target_kind),
+                            decl=index.pipeline_for(
+                                target_kind,
+                                kind_concept_id=_target_kcid,
+                                concept_cache=live_cc,
+                            ),
                             stage_ref=fold_target.target,
-                            reopen=False, excluded=excluded)
+                            reopen=False, excluded=excluded,
+                            concept_id=_target_kcid,
+                            concept_ids=_target_kcids,
+                            fold_index=index,
+                            concept_cache=live_cc)
                         if applied:
                             matched_any = True
                             continue
@@ -6933,20 +7056,29 @@ class _EntityHandlers:
                         # makes below.
                         present = self.g.query(
                             "MATCH (o:Object {id:$n}) "
-                            "WHERE toLower(toStringOrNull(o.objectKind)) IN $kinds "
+                            "WHERE ( "
+                            "  (size($kcids) > 0 AND o.kindConceptId IN $kcids) "
+                            "  OR ((size($kcids) = 0 OR o.kindConceptId IS NULL) "
+                            "      AND toLower(toStringOrNull(o.objectKind)) IN $kinds) "
+                            ") "
                             "RETURN count(o) AS n",
-                            params={"n": key_value, "kinds": kinds},
+                            params={"n": key_value, "kinds": kinds, "kcids": _target_kcids},
                         ).result_set
                         if not (present and present[0][0]):
                             missed.append((target_kind, target_name))
                         continue
                     rows = self.g.query(
                         "MATCH (o:Object {id:$n}) "
-                        "WHERE toLower(toStringOrNull(o.objectKind)) IN $kinds "
+                        "WHERE ( "
+                        "  (size($kcids) > 0 AND o.kindConceptId IN $kcids) "
+                        "  OR ((size($kcids) = 0 OR o.kindConceptId IS NULL) "
+                        "      AND toLower(toStringOrNull(o.objectKind)) IN $kinds) "
+                        ") "
                         "  AND (o.status IS NULL OR NOT (o.status IN $excluded)) "
                         "SET o.status = $status "
                         "RETURN count(o) AS n",
                         params={"n": key_value, "kinds": kinds,
+                                "kcids": _target_kcids,
                                 "status": fold_target.target,
                                 "excluded": excluded},
                     ).result_set
@@ -6960,9 +7092,13 @@ class _EntityHandlers:
                     # fold violation).
                     present = self.g.query(
                         "MATCH (o:Object {id:$n}) "
-                        "WHERE toLower(toStringOrNull(o.objectKind)) IN $kinds "
+                        "WHERE ( "
+                        "  (size($kcids) > 0 AND o.kindConceptId IN $kcids) "
+                        "  OR ((size($kcids) = 0 OR o.kindConceptId IS NULL) "
+                        "      AND toLower(toStringOrNull(o.objectKind)) IN $kinds) "
+                        ") "
                         "RETURN count(o) AS n",
-                        params={"n": key_value, "kinds": kinds},
+                        params={"n": key_value, "kinds": kinds, "kcids": _target_kcids},
                     ).result_set
                     if not (present and present[0][0]):
                         missed.append((target_kind, target_name))
@@ -7129,13 +7265,19 @@ class _EntityHandlers:
                 stage_ref=builtin_stage,
                 reopen=builtin_fold_reopens(event_kind),
                 excluded=excluded,
-                declared_kinds=sorted(index.kind_forms))
+                declared_kinds=sorted(index.kind_forms),
+                fold_index=index,
+                concept_cache=live_cc)
             _ = _builtin_applied
 
     def _fold_object_stage(self, object_id: str, kinds: list[str] | None, *,
                            pipeline_key: str, decl: dict | None,
                            stage_ref: str, reopen: bool,
                            excluded, declared_kinds: list[str] | None = None,
+                           concept_id: str | None = None,
+                           concept_ids: list[str] | None = None,
+                           fold_index=None,
+                           concept_cache=None,
                            ) -> bool:
         """Advance ONE Object's pipeline stage for a fold — ``True`` if written.
 
@@ -7164,16 +7306,24 @@ class _EntityHandlers:
         row = self.g.query(
             "MATCH (o:Object {id:$n}) "
             "RETURN o.pipelineStageId, o.pipelineStageKey, o.isClosed, "
-            "       o.status, o.objectKind",
+            "       o.status, o.objectKind, o.kindConceptId",
             params={"n": object_id},
         ).result_set
         if not row or row[0] is None:
             return False
-        stage_id, cur_key, is_closed, status, object_kind = row[0]
+        stage_id, cur_key, is_closed, status, object_kind, obj_kcid = row[0]
         if status is not None and status in excluded:
             return False
         kind_text = None if object_kind is None else str(object_kind).lower()
-        if kinds is not None and (kind_text is None or kind_text not in kinds):
+        accepted_cids = set(concept_ids or ())
+        if concept_id:
+            accepted_cids.add(concept_id)
+        if obj_kcid:
+            if accepted_cids and obj_kcid not in accepted_cids:
+                return False
+            if not accepted_cids and kinds is not None and (kind_text is None or kind_text not in kinds):
+                return False
+        elif kinds is not None and (kind_text is None or kind_text not in kinds):
             return False
         # The built-in arm's ownership guard, verbatim in behaviour: apply when
         # the kind is absent, non-string, or NOT a state-declaring kind. A
@@ -7181,16 +7331,30 @@ class _EntityHandlers:
         # above is exact. (The two arms are mutually exclusive at every call
         # site — a caller passes one of `kinds`/`declared_kinds` — and both
         # refuse the same way, so they share one body.)
-        if (declared_kinds is not None and object_kind is not None
-                and kind_text in declared_kinds):
+        if declared_kinds is not None and (
+            (object_kind is not None and kind_text in declared_kinds)
+            or (
+                fold_index is not None
+                and fold_index.owns_state(
+                    object_kind, kind_concept_id=obj_kcid, concept_cache=concept_cache,
+                )
+            )
+        ):
             return False
+        effective_decl = decl
+        if fold_index is not None and obj_kcid:
+            resolved_decl = fold_index.pipeline_for(
+                pipeline_key, kind_concept_id=obj_kcid, concept_cache=concept_cache,
+            )
+            if resolved_decl is not None:
+                effective_decl = resolved_decl
         cur = {
             "stageId": stage_id,
             "pipelineKey": cur_key,
             "isClosed": is_closed,
         }
         _reason, props = apply_stage_fold(
-            cur, pipeline_key, decl, stage_ref, reopen=reopen)
+            cur, pipeline_key, effective_decl, stage_ref, reopen=reopen)
         if not props:
             return False
         self.g.query("MATCH (o:Object {id:$n}) SET o += $props",
@@ -7461,16 +7625,39 @@ class _EntityHandlers:
             # `_upsert_document` for the disclosed residual (a fold-minted stub
             # arriving first) and for why re-keying it is unsound.
             _evt_doc_id = _evt_doc.id if _evt_doc.exists else obj
-            self.g.query(
+            from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+            _evt_doc_kcid = resolve_kind_concept_id("document", table="source")
+            _evt_doc_gcid = resolve_kind_concept_id("transcript", table="document")
+            _evt_res = self.g.query(
                 "MERGE (s:Source {id:$id}) "
                 "ON CREATE SET s.url=$id, s.title=$id, "
                 "              s.sourceKind=coalesce(s.sourceKind, 'document'), "
+                "              s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
                 "              s.documentKind='transcript', "
+                "              s.genreConceptId=coalesce(s.genreConceptId, $gcid), "
                 "              s.ingestedAt=$iat "
                 "ON MATCH SET s.sourceKind=coalesce(s.sourceKind, 'document'), "
-                "             s.ingestedAt=coalesce(s.ingestedAt, $iat)",
+                "             s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
+                # Mirror _upsert_document (#5140/#8870): preserve existing non-transcript genre.
+                "             s.genreConceptId=CASE "
+                "                 WHEN s.documentKind IS NOT NULL "
+                "                      AND s.documentKind <> 'transcript' "
+                "                 THEN s.genreConceptId "
+                "                 ELSE coalesce(s.genreConceptId, $gcid) END, "
+                "             s.ingestedAt=coalesce(s.ingestedAt, $iat) "
+                "RETURN s.kindConceptId, s.genreConceptId",
                 params={"id": _evt_doc_id,
+                        "kcid": _evt_doc_kcid,
+                        "gcid": _evt_doc_gcid,
                         "iat": record_ts if _usable_instant(record_ts) else _now_iso()},
+            ).result_set
+            _evt_eff_kcid = (_evt_res[0][0] if _evt_res else None) or _evt_doc_kcid
+            _evt_eff_gcid = _evt_res[0][1] if _evt_res else None
+            self._sync_entity_kind_concept_edges(
+                "Source", "id", _evt_doc_id,
+                kind_concept_id=_evt_eff_kcid,
+                genre_concept_id=_evt_eff_gcid,
             )
             self.g.query(
                 "MATCH (s:Source {id:$id}), (e:Event {eventId:$eid}) "
@@ -7802,9 +7989,13 @@ class _EntityHandlers:
             ).result_set
             if any(_is_real_source_url(row[0]) for row in existing):
                 return
-        self.g.query(
+        _conn_sk = sk or "document"
+        _conn_kcid = self._resolve_live_kind_concept_id(
+            _conn_sk, table="source", fallback_to_other=False,
+        )
+        _conn_res = self.g.query(
             "MERGE (s:Source {id: $id}) "
-            "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.title = $url, "
+            "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.kindConceptId = $kcid, s.title = $url, "
             "    s.canonicalUrl = $cu, s.urlAliases = [$raw_url], "
             # #5214: the placeholder stays — the real content version, when one
             # exists, is written by the gated statement below (ONE home for the
@@ -7813,13 +8004,22 @@ class _EntityHandlers:
             "    s.contentHash = '', s.ingestedAt = $now "
             "ON MATCH SET s.url = coalesce(s.url, $url), "
             "    s.sourceKind = coalesce(s.sourceKind, $sk), "
+            "    s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
             "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
             "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN s.urlAliases "
-            "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END",
+            "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
+            "RETURN s.kindConceptId, s.genreConceptId",
             params={"id": sid, "url": key, "raw_url": _src.alias,
                     "cu": canonical,
-                    "sk": sk or "document", "now": _now_iso()},
+                    "sk": _conn_sk, "kcid": _conn_kcid, "now": _now_iso()},
+        ).result_set
+        _conn_eff_kcid = (_conn_res[0][0] if _conn_res else None) or _conn_kcid
+        _conn_eff_gcid = _conn_res[0][1] if _conn_res else None
+        self._sync_entity_kind_concept_edges(
+            "Source", "id", sid,
+            kind_concept_id=_conn_eff_kcid,
+            genre_concept_id=_conn_eff_gcid,
         )
         # #5214: the connector content version — see the docstring. `ch` is
         # `''` for a container-level fallback key (no per-item identity → no
@@ -8057,6 +8257,16 @@ class _EntityHandlers:
         # MERGE above is a no-op and no props were written anywhere).
         return (candidate, True)
 
+    def _resolve_source_event_genre_concept_id(self, ev: dict) -> str | None:
+        """Resolve an optional document genre concept id for ``_upsert_source``."""
+        src_genre = ev.get("documentKind") or ev.get("document_kind")
+        return self._resolve_live_kind_concept_id(
+            src_genre,
+            table="document",
+            explicit_id=ev.get("genreConceptId") or ev.get("genre_concept_id"),
+            fallback_to_other=False,
+        )
+
     def _upsert_source(self, ev: dict, *, merge_run_id: str | None = None) -> "QueryResult | None":  # noqa: F821, UP037
         """MERGE Source node for layered provenance (Ontology v2.1).
 
@@ -8174,6 +8384,14 @@ class _EntityHandlers:
         # and the `RETURN` hands it back on the write's own QueryResult. The
         # written node is untouched by this prefix — the ON CREATE/ON MATCH
         # clauses are byte-identical to before.
+        _src_kind = ev.get("sourceKind", "document")
+        _src_kcid = self._resolve_live_kind_concept_id(
+            _src_kind,
+            table="source",
+            explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
+            fallback_to_other=False,
+        )
+        _src_gcid = self._resolve_source_event_genre_concept_id(ev)
         r = self.g.query(
             "OPTIONAL MATCH (_prev:Source {id: $id}) "
             "WITH _prev, properties(_prev) AS _prev_props "
@@ -8203,6 +8421,8 @@ class _EntityHandlers:
             "              s.canonicalUrl = $cu, "
             "              s.urlAliases = [$raw_url], "
             "              s.sourceKind = $sk, "
+            "              s.kindConceptId = $kcid, "
+            "              s.genreConceptId = $gcid, "
             "              s.contentHash = coalesce($hash, ''), "
             # `coalesce($title, $url)`, not `$title`: a record that carries no
             # title (every producer but the capture's — `create_source` defaults
@@ -8431,6 +8651,8 @@ class _EntityHandlers:
             # D10 (§4.4/§9.5 Q3): `format` is a Source property now; a caller
             # supplying it must land on the node, overwriting an existing value
             # (parity with the old open-passthrough write it replaces).
+            "           s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
+            "           s.genreConceptId = coalesce(s.genreConceptId, $gcid), "
             "           s.format = coalesce($fmt, s.format), "
             # ⛔ LAST, and it must stay last — see the ORDER note at the head of
             # this ON MATCH clause (#8870).
@@ -8441,12 +8663,16 @@ class _EntityHandlers:
             # own result. `null` (a create) is a REAL value here, not a
             # swallowed failure — the caller no longer has a pre-read that can
             # fail and be mistaken for "no node".
-            "RETURN _prev_props AS previousProps",
+            "RETURN _prev_props AS previousProps, "
+            "       s.kindConceptId AS kindConceptId, "
+            "       s.genreConceptId AS genreConceptId",
             params={
                 "url": key, "id": sid,
                 "cu": canonical,
                 "raw_url": resolved.alias,
-                "sk": ev.get("sourceKind", "document"),
+                "sk": _src_kind,
+                "kcid": _src_kcid,
+                "gcid": _src_gcid,
                 "hash": ev.get("contentHash"),
                 "title": ev.get("title", key),
                 "now": _now_iso(),
@@ -8531,6 +8757,14 @@ class _EntityHandlers:
                 "key to _SOURCE_EXTRA_PROPS if it is genuine metadata.",
                 len(_denied), key, sorted(_denied),
             )
+        _src_rows = getattr(r, "result_set", None) or ()
+        _eff_kcid = _src_rows[0][1] if _src_rows and len(_src_rows[0]) > 1 else _src_kcid
+        _eff_gcid = _src_rows[0][2] if _src_rows and len(_src_rows[0]) > 2 else _src_gcid
+        self._sync_entity_kind_concept_edges(
+            "Source", "id", sid,
+            kind_concept_id=_eff_kcid if isinstance(_eff_kcid, str) and _eff_kcid.strip() else None,
+            genre_concept_id=_eff_gcid if isinstance(_eff_gcid, str) and _eff_gcid.strip() else None,
+        )
         return r
 
     def _fold_source_versioned(self, ev: dict) -> None:
@@ -8629,6 +8863,185 @@ class _EntityHandlers:
     def _exec_skos_cypher(graph: Any, cypher: str, params: dict[str, Any]) -> Any:
         return methodcaller("query", cypher, params=params)(graph)
 
+    def _link_entity_kind_concept(
+        self,
+        entity_label: str,
+        id_prop: str,
+        entity_key: str,
+        rel_type: str,
+        concept_id: str,
+    ) -> int:
+        """Create a ``(Entity)-[:HAS_KIND|HAS_GENRE]->(:Concept)`` link if Concept exists."""
+        from tortoise.security import validate_rel_type
+
+        if entity_label not in ("Object", "Subject", "Point", "Event", "Source"):
+            return 0
+        if rel_type not in ("HAS_KIND", "HAS_GENRE"):
+            return 0
+        validate_rel_type(rel_type)
+        cypher = (
+            f"MATCH (ent:{entity_label} {{{id_prop}: $eid}}), (c:Concept {{id: $cid}}) "
+            f"MERGE (ent)-[:{rel_type}]->(c) "
+            "RETURN count(ent)"
+        )
+        res = self._exec_skos_cypher(
+            self.g, cypher, {"eid": entity_key, "cid": concept_id},
+        )
+        rows = getattr(res, "result_set", None) or ()
+        matched = int(rows[0][0]) if rows and rows[0] else 0
+        if matched == 0:
+            logger.warning(
+                "_link_entity_kind_concept: skipped %s edge for :%s {%s=%r} -> :Concept {id=%r} "
+                "(entity or Concept node not present in graph)",
+                rel_type,
+                entity_label,
+                id_prop,
+                entity_key,
+                concept_id,
+            )
+        return matched
+
+    def _sync_entity_kind_concept_edges(
+        self,
+        entity_label: str,
+        id_prop: str,
+        entity_key: str,
+        *,
+        kind_concept_id: str | None = None,
+        genre_concept_id: str | None = None,
+    ) -> None:
+        """Replace stale ``HAS_KIND``/``HAS_GENRE`` edges and merge current ones."""
+        if entity_label not in ("Object", "Subject", "Point", "Event", "Source"):
+            return
+        if isinstance(kind_concept_id, str) and kind_concept_id.strip():
+            self._exec_skos_cypher(
+                self.g,
+                f"MATCH (e:{entity_label} {{{id_prop}: $eid}})-[r:HAS_KIND]->(c:Concept) "
+                "WHERE c.id <> $cid DELETE r",
+                {"eid": entity_key, "cid": kind_concept_id},
+            )
+            self._link_entity_kind_concept(
+                entity_label, id_prop, entity_key, "HAS_KIND", kind_concept_id,
+            )
+        if entity_label == "Source" and isinstance(genre_concept_id, str) and genre_concept_id.strip():
+            self._exec_skos_cypher(
+                self.g,
+                f"MATCH (e:Source {{{id_prop}: $eid}})-[r:HAS_GENRE]->(c:Concept) "
+                "WHERE c.id <> $cid DELETE r",
+                {"eid": entity_key, "cid": genre_concept_id},
+            )
+            self._link_entity_kind_concept(
+                "Source", id_prop, entity_key, "HAS_GENRE", genre_concept_id,
+            )
+
+    def _fold_entity_kind_set(self, ev: dict) -> int:
+        """Fold an ``EntityKindSet`` journal event onto the graph entity + Concept edge."""
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        if not isinstance(ev, dict):
+            return 0
+        entity_id = (
+            ev.get("entity_id")
+            or ev.get("entityId")
+            or ev.get("id")
+            or ev.get("key")
+        )
+        entity_label = (
+            ev.get("entity_label")
+            or ev.get("entityLabel")
+            or ev.get("label")
+        )
+        if (
+            not isinstance(entity_id, str)
+            or not entity_id.strip()
+            or entity_label not in ("Object", "Subject", "Point", "Event", "Source")
+        ):
+            return 0
+        table = entity_label.lower()
+        _active_cc = self._active_concept_cache()
+        kcid = ev.get("kind_concept_id") or ev.get("kindConceptId")
+        if not (isinstance(kcid, str) and kcid.strip()):
+            raw_kind = (
+                ev.get("kind")
+                or ev.get("objectKind")
+                or ev.get("subjectKind")
+                or ev.get("pointKind")
+                or ev.get("eventKind")
+                or ev.get("sourceKind")
+            )
+            kcid = (
+                resolve_kind_concept_id(
+                    raw_kind, table=table, concept_cache=_active_cc,
+                    fallback_to_other=False,
+                )
+                if isinstance(raw_kind, str)
+                else None
+            )
+        gcid = ev.get("genre_concept_id") or ev.get("genreConceptId")
+        if entity_label == "Source" and not (isinstance(gcid, str) and gcid.strip()):
+            raw_genre = ev.get("genre") or ev.get("documentKind") or ev.get("document_kind")
+            gcid = (
+                resolve_kind_concept_id(
+                    raw_genre, table="document", concept_cache=_active_cc,
+                    fallback_to_other=False,
+                )
+                if isinstance(raw_genre, str)
+                else None
+            )
+        if not kcid and not (entity_label == "Source" and gcid):
+            return 0
+        set_parts: list[str] = []
+        params: dict[str, Any] = {"eid": entity_id}
+        if kcid:
+            set_parts.append("e.kindConceptId = $kcid")
+            params["kcid"] = kcid
+        if gcid and entity_label == "Source":
+            set_parts.append("e.genreConceptId = $gcid")
+            params["gcid"] = gcid
+        # Match Postgres Source resolution priority: canonical `id` first, then `url`.
+        id_props = ("id", "url") if entity_label == "Source" else ("id",)
+        matched = 0
+        matched_prop = "id"
+        for id_prop in id_props:
+            cypher = (
+                f"MATCH (e:{entity_label} {{{id_prop}: $eid}}) "
+                f"SET {', '.join(set_parts)} "
+                "RETURN count(e)"
+            )
+            res = self._exec_skos_cypher(self.g, cypher, params)
+            rows = getattr(res, "result_set", None) or ()
+            matched = int(rows[0][0]) if rows and rows[0] else 0
+            if matched > 0:
+                matched_prop = id_prop
+                break
+        if matched > 0:
+            self._sync_entity_kind_concept_edges(
+                entity_label,
+                matched_prop,
+                entity_id,
+                kind_concept_id=kcid,
+                genre_concept_id=gcid,
+            )
+        return matched
+
+    def _materialize_rebuild_kind_concept_edges(self) -> None:
+        """Materialize ``HAS_KIND``/``HAS_GENRE`` edges once all entities and Concepts exist."""
+        self._exec_skos_cypher(
+            self.g,
+            "MATCH (n) WHERE n.kindConceptId IS NOT NULL "
+            "AND (n:Object OR n:Subject OR n:Point OR n:Event OR n:Source) "
+            "MATCH (c:Concept {id: n.kindConceptId}) "
+            "MERGE (n)-[:HAS_KIND]->(c)",
+            {},
+        )
+        self._exec_skos_cypher(
+            self.g,
+            "MATCH (s:Source) WHERE s.genreConceptId IS NOT NULL "
+            "MATCH (c:Concept {id: s.genreConceptId}) "
+            "MERGE (s)-[:HAS_GENRE]->(c)",
+            {},
+        )
+
     def _write_taxonomy(self, graph: Any, cypher: str, params: dict[str, Any]) -> Any:
         # A random revision also distinguishes two rebuilds with equal event counts.
         return self._exec_skos_cypher(
@@ -8657,6 +9070,130 @@ class _EntityHandlers:
             return out
         return []
 
+    def _invalidate_graph_concept_cache(self) -> None:
+        self._graph_concept_cache = None
+        self._merged_concept_cache = None
+        self._unresolved_kind_misses = set()
+        try:
+            from tortoise.projection.edges import _clear_source_kind_concept_cache
+
+            _clear_source_kind_concept_cache(getattr(self, "g", None))
+        except Exception:
+            pass
+
+    def _active_concept_cache(self, *, refresh: bool = False):
+        """Return a merged ConceptCache covering loaded packs and graph :Concept nodes."""
+        reg_cc = None
+        try:
+            from tortoise.domain_loader import _get_registry
+
+            reg = _get_registry()
+            if reg is not None:
+                reg_cc = reg.concept_cache
+        except Exception:
+            reg_cc = None
+        graph_cc = None if refresh else getattr(self, "_graph_concept_cache", None)
+        if graph_cc is None and getattr(self, "g", None) is not None:
+            try:
+                from tortoise.concept_cache import ConceptCache
+
+                graph_cc = ConceptCache.load_from_graph(self.g)
+                self._graph_concept_cache = graph_cc
+            except Exception:
+                graph_cc = None
+        if graph_cc is None or not graph_cc._concepts:
+            return reg_cc
+        if reg_cc is None or not reg_cc._concepts:
+            return graph_cc
+        merged_key = (id(reg_cc), id(graph_cc))
+        cached_pair = getattr(self, "_merged_concept_cache", None)
+        if cached_pair is not None and cached_pair[0] == merged_key:
+            return cached_pair[1]
+        if (
+            set(graph_cc._concepts).issubset(reg_cc._concepts)
+            and all(
+                graph_cc._broader.get(cid, set()).issubset(reg_cc._broader.get(cid, set()))
+                for cid in graph_cc._broader
+            )
+            and all(
+                graph_cc._exact_match.get(cid, set()).issubset(reg_cc._exact_match.get(cid, set()))
+                for cid in graph_cc._exact_match
+            )
+        ):
+            self._merged_concept_cache = (merged_key, reg_cc)
+            return reg_cc
+        from tortoise.concept_cache import ConceptCache
+
+        merged = ConceptCache()
+        for src_cache in (reg_cc, graph_cc):
+            for sid, sch in src_cache._schemes.items():
+                merged._schemes[sid] = sch
+                merged._schemes_by_slug[sch.slug] = sid
+            for cid, rec in src_cache._concepts.items():
+                merged._concepts[cid] = rec
+                merged._concepts_by_scheme_slug[(rec.scheme_id, rec.slug)] = cid
+            for src_id, tgts in src_cache._broader.items():
+                for tgt_id in tgts:
+                    merged._broader.setdefault(src_id, set()).add(tgt_id)
+                    merged._narrower.setdefault(tgt_id, set()).add(src_id)
+            for src_id, tgts in src_cache._related.items():
+                for tgt_id in tgts:
+                    merged._related.setdefault(src_id, set()).add(tgt_id)
+            for src_id, tgts in src_cache._exact_match.items():
+                for tgt_id in tgts:
+                    merged._exact_match.setdefault(src_id, set()).add(tgt_id)
+        self._merged_concept_cache = (merged_key, merged)
+        return merged
+
+    def _resolve_live_kind_concept_id(
+        self,
+        raw_kind: str | None,
+        *,
+        table: str | None = None,
+        entity_label: str | None = None,
+        explicit_id: str | None = None,
+        fallback_to_other: bool = False,
+    ) -> str | None:
+        if isinstance(explicit_id, str) and explicit_id.strip():
+            return explicit_id.strip()
+        if not isinstance(raw_kind, str) or not raw_kind.strip():
+            return None
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        miss_key = (table, entity_label, raw_kind.strip().lower())
+        misses = getattr(self, "_unresolved_kind_misses", None)
+        if misses is None:
+            misses = set()
+            self._unresolved_kind_misses = misses
+
+        cc = self._active_concept_cache()
+        res = resolve_kind_concept_id(
+            raw_kind, table=table, entity_label=entity_label,
+            concept_cache=cc, fallback_to_other=False,
+        )
+        if res is not None:
+            misses.discard(miss_key)
+            return res
+        cc_for_fallback = cc
+        if miss_key not in misses:
+            cc2 = self._active_concept_cache(refresh=True)
+            cc_for_fallback = cc2
+            if cc2 is not cc:
+                res = resolve_kind_concept_id(
+                    raw_kind, table=table, entity_label=entity_label,
+                    concept_cache=cc2, fallback_to_other=False,
+                )
+                if res is not None:
+                    misses.discard(miss_key)
+                    return res
+            misses.add(miss_key)
+        if fallback_to_other:
+            return resolve_kind_concept_id(
+                raw_kind, table=table, entity_label=entity_label,
+                concept_cache=cc_for_fallback, fallback_to_other=True,
+            )
+        return None
+
     def _upsert_concept_scheme(self, ev: dict) -> int:
         """MERGE a SKOS ``:ConceptScheme`` node by canonical ``id``."""
         from tortoise.ids import deterministic_scheme_id
@@ -8681,7 +9218,10 @@ class _EntityHandlers:
                 "gov": gov, "title": title, "desc": desc,
             },
         )
-        return 1 if r.result_set else 0
+        if r.result_set:
+            self._invalidate_graph_concept_cache()
+            return 1
+        return 0
 
     def _upsert_concept(self, ev: dict) -> int:
         """MERGE a SKOS ``:Concept`` node by canonical ``id`` (ZERO embedding stored)."""
@@ -8755,7 +9295,10 @@ class _EntityHandlers:
                 "behavior_json": behavior_json,
             },
         )
-        return 1 if r.result_set else 0
+        if r.result_set:
+            self._invalidate_graph_concept_cache()
+            return 1
+        return 0
 
     def _update_concept(self, ev: dict) -> int:
         """Apply partial field updates to an existing ``:Concept`` node."""
@@ -8800,7 +9343,10 @@ class _EntityHandlers:
                 "behavior_json": behavior_json,
             },
         )
-        return 1 if r.result_set else 0
+        if r.result_set:
+            self._invalidate_graph_concept_cache()
+            return 1
+        return 0
 
     def _repoint_superseded_concept_tags(
         self,
@@ -8960,6 +9506,8 @@ class _EntityHandlers:
                 str(sup_by),
                 absorbed_alt_labels=ev.get("absorbed_alt_labels", ev.get("absorbedAltLabels")),
             )
+        if matched:
+            self._invalidate_graph_concept_cache()
         return matched
 
 
