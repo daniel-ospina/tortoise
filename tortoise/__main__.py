@@ -15998,7 +15998,7 @@ def _cmd_export(args) -> int:
     # human looks (review P1).
     if stats.get("redaction_total"):
         print(
-            f"note: {stats['redaction_total']} credential-shaped value(s) were "
+            f"note: {stats['redaction_total']} credential span(s) were "
             "redacted in this export; `--no-redact` (or omitting `--redact` for "
             "--format tortoise) keeps them",
             file=sys.stderr,

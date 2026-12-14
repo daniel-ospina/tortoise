@@ -4373,7 +4373,22 @@ app.add_middleware(
     # session-auth 503 carries (#3284) — the "retryable, not an outage" signal
     # would exist only for non-browser clients. Starlette emits
     # ``Access-Control-Expose-Headers`` only for listed names.
-    expose_headers=["Retry-After"],
+    #
+    # ⛔ THE EXPORT DISCLOSURE HEADERS ARE THE SAME DEFECT (#16192 review, P2).
+    # ``X-Export-Redacted`` (the POLICY statement) and ``X-Export-Redactions``
+    # (the OUTCOME count) ride every export response, and for
+    # ``format=jsonld|turtle`` the body IS the document — so the header is the
+    # ONLY channel that carries the number. An unexposed header is unreadable to
+    # a cross-origin ``fetch()``, which is exactly the caller class
+    # (``app.premiselabs.co``, allowed at ``_ALLOWED_ORIGINS``) these headers
+    # exist to inform. Literal names, not the constants below: this middleware is
+    # constructed ~35k lines BEFORE ``EXPORT_REDACTIONS_HEADER`` is bound, and
+    # ``tests/test_portable_export.py`` asserts the two stay equal.
+    expose_headers=[
+        "Retry-After",
+        "X-Export-Redacted",
+        "X-Export-Redactions",
+    ],
 )
 
 
@@ -39905,29 +39920,83 @@ def _safe_export_filename_part(value: str) -> str:
 #: by design). Disclosure is the part that was missing, not an opt-out.
 EXPORT_REDACTED_HEADER = "X-Export-Redacted"
 
+#: ⛔ THE BOOLEAN HEADER ABOVE CANNOT DISCLOSE ANYTHING ON ITS OWN (#16186 review,
+#: P3): it is an unconditional constant, so it reads identically on an export that
+#: rewrote four credentials and on one that rewrote nothing. The informative number
+#: already existed — `stats["redaction_total"]` on the portable arms and the same
+#: sum over `_redact_export_value` on the `tortoise` arms — but it only reached the
+#: audit log, which the caller never sees. This header carries it to the CALLER, on
+#: every format, so `0` (this pass rewrote nothing) is distinguishable
+#: from `N>0` (redaction happened) — which is the whole point of the disclosure.
+#: `X-Export-Redacted` keeps its meaning as the POLICY statement ("this surface
+#: redacts, it cannot be turned off"); this one states the OUTCOME.
+#:
+#: ⛔ AND THE UNIT IS CREDENTIAL SPANS, NOT VALUES (#16192 review, P3):
+#: `redact_secrets` tallies `pattern.subn` per rule, so ONE value carrying two
+#: credential spans counts 2. A caller reading this as "N values changed" would be
+#: off by the extra matches.
+#:
+#: ⛔ AND `0` MEANS "THIS REDACTION PASS REWROTE NOTHING" — NOT "THE BYTES ARE YOUR
+#: STORED BYTES" (#16192 review, P3). The two portable arms run a PROJECTION:
+#: `normalize_snapshot` / `_strip_and_redact_value` drop internal props (whatever
+#: `_is_internal_prop` names: `_`-prefixed keys AND the `INTERNAL_STRIP_PROPS` set),
+#: bookkeeping nodes, bytes, non-finite floats, null-valued props, and edges whose
+#: endpoints did not survive: all BEFORE this count is taken. So a portable document
+#: can lack whole events while reporting 0 (measured: a credential inside
+#: `_searchText`, or in `embedding`, gives portable 0, tortoise 1). The number is a
+#: redaction count; it is NOT a completeness guarantee, and nothing in this surface
+#: may imply one.
+EXPORT_REDACTIONS_HEADER = "X-Export-Redactions"
 
-def _export_security_headers(*, filename: str | None = None) -> dict[str, str]:
+
+def _export_security_headers(
+    *, redactions: int, filename: str | None = None
+) -> dict[str, str]:
+    """Security headers for an export response.
+
+    `redactions` is REQUIRED — deliberately (#16192 review, P3). It defaults to
+    nothing because `0` is the strongest benign claim this surface can make ("this
+    pass rewrote nothing"), so a new export arm that forgot the argument would
+    publish a FALSE disclosure indistinguishable from a true one — the fail-open
+    shape. A required keyword makes that arm fail at its own call site instead.
+    """
     headers = {
         "Cache-Control": "no-store, private",
         "Pragma": "no-cache",
         "X-Content-Type-Options": "nosniff",
         EXPORT_REDACTED_HEADER: "true",
+        EXPORT_REDACTIONS_HEADER: str(max(0, int(redactions))),
     }
     if filename is not None:
         headers["Content-Disposition"] = f'attachment; filename="{filename}"'
     return headers
 
 
-def _redact_export_value(val):
+def _redact_export_value(val, *, counts: dict[str, int] | None = None):
+    """Redact credential-shaped spans, tallying WHAT was changed when asked.
+
+    `counts` is the caller's accumulator: `redact_secrets` is idempotent and returns
+    per-kind counts only where a rule actually matched, so a zero after a full pass
+    means THIS PASS REWROTE NOTHING — the claim `X-Export-Redactions: 0` makes. It is
+    not a claim of byte-faithfulness (see `EXPORT_REDACTIONS_HEADER`): the portable
+    arms run a PROJECTION — `normalize_snapshot` / `_strip_and_redact_value` drop
+    internal props (whatever `_is_internal_prop` names: `_`-prefixed keys AND the
+    `INTERNAL_STRIP_PROPS` set), bookkeeping nodes, bytes, non-finite floats,
+    null-valued props, and edges whose endpoints did not survive, all before this
+    count is taken.
+    """
     from tortoise.security import redact_secrets
 
     if isinstance(val, str):
-        redacted, _ = redact_secrets(val)
+        redacted, found = redact_secrets(val)
+        if counts is not None:
+            for kind, n in found.items():
+                counts[kind] = counts.get(kind, 0) + n
         return redacted
     if isinstance(val, list):
-        return [_redact_export_value(item) for item in val]
+        return [_redact_export_value(item, counts=counts) for item in val]
     if isinstance(val, dict):
-        return {k: _redact_export_value(v) for k, v in val.items()}
+        return {k: _redact_export_value(v, counts=counts) for k, v in val.items()}
     return val
 
 
@@ -39942,17 +40011,23 @@ def _filter_tortoise_export_snapshot(
 ) -> tuple[list[dict], list[dict], list[dict], list[dict], dict[str, int]]:
     from tortoise.export_formats import _is_episodic_node, _is_non_live_node
 
+    #: One accumulator for the whole export, so the count the caller is told is the
+    #: number of credential spans this response actually rewrote (see
+    #: EXPORT_REDACTIONS_HEADER; a span is a rule MATCH, so one value carrying two
+    #: credentials contributes 2).
+    redaction_counts: dict[str, int] = {}
+
     def _keep_node(labels: list[str], props: dict) -> bool:
         if live_only and _is_non_live_node(props):
             return False
         return not (exclude_episodic and _is_episodic_node(labels, props))
 
     kept_points = [
-        _redact_export_value(p) for p in points
+        _redact_export_value(p, counts=redaction_counts) for p in points
         if _keep_node(["Point"], p)
     ]
     kept_entities = [
-        _redact_export_value(e) for e in entities
+        _redact_export_value(e, counts=redaction_counts) for e in entities
         if _keep_node(list(e.get("labels") or []), e)
     ]
     # ⛔ EVENTS GO THROUGH THE SAME PREDICATE AS POINTS AND ENTITIES (#16186 review,
@@ -39965,7 +40040,7 @@ def _filter_tortoise_export_snapshot(
     # answers. `live_only` had the symmetric gap (no non-live test on events at all),
     # and `_keep_node` already applies both.
     kept_events = [
-        _redact_export_value(ev) for ev in events
+        _redact_export_value(ev, counts=redaction_counts) for ev in events
         if _keep_node(["Event"], ev)
     ]
 
@@ -39989,11 +40064,13 @@ def _filter_tortoise_export_snapshot(
 
     if live_only or exclude_episodic:
         kept_edges = [
-            _redact_export_value(edge) for edge in edges
+            _redact_export_value(edge, counts=redaction_counts) for edge in edges
             if str(edge.get("source")) in kept_ids and str(edge.get("target")) in kept_ids
         ]
     else:
-        kept_edges = [_redact_export_value(edge) for edge in edges]
+        kept_edges = [
+            _redact_export_value(edge, counts=redaction_counts) for edge in edges
+        ]
 
     summary = {
         "nodes": len(kept_points) + len(kept_entities) + len(kept_events),
@@ -40001,6 +40078,10 @@ def _filter_tortoise_export_snapshot(
         "entities": len(kept_entities),
         "edges": len(kept_edges),
         "events": len(kept_events),
+        # ⛔ THE COUNT, IN THE BODY (#16186 review, P3). The `tortoise` body is JSON and
+        # can carry the number natively; the portable formats' body IS the document, so
+        # the same number travels in `X-Export-Redactions` on every format.
+        "redaction_total": sum(redaction_counts.values()),
     }
     return kept_points, kept_entities, kept_events, kept_edges, summary
 
@@ -40271,7 +40352,8 @@ async def export_org(
             content=payload_bytes,
             media_type=media,
             headers=_export_security_headers(
-                filename=f"tortoise-export-{safe_id}.{ext}"
+                filename=f"tortoise-export-{safe_id}.{ext}",
+                redactions=stats["redaction_total"],
             ),
         )
 
@@ -40331,6 +40413,7 @@ async def export_org(
             "redacted": True,
             "live_only": live_only,
             "exclude_episodic": exclude_episodic,
+            "redaction_total": summary["redaction_total"],
             "node_count": summary["nodes"],
             "edge_count": summary["edges"],
         },
@@ -40356,7 +40439,8 @@ async def export_org(
             "plan": plan,
         },
         headers=_export_security_headers(
-            filename=f"tortoise-export-{safe_org}.json"
+            filename=f"tortoise-export-{safe_org}.json",
+            redactions=summary["redaction_total"],
         ),
     )
 
@@ -40441,7 +40525,8 @@ async def export_graph(
             content=payload_bytes,
             media_type=media,
             headers=_export_security_headers(
-                filename=f"tortoise-export-{safe_id}.{ext}"
+                filename=f"tortoise-export-{safe_id}.{ext}",
+                redactions=stats["redaction_total"],
             ),
         )
 
@@ -40488,6 +40573,7 @@ async def export_graph(
             "redacted": True,
             "live_only": live_only,
             "exclude_episodic": exclude_episodic,
+            "redaction_total": summary["redaction_total"],
             "node_count": summary["nodes"],
             "edge_count": summary["edges"],
             # ⛔ THE REQUESTED GRAPH ID, NOT THE RECORD'S (review P3). This branch never
@@ -40514,7 +40600,8 @@ async def export_graph(
             "events": events,
         },
         headers=_export_security_headers(
-            filename=f"tortoise-export-{safe_gid}.json"
+            filename=f"tortoise-export-{safe_gid}.json",
+            redactions=summary["redaction_total"],
         ),
     )
 
