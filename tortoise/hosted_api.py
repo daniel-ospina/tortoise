@@ -39962,6 +39962,14 @@ def _filter_tortoise_export_snapshot(
         for k in ("id", "eventId", "url", "name"):
             if e.get(k):
                 kept_ids.add(str(e[k]))
+    # ⛔ EVENTS ARE SURVIVING NODES TOO (review P3). The edge filter below drops an
+    # edge whose endpoint is not in `kept_ids`, so leaving the surviving events out
+    # made `live_only`/`exclude_episodic` lose every edge INTO a kept Event — one
+    # endpoint, two answers, the same shape the event list was fixed for above.
+    for ev in kept_events:
+        for k in ("id", "eventId", "name"):
+            if ev.get(k):
+                kept_ids.add(str(ev[k]))
 
     if live_only or exclude_episodic:
         kept_edges = [
@@ -40092,6 +40100,16 @@ def _export_portable_payload_sync(
                     "(#15704)"
                 )
             org_id, record_graph_id = tenant_org, tenant_graph
+            # ⛔ THE COVERAGE GATE (the sibling reader's own, #15857), and it is NOT
+            # redundant with the reader's empty-pair refusal: that one refuses only
+            # when the record returns ZERO rows EVERYWHERE, so a PARTIALLY backfilled
+            # record (the documented #15857 state) answers with a silently partial
+            # document that certifies itself `postgres_record` — while the SAME URL's
+            # `format=tortoise` refuses here, one function above. Two guards for two
+            # different shapes, the way the sibling binds them.
+            _event_record.require_record_coverage(
+                proj_for_pack, tenant=(tenant_org, tenant_graph)
+            )
             from tortoise.event_record import open_record_for_read
 
             conn = open_record_for_read()
@@ -40332,15 +40350,21 @@ async def export_graph(
     if namespace is None:
         raise HTTPException(status_code=404, detail="Unknown graph")
 
-    if graph_id == "default":
-        record_graph_id = await asyncio.to_thread(
-            _resolve_default_record_graph_id_sync, org_id
-        )
-    else:
-        record_graph_id = graph_id
-
     if format in ("jsonld", "turtle"):
+        # ⛔ THE RESOLUTION IS INSIDE THE `try` THAT CLASSIFIES FAILURES (review P3).
+        # On a record-reading rung `_resolve_default_record_graph_id_sync` RAISES
+        # rather than answering None, so awaiting it OUTSIDE this `try` let the fault
+        # escape as the framework's unclassified 500 — no typed detail, no log line,
+        # no audit — exactly the defect `export_org` fixed one function up
+        # (:40170-40180). The `try` opens before the resolver so both the resolver
+        # and the reader are classified the same way.
         try:
+            if graph_id == "default":
+                record_graph_id = await asyncio.to_thread(
+                    _resolve_default_record_graph_id_sync, org_id
+                )
+            else:
+                record_graph_id = graph_id
             payload_bytes, stats = await asyncio.to_thread(
                 _export_portable_payload_sync,
                 namespace,
@@ -40352,7 +40376,8 @@ async def export_graph(
             )
         except HTTPException:
             raise
-        except Exception:
+        except Exception as exc:
+            _raise_503_if_cp_outage(exc)
             logging.getLogger("tortoise.api").exception("graph portable export failed")
             raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
         await _async_audit(
@@ -40428,10 +40453,16 @@ async def export_graph(
             "exclude_episodic": exclude_episodic,
             "node_count": summary["nodes"],
             "edge_count": summary["edges"],
-            "graph_id": record_graph_id or graph_id,
+            # ⛔ THE REQUESTED GRAPH ID, NOT THE RECORD'S (review P3). This branch never
+            # touches the record: resolving `_resolve_default_record_graph_id_sync`
+            # here aborted a format that works whenever that resolver raised (it
+            # raises by design on a record rung), for a value used only in a filename
+            # and an audit label. The body already reports `graph_id`, so the audit
+            # row names the same graph the caller asked for.
+            "graph_id": graph_id,
         },
     )
-    safe_gid = _safe_export_filename_part(record_graph_id or graph_id)
+    safe_gid = _safe_export_filename_part(graph_id)
     return JSONResponse(
         content={
             "schema_version": 1,

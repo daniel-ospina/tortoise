@@ -1201,9 +1201,19 @@ def _build_rdf_model(normalized: Mapping[str, Any]) -> dict[str, Any]:
                         stmt_lits.append(("tortoise:inputIndex", str(pv), None))
                 elif pk in ("confidence", "weight"):
                     pred = "tortoise:confidence" if pk == "confidence" else "tortoise:weight"
+                    # ⛔ FINITE ONLY (review P2): `float("nan")`/`float("1e999")` are
+                    # accepted by `float()` but NOT valid in either output — RFC 8259
+                    # has no `NaN`/`Infinity` (a strict JSON parse rejects the whole
+                    # JSON-LD document) and `xsd:double`'s lexical form is
+                    # case-sensitive `NaN`/`INF`. A non-finite value is kept as the
+                    # plain literal it is, like every other uncoercible value here.
                     try:
-                        stmt_lits.append((pred, float(pv), "xsd:double"))
+                        num = float(pv)
                     except (TypeError, ValueError):
+                        num = None
+                    if num is not None and math.isfinite(num):
+                        stmt_lits.append((pred, num, "xsd:double"))
+                    else:
                         stmt_lits.append((pred, str(pv), None))
                 elif pk == "direction":
                     stmt_lits.append(("tortoise:direction", str(pv), None))
@@ -1323,8 +1333,15 @@ def _jsonld_from_normalized(normalized: Mapping[str, Any]) -> str:
                 # as the plain literal it is rather than raising `ValueError` out
                 # of the serializer.
                 try:
-                    lit_val = {"@value": float(val), "@type": "xsd:double"}
+                    num = float(val)
                 except (TypeError, ValueError):
+                    num = None
+                # Non-finite doubles are not representable: `NaN`/`Infinity` are not
+                # JSON tokens and `nan`/`inf` are not `xsd:double` lexicals (review
+                # P2 — the same class the coercion guards above close).
+                if num is not None and math.isfinite(num):
+                    lit_val = {"@value": num, "@type": "xsd:double"}
+                else:
                     lit_val = val
             elif dt == "xsd:integer":
                 try:

@@ -157,9 +157,37 @@ def collect_pack_config(proj) -> dict:
     return {"schema_version": 1, "packs": records}
 
 
+def _json_scalar_default(value: Any) -> Any:
+    """Canonical-JSON fallback for the RECORD's own column types.
+
+    ⛔ psycopg2 returns `timestamptz` as a `datetime`, and the record reader places
+    those columns straight into node props — so `json.dumps` raised
+    `TypeError: Object of type datetime is not JSON serializable` and the CLI's
+    DEFAULT `--format tortoise` record export produced no artifact at all (review
+    P1). The sqlite-shaped test doubles store TEXT, which is why the suite never
+    saw it. Decimals and bytes get the same treatment for the same reason.
+    """
+    import datetime as _dt
+    from decimal import Decimal as _Decimal
+
+    if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, _Decimal):
+        return str(value)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return base64.b64encode(bytes(value)).decode("ascii")
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def canonical_json_bytes(payload: dict) -> bytes:
-    """Byte-stable canonical serialization (frozen design decision #4)."""
-    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    """Byte-stable canonical serialization (frozen design decision #4).
+
+    ⛔ `default=` is a TYPE adapter only: `sort_keys` + the separators still decide
+    every byte, so the same payload still serializes identically on every run.
+    """
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), default=_json_scalar_default
+    ).encode("utf-8")
 
 
 def key_fingerprint(key: bytes) -> str:
@@ -680,20 +708,20 @@ def export_snapshot_from_record(
     )
 
     record_nodes: list[RecordNode] = []
-    excluded_node_count = 0
-    excluded_coords: set[tuple[str, str]] = set()
-
+    # ⛔ NO `cache_tier` FILTER HERE (review P1). `cache_tier='record_only'` means
+    # "§9.1: the RECORD holds it, the graph must not" — those rows are exactly the
+    # data the SOR uniquely owns (raw captured turns), so skipping them made the
+    # System-of-Record export silently LOSE the only copy of them, and
+    # `excluded_node_count` then counted the dropped rows as "not empty", which let
+    # a record holding nothing else pass the empty-pair REFUSAL as a confident
+    # zero-entity artifact. The tier decides what the GRAPH may hold
+    # (`cache_projection` filters it for the rebuild); it is not an export
+    # eligibility rule. `--exclude-episodic` is the caller's way to omit turns.
     for label, table in NODE_TABLES.items():
         rows = _keyset_page_rows(
             cur, table=table, org_id=org_id, graph_id=graph_id, page_size=page_size
         )
         for row in rows:
-            if label == "Point" and row.get("cache_tier") == "record_only":
-                excluded_node_count += 1
-                nk = row.get("node_key")
-                if isinstance(nk, str) and nk:
-                    excluded_coords.add(("Point", nk))
-                continue
             r_node = node_from_row(label, row)
             record_nodes.append(r_node)
 
@@ -769,9 +797,7 @@ def export_snapshot_from_record(
             "props": _relation_props_from_row(rel_row),
         })
 
-    if not allow_empty and not (
-        nodes or edges or identities or skos_schemes or excluded_node_count
-    ):
+    if not allow_empty and not (nodes or edges or identities or skos_schemes):
         raise ExportError(
             "the System of Record holds NO rows for "
             f"(org_id={org_id!r}, graph_id={graph_id!r}) — refusing to emit an "
@@ -790,7 +816,9 @@ def export_snapshot_from_record(
         "source_store": "postgres_record",
         "node_count": len(nodes),
         "edge_count": len(edges),
-        "excluded_node_count": excluded_node_count,
+        # Kept for the v2 payload shape (a consumer may read it); it is ZERO now
+        # that the tier no longer excludes rows — see the reader's comment.
+        "excluded_node_count": 0,
         "skipped_edge_count": skipped_edge_count,
         "node_identity_count": len(identities),
         "nodes": nodes,

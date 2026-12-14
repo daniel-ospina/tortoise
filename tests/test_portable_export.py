@@ -531,7 +531,10 @@ def test_export_snapshot_from_record_keyset_paged_and_tenant_isolated(monkeypatc
             "VALUES ('org-a', 'g-a', ?, ?, ?, 'statement', 'live', 'graph')",
             (pid, pid, f"Claim {i}"),
         )
-    # Record-only raw turn in org-a/g-a: must be excluded with its CONTAINS edge
+    # Record-only raw turn in org-a/g-a: the record is its ONLY home (§9.1 keeps it
+    # out of the graph), so the SOR export must CARRY it — dropping it silently lost
+    # the only copy of the tenant's captured turns (review P1). `--exclude-episodic`
+    # is the caller's way to omit it.
     conn.execute("INSERT INTO node_identity VALUES ('org-a', 'g-a', 'Point', 'turn-1')")
     conn.execute(
         "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
@@ -593,20 +596,22 @@ def test_export_snapshot_from_record_keyset_paged_and_tenant_isolated(monkeypatc
     snap = export_snapshot_from_record(_PgLikeConn(conn), "org-a", "g-a", page_size=2)
     assert seen_scopes == ["org-a"]
     assert snap["source_store"] == "postgres_record"
-    assert snap["excluded_node_count"] == 1
-    assert snap["skipped_edge_count"] == 1
-    # 5 Points + 1 Session + 1 Object + 1 Concept = 8 nodes
-    assert snap["node_count"] == 8
-    # HAS_KIND + TAGGED = 2 edges (CONTAINS to record_only turn dropped)
-    assert snap["edge_count"] == 2
+    assert snap["excluded_node_count"] == 0
+    assert snap["skipped_edge_count"] == 0
+    # 5 Points + 1 record-only turn + 1 Session + 1 Object + 1 Concept = 9 nodes
+    assert snap["node_count"] == 9
+    # HAS_KIND + TAGGED + CONTAINS (to the carried turn) = 3 edges
+    assert snap["edge_count"] == 3
     assert len(snap["skos_schemes"]) == 1
 
     jld = serialize_jsonld(snap)
     ttl = serialize_turtle_star(snap)
     assert "FOREIGN TENANT SECRET" not in jld
     assert "OTHER GRAPH SECRET" not in jld
-    assert "raw turn" not in jld
+    assert "raw turn" in jld
     assert "Claim 4" in jld
+    # …and the caller can still drop it explicitly.
+    assert "raw turn" not in serialize_jsonld(snap, exclude_episodic=True)
     g1 = rdflib.Graph().parse(data=jld, format="json-ld")
     g2 = rdflib.Graph().parse(data=ttl, format="turtle")
     assert g1.isomorphic(g2)
@@ -1487,16 +1492,25 @@ def test_hosted_export_discloses_redaction_in_the_response(hosted_export_client)
 
 
 def test_jsonld_keeps_a_literal_that_shares_a_predicate_with_a_link():
-    """`topics` (a literal) and `TAGGED` (a link) both map to `dcterms:subject`.
+    """`topics` (a literal LIST) and `TAGGED` (a link) both map to `dcterms:subject`.
 
-    The literal group was assigned first and the link group overwrote it, so the
-    JSON-LD document silently dropped the user's literals while Turtle kept them —
-    the two published formats were not RDF-isomorphic and the JSON-LD was lossy
-    (review P1).
+    Behaviour defended: the literal group was assigned first and the link group
+    overwrote it, so the JSON-LD document silently dropped the user's literals while
+    Turtle kept them — the two published formats were not RDF-isomorphic and the
+    JSON-LD was lossy (review P1). ⛔ THIS ARM WAS VACUOUS UNTIL THE REVIEW SAID SO
+    (P2): its nodes carried no `dump_id` and its edge was spelled
+    `relType`/`from`/`to`, while `normalize_snapshot` resolves an edge ONLY through
+    `dump_id` -> `src`/`dst` (`export_formats.py:492,531,538-539`), so the edge was
+    dropped before serialization and no link ever reached `dcterms:subject`. The
+    fixture now uses the shape `normalize_snapshot` actually reads, so the assertions
+    below execute — and the arm discriminates because the literal is a LIST here
+    (the twin above uses a scalar) and it compares the WHOLE graph, not one
+    predicate.
     """
     snapshot = {
         "nodes": [
             {
+                "dump_id": 1,
                 "labels": ["Source"],
                 "props": {
                     "id": "src-1",
@@ -1504,34 +1518,53 @@ def test_jsonld_keeps_a_literal_that_shares_a_predicate_with_a_link():
                     "topics": ["onboarding", "pricing"],
                 },
             },
-            {"labels": ["Concept"], "props": {"id": "concept-1", "prefLabel": "Onboarding"}},
+            {
+                "dump_id": 2,
+                "labels": ["Concept"],
+                "props": {"id": "concept-1", "prefLabel": "Onboarding"},
+            },
         ],
         "edges": [
-            {"relType": "TAGGED", "from": "src-1", "to": "concept-1"},
+            {"src": 1, "dst": 2, "type": "TAGGED", "props": {}},
         ],
     }
     jld = rdflib.Graph().parse(data=serialize_jsonld(snapshot), format="json-ld")
     ttl = rdflib.Graph().parse(data=serialize_turtle_star(snapshot), format="turtle")
     assert jld.isomorphic(ttl)
+    dct_subject = rdflib.URIRef("http://purl.org/dc/terms/subject")
     subjects = {
-        str(o) for o in jld.objects(None, rdflib.URIRef("http://purl.org/dc/terms/subject"))
-        if isinstance(o, rdflib.Literal)
+        str(o) for o in jld.objects(None, dct_subject) if isinstance(o, rdflib.Literal)
     }
     assert subjects == {"onboarding", "pricing"}
+    # …and the LINK is under the same predicate too, not instead of them.
+    assert any(
+        isinstance(o, rdflib.URIRef) for o in jld.objects(None, dct_subject)
+    ), set(jld.objects(None, dct_subject))
 
 
 def test_a_malformed_edge_property_does_not_abort_the_export():
-    """`props` is free-form JSON: one bad number must not make the graph unexportable."""
+    """`props` is free-form JSON: one bad number must not make the graph unexportable.
+
+    Behaviour defended: the RDF builder coerces `idx`/`confidence`/`weight` with
+    `int()`/`float()`; a stored value that is not a number (a legacy row, a hand-
+    written import) used to raise `ValueError` straight out of the serializer, so ONE
+    bad edge property made the whole graph unexportable. ⛔ THIS ARM WAS VACUOUS
+    UNTIL THE REVIEW SAID SO (P2): `relType`/`from`/`to` is not the shape
+    `normalize_snapshot` reads, so the edge was dropped and the coercion guards were
+    never reached — `assert len(g) > 0` was satisfied by the two nodes. The edge now
+    resolves (`dump_id` + `src`/`dst`/`type`), so the malformed numbers actually
+    flow into the coercion arms; reverting those guards makes this RED.
+    """
     snapshot = {
         "nodes": [
-            {"labels": ["Point"], "props": {"id": "p1", "content": "a"}},
-            {"labels": ["Subject"], "props": {"id": "s1", "name": "n"}},
+            {"dump_id": 1, "labels": ["Point"], "props": {"id": "p1", "content": "a"}},
+            {"dump_id": 2, "labels": ["Subject"], "props": {"id": "s1", "name": "n"}},
         ],
         "edges": [
             {
-                "relType": "INPUT",
-                "from": "p1",
-                "to": "s1",
+                "src": 1,
+                "dst": 2,
+                "type": "INPUT",
                 "props": {"confidence": "high", "idx": "n/a", "weight": "n/a"},
             }
         ],
@@ -1542,6 +1575,12 @@ def test_a_malformed_edge_property_does_not_abort_the_export():
     ):
         g = rdflib.Graph().parse(data=text, format=fmt)
         assert len(g) > 0
+    # The reified INPUT statement survived with the uncoercible values as literals.
+    g_ttl = rdflib.Graph().parse(data=serialize_turtle_star(snapshot), format="turtle")
+    assert any(
+        isinstance(o, rdflib.Literal) and str(o) == "high"
+        for o in g_ttl.objects(None, rdflib.URIRef("https://premiselabs.ai/ns/tortoise/v3#confidence"))
+    ), set(g_ttl)
 
 
 def test_hosted_portable_export_resolves_the_tenant_without_a_supabase_control_plane(
@@ -1666,3 +1705,177 @@ def test_cli_export_refuses_a_half_specified_record_target(tmp_path, capsys, mon
     err = capsys.readouterr().err
     assert "--graph-id" in err
     assert not out.exists()
+
+
+def test_record_export_serializes_a_real_postgres_column_type(monkeypatch):
+    """The SOR's own column types must serialize: psycopg2 returns `datetime`.
+
+    The sqlite doubles store every timestamp column as TEXT, so the default
+    `--format tortoise` record export only failed against a real Postgres row —
+    `canonical_json_bytes` raised `TypeError: Object of type datetime is not JSON
+    serializable` and the DR command produced no artifact at all (review P1).
+    """
+    import datetime as _dt
+
+    conn = _init_record_sqlite()
+    conn.execute("INSERT INTO node_identity VALUES ('org-t', 'g-t', 'Point', 'pt-1')")
+    conn.execute(
+        "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, "
+        "created_at, cache_tier) VALUES ('org-t', 'g-t', 'pt-1', 'pt-1', 'timed claim', "
+        "'statement', 'live', ?, 'graph')",
+        (_dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=_dt.UTC),),
+    )
+    conn.commit()
+
+    monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
+    snap = export_snapshot_from_record(_PgLikeConn(conn), "org-t", "g-t")
+    # The DR arm: canonical JSON over the whole payload, exactly what the CLI writes.
+    from tortoise.export import serialize_export
+
+    raw, _stats = serialize_export(snap, fmt="tortoise")
+    assert b"timed claim" in raw
+    json.loads(raw.decode("utf-8"))  # strict parse of the artifact bytes
+
+
+def test_non_finite_doubles_never_reach_the_document():
+    """`NaN`/`Infinity` are not JSON tokens and `nan` is not an `xsd:double` lexical."""
+    snapshot = {
+        "nodes": [
+            {"labels": ["Point"], "props": {"id": "p1", "content": "a"}},
+            {"labels": ["Subject"], "props": {"id": "s1", "name": "n"}},
+        ],
+        "edges": [
+            {
+                "relType": "INPUT",
+                "from": "p1",
+                "to": "s1",
+                "props": {"confidence": "nan", "weight": 1e999},
+            }
+        ],
+    }
+    jld_text = serialize_jsonld(snapshot)
+    json.loads(jld_text)  # a strict JSON parser must accept the document
+    assert "NaN" not in jld_text
+    assert "Infinity" not in jld_text
+    ttl_text = serialize_turtle_star(snapshot)
+    g = rdflib.Graph().parse(data=ttl_text, format="turtle")
+    assert len(g) > 0
+    assert not any(str(o).lower() in ("nan", "inf", "-inf") for o in g.objects())
+
+
+def test_hosted_portable_export_refuses_an_uncovered_graph(
+    hosted_export_client, monkeypatch
+):
+    """A PARTIALLY backfilled record must refuse, not serve a partial artifact.
+
+    The reader's own empty-pair refusal only fires on a record with zero rows
+    everywhere; a record that is short of the graph is the documented #15857 state
+    and the sibling `_export_graph_snapshot` refuses it via
+    `require_record_coverage` — so the portable format must too (review P1).
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    from tortoise.event_store import RecordCoverageRefused
+
+    def _refuse(*_a, **_k):
+        raise RecordCoverageRefused("the record covers 3 of 9 nodes for g-custom-2")
+
+    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
+    monkeypatch.setattr(
+        "tortoise.event_record.resolve_tenant_for_proj",
+        lambda _proj: (ORG_ID, "g-custom-2"),
+    )
+    monkeypatch.setattr("tortoise.event_record.require_record_coverage", _refuse)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=jsonld")
+    # A degraded STORE, not a bad request: the same transport answer the events
+    # route gives a `RecordCoverageRefused` (503), and never a document.
+    assert r.status_code in (500, 503), r.text
+    assert "@graph" not in r.text
+
+
+def test_hosted_tortoise_export_keeps_edges_into_a_surviving_event(
+    hosted_export_client, monkeypatch
+):
+    """An edge whose endpoint SURVIVED the filter must not be dropped with it.
+
+    Behaviour defended: ``live_only`` / ``exclude_episodic`` drop NODES, and an edge
+    is kept when BOTH endpoints are among the surviving nodes. ``kept_ids`` was
+    populated from points and entities only, so a decision Event that survived the
+    filter lost every edge into it — one endpoint, two answers, the same shape the
+    event LIST itself was fixed for (review P3).
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    points = [{"id": "pt-1", "content": "a live claim", "kind": "statement"}]
+    events = [
+        {"id": "ev-dec", "seq": 2, "type": "DecisionRecorded", "eventKind": "decision"},
+        {"id": "ev-turn", "seq": 1, "type": "TurnCaptured", "eventKind": "turn"},
+    ]
+    edges = [
+        {"source": "ev-dec", "target": "pt-1", "relType": "CONTAINS"},
+        {"source": "ev-turn", "target": "pt-1", "relType": "CONTAINS"},
+    ]
+
+    def _fake_snapshot(_graph_name, org_id=None):
+        return (
+            {"nodes": 3, "points": 1, "entities": 0, "edges": 2, "events": 2},
+            [dict(p) for p in points],
+            [],
+            [dict(e) for e in events],
+            [dict(e) for e in edges],
+        )
+
+    monkeypatch.setattr(ha_mod, "_export_graph_snapshot", _fake_snapshot)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise&exclude_episodic=true")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [e["id"] for e in body["events"]] == ["ev-dec"]
+    sources = {e["source"] for e in body["edges"]}
+    # The kept Event's edge survives…
+    assert "ev-dec" in sources, body["edges"]
+    # …and the dropped Event's edge does not (it points at a node that is gone).
+    assert "ev-turn" not in sources, body["edges"]
+
+
+def test_cli_export_decrypt_reads_the_key_from_the_environment(
+    tmp_path, capsys, monkeypatch
+):
+    """`TORTOISE_BACKUP_KEY` is the documented default and must work with no `--key`.
+
+    Behaviour defended: the flag's own help says the key defaults to
+    ``TORTOISE_BACKUP_KEY`` because a key on argv is visible in ``ps`` and shell
+    history. Every arm in this file passed ``--key``, so the recommended route — the
+    one an operator following ``--help`` will use — was untested (review P3).
+    """
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    monkeypatch.delenv("TORTOISE_BACKUP_KEY", raising=False)
+
+    db_path = str(tmp_path / "cli_envkey.db")
+    sdk = TortoiseSDK(db_path=db_path)
+    try:
+        _seed_sdk_graph(sdk)
+    finally:
+        sdk.close()
+
+    enc_out = tmp_path / "export.jsonld.tortoise"
+    assert cli_main(["export", "--db", db_path, "--format", "jsonld",
+                     "--output", str(enc_out)]) == 0
+    summary = json.loads(capsys.readouterr().out.strip())
+    assert summary["encrypted"] is True
+
+    # No `--key` on argv: the key comes from the environment the help names.
+    monkeypatch.setenv("TORTOISE_BACKUP_KEY", summary["key_b64"])
+    dec_out = tmp_path / "plain_env.jsonld"
+    assert cli_main(["export", "decrypt", str(enc_out), "--output", str(dec_out)]) == 0
+    out = json.loads(capsys.readouterr().out.strip())
+    assert out["status"] == "ok"
+    assert json.loads(dec_out.read_text(encoding="utf-8"))["@graph"]
+    assert stat.S_IMODE(dec_out.stat().st_mode) == 0o600
+
+    # And with NEITHER source it still refuses rather than guessing.
+    monkeypatch.delenv("TORTOISE_BACKUP_KEY", raising=False)
+    dec_bare = tmp_path / "plain_bare.jsonld"
+    assert cli_main(["export", "decrypt", str(enc_out), "--output", str(dec_bare)]) == 1
+    assert not dec_bare.exists()
