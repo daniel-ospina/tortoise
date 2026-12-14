@@ -602,9 +602,11 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
         "journal_event": [],
         "relation": [
             {"rel_type": "HAS_KIND", "src_label": "Point", "src_key": "pt-1",
-             "tgt_label": "Concept", "tgt_key": "kind-1", "idx": 0, "props": {}},
+             "tgt_label": "Concept", "tgt_key": "kind-1", "idx": 0,
+             "props": {"_skos_kind_auto": True, "_skos_old_genre": "news", "weight": 2}},
             {"rel_type": "HAS_GENRE", "src_label": "Source", "src_key": "src-1",
-             "tgt_label": "Concept", "tgt_key": "genre-1", "idx": 0, "props": {}},
+             "tgt_label": "Concept", "tgt_key": "genre-1", "idx": 0,
+             "props": '{"_skos_genre_auto":false,"_skos_old_kind":"legacy","weight":3}'},
             {"rel_type": "aboutObject", "src_label": "Point", "src_key": "pt-1",
              "tgt_label": "Object", "tgt_key": "obj-1", "idx": 0, "props": {}},
             {"rel_type": "TAGGED", "src_label": "Point", "src_key": "pt-1",
@@ -688,8 +690,11 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
     p_restore.rebuild_from_record(rec_view, confirm_destructive=True)
     assert p_restore.g.ro_query(
         "MATCH (e)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
-        "RETURN e.id, type(r), c.id ORDER BY e.id"
-    ).result_set == [["pt-1", "HAS_KIND", "kind-1"], ["src-1", "HAS_GENRE", "genre-1"]]
+        "RETURN e.id, type(r), c.id, properties(r) ORDER BY e.id"
+    ).result_set == [
+        ["pt-1", "HAS_KIND", "kind-1", {"idx": 0, "weight": 2}],
+        ["src-1", "HAS_GENRE", "genre-1", {"idx": 0, "weight": 3}],
+    ]
     restored_tags = p_restore.g.ro_query(
         "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}) RETURN labels(e), c.scopeNote, keys(c), properties(r)",
         params={"cid": c_topic},

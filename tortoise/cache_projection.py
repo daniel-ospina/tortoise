@@ -257,15 +257,17 @@ _SKOS_TYPE_COLUMNS: Mapping[str, dict[str, str]] = {
     "source": {"kind_concept_id": "kindConceptId",
                "genre_concept_id": "genreConceptId"},
 }
-#: The migration-only provenance columns the same sequence creates, per owning
-#: table: `_skos_old_kind` on the five entities and `_skos_old_genre` on Source.
-#: They exist for the whole window (added at step 1, dropped again by
-#: `20261214022259_record_skos_cleanup.sql`), so a `SELECT *` row carries them as
-#: column keys. Postgres owns them; the reconstructed node must never hold them.
+# Both #16191 schemas can reach a reader that selects full rows. The original
+# backfill snapshots the old values. The mixed-writer upgrade keeps inference
+# flags through the application handoff. Neither belongs on a graph node.
+_KIND_PROVENANCE = frozenset({"_skos_old_kind", "_skos_kind_auto"})
 _SKOS_PROVENANCE: Mapping[str, frozenset[str]] = {
-    **{table: frozenset({"_skos_old_kind"}) for table in _SKOS_KIND_TABLES},
-    "source": frozenset({"_skos_old_kind", "_skos_old_genre"}),
+    **{table: _KIND_PROVENANCE for table in _SKOS_KIND_TABLES},
+    "source": _KIND_PROVENANCE | {"_skos_old_genre", "_skos_genre_auto"},
 }
+# Open properties can contain any of these names, even on a different label.
+# Actual columns still require the owning table below.
+SKOS_PRIVATE_PROPS = frozenset().union(*_SKOS_PROVENANCE.values())
 
 _logger = logging.getLogger(__name__)
 #: The same object under its public name, so a caller outside this module reads
@@ -2867,7 +2869,7 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
         # would let a forbidden AMBIGUOUS column walk through the tail while the
         # column door stayed shut — a deny that stops denying without reddening.
         # Both spellings, derived from the same table the column door reads.
-        tail_denied = forbidden | _SKOS_PROVENANCE.get(table, frozenset()) | {
+        tail_denied = forbidden | SKOS_PRIVATE_PROPS | {
             spelled for column in forbidden
             for spelled in placement_spellings().get(table, {}).get(column, ())
         }
@@ -2953,9 +2955,12 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
                 out[skos_type[column]] = _scalar(value)
             continue
         if column in _SKOS_PROVENANCE.get(table, frozenset()):
-            # Migration-only state Postgres owns: dropped by name, never leaked.
+            # Postgres owns the type provenance.
             continue
-        if column in _GENERATED_COLUMNS:
+        # The mixed-version writer also lists both flags as generated to
+        # prevent caller bindings. That global list cannot authorize them
+        # on another table after the scoped check above.
+        if column in _GENERATED_COLUMNS and column not in SKOS_PRIVATE_PROPS:
             # #11642 — a GENERATED column is DERIVED, and Postgres owns it.
             # `public.point/source/event.embedding_vec` is
             # `GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED`,

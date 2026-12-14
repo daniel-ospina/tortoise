@@ -21107,7 +21107,7 @@ class FalkorProjection(
         kept_nodes: set[tuple[str, str]] | None = None,
     ) -> None:
         """Materialize SKOS schemes, concepts, and Concept-endpoint edges from *view* (#15782)."""
-        from tortoise.cache_projection import KEY_PROPERTY
+        from tortoise.cache_projection import KEY_PROPERTY, SKOS_PRIVATE_PROPS
         from tortoise.concept_cache import TOPIC_ENTITY_LABELS
         from tortoise.security import validate_rel_type
 
@@ -21189,6 +21189,8 @@ class FalkorProjection(
                         props = {}
                 props_dict = dict(props) if isinstance(props, dict) else {}
                 props_dict.pop("embedding", None)
+                for name in SKOS_PRIVATE_PROPS:
+                    props_dict.pop(name, None)
                 if rel_type == "TAGGED":
                     cypher = (
                         f"MATCH (src:{src_label} {{{src_kp}:$src_key}}), "

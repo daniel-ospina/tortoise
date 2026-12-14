@@ -469,21 +469,23 @@ def test_type_upgrade_preserves_cached_properties_across_reader_versions():
     for label in ("Point", "Subject", "Object", "Event", "Source"):
         base = {"props": {"openSetProp": "kept"}}
         before = _node(label, base)
-        # The rollout creates exactly these migration-only columns: `_skos_old_kind`
-        # on the five entities and `_skos_old_genre` on Source.
-        provenance = {"_skos_old_kind": "core:other"}
-        fields = {"kind_concept_id": "kind-1", **provenance}
+        fields = {"kind_concept_id": "kind-1"}
         expected = {"kindConceptId": "kind-1"}
         if label == "Source":
-            provenance |= {"_skos_old_genre": "news"}
-            fields |= {"genre_concept_id": "genre-1", "_skos_old_genre": "news"}
+            fields["genre_concept_id"] = "genre-1"
             expected["genreConceptId"] = "genre-1"
-        assert _node(label, base | dict.fromkeys(fields)) == before
-        expanded = _node(label, {"props": {**base["props"], **provenance}, **fields})
-        assert expanded == replace(before, props=before.props | expected)
+        for kind, genre in (({"_skos_old_kind": "core:other"}, {"_skos_old_genre": "news"}),
+                            ({"_skos_kind_auto": True}, {"_skos_genre_auto": False})):
+            provenance = kind | genre if label == "Source" else kind
+            assert _node(label, base | dict.fromkeys(fields | provenance)) == before
+            # Legacy open properties can carry either private field on any label.
+            tail = {**base["props"], **kind, **genre}
+            expanded = _node(label, {"props": tail, **fields, **provenance})
+            assert expanded == replace(before, props=before.props | expected)
 
     for label, column in (("Point", "genre_concept_id"), ("Point", "_skos_old_genre"),
                           ("Session", "kind_concept_id"), ("Session", "_skos_old_kind"),
+                          ("Point", "_skos_genre_auto"), ("Session", "_skos_kind_auto"),
                           ("Subject", "_skos_unknown")):
         with pytest.raises(cp.UnknownRecordColumn):
             _node(label, {"props": {}, column: "unexpected"})
