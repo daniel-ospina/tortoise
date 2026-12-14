@@ -297,3 +297,438 @@ def test_ontology_doc_and_seed_events_carry_skos_contract() -> None:
         if ev.get("type") == "ConceptCreated" and ev.get("slug") == "product-strategy:requirement"
     ]
     assert len(req_evs) == 1 and req_evs[0].get("scope_note")
+
+
+def test_w3c_skos_jsonld_and_turtle_export_fidelity_and_hygiene(tmp_path) -> None:
+    """W3C SKOS JSON-LD 1.1 & Turtle export: isomorphism, S14 disjointness, topConcept, redaction."""
+    import json
+
+    import rdflib
+    from rdflib.namespace import SKOS
+    from rdflib.plugins.sparql.algebra import translateQuery
+    from rdflib.plugins.sparql.evaluate import evalQuery
+    from rdflib.plugins.sparql.parser import parseQuery
+    from rdflib.plugins.sparql.processor import SPARQLResult
+
+    from tortoise.export_formats import serialize_jsonld, serialize_turtle_star
+
+    def _sparql(g: rdflib.Graph, query: str) -> list:
+        parsed = translateQuery(parseQuery(query), None, dict(g.namespaces()))
+        return list(SPARQLResult(evalQuery(g, parsed, {}, None)))
+
+    snapshot = {
+        "format": "tortoise-logical-dump-v1",
+        "dump_revision": 2,
+        "graph_name": "skos_export_test",
+        "nodes": [
+            {
+                "dump_id": 1,
+                "labels": ["ConceptScheme"],
+                "props": {
+                    "id": "cs_obj",
+                    "slug": "core:objectTypes",
+                    "role": "kind",
+                    "governanceMode": "governed",
+                    "title": "Object Types",
+                    "description": "Governed object kind hierarchy",
+                },
+            },
+            {
+                "dump_id": 2,
+                "labels": ["Concept"],
+                "props": {
+                    "id": "cpt_root",
+                    "schemeId": "cs_obj",
+                    "slug": "core:object",
+                    "prefLabel": "Object",
+                    "altLabels": ["object", "Entity", "entity"],
+                    "definition": "Root object concept (secret sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF)",
+                    "scopeNote": "Top-level object root for all domain entities",
+                    "status": "live",
+                    "origin": "core",
+                    "embedding": [0.1, 0.2, 0.3],
+                    "embedding_vec": [0.4, 0.5],
+                    "_searchText": "internal search text",
+                },
+            },
+            {
+                "dump_id": 3,
+                "labels": ["Concept"],
+                "props": {
+                    "id": "cpt_api",
+                    "schemeId": "cs_obj",
+                    "slug": "dev:api",
+                    "prefLabel": ["API", "DuplicateIgnored"],
+                    "altLabels": ["api", "Web API", "Service API"],
+                    "definition": "Programmatic interface",
+                    "scope_note": "Use for HTTP/RPC endpoints, not UI screens",
+                    "status": "live",
+                    "origin": "pack",
+                    "packId": "dev",
+                },
+            },
+            {
+                "dump_id": 4,
+                "labels": ["Concept"],
+                "props": {
+                    "id": "cpt_rpc",
+                    "schemeId": "cs_obj",
+                    "slug": "dev:rpc",
+                    "prefLabel": "RPC Endpoint",
+                    "status": "live",
+                    "origin": "runtime",
+                },
+            },
+            {
+                "dump_id": 5,
+                "labels": ["Concept"],
+                "props": {
+                    "id": "cpt_genre_spec",
+                    "schemeId": "cs_doc",
+                    "slug": "core:spec",
+                    "prefLabel": "Specification",
+                    "scopeNote": "Technical specification documents",
+                    "status": "live",
+                    "origin": "core",
+                },
+            },
+            {
+                "dump_id": 6,
+                "labels": ["Object"],
+                "props": {
+                    "id": "obj-1",
+                    "name": "AuthAPI",
+                    "objectKind": "dev:api",
+                    "kindConceptId": "cpt_api",
+                    "embedding": [0.9, 0.8],
+                },
+            },
+            {
+                "dump_id": 7,
+                "labels": ["Source"],
+                "props": {
+                    "id": "doc-1",
+                    "url": "https://example.org/spec",
+                    "sourceKind": "document",
+                    "documentKind": "spec",
+                    "kindConceptId": "cpt_root",
+                    "genreConceptId": "cpt_genre_spec",
+                },
+            },
+            {
+                "dump_id": 8,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-1",
+                    "pointKind": "statement",
+                    "content": "AuthAPI handles OAuth2",
+                },
+            },
+        ],
+        "edges": [
+            {"src": 3, "dst": 2, "type": "BROADER", "props": {"msg_alpha": 2.0, "msg_beta": 1.0}},
+            {"src": 4, "dst": 2, "type": "BROADER", "props": {}},
+            {"src": 3, "dst": 4, "type": "RELATED", "props": {}},
+            {"src": 4, "dst": 3, "type": "EXACT_MATCH", "props": {}},
+            {"src": 6, "dst": 3, "type": "HAS_KIND", "props": {}},
+            {"src": 7, "dst": 5, "type": "HAS_GENRE", "props": {}},
+            {"src": 8, "dst": 3, "type": "TAGGED", "props": {}},
+        ],
+        "skos_schemes": [
+            {
+                "id": "cs_doc",
+                "slug": "core:documentGenres",
+                "role": "kind",
+                "governanceMode": "governed",
+                "title": "Document Genres",
+            },
+        ],
+        "pack_config": {
+            "schema_version": 1,
+            "packs": [
+                {
+                    "namespace": "dev",
+                    "version": "0.1.0",
+                    "activated": True,
+                    "status": "active",
+                    "yaml": (PACKS_DIR / "dev" / "manifest.yaml").read_text(encoding="utf-8"),
+                },
+            ],
+        },
+    }
+
+    jld_text = serialize_jsonld(snapshot)
+    ttl_text = serialize_turtle_star(snapshot)
+    assert jld_text == serialize_jsonld(snapshot)
+    assert ttl_text == serialize_turtle_star(snapshot)
+
+    # Security / leakage checks
+    for forbidden in (
+        "sk-ant-api03-",
+        "tortoise:embedding",
+        "embedding_vec",
+        "_searchText",
+        "msg_alpha",
+        "msg_beta",
+    ):
+        assert forbidden not in jld_text
+        assert forbidden not in ttl_text
+    assert "[REDACTED:" in jld_text
+    assert "[REDACTED:" in ttl_text
+
+    # Valid JSON-LD 1.1 & Turtle isomorphic RDF graphs via rdflib>=7.6
+    parsed_jld = json.loads(jld_text)
+    assert parsed_jld["@context"]["@version"] == 1.1
+    g_jld = rdflib.Graph().parse(data=jld_text, format="json-ld")
+    g_ttl = rdflib.Graph().parse(data=ttl_text, format="turtle")
+    assert g_jld.isomorphic(g_ttl)
+
+    # SPARQL: ConceptScheme, hasTopConcept, topConceptOf (root only), prefLabel@en, altLabel@en,
+    # definition@en, scopeNote@en, broader, related, exactMatch
+    roots = _sparql(g_jld, """
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        SELECT ?s ?c ?pref ?scope WHERE {
+            ?s a skos:ConceptScheme ;
+               skos:hasTopConcept ?c .
+            ?c a skos:Concept ;
+               skos:topConceptOf ?s ;
+               skos:inScheme ?s ;
+               skos:prefLabel ?pref ;
+               skos:scopeNote ?scope .
+        }
+    """)
+    assert {(str(r[1]).rsplit("/", 1)[-1], str(r[2])) for r in roots} == {
+        ("cpt_root", "Object"),
+        ("cpt_genre_spec", "Specification"),
+    }
+
+    # Narrower concept cpt_api must NOT be topConceptOf, and must have broader + related + exactMatch
+    child_rels = _sparql(g_jld, """
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        SELECT ?broader ?rel ?em ?scope WHERE {
+            ?c skos:notation "dev:api" ;
+               skos:broader ?broader ;
+               skos:related ?rel ;
+               skos:scopeNote ?scope .
+            ?rel skos:exactMatch ?em .
+            FILTER NOT EXISTS { ?c skos:topConceptOf ?any }
+        }
+    """)
+    assert len(child_rels) == 1
+    assert str(child_rels[0][3]) == "Use for HTTP/RPC endpoints, not UI screens"
+
+    # W3C S13/S14: <= 1 prefLabel per @en, disjoint from altLabel, language tag == 'en'
+    for concept_uri in g_jld.subjects(rdflib.RDF.type, SKOS.Concept):
+        prefs = list(g_jld.objects(concept_uri, SKOS.prefLabel))
+        alts = list(g_jld.objects(concept_uri, SKOS.altLabel))
+        assert len(prefs) <= 1
+        for p in prefs:
+            assert p.language == "en"
+        pref_norms = {(" ".join(str(p).lower().split()), p.language) for p in prefs}
+        alt_norms = {(" ".join(str(a).lower().split()), a.language) for a in alts}
+        assert pref_norms.isdisjoint(alt_norms)
+        for a in alts:
+            assert a.language == "en"
+
+    # Entity links (HAS_KIND, HAS_GENRE, TAGGED) resolve cleanly to exported Concept URIs
+    entity_links = _sparql(g_ttl, """
+        PREFIX tortoise: <https://premiselabs.ai/ns/tortoise/v3#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        PREFIX dcterms: <http://purl.org/dc/terms/>
+        SELECT ?kindSlug ?genreSlug ?tagSlug WHERE {
+            ?obj a tortoise:Object ; tortoise:hasKind ?kc .
+            ?kc a skos:Concept ; skos:notation ?kindSlug .
+            ?src a tortoise:Source ; tortoise:hasGenre ?gc .
+            ?gc a skos:Concept ; skos:notation ?genreSlug .
+            ?pt a tortoise:Point ; tortoise:tagged ?tc ; dcterms:subject ?tc .
+            ?tc a skos:Concept ; skos:notation ?tagSlug .
+        }
+    """)
+    assert [(str(r[0]), str(r[1]), str(r[2])) for r in entity_links] == [
+        ("dev:api", "core:spec", "dev:api"),
+    ]
+
+    # Migrated ontology.concepts pack manifest inside pack_config emits rdfs:Class definitions
+    pack_classes = _sparql(g_ttl, """
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        PREFIX tortoise: <https://premiselabs.ai/ns/tortoise/v3#>
+        SELECT ?cls WHERE {
+            ?cls rdfs:subClassOf tortoise:Object ;
+                 rdfs:label "dev:api" .
+        }
+    """)
+    assert len(pack_classes) == 1
+
+
+def test_falkordb_and_postgres_sor_export_complete_skos_taxonomies(tmp_path, monkeypatch) -> None:
+    """Both embedded FalkorDB (dump_graph) and Postgres SOR (export_snapshot_from_record) export complete SKOS."""
+    import sqlite3
+
+    import rdflib
+    from rdflib.plugins.sparql.algebra import translateQuery
+    from rdflib.plugins.sparql.evaluate import evalQuery
+    from rdflib.plugins.sparql.parser import parseQuery
+    from rdflib.plugins.sparql.processor import SPARQLResult
+
+    import tortoise.record_projection as rp_mod
+    from tortoise.export import export_snapshot, export_snapshot_from_record, serialize_export
+
+    def _sparql(g: rdflib.Graph, query: str) -> list:
+        parsed = translateQuery(parseQuery(query), None, dict(g.namespaces()))
+        return list(SPARQLResult(evalQuery(g, parsed, {}, None)))
+
+    # Avoid slow HuggingFace model download retries under hermetic egress guard
+    monkeypatch.setattr("tortoise.concept_resolver._default_embed_text", lambda _text: None)
+    monkeypatch.setattr("tortoise.embeddings.compute_embedding", lambda _c, **_kw: None)
+
+    # 1. Embedded FalkorDB path via TortoiseSDK + dump_graph -> serialize_export
+    sdk = TortoiseSDK(db_path=str(tmp_path / "falkor-skos.db"), namespace="skos-exp")
+    try:
+        obj = sdk.create_entity("object", "AuthLatency", objectKind="Problem")
+        pt = sdk._create_point("statement", "AuthGateway enforces mTLS", tags=["security-arch"])
+        proj = sdk._get_proj()
+        snap_fb = export_snapshot(proj=proj, graph_name="skos-exp")
+        ttl_bytes, _stats = serialize_export(snap_fb, fmt="turtle")
+        jld_bytes, _ = serialize_export(snap_fb, fmt="jsonld")
+        g_fb_ttl = rdflib.Graph().parse(data=ttl_bytes.decode("utf-8"), format="turtle")
+        g_fb_jld = rdflib.Graph().parse(data=jld_bytes.decode("utf-8"), format="json-ld")
+        assert g_fb_jld.isomorphic(g_fb_ttl)
+
+        schemes_out = _sparql(g_fb_ttl, """
+            PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+            SELECT ?slug WHERE { ?s a skos:ConceptScheme ; skos:notation ?slug . }
+        """)
+        scheme_slugs = {str(r[0]) for r in schemes_out}
+        for expected in SCHEME_IDS:
+            assert expected in scheme_slugs
+
+        tagged_out = _sparql(g_fb_ttl, """
+            PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+            PREFIX tortoise: <https://premiselabs.ai/ns/tortoise/v3#>
+            SELECT ?pref ?kindSlug WHERE {
+                ?p a tortoise:Point ;
+                   tortoise:id ?pid ;
+                   tortoise:tagged ?c .
+                ?c a skos:Concept ; skos:prefLabel ?pref .
+                ?o a tortoise:Object ;
+                   tortoise:hasKind ?kc .
+                ?kc a skos:Concept ; skos:notation ?kindSlug .
+            }
+        """)
+        assert obj["node"]["id"] and pt["id"]
+        assert any("security" in str(r[0]).lower() and str(r[1]) == "core:Problem" for r in tagged_out)
+    finally:
+        sdk.close()
+
+    # 2. Postgres SOR path via export_snapshot_from_record -> serialize_export
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE node_identity (org_id TEXT, graph_id TEXT, node_label TEXT, node_key TEXT);
+        CREATE TABLE point (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, content TEXT,
+            point_kind TEXT, status TEXT, cache_tier TEXT, kind_concept_id TEXT,
+            valid_from TEXT, valid_to TEXT, created_at TEXT, updated_at TEXT, expired_at TEXT, props TEXT
+        );
+        CREATE TABLE subject (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, name TEXT,
+            subject_kind TEXT, kind_concept_id TEXT, status TEXT, created_at TEXT, props TEXT
+        );
+        CREATE TABLE object (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, name TEXT,
+            object_kind TEXT, kind_concept_id TEXT, status TEXT, created_at TEXT, props TEXT
+        );
+        CREATE TABLE event (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, event_id TEXT,
+            event_kind TEXT, kind_concept_id TEXT, name TEXT, started_at TEXT,
+            ended_at TEXT, captured_at TEXT, status TEXT, props TEXT
+        );
+        CREATE TABLE source (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, url TEXT,
+            source_kind TEXT, document_kind TEXT, kind_concept_id TEXT, genre_concept_id TEXT,
+            title TEXT, ingested_at TEXT, content_hash TEXT, version INTEGER, props TEXT
+        );
+        CREATE TABLE session (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT,
+            is_episodic INTEGER, created_at TEXT, props TEXT
+        );
+        CREATE TABLE concept_scheme (
+            org_id TEXT, graph_id TEXT, id TEXT, slug TEXT, role TEXT,
+            governance_mode TEXT, title TEXT, description TEXT, created_at TEXT, updated_at TEXT
+        );
+        CREATE TABLE concept (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, scheme_id TEXT,
+            slug TEXT, pref_label TEXT, alt_labels TEXT, definition TEXT,
+            status TEXT, origin TEXT, pack_id TEXT, behavior TEXT,
+            superseded_by TEXT, superseded_at TEXT, created_at TEXT, updated_at TEXT, props TEXT
+        );
+        CREATE TABLE relation (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, org_id TEXT, graph_id TEXT,
+            rel_type TEXT, src_label TEXT, src_key TEXT, tgt_label TEXT, tgt_key TEXT,
+            idx INTEGER DEFAULT 0, confidence REAL, weight REAL, direction TEXT, label TEXT,
+            source_version TEXT, props TEXT
+        );
+    """)
+    class _SqlCursor:
+        def __init__(self, cur: sqlite3.Cursor) -> None:
+            self._cur = cur
+
+        def execute(self, sql: str, params=()) -> None:
+            clean_sql = sql.replace("public.", "").replace("%s", "?")
+            if "to_regclass" in clean_sql:
+                raise RuntimeError("no to_regclass in sqlite")
+            self._cur.execute(clean_sql, params)
+
+        def __getattr__(self, name: str):
+            return getattr(self._cur, name)
+
+    conn.execute(
+        "INSERT INTO concept_scheme VALUES ('o1', 'g1', 'cs_topic', 'topic:tags', 'topic', 'open', 'Topics', 'Topic taxonomy', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')"
+    )
+    conn.executemany("INSERT INTO node_identity VALUES ('o1', 'g1', ?, ?)", [
+        ("Concept", "cpt_ai"),
+        ("Concept", "cpt_llm"),
+        ("Point", "pt_1"),
+    ])
+    conn.execute(
+        "INSERT INTO concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, alt_labels, definition, status, origin, props) "
+        "VALUES ('o1', 'g1', 'cpt_ai', 'cpt_ai', 'cs_topic', 'ai', 'Artificial Intelligence', '[\"AI\"]', 'Machine intelligence', 'live', 'runtime', '{\"scope_note\": \"Broad parent topic\"}')"
+    )
+    conn.execute(
+        "INSERT INTO concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, alt_labels, definition, status, origin, props) "
+        "VALUES ('o1', 'g1', 'cpt_llm', 'cpt_llm', 'cs_topic', 'llm', 'Large Language Model', '[\"LLM\"]', 'Foundation language model', 'live', 'runtime', '{\"scope_note\": \"Narrower generative model\"}')"
+    )
+    conn.execute(
+        "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
+        "VALUES ('o1', 'g1', 'pt_1', 'pt_1', 'Evaluate LLM latency', 'statement', 'live', 'graph')"
+    )
+    conn.executemany(
+        "INSERT INTO relation (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) VALUES ('o1', 'g1', ?, ?, ?, ?, ?, 0)",
+        [
+            ("BROADER", "Concept", "cpt_llm", "Concept", "cpt_ai"),
+            ("TAGGED", "Point", "pt_1", "Concept", "cpt_llm"),
+        ],
+    )
+    conn.commit()
+    monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: _SqlCursor(c.cursor()))
+    snap_pg = export_snapshot_from_record(conn, "o1", "g1")
+    pg_ttl, _ = serialize_export(snap_pg, fmt="turtle")
+    pg_jld, _ = serialize_export(snap_pg, fmt="jsonld")
+    g_pg_ttl = rdflib.Graph().parse(data=pg_ttl.decode("utf-8"), format="turtle")
+    g_pg_jld = rdflib.Graph().parse(data=pg_jld.decode("utf-8"), format="json-ld")
+    assert g_pg_jld.isomorphic(g_pg_ttl)
+
+    pg_rows = _sparql(g_pg_jld, """
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        PREFIX tortoise: <https://premiselabs.ai/ns/tortoise/v3#>
+        SELECT ?rootPref ?childScope WHERE {
+            ?s a skos:ConceptScheme ; skos:hasTopConcept ?root .
+            ?root skos:topConceptOf ?s ; skos:prefLabel ?rootPref .
+            ?child skos:broader ?root ; skos:scopeNote ?childScope .
+            ?pt a tortoise:Point ; tortoise:tagged ?child .
+        }
+    """)
+    assert [(str(r[0]), str(r[1])) for r in pg_rows] == [
+        ("Artificial Intelligence", "Narrower generative model"),
+    ]
+

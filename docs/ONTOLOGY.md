@@ -434,39 +434,6 @@ A decision is **finished** when `endedAt` is set and **concluded** when it is fi
 > - **Version-record journaling & window replay:** `docs/architecture/STORAGE-ARCHITECTURE.md` → *The version record — both halves*
 > - **Per-field recorded vs recomputable split:** `docs/durability-posture.md` → *Derived properties that are STORED, not recomputed* (R2)
 
-### §4.9 ConceptScheme and Concept (SKOS Taxonomy Carriers)
-
-First-class SKOS taxonomy metadata lives as `:ConceptScheme` and `:Concept` nodes in the graph alongside the five entity types. Taxonomy nodes and edges define classification, hierarchy, and topic organization; they carry no epistemic posterior (`ep_alpha`/`ep_beta`) and never participate in EP confidence propagation.
-
-**`:ConceptScheme`**
-
-| Field | Type | Required | Standard | Meaning |
-|-------|------|----------|----------|---------|
-| `id` | string | ✅ | `dc:identifier` | Deterministic `cs_<slug>` for core schemes, or generated ID. |
-| `slug` | string | ✅ | — | Unique scheme slug (e.g., `core:objectTypes`, `core:subjectTypes`, `core:pointTypes`, `core:eventTypes`, `core:sourceTypes`, `core:documentGenres`, or topic scheme slug). |
-| `role` | enum: `kind` \| `topic` | ✅ | — | `kind` = type/genre schemes backing `HAS_KIND`/`HAS_GENRE`; `topic` = subject/tag schemes backing `TAGGED`. |
-| `governanceMode` | enum: `open` \| `governed` \| `locked` | ✅ | — | Controls runtime Concept/link mutations: `open` (default for topic schemes — free runtime creates/links), `governed` (core type schemes — runtime may add narrower leaf Concepts under live parents with empty `behavior`, never alter core/pack Concepts or `behavior`), `locked` (admin/pack-only writes). |
-| `title` | string | ✅ | `dcterms:title` | Human-readable scheme title. |
-| `description` | string | — | `dcterms:description` | Scheme scope description. |
-
-**`:Concept`**
-
-| Field | Type | Required | Standard | Meaning |
-|-------|------|----------|----------|---------|
-| `id` | string | ✅ | `dc:identifier` | Deterministic `cpt_<sha256[:16]>` over `(schemeSlug, slug)` for `core`/`pack`/`admin` origins; ULID for `runtime` origin. |
-| `schemeId` | string | ✅ | `skos:inScheme` | Owning `:ConceptScheme.id`. |
-| `slug` | string | ✅ | — | Canonical slug (`core:<kind>` or `<namespace>:<kind>` for `kind` schemes; normalized tag slug for `topic` schemes). |
-| `prefLabel` | string | ✅ | `skos:prefLabel` | Canonical human display label (unique per scheme for live concepts). |
-| `altLabels` | list[string] | — | `skos:altLabel` | Alternative labels, classifier synonyms, and read-only legacy spelling aliases (`agent-ops:rule`, `dev:requirement`, `dev:deployment`, `product-strategy:architecture`). |
-| `definition` | string | — | `skos:definition` | Formal definition of what the concept represents (prompt material for extraction). |
-| `scopeNote` | string | — | `skos:scopeNote` | Usage boundary and disambiguation note vs sibling concepts. |
-| `status` | enum: `live` \| `deprecated` \| `superseded` | ✅ | `pav:status` | Concept lifecycle. `superseded` records `supersededBy` pointing to the replacement concept ID and resolves deterministically via `CONCEPT_SUPERSEDED` traversal. `deprecated` concepts remain readable/resolvable for historical data but are excluded from active extraction menus. |
-| `supersededBy` | string (`cpt_*`) | — | `dcterms:isReplacedBy` | Successor Concept ID when `status = 'superseded'`. |
-| `origin` | enum: `core` \| `pack` \| `admin` \| `runtime` | ✅ | — | Authority level that created the concept. |
-| `behavior` | JSON map | — | — | Pack/admin-only operational hooks (`pipeline`, `folds`, `values`, `credibilityTier`, `enforcement`, `examples`, `nearMisses`, `extractable`, `storeAs`). Empty `{}` for `runtime` concepts; effective behavior inherits along single-valued `BROADER` paths and fails closed if multi-parent behaviors conflict. |
-
----
-
 ### §4.7 Temporal Model (canonical)
 
 **Every entity answers two orthogonal temporal questions, and supersession is a third, separate fact. One canonical name per slot.** This section is authoritative — never infer a temporal slot from a field's spelling.
@@ -575,6 +542,39 @@ The **`:Session`** node is the capture container: the durable record of one capt
 **The one write primitive.** Every capture lane funnels through `_write_session_and_turns` plus the one turn store `_TURN_WRITE_CYPHER`; the hosted capture handler holds no copy of the MERGE text and adds only its own **outcome** counters, as does the SDK's private capture door. The replay fold is the one writer whose property set IS the whole schema, declared as such rather than enumerated.
 
 **Recorded honest gaps.** Three retrofit divergences — a `turn_count` shortfall under `capture_ok = true`, pre/post-verification-read ordering of `capture_ok`, and an `entity_links_created` under-count (plus the `turns_record_held` bucket for armed captures with no turn node) — are **recorded, not rewritten**. The reasoning per class, and the ruling that a turn's text may live in the record with no turn node, are in `ONTOLOGY-CHANGELOG.md` → *`:Session` retrofit — the recorded honest gaps*.
+
+---
+
+### §4.9 ConceptScheme and Concept (SKOS Taxonomy Carriers)
+
+First-class SKOS taxonomy metadata lives as `:ConceptScheme` and `:Concept` nodes in the graph alongside the five entity types. Taxonomy nodes and edges define classification, hierarchy, and topic organization; they carry no epistemic posterior (`ep_alpha`/`ep_beta`) and never participate in EP confidence propagation.
+
+**`:ConceptScheme`**
+
+| Field | Type | Required | Standard | Meaning |
+|-------|------|----------|----------|---------|
+| `id` | string | ✅ | `dc:identifier` | Deterministic `cs_<slug>` for core schemes, or generated ID. |
+| `slug` | string | ✅ | — | Unique scheme slug (e.g., `core:objectTypes`, `core:subjectTypes`, `core:pointTypes`, `core:eventTypes`, `core:sourceTypes`, `core:documentGenres`, or topic scheme slug). |
+| `role` | enum: `kind` \| `topic` | ✅ | — | `kind` = type/genre schemes backing `HAS_KIND`/`HAS_GENRE`; `topic` = subject/tag schemes backing `TAGGED`. |
+| `governanceMode` | enum: `open` \| `governed` \| `locked` | ✅ | — | Controls runtime Concept/link mutations: `open` (default for topic schemes — free runtime creates/links), `governed` (core type schemes — runtime may add narrower leaf Concepts under live parents with empty `behavior`, never alter core/pack Concepts or `behavior`), `locked` (admin/pack-only writes). |
+| `title` | string | ✅ | `dcterms:title` | Human-readable scheme title. |
+| `description` | string | — | `dcterms:description` | Scheme scope description. |
+
+**`:Concept`**
+
+| Field | Type | Required | Standard | Meaning |
+|-------|------|----------|----------|---------|
+| `id` | string | ✅ | `dc:identifier` | Deterministic `cpt_<sha256[:16]>` over `(schemeSlug, slug)` for `core`/`pack`/`admin` origins; ULID for `runtime` origin. |
+| `schemeId` | string | ✅ | `skos:inScheme` | Owning `:ConceptScheme.id`. |
+| `slug` | string | ✅ | — | Canonical slug (`core:<kind>` or `<namespace>:<kind>` for `kind` schemes; normalized tag slug for `topic` schemes). |
+| `prefLabel` | string | ✅ | `skos:prefLabel` | Canonical human display label (unique per scheme for live concepts). |
+| `altLabels` | list[string] | — | `skos:altLabel` | Alternative labels, classifier synonyms, and read-only legacy spelling aliases (`agent-ops:rule`, `dev:requirement`, `dev:deployment`, `product-strategy:architecture`). |
+| `definition` | string | — | `skos:definition` | Formal definition of what the concept represents (prompt material for extraction). |
+| `scopeNote` | string | — | `skos:scopeNote` | Usage boundary and disambiguation note vs sibling concepts. |
+| `status` | enum: `live` \| `deprecated` \| `superseded` | ✅ | `pav:status` | Concept lifecycle. `superseded` records `supersededBy` pointing to the replacement concept ID and resolves deterministically via `CONCEPT_SUPERSEDED` traversal. `deprecated` concepts remain readable/resolvable for historical data but are excluded from active extraction menus. |
+| `supersededBy` | string (`cpt_*`) | — | `dcterms:isReplacedBy` | Successor Concept ID when `status = 'superseded'`. |
+| `origin` | enum: `core` \| `pack` \| `admin` \| `runtime` | ✅ | — | Authority level that created the concept. |
+| `behavior` | JSON map | — | — | Pack/admin-only operational hooks (`pipeline`, `folds`, `values`, `credibilityTier`, `enforcement`, `examples`, `nearMisses`, `extractable`, `storeAs`). Empty `{}` for `runtime` concepts; effective behavior inherits along single-valued `BROADER` paths and fails closed if multi-parent behaviors conflict. |
 
 ---
 
