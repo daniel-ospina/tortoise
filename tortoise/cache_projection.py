@@ -245,10 +245,27 @@ from .stored_form import STORED_VECTOR_PROPS, VERBATIM_MARKER, is_verbatim
 _GENERATED_COLUMNS = _rp.GENERATED_COLUMNS
 
 # #16197: a running reader can see the expanded rows before its packaged
-# placement table knows these IDs. Only Source has a genre. The private
-# provenance flags belong to Postgres, never to the reconstructed node.
+# placement table knows these IDs. Only Source has a genre, so every entry below
+# is scoped to the table that OWNS it — a column these tables do not have must
+# keep falling through to the loud raise, not be swallowed by a global allow.
 _SKOS_KIND_TABLES = frozenset({"point", "subject", "object", "event", "source"})
-_SKOS_PROVENANCE = frozenset({"_skos_kind_auto", "_skos_genre_auto"})
+#: The type IDs the rollout adds, per owning table, with the canonical property
+#: each is projected under (the names `20261214022242_record_skos_columns.sql`
+#: adds: `kind_concept_id` on the five entities, `genre_concept_id` on Source).
+_SKOS_TYPE_COLUMNS: Mapping[str, dict[str, str]] = {
+    **{table: {"kind_concept_id": "kindConceptId"} for table in _SKOS_KIND_TABLES},
+    "source": {"kind_concept_id": "kindConceptId",
+               "genre_concept_id": "genreConceptId"},
+}
+#: The migration-only provenance columns the same sequence creates, per owning
+#: table: `_skos_old_kind` on the five entities and `_skos_old_genre` on Source.
+#: They exist for the whole window (added at step 1, dropped again by
+#: `20261214022259_record_skos_cleanup.sql`), so a `SELECT *` row carries them as
+#: column keys. Postgres owns them; the reconstructed node must never hold them.
+_SKOS_PROVENANCE: Mapping[str, frozenset[str]] = {
+    **{table: frozenset({"_skos_old_kind"}) for table in _SKOS_KIND_TABLES},
+    "source": frozenset({"_skos_old_kind", "_skos_old_genre"}),
+}
 
 _logger = logging.getLogger(__name__)
 #: The same object under its public name, so a caller outside this module reads
@@ -2850,7 +2867,7 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
         # would let a forbidden AMBIGUOUS column walk through the tail while the
         # column door stayed shut — a deny that stops denying without reddening.
         # Both spellings, derived from the same table the column door reads.
-        tail_denied = forbidden | _SKOS_PROVENANCE | {
+        tail_denied = forbidden | _SKOS_PROVENANCE.get(table, frozenset()) | {
             spelled for column in forbidden
             for spelled in placement_spellings().get(table, {}).get(column, ())
         }
@@ -2928,15 +2945,17 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
         if column in placed:
             # A placed column the schema does NOT authorise: DERIVED/VOLATILE.
             continue
-        if table in _SKOS_KIND_TABLES and column in {"kind_concept_id", "_skos_kind_auto"}:
-            if column == "kind_concept_id" and value is not None:
-                out["kindConceptId"] = _scalar(value)
+        skos_type = _SKOS_TYPE_COLUMNS.get(table, {})
+        if column in skos_type:
+            # #16197 — a type ID this reader's packaged placement table predates.
+            # Project it under its canonical name so normal read/rebuild works.
+            if value is not None:
+                out[skos_type[column]] = _scalar(value)
             continue
-        if table == "source" and column in {"genre_concept_id", "_skos_genre_auto"}:
-            if column == "genre_concept_id" and value is not None:
-                out["genreConceptId"] = _scalar(value)
+        if column in _SKOS_PROVENANCE.get(table, frozenset()):
+            # Migration-only state Postgres owns: dropped by name, never leaked.
             continue
-        if column in _GENERATED_COLUMNS and column not in _SKOS_PROVENANCE:
+        if column in _GENERATED_COLUMNS:
             # #11642 — a GENERATED column is DERIVED, and Postgres owns it.
             # `public.point/source/event.embedding_vec` is
             # `GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED`,

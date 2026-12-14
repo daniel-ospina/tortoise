@@ -469,18 +469,22 @@ def test_type_upgrade_preserves_cached_properties_across_reader_versions():
     for label in ("Point", "Subject", "Object", "Event", "Source"):
         base = {"props": {"openSetProp": "kept"}}
         before = _node(label, base)
-        fields = {"kind_concept_id": "kind-1", "_skos_kind_auto": True}
+        # The rollout creates exactly these migration-only columns: `_skos_old_kind`
+        # on the five entities and `_skos_old_genre` on Source.
+        provenance = {"_skos_old_kind": "core:other"}
+        fields = {"kind_concept_id": "kind-1", **provenance}
         expected = {"kindConceptId": "kind-1"}
         if label == "Source":
-            fields |= {"genre_concept_id": "genre-1", "_skos_genre_auto": False}
+            provenance |= {"_skos_old_genre": "news"}
+            fields |= {"genre_concept_id": "genre-1", "_skos_old_genre": "news"}
             expected["genreConceptId"] = "genre-1"
         assert _node(label, base | dict.fromkeys(fields)) == before
-        tail = {**base["props"], "_skos_kind_auto": True, "_skos_genre_auto": True}
-        expanded = _node(label, {"props": tail, **fields})
+        expanded = _node(label, {"props": {**base["props"], **provenance}, **fields})
         assert expanded == replace(before, props=before.props | expected)
 
-    for label, column in (("Point", "genre_concept_id"), ("Point", "_skos_genre_auto"),
-                          ("Session", "kind_concept_id"), ("Subject", "_skos_unknown")):
+    for label, column in (("Point", "genre_concept_id"), ("Point", "_skos_old_genre"),
+                          ("Session", "kind_concept_id"), ("Session", "_skos_old_kind"),
+                          ("Subject", "_skos_unknown")):
         with pytest.raises(cp.UnknownRecordColumn):
             _node(label, {"props": {}, column: "unexpected"})
 
