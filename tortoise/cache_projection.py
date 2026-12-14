@@ -4152,7 +4152,11 @@ def node_statement(node: RecordNode) -> Statement:
     on :attr:`Statement.dropped_vectors`, never performed silently.
     """
     key_prop = KEY_PROPERTY[node.label]
+    # MERGE owns the key. A direct view can carry a stale copy in its
+    # property map, which would leave subsequent edge matches without a node.
     props = {k: v for k, v in node.props.items() if k not in SKOS_PRIVATE_PROPS}
+    if key_prop in props:
+        props[key_prop] = node.key
     verbatim = is_verbatim(props)
     props.pop(VERBATIM_MARKER, None)
     cypher = f"MERGE (n:{node.label} {{{key_prop}:$key}}) SET n += $props"

@@ -729,8 +729,8 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
     # A caller can supply typed records directly, without a SQL row mapper.
     # Neither a JSON index nor a private writer hint belongs in the result.
     direct = cp.RecordView(
-        nodes=(cp.RecordNode("Source", "src-1", {"_skos_inferred": ["genre"], "extra": "kept"}),
-               cp.RecordNode("Concept", "genre-1", {"slug": "brief"})),
+        nodes=(cp.RecordNode("Source", "src-1", {"id": "stale", "_skos_inferred": ["genre"], "extra": "kept"}),
+               cp.RecordNode("Concept", "genre-1", {"id": "stale-target", "slug": "brief"})),
         relations=(cp.RecordRelation("HAS_GENRE", "Source", "src-1", "Concept", "genre-1",
                                      idx=4, props={"idx": 91, "_skos_kind_auto": True, "weight": 3}),),
     )
