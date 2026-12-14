@@ -12,6 +12,17 @@ import uuid
 from pathlib import Path
 
 import httpx
+import pytest
+
+from tests import _live_utils
+
+if not os.environ.get("TORTOISE_DB_URI") or not _live_utils.docker_reachable():
+    pytest.skip(
+        "needs a live FalkorDB: set TORTOISE_DB_URI / run under "
+        "`uv run python tools/test_lane.py run -- "
+        "tests/test_capture_shutdown_process.py`",
+        allow_module_level=True,
+    )
 
 _WORKTREE = Path(__file__).resolve().parent.parent
 _CONV = [

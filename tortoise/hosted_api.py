@@ -980,8 +980,9 @@ def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
         "s.capture_diagnostics)",
         params={"sid": session_id, "ok": ok,
                 "extractor": extractor, "diag": diag})
-    attempt.mark_finalized()
-    if diag_text is not None:
+    if attempt is not None:
+        attempt.mark_finalized()
+    if attempt is not None and diag_text is not None:
         # #15541: the journal carrier for the property the SET above
         # wrote. Required, not optional: a raw graph SET on the capture
         # path with no trailing `SessionRecorded` leaves a journal-only
@@ -27805,21 +27806,13 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     await asyncio.wrap_future(cfut)
                 else:
                     # Direct/MCP callers without an attempt keep the legacy
-                    # inline path unchanged.
+                    # inline path unchanged, sharing the one terminal-write
+                    # statement (and its Cypher census site).
                     await _run_off_loop(
-                        _CAPTURE_EXECUTOR,
-                        lambda: proj.g.query(
-                            "MATCH (s:Session {id:$sid}) "
-                            "SET s.capture_ok=$ok, "
-                            "    s.capture_extractor=$extractor, "
-                            "    s.capture_extraction_phase=NULL, "
-                            "    s.capture_extraction_phase_at=NULL, "
-                            "    s.capture_diagnostics=coalesce($diag, "
-                            "s.capture_diagnostics)",
-                            params={"sid": session_id,
-                                    "ok": _capture_ok_record,
-                                    "extractor": _capture_extractor_record,
-                                    "diag": _diag_text}))
+                        _CAPTURE_EXECUTOR, _run_capture_terminal_write,
+                        proj, session_id, _capture_ok_record,
+                        _capture_extractor_record, _diag_text, sdk,
+                        _diag_text, None)
             except Exception as exc:  # pragma: no cover - graph hiccup
                 _terminal_written = False
                 extraction_warnings.append(

@@ -11163,8 +11163,8 @@ surfaces:
   # selects `core` via the `tortoise/` fallback.
   - test_14232_ingest_ack_split.py
   # #14280: the `core` half of the dual registration documented at the `api` entry —
-  # `tortoise/session_projection.py`, `tortoise/ids.py` and the shared capture seams
-  # fall through to `core`.
+  # `tortoise/session_projection.py` and the shared capture seams fall through to
+  # `core` (`tortoise/ids.py` is an `sdk` pattern; its own suites cover ID rules).
   - test_capture_shutdown.py
   - test_capture_shutdown_process.py
   # #14219 F4 (PR #14415) — the `core` half of the dual registration documented at
@@ -15058,6 +15058,10 @@ uri_requiring:
 # declaration reintroduces the #6884 collect-nothing leg: the file collects 0 items on
 # the URI-less pool and the leg passes green having run nothing.
 - test_cache_eviction_evictor.py
+# #14280: the real two-process SIGTERM suite spawns two uvicorn servers against
+# a shared configured database (TORTOISE_DB_URI) and is not a URI-less embedded
+# lane suite; its module-level skip lets the tier-2 PR selector subtract it.
+- test_capture_shutdown_process.py
 # #13123: same declaration, same reason — the file module-skips with
 # `allow_module_level=True` unless `TORTOISE_DB_URI` is set and docker is reachable
 # (it seeds real `:Point` nodes and evicts them through the engine). Registering it
