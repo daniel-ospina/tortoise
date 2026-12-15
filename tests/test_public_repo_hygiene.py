@@ -646,6 +646,31 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/merge-duplicate-last-wins.md",
             "---\na: &a\n  confidential: false\nb: &b\n  confidential: true\n<<: *a\n<<: *b\n---\n",
         ),
+        # A merge SEQUENCE is the reverse: earlier entries override later ones.
+        _write(
+            repo,
+            "docs/notes/merge-sequence-first-wins.md",
+            "---\na: &a\n  confidential: true\nb: &b\n  confidential: false\n<<: [*a, *b]\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-first-wins.md",
+            "---\nbase: &b\n  - confidential: true\n  - confidential: false\n<<: *b\n---\n",
+        ),
+        # An INDENTLESS block sequence is a mapping value at the key's own column.
+        _write(
+            repo,
+            "docs/notes/merge-indentless-sequence.md",
+            "---\nbase: &b\n- confidential: true\n<<: *b\n---\n",
+        ),
+        # A `#` straight after the flow explicit-key `?` is a comment.
+        _write(repo, "docs/notes/flow-question-hash.md", "---\n{?#\n confidential: true}\n---\n"),
+        # A DECORATED `---` line is a document start, not the end of the block.
+        _write(
+            repo,
+            "docs/notes/decorated-doc-marker-in-block.md",
+            "---\n--- &r\nconfidential: true\n---\n",
+        ),
         _write(repo, "docs/notes/alias-key.md", "---\nx: &a confidential\n*a: true\n---\n"),
         # The escape-decoded twin of the alias key, and of a quoted block VALUE.
         _write(
@@ -771,6 +796,17 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/merge-duplicate-last-false.md",
             "---\na: &a\n  confidential: true\nb: &b\n  confidential: false\n<<: *a\n<<: *b\n---\n",
+        ),
+        # A merge sequence where the EARLIER entry says false publishes.
+        _write(
+            repo,
+            "docs/notes/merge-sequence-first-false.md",
+            "---\na: &a\n  confidential: false\nb: &b\n  confidential: true\n<<: [*a, *b]\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-indentless-public.md",
+            "---\nbase: &b\n- tags: [docs]\n<<: *b\n---\n",
         ),
     ]
 

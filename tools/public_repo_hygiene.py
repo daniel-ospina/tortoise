@@ -410,7 +410,10 @@ _BLOCK_SCALAR_HEADER = re.compile(r"^[|>](?:[1-9][+-]?|[+-][1-9]?)?$")
 #: fence and must be skipped with it, not turned into a non-fence line (#15936 review).
 _YAML_DIRECTIVE = re.compile(r"^%")
 #: A document marker at COLUMN 0 — an indented `  ---` is block-scalar CONTENT, never a fence.
-_DOC_MARKER = re.compile(r"^(?:---|\.\.\.)(?:\s|$)")
+#: A CLOSING fence is an exact marker line: `--- &r` / `--- # c` is a document START with
+#: content, not the end of the block, and treating it as one truncated the block before a
+#: declaration below it (#15936 review).
+_DOC_MARKER = re.compile(r"^(?:---|\.\.\.)[ \t]*$")
 
 
 def _is_block_scalar(value: str) -> bool:
@@ -536,7 +539,7 @@ _NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
 _FLOW_SCALAR_START = re.compile(r"(?:^|[{,\[]|:)\s*(?:(?:[?&!]\S*)\s*)*$")
 #: Characters after which PyYAML treats `#` as a flow comment at a token boundary
 #: (opening/closing delimiters and a closed quote) — not only after whitespace.
-_FLOW_COMMENT_PRECEDERS = frozenset("{[,]}" + '"' + "'")
+_FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?\"'")
 
 
 def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int, str, bool]:
@@ -584,7 +587,8 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
             or (index > 0 and line[index - 1] in " \t")
         ):
             # A comment runs to end of line — YAML also allows one immediately after a
-            # flow collection delimiter (`{# …`, `[# …`), where there is no whitespace.
+            # flow collection delimiter (`{# …`, `[# …`) or an explicit-key `?` (`?#`),
+            # where there is no whitespace.
             # `previous` holds the last NON-space char, so the whitespace-before-comment
             # test has to read the raw line (`{a: 1 # }` is a comment, not a close).
             break
@@ -892,15 +896,23 @@ def _merge_block_as_mapping(lines: Sequence[str]) -> list[str]:
     first = next(ln for ln in content if len(ln) - len(ln.lstrip()) == floor)
     if not re.match(r"^-(?:\s|$)", first[floor:]):
         return list(lines)
-    return [
-        ln[:floor] + " " + ln[floor + 1 :]
-        if ln.strip()
-        and not ln.lstrip().startswith("#")
-        and len(ln) - len(ln.lstrip()) == floor
-        and re.match(r"^-(?:\s|$)", ln[floor:])
-        else ln
-        for ln in lines
-    ]
+    # YAML merges a sequence's items in ORDER, and an EARLIER item overrides a later one
+    # (yaml.org/type/merge.html) — the reverse of the flattening reader's last-line-wins,
+    # so the item groups are emitted in REVERSE and the earlier item is written last
+    # (#15936 review).
+    groups: list[list[str]] = []
+    for ln in lines:
+        is_item = bool(
+            ln.strip()
+            and not ln.lstrip().startswith("#")
+            and len(ln) - len(ln.lstrip()) == floor
+            and re.match(r"^-(?:\s|$)", ln[floor:])
+        )
+        if is_item or not groups:
+            groups.append([ln[:floor] + " " + ln[floor + 1 :] if is_item else ln])
+        else:
+            groups[-1].append(ln)
+    return [ln for group in reversed(groups) for ln in group]
 
 
 def _merge_value_into(
@@ -925,7 +937,10 @@ def _merge_value_into(
     if node_value.startswith(("[", "{")):
         if node_value.startswith("["):
             aliases = dict.fromkeys(re.findall(r"\*([^\s,\[\]{}]+)", node_value))
-            for alias in aliases:
+            # YAML merges sequence entries in ORDER with the EARLIER entry overriding a
+            # later one (yaml.org/type/merge.html), while `_apply_merged_fields` lets the
+            # last call win — so the aliases are applied in reverse (#15936 review).
+            for alias in reversed(list(aliases)):
                 _merge_alias_into(fields, block, alias, depth, memo, root)
         # A merge sequence may mix aliases with inline mappings (`[*a, {confidential:
         # true}]`); YAML merges EVERY mapping node, so the flow scan must also reduce
