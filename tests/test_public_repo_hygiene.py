@@ -931,6 +931,34 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/indented-fence-key.md",
             "---\n  ---\n  confidential: true\n---\n",
         ),
+        # A DECORATED fence (`--- &r`, `--- !!map`) is column-0 rest, not content: it must
+        # not defeat the common-indent normalisation of the block below it (#15936 review).
+        _write(
+            repo,
+            "docs/notes/decorated-fence-indented-anchor.md",
+            "--- &r\n  confidential: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/decorated-fence-indented-tag.md",
+            "--- !!map\n  audience: private\n---\n",
+        ),
+        # A multi-line QUOTED scalar is text, not mapping lines: a fake `&a` inside it must
+        # not shadow the real anchor a merge key resolves (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-quoted-scalar.md",
+            '---\na: &a\n  confidential: true\nnotes:\n  "line one\n'
+            '  fake: &a {tags: [docs]}\n  end"\n<<: *a\n---\n',
+        ),
+        # A single-quoted key with `''` doubling and an inner colon is one key, not a split
+        # at the inner colon — its block-scalar content must stay hidden (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-quote-doubling-key.md",
+            "---\na: &a\n  confidential: true\n'it''s: x': |\n"
+            "  fake: &a {tags: [docs]}\n<<: *a\n---\n",
+        ),
         _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
         _write(
             repo,

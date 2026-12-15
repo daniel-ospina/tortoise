@@ -1057,14 +1057,25 @@ def _split_mapping_line(line: str) -> tuple[str, str] | None:
     """
     quote = ""
     escaped = False
-    for index, char in enumerate(line):
+    index = 0
+    length = len(line)
+    while index < length:
+        char = line[index]
         if quote:
             if quote == '"' and escaped:
                 escaped = False
             elif quote == '"' and char == "\\":
                 escaped = True
+            elif quote == "'" and char == "'" and index + 1 < length and line[index + 1] == "'":
+                # YAML single-quoted `''` is a literal quote, not the span's end — closing
+                # at the first of the pair split the key at the colon INSIDE the quotes
+                # (`'it''s: x': |`) and exposed a block scalar's content as mapping lines
+                # (#15936 review).
+                index += 2
+                continue
             elif char == quote:
                 quote = ""
+            index += 1
             continue
         if char in {'"', "'"}:
             # A quote opens a KEY span only where the key can start (column 0 after
@@ -1077,11 +1088,112 @@ def _split_mapping_line(line: str) -> tuple[str, str] | None:
                 or re.fullmatch(r"\s*(?:(?:[!&]\S*|[-?])\s+)+", prefix)
             ):
                 quote = char
-                continue
-            continue
-        if char == ":" and (index + 1 == len(line) or line[index + 1] in " \t"):
+        elif char == ":" and (index + 1 == length or line[index + 1] in " \t"):
             return line[:index], line[index + 1 :]
+        index += 1
     return None
+
+
+def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
+    """Indexes of lines that CONTINUE a span opened earlier (quoted scalar, flow collection)
+    or that sit inside a BLOCK SCALAR's content.
+
+    Such lines are TEXT, never block-mapping entries: an indented `fake: &a {tags: [docs]}`
+    inside a multi-line quoted scalar was read as a mapping line and shadowed the real
+    `&a`, so `<<: *a` resolved to the fake node and the private declaration published
+    (#15936 review). The line that OPENS a span is not masked — its own mapping split is
+    still a mapping entry."""
+    masked: set[int] = set()
+    quote = ""
+    escaped = False
+    flow_depth = 0
+    flow_quote = ""
+    flow_escaped = False
+    block_indent: int | None = None
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if block_indent is not None:
+            if not stripped or line.lstrip().startswith("#"):
+                masked.add(index)
+                continue
+            if len(line) - len(line.lstrip()) > block_indent:
+                masked.add(index)
+                continue
+            block_indent = None
+        if quote:
+            masked.add(index)
+            cursor = 0
+            while cursor < len(line):
+                char = line[cursor]
+                if quote == '"' and escaped:
+                    escaped = False
+                elif quote == '"' and char == "\\":
+                    escaped = True
+                elif (
+                    quote == "'"
+                    and char == "'"
+                    and cursor + 1 < len(line)
+                    and line[cursor + 1] == "'"
+                ):
+                    cursor += 2
+                    continue
+                elif char == quote:
+                    quote = ""
+                    break
+                cursor += 1
+            escaped = False
+            continue
+        if flow_depth > 0:
+            masked.add(index)
+            delta, flow_quote, flow_escaped = _flow_depth(line, flow_quote, flow_escaped)
+            flow_depth += delta
+            if flow_depth <= 0:
+                flow_depth, flow_quote, flow_escaped = 0, "", False
+            continue
+        if not stripped or line.lstrip().startswith("#"):
+            continue
+        split = _split_mapping_line(line)
+        candidate = split[1] if split is not None else stripped
+        if split is not None and _is_block_scalar(_scalar(candidate)):
+            block_indent = len(line) - len(line.lstrip())
+            continue
+        value = re.sub(r"^(?:[!&]\S*\s+)*", "", candidate.strip())
+        if not value:
+            continue
+        if value[0] in "{[":
+            delta, flow_quote, flow_escaped = _flow_depth(value)
+            if delta > 0:
+                flow_depth = delta
+            else:
+                flow_quote, flow_escaped = "", False
+            continue
+        if value[0] in {'"', "'"}:
+            opening = value[0]
+            closed = False
+            cursor = 1
+            in_escape = False
+            while cursor < len(value):
+                char = value[cursor]
+                if opening == '"' and in_escape:
+                    in_escape = False
+                elif opening == '"' and char == "\\":
+                    in_escape = True
+                elif (
+                    opening == "'"
+                    and char == "'"
+                    and cursor + 1 < len(value)
+                    and value[cursor + 1] == "'"
+                ):
+                    cursor += 2
+                    continue
+                elif char == opening:
+                    closed = True
+                    break
+                cursor += 1
+            if not closed:
+                quote = opening
+                escaped = False
+    return masked
 
 
 def _anchor_definition(
@@ -1101,9 +1213,12 @@ def _anchor_definition(
     which callers fail closed on) (#15936 review)."""
     found: tuple[str, object] | None = None
     skip_indent: int | None = None
+    masked = _multiline_scalar_lines(block)
     for index, line in enumerate(block):
         if before is not None and index >= before:
             break
+        if index in masked:
+            continue
         stripped = line.strip()
         if not stripped:
             continue
@@ -1338,7 +1453,12 @@ def _merge_block_groups(lines: Sequence[str]) -> list[list[str]] | None:
     `- confidential: true` published while `- ` lines were skipped as non-keys (#15936
     review). Blanking a one-character `-` keeps the column of the item content intact, so
     a multi-key item (`- tags: [x]` + `  confidential: true`) still reduces as one mapping."""
-    content = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+    masked = _multiline_scalar_lines(lines)
+    content = [
+        ln
+        for idx, ln in enumerate(lines)
+        if idx not in masked and ln.strip() and not ln.lstrip().startswith("#")
+    ]
     if not content:
         return None
     floor = min(len(ln) - len(ln.lstrip()) for ln in content)
@@ -1346,7 +1466,11 @@ def _merge_block_groups(lines: Sequence[str]) -> list[list[str]] | None:
     if not re.match(r"^-(?:\s|$)", first[floor:]):
         return None
     groups: list[list[str]] = []
-    for ln in lines:
+    for idx, ln in enumerate(lines):
+        if idx in masked:
+            if groups:
+                groups[-1].append(ln)
+            continue
         is_item = bool(
             ln.strip()
             and not ln.lstrip().startswith("#")
@@ -1498,9 +1622,7 @@ def frontmatter(
         if _DOC_MARKER.match(lines[probe]):
             end = probe
             break
-    block = ([fence_rest] if fence_rest and not fence_rest.startswith("#") else []) + lines[
-        start + 1 : end
-    ]
+    block = list(lines[start + 1 : end])
     # ⛔ A block indented AS A WHOLE (`---\n  audience: private\n---`) is valid YAML — yaml
     # reads it as the same top-level mapping — but every line was skipped as "indented", so
     # the declaration vanished and the document published (#15929 review). The COMMON indent
@@ -1510,6 +1632,10 @@ def frontmatter(
     # generator writes above a block, and including one in the minimum dropped the floor to
     # 0 — every indented line was then skipped as "the block below a key" and the declaration
     # vanished: `---\n# generated file\n  confidential: true\n---` published (#15929 review).
+    # ⛔ The FENCE'S OWN REST (`--- &r`, `--- !!map`, `--- !`) is a column-0 pseudo-line and
+    # must not force the floor to 0: `--- &r\n  confidential: true\n---` published because the
+    # whole block stayed indented under a fence rest that is not a mapping line (#15936
+    # review). Normalise the content FIRST, then prepend the fence rest.
     indents = [
         len(raw) - len(raw.lstrip())
         for raw in block
@@ -1521,6 +1647,8 @@ def frontmatter(
             raw[floor:] if raw.strip() and (len(raw) - len(raw.lstrip())) >= floor else raw
             for raw in block
         ]
+    if fence_rest and not fence_rest.startswith("#"):
+        block = [fence_rest, *block]
     #: The enclosing document block anchors are scoped to — a merge re-parses a sub-block,
     #: and must still resolve an anchor defined at the document's own level (#15936 review).
     root = _root if _root is not None else block
