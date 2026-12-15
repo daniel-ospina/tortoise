@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from tests import _live_utils
+from tests._child_imports import _exportable_roots
 
 if not os.environ.get("TORTOISE_DB_URI") or not _live_utils.docker_reachable():
     pytest.skip(
@@ -60,8 +61,14 @@ def _base_env(home: Path) -> dict[str, str]:
         "TORTOISE_LOOP_STALL_EXIT_S": "0",
         "TEST_EXPECT_HOME": str(home),
     }
-    if os.environ.get("PYTHONPATH"):
-        env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+    # The seed and both server launches must import THIS checkout and the
+    # dependencies this process can see, without copying raw parent settings
+    # or exporting a collection directory that shadows the standard library.
+    roots = [str(_WORKTREE), *_exportable_roots()]
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in dict.fromkeys(roots)
+        if p and os.path.isabs(p) and os.pathsep not in p
+    )
     return env
 
 
