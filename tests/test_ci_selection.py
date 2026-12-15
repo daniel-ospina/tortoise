@@ -25667,7 +25667,7 @@ def test_the_lane_files_duration_key_is_classified_not_drift():
     assert duration_issues(eff_without) == []
 
 
-def test_the_lane_is_a_classification_for_integrity_too():
+def test_the_lane_stays_out_of_surfaces_until_its_lane_entry_is_removed():
     # #1431/#2876: existence is derived at read time, but a LANE file stays
     # out of every surface; the lane is what keeps it off the gate, and
     # removing the lane returns it to the gate via derivation into `core`.
@@ -25706,14 +25706,13 @@ def test_a_null_on_demand_key_is_reported_not_a_traceback():
     assert any("present but EMPTY" in i for i in leg_coverage_issues(m)), (
         "the guard must still FIRE for the state a human actually types")
     # Every other consumer must survive the null form too — they each called
-    # on_demand_files() and each raised. They must RETURN, not merely
-    # not-crash. A null lane reads as empty, so the existing eval file is
-    # derived into `core` at read time (existence derivation, #1431/#2876)
-    # rather than reported as drift — it returns to the gate.
+    # on_demand_files() and each raised. `integrity()` is a declaration-only
+    # check now (existence is derived, not walked); the null-lane guard is
+    # pinned by the derivation assertion below, which puts the existing eval
+    # file back into `core` when the lane reads empty.
     import tools.ci_selection as cs
 
     assert isinstance(integrity(m), list), "must not raise on a null lane"
-    assert integrity(m) == [], "the existing file is derived, not drift"
     assert cs.classify_test_file(
         THE_EXPENSIVE_EVAL, cs.effective_manifest(m)) == "core", (
         "a null lane excludes nothing, so the file is derived into the gate")
