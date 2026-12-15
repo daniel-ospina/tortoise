@@ -1228,12 +1228,15 @@ def test_a_file_that_changes_mid_rewrite_is_not_half_written(tmp_path):
     bindir.mkdir()
     (bindir / "cmp").write_text(
         "#!/bin/sh\n"
-        "# Narrow to the AGENTS.md phase: skill delivery also verifies copies.\n"
-        "if [ -f .agents/skills/.tortoise-skills-version ] && [ ! -f .agents/skills/.tortoise-skills.pending ]; then\n"
-        "  perl -pi -e 's/tortoise:end/tortoise:ENDED/' AGENTS.md\n"
-        "  exit 1\n"
-        "fi\n"
-        f"exec {shutil.which('cmp')} \"$@\"\n", encoding="utf-8")
+        "# Narrow to the AGENTS.md phase by the FILES it compares: skill delivery\n"
+        "# never `cmp`s window/block/orig-agents.md/pre-state-agents.md — those\n"
+        "# are the AGENTS.md rewrite's own scratch and backup files.\n"
+        "case \"$*\" in\n"
+        "  */window*|*/block*|*/orig-agents.md*|*/pre-state-agents.md*) ;;\n"
+        "  *) exec " + str(shutil.which("cmp")) + " \"$@\" ;;\n"
+        "esac\n"
+        "perl -pi -e 's/tortoise:end/tortoise:ENDED/' AGENTS.md\n"
+        "exit 1\n", encoding="utf-8")
     (bindir / "cmp").chmod(0o755)
     env = dict(os.environ)
     env["HOME"] = str(home)

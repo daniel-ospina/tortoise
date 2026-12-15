@@ -507,13 +507,13 @@ def _install_journey(tmp_path: Path) -> dict:
     shim = bindir / "curl"
     shim.write_text(
         "#!/usr/bin/env bash\n"
-        "out=''; url=''\n"
+        "out=''; url=''; saw_proto=0; saw_proto_redir=0\n"
         "while [ $# -gt 0 ]; do\n"
         "  case \"$1\" in\n"
         "    -o) out=\"$2\"; shift 2 ;;\n"
         "    --max-time) shift 2 ;;\n"
-        "    --proto) [ \"$2\" = \"=https\" ] || { echo \"curl --proto must be =https, got $2\" >&2; exit 2; }; shift 2 ;;\n"
-        "    --proto-redir) [ \"$2\" = \"=https\" ] || { echo \"curl --proto-redir must be =https, got $2\" >&2; exit 2; }; shift 2 ;;\n"
+        "    --proto) [ \"$2\" = \"=https\" ] || { echo \"curl --proto must be =https, got $2\" >&2; exit 2; }; saw_proto=1; shift 2 ;;\n"
+        "    --proto-redir) [ \"$2\" = \"=https\" ] || { echo \"curl --proto-redir must be =https, got $2\" >&2; exit 2; }; saw_proto_redir=1; shift 2 ;;\n"
         "    -fsSL) shift ;;\n"
         "    *) if [ -z \"$url\" ]; then url=\"$1\"; shift; else echo \"unexpected curl arg: $1\" >&2; exit 2; fi ;;\n"
         "  esac\n"
@@ -521,6 +521,14 @@ def _install_journey(tmp_path: Path) -> dict:
         "case \"$url\" in\n"
         f"  {CURL_URL}/*/SKILL.md) ;;\n"
         "  *) exit 22 ;;\n"
+        "esac\n"
+        "# #16312: the HTTPS pin is a hard contract — omit --proto/--proto-redir and\n"
+        "# the shim fails so curl_fetch cannot silently downgrade the transport.\n"
+        "case \"$url\" in\n"
+        "  https://*)\n"
+        "    [ \"$saw_proto\" = 1 ] || { echo \"curl --proto omitted for https URL\" >&2; exit 2; }\n"
+        "    [ \"$saw_proto_redir\" = 1 ] || { echo \"curl --proto-redir omitted for https URL\" >&2; exit 2; }\n"
+        "    ;;\n"
         "esac\n"
         f"skill=\"${{url#{CURL_URL}/}}\"; skill=\"${{skill%/SKILL.md}}\"\n"
         "case \"$skill\" in\n"
@@ -736,6 +744,12 @@ def _leftovers(skills: Path) -> list[str]:
     return out
 
 
+def _assert_no_requests(log: Path) -> None:
+    """The curl shim logs every requested skill; an empty (or absent) log
+    proves the run made no download request before it stopped."""
+    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+
+
 def _assert_receipt_matches(skills: Path) -> None:
     receipt = (skills / ".tortoise-skills-version").read_text(encoding="utf-8")
     hashes = dict(re.findall(r"^sha256\.(\S+)=([0-9a-f]+)$", receipt, re.M))
@@ -920,7 +934,7 @@ def test_ownership_guards_stop_before_download_or_change(tmp_path):
     log = j["tmp_path"] / "requests.log"
     res = _run_piped(j, "codex", log=log)
     assert res.returncode != 0
-    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    _assert_no_requests(log)
     assert not list(elsewhere.rglob("SKILL.md"))
     assert list(elsewhere.iterdir()) == [], (
         "a symlinked parent must fail BEFORE mkdir: nothing may be created inside it")
@@ -938,7 +952,7 @@ def test_ownership_guards_stop_before_download_or_change(tmp_path):
     assert res.returncode != 0
     assert "unbound variable" not in res.stderr
     assert victim.read_text(encoding="utf-8") == "DO NOT TOUCH\n"
-    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    _assert_no_requests(log)
     assert "SKILL.md" in res.stderr and "remedy:" in res.stderr
 
     # Managed Pi profile marker stops before mkdir/curl.
@@ -953,7 +967,7 @@ def test_ownership_guards_stop_before_download_or_change(tmp_path):
     assert "managed Pi profile" in res.stderr
     assert "remedy:" in res.stderr
     assert _snap(j["home"]) == before_home
-    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    _assert_no_requests(log)
 
     # Competing legacy + current Codex roots stop with both paths named.
     j = fresh("competing-roots")
@@ -970,7 +984,7 @@ def test_ownership_guards_stop_before_download_or_change(tmp_path):
     assert "competing skill locations" in res.stderr
     assert ".codex/skills" in res.stderr and ".agents/skills" in res.stderr
     assert _snap(j["project"]) == before
-    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    _assert_no_requests(log)
 
     # Pi competing personal copy stops without creating/touching the other root.
     j = fresh("pi-competing")
@@ -984,7 +998,7 @@ def test_ownership_guards_stop_before_download_or_change(tmp_path):
     assert "competing Tortoise skills copy" in res.stderr
     assert ".agents/skills" in res.stderr
     assert _snap(j["home"]) == before
-    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    _assert_no_requests(log)
 
 
 # 4) Legacy Codex/Antigravity copies are migrated through merge + access check.
@@ -1309,7 +1323,7 @@ def test_interrupted_update_recovery_conflict_and_no_sha(tmp_path):
     overlap = _run_piped(j, "antigravity", log=log)
     assert overlap.returncode == 1
     assert "another skills update holds the reservation" in overlap.stderr
-    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    _assert_no_requests(log)
     _kill_group(proc)
 
     # Wrong HOME has no verified pending record: stops before any request/change.
@@ -1428,7 +1442,7 @@ def test_corrupt_saved_copy_fails_closed_with_and_without_sha(tmp_path):
         corrupt = _run_piped(j, "pi", extra={**extra, "STUB_FAIL_ALL": "1"}, log=log)
         assert corrupt.returncode == 1, corrupt.stderr
         assert "missing or damaged" in corrupt.stderr
-        assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+        _assert_no_requests(log)
         assert target.exists()
         # The live file the interrupted update touched is left as-is (B), never
         # silently "restored" from a damaged record.
@@ -1452,7 +1466,7 @@ def test_interrupted_undo_resumes_and_completed_update_survives(tmp_path):
     failed = _run_piped(j, "pi", extra={"STUB_FAIL_RESTORE_ONCE": str(once)},
                         log=log)
     assert failed.returncode == 1
-    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    _assert_no_requests(log)
     assert {k: v for k, v in _snap(skills).items()
             if k != ".tortoise-skills.pending"} == mix
     assert (skills / ".tortoise-skills.pending").exists()
@@ -1593,16 +1607,11 @@ def test_interrupted_post_migration_upgrade_re_reads_ownership(tmp_path, harness
     _kill_group(paused["proc"])
     assert (skills / ".tortoise-skills.pending").exists()
 
-    # Offline retry restores A + the receipt (recovery re-reads ownership).
-    recovered = _run_piped(j, harness, extra={"STUB_FAIL_ALL": "1"})
-    assert recovered.returncode == 1
-    assert "competing skill locations" not in recovered.stderr
-    assert not (skills / ".tortoise-skills.pending").exists()
-    _assert_receipt_matches(skills)
-    assert _snap(legacy_root) == legacy_snapshot
-
-    # Successful retry: recovery + the SAME run applies B without the
-    # competing-location abort that a stale TARGET_OWNED=0 would trigger.
+    # Immediate ONLINE retry: recovery + read_ownership + the B install happen in
+    # ONE invocation. A preceding STUB_FAIL_ALL=1 recovery would end before the
+    # competing-location check, so it could not see a stale TARGET_OWNED=0 — and
+    # reverting read_ownership at :1179 would then pass every test. This run
+    # reaches the check, so a revert aborts with "competing skill locations".
     ok = _run_piped(j, harness)
     assert ok.returncode == 0, ok.stdout + ok.stderr
     assert "competing skill locations" not in ok.stdout + ok.stderr
@@ -1707,7 +1716,7 @@ def test_foreign_source_receipt_is_rejected(tmp_path):
     res = _run_piped(j, "pi", log=log)
     assert res.returncode == 1
     assert "managed by another source" in res.stderr
-    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    _assert_no_requests(log)
     assert _snap(skills) == before
 
 
@@ -1723,7 +1732,7 @@ def test_hardlinked_destination_is_rejected(tmp_path):
     res = _run_piped(j, "pi", log=log)
     assert res.returncode == 1
     assert "hardlinked destination file" in res.stderr
-    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    _assert_no_requests(log)
 
 
 # 18) A multiline `allowed-tools:` is ambiguous and must be refused, not read as
@@ -1754,4 +1763,4 @@ def test_unidentifiable_legacy_copy_is_rejected(tmp_path):
     res = _run_piped(j, "codex", log=log)
     assert res.returncode == 1
     assert "not identifiable" in res.stderr
-    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    _assert_no_requests(log)
