@@ -15283,6 +15283,8 @@ class FalkorProjection(
         with _replay_write_scope():
             self._invalidate_graph_concept_cache()
             self._replay_log(log, confirm_destructive=confirm_destructive)
+        if hasattr(log, "clear_cache_skipped"):
+            log.clear_cache_skipped()
 
     @_clears_replay_anchors
     def _replay_log(self, log, *, confirm_destructive: bool = False) -> None:
@@ -15946,11 +15948,14 @@ class FalkorProjection(
         """
         with _replay_write_scope():
             self._invalidate_graph_concept_cache()
-            return self._rebuild_all_replay(
+            res = self._rebuild_all_replay(
                 log_dir,
                 confirm_destructive=confirm_destructive,
                 require_empty=require_empty,
             )
+        from tortoise.log import EventLog
+        EventLog.clear_cache_skipped_dir(log_dir)
+        return res
 
     def _rebuild_all_replay(self, log_dir: str, *,
                             confirm_destructive: bool = False,

@@ -723,6 +723,7 @@ _DECLARING_SITES = {
     ("tortoise_mitigate_operator", "_mitigate_operator"): "True",
     ("tortoise_operator_action", "_mitigate_operator"): "True",
     ("tortoise_operator_action", "_annotate_operator"): "True",
+    ("tortoise_annotate_operator", "_annotate_operator"): "True",
     ("tortoise_file_decision", "write_question"): "True",
     ("tortoise_file_human_approval", "record_decision"): "True",
 }
@@ -2093,6 +2094,19 @@ def test_slice1_over_cap_doors_commit_to_record_and_skip_falkordb(
         )
         assert cache_fold_denial() is None
 
+        ann_field_res = mcp_server.tortoise_adjust_relationship(
+            op_id, bias=0.2, precision=0.75, consistency=0.85, directness=0.9)
+        assert "error" not in ann_field_res, ann_field_res
+        assert ann_field_res["annotator_precision"] == 0.75
+        assert sdk._get_point(op_id) == {}
+        assert any(
+            r.get("type") == "OperatorAnnotated"
+            and r.get("id") == op_id
+            and r.get("annotator_precision") == 0.75
+            for r in _journal(events)
+        )
+        assert cache_fold_denial() is None
+
         # 7. tortoise_write_question (multi-step: WorkItems + Event + consideredIn +
         #    restatus + evidence Points + IMPL operators + selectedIn).
         wq_res = mcp_server.tortoise_write_question(
@@ -2247,13 +2261,16 @@ def test_slice1_journal_less_doors_fail_closed_with_quota_exceeded(tmp_path):
 
 
 def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
-        tmp_path, journal_sdk):
+        tmp_path, journal_sdk, monkeypatch):
     """#16385 Slice 1 replay verification: writes landed while FalkorDB was over
-    cap (skipped in cache) reconstruct completely on journal replay (`rebuild_all`)
-    and plan cleanly through `record_projection.plan` for Postgres.
+    cap (skipped in cache) reconstruct completely on journal replay (`rebuild_all`),
+    survive process restart via the durable cache-skipped sidecar, clear that
+    sidecar on replay, and plan cleanly through `record_projection.plan` for Postgres.
     """
     from tortoise import record_projection
+    from tortoise.log import _CACHE_SKIPPED_FALLBACK, EventLog
     from tortoise.projection import FalkorProjection
+    from tortoise.sdk import TortoiseSDK
 
     sdk, events_path = journal_sdk
     armed = _limits(max_graph_storage_mb=77)
@@ -2304,12 +2321,28 @@ def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
     )
     assert len(stmts) >= len(records)
 
+    # 1b. Cross-restart persistence (#16390 P2): the cache-skipped sidecar
+    #     survives closing the SDK and clearing in-memory fallback, so a brand
+    #     new under-cap SDK opening the same journal still enforces CLOSED.
+    log_handle = EventLog(events_path)
+    assert log_handle.has_cache_skipped() is True
+    sdk.close()
+    _CACHE_SKIPPED_FALLBACK.clear()
+    restarted = TortoiseSDK(str(tmp_path / "fold.db"),
+                            event_log_path=str(events_path))
+    try:
+        with pytest.raises(ValueError, match="CLOSED"):
+            restarted.link_entities("NAND", p1, p2)
+    finally:
+        restarted.close()
+
     # 2. Replay the journal into a brand-new FalkorDB projection and verify
     #    every operator, annotation, mitigation, direct edge, structural edge,
     #    question decision, and human approval was reconstructed.
     rebuilt = FalkorProjection(str(tmp_path / "rebuilt.db"))
     try:
         rebuilt.rebuild_all(str(events_path.parent), confirm_destructive=True)
+        assert log_handle.has_cache_skipped() is False
 
         # Operator + IMPL/INPUT edges + annotation dimensions
         op_rows = rebuilt.g.ro_query(
@@ -2378,6 +2411,24 @@ def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
     finally:
         rebuilt.close()
 
+    # 3. Post-replay under-cap writes return to zero JSONL scans.
+    post_replay = TortoiseSDK(str(tmp_path / "rebuilt.db"),
+                              event_log_path=str(events_path))
+    try:
+        post_scans = 0
+        _orig_post_iter = post_replay._iter_journal_lines
+
+        def _counted_post_iter():
+            nonlocal post_scans
+            post_scans += 1
+            return _orig_post_iter()
+
+        monkeypatch.setattr(post_replay, "_iter_journal_lines", _counted_post_iter)
+        post_replay.link_entities("IMPL", p1, p3)
+        assert post_scans == 0
+    finally:
+        post_replay.close()
+
 
 def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
         journal_sdk, monkeypatch):
@@ -2395,6 +2446,7 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
     import contextlib
 
     from tortoise import record_serve, record_writer
+    from tortoise.log import EventLog
 
     sdk, events_path = journal_sdk
     armed = _limits(max_graph_storage_mb=77)
@@ -2498,11 +2550,18 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
         sdk.link_entities("ownedBy", s3, s1)
     assert len(_journal(events_path)) == before
 
-    # 5. P1 Postgres record-only re-mitigation without credibility preserves author prior
+    # 5a. P1 Postgres record-only re-mitigation without credibility preserves
+    #     author prior (both with baseline_source/baseline_alpha and when
+    #     read_node omits all baseline keys, killing _can_verify_missing_baseline).
     pg_op_id = sdk._create_operator("IMPL", up1, [us1])["id"]
+    pg_op_nobase_id = sdk._create_operator("IMPL", up2, [us2])["id"]
     pg_mit_id = "pg-mit-only-16390"
+    pg_mit_nobase_id = "pg-mit-nobase-16390"
 
     class _PgCur:
+        def __init__(self):
+            self._rows: list[tuple[str]] = []
+
         def __enter__(self):
             return self
 
@@ -2510,10 +2569,16 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
             return False
 
         def execute(self, sql, params=None):
-            return None
+            op_key = params[-1] if params else None
+            if op_key == pg_op_id:
+                self._rows = [(pg_mit_id,)]
+            elif op_key == pg_op_nobase_id:
+                self._rows = [(pg_mit_nobase_id,)]
+            else:
+                self._rows = []
 
         def fetchall(self):
-            return [(pg_mit_id,)]
+            return self._rows
 
         def fetchone(self):
             return None
@@ -2541,6 +2606,15 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
                 "baseline_source": "set-by-author",
                 "baseline_alpha": 4.0,
                 "baseline_beta": 2.0,
+            }
+        if label == "Point" and key == pg_mit_nobase_id:
+            return {
+                "id": pg_mit_nobase_id,
+                "content": "[MITIGATION] Postgres point omitting baseline fields",
+                "pointKind": "statement",
+                "mitigation_strength": 0.625,
+                "is_operator": False,
+                "status": "live",
             }
         return None
 
@@ -2571,16 +2645,158 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
             for r in new_recs
         ), new_recs
 
-        # 6. P3 Armed-Postgres non-fallthrough on transient outage (never consults JSONL)
+        before_pg_nb = len(_journal(events_path))
+        _arm()
+        pg_remit_nb = sdk._mitigate_operator(
+            pg_op_nobase_id, "Updated note nobase", charge="decrease", magnitude="strong")
+        assert cache_fold_denial() is None
+        assert pg_remit_nb["id"] == pg_mit_nobase_id
+        new_recs_nb = _journal(events_path)[before_pg_nb:]
+        rev_evs_nb = [
+            r for r in new_recs_nb
+            if r.get("type") == "PointRevised" and r.get("id") == pg_mit_nobase_id
+        ]
+        assert len(rev_evs_nb) == 1
+        assert all(
+            k not in rev_evs_nb[0]
+            for k in ("baseline_source", "baseline_alpha", "baseline_beta", "credibility")
+        ), rev_evs_nb[0]
+        assert not any(
+            r.get("type") == "ConfidenceChanged" and r.get("id") == pg_mit_nobase_id
+            for r in new_recs_nb
+        ), new_recs_nb
+
+        # 6. P2/P3 Armed-Postgres fail-closed on transient outage (propagates,
+        #    never silently answers empty or consults local JSONL)
         @contextlib.contextmanager
         def _broken_pg():
             raise RuntimeError("transient pg outage")
             yield
 
         mp.setattr(record_serve, "open_record", _broken_pg)
-        assert sdk._lookup_nodes_in_record([p1]) == {}
-        assert sdk._has_edge_in_record(s1, s2, "ownedBy") is False
-        assert sdk._lookup_active_mitigation_in_record(uc_op) == []
-        assert sdk._mechanism_population_in_record({p1, p2}) == ({}, [])
-        assert sdk._has_owned_by_path_in_record([s1], [s3]) is False
+        with pytest.raises(RuntimeError, match="transient pg outage"):
+            sdk._lookup_nodes_in_record([p1])
+        with pytest.raises(RuntimeError, match="transient pg outage"):
+            sdk._has_edge_in_record(s1, s2, "ownedBy")
+        with pytest.raises(RuntimeError, match="transient pg outage"):
+            sdk._lookup_active_mitigation_in_record(uc_op)
+        with pytest.raises(RuntimeError, match="transient pg outage"):
+            sdk._mechanism_population_in_record({p1, p2})
+        with pytest.raises(RuntimeError, match="transient pg outage"):
+            sdk._has_owned_by_path_in_record([s1], [s3])
+        with pytest.raises(RuntimeError, match="transient pg outage"):
+            sdk._create_operator("NAND", up1, [up2])
+
+    # 6b. Post-emit FalkorDB failure in `_create_operator` / `_create_direct_edge`
+    #     marks `.cache-skipped`, so subsequent writes see the committed record
+    #     and enforce closed mechanisms.
+    ev_log = EventLog(events_path)
+    falkor_p1 = sdk._create_point("statement", "Post-emit claim 1")["id"]
+    falkor_p2 = sdk._create_point("statement", "Post-emit claim 2")["id"]
+    falkor_p3 = sdk._create_point("statement", "Post-emit claim 3")["id"]
+    falkor_p4 = sdk._create_point("statement", "Post-emit claim 4")["id"]
+    inner_g = sdk._get_proj().g._g
+    orig_inner_query = inner_g.query
+
+    ev_log.clear_cache_skipped()
+    assert ev_log.has_cache_skipped() is False
+
+    def _failing_op_query(q, *a, **kw):
+        if "CREATE (o:Point" in q:
+            raise RuntimeError("falkor down after OperatorAdded")
+        return orig_inner_query(q, *a, **kw)
+
+    with monkeypatch.context() as mp_fail:
+        mp_fail.setattr(inner_g, "query", _failing_op_query)
+        with pytest.raises(RuntimeError, match="falkor down after OperatorAdded"):
+            sdk._create_operator("NAND", falkor_p1, [falkor_p2])
+    assert ev_log.has_cache_skipped() is True
+    with pytest.raises(ValueError, match="CLOSED"):
+        sdk.link_entities("IMPL", falkor_p1, falkor_p2)
+
+    ev_log.clear_cache_skipped()
+    assert ev_log.has_cache_skipped() is False
+
+    def _failing_edge_query(q, *a, **kw):
+        if "MERGE (a)-[" in q:
+            raise RuntimeError("falkor down after DirectEdgeCreated")
+        return orig_inner_query(q, *a, **kw)
+
+    with monkeypatch.context() as mp_fail:
+        mp_fail.setattr(inner_g, "query", _failing_edge_query)
+        with pytest.raises(RuntimeError, match="falkor down after DirectEdgeCreated"):
+            sdk.link_entities("IMPL", falkor_p3, falkor_p4)
+    assert ev_log.has_cache_skipped() is True
+    with pytest.raises(ValueError, match="CLOSED"):
+        sdk._create_operator("NAND", falkor_p3, [falkor_p4])
+
+    # 5b. Local JSONL-seeded mitigation with baseline_source/baseline_alpha and
+    #     no `baseline_set` key (kills `_has_existing_baseline` independently).
+    jsonl_op_5b = sdk._create_operator("IMPL", up1, [us2])["id"]
+    jsonl_mit_5b = "jsonl-mit-5b-16390"
+    ev_log.append({
+        "type": "OperatorAdded",
+        "point": {
+            "id": jsonl_mit_5b,
+            "content": "[MITIGATION] JSONL author prior without baseline_set",
+            "pointKind": "statement",
+            "mitigation_strength": 0.625,
+            "is_operator": False,
+            "status": "live",
+            "baseline_source": "set-by-author",
+            "baseline_alpha": 4.0,
+            "baseline_beta": 2.0,
+            "operator": {"op_type": "IMPL", "inputs": [jsonl_op_5b]},
+        },
+    })
+    before_5b = len(_journal(events_path))
+    _arm()
+    remit_5b = sdk._mitigate_operator(
+        jsonl_op_5b, "Revised 5b", charge="decrease", magnitude="strong")
+    assert cache_fold_denial() is None
+    assert remit_5b["id"] == jsonl_mit_5b
+    assert remit_5b["baseline_source"] == "set-by-author"
+    recs_5b = _journal(events_path)[before_5b:]
+    rev_5b = [r for r in recs_5b if r.get("type") == "PointRevised" and r.get("id") == jsonl_mit_5b]
+    assert len(rev_5b) == 1
+    assert all(
+        k not in rev_5b[0]
+        for k in ("baseline_source", "baseline_alpha", "baseline_beta", "credibility")
+    ), rev_5b[0]
+    assert not any(
+        r.get("type") == "ConfidenceChanged" and r.get("id") == jsonl_mit_5b
+        for r in recs_5b
+    ), recs_5b
+
+    # 5c. Local JSONL-seeded mitigation with no baseline fields at all exercises
+    #     the over-cap system-default backfill arm.
+    jsonl_op_5c = sdk._create_operator("IMPL", up2, [us1])["id"]
+    jsonl_mit_5c = "jsonl-mit-5c-16390"
+    ev_log.append({
+        "type": "OperatorAdded",
+        "point": {
+            "id": jsonl_mit_5c,
+            "content": "[MITIGATION] JSONL baseline-less mitigation",
+            "pointKind": "statement",
+            "mitigation_strength": 0.625,
+            "is_operator": False,
+            "status": "live",
+            "operator": {"op_type": "IMPL", "inputs": [jsonl_op_5c]},
+        },
+    })
+    before_5c = len(_journal(events_path))
+    _arm()
+    remit_5c = sdk._mitigate_operator(
+        jsonl_op_5c, "Backfilled 5c", charge="decrease", magnitude="strong")
+    assert cache_fold_denial() is None
+    assert remit_5c["id"] == jsonl_mit_5c
+    assert remit_5c["baseline_source"] == "system-default"
+    recs_5c = _journal(events_path)[before_5c:]
+    rev_5c = [r for r in recs_5c if r.get("type") == "PointRevised" and r.get("id") == jsonl_mit_5c]
+    assert len(rev_5c) == 1
+    assert rev_5c[0].get("baseline_source") == "system-default"
+    assert any(
+        r.get("type") == "ConfidenceChanged" and r.get("id") == jsonl_mit_5c
+        for r in recs_5c
+    ), recs_5c
 

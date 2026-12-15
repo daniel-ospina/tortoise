@@ -5998,7 +5998,9 @@ def tortoise_annotate_operator(id: str, bias: float, precision: float,
     consistency: 0-1 — stability across contexts.
     directness: 0-1 — how directly source bears on target.
     """
-    return _safe(_get_org_sdk()._annotate_operator, id, bias, precision, consistency, directness)
+    return _safe(_quota_gated(_get_org_sdk()._annotate_operator, "points",
+                              truth_carried=True),
+                 id, bias, precision, consistency, directness)
 
 
 def tortoise_get_operator(id: str) -> dict:

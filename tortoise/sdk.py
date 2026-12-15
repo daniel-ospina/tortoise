@@ -14191,9 +14191,6 @@ def _published_cache_fold_denial():
     return cache_fold_denial()
 
 
-_CACHE_SKIPPED_JOURNALS: set[str] = set()
-
-
 def _has_pending_cache_fold_denial() -> bool:
     """Return True when a CacheFoldDenial is active or pending, without consuming it (#16385)."""
     try:
@@ -18086,18 +18083,22 @@ class TortoiseSDK:
         return None
 
     def _mark_cache_skipped_write(self) -> None:
-        """Remember that this SDK / journal has writes skipped from FalkorDB (#16385)."""
-        self._cache_skipped_writes = True
-        log_path = getattr(self, "_event_log_path", None)
-        if log_path:
-            _CACHE_SKIPPED_JOURNALS.add(os.path.realpath(str(log_path)))
+        """Durably mark that this journal holds writes skipped from FalkorDB (#16385)."""
+        log = self._get_event_log() if getattr(self, "_event_log_path", None) else None
+        if log is not None:
+            log.mark_cache_skipped()
+        else:
+            self._cache_skipped_writes = True
 
     def _has_unprojected_jsonl_writes(self) -> bool:
         """Return True iff local JSONL may hold writes not yet folded into FalkorDB (#16385)."""
-        if _has_pending_cache_fold_denial() or getattr(self, "_cache_skipped_writes", False):
+        if _has_pending_cache_fold_denial():
             return True
-        log_path = getattr(self, "_event_log_path", None)
-        return bool(log_path and os.path.realpath(str(log_path)) in _CACHE_SKIPPED_JOURNALS)
+        if getattr(self, "_event_log_path", None):
+            log = self._get_event_log()
+            if log is not None:
+                return log.has_cache_skipped()
+        return bool(getattr(self, "_cache_skipped_writes", False))
 
     def _iter_journal_lines(self):
         """Yield raw JSONL lines (as ``bytes``) from the configured EventLog (#16385)."""
@@ -18120,64 +18121,57 @@ class TortoiseSDK:
         """Look up *ids* missing from FalkorDB in the truth store (#16385).
 
         Consults Postgres (``record_serve.open_record`` + ``read_node``) when
-        ``TORTOISE_RECORD_DSN`` and ``self._record_tenant`` are armed (never
-        falling through to local JSONL on cut-over graphs, even on transient DB
-        errors), and otherwise scans the configured JSONL event log for missing
+        ``TORTOISE_RECORD_DSN`` and ``self._record_tenant`` are armed (fail
+        closed on DB errors — never falling through to local JSONL on cut-over
+        graphs), and otherwise scans the configured JSONL event log for missing
         IDs (embedded/local journaled deployments). Deleted nodes are excluded so
-        genuine missing-endpoint refusals remain intact. Never raises into a
-        write path — unreadable record stores simply return ``{}``.
+        genuine missing-endpoint refusals remain intact.
         """
         want = {str(i) for i in ids if isinstance(i, str) and i}
         if not want:
             return {}
         found: dict[str, tuple[str, dict]] = {}
-        # 1. Postgres record (authoritative when armed + tenant bound; never
-        #    fall through to pre-cutover JSONL even on transient outage).
+        # 1. Postgres record (authoritative + fail-closed when armed + tenant
+        #    bound; never fall through to pre-cutover JSONL).
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
-            try:
-                from . import record_serve
+            from . import record_serve
 
-                with record_serve.open_record() as conn:
-                    for nid in sorted(want):
-                        for label in labels:
-                            try:
+            with record_serve.open_record() as conn:
+                for nid in sorted(want):
+                    for label in labels:
+                        props = record_serve.read_node(
+                            conn,
+                            org_id=org_id,
+                            graph_id=graph_id,
+                            label=label,
+                            key=nid,
+                        )
+                        if props is None and label == "Source":
+                            with conn.cursor() as cur:
+                                cur.execute(
+                                    "SELECT node_key FROM public.source "
+                                    "WHERE org_id = %s AND graph_id = %s "
+                                    "AND url = %s LIMIT 1",
+                                    (org_id, graph_id, nid),
+                                )
+                                _srow = cur.fetchone()
+                            if _srow and _srow[0]:
                                 props = record_serve.read_node(
                                     conn,
                                     org_id=org_id,
                                     graph_id=graph_id,
-                                    label=label,
-                                    key=nid,
+                                    label="Source",
+                                    key=_srow[0],
                                 )
-                                if props is None and label == "Source":
-                                    with conn.cursor() as cur:
-                                        cur.execute(
-                                            "SELECT node_key FROM public.source "
-                                            "WHERE org_id = %s AND graph_id = %s "
-                                            "AND url = %s LIMIT 1",
-                                            (org_id, graph_id, nid),
-                                        )
-                                        _srow = cur.fetchone()
-                                    if _srow and _srow[0]:
-                                        props = record_serve.read_node(
-                                            conn,
-                                            org_id=org_id,
-                                            graph_id=graph_id,
-                                            label="Source",
-                                            key=_srow[0],
-                                        )
-                            except Exception:  # noqa: BLE001, RUF100
-                                props = None
-                            if isinstance(props, dict) and props:
-                                props = dict(props)
-                                props.setdefault("id", nid)
-                                if label == "Event":
-                                    props.setdefault("eventId", props["id"])
-                                found[nid] = (label, props)
-                                break
-            except Exception:  # noqa: BLE001, RUF100 — fallback read never breaks write
-                pass
+                        if isinstance(props, dict) and props:
+                            props = dict(props)
+                            props.setdefault("id", nid)
+                            if label == "Event":
+                                props.setdefault("eventId", props["id"])
+                            found[nid] = (label, props)
+                            break
             return found
         # 2. Local JSONL event log (embedded/journaled deployments)
         if not getattr(self, "_event_log_path", None):
@@ -18336,20 +18330,17 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
-            try:
-                from . import record_serve
+            from . import record_serve
 
-                with record_serve.open_record() as conn, conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT 1 FROM public.relation "
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND rel_type = %s AND src_key = %s "
-                        "AND tgt_key = %s LIMIT 1",
-                        (org_id, graph_id, edge_type, src_id, tgt_id),
-                    )
-                    return bool(cur.fetchone())
-            except Exception:  # noqa: BLE001, RUF100
-                return False
+            with record_serve.open_record() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT 1 FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type = %s AND src_key = %s "
+                    "AND tgt_key = %s LIMIT 1",
+                    (org_id, graph_id, edge_type, src_id, tgt_id),
+                )
+                return bool(cur.fetchone())
         if (not getattr(self, "_event_log_path", None)
                 or not self._has_unprojected_jsonl_writes()):
             return False
@@ -18399,35 +18390,32 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
-            try:
-                from . import record_serve
+            from . import record_serve
 
-                with record_serve.open_record() as conn:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "SELECT tgt_key FROM public.relation "
-                            "WHERE org_id = %s AND graph_id = %s "
-                            "AND rel_type = 'mitigated_by' AND src_key = %s",
-                            (org_id, graph_id, op_id),
-                        )
-                        tgt_keys = [row[0] for row in cur.fetchall() if row and row[0]]
-                    for mid in tgt_keys:
-                        props = record_serve.read_node(
-                            conn, org_id=org_id, graph_id=graph_id,
-                            label="Point", key=mid,
-                        )
-                        if props is None:
-                            continue
-                        if not is_terminal_status(
-                            props.get("status"),
-                            props.get("outdated"),
-                            is_closed=props.get("isClosed"),
-                            stage_slot=props.get("pipelineSlot"),
-                        ):
-                            return [[mid]]
-                return []
-            except Exception:  # noqa: BLE001, RUF100
-                return []
+            with record_serve.open_record() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT tgt_key FROM public.relation "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND rel_type = 'mitigated_by' AND src_key = %s",
+                        (org_id, graph_id, op_id),
+                    )
+                    tgt_keys = [row[0] for row in cur.fetchall() if row and row[0]]
+                for mid in tgt_keys:
+                    props = record_serve.read_node(
+                        conn, org_id=org_id, graph_id=graph_id,
+                        label="Point", key=mid,
+                    )
+                    if props is None:
+                        continue
+                    if not is_terminal_status(
+                        props.get("status"),
+                        props.get("outdated"),
+                        is_closed=props.get("isClosed"),
+                        stage_slot=props.get("pipelineSlot"),
+                    ):
+                        return [[mid]]
+            return []
         if (not getattr(self, "_event_log_path", None)
                 or not self._has_unprojected_jsonl_writes()):
             return []
@@ -18540,84 +18528,81 @@ class TortoiseSDK:
     ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]]:
         """Postgres truth-store read for ``_mechanism_population_in_record`` (#16385)."""
         org_id, graph_id = pg_scope
-        try:
-            import json as _json
+        import json as _json
 
-            from . import record_serve
+        from . import record_serve
 
-            rows: dict[str, tuple[str | None, str | None, dict[str, int | None]]] = {}
-            bare: list[tuple[str, str, str]] = []
-            with record_serve.open_record() as conn, conn.cursor() as cur:
-                cur.execute(
-                    "SELECT DISTINCT r_all.src_key, p.op_type, p.direction, "
-                    "p.status, p.outdated, p.props, r_all.tgt_key, r_all.idx "
-                    "FROM public.relation r_hit "
-                    "JOIN public.point p "
-                    "  ON p.org_id = r_hit.org_id "
-                    " AND p.graph_id = r_hit.graph_id "
-                    " AND p.node_key = r_hit.src_key "
-                    "JOIN public.relation r_all "
-                    "  ON r_all.org_id = p.org_id "
-                    " AND r_all.graph_id = p.graph_id "
-                    " AND r_all.src_label = 'Point' "
-                    " AND r_all.src_key = p.node_key "
-                    " AND r_all.rel_type IN ('IMPL', 'NAND') "
-                    "WHERE r_hit.org_id = %s "
-                    "  AND r_hit.graph_id = %s "
-                    "  AND r_hit.src_label = 'Point' "
-                    "  AND r_hit.rel_type IN ('IMPL', 'NAND') "
-                    "  AND r_hit.tgt_key = ANY(%s) "
-                    "  AND (p.is_operator = TRUE OR p.op_type IS NOT NULL)",
-                    (org_id, graph_id, sorted_ids),
-                )
-                for _oid, _otype, _odir, _st, _outd, _props, _qid, _idx in cur.fetchall():
-                    if isinstance(_props, dict):
-                        props_dict = _props
-                    elif isinstance(_props, str) and _props:
-                        try:
-                            _parsed = _json.loads(_props)
-                            props_dict = _parsed if isinstance(_parsed, dict) else {}
-                        except Exception:  # noqa: BLE001, RUF100
-                            props_dict = {}
-                    else:
+        rows: dict[str, tuple[str | None, str | None, dict[str, int | None]]] = {}
+        bare: list[tuple[str, str, str]] = []
+        with record_serve.open_record() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT DISTINCT r_all.src_key, p.op_type, p.direction, "
+                "p.status, p.outdated, p.props, r_all.tgt_key, r_all.idx "
+                "FROM public.relation r_hit "
+                "JOIN public.point p "
+                "  ON p.org_id = r_hit.org_id "
+                " AND p.graph_id = r_hit.graph_id "
+                " AND p.node_key = r_hit.src_key "
+                "JOIN public.relation r_all "
+                "  ON r_all.org_id = p.org_id "
+                " AND r_all.graph_id = p.graph_id "
+                " AND r_all.src_label = 'Point' "
+                " AND r_all.src_key = p.node_key "
+                " AND r_all.rel_type IN ('IMPL', 'NAND') "
+                "WHERE r_hit.org_id = %s "
+                "  AND r_hit.graph_id = %s "
+                "  AND r_hit.src_label = 'Point' "
+                "  AND r_hit.rel_type IN ('IMPL', 'NAND') "
+                "  AND r_hit.tgt_key = ANY(%s) "
+                "  AND (p.is_operator = TRUE OR p.op_type IS NOT NULL)",
+                (org_id, graph_id, sorted_ids),
+            )
+            for _oid, _otype, _odir, _st, _outd, _props, _qid, _idx in cur.fetchall():
+                if isinstance(_props, dict):
+                    props_dict = _props
+                elif isinstance(_props, str) and _props:
+                    try:
+                        _parsed = _json.loads(_props)
+                        props_dict = _parsed if isinstance(_parsed, dict) else {}
+                    except Exception:  # noqa: BLE001, RUF100
                         props_dict = {}
-                    if is_terminal_status(
-                        _st, bool(_outd),
-                        is_closed=props_dict.get("isClosed"),
-                        stage_slot=props_dict.get("pipelineSlot"),
-                    ):
-                        continue
-                    slots = rows.setdefault(_oid, (_otype, _odir, {}))[2]
-                    if _qid not in slots:
-                        slots[_qid] = _idx
-                    elif slots[_qid] is None:
-                        continue
-                    elif _idx is None or _idx < slots[_qid]:
-                        slots[_qid] = _idx
-                if len(sorted_ids) >= 2:
-                    cur.execute(
-                        "SELECT DISTINCT r.src_key, r.tgt_key, r.rel_type "
-                        "FROM public.relation r "
-                        "LEFT JOIN public.point p "
-                        "  ON r.src_label = 'Point' "
-                        " AND p.org_id = r.org_id "
-                        " AND p.graph_id = r.graph_id "
-                        " AND p.node_key = r.src_key "
-                        "WHERE r.org_id = %s "
-                        "  AND r.graph_id = %s "
-                        "  AND r.rel_type IN ('IMPL', 'NAND') "
-                        "  AND r.src_key = ANY(%s) "
-                        "  AND r.tgt_key = ANY(%s) "
-                        "  AND (p.node_key IS NULL "
-                        "       OR (p.op_type IS NULL "
-                        "           AND (p.is_operator IS NULL OR p.is_operator = FALSE)))",
-                        (org_id, graph_id, sorted_ids, sorted_ids),
-                    )
-                    for _a, _b, _t in cur.fetchall():
-                        bare.append((_a, _b, _t))
-            return _operator_slots_to_priced(rows), bare
-        except Exception:  # noqa: BLE001, RUF100
-            return {}, []
+                else:
+                    props_dict = {}
+                if is_terminal_status(
+                    _st, bool(_outd),
+                    is_closed=props_dict.get("isClosed"),
+                    stage_slot=props_dict.get("pipelineSlot"),
+                ):
+                    continue
+                slots = rows.setdefault(_oid, (_otype, _odir, {}))[2]
+                if _qid not in slots:
+                    slots[_qid] = _idx
+                elif slots[_qid] is None:
+                    continue
+                elif _idx is None or _idx < slots[_qid]:
+                    slots[_qid] = _idx
+            if len(sorted_ids) >= 2:
+                cur.execute(
+                    "SELECT DISTINCT r.src_key, r.tgt_key, r.rel_type "
+                    "FROM public.relation r "
+                    "LEFT JOIN public.point p "
+                    "  ON r.src_label = 'Point' "
+                    " AND p.org_id = r.org_id "
+                    " AND p.graph_id = r.graph_id "
+                    " AND p.node_key = r.src_key "
+                    "WHERE r.org_id = %s "
+                    "  AND r.graph_id = %s "
+                    "  AND r.rel_type IN ('IMPL', 'NAND') "
+                    "  AND r.src_key = ANY(%s) "
+                    "  AND r.tgt_key = ANY(%s) "
+                    "  AND (p.node_key IS NULL "
+                    "       OR (p.op_type IS NULL "
+                    "           AND (p.is_operator IS NULL OR p.is_operator = FALSE)))",
+                    (org_id, graph_id, sorted_ids, sorted_ids),
+                )
+                for _a, _b, _t in cur.fetchall():
+                    bare.append((_a, _b, _t))
+        return _operator_slots_to_priced(rows), bare
 
     def _mechanism_population_jsonl(
         self, ids: set[str],
@@ -18823,35 +18808,32 @@ class TortoiseSDK:
     ) -> bool:
         """Postgres truth-store bounded ``ownedBy`` reachability check (#16385)."""
         org_id, graph_id = pg_scope
-        try:
-            from . import record_serve
+        from . import record_serve
 
-            with record_serve.open_record() as conn, conn.cursor() as cur:
-                cur.execute(
-                    "WITH RECURSIVE walk(node_key, depth, path) AS ("
-                    "    SELECT r.tgt_key, 1, ARRAY[r.src_key, r.tgt_key] "
-                    "    FROM public.relation r "
-                    "    WHERE r.org_id = %s "
-                    "      AND r.graph_id = %s "
-                    "      AND r.rel_type = 'ownedBy' "
-                    "      AND r.src_key = ANY(%s) "
-                    "    UNION ALL "
-                    "    SELECT r.tgt_key, w.depth + 1, w.path || r.tgt_key "
-                    "    FROM walk w "
-                    "    JOIN public.relation r "
-                    "      ON r.org_id = %s "
-                    "     AND r.graph_id = %s "
-                    "     AND r.rel_type = 'ownedBy' "
-                    "     AND r.src_key = w.node_key "
-                    "    WHERE w.depth < %s "
-                    "      AND NOT (r.tgt_key = ANY(w.path)) "
-                    ") "
-                    "SELECT 1 FROM walk WHERE node_key = ANY(%s) LIMIT 1",
-                    (org_id, graph_id, starts, org_id, graph_id, max_hops, goals),
-                )
-                return bool(cur.fetchone())
-        except Exception:  # noqa: BLE001, RUF100
-            return False
+        with record_serve.open_record() as conn, conn.cursor() as cur:
+            cur.execute(
+                "WITH RECURSIVE walk(node_key, depth, path) AS ("
+                "    SELECT r.tgt_key, 1, ARRAY[r.src_key, r.tgt_key] "
+                "    FROM public.relation r "
+                "    WHERE r.org_id = %s "
+                "      AND r.graph_id = %s "
+                "      AND r.rel_type = 'ownedBy' "
+                "      AND r.src_key = ANY(%s) "
+                "    UNION ALL "
+                "    SELECT r.tgt_key, w.depth + 1, w.path || r.tgt_key "
+                "    FROM walk w "
+                "    JOIN public.relation r "
+                "      ON r.org_id = %s "
+                "     AND r.graph_id = %s "
+                "     AND r.rel_type = 'ownedBy' "
+                "     AND r.src_key = w.node_key "
+                "    WHERE w.depth < %s "
+                "      AND NOT (r.tgt_key = ANY(w.path)) "
+                ") "
+                "SELECT 1 FROM walk WHERE node_key = ANY(%s) LIMIT 1",
+                (org_id, graph_id, starts, org_id, graph_id, max_hops, goals),
+            )
+            return bool(cur.fetchone())
 
     def _owned_by_path_jsonl(
         self, starts: list[str], goals: set[str], *, max_hops: int,
@@ -28214,11 +28196,6 @@ class TortoiseSDK:
                 # consults the per-write memo that `one_encode_scope` binds, so
                 # a direct call here left the record derivation's encode of the
                 # SAME text paying a second model call.
-                # ⛔ THROUGH THE ONE SEAM (`derived_embedding.encode`), not a
-                # bare `encode_for_row` (#15975 review P2): only the seam
-                # consults the per-write memo that `one_encode_scope` binds, so
-                # a direct call here left the record derivation's encode of the
-                # SAME text paying a second model call.
                 props["embedding"] = (
                     derived_embedding.encode(
                         _new_content, proj.required_embedding_dim)
@@ -33723,6 +33700,7 @@ class TortoiseSDK:
 
     # ── Operators ─────────────────────────────────────────────────
 
+    @_declares_live_write_lane("create_operator")
     def _create_operator(self, op_type: str, source_id: str, target_ids: list[str],
                         label: str | None = None,
                         direction: str = "bidirectional",
@@ -34563,7 +34541,7 @@ class TortoiseSDK:
 
         from tortoise.ep import MECHANISM_REL_TYPES as _MECH_REL_TYPES
         edge_type = _MECH_REL_TYPES.get(op_type, "hasPart")
-        with _live_write_scope("create_operator"):
+        try:
             # #7405: a bare CREATE is admissible ONLY on `retryable_aborted_write`,
             # whose arms BOTH prove the statement did not land.
             self._graph_write_with_retry(
@@ -34597,6 +34575,10 @@ class TortoiseSDK:
                     ),
                     what="create_operator source promote SET",
                 )
+        except Exception:
+            if _record_committed is True:
+                self._mark_cache_skipped_write()
+            raise
         # Dreaming (#85): new edges change propagation — mark all inputs dirty.
         self._mark_dirty(inputs)
         # Epic 903-C4 (#1242): a new operator changes the factor graph —
@@ -35200,14 +35182,14 @@ class TortoiseSDK:
                     ),
                     what="mitigate_operator mitigation edges",
                 )
-            self._set_point_baseline(
-                mid, alpha, beta, source=source, _emit_journal=False)
-            if _mit_cred_label is not None:
-                self._stamp_authored_word(
-                    mid, label=_mit_cred_label, system_default=True)
-            else:
-                self._stamp_authored_word(mid, system_default=True)
-            self._mark_dirty([mid])
+                self._set_point_baseline(
+                    mid, alpha, beta, source=source, _emit_journal=False)
+                if _mit_cred_label is not None:
+                    self._stamp_authored_word(
+                        mid, label=_mit_cred_label, system_default=True)
+                else:
+                    self._stamp_authored_word(mid, system_default=True)
+                self._mark_dirty([mid])
             return self._get_point(mid)
 
     # ── Query ─────────────────────────────────────────────────────
@@ -42613,6 +42595,7 @@ class TortoiseSDK:
                    reverse=True)
         return items[:limit]
 
+    @_declares_live_write_lane("create_direct_edge")
     def _create_direct_edge(self, op_type: str, source_id: str, target_id: str, *,
                            direction: str | None = None,
                            confidence: float | None = None,
@@ -42884,7 +42867,7 @@ class TortoiseSDK:
                 source_id, target_id, op_type,
                 getattr(_cache_denial, "detail", _cache_denial))
         else:
-            with _live_write_scope("create_direct_edge"):
+            try:
                 proj.g.query(
                     f"MATCH (a:{label_src} {{id:$src}}), (b:{label_tgt} {{id:$tgt}}) "
                     f"MERGE (a)-[r:{rel_type}]->(b)",
@@ -42903,6 +42886,10 @@ class TortoiseSDK:
                         "SET s.status = 'live', s.updatedAt = $now",
                         params={"id": source_id, "now": _now_iso()},
                     )
+            except Exception:
+                if _record_committed is True:
+                    self._mark_cache_skipped_write()
+                raise
             self._mark_dirty([source_id, target_id])
             self._get_ep().invalidate_messages([source_id, target_id])
 

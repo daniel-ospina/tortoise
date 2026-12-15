@@ -4000,7 +4000,7 @@ _APPLY_FIRST_DECLARED_DOORS = {
     # node they just wrote, so the append cannot precede the write without
     # changing the door's commit contract (#9124 part 2).
     # #16385: `_create_operator` and `_create_direct_edge` inverted to
-    # record-first (`_live_write_scope`) and left this set.
+    # record-first (`@_declares_live_write_lane`) and left this set.
     "_update_entity",
     "_delete_entity",
     "_write_capture_turns",
@@ -4338,6 +4338,8 @@ _DECLARED_DOOR_NESTED_INVENTORIED = {
     "_invalidate_point": {"_mark_dirty"},
     "_retract_point": {"_mark_dirty"},
     "_supersede_point": {"_mark_dirty"},
+    "_create_operator": {"_mark_dirty"},
+    "_create_direct_edge": {"_mark_dirty"},
     # #9206 (apply-first doors, + the capture writer whose turn store is the
     # nested apply-first claim). MEASURED, not assumed: every one of these
     # reaches `_mark_dirty`, which is inventoried `_NO_JOURNAL` — so the lane
@@ -4347,8 +4349,6 @@ _DECLARED_DOOR_NESTED_INVENTORIED = {
     # inventoried rather than journaled.
     "_update_point": {"_mark_dirty"},
     "_delete_point": {"_mark_dirty"},
-    # #16385: `_create_operator` and `_create_direct_edge` moved to inline
-    # `_live_write_scope` (no whole-door decorator; `_mark_dirty` sits outside).
     # #15691: the props door now reaches `_mark_dirty` too, so a content
     # correction through `update_knowledge`/`_update_entity` marks the belief
     # network instead of leaving it believing the old content. Reviewed line:
