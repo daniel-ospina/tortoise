@@ -1498,3 +1498,37 @@ def test_project_re_run_from_home_does_not_reject_itself(tmp_path):
     second = _run_piped(j, "claude", cwd=home)
     assert second.returncode == 0, second.stdout + second.stderr
     assert (skills / "how-to-use-tortoise" / "SKILL.md").exists()
+
+
+# 12) An interrupted legacy MIGRATION must recover before the competing-location
+#     startup check fires: the migration parks the receipt (none exists on the
+#     first migration), so both roots hold skills and TARGET_OWNED reads 0.
+def test_interrupted_legacy_migration_recovers_before_competing_check(tmp_path):
+    j = _install_journey(tmp_path)
+    legacy_root = j["project"] / ".codex" / "skills"
+    for name in SKILLS:
+        d = legacy_root / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(ACTUAL_PAYLOADS[name], encoding="utf-8")
+    legacy_snapshot = _snap(legacy_root)
+    skills = j["project"] / ".agents" / "skills"
+
+    paused = _spawn_paused(j, "codex", "skill")
+    _kill_group(paused["proc"])
+    assert (skills / ".tortoise-skills.pending").exists()
+
+    # The startup would previously refuse "competing skill locations" BEFORE
+    # recover_pending ran; recovery restores the pre-migration state and the
+    # legacy original is untouched.
+    recovered = _run_piped(j, "codex", extra={"STUB_FAIL_ALL": "1"})
+    assert recovered.returncode == 1, recovered.stdout + recovered.stderr
+    assert "competing skill locations" not in recovered.stderr
+    assert _snap(legacy_root) == legacy_snapshot, "legacy original was disturbed"
+    assert not list(skills.glob("*/SKILL.md")), "migrated files were not rolled back"
+
+    ok = _run_piped(j, "codex")
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert _snap(legacy_root) == legacy_snapshot
+    for name in SKILLS:
+        assert (skills / name / "SKILL.md").exists()
+    _assert_receipt_matches(skills)
