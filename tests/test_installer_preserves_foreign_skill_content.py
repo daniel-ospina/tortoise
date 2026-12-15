@@ -511,6 +511,8 @@ def _install_journey(tmp_path: Path) -> dict:
         "  case \"$1\" in\n"
         "    -o) out=\"$2\"; shift 2 ;;\n"
         "    --max-time) shift 2 ;;\n"
+        "    --proto) shift 2 ;;\n"
+        "    --proto-redir) shift 2 ;;\n"
         "    -fsSL) shift ;;\n"
         "    *) if [ -z \"$url\" ]; then url=\"$1\"; shift; else echo \"unexpected curl arg: $1\" >&2; exit 2; fi ;;\n"
         "  esac\n"
@@ -584,6 +586,9 @@ def _base_env(j: dict, *, home: Path | None = None, cwd: Path | None = None,
               extra: dict[str, str] | None = None,
               log: Path | None = None) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_")}
+    # #16312: a host-exported HERMES_HOME would make `--harness hermes` resolve
+    # its skill root into a REAL profile instead of the disposable fake home.
+    env.pop("HERMES_HOME", None)
     env["HOME"] = str(home or j["home"])
     env["PATH"] = f"{j['bindir']}{os.pathsep}{env['PATH']}"
     env["STUB_SERVED"] = str(j["served"])
