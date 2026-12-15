@@ -1089,6 +1089,18 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/merge-primary-tag-override.md",
             "%TAG ! tag:yaml.org,2002:str\n---\nc: &c\n  confidential: true\n! <<: *c\n---\n",
         ),
+        # An anchored block-scalar header with a trailing comment, and a comment between a
+        # quoted flow key and its explicit-key colon (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-block-scalar-commented-header.md",
+            "---\nx: &a |- # c\n  confidential\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-quoted-key-comment-before-colon.md",
+            '---\n{? "confidential" # c\n: true}\n---\n',
+        ),
         # A colon without whitespace is plain-scalar text, not a mapping separator — the
         # quoted-value continuation state must not swallow the keys below it (#15936
         # review).

@@ -905,7 +905,16 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
             # the halves (`"confi\` + `\n  dential"` is `confidential`), so the escape and
             # its indentation are dropped before the key compares as itself (#15936 review).
             key = _unescape(re.sub(r"\\\r?\n[ \t]*", "", body))
-            is_guard_key = bool(re.match(r"\s*:", rest)) and _key_name(key) in GUARD_KEYS
+            # A comment may stand between the quoted key and the explicit-key colon
+            # (`{? "confidential" # c\n: true}`): skip comment lines before the colon test
+            # (#15936 review).
+            probe = rest
+            while True:
+                comment_line = re.match(r"\s*#[^\n]*(?:\n|$)", probe)
+                if not comment_line:
+                    break
+                probe = probe[comment_line.end() :]
+            is_guard_key = bool(re.match(r"\s*:", probe)) and _key_name(key) in GUARD_KEYS
             visible.append(key if is_guard_key else '""')
             last_quote_end = end
             index = end + 1
@@ -1525,7 +1534,7 @@ def _anchor_node(
     an indentless sequence (#15936 review)."""
     rest = rest.strip()
     if rest and not rest.startswith("#"):
-        if _is_block_scalar(rest):
+        if _block_scalar_header(rest):
             return ("block_scalar", rest)
         if rest[:1] in "{[":
             depth, fquote, fescaped = _flow_depth(rest)
