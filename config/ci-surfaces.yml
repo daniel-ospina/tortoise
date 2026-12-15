@@ -2465,9 +2465,10 @@ surfaces:
   # exact `api` SOURCE_PATTERN that REPLACES the `core` fallback. The MCP half it pins by
   # source is `tortoise/mcp_server.py`, a `SHARED_MODULE` whose own diff forces the FULL
   # matrix, so no `core` row is needed for it either. ⛔ This row is a MANIFEST GATE, not
-  # a convenience: an unregistered test file reds `--integrity` AND is selected by
-  # nothing, so this suite's guards would run nowhere in CI (measured on this PR's head:
-  # `❌ manifest drift: ['test_14700_capture_in_flight_typed_refusal.py']`).
+  # a convenience: before #2876 an unregistered test file redded `--integrity` AND was
+  # selected by nothing, so this suite's guards would run nowhere in CI (measured on
+  # that PR's head: `❌ manifest drift: ['test_14700_capture_in_flight_typed_refusal.py']`);
+  # read-time derivation now homes an unlisted existing file in `core`.
   - test_14700_capture_in_flight_typed_refusal.py
   # #10749: the health tail must fit INSIDE the transport wait bound. Dual-registered
   # for the same reason as #10602 directly above and #3834 before it: the publish sites
@@ -3782,9 +3783,9 @@ surfaces:
   # an EXACT `api` SOURCE_PATTERNS match, so an api-only diff would otherwise run
   # no guard for the arithmetic this file pins. The `core` row below is the
   # mechanism half (`tortoise/capture_spool.py` matches no named surface).
-  # ⛔ Both rows are required: an unregistered test file also reds the
-  # `manifest-integrity` leg (`tools/ci_selection.py --integrity`), and the tests
-  # themselves would then run on NO surface at all.
+  # ⛔ Both rows are required: an unregistered test file would only be derived
+  # into `core` at read time (#2876), so an api-only diff would never select it
+  # (the named-surface match replaces the `core` fallback).
   - test_12483_12487_spool_integrity.py
   # #14342 D1 (#14350): the drain claim + capacity-refusal guard. Same two
   # reasons as `test_12483_12487_spool_integrity.py` one block up — its CLI
@@ -3793,8 +3794,8 @@ surfaces:
   # guard for the one-drainer-per-spool protocol this file pins. The `core` row
   # below is the mechanism half (`tortoise/drain_claim.py` and
   # `tortoise/capture_spool.py` match no named surface). ⛔ Both rows are
-  # required: an unregistered test file also reds the `manifest-integrity` leg
-  # (`tools/ci_selection.py --integrity`).
+  # required: an unregistered test file would only be derived into `core` at
+  # read time (#2876), so an api-only diff would never select it.
   - test_14350_drain_convergence.py
   # #14700: the SAME dual registration, for the same reason. The refusal LABEL this
   # file pins is produced on two surfaces: the mechanism (`flush_spool`'s conflict
@@ -4766,10 +4767,10 @@ surfaces:
   # #15597 (this PR): the text-index PLACEMENT pins — the rule in all four directions, and
   # that the retirement is one-shot, drops every DECLARED label, and never fails a store
   # open. Hermetic: a recording graph stub, no DB, no docker, no network, no model call.
-  # Registered at all because an unregistered test file is a `manifest-integrity` red
-  # selected by no leg (`fast_pool()` is built from these member lists, not a glob).
+  # Registered at all so the file is DECLARED — read-time derivation (#2876) would
+  # otherwise just home it in `core`.
   - test_15597_index_placement.py
-  # #13103 (this PR): content pins — `core`, and registered at all because an unregistered file is a `manifest-integrity` red selected by no leg. ⛔ NOT `hermetic` any more (#15546): the file also carries ONE end-to-end pair on an embedded store (`TORTOISE_DB_PATH` in `tmp_path`, declared in `DELIBERATE_URI_MUTATIONS`), because the record leg's stand-down entry is written by the READ, not by either half a unit test can drive.
+  # #13103 (this PR): content pins — `core`, and registered at all so it is DECLARED (existence is derived into `core` at read time, #2876). ⛔ NOT `hermetic` any more (#15546): the file also carries ONE end-to-end pair on an embedded store (`TORTOISE_DB_PATH` in `tmp_path`, declared in `DELIBERATE_URI_MUTATIONS`), because the record leg's stand-down entry is written by the READ, not by either half a unit test can drive.
   - test_13103_fault_in.py
   - test_13220_record_label_embeddings.py
   # #13418 (PR #13473): the source/document derivation pins. Registered BESIDE its
@@ -5179,8 +5180,9 @@ surfaces:
   # needs entry) exists: without it `tools/ci_selection.py --integrity` refuses
   # the whole tree with `manifest drift:
   # ['test_11826_object_supersession_instrument.py']` — an unregistered test file
-  # is a case no shard is told to run — and the PR sits BLOCKED. Measured on
-  # #12111 at `68f2932463`, `manifest-integrity` COMPLETED FAILURE.
+  # was a case no shard was told to run — and the PR sat BLOCKED (measured on
+  # #12111 at `68f2932463`, `manifest-integrity` COMPLETED FAILURE; under #2876
+  # existence is derived into `core` at read time instead).
   - test_11826_object_supersession_instrument.py
 
   # #11855: pins the BLAST RADIUS of an unreadable belief operand — a batch
@@ -5670,8 +5672,9 @@ surfaces:
   # this file only through a `core` row. (`tortoise/sdk.py` is a SHARED_MODULES
   # path and resolves `full: true`, so the suite is already in that selection;
   # this row is what covers the record-only diffs.) Registered here because an
-  # unregistered test file is a case NO shard is told to run — the
-  # #1349/#2938/#3154/#4367 silent-drop class this block records twice above.
+  # unregistered test file was a case NO shard was told to run — the
+  # #1349/#2938/#3154/#4367 silent-drop class this block records twice above
+  # (read-time derivation now homes an unlisted existing file in `core`, #2876).
   # DB-free: the fake record door applies the `statement_timeout` it was handed
   # and blocks for it, so the read must answer from the graph inside its budget
   # with a named `scan_fallback`. No DSN, no graph, no key, no model.
@@ -6438,7 +6441,7 @@ surfaces:
   # (the `DirectEdgeCreated` fold, `_supersede_took_this_edge`) is a
   # SHARED_MODULE that forces the full matrix anyway. Its absence here was the
   # first #9553 review round's BLOCKING finding: `ci_selection.py --integrity`
-  # rglobs every `tests/test_*.py` and redded `manifest-integrity`, while
+  # then rglobbed every `tests/test_*.py` and redded `manifest-integrity`, while
   # `select()` never chose the file -- so its legs ran in NO CI leg at all.
   - test_9553_class4_structural_edge_records.py
   - test_15147_participation_predicate.py
@@ -6501,9 +6504,10 @@ surfaces:
   # `tortoise/projection/__init__.py`) is a SHARED_MODULE, and
   # `ci_selection.py --changed-files <subject>` → `"full": true` for each, so no
   # arm of its own can catch anything `core` does not. Omitting it entirely was
-  # the #12948 review's B1 finding 3: `ci_selection.py --integrity` rglobs every
-  # `tests/test_*.py` and redded `manifest-integrity` (a REQUIRED job), because
-  # an unclassified file runs in NO leg at all.
+  # the #12948 review's B1 finding 3: an unregistered test file ran in NO leg at
+  # all (before #2876, existence was declared and `--integrity` redded the
+  # REQUIRED `manifest-integrity` job; read-time derivation now lands unlisted
+  # files in `core`).
   - test_11609_sources_containers.py
   # #15761 Slice 1: `tortoise_ingest_knowledge` / `sdk.ingest_knowledge` (row 16)
   - test_15761_ingest_knowledge.py
@@ -8562,8 +8566,8 @@ surfaces:
   # silently — indistinguishable from a legitimate full selection, and it was
   # quoted as "this docs-only diff selects everything" in a live PR. The pin is
   # the stderr diagnostic that now says which unknown path caused it. Registered
-  # in `core` beside the tool's own suite so it is CLASSIFIED at all (integrity
-  # refuses an unregistered test file) and runs whenever a `core`-tier selection
+  # in `core` beside the tool's own suite so it is DECLARED at all (existence is
+  # derived into `core` at read time, #2876) and runs whenever a `core`-tier selection
   # is taken. `tools/ci_selection.py` is a `TOOL_CARVEOUTS` entry that no
   # `SOURCE_PATTERNS` row matches, so a selector edit lands in the unknown-path
   # fail-closed branch -> FULL matrix, where this pin runs too.
@@ -8576,8 +8580,8 @@ surfaces:
   # tool the shape a shell actually produces (space-joined), compares it to the
   # newline form, and holds the discriminator a naive `split()` loses: a path
   # containing a space or a comma stays ONE entry. Registered in `core` beside the
-  # tool's own suite so it is CLASSIFIED at all (integrity refuses an unregistered
-  # test file); a `tools/ci_selection.py`-only diff still lands in the
+  # tool's own suite so it is DECLARED at all (existence is derived into `core`
+  # at read time, #2876); a `tools/ci_selection.py`-only diff still lands in the
   # unknown-path fail-closed branch -> FULL matrix, where this pin runs too.
   - test_ci_selection_space_separated_10409.py
   # #10130: the LOCAL affected-subset run (`tools/run_affected.sh`) — the wrapper
@@ -9828,7 +9832,7 @@ surfaces:
   - test_open_kinds.py
   - test_operator_annotator_rebuild.py   # #3689 journaled OperatorAnnotated + PointRevised annotator dims survive rebuild_all
   # #7551: the operator-label declared vocabulary. Registered under `core` so it
-  # is CLASSIFIED at all (manifest-integrity refuses an unregistered test file)
+  # is DECLARED at all (existence is derived into `core` at read time, #2876)
   # AND selected on the regression vector it exists for: `tortoise/sdk.py`,
   # `tortoise/pack_registry.py` and `tortoise/enforcement.py` each select `core`
   # (verified with `tools/ci_selection.py --changed-files <path>`), and without
@@ -10569,9 +10573,9 @@ surfaces:
   - test_stop_writes.py
   - test_structural_leg_r4.py
   # #10132: the static import-closure derivation and its validation harness. `core`
-  # is what CLASSIFIES the file at all (`--integrity` rglobs `tests/**/test_*.py`
-  # with no wildcard, so an unregistered file reds the required
-  # `manifest-integrity` check) — the placement argument stops there, on purpose.
+  # is what DECLARES the file at all (`--integrity` grades the declared surface
+  # blocks; an unregistered existing file is derived into `core` at read time,
+  # #2876) — the placement argument stops there, on purpose.
   # It opens no store (static analysis: `ast` + junit XML), but it is NOT free of
   # surface dependencies, and saying so would HIDE the follow-up this registration
   # is meant to lead to: its only in-repo import at module scope is
@@ -11302,9 +11306,9 @@ surfaces:
   # #9639: the x86_64 runner installer (`tools/install-ci-runner-x64.sh`) — its label invariant
   # (never claim `self-hosted-arm64` or any `ubuntu-<version>` pin, and follow the gate's fallback
   # state rather than assuming it), its headroom guards, and its 1/2/3 exit contract are all
-  # exercised by RUNNING it. Registered in `core` so the file is CLASSIFIED at all (integrity
-  # rglobs `tests/test_*.py` and has no wildcard: a file in no surface reds `manifest-integrity`,
-  # a required check), and ALSO in `carve_out:` — it drives the script as a subprocess in a
+  # exercised by RUNNING it. Registered in `core` so the file is DECLARED at all (existence is
+  # derived into `core` at read time, #2876), and ALSO in `carve_out:` — it drives the script
+  # as a subprocess in a
   # hermetic env (temp base dir, stub `gh`, no network) and imports nothing from the package, so
   # the URI-unset leg is its natural home. No `durations` row is needed: `fast_pool()` drops every
   # carve-out member, so registration here cannot move the durations coverage ratio.
@@ -11316,7 +11320,8 @@ surfaces:
   # present passes, absent fails NAMING the tool, an unpinned archive is refused — and
   # asserts every job known to need `gh` runs the contract step FIRST. Hermetic: a stub
   # binary and a locally built tarball, no network, no URI, nothing imported from the
-  # package. `core` is what classifies the file at all (integrity rglobs `tests/test_*.py`).
+  # package. `core` is what declares the file at all (unregistered files are derived into
+  # `core` at read time, #2876).
   - test_runner_tool_contract.py
   # #15267 A: THE FORK-PR POOL GUARD. Every job that names the self-hosted pool AND is reachable
   # from `pull_request` must SKIP a fork's own code (the repo is public), and the guard's
@@ -11332,7 +11337,7 @@ surfaces:
   # — a non-guard-passing namespace, so on a docker lane the redirect would
   # flip those constructions onto the shared `tortoise_test_matrix` instance
   # (#5084 cross-lane pollution class). Registered here so the file is
-  # CLASSIFIED (integrity rglobs `tests/test_*.py` with no wildcard) and ALSO
+  # DECLARED (existence is derived into `core` at read time, #2876) and ALSO
   # in `carve_out:` — the URI-unset carve-out job is its natural home. No
   # `durations` row: `fast_pool()` drops every carve-out member. The extractor
   # itself is kept in change-selection via `CORE_ALSO` (tools/ci_selection.py)
@@ -12989,7 +12994,7 @@ surfaces:
   # (the `DirectEdgeCreated` fold, `_supersede_took_this_edge`) is a
   # SHARED_MODULE that forces the full matrix anyway. Its absence here was the
   # first #9553 review round's BLOCKING finding: `ci_selection.py --integrity`
-  # rglobs every `tests/test_*.py` and redded `manifest-integrity`, while
+  # then rglobbed every `tests/test_*.py` and redded `manifest-integrity`, while
   # `select()` never chose the file -- so its legs ran in NO CI leg at all.
   - test_9553_class4_structural_edge_records.py
   - test_15147_participation_predicate.py
@@ -13115,9 +13120,10 @@ surfaces:
   # without refusing the write (#1934's warn-not-block ruling). `sdk` owns it
   # because the door is `tortoise/sdk.py`, exactly as it owns the two #7852
   # siblings above.
-  # ⛔ The surface arm is for CLASSIFICATION (manifest-integrity refuses a test
-  # file no surface claims — and a file registered ONLY in `carve_out`
-  # classifies as None), NOT for selection: the file is a carve-out member, and
+  # ⛔ The surface arm is for CLASSIFICATION (existence is derived into `core`
+  # at read time, #2876; a file registered ONLY in `carve_out` is in no surface
+  # and classifies as None on the declared manifest), NOT for selection: the
+  # file is a carve-out member, and
   # the carve-out leg is diff-GATED (`carve_out_run`) but never diff-SIZED
   # (python-ci.yml), so it runs on every gated diff regardless of which surface
   # the diff selects. Measured: `select()` for `tortoise/pack_registry.py` (which

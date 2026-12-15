@@ -3649,8 +3649,9 @@ def _is_the_repo_manifest(manifest_path: Path) -> bool:
     """True when `manifest_path` IS this repo's `config/ci-surfaces.yml`.
 
     The `--integrity` composition is repo-scoped, so it is only defined for
-    this repo's own manifest (a synthetic fixture would read every real test
-    file as unclassified). Guarding on the identity of the path — not on a
+    this repo's own manifest (a synthetic fixture would have the real repo's
+    test files derived into its `core` row). Guarding on the identity of the
+    path — not on a
     caller-supplied flag — means the full gate cannot be forgotten by a future
     refresh caller: the production target always gets it.
     """

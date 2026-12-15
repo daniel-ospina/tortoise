@@ -363,7 +363,7 @@ SHARED_MODULES = (
     # without this entry a helper-only change selected `core` only, and a break
     # it induced in a sdk/api test would never run on the PR that made it (the
     # #1349/#3332/#3910 under-selection class). Note `--integrity` cannot see
-    # this gap: it rglobs `test_*.py` only.
+    # this gap: existence derivation covers `test_*.py` only.
     "tests/_node_ids.py",
     # this PR (#1436 / #5084 remainder): the in-process live-skip gate
     # (`tests/_live_gate.py`) is imported at conftest MODULE level and is applied

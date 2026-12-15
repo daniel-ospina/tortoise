@@ -2014,9 +2014,10 @@ def test_a_next_work_only_change_selects_core_so_this_guard_actually_runs() -> N
     derives candidates from `tortoise/**/*.py` stems only, so it cannot see a
     `tools/` guard — hence the pin lives here, where the entry does.
 
-    Registration in `config/ci-surfaces.yml` is the OTHER half and is pinned by
-    `ci_selection.py --integrity` (a `tests/`-unregistered file reds it); this
-    test pins the selection half, which integrity does not read.
+    Registration in `config/ci-surfaces.yml` is the OTHER half; since #1431/#2876
+    test-file existence is derived into `core` at read time, so `--integrity`
+    no longer reds on an unregistered file. This test pins the selection half,
+    which integrity does not read.
     """
     from tools import ci_selection as cs
 

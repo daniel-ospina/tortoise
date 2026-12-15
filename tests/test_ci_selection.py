@@ -26803,7 +26803,7 @@ def test_gh_read_cache_guard_is_REGISTERED_so_the_required_gate_can_see_it():
     # (measured at 695c2277f: `manifest drift: ['test_gh_read_cache.py']`) AND no
     # leg selected the suite — the two harms have one root and one fix.
     # Inspect the DECLARED manifest (`derive=False`): read-time derivation would
-    # put the existed file back into `core` and keep this pin green even if the
+    # put the existing file back into `core` and keep this pin green even if the
     # row were deleted (#2876 review F1).
     m = load_manifest(derive=False)
     assert "test_gh_read_cache.py" in m["surfaces"]["core"], (

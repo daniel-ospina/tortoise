@@ -868,12 +868,12 @@ class TestThisGuardSuiteIsActuallySelected:
     axis (#4122 review).
 
     `tools/ci_selection.py::integrity()` — the required `manifest-integrity` job —
-    rglobs `tests/**/test_*.py` and reds on every file `classify_test_file()`
-    cannot place in a surface; `select()` then builds EVERY leg FROM the manifest,
-    so the same omission also means the file runs nowhere. This pins the three
-    rows that make it both classified and selected, here in the file they
-    protect, so a later manifest edit that drops one reds at the guard it would
-    have disarmed — not only in a gate a lane can mistake for bookkeeping.
+    grades the declared surface blocks; test-file existence is derived into
+    `core` at read time (#1431 ruling / #2876), so a dropped surface row here
+    would NOT red it. This pins the three rows on the RAW manifest instead, here
+    in the file they protect, so a later manifest edit that drops one reds at the
+    guard it would have disarmed — not only in a gate a lane can mistake for
+    bookkeeping.
     """
 
     MANIFEST = Path(__file__).resolve().parents[1] / "config" / "ci-surfaces.yml"
@@ -891,8 +891,9 @@ class TestThisGuardSuiteIsActuallySelected:
 
         surface = classify_test_file(self.THIS, self._manifest())
         assert surface is not None, (
-            f"{self.THIS} is registered in NO CI surface — `--integrity` reds the "
-            f"required `manifest-integrity` job and no leg ever selects this file"
+            f"{self.THIS} is registered in NO CI surface — its row is missing "
+            f"from the declared manifest (read-time derivation would mask it "
+            f"by homing the file in `core`)"
         )
         # `tortoise/tool_registry.py` is a SHARED_MODULE that expands to the full
         # matrix, so any surface runs these pins on the diff that matters; `core`
