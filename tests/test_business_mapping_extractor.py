@@ -1,0 +1,361 @@
+"""The evaluation must distinguish a correct mapping from a plausible wrong edge."""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+RUNNER = Path(__file__).resolve().parents[1] / "evals/business-mapping/run_extractor.py"
+
+
+def test_business_mapping_scores_only_grounded_outputs():
+    runner = runpy.run_path(str(RUNNER))
+    data = [
+        {
+            "id": "R-1",
+            "text": "Priya manages the account.",
+            "from": "Priya",
+            "to": "the account",
+            "want": "managedBy",
+            "dir": "reversed",
+        }
+    ]
+    cases = [dict(data[0], id=f"R-{i}") for i in range(4)]
+    cases += [
+        {"id": "E-1", "text": "Priya joined.", "target": "Priya", "want": "person"},
+        {"id": "E-2", "text": "She left.", "target": "She", "want": "none"},
+    ]
+    cases.extend(
+        [
+            dict(
+                cases[0],
+                id="R-4",
+                dir="as_written",
+                **{"from": "account", "to": "Priya"},
+                text="The account is managed by Priya.",
+            ),
+            dict(cases[0], id="R-5"),
+            dict(cases[4], id="E-3"),
+            dict(cases[4], id="E-4"),
+            dict(cases[5], id="E-5"),
+        ]
+    )
+    correct = {"src": "account", "dst": "Priya", "predicate": "managedBy"}
+    outputs = iter(
+        [
+            {"payload": {}, "relations": [correct]},
+            {"payload": {}, "relations": [dict(correct, src="Priya", dst="account")]},
+            {"payload": {}, "relations": [dict(correct, predicate="related")]},
+            {"payload": {}, "relations": [dict(correct, dst="Sam")]},
+            {"payload": {"entities": [{"name": "Priya", "kind": "core:naturalPerson"}]}},
+            {"payload": None, "errors": ["provider error"]},
+            {"payload": {}, "relations": [correct]},
+            {"payload": {}, "relations": [dict(correct, dst="")]},
+            {"payload": {"entities": [{"name": "Sam", "kind": "core:naturalPerson"}]}},
+            {"payload": {"entities": [{"name": "Priya", "kind": "core:team"}]}},
+            {"payload": {"entities": []}},
+        ]
+    )
+    inputs = []
+
+    def extract(text):
+        inputs.append(text)
+        return next(outputs)
+
+    results = [runner["evaluate"](case, extract) for case in cases]
+    assert inputs == [case["text"] for case in cases]
+    assert [r["verdict"] for r in results] == [
+        "hit",
+        "miss",
+        "miss",
+        "miss",
+        "hit",
+        "error",
+        "hit",
+        "miss",
+        "miss",
+        "miss",
+        "hit",
+    ]
+
+
+def test_entity_credit_requires_the_named_span_and_respects_explicit_namespaces():
+    evaluate = runpy.run_path(str(RUNNER))["evaluate"]
+
+    def score(target, want, *mentions):
+        text = f"{target} and Violet were mentioned."
+        case = {"id": "E-1", "text": text, "target": target, "want": want}
+        entities = [{"name": name, "kind": kind} for name, kind in mentions]
+        return evaluate(case, lambda _: {"payload": {"entities": entities}})["verdict"]
+
+    for span, label, kind, namespace, wrong in [
+        ("Orchid", "product", "product", "product-strategy", "core"),
+        ("Lea", "person", "naturalPerson", "core", "dev"),
+        ("Juniper", "holding", "investment", "venture", "portfolio"),
+        ("The income mandate", "mandate", "mandate", "portfolio", "investment-portfolio-manager"),
+        ("April outage", "incident", "incident", "dev", "core"),
+    ]:
+        qualified = f"{namespace}:{kind}"
+        conflict = (span, f"{wrong}:{kind}")
+        other = ("Violet", qualified)
+        assert score(span, label, (span, kind)) == "hit"
+        assert score(span, label, (span, qualified)) == "hit"
+        assert score(span, label, other) == "miss"
+        assert score(span, label, conflict) == "miss"
+        assert score(span, label, conflict, other) == "miss"
+        assert score(span, label, other, (span, qualified)) == "hit"
+
+
+def test_operator_evidence_requires_exact_claims_at_the_referenced_endpoints():
+    evaluate = runpy.run_path(str(RUNNER))["evaluate"]
+
+    def score(case, points, *operators, errors=()):
+        payload = {"points": points, "operators": list(operators)}
+        row = evaluate(case, lambda _: {"payload": payload, "errors": list(errors)})
+        return row["verdict"], set(row["observed"])
+
+    roles = {
+        "id": "C-04",
+        "a": "Sam is head of sales and works full time.",
+        "b": "Sam is head of engineering and works full time.",
+        "want": "conflict",
+    }
+    currencies = {
+        "id": "C-20",
+        "a": "The FY26 platform budget is 500,000 GBP.",
+        "b": "Private equity carries 300,000 EUR of the FY26 platform budget.",
+        "want": "nothing",
+    }
+    nand = {"op_type": "NAND", "src": "p2", "dst": "p7", "direction": "unidirectional"}
+    for case, excerpt, detected, absent in [
+        (roles, "head of sales", "hit", "miss"),
+        (currencies, "500,000 GBP", "miss", "unscored"),
+    ]:
+        points = [
+            {"id": "p7", "quote": excerpt, "content": case["a"].upper()},
+            {"id": "p2", "quote": case["b"], "content": "A second claim."},
+            {"id": "p9", "quote": excerpt, "content": excerpt},
+        ]
+        assert score(case, points, nand) == (detected, {"conflict"})
+        assert score(case, points, dict(nand, dst="p9")) == (absent, set())
+        assert score(case, points) == (absent, set())
+        assert score(case, points, nand, errors=["provider error"]) == ("error", set())
+
+    argument = {
+        "id": "W-06",
+        "premise": "The Atlas programme returns three times the capital.",
+        "conclusion": "So we should fund the Atlas programme.",
+        "attacker": "I care more about never missing payroll than about the multiple.",
+        "want": "undercut",
+    }
+    # The exact quote identifies the conclusion even when the content names the premise.
+    points = [
+        {"id": "p7", "quote": argument["premise"], "content": "Atlas offers a 3x return."},
+        {"id": "p2", "quote": argument["conclusion"].upper(), "content": argument["premise"]},
+        {"id": "p3", "quote": "never missing payroll", "content": argument["attacker"]},
+        {"id": "p9", "content": "never missing payroll"},
+    ]
+    inference = {"op_type": "IMPL", "src": "p7", "dst": "p2"}
+    reverse = dict(inference, src="p2", dst="p7")
+    attack = {
+        "op_type": "MITIGATES",
+        "src": "p3",
+        "dst": "p2",
+        "target": inference,
+        "strength": 0.3,
+    }
+    assert score(argument, points, inference, attack) == ("hit", {"undercut"})
+    assert score(argument, points, inference, dict(attack, src="p9")) == ("miss", set())
+    misdirected = dict(attack, target=reverse)
+    assert score(argument, points, inference, reverse, misdirected) == ("miss", set())
+    assert score(argument, points, dict(nand, src="p3")) == ("miss", {"undermine"})
+    assert score(argument, points, dict(nand, src="p3", dst="p2")) == ("miss", {"rebut"})
+
+
+def _prepare_cli_suite(tmp_path):
+    """Copy the runner beside a small independent four-file fixture suite."""
+    script = shutil.copyfile(RUNNER, tmp_path / RUNNER.name)
+    pair = {"from": "Lea", "to": "Pine"}
+    fixtures = {
+        "01-entities.json": [
+            {"id": "E-1", "text": "Lea left.", "target": "Lea", "want": "person"},
+        ],
+        "02-relations.json": [
+            dict(pair, id="R-1", text="Lea manages Pine.", want="managedBy", dir="reversed"),
+            dict(pair, id="R-2", text="Lea and Pine are listed.", want="none", dir="na"),
+        ],
+        "03-constraints.json": [
+            {"id": "C-1", "a": "Pine is open.", "b": "Pine is shut.", "want": "conflict"},
+        ],
+        "04-weakening.json": [
+            {
+                "id": "W-1",
+                "premise": "It is late.",
+                "conclusion": "We should leave.",
+                "attacker": "It is warm.",
+                "want": "none",
+            },
+        ],
+    }
+    for filename, items in fixtures.items():
+        (tmp_path / filename).write_text(json.dumps({"items": items}))
+    return script
+
+
+def test_live_cli_isolates_inputs_and_records_admission_demotions(tmp_path):
+    script = _prepare_cli_suite(tmp_path)
+    out = tmp_path / "live"
+    calls_file = tmp_path / "calls.json"
+    invoke = (
+        "import json, runpy, sys, threading\n"
+        "from pathlib import Path\n"
+        "from tortoise import extractor_v2, model_adapters, pack_registry\n"
+        "calls = []\n"
+        "lock = threading.Lock()\n"
+        "demoted = [{'kind': 'entity', 'name': 'ghost', 'reason': 'ungrounded_entity'}]\n"
+        "def fake_build(*args, **kwargs):\n"
+        "    return {'args': args, 'kwargs': kwargs}\n"
+        "def fake_extract(model, messages, **kwargs):\n"
+        "    with lock:\n"
+        "        calls.append({'model': model, 'messages': messages, 'kwargs': kwargs})\n"
+        "    text = messages[0]['content']\n"
+        "    payload = {'entities': [{'name': 'Lea', 'kind': 'core:naturalPerson'}]} if text == 'Lea left.' else {}\n"
+        "    return {\n"
+        "        'payload': payload,\n"
+        "        'relations': [{'src': 'Pine', 'dst': 'Lea', 'predicate': 'managedBy'}] if text == 'Lea manages Pine.' else [],\n"
+        "        'errors': [],\n"
+        "        'warnings': [],\n"
+        "        'stats': {'llm': {'cost_usd': 0.03}},\n"
+        "        'admission': {'demoted': demoted, 'stats': {'demoted': 1}},\n"
+        "    }\n"
+        "model_adapters.build_extractor_model = fake_build\n"
+        "extractor_v2.extract_session_v2 = fake_extract\n"
+        "pack_registry.declared_relation_predicates = lambda: frozenset(['managedBy'])\n"
+        "sys.argv = sys.argv[1:]\n"
+        "try:\n"
+        "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        "finally:\n"
+        "    Path(sys.argv[sys.argv.index('--out') + 1]).parent.joinpath('calls.json').write_text(json.dumps(calls))\n"
+    )
+    live = subprocess.run(
+        [sys.executable, "-c", invoke, str(script), "--out", str(out), "--workers", "2"],
+        cwd=RUNNER.parents[2],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert live.returncode == 0, live.stdout + "\n" + live.stderr
+    calls = json.loads(calls_file.read_text())
+    expected_inputs = {
+        "Lea left.",
+        "Lea manages Pine.",
+        "Lea and Pine are listed.",
+        "Pine is open.\nPine is shut.",
+        "It is late.\nWe should leave.\nIt is warm.",
+    }
+    assert {c["messages"][0]["content"] for c in calls} == expected_inputs
+    assert all(
+        c["messages"] == [{"role": "user", "content": c["messages"][0]["content"]}]
+        and c["kwargs"] == {"extract_mode": "document"}
+        and c["model"] == {"args": [], "kwargs": {"max_tokens": None}}
+        for c in calls
+    )
+    saved_e1 = json.loads((out / "E-1.json").read_text())
+    assert saved_e1["result"]["demoted"] == [
+        {"kind": "entity", "name": "ghost", "reason": "ungrounded_entity"}
+    ]
+    replay = subprocess.run(
+        [sys.executable, str(script), "--out", str(out), "--replay"],
+        cwd=RUNNER.parents[2],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert replay.returncode == 0, replay.stdout + "\n" + replay.stderr
+    assert "USD 0.15" in replay.stdout
+    assert "E-1 hit" in replay.stdout and "R-1 hit" in replay.stdout
+
+
+def test_replay_keeps_scores_and_cost_with_an_unreadable_registry(tmp_path):
+    # The CLI reads fixtures beside the script. Give it a small, independent suite.
+    script = _prepare_cli_suite(tmp_path)
+    out = tmp_path / "saved"
+    out.mkdir()
+
+    def save(case_id, text, cost, **result):
+        result["stats"] = {"llm": {"cost_usd": cost}}
+        receipt = {"id": case_id, "input": text, "result": result}
+        (out / f"{case_id}.json").write_text(json.dumps(receipt))
+
+    save("E-1", "Lea left.", 0.01, payload={"entities": [{"name": "Lea", "kind": "naturalPerson"}]})
+    edge = {"src": "Pine", "dst": "Lea", "predicate": "managedBy"}
+    save("R-1", "Lea manages Pine.", 0.02, payload={}, relations=[edge])
+    save("R-2", "Lea and Pine are listed.", 0.03, payload={})
+    save("C-1", "Pine is open.\nPine is shut.", 0.04, payload={})
+    save("W-1", "It is late.\nWe should leave.\nIt is warm.", 0.05, payload={})
+
+    # Control the registry in a child interpreter so Python handles CLI exits and stderr.
+    invoke = (
+        "import json, runpy, sys\n"
+        "from tortoise import pack_registry\n"
+        "names = json.load(sys.stdin)\n"
+        "predicates = None if names is None else frozenset(names)\n"
+        "pack_registry.declared_relation_predicates = lambda: predicates\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+
+    def replay(predicates):
+        result = subprocess.run(
+            [sys.executable, "-c", invoke, str(script), "--out", str(out), "--replay"],
+            cwd=RUNNER.parents[2],
+            input=json.dumps(predicates),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        report = result.stdout + "\n" + result.stderr
+        assert sorted(re.findall(r"(?m)^([ECRW]-\S+)\s+(\w+)", report)) == [
+            ("C-1", "miss"),
+            ("E-1", "hit"),
+            ("R-1", "hit"),
+            ("R-2", "hit"),
+            ("W-1", "unscored"),
+        ], report
+        # Each group reports both its full size and its positive hit fraction.
+        totals = re.findall(r"(?m)^([ECRW])\s+(\d+)\b.*?(\d+)\s*/\s*(\d+)\b", report)
+        assert sorted(totals) == [
+            ("C", "1", "0", "1"),
+            ("E", "1", "1", "1"),
+            ("R", "2", "1", "1"),
+            ("W", "1", "0", "0"),
+        ]
+        assert [float(cost) for cost in re.findall(r"\bUSD\s+([\d.]+)", report)] == [0.15]
+        # Read the missing-predicate counts separately from any availability warning.
+        summaries = re.findall(
+            r"(?im)^[^\n{]*\b(?:outside|missing|undeclared|gaps?)\b[^\n{]*\s*(\{[^}\n]*\})",
+            report,
+        )
+        gaps = [ast.literal_eval(counts) for counts in summaries]
+        incomplete = any(
+            "registry" in line.lower()
+            and re.search(r"\b(unreadable|unavailable|incomplete|unknown)\b", line, re.I)
+            for line in report.splitlines()
+        )
+        return result.returncode, gaps, incomplete
+
+    assert replay(["managedBy"]) == (0, [{}], False)
+    assert replay([]) == (0, [{"managedBy": 1}], False)
+    status, gaps, incomplete = replay(None)
+    assert status > 0
+    assert incomplete
+    assert not gaps
