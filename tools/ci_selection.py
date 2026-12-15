@@ -1616,7 +1616,13 @@ SOURCE_PATTERNS = {
             # `--changed-files tools/graph_topology_census.py`. The suite is registered
             # on `api` AND `core` (its subject is one resolver six readers share), so
             # this entry is what makes the census half of it bite.
-            "tools/graph_topology_census.py"),
+            "tools/graph_topology_census.py",
+            # #16339: the shared child import-root filter consumed by the capture
+            # disclosure and shutdown tests. Without this exact entry a helper-only
+            # PR falls through to `core` and skips the API-registered disclosure
+            # test; the shutdown file stays URI-requiring on ordinary PRs under
+            # the existing selection rule.
+            "tests/_child_imports.py"),
     # eval (#1349): the probe, LongMemEval/mini-BEIR harnesses, threshold
     # tools, benchmark infra, and the backfill script all produce gate
     # evidence — their tests live in the eval surface (config/ci-surfaces.yml).
