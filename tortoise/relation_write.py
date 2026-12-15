@@ -166,9 +166,11 @@ ACCOUNTING
 ----------
 ``written + dropped + folded`` reconciles with the stated population, on EVERY
 arm — including the four where it did not (#11548 round 3 P2 + review F3) — with
-ONE disclosed exception, named in the last bullet and repeated here so the
+TWO disclosed exceptions, named in the last two bullets and repeated here so the
 headline cannot be read as unqualified: two statements that the ORIENTATION leg
-folds into one edge report ``written=1`` for a stated population of ``2``.
+(``#14304``) or an effective-spelling dedup (a containment re-predication beside
+the same declared spelling) folds into one edge report ``written=1`` for a
+stated population of ``2``.
 
 * a refused edge that carried a fold reports one drop per LOST MEANING (never a
   bare "1 drop" for two statements);
@@ -205,6 +207,16 @@ folds into one edge report ``written=1`` for a stated population of ``2``.
   nowhere in the receipt. Nothing is mis-written — the graph result is identical
   — but a reader auditing "was every correction declared?" must read this
   sentence, not the count.
+* ⚠️ THE EFFECTIVE-SPELLING DEDUP IS THE SECOND SUCH CASE, and is
+  ORDER-DEPENDENT the same way: two statements that resolve to the SAME
+  effective spelling — a containment re-predicated to the pack's declared
+  containment (``contains`` → ``partOfSprint``) beside a statement already
+  spelled ``partOfSprint`` — plan ONE edge. The kept edge carries the effective
+  ``label``; in the order where the second statement's verb equals that label
+  ``_fold_onto`` records NO fold (``written=1, dropped=0, folded=0`` for a
+  population of ``2``), and in the other order the second verb is recorded as a
+  fold of the declared spelling. The graph result is identical in both orders;
+  only this receipt's accounting differs.
 
 RESIDUALS THIS LEG DOES NOT CLOSE (measured, not assumed)
 ---------------------------------------------------------

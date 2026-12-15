@@ -1255,6 +1255,21 @@ class TestCoMentionIsNotContainment:
         }
         found = dispatch_connections(stated)
         assert _edges(found) == {("Harbor", "Quickstart")}, found["relations"]
+        # The ontology's own predicate spellings tokenise to `partof` / `haspart`
+        # (not `part` / `hasp`), and each is containment evidence on its own.
+        for cue_word in ("partof", "haspart"):
+            spelled = {
+                **co_mention,
+                "points": [
+                    {"content": "Harbor is the catalog product.",
+                     "about_entities": ["Harbor"]},
+                    {"content": f"Quickstart is {cue_word} the offering.",
+                     "about_entities": ["Quickstart"]},
+                ],
+            }
+            out_spelled = dispatch_connections(spelled)
+            assert _edges(out_spelled) == {("Harbor", "Quickstart")}, (
+                cue_word, out_spelled["relations"])
 
     def test_reversed_containment_spellings_collapse_to_one_edge(self) -> None:
         from tortoise.relation_write import plan_relation_edges
