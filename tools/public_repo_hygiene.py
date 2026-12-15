@@ -574,7 +574,7 @@ _FLOW_SCALAR_START = re.compile(r"(?:^|[{,\[]|:)\s*(?:(?:[?&!]\S*)\s*)*$")
 #: (opening/closing delimiters and an explicit-key `?`) — not only after whitespace.
 #: A CLOSED quoted scalar is handled by the quote state, so a quote character in a
 #: plain scalar (`{a"#b, ...}`) is NOT a comment boundary.
-_FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?")
+_FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?:")
 
 
 def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int, str, bool]:
@@ -1110,25 +1110,31 @@ def _merge_alias_into(
         # An anchor whose node this parser cannot see is an UNKNOWN, not "nothing merged".
         fields.unreadable_flow = True
         return
-    lines = _merge_block_as_mapping(lines)
-    # A sequence ITEM may be a bare alias (`outer: &d` / `- *c` / `<<: *d`): blanking the
-    # item indicator leaves `*c`, which the line reader ignores — resolve it (#15936 review).
-    # `_scalar` strips a trailing `# comment`, so `- *c # note` still resolves as an alias.
-    aliased = [
-        _scalar(ln.strip()) for ln in lines if re.match(r"^\*[^\s:]+(?:\s*#.*)?$", ln.strip())
-    ]
-    for item in aliased:
-        _merge_alias_into(fields, block, item[1:].strip(), depth + 1, memo, root, before)
-    lines = [ln for ln in lines if not re.match(r"^\*[^\s:]+(?:\s*#.*)?$", ln.strip())]
-    if not lines:
+    groups = _merge_block_groups(lines)
+    if groups is None:
+        sub = _cached_frontmatter("---\n" + "\n".join(lines) + "\n---\n", depth + 1, memo, root)
+        _apply_merged_fields(fields, sub)
         return
-    sub = _cached_frontmatter("---\n" + "\n".join(lines) + "\n---\n", depth + 1, memo, root)
-    _apply_merged_fields(fields, sub)
+    # YAML merges a sequence's items in ORDER and an EARLIER item overrides a later one
+    # (yaml.org/type/merge.html): apply the item groups in REVERSE so the earlier item is
+    # applied last and wins, with ALIAS items (`- *c`) and MAPPING items interleaved in
+    # their original order (#15936 review).
+    for group in reversed(groups):
+        first = group[0].strip() if group else ""
+        if len(group) == 1 and re.match(r"^\*[^\s:]+(?:\s*#.*)?$", first):
+            _merge_alias_into(
+                fields, block, _scalar(first)[1:].strip(), depth + 1, memo, root, before
+            )
+        else:
+            _apply_merged_fields(
+                fields,
+                _cached_frontmatter("---\n" + "\n".join(group) + "\n---\n", depth + 1, memo, root),
+            )
 
 
-def _merge_block_as_mapping(lines: Sequence[str]) -> list[str]:
-    """A merged anchor's node as mapping lines: a block SEQUENCE has each item indicator
-    blanked so the item's keys land at the same column as the dash's content.
+def _merge_block_groups(lines: Sequence[str]) -> list[list[str]] | None:
+    """A merged anchor's block SEQUENCE as item groups, each item indicator blanked so its
+    keys land at the column the dash's content had — None when the block is a mapping.
 
     YAML merges EVERY mapping node in a sequence value (`<<: *seq` where the anchor is a
     block sequence), so the items' keys become THIS mapping's keys — `base: &b` with
@@ -1137,15 +1143,11 @@ def _merge_block_as_mapping(lines: Sequence[str]) -> list[str]:
     a multi-key item (`- tags: [x]` + `  confidential: true`) still reduces as one mapping."""
     content = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
     if not content:
-        return list(lines)
+        return None
     floor = min(len(ln) - len(ln.lstrip()) for ln in content)
     first = next(ln for ln in content if len(ln) - len(ln.lstrip()) == floor)
     if not re.match(r"^-(?:\s|$)", first[floor:]):
-        return list(lines)
-    # YAML merges a sequence's items in ORDER, and an EARLIER item overrides a later one
-    # (yaml.org/type/merge.html) — the reverse of the flattening reader's last-line-wins,
-    # so the item groups are emitted in REVERSE and the earlier item is written last
-    # (#15936 review).
+        return None
     groups: list[list[str]] = []
     for ln in lines:
         is_item = bool(
@@ -1158,7 +1160,7 @@ def _merge_block_as_mapping(lines: Sequence[str]) -> list[str]:
             groups.append([ln[:floor] + " " + ln[floor + 1 :] if is_item else ln])
         else:
             groups[-1].append(ln)
-    return [ln for group in reversed(groups) for ln in group]
+    return groups
 
 
 def _merge_value_into(
@@ -1318,7 +1320,9 @@ def frontmatter(
             if flow_depth <= 0:
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
-                for merge_alias in _flow_merge_aliases(flow, tag_handles):
+                # Earlier sequence entries override later ones, and `_apply_merged_fields`
+                # lets the last call win — so the aliases are applied in reverse.
+                for merge_alias in reversed(_flow_merge_aliases(flow, tag_handles)):
                     _merge_alias_into(fields, block, merge_alias, _depth, _memo, root, flow_start)
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
@@ -1337,7 +1341,9 @@ def frontmatter(
             if flow_depth <= 0:
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
-                for merge_alias in _flow_merge_aliases(flow, tag_handles):
+                # Earlier sequence entries override later ones, and `_apply_merged_fields`
+                # lets the last call win — so the aliases are applied in reverse.
+                for merge_alias in reversed(_flow_merge_aliases(flow, tag_handles)):
                     _merge_alias_into(fields, block, merge_alias, _depth, _memo, root, flow_start)
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue

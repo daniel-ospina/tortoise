@@ -852,6 +852,26 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
         ),
         _write(repo, "docs/notes/bare-tag-key.md", "---\n! confidential: true\n---\n"),
         _write(repo, "docs/notes/y-boolean.md", "---\nconfidential: y\n---\n"),
+        # A flow merge SEQUENCE gives the earlier entry precedence (like the block twin).
+        _write(
+            repo,
+            "docs/notes/flow-merge-sequence-precedence.md",
+            "---\na: &a\n  confidential: true\nb: &b\n  confidential: false\n"
+            "c: &c {<<: [*a, *b]}\n!!merge confidential: *c\n---\n",
+        ),
+        # A block merge sequence mixing an alias item with a mapping item: earlier wins.
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-mixed-items.md",
+            "---\nc: &c\n  confidential: true\nb: &b\n  - *c\n  - confidential: false\n"
+            "!!merge confidential: *b\n---\n",
+        ),
+        # A `#` comment straight after a value separator (`{"a":# }`) is a comment.
+        _write(
+            repo,
+            "docs/notes/flow-comment-after-colon.md",
+            '---\n{"a":# }\n 1, "confidential": true}\n---\n',
+        ),
         _write_bytes(repo, "docs/notes/nul-in-head.md", b"---\nconfidential: true\n---\n\x00"),
         # A head truncated mid-UTF-8 character, or carrying an invalid byte, still decodes
         # leniently — neither may turn the content arms off (#15936 review).
