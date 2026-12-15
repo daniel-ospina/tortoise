@@ -1837,9 +1837,8 @@ class TestRecordOnlySelectedHit:
             visible_incomplete = sdk._issue_insight(title=q, limit=1)
 
             # Remove ONLY the graph copies, leaving the selection model intact.
-            sdk._get_proj().g.query(
-                "MATCH (p:Point) WHERE p.id IN $ids DETACH DELETE p",
-                params={"ids": [p1["id"], p2["id"]]})
+            for point_id in (p1["id"], p2["id"]):
+                assert sdk.delete_knowledge(point_id) is True
             counts = sdk._get_proj().g.ro_query(
                 "MATCH (p:Point) RETURN count(p)").result_set[0][0]
             assert counts == 0, "precondition: both graph copies removed"
@@ -1907,8 +1906,7 @@ class TestRecordOnlySelectedHit:
                                 dedup=False)
         selected = [self._hit(hit["id"], hit["content"])]
         # Delete the graph copy so only the candidate boundary supplies it.
-        sdk._get_proj().g.query(
-            "MATCH (p:Point {id:$id}) DETACH DELETE p", params={"id": hit["id"]})
+        assert sdk.delete_knowledge(hit["id"]) is True
         sdk.create_entity("object", name="unrelated local object")
         assert sdk._get_proj().g.ro_query(
             "MATCH (o:Object) RETURN count(o)").result_set[0][0] == 1
@@ -1989,9 +1987,7 @@ class TestRecordOnlySelectedHit:
             dedup=False)
         sdk._retract_point(retracted["id"])
         # The live point is record-only: its graph copy leaves memory.
-        sdk._get_proj().g.query(
-            "MATCH (p:Point {id:$id}) DETACH DELETE p",
-            params={"id": live["id"]})
+        assert sdk.delete_knowledge(live["id"]) is True
         remaining = sdk._get_proj().g.ro_query(
             "MATCH (p:Point) RETURN p.id, p.status, p.content").result_set
         assert [list(row) for row in remaining] == [
