@@ -15441,14 +15441,45 @@ def _mechanism_population(alias: str) -> str:
     return _terminal_excluded(alias)
 
 
-def _mechanism_conflicts_for_pairs(proj, pairs):
+def _operator_slots_to_priced(
+    rows: dict[str, tuple[str | None, str | None, dict[str, int | None]]],
+) -> dict[str, tuple[str | None, set[frozenset]]]:
+    """Convert grouped ``{oid: (otype, odir, {qid: idx})}`` into priced pair sets (#12067/#16385)."""
+    priced_out: dict[str, tuple[str | None, set[frozenset]]] = {}
+    for _oid, (_otype, _odir, slots) in rows.items():
+        if not slots:
+            continue
+        if any(v is None for v in slots.values()):
+            # No slot order ⇒ no recoverable shape: keep the conservative
+            # endpoint-set reading (every pair among its endpoints), which is
+            # what this reader did before the shape was read at all.
+            endpoints = sorted(slots)
+            priced = {
+                frozenset((endpoints[a], endpoints[b]))
+                for a in range(len(endpoints))
+                for b in range(a + 1, len(endpoints))
+            }
+        else:
+            ordered = [k for k, _ in sorted(slots.items(),
+                                            key=lambda kv: (kv[1], kv[0]))]
+            priced = {
+                frozenset(p)
+                for p in _priced_pairs(_otype or "", ordered, _odir)
+            }
+        priced_out[_oid] = (_otype, priced)
+    return priced_out
+
+
+def _mechanism_conflicts_for_pairs(proj, pairs, *, record_sdk=None):
     """``{frozenset_of_node_ids: mechanism}`` → ``{pair: [(kind, other, shared,
     op_id)]}``. Keys are ENDPOINT IDS (plain strings), the same values the graph
     stores — never a bundle-local name or a mechanism token.
 
     ONE reader for the whole closed-set invariant (#12067), BATCHED: ``pairs``
     is every pair the caller is about to judge, and the population is read ONCE
-    for all of them.
+    for all of them. When ``record_sdk`` is supplied (#16385), also merges
+    non-terminal operators and bare edges stored only in the Postgres/journal
+    truth store (under ``CacheFoldDenial``).
 
     ⛔ WHY BATCHED, and why one reader. The invariant has three call sites —
     ``create_operator`` (its operator arm and its bare-edge arm),
@@ -15492,10 +15523,6 @@ def _mechanism_conflicts_for_pairs(proj, pairs):
     if not ids:
         return {}
     population = _live_operator_mechanism_pairs(proj, ids)
-    operators = [
-        (oid, otype, priced) for oid, (otype, priced) in population.items()
-        if otype is not None and otype in CORE_PREDICATES
-    ]
     bare: list[tuple[str, str, str]] = []
     if len(ids) >= 2:
         for _q in epistemic_label_queries(
@@ -15508,6 +15535,23 @@ def _mechanism_conflicts_for_pairs(proj, pairs):
             for _a, _b, _t in proj.g.query(
                     _q, params={"ids": sorted(ids)}).result_set:
                 bare.append((_a, _b, _t))
+    if record_sdk is not None:
+        rec_pop, rec_bare = record_sdk._mechanism_population_in_record(ids)
+        for _oid, (_otype, _priced) in rec_pop.items():
+            if _oid in population:
+                _ex_type, _ex_priced = population[_oid]
+                population[_oid] = (_ex_type or _otype, _ex_priced | _priced)
+            else:
+                population[_oid] = (_otype, set(_priced))
+        seen_bare = set(bare)
+        for _edge in rec_bare:
+            if _edge not in seen_bare:
+                seen_bare.add(_edge)
+                bare.append(_edge)
+    operators = [
+        (oid, otype, priced) for oid, (otype, priced) in population.items()
+        if otype is not None and otype in CORE_PREDICATES
+    ]
     out: dict[frozenset, list[tuple[str, str, list[str], str | None]]] = {}
     for pair, mechanism in pairs.items():
         for oid, otype, priced in operators:
@@ -15580,7 +15624,7 @@ def _priced_pairs(op_type: str, inputs, direction: str | None):
     return TortoiseEP._factor_pairs(op_type, ids, bool(_fwd and _bwd))
 
 
-def _mechanism_pair_conflicts(proj, pairs, mechanism):
+def _mechanism_pair_conflicts(proj, pairs, mechanism, *, record_sdk=None):
     """Every existing mechanism a NEW ``mechanism`` write over ``pairs`` would
     DOUBLE-COUNT — ``[(kind, other, shared_ids, operator_id)]`` (#12067).
 
@@ -15595,7 +15639,7 @@ def _mechanism_pair_conflicts(proj, pairs, mechanism):
     if not wanted:
         return []
     found = _mechanism_conflicts_for_pairs(
-        proj, {pair: mechanism for pair in wanted})
+        proj, {pair: mechanism for pair in wanted}, record_sdk=record_sdk)
     out: list[tuple[str, str, list[str], str | None]] = []
     for pair in wanted:
         out.extend(found.get(pair, []))
@@ -15650,25 +15694,7 @@ def _live_operator_mechanism_pairs(proj, ids):
                 continue                       # already unknown: stays unknown
             elif _idx is None or _idx < slots[_qid]:
                 slots[_qid] = _idx
-    priced_out: dict[str, tuple[str | None, set[frozenset]]] = {}
-    for _oid, (_otype, _odir, slots) in rows.items():
-        if not slots:
-            continue
-        if any(v is None for v in slots.values()):
-            # No slot order ⇒ no recoverable shape: keep the conservative
-            # endpoint-set reading (every pair among its endpoints), which is
-            # what this reader did before the shape was read at all.
-            endpoints = sorted(slots)
-            priced = {frozenset((endpoints[a], endpoints[b]))
-                      for a in range(len(endpoints))
-                      for b in range(a + 1, len(endpoints))}
-        else:
-            ordered = [k for k, _ in sorted(slots.items(),
-                                            key=lambda kv: (kv[1], kv[0]))]
-            priced = {frozenset(p)
-                      for p in _priced_pairs(_otype or "", ordered, _odir)}
-        priced_out[_oid] = (_otype, priced)
-    return priced_out
+    return _operator_slots_to_priced(rows)
 
 
 def _refusal_type_name(value) -> str:
@@ -18032,6 +18058,18 @@ class TortoiseSDK:
         except Exception:  # noqa: BLE001, RUF100
             _logger.warning("event retention purge failed — continuing", exc_info=True)
 
+    def _iter_journal_lines(self):
+        """Yield raw JSONL lines (as ``bytes``) from the configured EventLog (#16385)."""
+        if not getattr(self, "_event_log_path", None):
+            return
+        log = self._get_event_log()
+        if log is None:
+            return
+        try:
+            yield from log.mention_lines()
+        except FileNotFoundError:
+            return
+
     def _lookup_nodes_in_record(
         self,
         ids,
@@ -18113,139 +18151,131 @@ class TortoiseSDK:
         if not remaining:
             return found
         # 2. Local JSONL event log (embedded/journaled deployments)
-        log_path = getattr(self, "_event_log_path", None)
-        if not log_path:
+        if not getattr(self, "_event_log_path", None):
             return found
         import json as _json
-        from pathlib import Path as _Path
 
-        path = _Path(log_path)
-        if not path.exists():
-            return found
         _envelope = {
             "event_id", "ts", "type", "initiated_by", "projection_version",
             "actor_user_id", "recorded_by", "_skos_inferred",
         }
         replayed: dict[str, tuple[str, dict]] = {}
         try:
-            with path.open("r", encoding="utf-8") as fh:
-                for raw in fh:
-                    raw = raw.strip()
-                    if not raw:
-                        continue
-                    try:
-                        ev = _json.loads(raw)
-                    except Exception:  # noqa: BLE001, RUF100
-                        continue
-                    if not isinstance(ev, dict):
-                        continue
-                    etype = ev.get("type")
-                    if etype in ("PointAdded", "OperatorAdded",
-                                 "PointPromoted", "OperatorPromoted"):
-                        pt = ev.get("point")
-                        if isinstance(pt, dict):
-                            pid = pt.get("id")
-                            if isinstance(pid, str) and pid in remaining:
-                                replayed[pid] = ("Point", dict(pt))
-                    elif etype in ("PointRevised", "OperatorAnnotated"):
-                        pid = ev.get("id")
-                        if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
-                            cur = dict(replayed[pid][1])
-                            for k, v in ev.items():
-                                if k in _envelope or k == "id":
-                                    continue
-                                if k == "new_content":
-                                    if v is not None:
-                                        cur["content"] = v
-                                else:
-                                    cur[k] = v
-                            replayed[pid] = ("Point", cur)
-                    elif etype == "PointRetracted":
-                        pid = ev.get("id")
-                        if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
-                            cur = dict(replayed[pid][1])
-                            cur["status"] = "retracted"
-                            if ev.get("valid_to") is not None:
-                                cur["validTo"] = ev["valid_to"]
-                            replayed[pid] = ("Point", cur)
-                    elif etype == "PointSuperseded":
-                        pid = ev.get("id")
-                        if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
-                            cur = dict(replayed[pid][1])
-                            cur["status"] = "superseded"
-                            cur["outdated"] = True
-                            replayed[pid] = ("Point", cur)
-                    elif etype == "PointInvalidated":
-                        pid = ev.get("id")
-                        if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
-                            cur = dict(replayed[pid][1])
-                            cur["outdated"] = True
-                            replayed[pid] = ("Point", cur)
-                    elif etype == "PointsMerged":
-                        for mid in ev.get("merge_ids") or ():
-                            replayed.pop(mid, None)
-                    elif etype == "ObjectRegistered":
-                        oid = ev.get("id")
-                        if isinstance(oid, str) and oid in remaining:
-                            props = {k: v for k, v in ev.items() if k not in _envelope}
-                            props.setdefault("id", oid)
-                            replayed[oid] = ("Object", props)
-                    elif etype == "SubjectAdded":
-                        sid = ev.get("id")
-                        if isinstance(sid, str) and sid in remaining:
-                            props = {k: v for k, v in ev.items() if k not in _envelope}
-                            props.setdefault("id", sid)
-                            replayed[sid] = ("Subject", props)
-                    elif etype == "EventRecorded":
-                        src_ev = ev.get("event") if isinstance(ev.get("event"), dict) else ev
-                        eid = src_ev.get("id") or src_ev.get("eventId")
-                        ev_id = src_ev.get("eventId") or eid
-                        matched = [k for k in (eid, ev_id) if isinstance(k, str) and k in remaining]
-                        if matched:
-                            props = {k: v for k, v in src_ev.items() if k not in _envelope}
-                            props["id"] = eid or ev_id
-                            props["eventId"] = ev_id or eid
-                            for mk in matched:
-                                replayed[mk] = ("Event", dict(props))
-                    elif etype in ("DocumentCreated", "SourceCreated"):
-                        sid = ev.get("id")
-                        surl = ev.get("url")
-                        matched = [k for k in (sid, surl) if isinstance(k, str) and k in remaining]
-                        if matched:
-                            props = {k: v for k, v in ev.items() if k not in _envelope}
-                            for mk in matched:
-                                replayed[mk] = ("Source", dict(props))
-                    elif etype == "EntityMutated":
-                        nid = ev.get("id")
-                        if isinstance(nid, str) and nid:
-                            op = ev.get("op")
-                            if op == "delete":
-                                # #10017 R1: `cache_tier="record_only"` evicts only the
-                                # FalkorDB cache copy while keeping the truth row intact.
-                                if ev.get("cache_tier") == "record_only":
-                                    continue
-                                _drop_keys = [
-                                    rk for rk, (_rlbl, _rprops) in replayed.items()
-                                    if rk == nid
-                                    or _rprops.get("id") == nid
-                                    or _rprops.get("eventId") == nid
-                                    or _rprops.get("url") == nid
-                                ]
-                                for _dk in _drop_keys:
-                                    replayed.pop(_dk, None)
-                            elif isinstance(ev.get("state"), dict):
-                                _upd_keys = [
-                                    rk for rk, (_rlbl, _rprops) in replayed.items()
-                                    if rk == nid
-                                    or _rprops.get("id") == nid
-                                    or _rprops.get("eventId") == nid
-                                    or _rprops.get("url") == nid
-                                ]
-                                for _uk in _upd_keys:
-                                    lbl, cur = replayed[_uk]
-                                    cur = dict(cur)
-                                    cur.update(ev["state"])
-                                    replayed[_uk] = (lbl, cur)
+            for raw_bytes in self._iter_journal_lines():
+                raw_b = raw_bytes.strip()
+                if not raw_b:
+                    continue
+                try:
+                    ev = _json.loads(raw_b)
+                except Exception:  # noqa: BLE001, RUF100
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                etype = ev.get("type")
+                if etype in ("PointAdded", "OperatorAdded",
+                             "PointPromoted", "OperatorPromoted"):
+                    pt = ev.get("point")
+                    if isinstance(pt, dict):
+                        pid = pt.get("id")
+                        if isinstance(pid, str) and pid in remaining:
+                            replayed[pid] = ("Point", dict(pt))
+                elif etype in ("PointRevised", "OperatorAnnotated"):
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
+                        cur = dict(replayed[pid][1])
+                        for k, v in ev.items():
+                            if k in _envelope or k == "id":
+                                continue
+                            if k == "new_content":
+                                if v is not None:
+                                    cur["content"] = v
+                            else:
+                                cur[k] = v
+                        replayed[pid] = ("Point", cur)
+                elif etype == "PointRetracted":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
+                        cur = dict(replayed[pid][1])
+                        cur["status"] = "retracted"
+                        if ev.get("valid_to") is not None:
+                            cur["validTo"] = ev["valid_to"]
+                        replayed[pid] = ("Point", cur)
+                elif etype == "PointSuperseded":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
+                        cur = dict(replayed[pid][1])
+                        cur["status"] = "superseded"
+                        cur["outdated"] = True
+                        replayed[pid] = ("Point", cur)
+                elif etype == "PointInvalidated":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
+                        cur = dict(replayed[pid][1])
+                        cur["outdated"] = True
+                        replayed[pid] = ("Point", cur)
+                elif etype == "PointsMerged":
+                    for mid in ev.get("merge_ids") or ():
+                        replayed.pop(mid, None)
+                elif etype == "ObjectRegistered":
+                    oid = ev.get("id")
+                    if isinstance(oid, str) and oid in remaining:
+                        props = {k: v for k, v in ev.items() if k not in _envelope}
+                        props.setdefault("id", oid)
+                        replayed[oid] = ("Object", props)
+                elif etype == "SubjectAdded":
+                    sid = ev.get("id")
+                    if isinstance(sid, str) and sid in remaining:
+                        props = {k: v for k, v in ev.items() if k not in _envelope}
+                        props.setdefault("id", sid)
+                        replayed[sid] = ("Subject", props)
+                elif etype == "EventRecorded":
+                    src_ev = ev.get("event") if isinstance(ev.get("event"), dict) else ev
+                    eid = src_ev.get("id") or src_ev.get("eventId")
+                    ev_id = src_ev.get("eventId") or eid
+                    matched = [k for k in (eid, ev_id) if isinstance(k, str) and k in remaining]
+                    if matched:
+                        props = {k: v for k, v in src_ev.items() if k not in _envelope}
+                        props["id"] = eid or ev_id
+                        props["eventId"] = ev_id or eid
+                        for mk in matched:
+                            replayed[mk] = ("Event", dict(props))
+                elif etype in ("DocumentCreated", "SourceCreated"):
+                    sid = ev.get("id")
+                    surl = ev.get("url")
+                    matched = [k for k in (sid, surl) if isinstance(k, str) and k in remaining]
+                    if matched:
+                        props = {k: v for k, v in ev.items() if k not in _envelope}
+                        for mk in matched:
+                            replayed[mk] = ("Source", dict(props))
+                elif etype == "EntityMutated":
+                    nid = ev.get("id")
+                    if isinstance(nid, str) and nid:
+                        op = ev.get("op")
+                        if op == "delete":
+                            # #10017 R1: `cache_tier="record_only"` evicts only the
+                            # FalkorDB cache copy while keeping the truth row intact.
+                            if ev.get("cache_tier") == "record_only":
+                                continue
+                            _drop_keys = [
+                                rk for rk, (_rlbl, _rprops) in replayed.items()
+                                if rk == nid
+                                or _rprops.get("id") == nid
+                                or _rprops.get("eventId") == nid
+                                or _rprops.get("url") == nid
+                            ]
+                            for _dk in _drop_keys:
+                                replayed.pop(_dk, None)
+                        elif isinstance(ev.get("state"), dict):
+                            _upd_keys = [
+                                rk for rk, (_rlbl, _rprops) in replayed.items()
+                                if rk == nid
+                                or _rprops.get("id") == nid
+                                or _rprops.get("eventId") == nid
+                                or _rprops.get("url") == nid
+                            ]
+                            for _uk in _upd_keys:
+                                lbl, cur = replayed[_uk]
+                                replayed[_uk] = (lbl, {**cur, **ev["state"]})
         except Exception:  # noqa: BLE001, RUF100
             return found
         label_set = set(labels)
@@ -18293,49 +18323,45 @@ class TortoiseSDK:
                         return bool(cur.fetchone())
             except Exception:  # noqa: BLE001, RUF100
                 pass
-        log_path = getattr(self, "_event_log_path", None)
-        if not log_path:
+        if not getattr(self, "_event_log_path", None):
             return False
         import json as _json
-        from pathlib import Path as _Path
 
-        path = _Path(log_path)
-        if not path.exists():
-            return False
+        src_b = src_id.encode("utf-8", errors="ignore")
+        tgt_b = tgt_id.encode("utf-8", errors="ignore")
         exists = False
         try:
-            with path.open("r", encoding="utf-8") as fh:
-                for raw in fh:
-                    raw = raw.strip()
-                    if not raw or (src_id not in raw and tgt_id not in raw):
-                        continue
-                    try:
-                        ev = _json.loads(raw)
-                    except Exception:  # noqa: BLE001, RUF100
-                        continue
-                    if not isinstance(ev, dict):
-                        continue
-                    etype = ev.get("type")
-                    if (etype == "DirectEdgeCreated"
-                            and ev.get("edge_type") == edge_type
-                            and ev.get("src") == src_id
-                            and ev.get("tgt") == tgt_id):
-                        exists = True
-                    elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == edge_type:
-                        if ev.get("delete_only"):
-                            if (ev.get("src") == src_id and ev.get("tgt") == tgt_id) or (
-                                    ev.get("old_src") == src_id and ev.get("old_tgt") == tgt_id):
-                                exists = False
-                        else:
-                            if ev.get("old_src") == src_id and ev.get("old_tgt") == tgt_id:
-                                exists = False
-                            if ev.get("src") == src_id and ev.get("tgt") == tgt_id:
-                                exists = True
-                    elif (etype == "EntityMutated"
-                            and ev.get("op") == "delete"
-                            and ev.get("cache_tier") != "record_only"
-                            and ev.get("id") in (src_id, tgt_id)):
-                        exists = False
+            for raw_bytes in self._iter_journal_lines():
+                raw_b = raw_bytes.strip()
+                if not raw_b or (src_b not in raw_b and tgt_b not in raw_b):
+                    continue
+                try:
+                    ev = _json.loads(raw_b)
+                except Exception:  # noqa: BLE001, RUF100
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                etype = ev.get("type")
+                if (etype == "DirectEdgeCreated"
+                        and ev.get("edge_type") == edge_type
+                        and ev.get("src") == src_id
+                        and ev.get("tgt") == tgt_id):
+                    exists = True
+                elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == edge_type:
+                    if ev.get("delete_only"):
+                        if (ev.get("src") == src_id and ev.get("tgt") == tgt_id) or (
+                                ev.get("old_src") == src_id and ev.get("old_tgt") == tgt_id):
+                            exists = False
+                    else:
+                        if ev.get("old_src") == src_id and ev.get("old_tgt") == tgt_id:
+                            exists = False
+                        if ev.get("src") == src_id and ev.get("tgt") == tgt_id:
+                            exists = True
+                elif (etype == "EntityMutated"
+                        and ev.get("op") == "delete"
+                        and ev.get("cache_tier") != "record_only"
+                        and ev.get("id") in (src_id, tgt_id)):
+                    exists = False
         except Exception:  # noqa: BLE001, RUF100
             return False
         return exists
@@ -18376,105 +18402,99 @@ class TortoiseSDK:
                     return []
             except Exception:  # noqa: BLE001, RUF100
                 pass
-        log_path = getattr(self, "_event_log_path", None)
-        if not log_path:
+        if not getattr(self, "_event_log_path", None):
             return []
         import json as _json
-        from pathlib import Path as _Path
 
-        path = _Path(log_path)
-        if not path.exists():
-            return []
         mit_targets: list[str] = []
         pt_states: dict[str, dict] = {}
         try:
-            with path.open("r", encoding="utf-8") as fh:
-                for raw in fh:
-                    raw = raw.strip()
-                    if not raw:
-                        continue
-                    try:
-                        ev = _json.loads(raw)
-                    except Exception:  # noqa: BLE001, RUF100
-                        continue
-                    if not isinstance(ev, dict):
-                        continue
-                    etype = ev.get("type")
-                    if (etype == "DirectEdgeCreated"
-                            and ev.get("edge_type") == "mitigated_by"
-                            and ev.get("src") == op_id
-                            and isinstance(ev.get("tgt"), str)):
-                        tgt = ev["tgt"]
-                        if tgt not in mit_targets:
-                            mit_targets.append(tgt)
-                    elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == "mitigated_by":
-                        if ev.get("delete_only"):
-                            if ev.get("src") == op_id and ev.get("tgt") in mit_targets:
-                                mit_targets.remove(ev["tgt"])
-                            if ev.get("old_src") == op_id and ev.get("old_tgt") in mit_targets:
-                                mit_targets.remove(ev["old_tgt"])
-                        else:
-                            if ev.get("old_src") == op_id and ev.get("old_tgt") in mit_targets:
-                                mit_targets.remove(ev["old_tgt"])
-                            if (ev.get("src") == op_id
-                                    and isinstance(ev.get("tgt"), str)
-                                    and ev["tgt"] not in mit_targets):
-                                mit_targets.append(ev["tgt"])
-                    elif etype in ("PointAdded", "OperatorAdded",
-                                   "PointPromoted", "OperatorPromoted"):
-                        pt = ev.get("point")
-                        if isinstance(pt, dict) and isinstance(pt.get("id"), str):
-                            pid = pt["id"]
-                            pt_states[pid] = {
-                                "status": pt.get("status"),
-                                "outdated": pt.get("outdated"),
-                                "isClosed": pt.get("isClosed"),
-                                "pipelineSlot": pt.get("pipelineSlot"),
-                            }
-                            if (etype in ("OperatorAdded", "OperatorPromoted")
-                                    and not pt.get("is_operator")
-                                    and pt.get("mitigation_strength") is not None):
-                                _op_meta = pt.get("operator")
-                                _op_inputs = (
-                                    _op_meta.get("inputs")
-                                    if isinstance(_op_meta, dict) else None
-                                )
-                                if (isinstance(_op_inputs, (list, tuple))
-                                        and op_id in _op_inputs
-                                        and pid not in mit_targets):
-                                    mit_targets.append(pid)
-                    elif etype in ("PointRevised", "OperatorAnnotated"):
-                        pid = ev.get("id")
-                        if isinstance(pid, str) and pid in pt_states:
+            for raw_bytes in self._iter_journal_lines():
+                raw_b = raw_bytes.strip()
+                if not raw_b:
+                    continue
+                try:
+                    ev = _json.loads(raw_b)
+                except Exception:  # noqa: BLE001, RUF100
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                etype = ev.get("type")
+                if (etype == "DirectEdgeCreated"
+                        and ev.get("edge_type") == "mitigated_by"
+                        and ev.get("src") == op_id
+                        and isinstance(ev.get("tgt"), str)):
+                    tgt = ev["tgt"]
+                    if tgt not in mit_targets:
+                        mit_targets.append(tgt)
+                elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == "mitigated_by":
+                    if ev.get("delete_only"):
+                        if ev.get("src") == op_id and ev.get("tgt") in mit_targets:
+                            mit_targets.remove(ev["tgt"])
+                        if ev.get("old_src") == op_id and ev.get("old_tgt") in mit_targets:
+                            mit_targets.remove(ev["old_tgt"])
+                    else:
+                        if ev.get("old_src") == op_id and ev.get("old_tgt") in mit_targets:
+                            mit_targets.remove(ev["old_tgt"])
+                        if (ev.get("src") == op_id
+                                and isinstance(ev.get("tgt"), str)
+                                and ev["tgt"] not in mit_targets):
+                            mit_targets.append(ev["tgt"])
+                elif etype in ("PointAdded", "OperatorAdded",
+                               "PointPromoted", "OperatorPromoted"):
+                    pt = ev.get("point")
+                    if isinstance(pt, dict) and isinstance(pt.get("id"), str):
+                        pid = pt["id"]
+                        pt_states[pid] = {
+                            "status": pt.get("status"),
+                            "outdated": pt.get("outdated"),
+                            "isClosed": pt.get("isClosed"),
+                            "pipelineSlot": pt.get("pipelineSlot"),
+                        }
+                        if (etype in ("OperatorAdded", "OperatorPromoted")
+                                and not pt.get("is_operator")
+                                and pt.get("mitigation_strength") is not None):
+                            _op_meta = pt.get("operator")
+                            _op_inputs = (
+                                _op_meta.get("inputs")
+                                if isinstance(_op_meta, dict) else None
+                            )
+                            if (isinstance(_op_inputs, (list, tuple))
+                                    and op_id in _op_inputs
+                                    and pid not in mit_targets):
+                                mit_targets.append(pid)
+                elif etype in ("PointRevised", "OperatorAnnotated"):
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in pt_states:
+                        for k in ("status", "outdated", "isClosed", "pipelineSlot"):
+                            if k in ev:
+                                pt_states[pid][k] = ev[k]
+                elif etype == "PointRetracted":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in pt_states:
+                        pt_states[pid]["status"] = "retracted"
+                elif etype == "PointSuperseded":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in pt_states:
+                        pt_states[pid]["status"] = "superseded"
+                        pt_states[pid]["outdated"] = True
+                elif etype == "PointInvalidated":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in pt_states:
+                        pt_states[pid]["outdated"] = True
+                elif etype == "PointsMerged":
+                    for mid in ev.get("merge_ids") or ():
+                        pt_states.pop(mid, None)
+                elif etype == "EntityMutated":
+                    nid = ev.get("id")
+                    if isinstance(nid, str):
+                        if ev.get("op") == "delete":
+                            if ev.get("cache_tier") != "record_only":
+                                pt_states.pop(nid, None)
+                        elif nid in pt_states and isinstance(ev.get("state"), dict):
                             for k in ("status", "outdated", "isClosed", "pipelineSlot"):
-                                if k in ev:
-                                    pt_states[pid][k] = ev[k]
-                    elif etype == "PointRetracted":
-                        pid = ev.get("id")
-                        if isinstance(pid, str) and pid in pt_states:
-                            pt_states[pid]["status"] = "retracted"
-                    elif etype == "PointSuperseded":
-                        pid = ev.get("id")
-                        if isinstance(pid, str) and pid in pt_states:
-                            pt_states[pid]["status"] = "superseded"
-                            pt_states[pid]["outdated"] = True
-                    elif etype == "PointInvalidated":
-                        pid = ev.get("id")
-                        if isinstance(pid, str) and pid in pt_states:
-                            pt_states[pid]["outdated"] = True
-                    elif etype == "PointsMerged":
-                        for mid in ev.get("merge_ids") or ():
-                            pt_states.pop(mid, None)
-                    elif etype == "EntityMutated":
-                        nid = ev.get("id")
-                        if isinstance(nid, str):
-                            if ev.get("op") == "delete":
-                                if ev.get("cache_tier") != "record_only":
-                                    pt_states.pop(nid, None)
-                            elif nid in pt_states and isinstance(ev.get("state"), dict):
-                                for k in ("status", "outdated", "isClosed", "pipelineSlot"):
-                                    if k in ev["state"]:
-                                        pt_states[nid][k] = ev["state"][k]
+                                if k in ev["state"]:
+                                    pt_states[nid][k] = ev["state"][k]
         except Exception:  # noqa: BLE001, RUF100
             return []
         for mid in mit_targets:
@@ -18487,6 +18507,424 @@ class TortoiseSDK:
             ):
                 return [[mid]]
         return []
+
+    def _mechanism_population_pg(
+        self, sorted_ids: list[str],
+    ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]] | None:
+        """Postgres truth-store read for ``_mechanism_population_in_record`` (#16385)."""
+        tenant = getattr(self, "_record_tenant", None)
+        if not (isinstance(tenant, tuple) and len(tenant) == 2
+                and tenant[0] and tenant[1]):
+            return None
+        try:
+            from . import record_serve, record_writer
+
+            if record_writer.record_dsn() is None:
+                return None
+            import json as _json
+
+            org_id, graph_id = tenant
+            rows: dict[str, tuple[str | None, str | None, dict[str, int | None]]] = {}
+            bare: list[tuple[str, str, str]] = []
+            with record_serve.open_record() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT DISTINCT r_all.src_key, p.op_type, p.direction, "
+                    "p.status, p.outdated, p.props, r_all.tgt_key, r_all.idx "
+                    "FROM public.relation r_hit "
+                    "JOIN public.point p "
+                    "  ON p.org_id = r_hit.org_id "
+                    " AND p.graph_id = r_hit.graph_id "
+                    " AND p.node_key = r_hit.src_key "
+                    "JOIN public.relation r_all "
+                    "  ON r_all.org_id = p.org_id "
+                    " AND r_all.graph_id = p.graph_id "
+                    " AND r_all.src_label = 'Point' "
+                    " AND r_all.src_key = p.node_key "
+                    " AND r_all.rel_type IN ('IMPL', 'NAND') "
+                    "WHERE r_hit.org_id = %s "
+                    "  AND r_hit.graph_id = %s "
+                    "  AND r_hit.src_label = 'Point' "
+                    "  AND r_hit.rel_type IN ('IMPL', 'NAND') "
+                    "  AND r_hit.tgt_key = ANY(%s) "
+                    "  AND (p.is_operator = TRUE OR p.op_type IS NOT NULL)",
+                    (org_id, graph_id, sorted_ids),
+                )
+                for _oid, _otype, _odir, _st, _outd, _props, _qid, _idx in cur.fetchall():
+                    if isinstance(_props, dict):
+                        props_dict = _props
+                    elif isinstance(_props, str) and _props:
+                        try:
+                            _parsed = _json.loads(_props)
+                            props_dict = _parsed if isinstance(_parsed, dict) else {}
+                        except Exception:  # noqa: BLE001, RUF100
+                            props_dict = {}
+                    else:
+                        props_dict = {}
+                    if is_terminal_status(
+                        _st, bool(_outd),
+                        is_closed=props_dict.get("isClosed"),
+                        stage_slot=props_dict.get("pipelineSlot"),
+                    ):
+                        continue
+                    slots = rows.setdefault(_oid, (_otype, _odir, {}))[2]
+                    if _qid not in slots:
+                        slots[_qid] = _idx
+                    elif slots[_qid] is None:
+                        continue
+                    elif _idx is None or _idx < slots[_qid]:
+                        slots[_qid] = _idx
+                if len(sorted_ids) >= 2:
+                    cur.execute(
+                        "SELECT DISTINCT r.src_key, r.tgt_key, r.rel_type "
+                        "FROM public.relation r "
+                        "LEFT JOIN public.point p "
+                        "  ON r.src_label = 'Point' "
+                        " AND p.org_id = r.org_id "
+                        " AND p.graph_id = r.graph_id "
+                        " AND p.node_key = r.src_key "
+                        "WHERE r.org_id = %s "
+                        "  AND r.graph_id = %s "
+                        "  AND r.rel_type IN ('IMPL', 'NAND') "
+                        "  AND r.src_key = ANY(%s) "
+                        "  AND r.tgt_key = ANY(%s) "
+                        "  AND (p.node_key IS NULL "
+                        "       OR (p.op_type IS NULL "
+                        "           AND (p.is_operator IS NULL OR p.is_operator = FALSE)))",
+                        (org_id, graph_id, sorted_ids, sorted_ids),
+                    )
+                    for _a, _b, _t in cur.fetchall():
+                        bare.append((_a, _b, _t))
+            return _operator_slots_to_priced(rows), bare
+        except Exception:  # noqa: BLE001, RUF100
+            return None
+
+    def _mechanism_population_jsonl(
+        self, ids: set[str],
+    ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]]:
+        """JSONL truth-store replay for ``_mechanism_population_in_record`` (#16385)."""
+        if not getattr(self, "_event_log_path", None):
+            return {}, []
+        import json as _json
+
+        op_nodes: dict[str, dict[str, Any]] = {}
+        known_operator_ids: set[str] = set()
+        deleted_nodes: set[str] = set()
+        bare_edges: set[tuple[str, str, str]] = set()
+        _create_tokens = (
+            b"OperatorAdded", b"OperatorPromoted", b"is_operator",
+            b"op_type", b"IMPL", b"NAND", b"EntityMutated",
+        )
+        _mutate_tokens = (
+            b"PointRevised", b"OperatorAnnotated", b"PointRetracted",
+            b"PointSuperseded", b"PointInvalidated", b"PointsMerged",
+            b"EntityMutated", b"DirectEdgeRepoint", b"PointPromoted",
+            b"PointAdded",
+        )
+        try:
+            for raw_bytes in self._iter_journal_lines():
+                raw_b = raw_bytes.strip()
+                if not raw_b:
+                    continue
+                if (not any(tok in raw_b for tok in _create_tokens)
+                        and ((not op_nodes and not bare_edges)
+                             or not any(tok in raw_b for tok in _mutate_tokens))):
+                    continue
+                try:
+                    ev = _json.loads(raw_b)
+                except Exception:  # noqa: BLE001, RUF100
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                etype = ev.get("type")
+                if etype in ("OperatorAdded", "PointAdded",
+                             "OperatorPromoted", "PointPromoted"):
+                    pt = ev.get("point")
+                    pt_dict = pt if isinstance(pt, dict) else {}
+                    pid = pt_dict.get("id") or ev.get("id")
+                    if not isinstance(pid, str):
+                        continue
+                    is_op = bool(pt_dict.get("is_operator")) or (
+                        pt_dict.get("op_type") is not None)
+                    op_meta = pt_dict.get("operator")
+                    raw_inputs = (
+                        op_meta.get("inputs")
+                        if isinstance(op_meta, dict)
+                        else pt_dict.get("inputs")
+                    )
+                    if is_op:
+                        known_operator_ids.add(pid)
+                        prev = op_nodes.get(pid)
+                        if prev is None:
+                            op_nodes[pid] = {
+                                "op_type": pt_dict.get("op_type"),
+                                "direction": pt_dict.get("direction"),
+                                "status": pt_dict.get("status"),
+                                "outdated": pt_dict.get("outdated"),
+                                "isClosed": pt_dict.get("isClosed"),
+                                "pipelineSlot": pt_dict.get("pipelineSlot"),
+                                "inputs": list(raw_inputs)
+                                if isinstance(raw_inputs, (list, tuple)) else [],
+                            }
+                        else:
+                            if pt_dict.get("op_type") is not None:
+                                prev["op_type"] = pt_dict["op_type"]
+                            if "direction" in pt_dict:
+                                prev["direction"] = pt_dict["direction"]
+                            for k in ("status", "outdated", "isClosed", "pipelineSlot"):
+                                if k in pt_dict:
+                                    prev[k] = pt_dict[k]
+                            if isinstance(raw_inputs, (list, tuple)) and raw_inputs:
+                                prev["inputs"] = list(raw_inputs)
+                    elif etype == "OperatorPromoted" and pid in op_nodes:
+                        for k in ("status", "outdated", "isClosed", "pipelineSlot"):
+                            if k in pt_dict:
+                                op_nodes[pid][k] = pt_dict[k]
+                        if "status" not in pt_dict:
+                            op_nodes[pid]["status"] = "live"
+                    elif (etype in ("OperatorAdded", "OperatorPromoted")
+                            and not pt_dict.get("is_operator")
+                            and pt_dict.get("mitigation_strength") is not None
+                            and isinstance(raw_inputs, (list, tuple))):
+                        for inp in raw_inputs:
+                            if isinstance(inp, str):
+                                bare_edges.add((pid, inp, "IMPL"))
+                elif etype in ("PointRevised", "OperatorAnnotated"):
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in op_nodes:
+                        for k in ("status", "outdated", "isClosed", "pipelineSlot",
+                                  "direction", "op_type"):
+                            if k in ev:
+                                op_nodes[pid][k] = ev[k]
+                elif etype == "PointRetracted":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in op_nodes:
+                        op_nodes[pid]["status"] = "retracted"
+                elif etype == "PointSuperseded":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in op_nodes:
+                        op_nodes[pid]["status"] = "superseded"
+                        op_nodes[pid]["outdated"] = True
+                elif etype == "PointInvalidated":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in op_nodes:
+                        op_nodes[pid]["outdated"] = True
+                elif etype == "PointsMerged":
+                    for mid in ev.get("merge_ids") or ():
+                        if isinstance(mid, str):
+                            deleted_nodes.add(mid)
+                            op_nodes.pop(mid, None)
+                elif etype == "EntityMutated":
+                    nid = ev.get("id")
+                    if isinstance(nid, str):
+                        if ev.get("op") == "delete":
+                            if ev.get("cache_tier") != "record_only":
+                                deleted_nodes.add(nid)
+                                op_nodes.pop(nid, None)
+                        elif nid in op_nodes and isinstance(ev.get("state"), dict):
+                            for k in ("status", "outdated", "isClosed", "pipelineSlot",
+                                      "direction", "op_type"):
+                                if k in ev["state"]:
+                                    op_nodes[nid][k] = ev["state"][k]
+                elif etype == "DirectEdgeCreated":
+                    rel_type = ev.get("edge_type")
+                    if rel_type in ("IMPL", "NAND"):
+                        src = ev.get("src")
+                        tgt = ev.get("tgt")
+                        if isinstance(src, str) and isinstance(tgt, str):
+                            bare_edges.add((src, tgt, rel_type))
+                elif etype == "DirectEdgeRepoint":
+                    rel_type = ev.get("edge_type")
+                    if rel_type in ("IMPL", "NAND"):
+                        src = ev.get("src")
+                        tgt = ev.get("tgt")
+                        old_src = ev.get("old_src")
+                        old_tgt = ev.get("old_tgt")
+                        if ev.get("delete_only"):
+                            if isinstance(src, str) and isinstance(tgt, str):
+                                bare_edges.discard((src, tgt, rel_type))
+                            if isinstance(old_src, str) and isinstance(old_tgt, str):
+                                bare_edges.discard((old_src, old_tgt, rel_type))
+                        else:
+                            if isinstance(old_src, str) and isinstance(old_tgt, str):
+                                bare_edges.discard((old_src, old_tgt, rel_type))
+                            if isinstance(src, str) and isinstance(tgt, str):
+                                bare_edges.add((src, tgt, rel_type))
+        except Exception:  # noqa: BLE001, RUF100
+            return {}, []
+
+        rec_pop: dict[str, tuple[str | None, set[frozenset]]] = {}
+        for oid, info in op_nodes.items():
+            if oid in deleted_nodes:
+                continue
+            if is_terminal_status(
+                info.get("status"), bool(info.get("outdated")),
+                is_closed=info.get("isClosed"),
+                stage_slot=info.get("pipelineSlot"),
+            ):
+                continue
+            live_inputs = [
+                eid for eid in info.get("inputs") or ()
+                if isinstance(eid, str) and eid not in deleted_nodes
+            ]
+            if len(live_inputs) < 2 or not any(eid in ids for eid in live_inputs):
+                continue
+            otype = info.get("op_type")
+            odir = info.get("direction")
+            priced = {
+                frozenset(p)
+                for p in _priced_pairs(otype or "", live_inputs, odir)
+            }
+            rec_pop[oid] = (otype, priced)
+        rec_bare = [
+            (a, b, t) for a, b, t in bare_edges
+            if (a in ids and b in ids
+                and a not in known_operator_ids
+                and a not in deleted_nodes
+                and b not in deleted_nodes)
+        ]
+        return rec_pop, rec_bare
+
+    def _mechanism_population_in_record(
+        self, ids: set[str],
+    ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]]:
+        """Return truth-store operators and bare ``IMPL``/``NAND`` edges touching *ids* (#16385)."""
+        sorted_ids = sorted(i for i in ids if isinstance(i, str) and i)
+        if not sorted_ids:
+            return {}, []
+        pg_res = self._mechanism_population_pg(sorted_ids)
+        if pg_res is not None:
+            return pg_res
+        return self._mechanism_population_jsonl(set(sorted_ids))
+
+    def _owned_by_path_pg(
+        self, starts: list[str], goals: list[str], *, max_hops: int,
+    ) -> bool | None:
+        """Postgres truth-store bounded ``ownedBy`` reachability check (#16385)."""
+        tenant = getattr(self, "_record_tenant", None)
+        if not (isinstance(tenant, tuple) and len(tenant) == 2
+                and tenant[0] and tenant[1]):
+            return None
+        try:
+            from . import record_serve, record_writer
+
+            if record_writer.record_dsn() is None:
+                return None
+            org_id, graph_id = tenant
+            with record_serve.open_record() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "WITH RECURSIVE walk(node_key, depth, path) AS ("
+                    "    SELECT r.tgt_key, 1, ARRAY[r.src_key, r.tgt_key] "
+                    "    FROM public.relation r "
+                    "    WHERE r.org_id = %s "
+                    "      AND r.graph_id = %s "
+                    "      AND r.rel_type = 'ownedBy' "
+                    "      AND r.src_key = ANY(%s) "
+                    "    UNION ALL "
+                    "    SELECT r.tgt_key, w.depth + 1, w.path || r.tgt_key "
+                    "    FROM walk w "
+                    "    JOIN public.relation r "
+                    "      ON r.org_id = %s "
+                    "     AND r.graph_id = %s "
+                    "     AND r.rel_type = 'ownedBy' "
+                    "     AND r.src_key = w.node_key "
+                    "    WHERE w.depth < %s "
+                    "      AND NOT (r.tgt_key = ANY(w.path)) "
+                    ") "
+                    "SELECT 1 FROM walk WHERE node_key = ANY(%s) LIMIT 1",
+                    (org_id, graph_id, starts, org_id, graph_id, max_hops, goals),
+                )
+                return bool(cur.fetchone())
+        except Exception:  # noqa: BLE001, RUF100
+            return None
+
+    def _owned_by_path_jsonl(
+        self, starts: list[str], goals: set[str], *, max_hops: int,
+    ) -> bool:
+        """JSONL truth-store bounded ``ownedBy`` reachability check (#16385)."""
+        if not getattr(self, "_event_log_path", None):
+            return False
+        import json as _json
+
+        adj: dict[str, set[str]] = {}
+        try:
+            for raw_bytes in self._iter_journal_lines():
+                if b"ownedBy" not in raw_bytes and (
+                        not adj or b"EntityMutated" not in raw_bytes):
+                    continue
+                raw_b = raw_bytes.strip()
+                if not raw_b:
+                    continue
+                try:
+                    ev = _json.loads(raw_b)
+                except Exception:  # noqa: BLE001, RUF100
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                etype = ev.get("type")
+                if etype == "DirectEdgeCreated" and ev.get("edge_type") == "ownedBy":
+                    src = ev.get("src")
+                    tgt = ev.get("tgt")
+                    if isinstance(src, str) and isinstance(tgt, str):
+                        adj.setdefault(src, set()).add(tgt)
+                elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == "ownedBy":
+                    src = ev.get("src")
+                    tgt = ev.get("tgt")
+                    old_src = ev.get("old_src")
+                    old_tgt = ev.get("old_tgt")
+                    if ev.get("delete_only"):
+                        if isinstance(src, str) and src in adj and isinstance(tgt, str):
+                            adj[src].discard(tgt)
+                        if isinstance(old_src, str) and old_src in adj and isinstance(old_tgt, str):
+                            adj[old_src].discard(old_tgt)
+                    else:
+                        if isinstance(old_src, str) and old_src in adj and isinstance(old_tgt, str):
+                            adj[old_src].discard(old_tgt)
+                        if isinstance(src, str) and isinstance(tgt, str):
+                            adj.setdefault(src, set()).add(tgt)
+                elif (etype == "EntityMutated"
+                        and ev.get("op") == "delete"
+                        and ev.get("cache_tier") != "record_only"):
+                    nid = ev.get("id")
+                    if isinstance(nid, str):
+                        adj.pop(nid, None)
+                        for targets_set in adj.values():
+                            targets_set.discard(nid)
+        except Exception:  # noqa: BLE001, RUF100
+            return False
+        if not adj:
+            return False
+        visited: set[str] = set(starts)
+        frontier = set(starts)
+        for _ in range(max_hops):
+            next_frontier: set[str] = set()
+            for node in frontier:
+                for nbr in adj.get(node, ()):
+                    if nbr in goals:
+                        return True
+                    if nbr not in visited:
+                        visited.add(nbr)
+                        next_frontier.add(nbr)
+            if not next_frontier:
+                break
+            frontier = next_frontier
+        return False
+
+    def _has_owned_by_path_in_record(
+        self,
+        start_ids: list[str],
+        goal_ids: list[str],
+        *,
+        max_hops: int = 10,
+    ) -> bool:
+        """Return True if any path ``(s)-[:ownedBy*1..max_hops]->(g)`` exists in the truth store (#16385)."""
+        starts = sorted({str(x) for x in start_ids if isinstance(x, str) and x})
+        goals = {str(x) for x in goal_ids if isinstance(x, str) and x}
+        if not starts or not goals or max_hops <= 0:
+            return False
+        pg_hit = self._owned_by_path_pg(starts, sorted(goals), max_hops=max_hops)
+        if pg_hit is not None:
+            return pg_hit
+        return self._owned_by_path_jsonl(starts, goals, max_hops=max_hops)
 
     def _probe_operator_endpoints(self, proj, inputs: list[str]) -> tuple[set[str], set[str], dict[str, set[str]]]:
         """Read-only endpoint + claimClass lookup across ``EPISTEMIC_LABELS`` (#16385)."""
@@ -18566,7 +19004,9 @@ class TortoiseSDK:
                 )
                 if cycle.result_set and cycle.result_set[0][0]:
                     return True
-        return False
+        tgt_vals = [t["value"] for t in targets if isinstance(t.get("value"), str)]
+        src_vals = [s["value"] for s in sources if isinstance(s.get("value"), str)]
+        return self._has_owned_by_path_in_record(tgt_vals, src_vals)
 
     def _record_structural_edge(self, descriptor: dict) -> None:
         """Journal ONE structural edge as §4.4's flat `DirectEdgeCreated` (#9553).
@@ -33936,7 +34376,7 @@ class TortoiseSDK:
             # set (#12067 review round 6, P1): `IMPL` is a star, so a mechanism
             # on a pair between two TARGETS is not a conflict.
             for _kind, _other, _shared, _oid in _mechanism_pair_conflicts(
-                    proj, _new_priced, op_type):
+                    proj, _new_priced, op_type, record_sdk=self):
                 if _kind == "operator":
                     raise ValueError(
                         f"create_operator: the pair {_shared} already carries "
@@ -34528,14 +34968,14 @@ class TortoiseSDK:
                             posterior_alpha=author_prior[0],
                             posterior_beta=author_prior[1], round_to=4)
                         _clear_posteriors = True
-                        rev_props.update({
+                        rev_props |= {
                             "baseline_source": BASELINE_SOURCE_SET_BY_AUTHOR,
                             "baseline_alpha": author_prior[0],
                             "baseline_beta": author_prior[1],
                             "credibility": _mit_label,
                             "baseline_system_default": True,
-                        })
-                        _reply_overlay.update({
+                        }
+                        _reply_overlay |= {
                             "ep_alpha": author_prior[0],
                             "ep_beta": author_prior[1],
                             "baseline_set": True,
@@ -34547,21 +34987,21 @@ class TortoiseSDK:
                             "baseline_system_default": True,
                             "posterior_alpha": None,
                             "posterior_beta": None,
-                        })
+                        }
                     elif not existing_pt.get("baseline_set"):
                         alpha, beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
                         _baseline_mirror = belief_value(
                             posterior_alpha=alpha,
                             posterior_beta=beta, round_to=4)
                         _clear_posteriors = True
-                        rev_props.update({
+                        rev_props |= {
                             "baseline_source": BASELINE_SOURCE_SYSTEM_DEFAULT,
                             "baseline_alpha": None,
                             "baseline_beta": None,
                             "credibility": None,
                             "baseline_system_default": True,
-                        })
-                        _reply_overlay.update({
+                        }
+                        _reply_overlay |= {
                             "ep_alpha": alpha,
                             "ep_beta": beta,
                             "baseline_set": True,
@@ -34573,7 +35013,7 @@ class TortoiseSDK:
                             "baseline_system_default": True,
                             "posterior_alpha": None,
                             "posterior_beta": None,
-                        })
+                        }
                     _rc = self._emit_event(
                         "PointRevised", id=mid,
                         new_content=rev_props["content"],
@@ -40490,7 +40930,8 @@ class TortoiseSDK:
                     graph_pairs.setdefault(id_key, mechanism)
                     pair_index.setdefault(id_key, []).append(
                         (i, [name_a, name_b], mechanism))
-        for key, found in _mechanism_conflicts_for_pairs(proj, graph_pairs).items():
+        for key, found in _mechanism_conflicts_for_pairs(
+                proj, graph_pairs, record_sdk=self).items():
             for i, names, mechanism in pair_index.get(key, []):
                 for _kind, other, _shared, oid in found:
                     # The two arms need different words: an OPERATOR is removed by
@@ -42331,7 +42772,7 @@ class TortoiseSDK:
         # stored as `:IMPL` but it is a DIFFERENT mechanism, so an operator
         # declaring it conflicts with a bare IMPL edge.
         for _kind, _otype, _pair, _oid in _mechanism_pair_conflicts(
-                proj, [(source_id, target_id)], op_type):
+                proj, [(source_id, target_id)], op_type, record_sdk=self):
             if _kind != "operator":
                 continue
             raise ValueError(
@@ -43115,7 +43556,7 @@ class TortoiseSDK:
             if missing:
                 _rec_opts = self._lookup_nodes_in_record(
                     missing, labels=("Point", "Subject", "Object", "Event"))
-                found.update(_rec_opts.keys())
+                found |= set(_rec_opts)
                 missing = [oid for oid in option_ids if oid not in found]
             if missing:
                 raise ValueError(
@@ -72179,6 +72620,11 @@ class TortoiseSDK:
         proj = self._get_proj()
         _cache_denial = _published_cache_fold_denial()
         if _cache_denial is None:
+            if (relation == "ownedBy"
+                    and from_id != to_id
+                    and self._has_owned_by_path_in_record([to_id], [from_id])):
+                raise ValueError(
+                    f"Circular ownership: {to_id} already owned by {from_id}")
             try:
                 return proj.create_edge(from_id, to_id, relation)
             except ValueError as _exc:

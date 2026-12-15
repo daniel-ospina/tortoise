@@ -2371,3 +2371,91 @@ def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
         ).result_set[0][0] == 1
     finally:
         rebuilt.close()
+
+
+def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
+        journal_sdk):
+    """#16385/#16390 review fix: closed-mechanism (#12067) and ownedBy cycle guards
+    hold over a stale cache under CacheFoldDenial AND across over-cap/under-cap
+    transitions, without false-positive blocking on star targets.
+    """
+    sdk, events_path = journal_sdk
+    armed = _limits(max_graph_storage_mb=77)
+
+    def _arm():
+        enforce_allowances(armed, resource="points", meters=OVER_CAP,
+                           truth_carried=True)
+
+    # Seed Claims + Subjects under cap (or over cap — mix both regimes)
+    _arm()
+    p1 = sdk._create_point("statement", "Claim A")["id"]
+    _arm()
+    p2 = sdk._create_point("statement", "Claim B")["id"]
+    _arm()
+    p3 = sdk._create_point("statement", "Claim C")["id"]
+    _arm()
+    p4 = sdk._create_point("statement", "Claim D")["id"]
+    _arm()
+    p5 = sdk._create_point("statement", "Claim E")["id"]
+    _arm()
+    p6 = sdk._create_point("statement", "Claim F")["id"]
+
+    # 1. Over-cap NAND operator on (p1, p2) -> refuses over-cap AND under-cap IMPL direct edge on (p1, p2)
+    _arm()
+    sdk._create_operator("NAND", p1, [p2])
+    assert cache_fold_denial() is None
+    before = len(_journal(events_path))
+    _arm()
+    with pytest.raises(ValueError, match="CLOSED"):
+        sdk.link_entities("IMPL", p1, p2)
+    clear_cache_fold_denial()
+    assert len(_journal(events_path)) == before
+
+    # Cross-regime: now under-cap (cache dropped prior NAND operator), still refuses
+    with pytest.raises(ValueError, match="CLOSED"):
+        sdk.link_entities("IMPL", p1, p2)
+    assert len(_journal(events_path)) == before
+
+    # 2. Over-cap bare IMPL direct edge on (p3, p4) -> refuses over-cap NAND operator on (p3, p4)
+    _arm()
+    sdk.link_entities("IMPL", p3, p4)
+    assert cache_fold_denial() is None
+    before = len(_journal(events_path))
+    _arm()
+    with pytest.raises(ValueError, match="CLOSED"):
+        sdk._create_operator("NAND", p3, [p4])
+    clear_cache_fold_denial()
+    assert len(_journal(events_path)) == before
+
+    # 3. Over-cap unidirectional IMPL star p1 -> [p5, p6] does NOT block NAND on target pair (p5, p6)
+    _arm()
+    sdk._create_operator("IMPL", p1, [p5, p6], direction="->")
+    assert cache_fold_denial() is None
+    _arm()
+    sdk.link_entities("NAND", p5, p6)
+    assert cache_fold_denial() is None
+
+    # 4. Over-cap ownedBy chain s1 -> s2 -> s3 refuses 1-hop (s2->s1), 2-hop (s3->s1),
+    #    and under-cap cross-regime (s3->s1) circular ownership
+    s1 = sdk._create_subject("Owner-1", subjectKind="core:person")["id"]
+    s2 = sdk._create_subject("Owner-2", subjectKind="core:person")["id"]
+    s3 = sdk._create_subject("Owner-3", subjectKind="core:person")["id"]
+    _arm()
+    sdk.link_entities("ownedBy", s1, s2)
+    _arm()
+    sdk.link_entities("ownedBy", s2, s3)
+    assert cache_fold_denial() is None
+
+    before = len(_journal(events_path))
+    _arm()
+    with pytest.raises(ValueError, match="Circular ownership"):
+        sdk.link_entities("ownedBy", s2, s1)
+    clear_cache_fold_denial()
+    _arm()
+    with pytest.raises(ValueError, match="Circular ownership"):
+        sdk.link_entities("ownedBy", s3, s1)
+    clear_cache_fold_denial()
+    with pytest.raises(ValueError, match="Circular ownership"):
+        sdk.link_entities("ownedBy", s3, s1)
+    assert len(_journal(events_path)) == before
+
