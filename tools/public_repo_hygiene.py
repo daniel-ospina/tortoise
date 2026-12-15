@@ -930,6 +930,53 @@ def _tag_is_merge(token: str, handles: dict[str, str]) -> bool:
     return uri is not None and _unquote_tag(uri) == _YAML_MERGE_TAG
 
 
+def _strip_flow_comments(text: str) -> str:
+    """Flow-collection text with YAML comments removed (quotes respected).
+
+    A comment before or between entries (`{# c\n <<: *c}`, `{tags: y, # tail\n <<: *c}`)
+    otherwise stuck to the entry text, so the merge key was never classified and the merge
+    disappeared (#15936 review)."""
+    out: list[str] = []
+    quote = ""
+    escaped = False
+    last_quote_end = -1
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote:
+            out.append(char)
+            if quote == '"' and escaped:
+                escaped = False
+            elif quote == '"' and char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+                last_quote_end = index
+            index += 1
+            continue
+        if char in "\"'" and _flow_scalar_start("".join(out)):
+            quote = char
+            out.append(char)
+            index += 1
+            continue
+        if char == "#" and (
+            index == 0
+            or text[index - 1] in " \t\n\r"
+            or text[index - 1] in _FLOW_COMMENT_PRECEDERS
+            or index == last_quote_end + 1
+            or _hash_after_separator_colon(text, index)
+        ):
+            newline = text.find("\n", index)
+            if newline < 0:
+                break
+            out.append("\n")
+            index = newline + 1
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def _flow_top_entries(text: str) -> list[str]:
     """The comma-separated entries at depth 1 of a flow collection (quotes aware).
 
@@ -938,7 +985,7 @@ def _flow_top_entries(text: str) -> list[str]:
     cutting at the first `}`/`]` dropped every alias after it (#15936 review). A quote
     opens a span only where a scalar can start, so an apostrophe in a plain scalar
     (`{note: it's fine, <<: *c}`) does not swallow the remaining entries."""
-    inner = text.strip()
+    inner = _strip_flow_comments(text).strip()
     if inner[:1] in "{[":
         inner = inner[1:]
     entries: list[str] = []
@@ -1453,6 +1500,24 @@ def _anchor_node(
     return ("block", nested) if nested else ("block_scalar", "")
 
 
+def _anchor_in_properties(value: str) -> tuple[str | None, str]:
+    """The anchor name among a value's leading node-property tokens, and the node after.
+
+    Properties may appear in ANY order and number (`!!map &b`, `&b !!map`, `!<tag> &b`),
+    and the node is what follows all of them (#15936 review)."""
+    rest = value.strip()
+    anchor: str | None = None
+    while rest[:1] in {"!", "&"}:
+        match = re.match(r"([!&]\S*)(?:\s+(.*))?$", rest)
+        if not match:
+            break
+        token = match.group(1)
+        if token.startswith("&"):
+            anchor = token[1:]
+        rest = (match.group(2) or "").strip()
+    return anchor, rest
+
+
 def _anchor_definition(
     block: Sequence[str], name: str, before: int | None = None
 ) -> tuple[str, object] | None:
@@ -1490,24 +1555,29 @@ def _anchor_definition(
         # when the node it names is a flow collection with a colon (`&b {tags: [docs]}`)
         # or the node sits on the following lines (`base:` then `  &b`) (#15936 review).
         if stripped.startswith("&") or _node_property_only(line):
-            own = _ANCHOR_TOKEN.match(stripped)
-            if own is None:
-                own = next(
-                    (m for tok in stripped.split() if (m := _ANCHOR_TOKEN.match(tok)) is not None),
-                    None,
+            anchor_name, node_rest = _anchor_in_properties(stripped)
+            if anchor_name == name:
+                # An anchor before a MAPPING ENTRY binds the KEY scalar (`&k confidential:
+                # false` then `*k: true` writes `confidential: true`) (#15936 review).
+                key_split = (
+                    _split_mapping_line(node_rest)
+                    if node_rest and node_rest[:1] not in "{[}"
+                    else None
                 )
-            if own and own.group(1) == name:
-                found = _anchor_node(block, index, line_indent, own.group(2) or "", own_line=True)
-            if own is not None or stripped.startswith("&"):
+                if key_split is not None:
+                    found = ("scalar", key_split[0])
+                else:
+                    found = _anchor_node(block, index, line_indent, node_rest, own_line=True)
+            if anchor_name is not None or stripped.startswith("&"):
                 continue
         split = _split_mapping_line(line)
         if split is None:
             continue
         _, value = split
         is_block_header = _block_scalar_header(value)
-        match = _ANCHOR_TOKEN.match(value.strip())
-        if match and match.group(1) == name:
-            found = _anchor_node(block, index, line_indent, match.group(2) or "", own_line=False)
+        anchor_name, node_rest = _anchor_in_properties(value)
+        if anchor_name == name:
+            found = _anchor_node(block, index, line_indent, node_rest, own_line=False)
             if is_block_header:
                 skip_indent = line_indent
             continue
@@ -1785,6 +1855,19 @@ def _merge_value_into(
     # how the node is written, not what it is — strip it before classifying, or the literal
     # `!!map` prefix fell through every arm and the merge published (#15936 review).
     node_value = re.sub(r"^(?:[!&]\S*\s+)*", "", stripped).strip()
+    # A flow merge value that OPENS on the merge line and continues below
+    # (`<<: {\n  tags: x}`, `<<: [\n  *c]`) is gathered into one text (#15936 review).
+    if node_value[:1] in "{[":
+        depth, fquote, fescaped = _flow_depth(node_value)
+        if depth > 0:
+            gathered = [node_value]
+            for look in block[index + 1 :]:
+                gathered.append(look)
+                delta, fquote, fescaped = _flow_depth(look, fquote, fescaped)
+                depth += delta
+                if depth <= 0:
+                    break
+            node_value = "\n".join(gathered)
     # The RAW value decides an alias: a quoted `"*b"` is a plain string, not one.
     if node_value.startswith("*"):
         _merge_alias_into(

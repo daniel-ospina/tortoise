@@ -1054,6 +1054,24 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "%TAG !! tag:yaml.org,2002:merg\n---\nc: &c\n  confidential: true\n"
             "b: &b {!!e x: *c}\n<<: *b\n---\n",
         ),
+        # A comment before or between flow entries must not hide the merge key (#15936
+        # review).
+        _write(
+            repo,
+            "docs/notes/merge-flow-comment-before-key.md",
+            "---\nc: &c\n  confidential: true\nb: &b {# comment\n  <<: *c}\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-flow-comment-after-comma.md",
+            "---\nc: &c\n  confidential: true\nb: &b {tags: y, # tail\n  <<: *c}\n<<: *b\n---\n",
+        ),
+        # An anchor before a MAPPING ENTRY binds the KEY scalar `*k: true` writes.
+        _write(
+            repo,
+            "docs/notes/anchor-on-key.md",
+            "---\n&k confidential: false\n*k: true\n---\n",
+        ),
         _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
         _write(
             repo,
@@ -1252,6 +1270,18 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/anchor-flow-on-next-line-honest.md",
             "---\nbase:\n  &b {tags: [docs]}\n<<: *b\n---\n",
+        ),
+        # Node properties in either order around an anchor, and a multi-line flow merge
+        # value opened on the `<<:` line, still publish (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-tag-property-honest.md",
+            "---\nbase: !!map &b\n  tags: [docs]\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-merge-multiline-honest.md",
+            "---\n<<: {\n  tags: x}\n---\n",
         ),
     ]
 
