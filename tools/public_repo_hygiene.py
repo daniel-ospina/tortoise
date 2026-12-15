@@ -403,6 +403,8 @@ _NODE_PREFIX = re.compile(r"^(?:[!&]\S*\s+)+")
 _BLOCK_SCALAR_HEADER = re.compile(r"^[|>](?:[1-9][+-]?|[+-][1-9]?)?$")
 #: A leading YAML directive (`%YAML 1.1`, `%TAG …`) that may precede the opening fence.
 _YAML_DIRECTIVE = re.compile(r"^%(?:YAML|TAG)(?:\s|$)")
+#: A document marker at COLUMN 0 — an indented `  ---` is block-scalar CONTENT, never a fence.
+_DOC_MARKER = re.compile(r"^(?:---|\.\.\.)(?:\s|$)")
 
 
 def _is_block_scalar(value: str) -> bool:
@@ -439,6 +441,26 @@ def _key_name(raw_key: str) -> str:
     else:
         key = key.strip("\"'")
     return key.strip().lower()
+
+
+def _unterminated_quote(raw: str) -> bool:
+    """A double-quoted scalar that does not CLOSE on its physical line.
+
+    YAML continues it on the next line — and an escaped line break joins the halves — so
+    this parser cannot reduce the value: it is an UNKNOWN that must fail closed rather
+    than a scalar cut at the line end (#15936 review)."""
+    value = re.sub(r"^(?:[!&]\S*\s+)*", "", raw.strip())
+    if not value.startswith('"'):
+        return False
+    escaped = False
+    for char in value[1:]:
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            return False
+    return True
 
 
 def _scalar(value: str) -> str:
@@ -640,7 +662,12 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     # valid YAML), so `?` allows zero whitespace after it while a tag/anchor token still
     # needs a separator before the node it wraps (#15936).
     joined = re.sub(r"([{,\[])\s*(?:(?:\?\s*)|(?:[&!]\S*\s+))*", r"\1 ", joined)
-    return bool(_GUARD_KEY_IN_FLOW.search(joined))
+    if _GUARD_KEY_IN_FLOW.search(joined):
+        return True
+    # An ALIAS used as a KEY inside a flow collection (`{x: &a confidential, *a: true}`)
+    # names whatever its anchor holds — the same UNKNOWN the block alias-key arm fails
+    # closed on, and this scanner cannot resolve an anchor at all (#15936 review).
+    return bool(re.search(r"(?:^|[{,\[])\s*(?:\?\s*)?\*[^\s,\[\]{}:]+\s*:", joined))
 
 
 def _block_is_alias(lines: Sequence[str], index: int) -> bool:
@@ -823,24 +850,32 @@ def _merge_value_into(
 ) -> None:
     """Resolve a top-level `<<:` merge key (alias, flow collection, or block value)."""
     stripped = value.strip()
+    # A NODE PROPERTY on the merge value (`<<: !!map {…}`, `<<: &x {…}`, `<<: ! {…}`) names
+    # how the node is written, not what it is — strip it before classifying, or the literal
+    # `!!map` prefix fell through every arm and the merge published (#15936 review).
+    node_value = re.sub(r"^(?:[!&]\S*\s+)*", "", stripped).strip()
     # The RAW value decides an alias: a quoted `"*b"` is a plain string, not one.
-    if stripped.startswith("*"):
-        _merge_alias_into(fields, block, _scalar(value)[1:].strip(), depth, memo)
+    if node_value.startswith("*"):
+        _merge_alias_into(fields, block, _scalar(node_value)[1:].strip(), depth, memo)
         return
-    if stripped.startswith(("[", "{")):
-        if stripped.startswith("["):
-            aliases = dict.fromkeys(re.findall(r"\*([^\s,\[\]{}]+)", stripped))
+    if node_value.startswith(("[", "{")):
+        if node_value.startswith("["):
+            aliases = dict.fromkeys(re.findall(r"\*([^\s,\[\]{}]+)", node_value))
             for alias in aliases:
                 _merge_alias_into(fields, block, alias, depth, memo)
         # A merge sequence may mix aliases with inline mappings (`[*a, {confidential:
         # true}]`); YAML merges EVERY mapping node, so the flow scan must also reduce
         # the non-alias entries instead of returning after the aliases (#15936 review).
         _apply_merged_fields(
-            fields, _cached_frontmatter(f"---\n{stripped}\n---\n", depth + 1, memo)
+            fields, _cached_frontmatter(f"---\n{node_value}\n---\n", depth + 1, memo)
         )
         return
     block_value = _block_value(block, index)
     if not block_value:
+        # A merge value with CONTENT on this line that no arm above could classify is an
+        # UNKNOWN, not an empty merge — silently returning published it (#15936 review).
+        if stripped:
+            fields.unreadable_flow = True
         return
     fields.unreadable_flow = True
 
@@ -875,31 +910,43 @@ def frontmatter(
         _memo = {}
     lines = text.splitlines()
     start = 0
-    while start < len(lines) and not lines[start].strip():
-        start += 1
-    # A YAML directive (`%YAML 1.1`, `%TAG …`) may precede the opening fence and is not
-    # itself frontmatter content. Comments and blank lines between directives and the
-    # fence are permitted YAML too, and must be skipped with them (#15936).
-    if start < len(lines) and _YAML_DIRECTIVE.match(lines[start].strip()):
-        while start < len(lines):
-            stripped_directive = lines[start].strip()
-            if (
-                not stripped_directive
-                or stripped_directive.startswith("#")
-                or _YAML_DIRECTIVE.match(stripped_directive)
-            ):
-                start += 1
-                continue
-            break
-    if start >= len(lines) or lines[start].strip() != "---":
+    # A document-start PREAMBLE: blank lines, `#` comments and `%YAML`/`%TAG` directives may
+    # all precede the opening fence (`# header\n---\n…`, `%YAML 1.1\n# c\n---\n…`). Skipping
+    # only blanks/directives dropped the whole block when a comment stood in front of it, so
+    # the declaration inside published (#15936 review).
+    while start < len(lines):
+        stripped_preamble = lines[start].strip()
+        if (
+            not stripped_preamble
+            or stripped_preamble.startswith("#")
+            or _YAML_DIRECTIVE.match(stripped_preamble)
+        ):
+            start += 1
+            continue
+        break
+    if start >= len(lines):
         return Frontmatter()
+    # A fence is `---` at column 0, optionally followed by a comment, a node property or the
+    # document's own root content on the SAME line (`--- # header`, `--- &b`,
+    # `--- {audience: private}`, `--- confidential: true`). Requiring the strip() to equal
+    # `---` dropped every decorated fence — a valid YAML spelling — and published (#15936
+    # review).
+    fence = re.match(r"^---(?:\s+(.*))?$", lines[start].strip())
+    if not fence:
+        return Frontmatter()
+    fence_rest = (fence.group(1) or "").strip()
     # The block itself, up to the closing fence (or the end of the head we read).
+    # ⛔ A document marker is only a marker at COLUMN 0: an indented `  ---` inside a block
+    # scalar is content, and ending the block there hid every line after it —
+    # `title: |\n  a\n  ---\nconfidential: true` published (#15936 review).
     end = len(lines)
     for probe in range(start + 1, len(lines)):
-        if lines[probe].strip() in {"---", "..."}:
+        if _DOC_MARKER.match(lines[probe]):
             end = probe
             break
-    block = lines[start + 1 : end]
+    block = ([fence_rest] if fence_rest and not fence_rest.startswith("#") else []) + lines[
+        start + 1 : end
+    ]
     # ⛔ A block indented AS A WHOLE (`---\n  audience: private\n---`) is valid YAML — yaml
     # reads it as the same top-level mapping — but every line was skipped as "indented", so
     # the declaration vanished and the document published (#15929 review). The COMMON indent
@@ -925,7 +972,7 @@ def frontmatter(
     flow: list[str] = []
     flow_depth = 0
     for index, line in enumerate(block):
-        if line.strip() in {"---", "..."}:
+        if line.strip() in {"---", "..."} and not line[:1].isspace():
             break
         if flow_depth > 0:
             flow.append(line)
@@ -970,6 +1017,9 @@ def frontmatter(
             if resolved is None or resolved[0] != "scalar":
                 fields.unreadable_flow = True
                 continue
+            if _unterminated_quote(str(resolved[1])):
+                fields.unreadable_flow = True
+                continue
             scalar_key = _scalar(str(resolved[1]))
             if not scalar_key:
                 fields.unreadable_flow = True
@@ -986,6 +1036,13 @@ def frontmatter(
         # `confidential: "*v"` is the plain string `*v`, not an alias, and was refused as an
         # unreadable form once the test ran on the parsed scalar (#15929 review).
         if name in GUARD_KEYS and value.strip().startswith("*"):
+            fields.unreadable_flow = True
+            continue
+        if _unterminated_quote(value):
+            # A DOUBLE-quoted scalar that does not close on its line continues onto the next
+            # (an escaped line break joins the halves): `audience: "priv\` + `  ate"` is
+            # `private` to a YAML parser, and cutting at the line end published it (#15936
+            # review).
             fields.unreadable_flow = True
             continue
         scalar = _scalar(value)

@@ -616,6 +616,40 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/quoted-value-escaped.md",
             '---\naudience: "priv\\u0061te"\n---\n',
         ),
+        # The escaped line CONTINUATION twin of a double-quoted value, and the
+        # ALIAS-as-KEY anchor written across a line break (#15936 review).
+        _write(
+            repo,
+            "docs/notes/quoted-value-continued.md",
+            '---\naudience: "priv\\\n  ate"\n---\n',
+        ),
+        # A document-start fence may carry a comment, a node property, a flow mapping or the
+        # root mapping on its own line, and comments may precede it (#15936 review).
+        _write(repo, "docs/notes/fence-comment.md", "--- # header\nconfidential: true\n---\n"),
+        _write(repo, "docs/notes/fence-anchor.md", "--- &b\nconfidential: true\n---\n"),
+        _write(repo, "docs/notes/fence-flow.md", "--- {audience: private}\n---\n"),
+        _write(
+            repo, "docs/notes/fence-leading-comment.md", "# header\n---\nconfidential: true\n---\n"
+        ),
+        # A merge value carrying a NODE PROPERTY (tag/anchor) is the same merge key.
+        _write(
+            repo,
+            "docs/notes/merge-node-property.md",
+            "---\n<<: !!map {confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tagged-sequence.md",
+            "---\nbase: &b\n  tags: [docs]\n<<: !!seq [*b, {audience: private}]\n---\n",
+        ),
+        # An ALIAS used as a KEY inside a flow collection is the flow twin of `*a: true`.
+        _write(repo, "docs/notes/flow-alias-key.md", "---\n{x: &a confidential, *a: true}\n---\n"),
+        # A document marker inside a block scalar is CONTENT — only column 0 ends the block.
+        _write(
+            repo,
+            "docs/notes/indented-fence-in-block.md",
+            "---\ntitle: |\n  a\n  ---\nconfidential: true\n---\n",
+        ),
         _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
         _write(
             repo,
@@ -646,6 +680,10 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/merge-public-block-sequence.md",
             "---\nbase: &b\n  - tags: [docs]\n<<: *b\n---\n",
+        ),
+        _write(repo, "docs/notes/fence-comment-public.md", "--- # header\ntags: [docs]\n---\n"),
+        _write(
+            repo, "docs/notes/fence-leading-comment-public.md", "# header\n---\ntags: [docs]\n---\n"
         ),
     ]
 
