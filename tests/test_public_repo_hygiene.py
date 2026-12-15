@@ -1493,6 +1493,28 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "---\nx: &a public\nroot:\n  notes:\n    -\n      |\n      fake text\n"
             "    - key: &a confidential\n*a: true\n---\n",
         ),
+        # A `#` comment after a closed quoted value, or commented-out text after a comma,
+        # is a comment — a fake anchor in it cannot override the real one.
+        _write(
+            repo,
+            "docs/notes/flow-comment-after-quote-anchor.md",
+            '---\nnote: {secret: &a confidential, x: "y"# , &a public\n}\n*a: true\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-comment-before-quoted-key-anchor.md",
+            '---\nnote: {secret: &a confidential, # c\n  "x, &a public": 1}\n*a: true\n---\n',
+        ),
+        # A nested `- -` sequence item's owning column is the LAST indicator, so a sibling
+        # item's block scalar masks its own content instead of swallowing the sibling anchor.
+        _write(
+            repo,
+            "docs/notes/anchor-after-nested-seq-block-scalar.md",
+            "---\nx: &a confidential\nitems:\n  - - plain\n    - |-\n      fake: &a public\n"
+            "*a: true\n---\n",
+        ),
+        # Pathological flow nesting fails closed instead of raising RecursionError.
+        _write(repo, "docs/notes/deep-flow-nesting.md", "---\n" + "{" * 1200 + "}" * 1200 + "\n---\n"),
     ]
     allowed = [
         _write(

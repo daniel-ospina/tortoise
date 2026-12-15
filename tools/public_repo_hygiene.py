@@ -671,16 +671,17 @@ def _quote_closes_token(text: str, end: int) -> bool:
     return False
 
 
-def _flow_scalar_start(text: str) -> bool:
-    """Does `text` end where a flow SCALAR (a quoted span) can START?
+def _flow_scalar_start_at(text: str, end: int | None = None) -> bool:
+    """Does `text[:end]` end where a flow SCALAR (a quoted span) can START?
 
     After an opening delimiter, a comma, or a REAL mapping-separator colon. A colon is a
     separator only when followed by WHITESPACE (`{a: "b"}`) or when the key before it is a
     CLOSED quoted scalar or a flow collection (`{"a":"b"}`, JSON-compatible YAML). In a
     plain scalar a colon followed by a quote is plain text (`{a: foo:"bar}` is ONE scalar),
     and opening a span at that quote swallowed the guard key on the next line (#15936
-    review)."""
-    cursor = len(text)
+    review). Scans backwards over the trailing token instead of regexing the whole prefix
+    (#16309 review)."""
+    cursor = len(text) if end is None else end
     space_after = False
     while True:
         probe = cursor
@@ -689,20 +690,26 @@ def _flow_scalar_start(text: str) -> bool:
         if probe != cursor:
             space_after = True
             cursor = probe
-        node = re.search(r"[?&!]\S*$", text[:cursor])
-        if node:
-            start = node.start()
-            token = node.group(0)
+        run_start = cursor
+        while run_start > 0 and text[run_start - 1] not in " \t\n\r":
+            run_start -= 1
+        token_start = -1
+        for pos in range(run_start, cursor):
+            if text[pos] in "?&!":
+                token_start = pos
+                break
+        if token_start >= 0:
+            token = text[token_start:cursor]
             # A node property is a TOKEN, so it must begin at a token boundary (`^`,
             # whitespace, or a flow delimiter), and a shorthand/anchor token cannot
             # swallow a flow delimiter. A `!`/`&` inside a plain scalar (`a!b,`) is
             # scalar TEXT, not a property — stripping it from mid-scalar made the
             # position look like a scalar start and hid a quoted guard key after it
             # (#16309 review).
-            boundary = start == 0 or text[start - 1] in "{[,:? \t\n\r"
+            boundary = token_start == 0 or text[token_start - 1] in "{[,:? \t\n\r"
             delimited = token.startswith("!<") or not any(ch in token for ch in ",[]{}")
             if boundary and delimited:
-                cursor = start
+                cursor = token_start
                 space_after = False
                 continue
         break
@@ -716,6 +723,57 @@ def _flow_scalar_start(text: str) -> bool:
     if space_after:
         return True
     before = text[: cursor - 1]
+    if not before:
+        return False
+    if before[-1] in "}]":
+        return True
+    if before[-1] in "\"'":
+        return _quote_closes_token(before, len(before) - 1)
+    return False
+
+
+def _flow_scalar_start(text: str) -> bool:
+    return _flow_scalar_start_at(text, len(text))
+
+
+def _flow_scalar_start_chars(chars: Sequence[str]) -> bool:
+    """`_flow_scalar_start` over a list of single-character strings (no join/slice)."""
+    cursor = len(chars)
+    space_after = False
+    while True:
+        probe = cursor
+        while probe > 0 and chars[probe - 1] in " \t\n\r":
+            probe -= 1
+        if probe != cursor:
+            space_after = True
+            cursor = probe
+        run_start = cursor
+        while run_start > 0 and chars[run_start - 1] not in " \t\n\r":
+            run_start -= 1
+        token_start = -1
+        for pos in range(run_start, cursor):
+            if chars[pos] in "?&!":
+                token_start = pos
+                break
+        if token_start >= 0:
+            token = "".join(chars[token_start:cursor])
+            boundary = token_start == 0 or chars[token_start - 1] in "{[,:? \t\n\r"
+            delimited = token.startswith("!<") or not any(ch in token for ch in ",[]{}")
+            if boundary and delimited:
+                cursor = token_start
+                space_after = False
+                continue
+        break
+    if cursor == 0:
+        return True
+    delim = chars[cursor - 1]
+    if delim in "{[,?":
+        return True
+    if delim != ":":
+        return False
+    if space_after:
+        return True
+    before = "".join(chars[: cursor - 1])
     if not before:
         return False
     if before[-1] in "}]":
@@ -821,7 +879,7 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
                 previous = line[end - 1]
                 skip_until = end
                 continue
-        if char in {'"', "'"} and _flow_scalar_start(line[:index]):
+        if char in {'"', "'"} and _flow_scalar_start_at(line, index):
             # A quote opens a span only where a SCALAR can start, as in
             # `_flow_names_guard_key`: an apostrophe in plain prose (`{note: it's fine}`)
             # otherwise opened one that never closed, the braces after it stopped counting,
@@ -940,13 +998,12 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
             # the raw text, and looking past it made a quoted key after a comment line read
             # as mid-scalar — so `{\n  # generated\n  "confidential": true\n}` stopped
             # being refused (#15929 review).
-            previous_raw = "".join(visible)
             # …and a NODE PROPERTY keeps scalar position: `{&a "confidential": true}`,
             # `{!!str "…"}`, `{? "…"}` all wrap a scalar, and reading only the last
             # character published all three (#15929 review, P0). The UNSTRIPPED text keeps
             # the space after a mapping colon (`{note: "…"}`), which is what makes the
             # colon a separator rather than part of a plain scalar (#15936 review).
-            starts_scalar = _flow_scalar_start(previous_raw)
+            starts_scalar = _flow_scalar_start_chars(visible)
             end = _quoted_span_end(text, index) if starts_scalar else -1
             if end < 0:
                 visible.append(char)
@@ -972,7 +1029,7 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
                     break
                 probe = probe[comment_line.end() :]
             is_guard_key = bool(re.match(r"\s*:", probe)) and _key_name(key) in GUARD_KEYS
-            visible.append(key if is_guard_key else '""')
+            visible.extend(key if is_guard_key else '""')
             last_quote_end = end
             index = end + 1
             continue
@@ -1043,7 +1100,7 @@ def _strip_flow_comments(text: str) -> str:
                 last_quote_end = index
             index += 1
             continue
-        if char in "\"'" and _flow_scalar_start("".join(out)):
+        if char in "\"'" and _flow_scalar_start_chars(out):
             quote = char
             out.append(char)
             index += 1
@@ -1102,7 +1159,7 @@ def _flow_top_entries(text: str) -> list[str]:
             elif char == quote:
                 quote = ""
                 last_quote_end = index
-        elif char in "\"'" and _flow_scalar_start(inner[:index]):
+        elif char in "\"'" and _flow_scalar_start_at(inner, index):
             quote = char
         elif char == "#" and (
             index == 0
@@ -1261,14 +1318,20 @@ def _aliases_in_flow_merge_value(value: str, handles: dict[str, str]) -> list[st
 
 
 def _flow_merge_groups(
-    flow: Sequence[str], handles: dict[str, str] | None = None
+    flow: Sequence[str],
+    handles: dict[str, str] | None = None,
+    _depth: int = 0,
 ) -> list[tuple[list[str], list[str]]]:
     """`(aliases, literals)` groups, one per `<<:` (or merge-tagged) entry in a flow mapping.
 
     The flow scanner cannot see a merge key, so an anchored flow mapping
     (`b: &b {<<: *c}`) merged its payload in silence and published (#15936 review). The
     groups stay SEPARATE so a later `<<:` entry overrides an earlier one (duplicate-key
-    last-wins) while entries inside one sequence keep earlier-wins."""
+    last-wins) while entries inside one sequence keep earlier-wins. Pathological nesting
+    returns an empty group so the caller fails closed instead of raising RecursionError
+    (#16309 review)."""
+    if _depth > 8:
+        return [([], [])]
     tag_handles = handles or {}
     groups: list[tuple[list[str], list[str]]] = []
     for entry in _flow_top_entries("\n".join(flow)):
@@ -1277,13 +1340,13 @@ def _flow_merge_groups(
             # A mapping nested in a merged node's flow SEQUENCE (`b: &b [{<<: *c}]`):
             # YAML merges every mapping node in the sequence, so recurse into it (#15936
             # review).
-            groups.extend(_flow_merge_groups([stripped], tag_handles))
+            groups.extend(_flow_merge_groups([stripped], tag_handles, _depth + 1))
             continue
         if stripped.startswith("["):
             for item in _flow_top_entries(stripped):
                 item_stripped = item.strip()
                 if item_stripped.startswith(("{", "[")):
-                    groups.extend(_flow_merge_groups([item_stripped], tag_handles))
+                    groups.extend(_flow_merge_groups([item_stripped], tag_handles, _depth + 1))
             continue
         value = _flow_entry_merge_value(entry, tag_handles)
         if value is not None:
@@ -1541,21 +1604,31 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
             owning_indent = owner_indent
         else:
             # A sequence item (`- |`, `- - "text`, `- {…}`) or a next-line scalar opens its
-            # span without a mapping colon: strip EVERY leading sequence indicator.
+            # span without a mapping colon: strip EVERY leading sequence indicator, tracking
+            # the column of the LAST indicator so a nested `- -` item's own column (not the
+            # line's first dash) is its owning column (#16309 review).
             candidate = stripped
+            offset = line_indent
+            last_indicator: int | None = None
             while True:
-                item = re.match(r"^[-?](?:\s+(.*))?$", candidate.lstrip())
+                lead = len(candidate) - len(candidate.lstrip(" \t"))
+                body = candidate[lead:]
+                item = re.match(r"^[-?](?:([ \t]+)(.*))?$", body)
                 if not item:
                     break
-                candidate = item.group(1) or ""
-                if not candidate:
+                last_indicator = offset + lead
+                owner_indent = last_indicator
+                if item.group(2) is None:
+                    candidate = ""
                     break
-            if candidate != stripped:
+                offset = last_indicator + 1 + len(item.group(1))
+                candidate = item.group(2)
+            if last_indicator is not None:
                 # A sequence-item line sets the owning column for a header on the line
                 # below (`-` then `|`); persisting it keeps sibling items at the same
                 # indent OUTSIDE the block scalar (#16309 review).
-                owning_indent = line_indent
-                owner_indent = line_indent
+                owning_indent = last_indicator
+                owner_indent = last_indicator
             else:
                 owner_indent = owning_indent
         if _block_scalar_header(candidate):
@@ -1620,49 +1693,57 @@ def _flow_anchor_value(text: str, name: str) -> str | None:
     """The scalar node most recently anchored `&name` INSIDE a flow collection, or None.
 
     Quote- and comment-aware: an `&name` inside a quoted scalar (`"prefix: &a public"`) is
-    TEXT, never an anchor definition (#15936 review)."""
+    TEXT, never an anchor definition (#15936 review). Comments are blanked from a separate
+    `visible` buffer and a `#` after a closed quote is recognised by `last_quote_end`, so
+    comment text and skipped spans never become YAML again (#16309 review)."""
     found: str | None = None
+    visible: list[str] = []
     index = 0
     quote = ""
+    last_quote_end = -1
     while index < len(text):
         char = text[index]
         if quote:
-            if quote == '"' and char == "\\":
+            visible.append(char)
+            if quote == '"' and char == "\\" and index + 1 < len(text):
+                visible.append(text[index + 1])
                 index += 2
                 continue
             if quote == "'" and char == "'" and index + 1 < len(text) and text[index + 1] == "'":
+                visible.append(text[index + 1])
                 index += 2
                 continue
             if char == quote:
                 quote = ""
+                last_quote_end = index
             index += 1
             continue
-        if char in {'"', "'"} and _flow_scalar_start(text[:index]):
+        if char in {'"', "'"} and _flow_scalar_start_chars(visible):
             quote = char
+            visible.append(char)
             index += 1
             continue
-        if char == "#":
+        if char == "#" and (
+            index == 0
+            or text[index - 1] in " \t\n\r"
+            or text[index - 1] in _FLOW_COMMENT_PRECEDERS
+            or index == last_quote_end + 1
+            or _hash_after_separator_colon(text, index)
+        ):
             # `#` is a comment only at a token boundary (start, whitespace, a flow
             # delimiter, a closed quoted scalar, or a real separator colon): a `#`
             # inside a plain scalar (`http://x#y`) is text and must not hide the
             # anchors that follow it on the line (#16309 review).
-            before = text[:index]
-            prev = before.rstrip(" \t\n\r")
-            at_boundary = (
-                index == 0
-                or text[index - 1] in " \t\n\r"
-                or (prev != "" and prev[-1] in _FLOW_COMMENT_PRECEDERS)
-                or _hash_after_separator_colon(text, index)
-                or (prev != "" and prev[-1] in "\"'" and _quote_closes_token(prev, len(prev) - 1))
-            )
-            if at_boundary:
-                newline = text.find("\n", index)
-                index = len(text) if newline < 0 else newline + 1
-                continue
+            newline = text.find("\n", index)
+            if newline < 0:
+                break
+            visible.append("\n")
+            index = newline + 1
+            continue
         if char == "&":
             match = re.match(r"&([^\s,\[\]{}:]+)\s*", text[index:])
             if match:
-                if _flow_scalar_start(text[:index]) and match.group(1) == name:
+                if _flow_scalar_start_chars(visible) and match.group(1) == name:
                     node = text[index + match.end() :].lstrip()
                     if node[:1] in {'"', "'"}:
                         end = _quoted_span_end(node, 0)
@@ -1676,8 +1757,10 @@ def _flow_anchor_value(text: str, name: str) -> str | None:
                         if entry_split is not None:
                             entry = entry_split[0].strip()
                         found = re.sub(r"^(?:[!&]\S*\s+)*", "", entry).strip()
+                visible.extend(text[index : index + match.end()])
                 index += match.end()
                 continue
+        visible.append(char)
         index += 1
     return found
 
