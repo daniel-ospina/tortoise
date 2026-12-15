@@ -20,6 +20,7 @@ import threading
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 
 import httpx
+import numpy as np
 import pytest
 
 from tests._github_mock import MockGitHubTransport, gh_issue
@@ -129,7 +130,13 @@ class _EncoderGate:
             return None
 
         def _get(cls, load_timeout=None):
-            return object()
+            class _GateModel:
+                model_id = "test-16154-gate"
+
+                def encode(self, texts, batch_size=32, show_progress_bar=False):
+                    return np.ones((len(texts), 384), dtype=np.float32)
+
+            return _GateModel()
 
         def _encode(text):
             if self.armed:
@@ -1074,15 +1081,18 @@ def test_fallback_states_block_shortcut_nonblocking(
         proj = sdk._get_proj()
         key = fs.snapshot_key(proj, sdk._namespace)
         # A populated snapshot may serve a decision: do not skip the search.
-        fs._store.put(key, {"built_at": _time.monotonic(), "dirty": False,
-                            "points": [{
-                                "id": "p1",
-                                "content": "decision: login crashes after refresh",
-                                "pointKind": "decision", "status": "active",
-                                "outdated": False, "search_keys": "",
-                                "has_answer": False, "quote": "",
-                                "_aliasText": "",
-                            }]})
+        fs._store.put(key, {
+            "built_at": _time.monotonic(), "dirty": False,
+            "model_id": "test-16154-gate",
+            "doc_vecs": np.ones((1, 384), dtype=np.float32),
+            "points": [{
+                "id": "p1",
+                "content": "decision: login crashes after refresh",
+                "pointKind": "decision", "status": "active",
+                "outdated": False, "search_keys": "",
+                "has_answer": False, "quote": "",
+                "_aliasText": "",
+            }]})
         served = _assert_ordinary_search(sdk, encoder_gate)
         assert any(dp.get("kind") == "decision" for dp in served["data_points"]), served
         # An empty well-formed snapshot is safe.
@@ -1243,6 +1253,8 @@ def test_fallback_malformed_or_changed_during_count_blocks_shortcut(
                 mutated["done"] = True
                 fs._store.put(key, {
                     "built_at": _time.monotonic(), "dirty": False,
+                    "model_id": "test-16154-gate",
+                    "doc_vecs": np.ones((1, 384), dtype=np.float32),
                     "points": [{
                         "id": "p1",
                         "content": "decision: login crashes after refresh",
