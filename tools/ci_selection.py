@@ -5953,9 +5953,12 @@ def duplicate_mapping_key_issues(
 def unlisted_tests(tests_dir: Path, manifest: dict) -> list[str]:
     """Top-level tests/test_*.py absent from every surface in the manifest.
 
-    Kept from origin/main's refactor — callers (workflow matrix checks)
-    use the top-level glob; test-file existence is checked by
-    :func:`existing_test_files` / :func:`effective_manifest` at read time.
+    Kept from origin/main's refactor — callers (workflow matrix checks,
+    ``--register`` / ``--surface-audit``) use the top-level glob over the
+    DECLARED manifest. Test-file existence at read time is derived separately
+    by :func:`existing_test_files` / :func:`effective_manifest` (#2876), which
+    walk ``TESTS_DIR`` recursively minus ``tests/e2e`` — ``integrity()`` no
+    longer reads the disk at all.
     """
     lane = on_demand_files(manifest)
     missing = []

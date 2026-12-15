@@ -8133,7 +8133,9 @@ surfaces:
   # repair: the file landed on main with NO manifest row, so `ci_selection.py --integrity`
   # went red ('manifest drift') and `python-ci`'s manifest-integrity leg went with it —
   # an unlisted file WAS a #1262 red AND ran in no leg (#1349/#2938; under #2876
-  # existence is derived into `core` instead of redding). ⛔ FIVE legs, not one:
+  # existence is derived into `core` instead of redding — what `--integrity` still
+  # reds on is a broken DECLARED surface block, not a missing row). This row is kept
+  # because the DECLARATION is the contract. ⛔ FIVE legs, not one (at a09a0b3840):
   # `manifest-integrity`; the FAST shard `test (c)` (run 44025094904, job 133859918441), where
   # `tests/test_ci_manifest.py::test_integrity_notices_unknown_and_still_fails_red` drives
   # `--integrity` over a copy of the committed manifest and reds `assert 1 == 0` (that job's
@@ -8142,8 +8144,11 @@ surfaces:
   # (`slow_files`, not `carve_out`, not on-demand) — job `test-slow (c)` 133859918151, the
   # shard that carries it, reds several of its tests from this one cause:
   # `test_gh_read_cache_guard_is_REGISTERED_so_the_required_gate_can_see_it` and
-  # `test_the_blank_session_id_guard_keeps_its_core_arm_too` assert the integrity result
-  # carrying this filename; `test_the_lane_stays_out_of_surfaces_until_its_lane_entry_is_removed`
+  # `test_the_blank_session_id_guard_keeps_its_core_arm_too` — those two asserted the
+  # integrity result carrying this filename at the time; at head the first reads the
+  # DECLARED `core` row with `load_manifest(derive=False)` and no longer calls
+  # `integrity()` at all, and the second asserts only a generic `integrity(m) == []`.
+  # `test_the_lane_stays_out_of_surfaces_until_its_lane_entry_is_removed`
   # asserts the lane's file must never be derived into a surface; and
   # `test_integrity_still_notices_an_absent_stamp_and_exits_zero` plus
   # `test_null_or_non_mapping_durations_reports_instead_of_tracebacking` are exit-code arms

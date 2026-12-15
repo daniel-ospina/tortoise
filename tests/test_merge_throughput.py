@@ -1837,8 +1837,11 @@ def test_fast_files_collector_grades_the_declared_manifest(tmp_path, monkeypatch
 
     Read-time derivation puts every existing non-lane file into `core`, so a
     collector that loads with the default `derive=True` reports `[]` even when
-    an on-disk test file is declared nowhere. Point both `REPO` and the
-    selection manifest at a fixture with one unlisted test file.
+    an on-disk test file is declared nowhere. Point `REPO`, the selection
+    manifest AND `cs.TESTS_DIR` at a fixture with one unlisted test file:
+    derivation walks `cs.TESTS_DIR`, so without that third patch the fixture's
+    unlisted file is invisible to the mutant and the assertion stays green
+    (#2876 review F1).
     """
     import sys as _sys
 
