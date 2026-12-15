@@ -1124,6 +1124,7 @@ def _flow_entry_merge_value(entry: str, handles: dict[str, str]) -> str | None:
     stripped before the `<<` / merge-tag test (#15936 review)."""
     rest = entry.lstrip()
     tagged_merge = False
+    non_merge_tag = False
     while True:
         if rest.startswith("?"):
             rest = rest[1:].lstrip()
@@ -1132,6 +1133,8 @@ def _flow_entry_merge_value(entry: str, handles: dict[str, str]) -> str | None:
         if prop:
             if _tag_is_merge(prop.group(1), handles):
                 tagged_merge = True
+            elif prop.group(1).startswith("!"):
+                non_merge_tag = True
             rest = rest[prop.end() :]
             continue
         break
@@ -1139,12 +1142,13 @@ def _flow_entry_merge_value(entry: str, handles: dict[str, str]) -> str | None:
     if split is None:
         return "" if tagged_merge else None
     key, value = split
-    key_tokens = key.split()
-    for token in key_tokens:
+    for token in key.split():
         if _tag_is_merge(token, handles):
             tagged_merge = True
+        elif token.startswith("!"):
+            non_merge_tag = True
     key = re.sub(r"(?:[!&]\S*\s*)*", "", key).strip()
-    if key == "<<" or tagged_merge:
+    if tagged_merge or (key == "<<" and not non_merge_tag):
         return value
     return None
 
@@ -1355,14 +1359,14 @@ def _split_mapping_line(line: str) -> tuple[str, str] | None:
 
 
 def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
-    """Indexes of lines that CONTINUE a span opened earlier (quoted scalar, flow collection)
-    or that sit inside a BLOCK SCALAR's content.
+    """Indexes of lines that CONTINUE a span opened earlier (quoted scalar, flow collection,
+    plain multi-line scalar) or that sit inside a BLOCK SCALAR's content.
 
     Such lines are TEXT, never block-mapping entries: an indented `fake: &a {tags: [docs]}`
-    inside a multi-line quoted scalar was read as a mapping line and shadowed the real
-    `&a`, so `<<: *a` resolved to the fake node and the private declaration published
-    (#15936 review). The line that OPENS a span is not masked — its own mapping split is
-    still a mapping entry."""
+    inside a multi-line scalar was read as a mapping line and shadowed the real `&a`, so
+    `<<: *a` resolved to the fake node and the private declaration published (#15936
+    review). The line that OPENS a span is not masked — its own mapping split is still a
+    mapping entry."""
     masked: set[int] = set()
     quote = ""
     escaped = False
@@ -1371,13 +1375,15 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
     flow_escaped = False
     block_indent: int | None = None
     plain_indent: int | None = None
+    last_indent = 0
     for index, line in enumerate(lines):
         stripped = line.strip()
+        line_indent = _yaml_indent(line)
         if block_indent is not None:
             if not stripped or line.lstrip().startswith("#"):
                 masked.add(index)
                 continue
-            if _yaml_indent(line) > block_indent:
+            if line_indent > block_indent:
                 masked.add(index)
                 continue
             block_indent = None
@@ -1415,28 +1421,41 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
             continue
         if plain_indent is not None:
             # A PLAIN multi-line scalar's continuation is text too: a `&a public` line
-            # indented under `notes: some text` is prose, not an anchor definition
-            # (#15936 review).
-            if _yaml_indent(line) > plain_indent:
+            # indented under `notes: some text` is prose, not an anchor definition (#15936
+            # review).
+            if line_indent > plain_indent:
                 masked.add(index)
                 continue
             plain_indent = None
         split = _split_mapping_line(line)
         if split is not None:
             candidate = split[1]
+            owner_indent = line_indent
         else:
-            # A sequence item (`- |`, `- "text`, `- {…}`) or a standalone block-scalar
-            # header (`notes:` then `  |`) opens its span without a mapping colon.
-            item = re.match(r"^[-?](?:\s+(.*))?$", stripped)
-            candidate = (item.group(1) or "") if item else stripped
+            # A sequence item (`- |`, `- - "text`, `- {…}`) or a next-line scalar opens its
+            # span without a mapping colon: strip EVERY leading sequence indicator.
+            candidate = stripped
+            while True:
+                item = re.match(r"^[-?](?:\s+(.*))?$", candidate.lstrip())
+                if not item:
+                    break
+                candidate = item.group(1) or ""
+                if not candidate:
+                    break
+            owner_indent = line_indent if candidate != stripped else last_indent
         if _block_scalar_header(candidate):
-            block_indent = _yaml_indent(line)
+            block_indent = line_indent if split is not None else owner_indent
+            last_indent = line_indent
+            continue
+        if _node_property_only(candidate):
+            # A node-property-only line (`&b`, `!!seq`) is not a plain scalar — its node is
+            # on the lines below, which are NOT its prose continuation (#15936 review).
+            last_indent = line_indent
             continue
         value = re.sub(r"^(?:[!&]\S*\s+)*", "", candidate.strip())
+        last_indent = line_indent
         if not value:
             continue
-        if split is not None and value[0] not in "{#[\"'|>":
-            plain_indent = _yaml_indent(line)
         if value[0] in "{[":
             delta, flow_quote, flow_escaped = _flow_depth(value)
             if delta > 0:
@@ -1470,6 +1489,9 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
             if not closed:
                 quote = opening
                 escaped = False
+            continue
+        # A plain scalar: its indented continuation lines are prose (#15936 review).
+        plain_indent = owner_indent
     return masked
 
 
@@ -2154,7 +2176,12 @@ def frontmatter(
     indents = [
         _yaml_indent(raw)
         for raw in block
-        if raw.strip() and not raw.lstrip().startswith("#") and not _node_property_only(raw)
+        if raw.strip()
+        and not raw.lstrip().startswith("#")
+        and not _node_property_only(raw)
+        and not _DOC_MARKER.match(raw)
+        and not re.match(r"^---(?:\s+.*)?$", raw)
+        and not raw.startswith("%")
     ]
     # ⛔ The floor is the FIRST content line's indent — YAML fixes the root mapping's
     # indentation there, and a later column-0 continuation (`}` closing an indented flow

@@ -1104,6 +1104,38 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/indented-root-flow-col0.md",
             "---\n {confidential: true\n}\n---\n",
         ),
+        # A decorated doc-start line inside the block is framing, not a content line: the
+        # indented declaration below it still normalises and refuses (#15936 review).
+        _write(
+            repo,
+            "docs/notes/decorated-marker-in-block-indented.md",
+            "---\n--- &r\n  confidential: true\n---\n",
+        ),
+        # A block scalar whose `|` is on its OWN indented line masks its content relative to
+        # the owning key, and nested sequence indicators open their spans too (#15936
+        # review).
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-own-line-block-scalar.md",
+            "---\nreal: &x\n  confidential: true\nnotes:\n  |\n  fake: &x {}\n<<: *x\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-nested-seq-block-scalar.md",
+            "---\nreal: &x\n  confidential: true\nnotes:\n  - - |\n"
+            "      fake: &x {tags: [docs]}\n<<: *x\n---\n",
+        ),
+        # A plain multi-line scalar on a next-line value or a sequence item is text too.
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-next-line-plain.md",
+            "---\nreal: &x\n  confidential: true\nnotes:\n  some text\n  &x {}\n<<: *x\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-seq-plain.md",
+            "---\nreal: &x\n  confidential: true\nnotes:\n  - some text\n    &x {}\n<<: *x\n---\n",
+        ),
         _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
         _write(
             repo,
@@ -1314,6 +1346,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/flow-merge-multiline-honest.md",
             "---\n<<: {\n  tags: x}\n---\n",
+        ),
+        # A tagged non-merge `<<` key in a flow mapping is a plain string key.
+        _write(
+            repo,
+            "docs/notes/flow-tag-str-merge-looking-key.md",
+            "---\n{!!str <<: hello}\n---\n",
         ),
     ]
 
