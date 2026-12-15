@@ -41,8 +41,20 @@ be applied safely:
 
 * the ``.dynstr`` slot is shorter than ``$ORIGIN/../lib``;
 * another ``.dynsym`` ``st_name`` or a ``.dynamic`` string tag (``DT_NEEDED``,
-  ``DT_SONAME``, ``DT_RPATH``, ``DT_RUNPATH``) points into the bytes this patch
-  would overwrite.
+  ``DT_SONAME``, ``DT_RPATH``, ``DT_RUNPATH``) references an offset inside the
+  RUNPATH string's old slot. The check is deliberately CONSERVATIVE: any
+  reference into ``(offset, offset+len]`` is refused — a shared suffix or a
+  NUL-term REUSE would otherwise be silently overwritten — so the guard fails
+  closed on the whole slot rather than only on the bytes ``$ORIGIN/../lib``
+  replaces. (A reference at ``offset`` itself is the tag being rewritten, so it
+  is excluded; a reference that *spans* into the slot from before ``offset``
+  cannot exist in a well-formed ``.dynstr``, because ``offset`` is a string
+  start and the byte before it is a NUL.)
+
+A binary whose section-header table cannot be located (``strip --strip-all``)
+is reported as NO-OP rather than patched — the healer keys the ``.dynamic``
+lookup off the section headers, so a binary it cannot parse is a binary it must
+not touch.
 
 USAGE
 -----

@@ -230,7 +230,10 @@ def test_existing_dir_runpath_is_left_untouched(tmp_path):
     existing = tmp_path / "existing-lib"
     existing.mkdir()
     blob = _build_elf64(runpath=str(existing), needed="libpython3.12.so.1.0")
-    exe = _write_binary(tmp_path, blob, with_libpython=False)
+    # `with_libpython=True` (the default) on purpose: with no libpython the
+    # `no libpython*.so*` NO-OP would also fire if the existing-dir branch were
+    # removed, so the arm would pass without isolating the branch it names.
+    exe = _write_binary(tmp_path, blob, with_libpython=True)
     before = exe.read_bytes()
 
     assert FIX.main(["--python", str(exe)]) == 0
