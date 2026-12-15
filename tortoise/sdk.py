@@ -36202,7 +36202,7 @@ class TortoiseSDK:
     _INGEST_ENDPOINT_CONTRACT = "/".join(EPISTEMIC_LABELS)
 
     def _check_item_shape(self, section: str, index: int, item: Any,
-                          violations: list[dict]) -> None:
+                          violations: list[dict], *, source_refs: set[str] | None = None) -> None:
         """Check 1 — section item shape (dict-ness + required fields, incl.
         the CYCLE-25 quote/c_cal rules) and check 8 — the ingest-scoped
         batch_id guard (a bundle item carrying `batch_id` is a violation;
@@ -36386,13 +36386,11 @@ class TortoiseSDK:
                 # value None" from "found nothing", and let ["s1", None]
                 # through to a raw ResponseError.
                 _no_bad = object()
-                if isinstance(ef, (list, tuple)):
-                    bad_ef = next(
-                        (x for x in ef
-                         if not (isinstance(x, str) and x.strip())), _no_bad)
-                else:
-                    bad_ef = (_no_bad if (isinstance(ef, str) and ef.strip())
-                              else ef)
+                # Inline provenance resolves only sources[] labels, because
+                # the Point writer runs before document entities are created.
+                refs = ef if isinstance(ef, (list, tuple)) else [ef]
+                bad_ef = next((x for x in refs if not isinstance(x, str)
+                               or not (x.strip() or (source_refs and x in source_refs))), _no_bad)
                 if bad_ef is not _no_bad:
                     violations.append({
                         "section": section, "index": index,
@@ -36402,7 +36400,7 @@ class TortoiseSDK:
                     })
         elif section == "sources":
             url = item.get("url")
-            if not url or not isinstance(url, str):
+            if not isinstance(url, str) or not url.strip():
                 violations.append({
                     "section": section, "index": index,
                     "message": f"ingest: sources[{index}] requires a "
@@ -36539,7 +36537,26 @@ class TortoiseSDK:
                                    f"the bundle",
                     })
                 else:
-                    seen[ref] = section
+                    seen[ref] = (_ENTITY_ITEM_LABELS.get(_item_type_text(item), "")
+                                 if section == "entities" else
+                                 "Source" if section == "sources" else "Point")
+
+        # A local Source ref resolves before the connection is written.
+        # An unbound blank, including a single member of a fan-out, cannot
+        # identify a Source. Refuse the bundle before creating its nodes.
+        for i, conn in enumerate(bundle.get("connections") or []):
+            if not isinstance(conn, dict) or conn.get("relation") != "extractedFrom":
+                continue
+            target = conn.get("to")
+            targets = target if isinstance(target, list) else [target]
+            if any(isinstance(t, str) and
+                   (seen[t] != "Source" if t in seen else not t.strip())
+                   for t in targets):
+                violations.append({
+                    "section": "connections", "index": i,
+                    "message": f"ingest: connections[{i}] extractedFrom requires "
+                               "a nonblank Source address or a local Source ref",
+                })
 
     def _connection_route(self, conn: dict) -> str:
         """Route classification for a connection item: 'direct' for plain
@@ -39622,9 +39639,11 @@ class TortoiseSDK:
         from .pack_state import _KIND_PROP_SPELLINGS
 
         violations: list[dict] = []
+        source_refs = {item["ref"] for item in bundle.get("sources") or []
+                       if isinstance(item, dict) and isinstance(item.get("ref"), str) and item["ref"]}
         for section in ("sources", "points", "entities"):
             for i, item in enumerate(bundle.get(section) or []):
-                self._check_item_shape(section, i, item, violations)
+                self._check_item_shape(section, i, item, violations, source_refs=source_refs)
                 if section == "points" and isinstance(item, dict):
                     kind = item.get("kind")
                     self._check_kind(kind, i, violations)
@@ -40418,7 +40437,7 @@ class TortoiseSDK:
 
         for i, item in enumerate(bundle.get("points") or []):
             viols = []
-            self._check_item_shape("points", i, item, viols)
+            self._check_item_shape("points", i, item, viols, source_refs=source_refs)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
             item = dict(item)
@@ -40442,7 +40461,7 @@ class TortoiseSDK:
             _ef = item.get("extractedFrom")
             if isinstance(_ef, str) and _ef in source_refs:
                 item["extractedFrom"] = refs[_ef]
-            elif isinstance(_ef, list):
+            elif isinstance(_ef, (list, tuple)):
                 item["extractedFrom"] = [
                     refs[r] if isinstance(r, str) and r in source_refs else r
                     for r in _ef
@@ -70036,7 +70055,10 @@ class TortoiseSDK:
         return result
 
     def _create_source_locked(self, url: str, ev: dict) -> dict:
-        from tortoise.projection.entities import _resolve_source_stub
+        from tortoise.projection.entities import (
+            _CONNECTOR_SOURCE_KINDS,
+            _resolve_source_stub,
+        )
         from tortoise.source_identity import mint_source_id
 
         _resolved_src, _, _, _ = _resolve_source_stub(self._get_proj().g, url, registration=True)
@@ -70150,6 +70172,12 @@ class TortoiseSDK:
                     # like `previousContentHash`).
                     previousValidTo=payload["validFrom"],
                 )
+            elif (not previous_pins.get("sourceUrl")
+                  and _stored_before.get("sourceKind") in _CONNECTOR_SOURCE_KINDS):
+                # First registration adopts a channel or permalink even if
+                # its visible properties are identical. Replay needs the
+                # ownership record before a later permalink supersedes it.
+                self._emit_event("SourceCreated", **payload)
             elif (self._source_payload_is_noop(payload, _stored_before)
                   and all(previous_pins.get(axis) == payload[f"{axis}ConceptId"]
                           for axis in ("kind", "genre") if f"{axis}ConceptId" in payload)):
@@ -70265,7 +70293,8 @@ class TortoiseSDK:
         prove unchanged returns False (an unnecessary record is cheaper than a
         lost change).
         """
-        if not stored:
+        # Registration fills a missing kind even without a hash change.
+        if not stored or (not stored.get("sourceKind") and payload.get("sourceKind")):
             return False
         from .projection.entities import _is_persistable_prop_value
         proj = self._get_proj()
@@ -70290,8 +70319,8 @@ class TortoiseSDK:
             # Hash-gated: `_upsert_source` only writes these on the hash-diff
             # branch, which the `contentHash` comparison already detects.
             "title", "_searchText",
-            # ON CREATE only (`sourceKind`/`externalId`/`ingestedAt` have no
-            # ON MATCH assignment) or never a node property at all
+            # Existing nonempty sourceKind is retained. externalId and
+            # ingestedAt are create-only. The prior hash is journal-only
             # (`previousContentHash`). `version` also rides the hash-diff CASE,
             # covered by the `contentHash` comparison.
             "version", "sourceKind", "externalId", "ingestedAt",

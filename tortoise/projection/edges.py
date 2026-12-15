@@ -503,6 +503,7 @@ def _mint_source_stub(
 
 def _mint_source_identity(
     g, url: str, source_kind: str | None = None, now: str | None = None,
+    *, provenance: tuple[str, str, dict[str, str]] | None = None,
 ) -> SourceKey | None:
     """Return the exact identity merged for use through the final edge write.
 
@@ -525,6 +526,10 @@ def _mint_source_identity(
     previously had none. ``None`` keeps the historical clock read for every
     other caller.
     """
+    # A blank reference has no provenance endpoint. Reject it before
+    # deriving an ID that would let an ID-based match link a phantom Source.
+    if not isinstance(url, str) or not url.strip():
+        return None
     if source_kind is None:
         source_kind = "agentSession" if str(url).startswith("session:") else "document"
     # S0b (#5012): resolve a URL variant to the node its canonical identity
@@ -547,17 +552,34 @@ def _mint_source_identity(
     # `raw_url` is the ALIAS to record: the caller's spelling, or the node's own
     # url when the caller named it by its identity (never the id — an identity
     # is not a spelling; see `source_identity.SourceKey.alias`).
-    _sk_cid = pinned_kind or _resolve_source_kind_concept_id(g, source_kind)
+    source_kind = pinned_kind.raw_or(source_kind)
+    _sk_cid = pinned_kind.concept or _resolve_source_kind_concept_id(g, source_kind)
     params = {"id": sid, "url": key, "raw_url": resolved.alias, "cu": canonical,
-              "sk": source_kind, "kcid": _sk_cid, "gcid": pinned_genre, "now": now or _now_iso()}
+              "sk": source_kind, "kcid": _sk_cid, "dk": pinned_genre.raw,
+              "gcid": pinned_genre.concept, "now": now or _now_iso()}
     ep_clause = ""
     if str(key).startswith("session:"):
         params["ep"] = True
         ep_clause = ", s.is_episodic=$ep"
+    # A permalink can supersede a connector fallback at any time. Claim
+    # the Source and link the evidence in the same graph write so cleanup
+    # always sees either the old state or a referenced Source.
+    link = ""
+    if provenance is not None:
+        label, origin, versions = provenance
+        prop = "url" if label == "Source" else "id"
+        params["pid"] = origin
+        # Replay carries the raw spelling. Live callers may have resolved it.
+        version = versions.get(key)
+        params["v"] = versions.get(url) if version is None else version
+        # Stub creation also supports out-of-order ingestion. Only the
+        # relationship requires an existing origin.
+        link = (f"WITH s MATCH (n:{label} {{{prop}:$pid}}) "
+                "MERGE (n)-[r:extractedFrom]->(s) " + _anchor_on_create("$v") + " ")
     _stub_res = g.query(
         "MERGE (s:Source {id:$id}) "
         "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "
-        "    s.genreConceptId=$gcid, "
+        "    s.documentKind=$dk, s.genreConceptId=$gcid, "
         "    s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
         f"    s.contentHash='', s.ingestedAt=$now{ep_clause} "
         # The `url` is the LOOKUP property, so it is healed rather than
@@ -572,11 +594,18 @@ def _mint_source_identity(
         "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
         "        THEN s.urlAliases "
         "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
-        "RETURN s.kindConceptId",
+        + link + "RETURN s.kindConceptId",
         params=params,
     ).result_set
+    if provenance is not None and not _stub_res:
+        # MATCH filtered out the row. Keep the stub's actual classification
+        # rather than overwriting its edge with the requested default.
+        _stub_res = g.query(
+            "MATCH (s:Source {id:$id}) RETURN s.kindConceptId",
+            params={"id": sid},
+        ).result_set
     _eff_stub_kcid = (_stub_res[0][0] if _stub_res else None) or _sk_cid
-    for rel, cid in (("HAS_KIND", _eff_stub_kcid), ("HAS_GENRE", pinned_genre)):
+    for rel, cid in (("HAS_KIND", _eff_stub_kcid), ("HAS_GENRE", pinned_genre.concept)):
         if not isinstance(cid, str) or not cid.strip():
             continue
         methodcaller(
@@ -1172,6 +1201,8 @@ def resolve_source_versions(g, source_ref) -> dict[str, str]:
         if not ref:
             continue
         source, _, _, _ = _resolve_source_stub(g, ref)
+        if not source.id:
+            continue
         rows = g.query(
             "MATCH (s:Source {id:$sid}) RETURN s.contentHash",
             params={"sid": source.id}).result_set
@@ -3316,40 +3347,8 @@ class _EdgeHandlers:
                     and raw_ref.startswith("session:")
                     and _replay_del.get(raw_ref[8:], -1) > self._replay_seq):
                 continue
-            # #2489: Source stub creation routed through the SHARED resolver helper
-            # (_mint_source_stub — mirror query text, incl. the session: is_episodic
-            # clause) so live wiring and rebuild replay mint byte-identical stubs
-            # (one create path).
-            resolved = _mint_source_identity(self.g, raw_ref, source_kind)
-            if not resolved:
-                continue
-            ref = resolved.url
-            # The carrier is keyed by the RAW ref (the Point's journal-stable
-            # `extractedFrom` spelling), so the raw lookup is the one that must
-            # hit on BOTH lanes; the resolved-key lookup covers a caller that
-            # keyed by `_mint_source_stub`'s return instead. (`ref` is that
-            # return, and it is NOT stable across a rebuild — see
-            # `resolve_source_versions`; a URL variant resolves to the node's
-            # stored url, which can differ between live and replay.) `$v` is
-            # ALWAYS bound so the bare callers
-            # (create_document, the ingest connection leg, direct test calls)
-            # never miss a parameter.
-            v = versions.get(ref)
-            if v is None:
-                v = versions.get(raw_ref)
-            # #5199's shared guard: `ON CREATE` only, and `''`/NULL ⇒ NULL. A
-            # re-link must not ADVANCE a recorded version, and the empty string
-            # is never written (it compares equal to a Source's `''` — a false
-            # current).
-            #
-            # D10: a Source source-side entity resolves by ``url`` (its identity
-            # key); Point/other labels keep the id key.
-            key_clause = "{url:$pid}" if label == "Source" else "{id:$pid}"
-            self.g.query(
-                f"MATCH (n:{label} {key_clause}), (s:Source {{id:$sid}}) "
-                "MERGE (n)-[r:extractedFrom]->(s) "
-                + _anchor_on_create("$v"),
-                params={"pid": point_id, "sid": resolved.id, "v": v},
+            _mint_source_identity(
+                self.g, raw_ref, source_kind, provenance=(label, point_id, versions),
             )
 
     def link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str,
@@ -3480,7 +3479,8 @@ class _EdgeHandlers:
         if not _writable_id(key) or not _writable_id(sid):
             _log_identity_skip("Source link", key or sid, "id/url (MERGE key)")
             return
-        _sk_cid = pinned_kind
+        source_kind = pinned_kind.raw_or(source_kind)
+        _sk_cid = pinned_kind.concept
         if not _sk_cid and isinstance(source_kind, str) and source_kind.strip():
             _resolver = getattr(self, "_resolve_live_kind_concept_id", None)
             if callable(_resolver):
@@ -3492,7 +3492,7 @@ class _EdgeHandlers:
         _lnk_res = self.g.query(
             "MERGE (s:Source {id:$id}) "
             "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "
-            "    s.genreConceptId=$gcid, s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
+            "    s.documentKind=$dk, s.genreConceptId=$gcid, s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
             "    s.contentHash='', s.ingestedAt=$now "
             "ON MATCH SET s.url = coalesce(s.url, $url), "
             "    s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
@@ -3502,13 +3502,14 @@ class _EdgeHandlers:
             "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
             "RETURN s.kindConceptId",
             params={"id": sid, "url": key, "raw_url": _src.alias,
-                    "cu": canonical, "sk": source_kind, "kcid": _sk_cid, "gcid": pinned_genre, "now": _now_iso()},
+                    "cu": canonical, "sk": source_kind, "kcid": _sk_cid, "dk": pinned_genre.raw,
+                    "gcid": pinned_genre.concept, "now": _now_iso()},
         )
         _lnk_rows = getattr(_lnk_res, "result_set", None) or ()
         _eff_lnk_kcid = _lnk_rows[0][0] if _lnk_rows and _lnk_rows[0] else _sk_cid
         _sync_fn = getattr(self, "_sync_entity_kind_concept_edges", None)
         if callable(_sync_fn):
-            _sync_fn("Source", "id", sid, kind_concept_id=_eff_lnk_kcid, genre_concept_id=pinned_genre)
+            _sync_fn("Source", "id", sid, kind_concept_id=_eff_lnk_kcid, genre_concept_id=pinned_genre.concept)
         # D10/#15702 slice 2: a document is a :Source, and a Source is now
         # addressed by its canonical ``id`` — like every other label. ⛔ But
         # ``entity_id`` here is the caller's/journalled document id, which is

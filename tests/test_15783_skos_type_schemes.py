@@ -2476,6 +2476,7 @@ def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> 
          "objectType": "Document", "object": "doc_abc", "sourceUrl": connector},
         {"type": "EventRecorded", "id": "e_retired", "eventKind": "decision", "sourceUrl": retired},
         {"type": "EventRecorded", "id": "e_former", "eventKind": "decision", "sourceUrl": former},
+        {"type": "EventRecorded", "id": "e_by_id", "eventKind": "decision", "sourceUrl": derived_id},
         # A Document reference uses its literal id, even if it was once another Source's URL.
         {"type": "EventRecorded", "id": "e_report", "eventKind": "decision",
          "objectType": "Document", "object": report},
@@ -2538,9 +2539,10 @@ def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> 
                 "RETURN s.id, s.url, s.kindConceptId, k.id, s.genreConceptId, g.id"
             ).result_set == [[report, report, document, document, transcript, transcript]]
             assert proj.g.ro_query(
-                "MATCH (s:Source)-[:references]->(:Event {eventId:'e_former'}) "
-                "RETURN s.id, s.url, s.canonicalUrl"
-            ).result_set == [[derived_id, current, current]]
+                "MATCH (e:Event) WHERE e.eventId IN ['e_former','e_by_id'] "
+                "OPTIONAL MATCH (s:Source)-[:references]->(e) "
+                "RETURN e.eventId, s.id, s.url, s.canonicalUrl ORDER BY e.eventId"
+            ).result_set == [["e_by_id", derived_id, current, current], ["e_former", None, None, None]]
             assert proj.g.ro_query(
                 "MATCH (s:Source) WHERE s.url IN $urls "
                 "OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "

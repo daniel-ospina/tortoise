@@ -17208,9 +17208,21 @@ class FalkorProjection(
         pending_deleted: set[tuple[str, str]] = set()
         first_journal_point: dict[str, int] = {}
         journal_fold_ids: set[str] = set()
+        # A connector may replace a fallback with a permalink in pass 1b.
+        # Identify the addresses it can touch, without creating any owners.
+        from tortoise.source_identity import deterministic_source_id, normalize_source_url
+
+        from .entities import _connector_source_ref, _point_all_source_refs, _point_source_transit
+
+        connector_refs: set[str] = set()
         for seq, ev in enumerate(events):
             ev = self._norm(ev)
             t = ev.get("type")
+            if t == "EventRecorded":
+                inner = ev.get("event", ev)
+                ref = _connector_source_ref(inner) if isinstance(inner, dict) else None
+                if isinstance(ref, str) and _writable_id(ref) and not ref.startswith("session:"):
+                    connector_refs.update((normalize_source_url(ref), deterministic_source_id(ref)))
             # A pre-wipe copy preserves properties but cannot establish that
             # a Point already existed before its first journal snapshot.
             if synthetic_events and event_source[seq] is not None and t in _JOURNAL_POINT_MATERIALIZATION_TYPES:
@@ -17830,6 +17842,30 @@ class FalkorProjection(
             return patch, inferred, skip_id
 
         # Pass 1b: apply revisions + other non-edge events AFTER all nodes exist
+        # Replay connector citations at their actual journal position. The
+        # first writer chooses the kind and a later poll must see exactly
+        # the readers still present then, even if it omits the channel.
+        # Leave unrelated refs (including session lifetimes) in pass 2.
+        deferred_refs: dict[int, list] = {}
+        linked_readers: set[str] = set()
+        snapshot_readers: dict[str, list[tuple[int, dict, str]]] = {}
+
+        def link_reader(reader_seq: int, reader: dict, ref: str) -> None:
+            with _fold_lane_for_event(reader_seq, event_source):
+                self._link_source(reader["id"], ref,
+                                  source_versions=dict(_point_source_transit(reader) or []))
+            linked_readers.add(reader["id"])
+
+        def detach_previous_reader(pid: str) -> None:
+            # Pass 1a hoists the replacement Point, so a delete followed
+            # by recreation skips node deletion. Its old citations still end.
+            if pid in linked_readers:
+                self.g.query(
+                    "MATCH (:Point {id:$pid})-[r:extractedFrom]->(:Source) DELETE r",
+                    params={"pid": pid},
+                )
+                linked_readers.remove(pid)
+
         for seq, ev in enumerate(events):
             # #7951 R2-P1: the Source-mint observer records the seq of the
             # record whose fold is running now.
@@ -17837,6 +17873,24 @@ class FalkorProjection(
             ev = self._norm(ev)
             t = ev.get("type")
             if t in ("PointAdded", "OperatorAdded"):
+                point = ev.get("point")
+                if connector_refs and isinstance(point, dict) and _writable_id(point.get("id")):
+                    refs = _point_all_source_refs(point)
+                    later = []
+                    for ref in refs:
+                        address = normalize_source_url(ref) if isinstance(ref, str) else None
+                        if address is None or address not in connector_refs:
+                            later.append(ref)
+                        elif event_source[seq] is None:
+                            # #548 prepends graph-only Points without a journal
+                            # position. Retain the ordinary late link unless a
+                            # connector actually writes its owner first.
+                            snapshot_readers.setdefault(address, []).append((seq, point, ref))
+                            later.append(ref)
+                        else:
+                            link_reader(seq, point, ref)
+                    if refs:
+                        deferred_refs[seq] = later
                 continue  # already handled in pass 1a
             elif t == "PointRetracted":
                 # #689: tombstone instead of hard delete.
@@ -17986,6 +18040,8 @@ class FalkorProjection(
                         # The merge removed only its predecessor.
                         if seq > last_ann_drop_seq.get(("Point", mid), -1):
                             self._delete(mid)
+                        else:
+                            detach_previous_reader(mid)
             elif t == "EntityMutated":
                 # #3299 pass-1b rebuild parity: apply() folds the
                 # write-surface mutation record; the rebuild chain needs the
@@ -18059,6 +18115,8 @@ class FalkorProjection(
                         # silent-drop divergence.
                         anchor = last_recreate_seq_any.get(rid)
                 if anchor is not None and seq <= anchor:
+                    if ev.get("op") == "delete" and _owns_point(_del_label):
+                        detach_previous_reader(rid)
                     # Point snapshots supersede ordinary state, but a type
                     # assignment has its own lifetime. Only pass those fields
                     # through to the per-field boundaries below.
@@ -18391,7 +18449,14 @@ class FalkorProjection(
                 # making the target edge exist.
                 edge_message_events.append((seq, ev))
             elif t == "EventRecorded":
-                self._upsert_event(ev)
+                # A late fallback for an existing permalink writes nothing.
+                # Such a poll cannot establish the snapshot reader's owner.
+                source_keys: list[str] = []
+                self._upsert_event(ev, _source_keys=source_keys)
+                for key in source_keys:
+                    for reader_seq, reader, ref in snapshot_readers.pop(normalize_source_url(key), []):
+                        link_reader(reader_seq, reader, ref)
+                        deferred_refs[reader_seq].remove(ref)
                 # #8398: BUFFER the about* links — see ``about_link_events`` at
                 # its declaration. Wired in a trailing sweep, because the replay
                 # stream is filename order and the target may not exist yet.
@@ -20038,7 +20103,7 @@ class FalkorProjection(
                 # payload reaches here would still ride the replay permit.
                 with _fold_lane_for_event(seq, event_source):
                     self._upsert_point_edges(
-                        p, contains_session=raw_contains_session)
+                        p, contains_session=raw_contains_session, deferred_refs=deferred_refs.get(seq))
 
         # ── Pass 2 entity-link sweep (#3664) ──────────────────────────────
         # Fold each deferred EntityLinked record into its idempotent about*

@@ -223,15 +223,17 @@ class SourceIdentity:
 
 
 def _is_source_delivery(event: Mapping[str, object]) -> bool:
+    if event.get("type") == "EntityMutated":
+        return event.get("label") == "Source"
     return event.get("type") in ("SourceCreated", "SourceVersioned") or (
-        event.get("type") in ("EntityMutated", "EntityKindSet")
+        event.get("type") == "EntityKindSet"
         and (event.get("entity_label") or event.get("entityLabel") or event.get("label")) == "Source"
     )
 
 
 @dataclass
 class _SourceDelivery:
-    """A private receipt for one synchronous live fold, never part of the journal."""
+    """A private receipt for one live fold, never part of the journal."""
 
     tenant: tuple[str, str] | None
     digest: str
@@ -239,6 +241,13 @@ class _SourceDelivery:
     owner: str | None = None
     capture: str | None = None
     projection: object | None = None
+
+    def binding(self, identity: SourceEditIdentity, identified: bool) -> tuple[str, str]:
+        # One node per ID or anonymous position. Journal readback has
+        # the same operation prefix but loses the ID and carries DB time.
+        token = identity.digest if identified else f"{identity.prefix}position:{self.position}"
+        instant = source_edit_identity({"ts": self.capture}).instant
+        return "skos:SourceEdit:" + token, "skos:SourceEdit:" + identity.prefix + str(instant)
 
 
 _source_delivery: ContextVar[_SourceDelivery | None] = ContextVar("source_delivery", default=None)

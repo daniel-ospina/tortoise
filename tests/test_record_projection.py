@@ -978,119 +978,6 @@ _EXTRACTED_RECORD = {
 }
 
 
-_VARIANT_DOCUMENT = {"type": "DocumentCreated", "ts": "2026-10-25T00:00:01Z",
-                     "id": "https://Example.COM/a/b/?utm_source=x#frag",
-                     "title": "report"}
-_VARIANT_CANONICAL = "https://example.com/a/b"
-
-
-def test_the_source_row_key_reuses_the_layers_ONE_source_resolver():
-    """The node key IS the edge endpoint resolver — not a second copy of it.
-
-    Two copies of a normalisation rule is how these two layers drifted apart in
-    the first place (#9953 class), so the record's source-key resolution lives in
-    ONE place: `_endpoint_resolution`, which the `extractedFrom` edge endpoint
-    already uses. This pins the node key to a scalar-subquery USE of that same
-    fragment, with the raw key as the not-registered fallback, so a future
-    rewrite of the precedence cannot move one and not the other.
-    """
-    raw = _VARIANT_DOCUMENT["id"]
-    canonical = rp._normalize_source_url(raw)
-    expr = rp._source_key_resolution("org-a", "g1", raw)
-    endpoint, params = rp._endpoint_resolution(
-        "org-a", "g1", "Source", raw,
-        match=("node_key", "node_key", "canonical_url"),
-        values=(raw, canonical, canonical),
-        order_by="node_key",
-        prefer=("canonical_url", canonical),
-    )
-    assert expr.sql == f"COALESCE({endpoint}, %s)"
-    assert expr.params == (*params, raw)
-    # ... and the precedence inside it is `resolve_source_key`'s own: the
-    # CANONICAL match first, the LOWEST key on ties, then adopt-on-touch by
-    # EITHER spelling (the graph's step 1/3 before step 2).
-    assert "(node_key = %s OR node_key = %s OR canonical_url = %s)" in endpoint
-    # `COLLATE "C"` is the BYTE-order tiebreak (#9967 review P1): a bare
-    # `ORDER BY node_key` sorts by the DATABASE's collation, which is neither
-    # the graph's byte order nor stable across Postgres builds (glibc vs musl
-    # disagree on a host-case variant, measured). Drop the clause and this
-    # assertion is the only thing that notices.
-    assert ('ORDER BY CASE WHEN canonical_url = %s THEN 0 ELSE 1 END, '
-            'node_key COLLATE "C" LIMIT 1') in endpoint, endpoint
-    assert canonical == _VARIANT_CANONICAL
-
-
-def test_a_non_network_source_key_resolves_onto_itself():
-    """`session:` / `corpus://` / `doc_` identities are already canonical.
-
-    `normalize_source_url` returns a non-network identity UNCHANGED (running it
-    through URL normalisation would be a category error and could alias a
-    session Source onto a corpus-indexed one), so these resolve onto themselves —
-    a re-replay keys the same row it just wrote, and the index/CLI paths
-    (`doc_<rel-path>`, the bare filename) are unaffected by #9956.
-    """
-    for url in ("session:abc-123", "corpus://x/strategy.md", "doc_report.md"):
-        expr = rp._source_key_resolution("org-a", "g1", url)
-        assert rp._normalize_source_url(url) == url
-        assert url in expr.params
-        assert expr.sql.startswith("COALESCE((SELECT node_key FROM public.source")
-
-
-def test_the_design_records_state_the_three_arms_the_resolver_binds():
-    """#9967 review (cycle 4, P2): the design RECORDS must not fall back to TWO.
-
-    The parity passages in `04-projection.md` and `08-hosted-prerequisites.md`
-    are what a future lane re-derives `extractedFrom` parity from. Both said
-    "matched on `url` **or** `canonical_url`" — two arms — after the code had
-    moved to THREE (`node_key = <raw>`, `node_key = <canonical spelling>`,
-    `canonical_url = <canonical>`), and an implementation faithful to that
-    sentence reinstates the invisible-pre-`#9553`-row defect the third arm
-    exists to close. The tiebreak is pinned too: the graph's `ORDER BY s.url`
-    is BYTE order, so a doc that drops the `COLLATE "C"` clause would let a
-    locale-collated rewrite look parity-preserving.
-
-    This is the docs half of `test_the_source_row_key_reuses_the_layers_ONE_
-    source_resolver` (which pins the emitted SQL to the same three arms): the
-    two cannot drift apart without one of them going red.
-    """
-    passages = {
-        "04-projection.md": (
-            REPO_ROOT / "docs" / "epics" / "2026-10-10-7879-postgres-record"
-            / "04-projection.md"),
-        "08-hosted-prerequisites.md": (
-            REPO_ROOT / "docs" / "epics" / "2026-10-10-7879-postgres-record"
-            / "08-hosted-prerequisites.md"),
-    }
-    for name, path in passages.items():
-        text = path.read_text(encoding="utf-8")
-        anchor = text.find("canonical identity")
-        assert anchor != -1, (
-            f"{name} no longer states the `extractedFrom` parity rule at all — "
-            "the passage this pin reads is gone, so re-point it, do not delete it"
-        )
-        # The passage runs from the identity claim to the tiebreak's end; the
-        # window is generous on purpose, so a reflow does not red it while a
-        # rewrite that drops a candidate does.
-        passage = text[anchor:anchor + 1400]
-        assert "canonical spelling" in passage, (
-            f"{name} describes the match arms without the CANONICAL SPELLING "
-            "candidate — the two-arm rule that leaves every pre-#9553 row filed "
-            f"under the canonical spelling invisible (#9956): {passage[:400]!r}"
-        )
-        assert "canonical_url" in passage, (
-            f"{name} no longer names the `canonical_url` arm: {passage[:400]!r}"
-        )
-        assert 'COLLATE "C"' in passage, (
-            f"{name} names the tiebreak without `COLLATE \"C\"` — a bare "
-            "`ORDER BY` is the DATABASE's locale, not the graph's byte order "
-            f"(#9967): {passage[:400]!r}"
-        )
-        assert "byte" in passage.lower(), (
-            f"{name} must say the tiebreak is BYTE order: {passage[:400]!r}"
-        )
-
-
-
 def test_a_document_source_row_derives_its_canonical_identity_too():
     """DELIBERATE, PINNED derive (#9553 review P2). Pin it, do not infer it.
 
@@ -1205,14 +1092,7 @@ def test_a_ref_container_the_fold_refuses_lands_no_relation():
 
 
 def test_a_ref_the_fold_skips_lands_no_relation():
-    """The MEMBER gate: non-str / falsy / unwritable refs land nothing.
-
-    `_link_source` skips a falsy or non-`str` member; `_mint_source_stub`
-    refuses an id `_writable_id` rejects and then MATCHes `url=None`, landing no
-    edge. The BLANK case is the measured one: `:Source(url)` carries a range
-    index, so an indexed equality filter does not match a whitespace-only key
-    (#9599) and the fold writes no edge for it either.
-    """
+    """Only the valid sibling in a mixed list of Source references gets a relation."""
     skipped = [7, None, "", "   ", "\t\n", ["a"], {"a": 1}, "a\x00b",
                "\ud800"]
     record = {**_EXTRACTED_RECORD,

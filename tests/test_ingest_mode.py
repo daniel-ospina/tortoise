@@ -153,6 +153,11 @@ def _graph_signature(sdk):
         # Registration digests include per-run IDs and timestamps. Compare
         # each binding by its actual Source and keep duplicates in the census.
         if "Meta" in labels and str(props.get("key")).startswith("skos:SourceEdit:registration:"):
+            # A self-alias repeats the same per-run digest. Keep the
+            # distinction between a self-alias, a missing alias and a
+            # reference to another registration.
+            if props.get("sourceAlias") == props["key"]:
+                props = {**props, "sourceAlias": "<self>"}
             props = {**props, "key": "skos:SourceEdit:registration",
                      "owner": source_urls[props["owner"]]}
         clean = tuple(sorted(

@@ -2881,6 +2881,71 @@ def test_skos_sdk_journal_keeps_inferred_types_revisable_by_legacy_writers(
         ])
 
 
+def test_source_types_follow_document_and_registration_writes_after_eviction(capture_sdk, no_record_dsn, tenant):
+    from tests.test_15783_skos_type_schemes import _evict_sources
+    from tortoise.cache_projection import read_record_view
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id as resolve
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+
+    org, graph = tenant
+    issue = resolve("github_issue", table="source")
+    brief = resolve("brief", table="document")
+    spec = resolve("spec", table="document")
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    sdk, path = capture_sdk()
+    with contextlib.closing(sdk), contextlib.closing(_record_replay_db()) as app, app:
+        proj = sdk._get_proj()
+        seed_type_schemes_to_store(record_conn=app, org_id=org, graph_id=graph)
+
+        def types():
+            return proj.g.ro_query(
+                "MATCH (s:Source) OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+                "OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                "RETURN s.url,s.id,s.sourceKind,s.documentKind,s.kindConceptId,k.id,s.genreConceptId,g.id "
+                "ORDER BY s.url"
+            ).result_set
+
+        expected = []
+        for mode in ("cold", "pinned", "reference", "warm"):
+            url = "https://example.test/" + mode
+            pin = {"genreConceptId": spec} if mode == "pinned" else {}
+            owner = sdk.register_source(url, "github_issue", documentKind="spec", contentHash="v1", **pin)["id"]
+            if mode != "warm":
+                _evict_sources(proj, [url])
+            if mode == "reference":
+                sdk._apply_and_journal(proj, dict(type="PointAdded", point=dict(
+                    id="p", content="Excerpt", pointKind="statement", extractedFrom=url)))
+                assert proj.g.ro_query(
+                    "MATCH (s:Source {id:$id}) RETURN s.title,s.contentHash,s.ingestedAt IS NOT NULL",
+                    params={"id": owner},
+                ).result_set == [[url, "", True]]
+                sdk.update_knowledge(owner, title="Edited")
+                assert [r for r in types() if r[0] == url] == [
+                    [url, owner, "github_issue", "spec", issue, issue, spec, spec]]
+            assert sdk.register_source(url, "document", documentKind="brief", contentHash="v2")["id"] == owner
+            genre = spec if pin else brief
+            expected.append([url, owner, "github_issue", "brief", issue, issue, genre, genre])
+        # Filling an absent kind is a change even without a version change.
+        blank = "https://example.test/hashless"
+        owner = sdk.register_source(blank, "")["id"]
+        assert sdk.register_source(blank, "github_issue")["id"] == owner
+        expected.append([blank, owner, "github_issue", None, issue, issue, None, None])
+        # #5013 Q2. On a fresh document, SDK inference from a caller's
+        # provenance kind cannot override the document's own type.
+        sdk.create_entity(type="document", name="Fresh", documentKind="brief", sourceKind="github_issue")
+        events = _journal_records(path)
+        fresh, = [event["id"] for event in events if event["type"] == "DocumentCreated"]
+        doc = resolve("document", table="source")
+        expected.append([fresh, fresh, "document", "brief", doc, doc, brief, brief])
+        expected.sort()
+        assert types() == expected
+        record_projection.replay(events, app, org_id=org, graph_id=graph, position=False)
+        proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph), confirm_destructive=True)
+        assert types() == expected
+
+
 @pytest.mark.parametrize("variant_identity", [{}, {"id": "src_variant"}], ids=["implicit", "explicit"])
 def test_source_and_document_variants_adopt_the_registered_record_identity(tenant, variant_identity):
     """Canonical spelling variants retain the first URL, ID and both kinds of metadata."""
@@ -3043,6 +3108,21 @@ def test_source_retries_preserve_the_original_owner(tenant, tmp_path, position):
             check(expected, extra=3)
 
 
+def _seed_source_replay_types(app, tenant):
+    """Repeated restores only need the shipped types used in these histories."""
+    from tortoise.live_write import replay_seed_events
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id as resolve
+    from tortoise.skos_type_seeder import build_type_scheme_seed_events
+
+    ids = {resolve("document", table="source"), resolve("github_issue", table="source"),
+           resolve("brief", table="document"), resolve("transcript", table="document"),
+           resolve("statement", table="point")}
+    assert None not in ids
+    events = [event for event in build_type_scheme_seed_events()
+              if event["type"] == "ConceptSchemeUpserted" or event.get("id") in ids]
+    replay_seed_events(events, app, org_id=tenant[0], graph_id=tenant[1])
+
+
 @pytest.mark.parametrize("delivery", ["numbered", "unpositioned", "allocated", "mixed"])
 def test_dated_source_deliveries_follow_event_identity_after_url_reuse(tenant, tmp_path, delivery):
     """An identified edit has its own owner even when its journal alias is ambiguous."""
@@ -3050,13 +3130,13 @@ def test_dated_source_deliveries_follow_event_identity_after_url_reuse(tenant, t
     from tortoise.cache_projection import read_record_view
     from tortoise.projection import FalkorProjection
     from tortoise.skos_kind_resolver import resolve_kind_concept_id as resolve
-    from tortoise.skos_type_seeder import seed_type_schemes_to_store
 
     org, graph = tenant
     issue = resolve("github_issue", table="source")
     doc = resolve("document", table="source")
     assert issue and doc and issue != doc
-    instant = "2026-12-14T00:00:01.123456"
+    # PostgreSQL rounds the seventh digit. Truncation would identify another delivery.
+    instant = "2026-12-14T00:00:01.1234559"
     equivalent = "2026-12-13T19:00:01.123456-05:00"
 
     def revise(key, **state):
@@ -3067,7 +3147,7 @@ def test_dated_source_deliveries_follow_event_identity_after_url_reuse(tenant, t
         _seed_tenant(admin, tenant)
     with (contextlib.closing(_record_replay_db()) as app, app,
           contextlib.closing(FalkorProjection(str(tmp_path / "dated.db"))) as proj):
-        seed_type_schemes_to_store(record_conn=app, org_id=org, graph_id=graph)
+        _seed_source_replay_types(app, tenant)
         if delivery == "allocated":
             _seed_and_arm(app, org, graph, 0)
         with app.cursor() as cur:
@@ -3088,7 +3168,7 @@ def test_dated_source_deliveries_follow_event_identity_after_url_reuse(tenant, t
                 ordinal = start - len(events) - 1 + i if delivery == "numbered" and not retry else None
                 proj.apply(event, journal_seq=ordinal)
 
-        def check(expected):
+        def check(expected, projection=proj):
             with record_projection.scope_connection(app, org) as cur:
                 cur.execute("SELECT s.id,s.url,s.title,s.kind_concept_id,r.tgt_key FROM public.source s "
                             "LEFT JOIN public.relation r ON r.org_id=s.org_id AND r.graph_id=s.graph_id "
@@ -3096,7 +3176,7 @@ def test_dated_source_deliveries_follow_event_identity_after_url_reuse(tenant, t
                             "WHERE s.org_id=%s AND s.graph_id=%s AND s.id IN (%s,%s) ORDER BY s.id",
                             (*tenant, a, b))
                 stored = [list(row) for row in cur.fetchall()]
-            live = proj.g.ro_query(
+            live = projection.g.ro_query(
                 "MATCH (s:Source) WHERE s.id IN $ids OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
                 "RETURN s.id,s.url,s.title,s.kindConceptId,k.id ORDER BY s.id", params={"ids": [a, b]}
             ).result_set
@@ -3107,9 +3187,11 @@ def test_dated_source_deliveries_follow_event_identity_after_url_reuse(tenant, t
             url = "https://example.test/" + op
             create = dict(type="SourceCreated", url=url, sourceKind="document")
             body = {
-                "edit": revise(url, title="Edited", kindConceptId=issue),
+                "edit": dict(revise(url, title="Edited", kindConceptId=issue), entityLabel="Point"),
                 "registration": dict(create, kindConceptId=issue),
-                "assignment": dict(type="EntityKindSet", entityLabel="Source", entityId=url, kindConceptId=issue),
+                "assignment": dict(type="EntityKindSet", entity_label=False if delivery == "allocated" else "",
+                                   entityLabel="Source",
+                                   entityId=url, kindConceptId=issue),
             }[op]
             first = dict(body, ts=instant, event_id=op + "-first")
             seq = start + 1
@@ -3154,6 +3236,11 @@ def test_dated_source_deliveries_follow_event_identity_after_url_reuse(tenant, t
             proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph), confirm_destructive=True)
             apply(anonymous, retry=True)
             check([old, current])
+            # A known ID still names A after restore. Neither dropping the
+            # retry nor treating it as an anonymous delivery is correct.
+            apply(dict(first, ts=equivalent), retry=True)
+            check([[a, url + "/new", "Edited" if op == "edit" else "Latest", issue, issue], current])
+            apply(revise(a, title="Latest", kindConceptId=doc))
             # Same journal operation, different capture instant.
             apply(dict(anonymous, ts="2026-12-14T00:00:02.123456Z"), retry=True)
             check([old, [b, url, "Edited" if op == "edit" else "Current", issue, issue]])
@@ -3179,6 +3266,15 @@ def test_dated_source_deliveries_follow_event_identity_after_url_reuse(tenant, t
                 app.rollback()
                 # Start each retry from the same snapshot. A refusal can
                 # itself add a NULL alias that would mask a second retry.
+                if delivery == "mixed" and op == "assignment":
+                    from tortoise.export import export_snapshot_from_record, serialize_export
+                    from tortoise.hosted_backup import restore_graph
+
+                    dump, _ = serialize_export(export_snapshot_from_record(app, org, graph), redact=False)
+                    with contextlib.closing(FalkorProjection(str(tmp_path / "history.db"))) as native:
+                        restore_graph(native.g, json.loads(dump))
+                        native.apply(dict(first, ts=equivalent))
+                        check([old, current], native)
                 for retry_event in (anonymous, dict(first, ts=equivalent)):
                     proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph),
                                              confirm_destructive=True)
@@ -3237,7 +3333,6 @@ def test_legacy_source_adoption_and_point_provenance_survive_reconstruction(tena
     from tortoise.cache_projection import read_record_view
     from tortoise.projection import FalkorProjection
     from tortoise.skos_kind_resolver import resolve_kind_concept_id as resolve
-    from tortoise.skos_type_seeder import seed_type_schemes_to_store
 
     org, graph = tenant
     raw = "https://example.test/a/b"
@@ -3250,7 +3345,7 @@ def test_legacy_source_adoption_and_point_provenance_survive_reconstruction(tena
         _seed_tenant(admin, tenant)
     with (contextlib.closing(_record_replay_db()) as app, app,
           contextlib.closing(FalkorProjection(str(tmp_path / "provenance.db"))) as proj):
-        seed_type_schemes_to_store(record_conn=app, org_id=org, graph_id=graph)
+        _seed_source_replay_types(app, tenant)
 
         def apply(*events):
             batch = json.dumps(events)
@@ -3259,8 +3354,9 @@ def test_legacy_source_adoption_and_point_provenance_survive_reconstruction(tena
             for event in json.loads(batch):
                 proj.apply(event)
 
-        def rebuild():
-            proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph), confirm_destructive=True)
+        def rebuild(*, confirm_destructive: bool):
+            view = read_record_view(app, org_id=org, graph_id=graph)
+            proj.rebuild_from_record(view, confirm_destructive=confirm_destructive)
 
         def point(key, ref):
             return dict(type="PointAdded", point=dict(id=key, content="Excerpt", pointKind="statement",
@@ -3277,13 +3373,13 @@ def test_legacy_source_adoption_and_point_provenance_survive_reconstruction(tena
         apply(dict(type="SourceCreated", id="src_a", url=raw, sourceKind="document"))
         with record_projection.scope_connection(app, org) as cur:
             cur.execute("UPDATE public.source SET canonical_url=NULL WHERE org_id=%s AND graph_id=%s", tenant)
-        rebuild()
+        rebuild(confirm_destructive=True)
         apply(point("legacy", variant))
         assert links() == [["legacy", "src_a"]]
         # Exercise cold registration independently of first-touch adoption.
         with record_projection.scope_connection(app, org) as cur:
             cur.execute("UPDATE public.source SET canonical_url=NULL WHERE org_id=%s AND graph_id=%s", tenant)
-        rebuild()
+        rebuild(confirm_destructive=True)
         assert links() == [["legacy", "src_a"]]
         _evict_sources(proj, [raw])
         apply(dict(type="SourceCreated", url=variant, title="Adopted", contentHash="v1",
@@ -3292,12 +3388,12 @@ def test_legacy_source_adoption_and_point_provenance_survive_reconstruction(tena
         def owners():
             return proj.g.ro_query(
                 "MATCH (s:Source) OPTIONAL MATCH (s)-[:HAS_KIND]->(c:Concept) "
-                "RETURN s.id,s.url,s.canonicalUrl,s.title,s.kindConceptId,c.id"
+                "RETURN s.id,s.url,s.canonicalUrl,s.title,s.kindConceptId,c.id,s.sourceKind"
             ).result_set
 
-        assert owners() == [["src_a", raw, raw, "Adopted", issue, issue]]
-        rebuild()
-        assert owners() == [["src_a", raw, raw, "Adopted", issue, issue]]
+        assert owners() == [["src_a", raw, raw, "Adopted", issue, issue, "document"]]
+        rebuild(confirm_destructive=True)
+        assert owners() == [["src_a", raw, raw, "Adopted", issue, issue, "document"]]
         apply(point("variant", variant), revise("src_a", canonicalUrl=canonical),
               point("raw", raw), point("canonical", canonical),
               point("stable", "src_a"))
@@ -3309,21 +3405,31 @@ def test_legacy_source_adoption_and_point_provenance_survive_reconstruction(tena
                 cur.execute(f"SELECT {target}", params)
                 assert cur.fetchone() == ("src_a",)
         # The same raw address now has two owners and subsequently a canonical winner.
-        apply(dict(type="SourceCreated", id="src_b", url=raw + "/other", sourceKind="document"),
-              revise("src_b", url=raw, canonicalUrl=raw + "/other"), point("ambiguous", raw),
-              revise("src_b", canonicalUrl=raw), point("registered", raw))
+        apply(dict(type="SourceCreated", id="src_b", url=raw + "/other", sourceKind="document", title="Other"),
+              revise("src_b", url=raw, canonicalUrl=raw + "/other"), point("ambiguous", raw))
+        before = sorted(owners())
+        apply(dict(type="DocumentCreated", id=raw, document_kind="brief", suppress_embedding=True))
+        for restored in (False, True):
+            if restored:
+                rebuild(confirm_destructive=True)
+            assert sorted(owners()) == before
+            assert not proj.g.ro_query(
+                "MATCH (s:Source) OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                "WITH s,g WHERE s.genreConceptId IS NOT NULL OR g IS NOT NULL RETURN s.id"
+            ).result_set
+        apply(revise("src_b", canonicalUrl=raw), point("registered", raw))
 
         apply(revise("src_b", url="src_a", canonicalUrl=raw + "/other"), point("warm", "src_a"))
 
         expected = [["canonical", "src_a"], ["legacy", "src_a"], ["raw", "src_a"], ["registered", "src_b"],
                     ["stable", "src_a"], ["variant", "src_a"], ["warm", "src_a"]]
         assert links() == expected
-        rebuild()
+        rebuild(confirm_destructive=True)
         assert links() == expected
         _evict_sources(proj, [raw])
         apply(point("cold", "src_a"))
         assert links() == [["cold", "src_a"], ["registered", "src_b"]]
-        rebuild()
+        rebuild(confirm_destructive=True)
         assert links() == sorted([*expected, ["cold", "src_a"]])
 
         # Folded references carry independent read versions through the same resolver.
@@ -3335,7 +3441,7 @@ def test_legacy_source_adoption_and_point_provenance_survive_reconstruction(tena
             cur.execute("SELECT tgt_key,source_version FROM public.relation WHERE org_id=%s AND graph_id=%s "
                         "AND src_key='folded' AND rel_type='extractedFrom' ORDER BY tgt_key", tenant)
             assert cur.fetchall() == [("src_a", "h1"), ("src_b", "h2")]
-        rebuild()
+        rebuild(confirm_destructive=True)
         assert proj.g.ro_query(
             "MATCH (:Point {id:'folded'})-[r:extractedFrom]->(s:Source) RETURN s.id,r.sourceVersion ORDER BY s.id"
         ).result_set == [["src_a", "h1"], ["src_b", "h2"]]
@@ -3344,27 +3450,35 @@ def test_legacy_source_adoption_and_point_provenance_survive_reconstruction(tena
         # persist before a normalized reference or registration arrives.
         original = "https://Example.TEST/other/?utm_source=x#frag"
         normalized = "https://example.test/other"
-        apply(dict(type="SourceCreated", id="src_c", url=original, sourceKind="document"))
+        apply(dict(type="SourceCreated", id="src_c", url=original, sourceKind="github_issue"))
         with record_projection.scope_connection(app, org) as cur:
             cur.execute("UPDATE public.source SET canonical_url=NULL WHERE org_id=%s AND graph_id=%s AND id='src_c'",
                         tenant)
-        rebuild()
+        rebuild(confirm_destructive=True)
         apply(point("first", original), point("second", normalized))
 
-        def check_adoption():
+        def check_adoption(concept, title=None):
             assert [row for row in links() if row[0] in ("first", "second")] == [
                 ["first", "src_c"], ["second", "src_c"]]
-            assert [row[:3] for row in owners() if row[0] not in ("src_a", "src_b")] == [
-                ["src_c", original, normalized]]
+            extra = [row for row in owners() if row[0] not in ("src_a", "src_b")]
+            assert [row[:3] + row[4:] for row in extra] == [
+                ["src_c", original, normalized, concept, concept, "github_issue"]]
+            if title:
+                assert extra[0][3] == title
 
-        check_adoption()
-        rebuild()
-        check_adoption()
-        apply(dict(type="SourceCreated", url=normalized, sourceKind="document", kindConceptId=issue))
-        check_adoption()
-        rebuild()
-        check_adoption()
-        assert next(row[4:] for row in owners() if row[0] == "src_c") == [issue, issue]
+        check_adoption(issue)
+        rebuild(confirm_destructive=True)
+        check_adoption(issue)
+        # Raw registrations can disagree even though the SDK retains the first kind.
+        apply(dict(type="SourceCreated", url=normalized, sourceKind="document", title="Updated", contentHash="v1"))
+        check_adoption(issue, "Updated")
+        rebuild(confirm_destructive=True)
+        check_adoption(issue, "Updated")
+        document = resolve("document", table="source")
+        apply(dict(type="SourceCreated", url=normalized, sourceKind="document", kindConceptId=document))
+        check_adoption(document)
+        rebuild(confirm_destructive=True)
+        check_adoption(document)
 
         # An ID reference must heal from the stored spelling and survive eviction.
         original = "https://Example.TEST/by-id/?utm_source=x#frag"
@@ -3372,14 +3486,185 @@ def test_legacy_source_adoption_and_point_provenance_survive_reconstruction(tena
         with record_projection.scope_connection(app, org) as cur:
             cur.execute("UPDATE public.source SET canonical_url=NULL WHERE org_id=%s AND graph_id=%s AND id='src_d'",
                         tenant)
-        rebuild()
+        rebuild(confirm_destructive=True)
         apply(point("by-id", "src_d"))
         assert [row for row in links() if row[0] == "by-id"] == [["by-id", "src_d"]]
         _evict_sources(proj, [original])
         apply(point("by-url", "https://example.test/by-id"))
         assert [row for row in links() if row[0] == "by-url"] == [["by-url", "src_d"]]
-        rebuild()
+        rebuild(confirm_destructive=True)
         assert [row for row in links() if row[0].startswith("by-")] == [["by-id", "src_d"], ["by-url", "src_d"]]
+
+        # DocumentCreated must adopt the same owner as a Point, including
+        # a pre-canonical row and a registered owner absent from the cache.
+        brief = resolve("brief", table="document")
+        for mode in ("legacy", "evicted"):
+            url = "https://example.test/doc/" + mode
+            owner = "doc-" + mode
+            apply(dict(type="SourceCreated", id=owner, url=url, sourceKind="document", kindConceptId=issue))
+            if mode == "legacy":
+                with record_projection.scope_connection(app, org) as cur:
+                    cur.execute("UPDATE public.source SET canonical_url=NULL "
+                                "WHERE org_id=%s AND graph_id=%s AND id=%s", (*tenant, owner))
+                rebuild(confirm_destructive=True)
+            else:
+                _evict_sources(proj, [url])
+            apply(dict(type="DocumentCreated", id=url + "/?utm_source=x", document_kind="brief",
+                       suppress_embedding=True), revise(owner, title="Edited"))
+            for restored in (False, True):
+                if restored:
+                    rebuild(confirm_destructive=True)
+                assert proj.g.ro_query(
+                    "MATCH (s:Source) WHERE s.url STARTS WITH $url "
+                    "OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                    "RETURN s.id,s.title,s.kindConceptId,k.id,s.genreConceptId,g.id", params={"url": url}
+                ).result_set == [[owner, "Edited", issue, issue, brief, brief]]
+
+        # A document that first names a legacy ID must adopt the stored URL.
+        legacy_url = "https://Example.TEST/document-by-id/?utm_source=x#frag"
+        apply(dict(type="SourceCreated", id="src_doc", url=legacy_url, sourceKind="github_issue"))
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("UPDATE public.source SET canonical_url=NULL "
+                        "WHERE org_id=%s AND graph_id=%s AND id='src_doc'", tenant)
+        rebuild(confirm_destructive=True)
+        # The SDK's Document alias can carry an unrelated url beside its own ID.
+        apply(dict(type="DocumentCreated", id="doc_free", url=legacy_url,
+                   canonicalUrl="https://example.test/document-by-id", document_kind="brief", suppress_embedding=True))
+        for restored in (False, True):
+            if restored:
+                rebuild(confirm_destructive=True)
+            assert proj.g.ro_query(
+                "MATCH (s:Source) WHERE s.id IN ['doc_free','src_doc'] "
+                "OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                "RETURN s.id,s.url,s.canonicalUrl,k.id,g.id ORDER BY s.id"
+            ).result_set == [["doc_free", "doc_free", "doc_free", document, brief],
+                             ["src_doc", legacy_url, None, issue, None]]
+        apply(dict(type="DocumentCreated", id="src_doc", document_kind="brief", suppress_embedding=True),
+              point("document-by-url", "https://example.test/document-by-id"))
+        for restored in (False, True):
+            if restored:
+                rebuild(confirm_destructive=True)
+            assert [row for row in links() if row[0] == "document-by-url"] == [["document-by-url", "src_doc"]]
+
+        # A reference cannot invent a document assignment for an unknown raw kind.
+        unknown = "session:unknown"
+        apply(dict(type="SourceCreated", id="src_unknown", url=unknown, sourceKind="custom-unmapped"))
+        _evict_sources(proj, [unknown])
+        apply(point("unknown", unknown))
+        assert proj.g.ro_query(
+            "MATCH (s:Source {id:'src_unknown'}) OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+            "RETURN s.sourceKind,s.kindConceptId,k.id,s.is_episodic"
+        ).result_set == [["custom-unmapped", None, None, True]]
+        rebuild(confirm_destructive=True)
+        assert next(row[4:] for row in owners() if row[0] == "src_unknown") == [None, None, "custom-unmapped"]
+
+        apply(dict(type="DocumentCreated", id="src_unknown", document_kind="brief", suppress_embedding=True,
+                   sourceKind="document", kindConceptId=document, _skos_inferred=["kind"]))
+        for restored in (False, True):
+            if restored:
+                rebuild(confirm_destructive=True)
+            assert proj.g.ro_query(
+                "MATCH (s:Source {id:'src_unknown'}) OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+                "OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                "RETURN s.sourceKind,s.kindConceptId,k.id,s.genreConceptId,g.id"
+            ).result_set == [["custom-unmapped", None, None, brief, brief]]
+
+        # A historical genre demotion cannot move a metered document to transcript.
+        apply(dict(type="DocumentCreated", id="empty", document_kind="", suppress_embedding=True),
+              dict(type="DocumentCreated", id="omitted", suppress_embedding=True))
+        rebuild(confirm_destructive=True)
+        metered = [unknown, "empty", "omitted"]
+        _evict_sources(proj, metered)
+        proj.apply(dict(type="EventRecorded", event=dict(
+            id="empty-reference", eventKind="sessionCaptured", objectType="Document", object="empty")))
+        assert proj.g.ro_query(
+            "MATCH (:Event {eventId:'empty-reference'})-[:produces]->(s:Source) "
+            "RETURN s.id,s.documentKind,s.genreConceptId"
+        ).result_set == [["empty", "", None]]
+        apply(dict(type="DocumentCreated", id=unknown, documentKind="transcript", suppress_embedding=True),
+              *(dict(type="DocumentCreated", id=key, document_kind="transcript", suppress_embedding=True)
+                for key in ("empty", "omitted")))
+        blanks = ["https://example.test/blank/" + mode for mode in ("warm", "cold")]
+        apply(*(dict(type="SourceCreated", url=url, sourceKind="") for url in blanks))
+        _evict_sources(proj, [blanks[1]])
+        apply(*(point("blank-" + url.rsplit("/", 1)[1], url) for url in blanks))
+        assert proj.g.ro_query(
+            "MATCH (:Point)-[:extractedFrom]->(s:Source) WHERE s.url IN $urls "
+            "RETURN s.url,s.kindConceptId ORDER BY s.url", params={"urls": blanks},
+        ).result_set == [[url, None] for url in sorted(blanks)]
+        # A partial registration cannot fill the blank with a creation default.
+        _evict_sources(proj, [blanks[1]])
+        apply(*(dict(type="SourceCreated", url=url, contentHash="v2") for url in blanks))
+        assert proj.g.ro_query(
+            "MATCH (s:Source) WHERE s.url IN $urls OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+            "RETURN s.url,s.contentHash,s.sourceKind,s.kindConceptId,k.id ORDER BY s.url", params={"urls": blanks},
+        ).result_set == [[url, "v2", "", None, None] for url in sorted(blanks)]
+        _evict_sources(proj, [blanks[1]])
+        apply(*(dict(type="SourceCreated", url=url, sourceKind="github_issue") for url in blanks))
+        for restored in (False, True):
+            if restored:
+                rebuild(confirm_destructive=True)
+            assert proj.g.ro_query(
+                "MATCH (s:Source) WHERE s.url IN $urls OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                "RETURN s.id,s.documentKind,s.genreConceptId,g.id ORDER BY s.id", params={"urls": metered},
+            ).result_set == [["empty", "", None, None], ["omitted", "", None, None],
+                             ["src_unknown", "brief", brief, brief]]
+            assert proj.g.ro_query(
+                "MATCH (s:Source) WHERE s.url IN $urls OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+                "RETURN s.url,s.sourceKind,s.kindConceptId,k.id ORDER BY s.url", params={"urls": blanks},
+            ).result_set == [[url, "github_issue", issue, issue] for url in sorted(blanks)]
+
+        # A genuine miss keeps the literal document ID on both replay paths.
+        ids = ["session:abc-123", "corpus://x/strategy.md", "doc_report.md"]
+        apply(*(dict(type="DocumentCreated", id=key, document_kind="brief", suppress_embedding=True)
+                for key in ids))
+        for restored in (False, True):
+            if restored:
+                rebuild(confirm_destructive=True)
+            assert proj.g.ro_query(
+                "MATCH (s:Source) WHERE s.id IN $ids RETURN s.id,s.url,s.canonicalUrl ORDER BY s.id",
+                params={"ids": ids},
+            ).result_set == [[key, key, key] for key in sorted(ids)]
+
+        # A vacated URL and the immutable ID derived from it are distinct references.
+        from tortoise.source_identity import deterministic_source_id
+
+        retired = "https://example.test/retired"
+        previous = deterministic_source_id(retired)
+        old_edit = dict(revise(retired, title="Old"), event_id="old-edit")
+        apply(dict(type="SourceCreated", url=retired, sourceKind="document"), old_edit,
+              dict(type="EntityMutated", label="Source", op="delete", id=previous),
+              point("retired", retired),
+              dict(type="SourceCreated", url=retired, title="New", sourceKind="document", event_id="new"),
+              old_edit, point("replacement", retired))
+        for restored in (False, True):
+            if restored:
+                rebuild(confirm_destructive=True)
+            assert [row[0:4] for row in owners() if row[1] == retired] == [
+                [previous + "-2", retired, retired, "New"]]
+            assert [row for row in links() if row[0] in ("retired", "replacement")] == [
+                ["replacement", previous + "-2"]]
+
+        for mode in ("warm", "cold"):
+            vacant = "https://example.test/vacated/" + mode
+            owner = deterministic_source_id(vacant)
+            apply(dict(type="SourceCreated", id=owner, url=vacant, sourceKind="document"),
+                  revise(owner, url=vacant + "/new"))
+            if mode == "cold":
+                _evict_sources(proj, [vacant + "/new"])
+            apply(point("vacant-" + mode, vacant))
+            assert proj.g.ro_query(
+                "MATCH (p:Point {id:$id}) OPTIONAL MATCH (p)-[:extractedFrom]->(s:Source) RETURN p.id,s.id",
+                params={"id": "vacant-" + mode},
+            ).result_set == [["vacant-" + mode, None]]
+            apply(point("vacant-id-" + mode, owner),
+                  dict(type="SourceCreated", id=mode, url=vacant, sourceKind="document"),
+                  point("vacant-new-" + mode, vacant))
+            for restored in (False, True):
+                if restored:
+                    rebuild(confirm_destructive=True)
+                assert [row for row in links() if row[0].startswith("vacant-") and row[0].endswith(mode)] == [
+                    ["vacant-id-" + mode, owner], ["vacant-new-" + mode, mode]]
 
 
 @pytest.mark.parametrize("delivery", ["append", "dual", "anonymous", "identified", "dated", "legacy", "conflict"])
@@ -3480,6 +3765,57 @@ def test_live_source_delivery_preserves_the_recorded_owner(tenant, tmp_path, mon
             proj.apply(retry, journal_seq=1 if delivery == "append" else None)
             check([["A", "Latest"], ["B", "Current"]] if delivery == "conflict"
                   else [["A", "Edited"], ["B", "B"]])
+
+
+def test_worker_journal_capture_preserves_source_ownership(tenant, tmp_path, monkeypatch):
+    """Exercise the real queued writer and retry without a trusted ordinal."""
+    from tortoise import live_write, projection_worker
+    from tortoise.log import EventLog
+    from tortoise.projection import FalkorProjection
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id as resolve
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+
+    org, graph = tenant
+    issue = resolve("github_issue", table="source")
+    doc = resolve("document", table="source")
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with (contextlib.closing(_record_replay_db()) as app, app,
+          contextlib.closing(FalkorProjection(str(tmp_path / "queued.db"))) as proj,
+          contextlib.ExitStack() as cleanup):
+        cleanup.callback(projection_worker.shutdown, drain=True, timeout=5)
+        seed_type_schemes_to_store(record_conn=app, org_id=org, graph_id=graph)
+        app.commit()
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+        monkeypatch.setenv(projection_worker.ENV_WORKER, "1")
+        log = EventLog(tmp_path / "queued.jsonl")
+        url = "https://example.test/queue"
+        create = dict(type="SourceCreated", url=url, sourceKind="document")
+        edit = dict(type="EntityMutated", op="revise", label="Source")
+        for event in (dict(create, id="A", title="A"),
+                      dict(edit, id=url, entityLabel="Point", event_id="first",
+                           state=dict(title="Edited", kindConceptId=issue)),
+                      dict(edit, id="A", state=dict(url=url + "/new", title="Latest", kindConceptId=doc)),
+                      dict(create, id="B", title="B")):
+            result = live_write.write(event, log=log, projection=proj, durable=True, tenant=tenant)
+            assert result.folded and result.deferred
+            assert projection_worker.wait_for_drain(timeout=20)
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT event_type,recorded_at,payload FROM public.journal_event "
+                        "WHERE org_id=%s AND graph_id=%s AND seq=2", tenant)
+            kind, ts, payload = cur.fetchone()
+        retry = dict(payload, type=kind, ts=ts.isoformat())
+        record_projection.replay([dict(retry)], app, org_id=org, graph_id=graph, position=False)
+        proj.apply(retry)
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT id,title,kind_concept_id FROM public.source "
+                        "WHERE org_id=%s AND graph_id=%s ORDER BY id", tenant)
+            assert cur.fetchall() == [("A", "Edited", issue), ("B", "B", doc)]
+        assert proj.g.ro_query(
+            "MATCH (s:Source) OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+            "RETURN s.id,s.title,s.kindConceptId,k.id ORDER BY s.id"
+        ).result_set == [["A", "Edited", issue, issue], ["B", "B", doc, doc]]
 
 
 def test_undated_source_edit_keeps_its_owner_after_journal_readback(tenant, tmp_path):

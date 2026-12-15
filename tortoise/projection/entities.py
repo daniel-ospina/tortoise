@@ -17,7 +17,7 @@ import logging
 import math
 from datetime import datetime, timezone
 from operator import methodcaller
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 # #2795: cycle-free helper (tortoise/ids.py is stdlib-only). sdk.py imports
@@ -64,6 +64,8 @@ from tortoise.projection.nonfolded import (
 from tortoise.source_identity import (
     SourceEditIdentity,
     SourceKey,
+    _SourceDelivery,
+    deterministic_source_id,
     normalize_source_url,
     resolve_source,
 )
@@ -905,7 +907,15 @@ def _is_real_source_url(url: str) -> bool:
     bare `source` string). The stale-sweep direction guard keys off this:
     fallback keys are never authoritative over a real URL (see
     ``_materialize_connector_source``)."""
-    return url.startswith(("http://", "https://"))
+    return url[:8].lower().startswith(("http://", "https://"))
+
+
+def _connector_source_ref(inner: dict) -> str | None:
+    """The address the Event writer will materialize, including a fallback."""
+    url = inner.get("sourceUrl")
+    if url or inner.get("sourceKind") in _CONNECTOR_SOURCE_KINDS:
+        return url or inner.get("source")
+    return None
 
 
 # #5214: the keys of a materialized connector payload that are NOT item content.
@@ -2275,9 +2285,55 @@ def _or_absent(value: Any, default: Any) -> Any:
 _MERGE_TYPE_PINS = "MERGE (p:Meta {key:pinKey}) SET p += $pins "
 
 
+def _restore_source_owner(g: Any, owner: str) -> bool:
+    """Recover both raw axes and effective IDs before any writer supplies defaults."""
+    # Only a surviving pin permits rehydration. Deletion removes it.
+    restored = _EntityHandlers._exec_skos_cypher(
+        g,
+        "MATCH (p:Meta {key:'skos:Source:' + $id}) WHERE p.sourceUrl IS NOT NULL "
+        "MERGE (s:Source {id:$id}) ON CREATE SET s.url=p.sourceUrl, "
+        "s.sourceKind=p.sourceKind, s.documentKind=p.sourceDocumentKind, "
+        "s.canonicalUrl=p.sourceCanonicalUrl, s.kindConceptId=coalesce(p.kind,p.sourceKindId), "
+        "s.genreConceptId=coalesce(p.genre,p.sourceGenreId) RETURN s.id",
+        {"id": owner},
+    ).result_set
+    return bool(restored)
+
+
+# Registration and reference mints must agree on retired identities.
+_SOURCE_OCCUPANCY = (
+    "OPTIONAL MATCH (p:Meta {key:'skos:Source:' + $id}) "
+    "OPTIONAL MATCH (s:Source {id:$id}) "
+    "OPTIONAL MATCH (b:Meta {owner:$id}) WHERE b.key STARTS WITH 'skos:SourceEdit:' "
+    "WITH s,p,count(b) AS bindings "
+)
+
+
+# Registration and document writes fill missing kinds without inferring
+# from a different raw value. Explicit assignments are applied separately.
+_SOURCE_KIND_UPDATE = (
+    "s.kindConceptId = coalesce(s.kindConceptId, CASE WHEN coalesce(s.sourceKind, '') IN ['', $sk] "
+    "THEN $kcid END), "
+    "s.sourceKind = CASE WHEN coalesce(s.sourceKind, '') = '' THEN coalesce($sk, s.sourceKind) "
+    "ELSE s.sourceKind END, "
+)
+
+
+class _SourceType(NamedTuple):
+    """A retained raw value and its effective assignment, which may be absent."""
+
+    raw: str | None = None
+    concept: str | None = None
+
+    def raw_or(self, default: str | None) -> str | None:
+        # An empty genre is a metered document. An empty kind is not
+        # a license for a reference to supply an inferred assignment.
+        return self.raw if self.raw is not None else default
+
+
 def _resolve_source_stub(
-    g: Any, ref: str, *, document: bool = False, registration: bool = False,
-) -> tuple[SourceKey, str, str | None, str | None]:
+    g: Any, ref: str, *, document: bool = False, registration: bool = False, restore_document: bool = False,
+) -> tuple[SourceKey, str, _SourceType, _SourceType]:
     """Recover a cold Source's identity, canonical address and effective types for reference-only writes.
 
     A reference supplies no Source assignments. In particular, the enclosing
@@ -2288,13 +2344,14 @@ def _resolve_source_stub(
 
     if not _writable_id(ref):
         source = resolve_source(g, ref)
-        return source, normalize_source_url(source.url), None, None
+        return source, normalize_source_url(source.url), _SourceType(), _SourceType()
 
     # Resolve current addresses before IDs. Only p.kind and p.genre
     # override later revisions. Inferred IDs are for rehydration alone.
     fields = (
         "RETURN p.key, p.sourceUrl, p.sourceCanonicalUrl, "
-        "coalesce(p.kind, p.sourceKindId), coalesce(p.genre, p.sourceGenreId) "
+        "coalesce(p.kind, p.sourceKindId), coalesce(p.genre, p.sourceGenreId), "
+        "p.sourceKind, p.sourceDocumentKind "
     )
     # Mirror resolve_source: canonical matches win, ordered by stored URL.
     # A raw-only match is usable only if there is a single owner.
@@ -2317,14 +2374,14 @@ def _resolve_source_stub(
     # Two unregistered owners with identical URLs remain ambiguous.
     legacy = bool(rows and rows[0][2] is None and rows[0][1] in (ref, normalized))
     if legacy and len(rows) == 2 and rows[1][2] is None and rows[0][1] == rows[1][1]:
-        return SourceKey(id="", url=ref), normalized, None, None
+        return SourceKey(id="", url=ref), normalized, _SourceType(), _SourceType()
     stable = bool(rows and not registration and rows[0][0] == f"skos:Source:{ref}")
     if legacy or stable:
         rows = rows[:1]
     compare_owner = legacy or bool(rows and rows[0][2] in (normalized, ref))
     source = resolve_source(g, ref, canonical_only=compare_owner)
     if source.exists and (not _writable_id(source.id) or not _writable_id(source.url)):
-        return source, "", None, None
+        return source, "", _SourceType(), _SourceType()
     # A live canonical match wins unless an earlier owner was evicted.
     # An ID-only hit can instead be a retired URL with a new current owner.
     live_address = source.exists and (source.id != ref or (source.url == ref and not rows))
@@ -2332,26 +2389,30 @@ def _resolve_source_stub(
         not compare_owner
         or (source.url, "skos:Source:" + source.id) <= (rows[0][1] or ref, rows[0][0])
     ):
-        return source, normalized, None, None
+        if rows and rows[0][0] == "skos:Source:" + source.id:
+            _, _, _, kind, genre, sk, dk = rows[0]
+            return source, normalized, _SourceType(sk, kind), _SourceType(dk, genre)
+        return source, normalized, _SourceType(), _SourceType()
     if not rows:
         if registration:
             # A registration names an address. A former owner's literal or
             # deterministic ID is not evidence that it still owns the URL.
-            return SourceKey(id=source.id, url=ref, alias=ref), normalized, None, None
+            return SourceKey(id=source.id, url=ref, alias=ref), normalized, _SourceType(), _SourceType()
         if source.exists:
-            return source, normalize_source_url(source.url), None, None
-        # Prefer a literal ID to a derived ID. Documents mint their literal
-        # reference, so they never fall back to the hash of a retired URL.
-        rows = _EntityHandlers._exec_skos_cypher(
-            g,
-            "MATCH (p:Meta) WHERE p.key IN $keys "
-            "WITH p ORDER BY CASE WHEN p.key = $literal THEN 0 ELSE 1 END LIMIT 1 "
-            + fields,
-            {"keys": [f"skos:Source:{ref}"] + ([] if document else [f"skos:Source:{source.id}"]),
-             "literal": f"skos:Source:{ref}"},
-        ).result_set
+            return source, normalize_source_url(source.url), _SourceType(), _SourceType()
+        # Literal IDs were already considered above. A mint's derived
+        # key may still belong to a Source that moved. In that case this
+        # address has no current endpoint, even if the owner is evicted.
+        if not document:
+            occupied = _EntityHandlers._exec_skos_cypher(
+                g,
+                _SOURCE_OCCUPANCY + "RETURN s.id, p.key, bindings",
+                {"id": source.id},
+            ).result_set
+            if occupied and any(occupied[0]):
+                return SourceKey(id="", url=ref), normalized, _SourceType(), _SourceType()
     if len(rows) == 1 or (rows and rows[0][2] in (normalized, ref)):
-        key, url, canonical, kind, genre = rows[0]
+        key, url, canonical, kind, genre, sk, dk = rows[0]
         if canonical is None and url and (legacy or stable):
             canonical = normalize_source_url(url)
             # The same adoption as resolve_source, for a retained owner that
@@ -2363,18 +2424,20 @@ def _resolve_source_stub(
                 {"key": key, "url": url, "cu": canonical},
             )
         sid = key.removeprefix("skos:Source:")
+        if restore_document and url and (not source.exists or source.id != sid):
+            _restore_source_owner(g, sid)
         url = url or ref
         source = SourceKey(id=sid, url=url, exists=True, alias=url if ref == sid else ref)
-        return source, canonical or normalize_source_url(url), kind, genre
-    if rows and not document:
+        return source, canonical or normalize_source_url(url), _SourceType(sk, kind), _SourceType(dk, genre)
+    if rows:
         # Several raw matches without a canonical winner. Do not mint a
         # third owner or fan out an edge to the candidates.
-        return SourceKey(id="", url=ref), normalized, None, None
+        return SourceKey(id="", url=ref), normalized, _SourceType(), _SourceType()
     # Only an unambiguous assignment can identify a missing Source. A
     # document's own id is authoritative when minting a genuinely new stub.
     if document:
         source = SourceKey(id=ref, url=ref, alias=ref)
-    return source, normalize_source_url(source.url), None, None
+    return source, normalize_source_url(source.url), _SourceType(), _SourceType()
 
 
 # The position belongs to the binding, including a refused binding. A live
@@ -4062,7 +4125,8 @@ class _EntityHandlers:
         return (embedding is not None, point_content_hash is not None,
                 frozenset(extras))
 
-    def _upsert_point_edges(self, p: dict, contains_session: str | None = None) -> None:
+    def _upsert_point_edges(self, p: dict, contains_session: str | None = None, *,
+                            deferred_refs: list | None = None) -> None:
         """Wire all Point edges (provenance + about + operator + session).
 
         Single source of truth for Point edge parity between apply() and
@@ -4088,7 +4152,7 @@ class _EntityHandlers:
         # `s.contentHash` (the Source may have advanced since live time). A
         # malformed/falsy payload contributes NO anchor rather than crashing
         # `dict(...)` or stamping a non-str value.
-        source_ref = _point_all_source_refs(p) or None
+        source_ref = _point_all_source_refs(p) if deferred_refs is None else deferred_refs
         if source_ref:
             # The SHARED `_point_source_transit` selector: the all-or-nothing
             # `_valid_transit_pairs` shape check — a non-empty list of
@@ -6300,7 +6364,6 @@ class _EntityHandlers:
         # takes a caller-supplied id. Whether promotion should also move
         # `sourceKind` to `'document'` is #9536's contract, not this fold's;
         # pinned by `test_document_id_that_canonicalises_onto_a_web_source`.
-        raw_did = did
         # #15702 slice 2: resolve BOTH halves -- the immutable id the MERGE keys
         # on and the mutable ``url`` lookup property. A document's own id (`did`)
         # is already an opaque, caller-minted identity (`doc_<rel-path>` from
@@ -6309,7 +6372,9 @@ class _EntityHandlers:
         # got there first (an `extractedFrom` from a Point, whose mint has no
         # record to carry an id) is adopted by ITS id instead, so a replay can
         # never mint a second node beside the one the graph already has.
-        _resolved = resolve_source(self.g, did)
+        _resolved, canonical, _, _ = _resolve_source_stub(
+            self.g, did, document=True, restore_document=True,
+        )
         did_url = _resolved.url
         # ⛔ #15735 — a node that already owns this identity IS the identity, so
         # its id is the key.
@@ -6329,7 +6394,7 @@ class _EntityHandlers:
         # the graph off the key the record and its `relation` rows already held:
         # the class this slice exists to remove, traded for a worse one. Reverted;
         # the divergence is DISCLOSED here and in the PR instead.
-        doc_id = _resolved.id if _resolved.exists else did
+        doc_id = _resolved.id
         if not _writable_id(did_url) or not _writable_id(doc_id):
             _log_identity_skip("Document", did_url or doc_id,
                                "id/url (resolved MERGE key)")
@@ -6540,17 +6605,21 @@ class _EntityHandlers:
         # written, so the ``ELSE s.embedding`` preserve branch is untouched.
         # #5026/D10: the node is the document ``:Source`` (retired ``:Document``),
         # so the REMOVE and the SET list both bind ``s``.
-        _dk_eff = ev.get("document_kind") or ev.get("documentKind")
+        _dk_eff = ev.get("document_kind")
+        if _dk_eff is None:
+            _dk_eff = ev.get("documentKind")
         _doc_gcid = self._resolve_live_kind_concept_id(
             _dk_eff,
             table="document",
             explicit_id=ev.get("genreConceptId") or ev.get("genre_concept_id"),
             fallback_to_other=False,
         )
+        from tortoise.skos_kind_resolver import explicit_type_ids
+
         _doc_kcid = self._resolve_live_kind_concept_id(
             "document",
             table="source",
-            explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
+            explicit_id=explicit_type_ids(ev, ev.get("_skos_inferred")).get("kind"),
             fallback_to_other=False,
         )
         _doc_res = self.g.query(
@@ -6597,8 +6666,7 @@ class _EntityHandlers:
             # contract — a node that already carries an authoritative
             # `sourceKind` (a stub, a connector Source, a session Source)
             # keeps it, and a partial re-write cannot change it.
-            "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
-            "    s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
+            + _SOURCE_KIND_UPDATE +
             # #5422: the document :Source's version anchor (ONTOLOGY §4.6 —
             # the hash names a version, identity is `url`). Gated so a write
             # that CARRIES no hash ($ch IS NULL) or an EMPTY one ($ch = '' —
@@ -6734,7 +6802,7 @@ class _EntityHandlers:
                     # S0a/S0b: the identity form and the RAW spelling this
                     # record named (the alias set `_upsert_source` keeps), from
                     # the event's own id — deterministic on replay.
-                    "cu": normalize_source_url(raw_did),
+                    "cu": canonical,
                     # `_resolved.alias`, not the raw id: an identity is not a
                     # spelling (see `source_identity.SourceKey.alias`).
                     "raw_url": _resolved.alias,
@@ -6742,8 +6810,8 @@ class _EntityHandlers:
                     # both stay Cypher null and fall to the third coalesce
                     # term ("") only on CREATE, so a partial re-write cannot
                     # wipe the stored kind (see the clause comment above).
-                    "dk": ev.get("document_kind"),
-                    "kcid": _doc_kcid,
+                    "dk": _dk_eff,
+                    "sk": "document", "kcid": _doc_kcid,
                     "gcid": _doc_gcid,
                     "fmt": ev.get("format", "markdown"),
                     "topics": topics, "summary": summary, "sid": sid,
@@ -6822,6 +6890,7 @@ class _EntityHandlers:
 
     def _upsert_event(self, event: dict, *, guard: bool = False,
                       guard_source_file: str | None = None,
+                      _source_keys: list[str] | None = None,
                       _wrote: list[bool] | None = None) -> "tuple[str, bool] | None":  # noqa: UP037
         """MERGE Event node with all ONTOLOGY §3.1 properties.
 
@@ -6994,7 +7063,9 @@ class _EntityHandlers:
             # path never carries connector metadata, so the gate is plain-path
             # scoped). Fire only on a registered connector sourceKind or an
             # explicit sourceUrl — never on bare `source`.
-            self._materialize_connector_source(inner, eid)
+            materialized = self._materialize_connector_source(inner, eid)
+            if _source_keys is not None and materialized is not None:
+                _source_keys.extend(materialized)
             return None
         # ── MEETING GUARD path (cycle-12/13/17/18; the ONLY guard consumer) ──
         _g_res = self._event_guarded_merge(inner, eid, props, guard_source_file)
@@ -7760,15 +7831,17 @@ class _EntityHandlers:
                 _evt_doc_id = _evt_doc.id
                 from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
-                _evt_doc_kcid = pinned_kind or resolve_kind_concept_id("document", table="source")
-                _evt_doc_gcid = pinned_genre or resolve_kind_concept_id("transcript", table="document")
+                _evt_doc_kcid = pinned_kind.concept or resolve_kind_concept_id(
+                    pinned_kind.raw_or("document"), table="source", fallback_to_other=False)
+                _evt_doc_gcid = pinned_genre.concept or resolve_kind_concept_id(
+                    pinned_genre.raw_or("transcript"), table="document", fallback_to_other=False)
                 _evt_res = self.g.query(
                     "MERGE (s:Source {id:$id}) "
                     "ON CREATE SET s.url=$url, s.title=$id, "
                     "              s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
-                    "              s.sourceKind=coalesce(s.sourceKind, 'document'), "
+                    "              s.sourceKind=$sk, "
                     "              s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
-                    "              s.documentKind='transcript', "
+                    "              s.documentKind=$dk, "
                     "              s.genreConceptId=coalesce(s.genreConceptId, $gcid), "
                     "              s.ingestedAt=$iat "
                     "ON MATCH SET s.sourceKind=coalesce(s.sourceKind, 'document'), "
@@ -7783,6 +7856,7 @@ class _EntityHandlers:
                     "RETURN s.kindConceptId, s.genreConceptId",
                     params={"id": _evt_doc_id, "url": _evt_doc.url,
                             "cu": canonical, "raw_url": _evt_doc.alias,
+                            "sk": pinned_kind.raw_or("document"), "dk": pinned_genre.raw_or("transcript"),
                             "kcid": _evt_doc_kcid,
                             "gcid": _evt_doc_gcid,
                             "iat": record_ts if _usable_instant(record_ts) else _now_iso()},
@@ -7995,8 +8069,8 @@ class _EntityHandlers:
             inner, self._EVENT_HANDLED,
         )
 
-    def _materialize_connector_source(self, inner: dict, eid: str) -> None:
-        """#388: materialize a Source node from connector event metadata.
+    def _materialize_connector_source(self, inner: dict, eid: str) -> tuple[str, str] | None:
+        """#388: materialize a Source and return its address and ID only on success.
 
         The single choke point through which 100% of connector events flow
         (github/linear/slack poll + webhook + entity paths all converge on
@@ -8086,12 +8160,9 @@ class _EntityHandlers:
         own name-keyed id; using it would wire references to the wrong stub.
         """
         sk = inner.get("sourceKind")
-        source_url = inner.get("sourceUrl")
-        if sk not in _CONNECTOR_SOURCE_KINDS and not source_url:
-            return
-        url = source_url or inner.get("source", "")
+        url = _connector_source_ref(inner)
         if not url:
-            return
+            return None
         # S0b (#5012): connector events are 100% of this choke point — resolve
         # the inbound spelling to the ONE node its canonical identity names, so
         # the connector registration path cannot mint a second :Source either.
@@ -8103,7 +8174,7 @@ class _EntityHandlers:
         if not _writable_id(key) or not _writable_id(sid):
             _log_identity_skip("Connector source", key or sid,
                                "id/url (MERGE key)")
-            return
+            return None
         # #388 conf-60 direction guard: NEVER let a fallback key displace a
         # real URL. chat_getPermalink returns None on ANY exception (rate
         # limits, transient outages), so a failed permalink poll emits the
@@ -8122,15 +8193,15 @@ class _EntityHandlers:
                 params={"eid": eid},
             ).result_set
             if any(_is_real_source_url(row[0]) for row in existing):
-                return
-        _conn_sk = sk or "document"
-        _conn_kcid = pinned_kind or self._resolve_live_kind_concept_id(
+                return None
+        _conn_sk = pinned_kind.raw_or(sk or "document")
+        _conn_kcid = pinned_kind.concept or self._resolve_live_kind_concept_id(
             _conn_sk, table="source", fallback_to_other=False,
         )
         _conn_res = self.g.query(
             "MERGE (s:Source {id: $id}) "
             "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.kindConceptId = $kcid, "
-            "    s.genreConceptId = $gcid, s.title = $url, "
+            "    s.documentKind = $dk, s.genreConceptId = $gcid, s.title = $url, "
             "    s.canonicalUrl = $cu, s.urlAliases = [$raw_url], "
             # #5214: the placeholder stays — the real content version, when one
             # exists, is written by the gated statement below (ONE home for the
@@ -8147,7 +8218,8 @@ class _EntityHandlers:
             "RETURN s.kindConceptId, s.genreConceptId",
             params={"id": sid, "url": key, "raw_url": _src.alias,
                     "cu": canonical,
-                    "sk": _conn_sk, "kcid": _conn_kcid, "gcid": pinned_genre, "now": _now_iso()},
+                    "sk": _conn_sk, "kcid": _conn_kcid, "dk": pinned_genre.raw,
+                    "gcid": pinned_genre.concept, "now": _now_iso()},
         ).result_set
         _conn_eff_kcid = (_conn_res[0][0] if _conn_res else None) or _conn_kcid
         _conn_eff_gcid = _conn_res[0][1] if _conn_res else None
@@ -8257,23 +8329,49 @@ class _EntityHandlers:
         # and its `contentHash`/`sourcePath` un-grafted onto the survivor — a
         # behavioural regression on the very duplicates #388/#5214 exist to
         # clean, with nothing failing to say so.
+        # A container stub can have its own vocabulary links. Those do
+        # not represent another consumer of this fallback. Keep counting
+        # every other relationship, including incoming evidence links.
+        # The ownership row also exists for registered Sources with no
+        # explicit classification. A registration may adopt the fallback
+        # ID. Only detach its old Event link, never transfer its metadata.
+        container = inner.get("source")
+        if not _writable_id(container):
+            container = None
+        fallback_id = (
+            deterministic_source_id(container)
+            if container and _is_real_source_url(url)
+            and not _is_real_source_url(container) and sk in _CONNECTOR_SOURCE_KINDS
+            else None
+        )
         self.g.query(
             "MATCH (old:Source)-[r:references]->(e:Event {eventId: $eid}) "
             "WHERE (old.id IS NULL OR old.id <> $id) "
             "MATCH (s:Source {id: $id}) "
-            "WITH old, r, s, size([(old)-[x]-(y) | x]) AS deg "
+            "WITH old, r, s, 'skos:Source:' + coalesce(old.id, old.url) AS pinKey "
+            "OPTIONAL MATCH (pin:Meta {key:pinKey}) "
+            "WITH old, r, s, pin, size([(old)-[x]-(y) | x]) "
+            "- CASE WHEN old.id = $fallback_id AND old.url = $container "
+            "AND old.sourceKind = $sk AND coalesce(old.contentHash, '') = '' "
+            "THEN size([(old)-[:HAS_KIND|HAS_GENRE]->(:Concept) | 1]) "
+            "ELSE 0 END AS deg "
             "DELETE r "
-            "WITH old, s, deg "
-            "WHERE deg = 1 "
+            "WITH old, s, pin, deg "
+            "WHERE deg = 1 AND pin IS NULL "
+            # A manually tiered channel can predate registration metadata.
+            # Preserve that owner even if this poll omitted the container.
+            # Real URL duplicates can still consolidate their metadata.
+            "AND (old.credibilityTier IS NULL OR old.url IS NULL "
+            "OR toLower(old.url) STARTS WITH 'https://' OR toLower(old.url) STARTS WITH 'http://') "
             "SET s.credibilityTier = coalesce(s.credibilityTier, old.credibilityTier), "
             "    s.title = coalesce(s.title, old.title), "
             "    s.sourcePath = coalesce(s.sourcePath, old.sourcePath), "
             "    s.ingestedAt = coalesce(s.ingestedAt, old.ingestedAt), "
             "    s.contentHash = CASE WHEN coalesce(s.contentHash, '') = '' "
             "        THEN coalesce(old.contentHash, '') ELSE s.contentHash END "
-            "WITH old, 'skos:Source:' + coalesce(old.id, old.url) AS pinKey "
-            "OPTIONAL MATCH (pin:Meta {key:pinKey}) DELETE old, pin",
-            params={"id": sid, "eid": eid},
+            "DELETE old",
+            params={"id": sid, "eid": eid, "fallback_id": fallback_id,
+                    "container": container, "sk": sk},
         )
         # (Source)-[:references]->(Object {id}) — only on explicit
         # sourceObjectId (github entity path; event.object is never an Object
@@ -8285,6 +8383,7 @@ class _EntityHandlers:
                 "MERGE (s)-[:references]->(o)",
                 params={"id": sid, "oid": obj_id},
             )
+        return url, sid
 
     def _event_guarded_merge(self, inner: dict, candidate: str, props: dict,
                              sf: str | None) -> "tuple[str, bool]":  # noqa: UP037
@@ -8510,10 +8609,7 @@ class _EntityHandlers:
             probe = sid if ordinal == 1 else f"{sid}-{ordinal}"
             prior = self._exec_skos_cypher(
                 self.g,
-                "OPTIONAL MATCH (p:Meta {key:'skos:Source:' + $id}) "
-                "OPTIONAL MATCH (s:Source {id:$id}) "
-                "OPTIONAL MATCH (b:Meta {owner:$id}) WHERE b.key STARTS WITH 'skos:SourceEdit:' "
-                "WITH s,p,count(b) AS bindings WHERE NOT $vacant OR (s IS NULL AND p IS NULL AND bindings=0) "
+                _SOURCE_OCCUPANCY + "WHERE NOT $vacant OR (s IS NULL AND p IS NULL AND bindings=0) "
                 "WITH CASE WHEN $explicit AND (s IS NOT NULL OR p IS NOT NULL) THEN $id "
                 "ELSE $candidate END AS target "
                 "MERGE (b:Meta {key:$token}) ON CREATE SET b.owner=target "
@@ -8562,7 +8658,9 @@ class _EntityHandlers:
         # and the `RETURN` hands it back on the write's own QueryResult. The
         # written node is untouched by this prefix — the ON CREATE/ON MATCH
         # clauses are byte-identical to before.
-        _src_kind = ev.get("sourceKind", "document")
+        # Only a new identity gets the legacy creation default. A partial
+        # registration must leave an existing blank open for a later kind.
+        _src_kind = ev.get("sourceKind", "document" if stored is None else None)
         _src_kcid = self._resolve_live_kind_concept_id(
             _src_kind,
             table="source",
@@ -8599,10 +8697,13 @@ class _EntityHandlers:
             "ON CREATE SET s.url = $url, "
             "              s.canonicalUrl = coalesce(_prev_pins.sourceCanonicalUrl, $cu), "
             "              s.urlAliases = [$raw_url], "
-            "              s.sourceKind = coalesce(_prev_pins.sourceKind, $sk), "
+            "              s.sourceKind = CASE WHEN coalesce(_prev_pins.sourceKind, '') = '' "
+            "                  THEN coalesce($sk, _prev_pins.sourceKind) ELSE _prev_pins.sourceKind END, "
             "              s.documentKind = _prev_pins.sourceDocumentKind, "
-            "              s.kindConceptId = coalesce(_prev_pins.sourceKindId, $kcid), "
-            "              s.genreConceptId = coalesce(_prev_pins.sourceGenreId, $gcid), "
+            "              s.kindConceptId = coalesce(_prev_pins.sourceKindId, "
+            "                  CASE WHEN coalesce(_prev_pins.sourceKind, '') IN ['', $sk] "
+            "                  THEN $kcid END), "
+            "              s.genreConceptId = coalesce($gcid, _prev_pins.sourceGenreId), "
             "              s.contentHash = coalesce($hash, ''), "
             # `coalesce($title, $url)`, not `$title`: a record that carries no
             # title (every producer but the capture's — `create_source` defaults
@@ -8831,14 +8932,22 @@ class _EntityHandlers:
             # D10 (§4.4/§9.5 Q3): `format` is a Source property now; a caller
             # supplying it must land on the node, overwriting an existing value
             # (parity with the old open-passthrough write it replaces).
-            "           s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
-            "           s.genreConceptId = coalesce(s.genreConceptId, $gcid), "
+            + _SOURCE_KIND_UPDATE +
+            # Recognized genres supersede earlier inference. Unknown
+            # inputs retain it. _apply_type_pins restores explicit overrides.
+            "           s.genreConceptId = coalesce($gcid, s.genreConceptId), "
             "           s.format = coalesce($fmt, s.format), "
             # ⛔ LAST, and it must stay last — see the ORDER note at the head of
             # this ON MATCH clause (#8870).
             "           s.contentHash = CASE WHEN $hash IS NULL THEN s.contentHash "
             "                             WHEN s.contentHash IS NULL OR s.contentHash <> $hash "
             "                             THEN $hash ELSE s.contentHash END "
+            # A registration can adopt a connector fallback. Publish its
+            # ownership with the Source write, before a concurrent permalink
+            # can retire the channel during classification synchronization.
+            "WITH s, _prev_props, _prev_pins "
+            "MERGE (owner:Meta {key:$pinKey}) "
+            "SET owner.sourceUrl = s.url, owner.sourceCanonicalUrl = s.canonicalUrl "
             # #5024 P1-A: the atomic pre-write capture above rides the write's
             # own result. `null` (a create) is a REAL value here, not a
             # swallowed failure — the caller no longer has a pre-read that can
@@ -9213,6 +9322,23 @@ class _EntityHandlers:
                 "Source", id_prop, entity_key, "HAS_GENRE", genre_concept_id,
             )
 
+    def _attach_source_capture(self, receipt: _SourceDelivery, identity: SourceEditIdentity,
+                               identified: bool) -> None:
+        """Annotate only the binding made by this fold. Never recreate a dropped cache."""
+        key, alias = receipt.binding(identity, identified)
+        rows = self._exec_skos_cypher(
+            self.g,
+            "MATCH (b:Meta {key:$key}) WHERE $position IN coalesce(b.sourcePositions, []) "
+            "SET b.sourceCaptures=CASE WHEN $alias IN coalesce(b.sourceCaptures, []) "
+            "THEN b.sourceCaptures ELSE coalesce(b.sourceCaptures, []) + [$alias] END "
+            "RETURN b.owner",
+            {"key": key, "position": receipt.position, "alias": alias},
+        ).result_set
+        if rows and rows[0][0] != receipt.owner:
+            # A queue disagreement cannot authorize a bare retry against
+            # either owner. Preserve the identified decision independently.
+            self._remember_source_alias(alias, None)
+
     def _source_binding_keys(self, identity: SourceEditIdentity, event: dict) -> tuple[str, str | None]:
         """Use only the rebuild's own ordinal, never a payload's seq.
 
@@ -9223,7 +9349,7 @@ class _EntityHandlers:
         key = "skos:SourceEdit:" + identity.digest
         seq = getattr(self, "_replay_seq", -1)
         identified = bool(event.get("event_id"))
-        from tortoise.source_identity import _source_delivery, source_edit_identity
+        from tortoise.source_identity import _source_delivery
 
         delivery = _source_delivery.get()
         if (delivery is not None and delivery.projection is self and delivery.position == seq
@@ -9231,17 +9357,13 @@ class _EntityHandlers:
             # One immutable decision per anonymous position, or per ID.
             # The timestamp alias lives on the same node so live registration
             # still consumes only one metadata node for the delivery.
-            token = key if identified else f"skos:SourceEdit:{identity.prefix}position:{seq}"
-            readback = dict(event, ts=delivery.capture)
-            readback.pop("event_id", None)
-            alias = source_edit_identity(readback, registration=event.get("type") in
-                                         ("SourceCreated", "SourceVersioned")).digest
+            token, alias = delivery.binding(identity, identified)
             self._exec_skos_cypher(
                 self.g,
                 "MERGE (b:Meta {key:$key}) ON CREATE SET b.owner=$owner "
                 "SET b.sourceCaptures=CASE WHEN $alias IN coalesce(b.sourceCaptures, []) "
                 "THEN b.sourceCaptures ELSE coalesce(b.sourceCaptures, []) + [$alias] END",
-                {"key": token, "owner": delivery.owner, "alias": "skos:SourceEdit:" + alias},
+                {"key": token, "owner": delivery.owner, "alias": alias},
             )
             return token, None
         if seq >= 0 or identified:
@@ -9362,17 +9484,7 @@ class _EntityHandlers:
             ).result_set
             if healed:
                 return owner
-        # Only a surviving pin permits rehydration. Deletion removes it.
-        restored = self._exec_skos_cypher(
-            self.g,
-            "MATCH (p:Meta {key:'skos:Source:' + $id}) WHERE p.sourceUrl IS NOT NULL "
-            "MERGE (s:Source {id:$id}) ON CREATE SET s.url=p.sourceUrl, "
-            "s.sourceKind=p.sourceKind, s.documentKind=p.sourceDocumentKind, "
-            "s.canonicalUrl=p.sourceCanonicalUrl, s.kindConceptId=coalesce(p.kind,p.sourceKindId), "
-            "s.genreConceptId=coalesce(p.genre,p.sourceGenreId) RETURN s.id",
-            {"id": owner},
-        ).result_set
-        return owner if restored else None
+        return owner if _restore_source_owner(self.g, owner) else None
 
     def _fold_entity_kind_set(self, ev: dict) -> int:
         """Fold an ``EntityKindSet`` journal event onto the graph entity + Concept edge."""

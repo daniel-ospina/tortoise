@@ -3817,7 +3817,7 @@ class _SqlExpr:
     be decided when the plan is built because they are a function of the record
     the plan is being applied ON TOP OF — the key of a URL-variant `:Source` row
     is the name of whichever row already holds that canonical identity, and that
-    only the store can answer (#9956, ``_source_key_resolution``).
+    only the store can answer (#9956, ``_source_address``).
 
     ``sql`` is a self-contained fragment (here: a scalar subquery) whose own
     placeholders are ``params``; the statement builders interleave it in place
@@ -4683,7 +4683,7 @@ def _upsert_statement(
     key: str | _SqlExpr,
     col_values: Mapping[str, Any],
     tail: Mapping[str, Any],
-    *, skip_unbound: bool = False,
+    *, skip_unbound: bool = False, document: bool = False,
 ) -> Statement:
     columns = ["org_id", "graph_id", "node_label", "node_key", *col_values, "props"]
     # `key` and any column value may be a database-computed `_SqlExpr` (#9956);
@@ -4728,12 +4728,31 @@ def _upsert_statement(
     # (repeat URL variants append to `urlAliases` and leave the stored `url`
     # intact). Overwriting `source.url` with `EXCLUDED.url` on conflict would
     # make a variant re-registration diverge between graph and Postgres.
-    updates = ", ".join(
-        f"{c} = COALESCE(NULLIF({node.table}.{c}, ''), EXCLUDED.{c})"
-        if (node.table == "source" and c in ("url", "canonical_url"))
-        else f"{c} = EXCLUDED.{c}"
-        for c in map(_node_column_sql, col_values)
-    )
+    # Registration also preserves the raw source kind. Only revisions
+    # change it. Keep the matching inference too. A supplied concept
+    # or a revised document genre remains independent.
+    def assignment(column: str) -> str:
+        if node.table == "source":
+            if document and column == "document_kind" and isinstance(col_values[column], _SqlExpr):
+                return "document_kind = COALESCE(source.document_kind, EXCLUDED.document_kind)"
+            if column in ("url", "canonical_url", "source_kind"):
+                return f"{column} = COALESCE(NULLIF(source.{column}, ''), EXCLUDED.{column})"
+            if document and col_values.get("document_kind") == "transcript" and (
+                    column == "document_kind" or
+                    (column == "genre_concept_id" and "_skos_genre_auto" in col_values)):
+                # Match the document writer's metered-genre guard (#5140).
+                return (f"{column} = CASE WHEN source.document_kind <> 'transcript' "
+                        f"THEN source.{column} ELSE EXCLUDED.{column} END")
+            if column == "kind_concept_id" and "_skos_kind_auto" in col_values:
+                # A retained, unmapped raw kind must stay unmapped even
+                # when the incoming document default has a known concept.
+                return ("kind_concept_id = CASE WHEN NULLIF(source.source_kind, '') IS NULL "
+                        "OR source.source_kind = EXCLUDED.source_kind "
+                        "THEN COALESCE(source.kind_concept_id, EXCLUDED.kind_concept_id) "
+                        "ELSE source.kind_concept_id END")
+        return f"{column} = EXCLUDED.{column}"
+
+    updates = ", ".join(assignment(_node_column_sql(c)) for c in col_values)
     if updates:
         updates += ", "
     # ⛔ `||` is a MERGE, not a replace (a later partial carrier that omits a key
@@ -4773,19 +4792,28 @@ def _upsert_statement(
                      columns=tuple(param_columns) if exact else None)
 
 
-def _source_mutation_target(org_id: str, graph_id: str, key: str) -> _SqlExpr:
-    """Match the stable ID first, then one unambiguous former URL in this graph.
-
-    Use the indexed key for ordinary mutations. COALESCE only needs the
-    legacy lookup on a miss. Neither a missing nor a shared URL names a row.
-    """
+def _prefer_source_id(org_id: str, graph_id: str, key: str, fallback: _SqlExpr) -> _SqlExpr:
+    """An indexed stable identity precedes a potentially ambiguous address."""
     return _SqlExpr(
         "COALESCE((SELECT node_key FROM public.source "
-        "WHERE org_id = %s AND graph_id = %s AND node_key = %s), "
-        "(SELECT min(node_key) FROM public.source "
-        "WHERE org_id = %s AND graph_id = %s AND url = %s HAVING count(*) = 1))",
-        (org_id, graph_id, key, org_id, graph_id, key),
+        f"WHERE org_id = %s AND graph_id = %s AND node_key = %s), {fallback.sql})",
+        (org_id, graph_id, key, *fallback.params),
     )
+
+
+def _source_raw_owner(org_id: str, graph_id: str, ref: str, mint: _SqlExpr | None = None) -> _SqlExpr:
+    """Only a genuine miss permits minting. Multiple raw owners are a refusal."""
+    missing = mint or _SqlExpr("NULL")
+    return _SqlExpr(
+        f"(SELECT CASE count(*) WHEN 0 THEN {missing.sql} WHEN 1 THEN min(node_key) END "
+        "FROM public.source WHERE org_id = %s AND graph_id = %s AND url = %s)",
+        (*missing.params, org_id, graph_id, ref),
+    )
+
+
+def _source_mutation_target(org_id: str, graph_id: str, key: str) -> _SqlExpr:
+    """Match the stable ID first, then one unambiguous raw URL in this graph."""
+    return _prefer_source_id(org_id, graph_id, key, _source_raw_owner(org_id, graph_id, key))
 
 
 @dataclass(frozen=True)
@@ -5327,35 +5355,9 @@ def _endpoint_resolution(
     )
 
 
-def _source_key_resolution(org_id: str, graph_id: str,
-                           raw_key: str, *,
-                           lookup_url: str | None = None) -> _SqlExpr:
-    """Resolve a DocumentCreated row, falling back to its own document ID.
-
-    Source registrations use `_source_address` with a mint expression.
-    Documents keep their own key on a miss, including when the provenance
-    Source is separate (ONTOLOGY §4.4). Canonical matches precede legacy
-    URL-shaped keys, with the historical byte-order tie break.
-    """
-    canonical = _normalize_source_url(lookup_url or raw_key)
-    select, params = _endpoint_resolution(
-        org_id, graph_id, "Source", raw_key,
-        # Three candidates, in the resolver's own order of concern: the RAW
-        # spelling, the CANONICAL spelling (both pre-canonical-adoption), then a
-        # row already stamped with the canonical identity — which `prefer`
-        # ranks first, because a union has no precedence and
-        # `resolve_source_key` returns from its `canonicalUrl` query BEFORE it
-        # considers either spelling.
-        match=("node_key", "node_key", "canonical_url"),
-        values=(raw_key, canonical, canonical),
-        order_by="node_key",
-        prefer=("canonical_url", canonical),
-    )
-    return _SqlExpr(f"COALESCE({select}, %s)", (*params, raw_key))
-
-
 def _source_address(
     org_id: str, graph_id: str, ref: str, *, mint: _SqlExpr | None = None,
+    document_id: str | None = None,
 ) -> _SqlExpr:
     """Select one current address, optionally minting only on a genuine miss.
 
@@ -5368,14 +5370,15 @@ def _source_address(
     so the aggregate refuses them, even when a mint expression was supplied.
     """
     normalized = _normalize_source_url(ref)
-    if mint is None:
-        fallback = _source_mutation_target(org_id, graph_id, ref)
+    if mint is not None:
+        fallback = _source_raw_owner(org_id, graph_id, ref, mint)
+    elif document_id is not None:
+        # A document can name an existing ID, and on a genuine miss
+        # retains that literal ID independently of its provenance Source.
+        raw = _source_raw_owner(org_id, graph_id, ref, _SqlExpr("%s", (document_id,)))
+        fallback = _prefer_source_id(org_id, graph_id, document_id, raw)
     else:
-        fallback = _SqlExpr(
-            f"(SELECT CASE count(*) WHEN 0 THEN {mint.sql} WHEN 1 THEN min(node_key) END "
-            "FROM public.source WHERE org_id = %s AND graph_id = %s AND url = %s)",
-            (*mint.params, org_id, graph_id, ref),
-        )
+        fallback = _source_mutation_target(org_id, graph_id, ref)
     # Keep the indexed canonical and stable lookups separate from a raw
     # URL scan (#9967). An ambiguous legacy spelling is a refusal, not a
     # miss that should fall through to a mint or another target.
@@ -6852,14 +6855,9 @@ def _point_raw_refs(value: Any) -> list[Any]:
 def _point_property_refs(value: Any) -> list[str]:
     """The refs of a point PROPERTY that can land a `relation` row, per ref.
 
-    On top of :func:`_point_raw_refs`, `_link_source` skips a non-`str` member
-    and `_mint_source_stub` refuses an id `_writable_id` rejects (empty, NUL,
-    lone surrogate) and then MATCHes `(s:Source {url:$url})` with `None`, landing
-    no edge. Those refs land nothing on either route; `_writable_endpoint_id` is
-    that same predicate PLUS the blank refusal, and blank is the measured #9599
-    case: `:Source(url)` carries a range index (`_RANGE_INDEX_LABEL_PROPS`), so
-    an indexed equality filter does not match a whitespace-only key and the fold
-    writes no edge for one either.
+    The graph rejects blank references before deriving a Source ID and
+    skips non-string or unwritable endpoints. Keep the same rule here so
+    journal replay and record restoration agree on provenance.
     """
     return [ref for ref in _point_raw_refs(value)
             if _writable_endpoint_id(ref)]
@@ -8488,6 +8486,23 @@ def _declared_mutations(
                 props = {k: v for k, v in props.items() if k != "aliases"}
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
+        if record_type == "DocumentCreated":
+            # A document's id is its lookup address, including on the SDK
+            # alias that carries a separate caller-supplied url. That field
+            # must not reclassify another Source. Keep URL-only legacy rows.
+            if record.get("id"):
+                col_values["url"] = key
+                col_values.pop("canonical_url", None)
+            # #5013 Q2. A caller's provenance kind cannot retype a new
+            # document. Recompute any SDK inference for the document axis.
+            if "source_kind" in columns.get("source", ()):
+                col_values["source_kind"] = "document"
+                inferred = record.get("_skos_inferred")
+                if isinstance(inferred, list) and "kind" in inferred:
+                    col_values.pop("kind_concept_id", None)
+            if "document_kind" in columns.get("source", ()) and col_values.get("document_kind") is None:
+                # Use the graph writer's non-NULL default only on creation.
+                col_values["document_kind"] = _SqlExpr("''")
         _inject_kind_concept_columns(node.table, col_values, columns, record)
         if derived:
             # #13220 — the values the RECORD computes that the JOURNAL does not
@@ -8610,17 +8625,15 @@ def _declared_mutations(
                 )
                 target = _source_address(org_id, graph_id, _raw_url, mint=mint)
                 if explicit_id:
-                    target = _SqlExpr(
-                        "COALESCE((SELECT node_key FROM public.source "
-                        "WHERE org_id = %s AND graph_id = %s AND node_key = %s), "
-                        f"{target.sql})",
-                        (org_id, graph_id, key, *target.params),
-                    )
+                    target = _prefer_source_id(org_id, graph_id, key, target)
                 registration, resolved_key = _bind_source_owner(
                     org_id, graph_id, record, source_position, target, registration=True,
                 )
             else:
-                resolved_key = _source_key_resolution(org_id, graph_id, key, lookup_url=_raw_url)
+                # The ID may name a legacy owner whose stored URL is the
+                # only spelling from which to derive its canonical address.
+                registration.append(_adopt_source_reference(org_id, graph_id, _raw_url))
+                resolved_key = _source_address(org_id, graph_id, _raw_url, document_id=key)
             col_values[node.key_column] = resolved_key
         # Preserve explicit canonical addresses. On a legacy row with no
         # address the upsert adopts the normalized registration spelling.
@@ -8633,14 +8646,14 @@ def _declared_mutations(
             # `did`). Deriving from the key unconditionally would canonicalise
             # the id — a `src_…` value normalises to itself, i.e. the column
             # would hold the id and the very subquery that resolves a URL
-            # variant (`_source_key_resolution`) could no longer find the row.
+            # variant (`_source_address`) could no longer find the row.
             _canon = _normalize_source_url(_raw_url)
             if not col_values.get("canonical_url"):
                 col_values["canonical_url"] = _canon
             # `url` is NOT NULL on the table and is the property every by-url
             # reader resolves, so a record that names its identity by `id`
             # alone (`DocumentCreated`) still lands one.
-            col_values.setdefault("url", _canon)
+            col_values.setdefault("url", _raw_url)
             # `chk_source_node_key_is_contract_key` pins `node_key = id`, and
             # `resolved_key` is the resolved row key, so the `id` COLUMN has to
             # follow it — exactly as the Event arm above repairs `event_id` to
@@ -8666,9 +8679,9 @@ def _declared_mutations(
             _node_src_params = (org_id, graph_id, resolved_key)
         return [
             *registration,
-            _identity_statement(org_id, graph_id, node, resolved_key, skip_unbound=bool(registration)),
+            _identity_statement(org_id, graph_id, node, resolved_key, skip_unbound=node.table == "source"),
             _upsert_statement(org_id, graph_id, node, resolved_key, col_values,
-                              tail, skip_unbound=bool(registration)),
+                              tail, skip_unbound=node.table == "source", document=record_type == "DocumentCreated"),
             # AFTER the identity + node upsert: an edge endpoint must already
             # be in `node_identity` or the composite FK refuses the insert.
             *_kind_concept_relation_statements(

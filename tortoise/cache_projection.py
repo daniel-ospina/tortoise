@@ -3996,7 +3996,7 @@ def _restore_source_history(
     cur: Any, org_id: str, graph_id: str, source_edits: dict[str, str | None],
 ) -> None:
     """Restore issued decisions and refuse unidentifiable pre-binding edits."""
-    from tortoise.source_identity import source_edit_identity
+    from tortoise.source_identity import _is_source_delivery, source_edit_identity
 
     for row in _rows(
         cur, "SELECT j.seq, j.event_type, j.recorded_at, j.payload, b.edit_key, b.owner_id "
@@ -4005,11 +4005,14 @@ def _restore_source_history(
         "WHERE j.org_id = %s AND j.graph_id = %s AND (j.event_type IN ('SourceCreated', 'SourceVersioned') "
         "OR (j.event_type IN ('EntityMutated', 'EntityKindSet') "
         "AND (j.payload->'_source_id_bound') IS DISTINCT FROM 'true'::jsonb "
-        "AND coalesce(j.payload->>'entity_label', j.payload->>'entityLabel', j.payload->>'label') = 'Source'))",
+        "AND 'Source' IN (j.payload->>'entity_label', j.payload->>'entityLabel', j.payload->>'label')))",
         (org_id, graph_id),
     ):
         registration = row["event_type"] in ("SourceCreated", "SourceVersioned")
         event = dict(row["payload"], type=row["event_type"])
+        # SQL narrows the scan. The writer decides precedence and truthiness.
+        if not _is_source_delivery(event):
+            continue
         dated = dict(event, ts=row["recorded_at"].isoformat())
         identity = source_edit_identity(dated, registration=registration)
         alias = identity.digest
@@ -4235,7 +4238,7 @@ def _source_recovery_props(props: Mapping[str, Any]) -> dict[str, str]:
             ("sourceUrl", "url"), ("sourceCanonicalUrl", "canonicalUrl"),
             ("sourceKind", "sourceKind"), ("sourceDocumentKind", "documentKind"),
             ("sourceKindId", "kindConceptId"), ("sourceGenreId", "genreConceptId"),
-        ) if props.get(prop)
+        ) if props.get(prop) is not None
     }
 
 
