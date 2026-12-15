@@ -35,6 +35,8 @@ def _name(value):
 
 
 def _grade(case, result):
+    if not isinstance(result, dict):
+        return "error", []
     payload = result.get("payload")
     if not isinstance(payload, dict) or result.get("errors"):
         return "error", []
@@ -110,6 +112,33 @@ def _grade(case, result):
     if want in {"none", "nothing"} and not observed:
         return "unscored", []
     return ("hit" if want in observed else "miss"), sorted(observed)
+
+
+def _is_scorable_positive(row):
+    """True when a positive label is graded, not permanently unscored."""
+    want = row["want"]
+    if want in {"none", "nothing"}:
+        return False
+    if row["id"].startswith("E-"):
+        return want in KINDS
+    if row["id"].startswith(("C-", "W-")):
+        return want != "replace"
+    return True
+
+
+def _case_cost(result):
+    """Return (finite_usd_contribution, is_incomplete) for one saved result."""
+    stats = result.get("stats") if isinstance(result, dict) else None
+    llm = stats.get("llm") if isinstance(stats, dict) else None
+    if not isinstance(llm, dict):
+        return 0.0, True
+    raw = llm.get("cost_usd")
+    valid = (
+        isinstance(raw, (int, float))
+        and not isinstance(raw, bool)
+        and 0 <= raw <= 1e300
+    )
+    return (float(raw) if valid else 0.0), (llm.get("cost_complete") is False or not valid)
 
 
 def evaluate(case, extract):
@@ -196,7 +225,7 @@ def main():
         rows = list(pool.map(run, cases))
     for prefix in ("E", "R", "C", "W"):
         group = [r for r in rows if r["id"].startswith(prefix + "-")]
-        positive = [r for r in group if r["want"] not in {"none", "nothing"}]
+        positive = [r for r in group if _is_scorable_positive(r)]
         print(
             prefix,
             len(group),
@@ -221,8 +250,17 @@ def main():
     if args.replay:
         for row in rows:
             print(row["id"], row["verdict"], row["want"], row["observed"])
-    usage = [((r["result"].get("stats") or {}).get("llm") or {}) for r in rows]
-    print("metered USD", round(sum(u.get("cost_usd") or 0 for u in usage), 6))
+    costs = [_case_cost(r["result"]) for r in rows]
+    total_usd = round(sum((cost for cost, _ in costs), 0.0), 6)
+    incomplete_cost = sum(incomplete for _, incomplete in costs)
+    if incomplete_cost:
+        print(
+            "metered USD",
+            total_usd,
+            f"(incomplete: {incomplete_cost}/{len(rows)} cases unpriced or partial)",
+        )
+    else:
+        print("metered USD", total_usd)
     return int(allowed is None or any(r["verdict"] == "error" for r in rows))
 
 
