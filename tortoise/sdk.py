@@ -149,7 +149,7 @@ from .live import (
     READING_MUTATION_FIELDS,
     refuse_reading_value_change,
 )
-from .live import lifecycle_props_by_rendering, keys_rendering_as  # #9649 review 13: shape-independent presence
+from .live import lifecycle_props_by_rendering, keys_rendering_as, reading_event_lock_for  # #9649 review 13: shape-independent presence
 from .live import TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
 from .live import ending_axes  # #13450: the ONE currency rule — both axes, named
 from .live import _live_only  # #6597 dream coverage closure mirrors EP liveness
@@ -14631,16 +14631,20 @@ def _quantity_views_for_update(g, props: dict, *, node_id: str,
     ``unit`` beside a legacy ``value`` reading merges to ``{unit}``, reads as
     "no quantity", and is admitted — the backward-compatible answer.
     """
-    if not any(key in props for key in QUANTITY_VALUE_FIELDS):
+    if not keys_rendering_as(props, QUANTITY_VALUE_FIELDS):
         return None
+    # #16297 review 2: read the quantity members through the RENDERER union, so a
+    # `str` subclass key (written by `str(key)` but missed by hash membership)
+    # is graded the same way the writer files it.
+    norm_patch = lifecycle_props_by_rendering(props, QUANTITY_VALUE_FIELDS)
     group = (QUANTITY_MINOR, QUANTITY_EXPONENT, QUANTITY_UNIT)
     views: list[dict] = []
     for probe_key in (keys or ((label, "id"),)):
         for stored in _probe_entity_value_rows(g, probe_key, node_id):
             views.append(quantity_view_after_update(
-                {key: stored[key] for key in group if key in stored}, props))
+                {key: stored[key] for key in group if key in stored}, norm_patch))
     if not views:
-        return [quantity_view_after_update({}, props)]
+        return [quantity_view_after_update({}, norm_patch)]
     return views
 
 
@@ -14673,7 +14677,7 @@ def _stored_value_shapes(g, props: dict, *, node_id: str, label: str = "",
     `eventId` — which the writes reach — is probed too. A `{id:$id}`-only read
     would be inert exactly where the write is not.
     """
-    if props.get(VERBATIM) is None:
+    if lifecycle_props_by_rendering(props, {VERBATIM}).get(VERBATIM) is None:
         return None
     shapes: set[str] = set()
     for probe_key in (keys or ((label, "id"),)):
@@ -14700,7 +14704,7 @@ def _refuse_reading_value_update(g, props: dict, *, node_id: str, door: str,
     EVERY targeted row; an unknown/failed probe raises before the write (withhold
     the edit rather than risk overwriting an unseen reading).
     """
-    if not any(key in props for key in READING_MUTATION_FIELDS):
+    if not keys_rendering_as(props, READING_MUTATION_FIELDS):
         return
     for probe_key in (keys or ((label, "id"),)):
         for stored in _probe_entity_value_rows(g, probe_key, node_id):
@@ -61234,23 +61238,43 @@ class TortoiseSDK:
             # (before the fold or any journal append); a fresh id has no stored
             # row and is unaffected. (`hasattr` keeps query-only test doubles
             # used by read-counter tests working; production has `ro_query`.)
-            _refuse_reading_value_update(
-                proj.g, props, node_id=id_val, door="create_event",
-                label=":Event")
-        _record_ts = None
-        if label == "Event":
-            from .ids import now_iso
-            _record_ts = now_iso()
-            event["ts"] = _record_ts
-        # Apply through projection (writes to FalkorDB)
-        # #7951 §17.1: the live-write scope. `_create_entity` is the recorded
-        # apply-first deviation (its Object/Subject/Event registration blocks
-        # fold before they journal — contract exception 2's neighbour), so it
-        # declares itself here rather than silently bypassing the gate. The
-        # deviation itself is unchanged and still recorded at the module-top
-        # contract.
-        with self._record_tenant_scope(), _live_write_scope("create_entity"):
-            apply_result = proj.apply(event)
+            # #16297 review 2: the guard and the commit run under the SAME
+            # per-event lock so a competing write to this id cannot interleave
+            # the read and the MERGE (the lookup→commit TOCTOU window).
+            with reading_event_lock_for(id_val):
+                _refuse_reading_value_update(
+                    proj.g, props, node_id=id_val, door="create_event",
+                    label=":Event",
+                    # #16297 review 2: probe BOTH the canonical `id` and the
+                    # legacy `eventId` alias — a pre-#15734 measurement Event
+                    # keyed only by `eventId` must be guarded before
+                    # `_upsert_event`'s extra props write (a label-only `{id}`
+                    # probe would be inert exactly where the write is not).
+                    keys=tuple(pair for pair in _entity_identity_probes()
+                               if pair[0] == ":Event"))
+                _record_ts = None
+                from .ids import now_iso
+                _record_ts = now_iso()
+                event["ts"] = _record_ts
+                # Apply through projection (writes to FalkorDB)
+                # #7951 §17.1: the live-write scope. `_create_entity` is the
+                # recorded apply-first deviation (its Object/Subject/Event
+                # registration blocks fold before they journal — contract
+                # exception 2's neighbour), so it declares itself here rather
+                # than silently bypassing the gate. The deviation itself is
+                # unchanged and still recorded at the module-top contract.
+                with self._record_tenant_scope(), _live_write_scope("create_entity"):
+                    apply_result = proj.apply(event)
+        else:
+            _record_ts = None
+            if label == "Event":
+                from .ids import now_iso
+                _record_ts = now_iso()
+                event["ts"] = _record_ts
+            # Apply through projection (writes to FalkorDB)
+            # #7951 §17.1: the live-write scope (see the Event arm above).
+            with self._record_tenant_scope(), _live_write_scope("create_entity"):
+                apply_result = proj.apply(event)
         if getattr(proj, "_type_schemes_seeded", False):
             self._type_schemes_seeded = True
         # ⛔ #15708: journal the array the WRITER stored, never the caller's.
@@ -62553,6 +62577,13 @@ class TortoiseSDK:
         # `id` alone was inert on an `:Event` keyed by `eventId` (measured,
         # #11836 review Finding 1), in both directions. See
         # `_money_views_for_update`.
+        # #16297 review 2 (TOCTOU): the reading-value guard reads the stored
+        # Event here and the commit runs at the foot of this method — the window
+        # between them is the lookup→commit race. The tight `_create_entity`
+        # Event path serializes it with `reading_event_lock_for`; THIS window is
+        # the whole sanitize→commit body (validation sits between the read and
+        # the write), so it is documented rather than falsely claimed locked.
+        # The cross-process boundary is stated on `reading_event_lock_for`.
         _refuse_reading_value_update(
             self._get_proj().g, props, node_id=id_val,
             door="update_knowledge", keys=_entity_identity_probes())
@@ -70088,6 +70119,13 @@ class TortoiseSDK:
         # recorded here rather than implied away, and pinned by the test's own
         # journal assertion (#11836 review, tortoise#11863).
         refuse_malformed_money(ev, door="create_source")
+        # #16297 review 2: the QUANTITY and SHARED-EVIDENCE gates ride the same
+        # `_skip_sanitize` seam as money (a `:Source` create that bypasses
+        # `_sanitize_props` still journals its bag), so a malformed quantity or
+        # a single evidence string beside two value shapes must be refused here
+        # rather than admitted into a durable `SourceCreated` record.
+        refuse_malformed_quantity(ev, door="create_source")
+        refuse_shared_evidence(ev, door="create_source")
         # ── #5024 (T6): ONE clock for the transition ────────────────
         # `_upsert_source`'s ON MATCH sets `updatedAt = coalesce($updatedAt,
         # $now)` where `$now` is `_now_iso()` called INSIDE the fold. Reading

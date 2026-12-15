@@ -44,10 +44,41 @@ from __future__ import annotations
 
 import contextlib
 import json
+import threading
 
 from .money import MONEY_VALUE_FIELDS
 from .percent import PERCENT_VALUE_FIELDS
 from .quantity import QUANTITY_VALUE_FIELDS
+
+
+# #16297 review 2: in-process per-reading-Event write lock. The reading-value
+# gate reads the stored Event and the commit MERGEs it a moment later; two
+# threads targeting the SAME event id can interleave that read and that write,
+# so the gate grades a state the commit no longer finds (the TOCTOU window).
+# Serializing the lookup→commit window per event id closes the within-process
+# race — the same per-key ``RLock`` pattern the SDK already uses for Source
+# (`_source_merge_lock_for`) and index runs (`_index_run_lock_for`).
+#
+# ⛔ CROSS-PROCESS BOUNDARY (stated, not claimed away): an in-process lock
+# cannot serialize two Python PROCESSES sharing one FalkorDB/record store. That
+# boundary is NOT closable without an external primitive (a database advisory
+# lock, or a conditional MERGE that re-checks the prior row inside the write).
+# The guard still runs immediately before the commit inside the lock, so the
+# worst a multi-process race can do is let two processes both pass the guard
+# and last-writer-win on a value the guard refused for one of them — the same
+# residual a conditional-MERGE design would need to close at the storage layer.
+_reading_event_lock_guard = threading.Lock()
+_reading_event_locks: dict[str, threading.RLock] = {}
+
+
+def reading_event_lock_for(event_id: str) -> threading.RLock:
+    """The per-event-id ``RLock`` serializing a reading Event's read→write."""
+    with _reading_event_lock_guard:
+        lock = _reading_event_locks.get(event_id)
+        if lock is None:
+            lock = threading.RLock()
+            _reading_event_locks[event_id] = lock
+        return lock
 
 # ══════════════════════════════════════════════════════════════════════════
 # #2901 — THE canonical Point-status partition. ONE declaration, imported by
@@ -946,9 +977,14 @@ def refuse_reading_value_change(stored: dict | None, props: dict, *,
             or stored.get("eventKind") != "measurement"
             or not isinstance(props, dict)):
         return
-    if not any(key in props for key in READING_MUTATION_FIELDS):
+    # #16297 review 2: read the mutation members through the RENDERER union
+    # (`lifecycle_props_by_rendering` / `keys_rendering_as`), so a `str` subclass
+    # key — written by `str(key)` but missed by hash membership — is graded the
+    # same way the writer files it, never silently skipped.
+    rendered = lifecycle_props_by_rendering(props, READING_MUTATION_FIELDS)
+    if not rendered:
         return
-    if "eventKind" in props and props["eventKind"] != "measurement":
+    if "eventKind" in rendered and rendered["eventKind"] != "measurement":
         raise ReadingValueImmutableError(
             f"refused at `{door}`: a reading Event cannot be reclassified away "
             "from `measurement` — its value is immutable in place (#7860 D3; "
@@ -958,12 +994,12 @@ def refuse_reading_value_change(stored: dict | None, props: dict, *,
     before = {key: stored.get(key) for key in READING_VALUE_FIELDS
               if stored.get(key) is not None}
     after = dict(before)
-    for key in READING_VALUE_FIELDS:
-        if key in props:
-            if props[key] is None:
-                after.pop(key, None)
-            else:
-                after[key] = props[key]
+    for key, value in lifecycle_props_by_rendering(
+            props, READING_VALUE_FIELDS).items():
+        if value is None:
+            after.pop(key, None)
+        else:
+            after[key] = value
     changed = set(before) != set(after)
     if not changed:
         for key in before:

@@ -54,6 +54,7 @@ from .percent import refuse_malformed_percent_in_payload
 # (#7951's reader spelling). Neither side's addition may be dropped, and both
 # are used in this module.
 from .projection import (
+    _CANONICAL_ENTITY_LABELS,
     _ENTITY_MUTATION_STATE_OPS,
     EVIDENCE_FOLD_KEY,
     fold,
@@ -127,6 +128,11 @@ def _journal_event_value_state(log, event_id: str) -> dict | None:
     for rec in records:
         if not isinstance(rec, dict):
             continue
+        # #16297 review 2: mirror `_norm` — a record whose `point` is a dict is
+        # read as the SPLICED map on replay (`{**ev, **ev["point"]}`), so the
+        # journal-only prior-state reconstruction must read the same map.
+        if isinstance(rec.get("point"), dict):
+            rec = {**rec, **rec["point"]}
         rtype = rec.get("type")
         if rtype == "EventRecorded":
             inner = rec.get("event")
@@ -137,7 +143,13 @@ def _journal_event_value_state(log, event_id: str) -> dict | None:
             if state is None:
                 state = {}
             kind = src.get("eventKind")
-            state["eventKind"] = "" if kind is None else kind
+            if kind is not None:
+                state["eventKind"] = kind
+            elif state.get("eventKind") != "measurement":
+                # #16297 review 2: an EventRecorded re-emit omitting `eventKind`
+                # does NOT clear a stored "measurement" (mirror `_upsert_event`'s
+                # preserve-on-match). A fresh creation still defaults to "".
+                state["eventKind"] = ""
             for key in _READING_PRIOR_VALUE_KEYS:
                 value = src.get(key)
                 if value is not None:
@@ -145,13 +157,22 @@ def _journal_event_value_state(log, event_id: str) -> dict | None:
         elif rtype == "EntityMutated":
             if rec.get("id") != event_id:
                 continue
+            op = rec.get("op")
+            label = rec.get("label")
+            if op == "delete":
+                # #16297 review 2: mirror `_fold_entity_mutation`'s delete arm
+                # — a canonical non-Event label deletes only that kind (this
+                # Event is untouched), but a label-LESS or NON-canonical record
+                # deletes id-wide (`_delete_entity_by_id(rid, None)`), so the
+                # Event dies with it and `state = None`.
+                if label == "Event" or not (
+                        isinstance(label, str)
+                        and label in _CANONICAL_ENTITY_LABELS):
+                    state = None
+                continue
             # The replay fold applies a state op only to a canonical label:
             # anything else is a fold-miss warning, not a node write.
-            if rec.get("label") != "Event":
-                continue
-            op = rec.get("op")
-            if op == "delete":
-                state = None
+            if label != "Event":
                 continue
             if op not in _ENTITY_MUTATION_STATE_OPS or state is None:
                 continue
@@ -540,19 +561,38 @@ def _refuse_non_str_keys(fields, channel: str) -> None:
     whole difference, and it is why the message names the hash-membership arms
     rather than claiming the key would otherwise land.
     """
-    for key in fields:
-        if type(key) is not str:
-            raise ValueError(
-                f"{channel} carries a key that is not an exact `str` "
-                f"({type(key).__name__}): the journal writes a key by its STRING "
-                f"VALUE, while the HASH-membership arms here (`_forged_envelope`, "
-                f"`_forged_markers`, `add_point`'s `_forged_keys`) read it by hash "
-                f"and so cannot classify it. It is refused HERE, before them, so "
-                f"the reason given is the true one — deeper in it is still refused, "
-                f"but by whichever family guard reaches it first, which reports ANY "
-                f"non-`str` key as one of its own (measured: `myCustomProp` called a "
-                f"RECORD-SHAPED journal payload), misnaming the problem (#11948). "
-                f"Pass plain `str` keys.")
+    # #16297 review 2: recurse into NESTED mappings (`state`, `event`, `point`,
+    # `uses[]`, …) — a `str` subclass key nested one level down is written by its
+    # STRING VALUE while a hash-membership guard reads it by hash, the SAME
+    # two-reader split the top-level arm closes, so refusing it only at the
+    # envelope leaves the nested half open.
+    _seen: set[int] = set()
+
+    def _walk(node) -> None:
+        if isinstance(node, dict):
+            if id(node) in _seen:  # a self-referential payload cannot loop us
+                return
+            _seen.add(id(node))
+            for key in node:
+                if type(key) is not str:
+                    raise ValueError(
+                        f"{channel} carries a key that is not an exact `str` "
+                        f"({type(key).__name__}): the journal writes a key by its "
+                        f"STRING VALUE, while the HASH-membership arms here "
+                        f"(`_forged_envelope`, `_forged_markers`, `add_point`'s "
+                        f"`_forged_keys`) read it by hash and so cannot classify "
+                        f"it. It is refused HERE, before them, so the reason "
+                        f"given is the true one — deeper in it is still refused, "
+                        f"but by whichever family guard reaches it first, which "
+                        f"reports ANY non-`str` key as one of its own (measured: "
+                        f"`myCustomProp` called a RECORD-SHAPED journal payload), "
+                        f"misnaming the problem (#11948). Pass plain `str` keys.")
+                _walk(node[key])
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                _walk(item)
+
+    _walk(fields)
 
 
 def _named_from_caller(keys, forbidden) -> list[str]:
@@ -1733,7 +1773,16 @@ class EventAPI:
             try:
                 prior = _journal_event_value_state(self.log, _id)
             except ReadingValueImmutableError:
-                if not any(key in props for key in READING_VALUE_FIELDS):
+                # #16297 review 2: the eventKind-only exception is STRICTLY for
+                # a fresh EventRecorded creation — a STATE OP (EntityMutated)
+                # can reclassify a reading away from `measurement`, which is a
+                # value-adjacent mutation an unreadable journal must NOT admit
+                # (it would unlock a later ordinary-Event value overwrite).
+                is_state_op = (
+                    isinstance(record_map, dict)
+                    and record_map.get("op") in _ENTITY_MUTATION_STATE_OPS)
+                if not is_state_op and not any(
+                        key in props for key in READING_VALUE_FIELDS):
                     return
                 raise
             if prior is not None:
@@ -1745,21 +1794,35 @@ class EventAPI:
             except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
                 if not degrade_read:
                     raise
-                logger.warning(
-                    "stored reading value unreadable at %s (%s); withholding the "
-                    "affected edit", door, exc)
-                return
-            for row in rows:
-                if len(row) != len(_READING_VALUE_PROBE_COLUMNS):
-                    raise ValueError(
-                        "reading value probe returned an unexpected column "
-                        "count — refusing the edit rather than grading a "
-                        "mis-mapped row")
-                stored_states.append({
-                    name: value for name, value in zip(
-                        _READING_VALUE_PROBE_COLUMNS, row, strict=True)
-                    if value is not None
-                })
+                # #16297 review 2: fail CLOSED, not open — a transient graph
+                # read failure must not admit an in-place reading edit. Fall
+                # back to the journal (the reconstruction source); if it too
+                # cannot establish prior state, raise the SAME refusal the
+                # `g is None` arm does instead of returning None into `_emit`'s
+                # best-effort warning catch (which would silently admit it).
+                try:
+                    prior = _journal_event_value_state(self.log, _id)
+                except ReadingValueImmutableError:
+                    raise
+                if prior is None:
+                    raise ReadingValueImmutableError(
+                        "prior reading state cannot be established: the stored "
+                        f"row was unreadable at `{door}` ({exc}) and the journal "
+                        "proves no prior value — withholding the edit"
+                    )
+                stored_states.append(prior)
+            else:
+                for row in rows:
+                    if len(row) != len(_READING_VALUE_PROBE_COLUMNS):
+                        raise ValueError(
+                            "reading value probe returned an unexpected column "
+                            "count — refusing the edit rather than grading a "
+                            "mis-mapped row")
+                    stored_states.append({
+                        name: value for name, value in zip(
+                            _READING_VALUE_PROBE_COLUMNS, row, strict=True)
+                        if value is not None
+                    })
         for stored in stored_states:
             refuse_reading_value_change(stored, props, door=door)
             if any(key in props for key in QUANTITY_VALUE_FIELDS):
@@ -1768,6 +1831,55 @@ class EventAPI:
                 # a well-formed value is refused before the journal append.
                 refuse_malformed_quantity(
                     quantity_view_after_update(stored, props), door=door)
+
+    def _refuse_entity_quantity_state_op(self, state: dict, record_map: dict, *,
+                                         door: str) -> None:
+        """Refuse a state op that would leave a malformed quantity on a node.
+
+        The reading-value gate covers `:Event`; this covers the OTHER canonical
+        labels an `EntityMutated` state op can address (`Object`/`Point`/
+        `Subject`/`Source`). A bare `unit=None` (or any one-sided quantity
+        member) on a node carrying a well-formed quantity strips one third of
+        the value, so the RESULTING node state is graded (stored ∪ patch)
+        through the same `quantity_view_after_update` predicate the SDK doors
+        use. A non-canonical label folds as a miss (no node write), and a
+        graph-less journal-only seam has no node to grade, so both abstain.
+        """
+        if not isinstance(state, dict) or not any(
+                key in state for key in QUANTITY_VALUE_FIELDS):
+            return
+        if not isinstance(record_map, dict):
+            return
+        rid = record_map.get("id")
+        label = record_map.get("label")
+        if not isinstance(rid, str) or not isinstance(label, str):
+            return
+        node_label = label if label in _CANONICAL_ENTITY_LABELS else None
+        if node_label is None:
+            return
+        g = getattr(getattr(self, "projection", None), "g", None)
+        if g is None:
+            return
+        try:
+            rows = g.ro_query(
+                f"MATCH (n:{node_label} {{id:$id}}) "
+                "RETURN n.quantityMinor, n.quantityExponent, n.unit",
+                params={"id": rid}).result_set
+        except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
+            # Fail CLOSED, matching the reading-value gate: an unreadable stored
+            # quantity state must not admit a one-sided strip.
+            raise ReadingValueImmutableError(
+                f"prior quantity state cannot be established at `{door}` "
+                f"({exc}) — withholding the edit"
+            ) from exc
+        for row in rows:
+            stored = {
+                key: value for key, value in zip(
+                    ("quantityMinor", "quantityExponent", "unit"), row)
+                if value is not None
+            }
+            refuse_malformed_quantity(
+                quantity_view_after_update(stored, state), door=door)
 
     def _refuse_unapproved_kinds(self, payload: dict, *,
                                 graph_reads: bool = True) -> None:
@@ -1953,7 +2065,17 @@ class EventAPI:
         # channels are swept: the kwargs payload and a positional record, since
         # `_emit` accepts either.
         if type_ == "EventRecorded":
-            for _map in (payload, *record):
+            # #16297 review 2: the SPLIT shape — a record that puts `id`/`event`
+            # positionally and the reading-value fields in the kwargs (or vice
+            # versa) presents every field the refusal needs while neither map
+            # does, exactly as the `EntityMutated` arm below splices. The splice
+            # is built only for a MAPPING record (the `EntityMutated` arm's
+            # rationale), and the `event` unwrap still applies to the spliced
+            # map so a nested `event` dict cannot slip past it.
+            _er_guards = [payload, *record]
+            if record and isinstance(record[0], dict):
+                _er_guards.append({**payload, **record[0]})
+            for _map in _er_guards:
                 if not isinstance(_map, dict):
                     continue
                 _inner = _map.get("event")
@@ -2064,6 +2186,18 @@ class EventAPI:
                     _state if isinstance(_state, dict) else {}, _map,
                     door=f"the `{type_}` envelope")
                 self._refuse_reading_value_write(
+                    _state if isinstance(_state, dict) else {}, _map,
+                    door=f"the `{type_}` envelope")
+            elif (isinstance(_op, str)
+                    and _op in _ENTITY_MUTATION_STATE_OPS
+                    and isinstance(_map.get("label"), str)
+                    and _map.get("label") in _CANONICAL_ENTITY_LABELS):
+                # #16297 review 2: a NON-Event state op still writes quantity
+                # members — grade the resulting node state (a bare `unit=None`
+                # on a quantity-bearing Object/Point/Subject/Source strips one
+                # third of the value).
+                _state = _map.get("state")
+                self._refuse_entity_quantity_state_op(
                     _state if isinstance(_state, dict) else {}, _map,
                     door=f"the `{type_}` envelope")
         if record:
@@ -2689,6 +2823,18 @@ class EventAPI:
                 payload.get("state") if isinstance(payload.get("state"), dict)
                 else {}, payload, door="EventAPI.emit_belief",
                 degrade_read=True)
+        elif (isinstance(payload.get("op"), str)
+                and payload.get("op") in _ENTITY_MUTATION_STATE_OPS
+                and isinstance(payload.get("label"), str)
+                and payload.get("label") in _CANONICAL_ENTITY_LABELS):
+            # #16297 review 2: a NON-Event state op still writes quantity
+            # members — grade the resulting node state (a bare `unit=None` on a
+            # quantity-bearing Object/Point/Subject/Source strips one third of
+            # the value). The refusal NAMES the door before the best-effort
+            # `except` below can swallow it.
+            self._refuse_entity_quantity_state_op(
+                payload.get("state") if isinstance(payload.get("state"), dict)
+                else {}, payload, door="EventAPI.emit_belief")
         try:
             self._emit(type_, **payload)
         except Exception as exc:  # noqa: BLE001, RUF100

@@ -1023,9 +1023,18 @@ def _decode_reading_row(row: Sequence[Any]) -> tuple[float | None, str | None]:
             return None
         if isinstance(minor, bool) or isinstance(exponent, bool):
             return None
+        # #16297 review 2: a non-int exponent is malformed, not "truncate it" —
+        # `int(1.5)` would silently read a different scale while the value
+        # claims another, so a float exponent decodes to None rather than to a
+        # guessed scale.
+        if not isinstance(exponent, int):
+            return None
         try:
-            return float(minor) / (10 ** int(exponent))
-        except (TypeError, ValueError, OverflowError):
+            # `ZeroDivisionError`: a large negative exponent underflows
+            # `10 ** exponent` to 0.0 and the division then raises — decode as
+            # None rather than crash the row walk.
+            return float(minor) / (10 ** exponent)
+        except (TypeError, ValueError, OverflowError, ZeroDivisionError):
             return None
 
     amount = _scaled(6, 7)
@@ -1037,11 +1046,20 @@ def _decode_reading_row(row: Sequence[Any]) -> tuple[float | None, str | None]:
     if basis_points is not None and not isinstance(basis_points, bool):
         try:
             return float(basis_points) / 100.0, "percent"
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
 
     quantity = _scaled(10, 11)
     if quantity is not None:
+        # #16297 review 2: the QUANTITY shape's bounds hold at the decode too —
+        # an out-of-range exponent, or a missing/empty unit, is a half-quantity
+        # the reader refuses (`read_quantity_value`), so it must not surface as
+        # a decoded reading here either.
+        _qexp = _cell(11)
+        if not (0 <= _qexp <= 9):
+            return None, unit
+        if not isinstance(unit, str) or not unit:
+            return None, unit
         return quantity, unit
 
     return None, unit

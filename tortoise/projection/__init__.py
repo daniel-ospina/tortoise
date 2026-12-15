@@ -10935,6 +10935,22 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 if (not (isinstance(_ef_all, (list, tuple)) and _ef_all)
                         and "extractedFromAll" in _prev):
                     _carried["extractedFromAll"] = _prev["extractedFromAll"]
+                # #16297: the QUANTITY shape rides the same open-set
+                # passthrough — `_persist_extra_props` writes each declared
+                # member only when the payload states a persistable value, so a
+                # later non-recreate re-emit that omits (or nulls) a member
+                # leaves the stored value on the MERGE'd node. Replacing the
+                # entry outright would drop it from the journal view only, and
+                # `fold()` / `rebuild_all` would disagree (the `tags` class,
+                # one shape over). Gated on `journal_recreate` (the enclosing
+                # block), which mirrors the pass-1a wipe above.
+                for _qk in QUANTITY_VALUE_FIELDS:
+                    if _qk not in _prev:
+                        continue
+                    if p.get(_qk) is None or not _is_persistable_prop_value(p[_qk]):
+                        _carried[_qk] = _prev[_qk]
+                    elif not _store_holds_prop_value(p[_qk]):
+                        _dropped.add(_qk)
                 if _carried or _dropped:
                     p = {**{_k: _v for _k, _v in p.items() if _k not in _dropped},
                          **_carried}
@@ -16951,6 +16967,12 @@ class FalkorProjection(
         last_tags_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
         # #11239: the same anchor for a mention EDIT (see `last_tags_write_by_source`).
         last_mentions_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
+        # #16297: the same open-set conditional-write class for the QUANTITY
+        # shape — one anchor for the four declared value fields (a creation
+        # that wrote ANY of them is a boundary for a superseded PointRevised
+        # quantity edit; a well-formed quantity is written as a whole by the
+        # SDK doors, so a single anchor is the whole group).
+        last_qty_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
         # #2350 (E-prec): the same open-set conditional-write class again, one
         # anchor per end (a creation that wrote only ONE of the two props did
         # not clear the other live, so a single shared anchor would
@@ -17270,6 +17292,15 @@ class FalkorProjection(
                         # on exactly this boundary so the two halves agree.
                         "    n.aliases = NULL, n._aliasText = NULL, "
                         "    n.mentions = NULL, "
+                        # #16297: the QUANTITY shape is the same class again —
+                        # a re-created Point is a FRESH node live, so its four
+                        # declared value fields must not inherit the dead
+                        # incarnation's value (a re-creation that omits them
+                        # would otherwise resurrect the old quantity, breaking
+                        # #330 parity; `_apply_one`'s carry-forward is gated
+                        # OFF on this same boundary).
+                        "    n.quantityMinor = NULL, n.quantityExponent = NULL, "
+                        "    n.unit = NULL, n.verbatim = NULL, "
                         "    n.eventId = NULL, n.source_session = NULL, "
                         "    n.source_harness = NULL, n.ingested_at = NULL",
                         params={"id": p["id"]})
@@ -17343,6 +17374,12 @@ class FalkorProjection(
                     # one), so this is the pass-1b boundary for a mention EDIT.
                     if "mentions" in persisted_extras:
                         last_mentions_write_by_source[key] = seq
+                    # #16297: the QUANTITY shape rides the same reported set —
+                    # a creation that wrote any of the four value fields is the
+                    # pass-1b boundary for a superseded PointRevised quantity
+                    # edit.
+                    if any(_qk in persisted_extras for _qk in QUANTITY_VALUE_FIELDS):
+                        last_qty_write_by_source[key] = seq
                     # #2350 (E-prec): the two per-end precision props ride the
                     # same reported set — the passthrough writes each only when
                     # the creation payload carries a non-None value, so the
@@ -17856,6 +17893,7 @@ class FalkorProjection(
                 skip_mitigation_strength = False
                 skip_tags = False
                 skip_mentions = False
+                skip_quantity = False
                 skip_valid_from_precision = False
                 skip_valid_to_precision = False
                 skip_provenance: frozenset[str] = frozenset()
@@ -17910,6 +17948,15 @@ class FalkorProjection(
                         skip_mentions = (
                             last_recreate_seq_by_source.get(key, -1) > seq
                             or last_mentions_write_by_source.get(key, -1) > seq)
+                        # #16297: the SAME open-set conditional-write rule as
+                        # `tags`/`mentions` — NOT `superseded` itself. A later
+                        # same-file creation that actually WROTE a quantity
+                        # member (or a hard delete→recreate that wiped them)
+                        # is the boundary; a bare same-id re-emit that omitted
+                        # the quantity never cleared it live.
+                        skip_quantity = (
+                            last_recreate_seq_by_source.get(key, -1) > seq
+                            or last_qty_write_by_source.get(key, -1) > seq)
                         # #2350 (E-prec): each per-end precision prop is the
                         # same open-set conditional-write class — its own
                         # anchor, so a creation that restated only ONE end
@@ -17948,6 +17995,7 @@ class FalkorProjection(
                     skip_mitigation_strength=skip_mitigation_strength,
                     skip_tags=skip_tags,
                     skip_mentions=skip_mentions,
+                    skip_quantity=skip_quantity,
                     skip_valid_from_precision=skip_valid_from_precision,
                     skip_valid_to_precision=skip_valid_to_precision,
                     skip_provenance=skip_provenance)
@@ -25198,6 +25246,7 @@ class FalkorProjection(
                       skip_mitigation_strength: bool = False,
                       skip_tags: bool = False,
                       skip_mentions: bool = False,
+                      skip_quantity: bool = False,
                       skip_valid_from_precision: bool = False,
                       skip_valid_to_precision: bool = False,
                       skip_provenance: frozenset[str] = frozenset()
@@ -25388,14 +25437,20 @@ class FalkorProjection(
         # carries so `update_point`/`update_knowledge` on a quantity-bearing
         # Point is not reverted by replay (#4042/#4094 class). Presence-
         # conditional and mirroring `SET n += $props` (None deletes).
-        for _qk in QUANTITY_VALUE_FIELDS:
-            if _qk not in ev:
-                continue
-            if ev[_qk] is None or not _store_holds_prop_value(ev[_qk]):
-                set_clauses.append(f"n.{_qk} = NULL")
-            else:
-                set_clauses.append(f"n.{_qk} = ${_qk}")
-                params[_qk] = ev[_qk]
+        # `skip_quantity` (#16297) is the SAME boundary as `mitigation_strength`
+        # / `tags` / `mentions`: a later same-file creation that actually WROTE
+        # a quantity member (or a hard delete→recreate that wiped them) owns the
+        # final value, so a superseded PointRevised quantity edit cannot
+        # overwrite (or re-inject) the later creation's state.
+        if not skip_quantity:
+            for _qk in QUANTITY_VALUE_FIELDS:
+                if _qk not in ev:
+                    continue
+                if ev[_qk] is None or not _store_holds_prop_value(ev[_qk]):
+                    set_clauses.append(f"n.{_qk} = NULL")
+                else:
+                    set_clauses.append(f"n.{_qk} = ${_qk}")
+                    params[_qk] = ev[_qk]
         # #2897 (OD-4 disposition #3856 — ADOPT): fold a `tags` EDIT. The
         # PointRevised payload carries the NEW list (`update_point(tags=…)`,
         # whose live write is `SET n += $props`), and pass 1a has already
