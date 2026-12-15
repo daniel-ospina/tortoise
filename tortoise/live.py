@@ -71,7 +71,16 @@ _reading_event_locks: dict[str, threading.RLock] = {}
 
 
 def reading_event_lock_for(event_id: str) -> threading.RLock:
-    """The per-event-id ``RLock`` serializing a reading Event's read→write."""
+    """The per-event-id ``RLock`` serializing a reading Event's read→write.
+
+    #16297 review 3: the id is NORMALISED to its base-``str`` content before
+    keying the registry, so a ``str`` subclass whose ``__hash__`` lies resolves
+    to the SAME lock as the plain ``str`` of identical content — two threads
+    addressing one node (one with ``"ev1"``, one with ``K("ev1")``) must not
+    serialize on two different locks.
+    """
+    if isinstance(event_id, str):
+        event_id = str.__str__(event_id)
     with _reading_event_lock_guard:
         lock = _reading_event_locks.get(event_id)
         if lock is None:

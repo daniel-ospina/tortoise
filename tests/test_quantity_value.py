@@ -486,10 +486,14 @@ def test_delayed_writer_across_competing_correction_cannot_rewrite_winner(q_env)
 
     # Two REAL threads race a retirement and a delayed in-place value edit on
     # the SAME reading id. The barrier forces both to begin their guard reads
-    # together; `reading_event_lock_for` (held across `_update_entity`'s whole
-    # read→write window, R3) serializes the two windows so the delayed writer
-    # grades the committed state and is refused — deleting the lock would let
-    # the two read→write windows interleave and the edit land.
+    # together. The refusal itself is deterministic — the stored row's
+    # `eventKind` is `measurement`, so `_refuse_reading_value_update` refuses
+    # the value edit however the threads interleave. `reading_event_lock_for`
+    # (held across `_update_entity`'s whole read→write window, R3) is the
+    # defense-in-depth that SERIALIZES the two windows so no thread grades a
+    # state the other's commit already superseded (the lookup→commit TOCTOU
+    # the guard alone cannot close). This test exercises that serialized path
+    # under real concurrency rather than pinning the deterministic refusal.
     barrier = threading.Barrier(2)
     results = {}
 
@@ -868,6 +872,11 @@ def test_str_subclass_and_duplicate_rendered_key_smuggling(q_env, tmp_path):
     with pytest.raises(QuantityValueError):
         sdk._create_object("Broken", "indicator",
                            **{_KHash("quantityMinor"): 10})
+    # The MONEY shape is hardened the same way (R3 review): a str-subclass key
+    # naming `amountMinor` with no currency must not slip past hash membership.
+    with pytest.raises(ValueError):
+        sdk._create_object("BrokenMoney", "indicator",
+                           **{_KHash("amountMinor"): 1900})
     # A duplicate-rendered-key write (two DISTINCT keys rendering to one
     # guarded field) has an unknowable landing value and is refused.
     with pytest.raises(ValueError):

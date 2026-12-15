@@ -1675,11 +1675,20 @@ def _serialized_event_api_reading_write(fn):
 
     @functools.wraps(fn)
     def _locked(self, type_, *record, corrects=None, actor=None, **payload):
-        _id = payload.get("id") if isinstance(payload, dict) else None
+        # Resolve the reading target id the SAME way the guard and the fold do:
+        # splice the positional record over the envelope (`_norm`), unwrap a
+        # nested `event` map (`event.get("event", event)`), then read `id` /
+        # `eventId`. A payload/record id conflict targets the SPLICED id (record
+        # wins), and a nested `event` record targets the inner id — neither may
+        # run the write with no lock (or the wrong one).
+        _merged = dict(payload) if isinstance(payload, dict) else {}
+        if record and isinstance(record[0], dict):
+            _merged = {**_merged, **record[0]}
+        _inner = _merged.get("event")
+        _target = _inner if isinstance(_inner, dict) else _merged
+        _id = _target.get("id")
         if not isinstance(_id, str):
-            _id = payload.get("eventId")
-        if not isinstance(_id, str) and record and isinstance(record[0], dict):
-            _id = record[0].get("id") or record[0].get("eventId")
+            _id = _target.get("eventId")
         if isinstance(_id, str):
             with reading_event_lock_for(_id):
                 return fn(self, type_, *record, corrects=corrects, actor=actor,

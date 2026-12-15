@@ -9986,7 +9986,12 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # node that DOES carry a value the merge is graded — which is the case a
     # create-semantics exemption got wrong (#11863).
     if not money_views:
-        refuse_malformed_money(props, door="props")
+        # #16297 review 3: grade the RENDERER-union view (duplicate-rendered-key
+        # ambiguity refused) for the money shape too — a `str`-subclass key the
+        # writer files under a money member must not slip past hash membership.
+        refuse_malformed_money(
+            normalized_rendered_view(props, MONEY_VALUE_FIELDS, door="props"),
+            door="props")
     else:
         for _view in money_views:
             refuse_malformed_money(_view, door="props")
@@ -14599,8 +14604,15 @@ def _money_views_for_update(g, props: dict, *, node_id: str,
     drags the node's ``content`` and its vector along (3.80 ms vs 0.51 ms on a
     ``:Point`` carrying a 1024-dim vector — 7.4x, for four keys).
     """
-    if not any(key in props for key in MONEY_VALUE_FIELDS):
+    if not keys_rendering_as(props, MONEY_VALUE_FIELDS):
         return None
+    # #16297 review 3: read the money members through the RENDERER union (and
+    # refuse the ambiguous duplicate-rendered-key write) so a `str`-subclass
+    # key — written by `str(key)` but missed by hash membership — is graded the
+    # same way the writer files it.
+    refuse_ambiguous_rendered_keys(props, MONEY_VALUE_FIELDS,
+                                   door="money views")
+    norm_patch = lifecycle_props_by_rendering(props, MONEY_VALUE_FIELDS)
     # ⛔ EVERY pair is probed, and the views are UNIONED — never "the first pair
     # that matched". `_update_entity` fans out: its label loop writes EVERY label
     # whose identity key equals `$id`, so one call can stamp a `:Point` and an
@@ -14617,9 +14629,9 @@ def _money_views_for_update(g, props: dict, *, node_id: str,
             views.append(money_view_after_update(
                 {key: stored[key] for key in MONEY_VALUE_FIELDS
                  if key in stored},
-                props))
+                norm_patch))
     if not views:
-        return [money_view_after_update({}, props)]
+        return [money_view_after_update({}, norm_patch)]
     return views
 
 
@@ -70166,7 +70178,10 @@ class TortoiseSDK:
         # record lane until a `:Source` surface decision says otherwise (#3998) —
         # recorded here rather than implied away, and pinned by the test's own
         # journal assertion (#11836 review, tortoise#11863).
-        refuse_malformed_money(ev, door="create_source")
+        refuse_malformed_money(
+            normalized_rendered_view(ev, MONEY_VALUE_FIELDS,
+                                     door="create_source"),
+            door="create_source")
         # #16297 review 2: the QUANTITY and SHARED-EVIDENCE gates ride the same
         # `_skip_sanitize` seam as money (a `:Source` create that bypasses
         # `_sanitize_props` still journals its bag), so a malformed quantity or
