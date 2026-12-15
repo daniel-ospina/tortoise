@@ -5163,14 +5163,21 @@ def effective_manifest(manifest: dict, tests_dir: Path | None = None) -> dict:
     bit-for-bit the declared one — zero selection change. The input manifest is
     never mutated; when derivation adds members the returned dict carries a
     fresh ``surfaces`` mapping (lane lists are shared read-only).
+
+    A broken declaration is NOT repaired: if ``surfaces`` is missing, null, a
+    list or empty, the manifest is returned unchanged so ``--integrity`` reports
+    it instead of synthesizing a valid-looking ``{"core": [...]}`` map (which
+    would turn a broken manifest into a green gate and silently drop coverage).
     """
+    raw_surfaces = manifest.get("surfaces")
+    if not isinstance(raw_surfaces, dict) or not raw_surfaces:
+        return manifest
     derived = derived_unlisted_tests(manifest, tests_dir)
     if not derived:
         return manifest
-    raw_surfaces = manifest.get("surfaces")
     surfaces = {
         s: list(_surface_members(v))
-        for s, v in (raw_surfaces.items() if isinstance(raw_surfaces, dict) else ())
+        for s, v in raw_surfaces.items()
     }
     core = surfaces.setdefault("core", [])
     present = set(core)
@@ -5733,23 +5740,41 @@ def select(changed_files: list[str], event: str, manifest: dict,
 
 
 def integrity(manifest: dict) -> list[str]:
-    """Every existing test file must be classified — the drift gate (#1262).
+    """The manifest-integrity gate: declaration sanity + derived existence.
 
     #1431 owner ruling / #2876: test-file EXISTENCE is derived at read time, so
-    an existing file no surface lists is classified into ``core`` by
-    :func:`effective_manifest` and is no longer drift. That ends the class this
-    gate used to report one merge too late: a PR that adds a test file runs it
-    (in ``core``) without a hand-maintained registration, and cannot leave
-    ``main`` red for every other PR. Lane membership (``carve_out`` /
-    ``on_demand`` / slow) stays declared and is never derived.
+    an existing non-lane test file no surface lists is classified into ``core``
+    by :func:`effective_manifest` and is no longer reported as drift — that is
+    what ends the repeated repo-wide red. What this function still REDS on:
 
-    What remains checkable here: an existing non-lane test file classification
-    must resolve on the effective manifest. ``tests/e2e/`` is skipped (#1349 —
-    covered by welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES).
+    * a broken ``surfaces`` declaration — missing/null/list/empty, or a
+      ``SOURCE_PATTERNS`` surface block (e.g. ``api:``) deleted from the
+      manifest. Derivation must not repair a broken declaration (that would
+      turn a dropped surface into a silent coverage loss);
+    * any existing non-lane test file ``effective_manifest`` still fails to
+      classify (a tripwire on the derivation itself; ``tests/e2e/`` is skipped
+      per #1349 — covered by welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES).
+
+    ``slow_file_issues`` / ``duration_issues`` / the shard checks are separate
+    legs of the same ``--integrity`` composition and still red independently.
     """
+    declared = manifest.get("surfaces")
+    if not isinstance(declared, dict) or not declared:
+        return [
+            f"surfaces is missing or not a mapping ({declared!r}) — a manifest "
+            "with no surface blocks cannot classify any test file"
+        ]
+    issues: list[str] = []
+    for surface in (*SOURCE_PATTERNS, "core"):
+        if surface not in declared:
+            issues.append(
+                f"manifest has no `{surface}:` surface block — a deleted surface "
+                "would silently drop its members from selection (derivation "
+                "classifies existing files into `core`, it does not repair the "
+                "declaration)"
+            )
     effective = effective_manifest(manifest)
     on_demand = on_demand_files(effective)
-    missing = []
     for rel in existing_test_files():
         base = rel.rsplit("/", 1)[-1]
         # The on-demand lane is a CLASSIFICATION into a lane, not a surface;
@@ -5757,8 +5782,8 @@ def integrity(manifest: dict) -> list[str]:
         if rel in on_demand or base in on_demand:
             continue
         if classify_test_file(rel, effective) is None:
-            missing.append(rel)
-    return missing
+            issues.append(rel)
+    return issues
 
 
 def duplicate_entries(manifest: dict) -> list[str]:
@@ -8919,7 +8944,11 @@ def main() -> int:
         # `merge=union` produces on every replay, and the weekly
         # `--refresh-durations` then rewrites the FIRST copy in the text while
         # every reader loads the LAST.
-        problems = duplicate_mapping_key_issues() + missing + slow_file_issues(manifest) \
+        # `slow_file_issues` grades the DECLARED manifest: its "slow file is
+        # not in any surface" term must still red a hand-edit that adds a slow
+        # entry without a surface row (derivation would otherwise mask it).
+        problems = duplicate_mapping_key_issues() + missing \
+            + slow_file_issues(_raw_manifest()) \
             + _manifest_contract_issues(manifest) \
             + carve_shard_issues(manifest) \
             + slow_shard_issues(manifest) \
@@ -8954,17 +8983,18 @@ def main() -> int:
     if args.surface_audit:
         # #2938: report-only. Always exits 0 — a mismatch is a curation
         # decision, never a gate; `--integrity` keeps its own exit code.
-        print(render_surface_audit(surface_audit(manifest)))
+        # Runs on the DECLARED manifest: `no_surface` must keep reporting an
+        # unlisted test file rather than reading empty over the derived map.
+        print(render_surface_audit(surface_audit(_raw_manifest())))
         return 0
 
     if args.register:
-        # `--register` is the OPTIONAL convenience writer, so it must see the
-        # declared manifest (not the derived one): with derivation the missing
-        # entries are already classified at read time, and a dry-run over the
-        # effective manifest would always report "nothing to register".
-        raw_manifest = _raw_manifest()
+        # `--register` is the OPTIONAL convenience writer, so the dry-run must
+        # see the declared manifest (not the derived one): with derivation the
+        # missing entries are already classified at read time, and a dry-run
+        # over the effective manifest would always report "nothing to register".
         if args.dry_run:
-            missing = unlisted_tests(TESTS_DIR, raw_manifest)
+            missing = unlisted_tests(TESTS_DIR, _raw_manifest())
             if missing:
                 print(f"ℹ️  would register under {args.surface}: {missing}")
             else:

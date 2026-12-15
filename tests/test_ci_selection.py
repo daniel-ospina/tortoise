@@ -3904,8 +3904,10 @@ def test_existing_test_files_are_derived_at_read_time(monkeypatch, tmp_path):
     (tmp_path / "e2e" / "test_browser.py").write_text("")
     monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
 
+    surfaces = {surface: [] for surface in cs.SOURCE_PATTERNS}
+    surfaces["core"] = ["test_known.py"]
     raw = {
-        "surfaces": {"core": ["test_known.py"]},
+        "surfaces": surfaces,
         "tier1": ["test_known.py"],
         "slow_files": [],
         "on_demand": ["eval/**"],
@@ -3929,10 +3931,23 @@ def test_existing_test_files_are_derived_at_read_time(monkeypatch, tmp_path):
     # Equivalence: the derived selection is exactly the explicit-core one.
     explicit = {
         **raw,
-        "surfaces": {"core": ["test_known.py", *derived]},
+        "surfaces": {**surfaces, "core": ["test_known.py", *derived]},
     }
     assert cs.select(["tortoise/search_engine.py"], "pull_request", effective) \
         == cs.select(["tortoise/search_engine.py"], "pull_request", explicit)
+
+    # A broken declaration is NOT repaired by derivation: missing/null/list/
+    # empty surfaces and a deleted SOURCE_PATTERNS surface block still red the
+    # gate (otherwise a dropped `api:` block would silently lose its coverage).
+    broken = {**raw, "surfaces": None}
+    assert cs.effective_manifest(broken) is broken
+    assert cs.integrity(broken), "a missing surfaces mapping must red"
+    dropped = {
+        **raw,
+        "surfaces": {k: v for k, v in surfaces.items() if k != "api"},
+    }
+    issues = cs.integrity(dropped)
+    assert any("`api:`" in i for i in issues), issues
 
 
 def test_integrity_rglob_registered_subdir_clean(monkeypatch, tmp_path):
@@ -7503,6 +7518,30 @@ def test_register_default_surface_is_core():
         register_tests(m, td, "core", manifest)
         manifest2 = yaml.safe_load(m.read_text())
         assert "test_new_default.py" in manifest2["surfaces"]["core"]
+
+
+def test_register_cli_dry_run_reads_the_declared_manifest(monkeypatch, tmp_path, capsys):
+    """#2876 review F3: `--register --dry-run` must see the DECLARED manifest.
+
+    Read-time derivation already classifies every existing test file, so a
+    dry-run over the derived manifest would always print "nothing to register"
+    and the convenience writer would silently stop working. Drive the CLI over
+    a fixture manifest with one unlisted top-level test file.
+    """
+    from tools import ci_selection as cs
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_new_things.py").write_text("")
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text("surfaces:\n  core: []\ntier1: []\n")
+    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path / "tests")
+    monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(sys, "argv", ["ci_selection.py", "--register", "--dry-run"])
+    assert cs.main() == 0
+    out = capsys.readouterr().out
+    assert "would register" in out and "test_new_things.py" in out, out
+    assert manifest_file.read_text() == "surfaces:\n  core: []\ntier1: []\n", (
+        "--dry-run must not write the manifest")
 
 
 # ── #2913: comment-safe insertion + duplicate-safe registration ──────────
@@ -25598,25 +25637,15 @@ def test_the_lane_files_duration_key_is_classified_not_drift():
 
 
 def test_the_lane_is_a_classification_for_integrity_too():
-    # Same defect, other guard: `integrity()` asks "is this test file
-    # classified?". A lane file is deliberately absent from every surface, so
-    # without the lane it reads as DRIFT (a test file nobody registered) and
-    # `--integrity` reds. This is the guard whose failure would be "fixed" by
-    # re-registering the file into a surface — silently putting it back on the
-    # gate. Counterfactual pinned the same way.
-    assert integrity(load_manifest()) == [], (
-        "the lane's file must not read as unregistered drift")
+    # #1431/#2876: existence is derived at read time, but a LANE file stays
+    # out of every surface; the lane is what keeps it off the gate, and
+    # removing the lane returns it to the gate via derivation into `core`.
+    import tools.ci_selection as cs
+
     assert classify_test_file(THE_EXPENSIVE_EVAL, load_manifest()) is None, (
         "the file is deliberately in NO surface — that is what makes the lane "
         "necessary rather than decorative; if it acquires a surface, the "
         "exclusion in fast_pool becomes the only thing keeping it off the gate")
-    # The counterfactual, ASSERTED. The docstring above claimed this test pinned
-    # one "the same way" as its sibling, and it did not — the sibling pops the
-    # lane and asserts drift while this test asserted only the clean direction.
-    # With the lane removed the file IS unregistered drift; without that half,
-    # a `integrity()` that simply returned [] for everything would pass here.
-    import tools.ci_selection as cs
-
     # With the lane present the file is in a lane, NOT derived into a surface.
     assert THE_EXPENSIVE_EVAL not in cs.effective_manifest(
         load_manifest())["surfaces"]["core"], (
@@ -25627,8 +25656,6 @@ def test_the_lane_is_a_classification_for_integrity_too():
     assert cs.classify_test_file(
         THE_EXPENSIVE_EVAL, cs.effective_manifest(without)) == "core", (
         "control: removing the lane puts the file back on the gate")
-    assert THE_EXPENSIVE_EVAL not in integrity(load_manifest()), (
-        "and with the lane present it is classified, which is the actual claim")
 
 
 def test_a_null_on_demand_key_is_reported_not_a_traceback():
@@ -26712,11 +26739,14 @@ def test_gh_read_cache_guard_is_REGISTERED_so_the_required_gate_can_see_it():
     # in NO surface, so the REQUIRED `manifest-integrity` leg redded on every run
     # (measured at 695c2277f: `manifest drift: ['test_gh_read_cache.py']`) AND no
     # leg selected the suite — the two harms have one root and one fix.
-    m = load_manifest()
+    # Inspect the DECLARED manifest (`derive=False`): read-time derivation would
+    # put the existed file back into `core` and keep this pin green even if the
+    # row were deleted (#2876 review F1).
+    m = load_manifest(derive=False)
     assert "test_gh_read_cache.py" in m["surfaces"]["core"], (
-        "the file must be a `core` member or `--integrity` reds the required gate"
+        "the file must be a declared `core` member, or the registration row "
+        "is missing and only read-time derivation is masking it"
     )
-    assert integrity(m) == [], integrity(m)
     # A PR-added fast-pool file needs a `durations` row at all (the #3400/#4348
     # trap); the VALUE is the flat default only until junit measures it.
     assert "test_gh_read_cache.py" in m.get("durations", {}), (

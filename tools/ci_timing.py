@@ -3590,7 +3590,12 @@ def integrity_problems(manifest_text: str) -> list[str]:
     # invariant was only true on one of the two call paths.
     ci_manifest = cs._ci_manifest_module()
 
-    manifest = cs.effective_manifest(_manifest_of(manifest_text))
+    declared = _manifest_of(manifest_text)
+    # NOTE: effective_manifest derives against cs.TESTS_DIR (the module-global
+    # checkout tests dir), so this entry point is repo-scoped; a synthetic
+    # fixture must monkeypatch TESTS_DIR or the real fast-pool files would be
+    # derived into core.
+    manifest = cs.effective_manifest(declared)
     # `red` PLUS the ONE UNKNOWN class the enforcing gate promotes. Parity with
     # `--integrity` is on the SERVED verdict, and `--integrity` promotes a
     # PRESENT-but-unparseable stamp to RED; gating on `check`'s `red` alone
@@ -3606,7 +3611,7 @@ def integrity_problems(manifest_text: str) -> list[str]:
     if stamp_issue is not None:
         red = [*red, stamp_issue]
     problems = (cs.integrity(manifest)
-                + cs.slow_file_issues(manifest)
+                + cs.slow_file_issues(declared)
                 + red
                 + cs.carve_shard_issues(manifest)
                 + cs.slow_shard_issues(manifest)
@@ -4193,6 +4198,8 @@ def paid_vs_selected_cli(args) -> int:
     # is for is the SHAPE: feeding raw YAML straight to `fast_pool` would
     # iterate a scalar surface character-by-character and raise on a None one.
     try:
+        # Derives against ci_selection.TESTS_DIR (repo-scoped; a fixture must
+        # monkeypatch that global).
         manifest = ci_selection.effective_manifest(
             _manifest_of(Path(args.manifest).read_text()))
     except (DurationsBridgeError, OSError) as exc:
