@@ -542,6 +542,58 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
     assert guard.OVERRIDE_MARKER not in _refusal_for(out, "docs/notes/inline-private-marked.md")
 
 
+def test_the_remaining_valid_yaml_private_spellings_are_refused(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every valid YAML spelling of a private declaration must be refused (#15936).
+
+    Each case is a document whose frontmatter says it is private to a real YAML parser
+    (`yaml.safe_load` sees `confidential: true`) while the subset parser saw nothing and
+    published it to the public repo. The honest controls pin the other direction: a merge
+    key whose anchor carries no guard key still publishes, so the arm refuses declarations
+    rather than every YAML feature it does not fully parse."""
+    refused = [
+        _write(repo, "docs/notes/block-escaped-key.md", '---\n"\\u0063onfidential": true\n---\n'),
+        _write(
+            repo,
+            "docs/notes/flow-hash-after-brace.md",
+            '---\n{# comment\n  "confidential": true\n}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-hash-after-bracket.md",
+            "---\n[# comment\n  confidential: true\n]\n---\n",
+        ),
+        _write(repo, "docs/notes/flow-explicit-nospace.md", "---\n{?confidential: true}\n---\n"),
+        _write(
+            repo, "docs/notes/block-indent-indicator.md", "---\nconfidential: |2\n   true\n---\n"
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-key.md",
+            "---\nbase: &b\n  confidential: true\n<<: *b\n---\n",
+        ),
+        _write(repo, "docs/notes/alias-key.md", "---\nx: &a confidential\n*a: true\n---\n"),
+        _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
+        _write(repo, "docs/notes/bare-tag-key.md", "---\n! confidential: true\n---\n"),
+        _write(repo, "docs/notes/y-boolean.md", "---\nconfidential: y\n---\n"),
+        _write_bytes(repo, "docs/notes/nul-in-head.md", b"---\nconfidential: true\n---\n\x00"),
+    ]
+    allowed = _write(
+        repo,
+        "docs/notes/merge-public-anchor.md",
+        "---\nbase: &b\n  tags: [docs]\n<<: *b\n---\n",
+    )
+
+    code, out, _ = _run(capsys, "--root", str(repo), *refused)
+    assert code == 1, out
+    for path in refused:
+        assert f"── {path}" in out, path
+
+    code, out, err = _run(capsys, "--root", str(repo), allowed)
+    assert code == 0, out + err
+
+
 # ── Layer 1.5: the local semantic pass ───────────────────────────────────────
 
 
