@@ -469,13 +469,14 @@ def _scalar(value: str) -> str:
         return ""
     if value[:1] in {'"', "'"}:
         quote = value[0]
-        end = value.find(quote, 1)
+        end = _quoted_span_end(value, 0)
         body = value[1:end] if end > 0 else value[1:]
         # A DOUBLE-quoted YAML scalar interprets `\u`/`\x` escapes, so the value a real
         # YAML parser reads is the unescaped one: `audience: "priv\u0061te"` IS
-        # `audience: private` and published until this decoded it (#15936 review). A
-        # single-quoted YAML scalar has no backslash escapes, so its body is literal.
-        return _unescape(body) if quote == '"' else body
+        # `audience: private` and published until this decoded it (#15936 review). The
+        # closing quote must respect `\"`, and a single-quoted scalar has no backslash
+        # escapes (only `''` doubling).
+        return _unescape(body) if quote == '"' else body.replace("''", "'")
     return re.split(r"\s+#", value, maxsplit=1)[0].strip()
 
 
@@ -501,7 +502,7 @@ def _flow_depth(line: str) -> int:
     quote = ""
     escaped = False
     previous = ""
-    for char in line:
+    for index, char in enumerate(line):
         if escaped:
             escaped = False
             if not char.isspace():
@@ -519,9 +520,13 @@ def _flow_depth(line: str) -> int:
             # and the collection read as UNTERMINATED — refused over text it does not read
             # (#15929 review).
             quote = char
-        elif char == "#" and (previous == "" or previous.isspace() or previous in "{[,]"):
+        elif char == "#" and (
+            previous == "" or previous in "{[,]" or (index > 0 and line[index - 1] in " \t")
+        ):
             # A comment runs to end of line — YAML also allows one immediately after a
             # flow collection delimiter (`{# …`, `[# …`), where there is no whitespace.
+            # `previous` holds the last NON-space char, so the whitespace-before-comment
+            # test has to read the raw line (`{a: 1 # }` is a comment, not a close).
             break
         elif char in "{[":
             depth += 1

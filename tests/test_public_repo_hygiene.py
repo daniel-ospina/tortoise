@@ -571,6 +571,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/flow-hash-closing-brace-in-comment.md",
             "---\n{tags: x,# comment }\n  confidential: true}\n---\n",
         ),
+        # A comment after a VALUE (whitespace-preceded `#`) is a comment too.
+        _write(
+            repo,
+            "docs/notes/flow-hash-after-value.md",
+            "---\n{a: 1 # }\n, confidential: true\n}\n---\n",
+        ),
         _write(repo, "docs/notes/flow-explicit-nospace.md", "---\n{?confidential: true}\n---\n"),
         _write(
             repo, "docs/notes/block-indent-indicator.md", "---\nconfidential: |2\n   true\n---\n"
