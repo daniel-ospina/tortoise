@@ -791,6 +791,33 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/flow-merge-nested-sequence.md",
             "---\nc: &c\n  confidential: true\nb: &b {<<: [{tags: x}, *c]}\n!!merge confidential: *b\n---\n",
         ),
+        # A `#` after a plain-scalar colon (`a:#x`) is NOT a comment separator.
+        _write(
+            repo,
+            "docs/notes/flow-colon-hash-plain-key.md",
+            "---\n{a:#x, confidential: true\n}\n---\n",
+        ),
+        # A merge-tagged key whose KEY contains a quoted colon still splits at its separator.
+        _write(
+            repo,
+            "docs/notes/flow-merge-tagged-quoted-key.md",
+            '---\nc: &c {confidential: true}\nb: &b {!!merge "x: y": *c}\n'
+            "!!merge confidential: *b\n---\n",
+        ),
+        # A multi-line anchored flow sequence cannot be dropped as an unfinished scalar.
+        _write(
+            repo,
+            "docs/notes/anchor-multiline-flow-sequence.md",
+            "---\nc: &c {confidential: true}\nb: &b [\n  *c,\n  {tags: [x]}\n]\n"
+            "!!merge confidential: *b\n---\n",
+        ),
+        # `!<` inside a plain scalar is not a verbatim tag opener swallowing entries.
+        _write(
+            repo,
+            "docs/notes/flow-plain-scalar-bang-tag.md",
+            "---\nc: &c {confidential: true}\nb: &b {note: x!<y, <<: *c, other: z>}\n"
+            "!!merge confidential: *b\n---\n",
+        ),
         # A block-sequence alias item with a trailing comment still resolves.
         _write(
             repo,

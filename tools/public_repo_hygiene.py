@@ -573,8 +573,19 @@ _FLOW_SCALAR_START = re.compile(r"(?:^|[{,\[]|:)\s*(?:(?:[?&!]\S*)\s*)*$")
 #: Characters after which PyYAML treats `#` as a flow comment at a token boundary
 #: (opening/closing delimiters and an explicit-key `?`) — not only after whitespace.
 #: A CLOSED quoted scalar is handled by the quote state, so a quote character in a
-#: plain scalar (`{a"#b, ...}`) is NOT a comment boundary.
-_FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?:")
+#: plain scalar (`{a"#b, ...}`) is NOT a comment boundary; a `:` is a boundary only when
+#: it is a real mapping separator (`{"a":# }`), not inside a plain scalar (`{a:#x}`).
+_FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?")
+
+
+def _hash_after_separator_colon(text: str, index: int) -> bool:
+    """Is the `#` at `index` immediately after a REAL mapping-separator colon?"""
+    if index <= 0 or text[index - 1] != ":":
+        return False
+    probe = index - 2
+    while probe >= 0 and text[probe] in " \t":
+        probe -= 1
+    return probe >= 0 and text[probe] in "\"'}]"
 
 
 def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int, str, bool]:
@@ -632,6 +643,7 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
             previous == ""
             or previous in _FLOW_COMMENT_PRECEDERS
             or closed_quote
+            or _hash_after_separator_colon(line, index)
             or (index > 0 and line[index - 1] in " \t")
         ):
             # A comment runs to end of line — YAML also allows one immediately after a
@@ -755,6 +767,7 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
             or text[index - 1].isspace()
             or text[index - 1] in _FLOW_COMMENT_PRECEDERS
             or index == last_quote_end + 1
+            or _hash_after_separator_colon(text, index)
         ):
             newline = text.find("\n", index)
             index = len(text) if newline < 0 else newline
@@ -836,10 +849,21 @@ def _flow_top_entries(text: str) -> list[str]:
             or inner[index - 1] in " \t"
             or inner[index - 1] in _FLOW_COMMENT_PRECEDERS
             or index == last_quote_end + 1
+            or _hash_after_separator_colon(inner, index)
         ):
             in_comment = True
         elif char == "!" and inner[index : index + 2] == "!<":
-            # A comma inside a `!<tag:…>` URI is part of the tag, not an entry separator.
+            # A comma inside a `!<tag:…>` URI is part of the tag, not an entry separator —
+            # but only at a node-property position, not inside a plain scalar (`x!<y`).
+            prefix = inner[start:index].rstrip()
+            at_node_start = (
+                not prefix
+                or prefix[-1] in ":?,"
+                or bool(re.fullmatch(r"(?:[?&!]\S*\s*)+", inner[start:index]))
+            )
+            if not at_node_start:
+                index += 1
+                continue
             close = inner.find(">", index)
             if close < 0:
                 index += 2
@@ -858,6 +882,39 @@ def _flow_top_entries(text: str) -> list[str]:
         index += 1
     entries.append(inner[start:])
     return [entry for entry in entries if entry.strip()]
+
+
+def _split_flow_entry_kv(text: str) -> tuple[str, str] | None:
+    """Split a flow entry at its mapping colon, respecting quotes and `!<…>` tags."""
+    quote = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if quote == '"' and char == "\\":
+                index += 2
+                continue
+            if quote == "'" and char == "'" and index + 1 < len(text) and text[index + 1] == "'":
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in "\"'":
+            quote = char
+            index += 1
+            continue
+        if char == "!" and text[index : index + 2] == "!<":
+            close = text.find(">", index)
+            if close < 0:
+                return None
+            index = close + 1
+            continue
+        if char == ":":
+            return text[:index], text[index + 1 :]
+        index += 1
+    return None
 
 
 def _flow_entry_merge_value(entry: str, handles: dict[str, str]) -> str | None:
@@ -879,9 +936,10 @@ def _flow_entry_merge_value(entry: str, handles: dict[str, str]) -> str | None:
             rest = rest[prop.end() :]
             continue
         break
-    key, sep, value = rest.partition(":")
-    if not sep:
-        return None
+    split = _split_flow_entry_kv(rest)
+    if split is None:
+        return "" if tagged_merge else None
+    key, value = split
     key_tokens = key.split()
     for token in key_tokens:
         if _tag_is_merge(token, handles):
@@ -927,9 +985,9 @@ def _flow_merge_aliases(
     for entry in _flow_top_entries("\n".join(flow)):
         value = _flow_entry_merge_value(entry, tag_handles)
         if value is not None:
-            aliases = _aliases_in_flow_merge_value(value, tag_handles)
-            if aliases:
-                groups.append(aliases)
+            # Keep an EMPTY group for a merge key whose value yielded no resolvable alias —
+            # callers fail closed instead of dropping the merge (#15936 review).
+            groups.append(_aliases_in_flow_merge_value(value, tag_handles))
     return groups
 
 
@@ -1065,8 +1123,12 @@ def _anchor_definition(
         if match and match.group(1) == name:
             rest = (match.group(2) or "").strip()
             if rest and not rest.startswith("#"):
-                # An anchored block scalar is not reducible; callers fail closed on it.
-                found = ("block_scalar", rest) if _is_block_scalar(rest) else ("scalar", rest)
+                # An anchored block scalar or unterminated flow collection is not reducible;
+                # callers fail closed on it.
+                if _is_block_scalar(rest) or (rest[:1] in "{[" and _flow_depth(rest)[0] != 0):
+                    found = ("block_scalar", rest)
+                else:
+                    found = ("scalar", rest)
             else:
                 indent = line_indent
                 nested: list[str] = []
@@ -1481,6 +1543,9 @@ def frontmatter(
                 # One group per merge key: later merge keys override earlier ones, while
                 # sequence entries inside one key keep earlier-wins (applied in reverse).
                 for aliases_group in _flow_merge_aliases(flow, tag_handles):
+                    if not aliases_group:
+                        fields.unreadable_flow = True
+                        continue
                     for merge_alias in reversed(aliases_group):
                         _merge_alias_into(
                             fields,
@@ -1513,6 +1578,9 @@ def frontmatter(
                 # One group per merge key: later merge keys override earlier ones, while
                 # sequence entries inside one key keep earlier-wins (applied in reverse).
                 for aliases_group in _flow_merge_aliases(flow, tag_handles):
+                    if not aliases_group:
+                        fields.unreadable_flow = True
+                        continue
                     for merge_alias in reversed(aliases_group):
                         _merge_alias_into(
                             fields,
