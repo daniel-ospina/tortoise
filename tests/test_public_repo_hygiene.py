@@ -1515,6 +1515,30 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
         ),
         # Pathological flow nesting fails closed instead of raising RecursionError.
         _write(repo, "docs/notes/deep-flow-nesting.md", "---\n" + "{" * 1200 + "}" * 1200 + "\n---\n"),
+        _write(
+            repo,
+            "docs/notes/deep-merge-map-nesting.md",
+            "---\n<<: " + "{<<: " * 350 + "{z: 1}" + "}" * 350 + "\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/deep-merge-list-nesting.md",
+            "---\n<<: " + "[" * 1200 + "]" * 1200 + "\n---\n",
+        ),
+        # Dense whitespace-free flow frontmatter (minified JSON) must stay linear — the same
+        # declaration at the end of a 1000-key object is still read (#16309 review).
+        _write(
+            repo,
+            "docs/notes/dense-minified-json.md",
+            "---\n{"
+            + ",".join(f'"k{i}":"v{i}"' for i in range(1000))
+            + ',"confidential":true}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/plain-scalar-bang-dense.md",
+            '---\n{note: ' + '"a!' * 2000 + ", confidential: true}\n---\n",
+        ),
     ]
     allowed = [
         _write(
