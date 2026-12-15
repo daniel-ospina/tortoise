@@ -2192,6 +2192,9 @@ class RecordView:
     skos_schemes: tuple[Mapping[str, Any], ...] = ()
     skos_concepts: tuple[Mapping[str, Any], ...] = ()
     skos_relations: tuple[Mapping[str, Any], ...] = ()
+    # Explicit type assignments survive a cold reload, outside the public node map.
+    skos_pins: Mapping[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    source_edits: Mapping[str, str | None] = field(default_factory=dict)
 
     @property
     def record_keys(self) -> tuple[tuple[str, str], ...]:
@@ -3014,6 +3017,8 @@ def node_from_row(label: str, row: Mapping[str, Any]) -> RecordNode:
             f"own CHECK would refuse the row, and a NULL key cannot be merged"
         )
     props = _props_from_row(table, row)
+    # Preserve an absent Source canonicalUrl. Only the resolver can adopt a
+    # legacy raw URL after checking for an existing canonical owner.
     # The key column is a graph property too (`id`, `url`, `eventId` — the
     # contract's key columns; `name` stopped being one for `Object`/`Subject`
     # in #9881), so it is projected under its own name as well as being the
@@ -3956,6 +3961,72 @@ def apply_event_stream_folds(
     return tuple(out)
 
 
+def _explicit_type_pins(row: Mapping[str, Any]) -> dict[str, str]:
+    """Only an explicit assignment must survive a later raw kind change."""
+    return {
+        axis: row[f"{axis}_concept_id"]
+        for axis in ("kind", "genre")
+        if row.get(f"_skos_{axis}_auto") is False and row.get(f"{axis}_concept_id")
+    }
+
+
+def _source_edit_bindings(rows: Iterable[Mapping[str, Any]]) -> dict[str, str | None]:
+    """Project numbered edits into the graph's unnumbered retry namespace.
+
+    If identical input at distinct positions named different owners, a
+    subsequent delivery without an ordinal cannot safely select either.
+    """
+    bindings: dict[str, str | None] = {}
+    owners: set[str] = set()
+    for row in rows:
+        key = "skos:SourceEdit:" + row["digest"]
+        owner = row["owner_id"]
+        if owner:
+            owners.add(owner)
+        if bindings.setdefault(key, owner) != owner:
+            bindings[key] = None
+    # A conflicted digest cannot select an owner, but both IDs must stay
+    # reserved even if neither has another binding or a surviving Source.
+    for retired in sorted(owners.difference(bindings.values())):
+        bindings["skos:SourceEdit:reserved:" + retired] = retired
+    return bindings
+
+
+def _restore_source_history(
+    cur: Any, org_id: str, graph_id: str, source_edits: dict[str, str | None],
+) -> None:
+    """Restore issued decisions and refuse unidentifiable pre-binding edits."""
+    from tortoise.source_identity import source_edit_identity
+
+    for row in _rows(
+        cur, "SELECT j.seq, j.event_type, j.recorded_at, j.payload, b.edit_key, b.owner_id "
+        "FROM public.journal_event j LEFT JOIN public.source_edit_binding b "
+        "ON b.org_id = j.org_id AND b.graph_id = j.graph_id AND b.edit_key = 'seq:' || j.seq "
+        "WHERE j.org_id = %s AND j.graph_id = %s AND (j.event_type IN ('SourceCreated', 'SourceVersioned') "
+        "OR (j.event_type IN ('EntityMutated', 'EntityKindSet') "
+        "AND (j.payload->'_source_id_bound') IS DISTINCT FROM 'true'::jsonb "
+        "AND coalesce(j.payload->>'entity_label', j.payload->>'entityLabel', j.payload->>'label') = 'Source'))",
+        (org_id, graph_id),
+    ):
+        registration = row["event_type"] in ("SourceCreated", "SourceVersioned")
+        event = dict(row["payload"], type=row["event_type"])
+        dated = dict(event, ts=row["recorded_at"].isoformat())
+        identity = source_edit_identity(dated, registration=registration)
+        alias = identity.digest
+        key = "skos:SourceEdit:" + alias
+        # A trusted ordinal belongs to the payload, even when the
+        # journal added a timestamp or stripped the original event ID.
+        # A pre-binding gap cannot provide evidence for a recovered ID.
+        token = "missing" if row["edit_key"] is None else "position"
+        source_edits[f"skos:SourceEdit:{identity.prefix}{token}:{row['seq'] - 1}"] = row["owner_id"]
+        if row["edit_key"] is None:
+            # The journal drops event IDs and generates missing timestamps.
+            # Without an original decision neither form identifies an owner.
+            source_edits[key] = None
+            source_edits["skos:SourceEdit:legacy:" + alias] = None
+            source_edits["skos:SourceEdit:legacy:" + identity.undated_alias] = None
+
+
 def read_record_view(conn: Any, *, org_id: str, graph_id: str,
                      labels: Iterable[str] = tuple(NODE_TABLES)) -> RecordView:
     """Read the record's node and relation state for ONE scope.
@@ -3990,6 +4061,7 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
     raise, no log and no signal.
     """
     labels_t = tuple(labels)
+    pins = {}
     nodes: list[RecordNode] = []
     relations: list[RecordRelation] = []
     cur = _rp.scope_connection(conn, org_id)
@@ -4016,7 +4088,10 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
         for row in _rows(cur, f"SELECT * FROM public.{table} "
                               "WHERE org_id = %s AND graph_id = %s" + tier,
                          (org_id, graph_id)):
-            nodes.append(node_from_row(label, row))
+            node = node_from_row(label, row)
+            nodes.append(node)
+            if assignments := _explicit_type_pins(row):
+                pins[(label, node.key)] = assignments
     # …and its EDGES go with it (#10017 R2 review): a CONTAINS edge to a
     # `record_only` turn is planned against a node this view deliberately does
     # not project, so `rebuild_from_record` records it in
@@ -4065,13 +4140,21 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
         r for r in skos["relations"]
         if r.get("src_label") == "Concept" or r.get("src_label") in labels_t
     )
+    source_edits = {}
+    if "Source" in labels_t:
+        source_edits = _source_edit_bindings(_rows(
+            cur, "SELECT digest, owner_id FROM public.source_edit_binding WHERE org_id = %s AND graph_id = %s",
+            (org_id, graph_id),
+        ))
+        _restore_source_history(cur, org_id, graph_id, source_edits)
     return RecordView(
+        source_edits=source_edits,
         nodes=apply_event_stream_folds(nodes, events),
         relations=tuple(relations),
         lifecycle_events=events,
         skos_schemes=skos["schemes"],
         skos_concepts=skos["concepts"],
-        skos_relations=skos_rels,
+        skos_relations=skos_rels, skos_pins=pins,
     )
 
 
@@ -4145,6 +4228,17 @@ def stored_vector_props() -> frozenset[str]:
     return STORED_VECTOR_PROPS
 
 
+def _source_recovery_props(props: Mapping[str, Any]) -> dict[str, str]:
+    """Current Source identity and types, independent of explicit assignments."""
+    return {
+        field: props[prop] for field, prop in (
+            ("sourceUrl", "url"), ("sourceCanonicalUrl", "canonicalUrl"),
+            ("sourceKind", "sourceKind"), ("sourceDocumentKind", "documentKind"),
+            ("sourceKindId", "kindConceptId"), ("sourceGenreId", "genreConceptId"),
+        ) if props.get(prop)
+    }
+
+
 def node_statement(node: RecordNode) -> Statement:
     """Materialize ONE node — `MERGE` by the contract key, `SET` the record.
 
@@ -4204,6 +4298,12 @@ def node_statement(node: RecordNode) -> Statement:
         # a value the same statement withheld. A node that never had a vector
         # (`dropped` empty) keeps the marker exactly as before.
         props[VERBATIM_MARKER] = True
+    if node.label == "Source":
+        # Restore ownership in the node write, without a second round trip
+        # per Source. Explicit assignments are applied separately.
+        params["recovery"] = _source_recovery_props(props)
+        params["pinKey"] = f"skos:Source:{node.key}"
+        cypher += " WITH n MERGE (p:Meta {key:$pinKey}) SET p += $recovery"
     return Statement(cypher=cypher, params=params, dropped_vectors=dropped)
 
 

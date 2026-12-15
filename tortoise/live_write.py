@@ -659,6 +659,7 @@ def write(event: Mapping[str, Any], *,
 
     # ── 2. THE RECORD, on ONE transaction, after the append. ───────────────
     deferred = False
+    delivery = None
     try:
         # ⛔ THE SEAM IS IMPORTED *INSIDE* THIS TRY, not above it (#13345 review
         # P2). A door that passes no `project=` reaches the real
@@ -698,7 +699,22 @@ def write(event: Mapping[str, Any], *,
                 record_sink=record_sink):
             deferred = True
         else:
-            outcome = project(event, seq, journal_skipped=journal_skipped)
+            from .source_identity import (
+                _is_source_delivery,
+                _source_delivery,
+                _SourceDelivery,
+                source_edit_identity,
+            )
+
+            if projection is not None and _is_source_delivery(event):
+                registration = event.get("type") in ("SourceCreated", "SourceVersioned")
+                digest = source_edit_identity(event, registration=registration).digest
+                delivery = _SourceDelivery(tenant, digest)
+            token = _source_delivery.set(delivery)
+            try:
+                outcome = project(event, seq, journal_skipped=journal_skipped)
+            finally:
+                _source_delivery.reset(token)
     except Exception as exc:
         # ⛔ NEVER RAISE AFTER THE APPEND. The line is committed; a raise would
         # hand the producer an exception for a write that persisted, and would
@@ -833,10 +849,32 @@ def write(event: Mapping[str, Any], *,
                 "are served from the record.",
                 getattr(denial, "detail", denial), holder)
         else:
-            from .projection import _live_write_scope
+            from .projection import FalkorProjection, _live_write_scope
+
+            # Both a committed append and a single-record allocation
+            # supply the ordinal needed on anonymous journal read-back.
+            # The graph enumerates from zero. Never take the payload's seq.
+            issued = seq
+            if journal_skipped and getattr(outcome, "applied", False) and getattr(outcome, "events", 0) == 1:
+                first = getattr(outcome, "first_seq", None)
+                if first == getattr(outcome, "last_seq", None):
+                    issued = first
+            from .source_identity import _is_source_delivery, _source_delivery
 
             with _live_write_scope(scope_label):
-                projection.apply(event)
+                if (isinstance(projection, FalkorProjection) and type(issued) is int and issued > 0
+                        and _is_source_delivery(event)):
+                    # Only a successful projection of this exact position
+                    # can supply its owner and DB-generated capture time.
+                    if delivery is not None and getattr(outcome, "applied", False):
+                        delivery.projection = projection
+                    token = _source_delivery.set(delivery)
+                    try:
+                        projection.apply(event, journal_seq=issued - 1)
+                    finally:
+                        _source_delivery.reset(token)
+                else:
+                    projection.apply(event)
             folded = True
 
     return LiveWrite(event=event, seq=seq, appended=not journal_skipped,

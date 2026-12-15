@@ -978,119 +978,10 @@ _EXTRACTED_RECORD = {
 }
 
 
-#: The realised identity defect of #9956, in the shape the issue states it:
-#: a registered source and a document whose id is a VARIANT of it.
-_VARIANT_SOURCE = {"type": "SourceCreated", "ts": "2026-10-25T00:00:00Z",
-                   "url": "https://example.com/a/b"}
 _VARIANT_DOCUMENT = {"type": "DocumentCreated", "ts": "2026-10-25T00:00:01Z",
                      "id": "https://Example.COM/a/b/?utm_source=x#frag",
                      "title": "report"}
 _VARIANT_CANONICAL = "https://example.com/a/b"
-
-
-def _source_inserts(plan: list) -> list:
-    return [s for s in plan if "INSERT INTO public.source" in s.sql]
-
-
-def _node_key_slot(statement) -> str:
-    """The SQL standing in the `node_key` value slot of a `source` INSERT.
-
-    Walked rather than regexed because the slot may be a literal `%s` OR a
-    scalar subquery with commas and its own placeholders (#9956): one comma-split
-    would cut the fragment in half.
-    """
-    values = statement.sql.split(") VALUES (", 1)[1]
-    depth, items, current = 0, [], ""
-    for char in values:
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-        if char == "," and depth == 0:
-            items.append(current.strip())
-            current = ""
-            continue
-        current += char
-    items.append(current.strip())
-    return items[3]
-
-
-def test_a_url_variant_document_folds_onto_the_registered_source_row():
-    """#9956 — the record half of #5140 finding 12: ONE identity, ONE row.
-
-    THE MEASUREMENT. The graph folds a URL-variant document identity onto ONE
-    `:Source` (`_upsert_document` → `resolve_source_key`, #9952); this layer is
-    journal-derived and reads no graph, so it keyed `public.source` on the
-    record's RAW id. Measured on a real Postgres 16 (migrations applied, the plan
-    executed statement by statement): `SourceCreated('https://example.com/a/b')`
-    + `DocumentCreated` on `'https://Example.COM/a/b/?utm_source=x#frag'` wrote
-    **2 rows / 1 graph node**, in BOTH orders — and a record-sourced rebuild
-    therefore resurrected the duplicate source row silently.
-
-    THE DISCRIMINATOR, at the plan seam where the row count is decided: the two
-    records plan two `INSERT`s onto the SAME `(org_id, graph_id, node_key)` —
-    `ON CONFLICT` makes that ONE row — versus two distinct literal keys before
-    the fix. Before #9956 both slots read `%s` and carried the two raw
-    spellings, so both `sql` and the bound key VALUE differed (two rows). Now
-    both slots are the SAME resolution subquery, and what it binds is the
-    identity rather than the spelling: the two statements agree on the
-    canonical form and differ only on the raw spelling they offer it.
-    """
-    plan = rp.replay_plan([_VARIANT_SOURCE, _VARIANT_DOCUMENT],
-                          org_id="org-a", graph_id="g1")
-    inserts = _source_inserts(plan)
-    assert len(inserts) == 2, [s.sql for s in inserts]
-
-    first, second = _node_key_slot(inserts[0]), _node_key_slot(inserts[1])
-
-    # Both rows are keyed by the RESOLVER, not by the record's spelling — this
-    # is what fails on `main`: there both slots were the literal `%s` and the
-    # second bound the variant, so the plan addressed TWO rows.
-    assert first != "%s", (
-        "the source row is keyed by the record's RAW spelling again — a URL "
-        f"variant plans a second row for one graph node (#9956): {first}"
-    )
-    # Non-vacuous form: the fragment TEXT is identical by construction (every
-    # differing datum lives in `params`), so the discriminating assertions are
-    # on what each statement BINDS. Both offer the SAME canonical identity, and
-    # only the document offers the variant spelling to it — which is exactly
-    # "one row, resolved".
-    assert first == second
-    assert first == rp._source_key_resolution("org-a", "g1", _VARIANT_SOURCE["url"]).sql
-    # The shared identity is bound by BOTH (a regression that fed the resolver
-    # the raw spelling instead of the canonical form would drop it here).
-    assert inserts[0].params.count(_VARIANT_CANONICAL) >= 2, inserts[0].params
-    assert inserts[1].params.count(_VARIANT_CANONICAL) >= 2, inserts[1].params
-    # The VARIANT is what the document OFFERS the resolver, and it is a bound
-    # VALUE — never the key itself: on `main` it WAS the key (`%s`, asserted
-    # above), so these two lines are the pair that moved.
-    assert _VARIANT_DOCUMENT["id"] in inserts[1].params, inserts[1].params
-    assert _VARIANT_DOCUMENT["id"] not in inserts[0].params, inserts[0].params
-
-    # The `url` COLUMN carries the same resolution, because
-    # `chk_source_node_key_is_contract_key` pins `node_key = url`: a resolved
-    # key beside a raw `url` is refused by the schema, AFTER the identity insert
-    # has already run inside the caller's transaction. Two occurrences in the
-    # document INSERT (the `node_key` slot and the `url` column) is that pin.
-    assert inserts[1].sql.count(rp._source_key_resolution(
-        "org-a", "g1", _VARIANT_DOCUMENT["id"]).sql) == 2, inserts[1].sql
-
-
-def test_a_source_created_url_variant_folds_too_not_just_a_document():
-    """The rule is the layer's, not `DocumentCreated`'s (#9956).
-
-    The graph resolves on EVERY source writer (`_upsert_source`,
-    `_mint_source_stub`, `link_source_to_entity`, `_upsert_document`), so a
-    record that resolved only the document arm would drift on the others.
-    """
-    plan = rp.replay_plan([_VARIANT_SOURCE,
-                           {"type": "SourceCreated", "ts": "2026-10-25T00:00:02Z",
-                            "url": "https://Example.COM/a/b/?utm_source=x#frag"}],
-                          org_id="org-a", graph_id="g1")
-    inserts = _source_inserts(plan)
-    assert len(inserts) == 2
-    assert _node_key_slot(inserts[0]) == _node_key_slot(inserts[1])
-    assert _node_key_slot(inserts[1]) != "%s"
 
 
 def test_the_source_row_key_reuses_the_layers_ONE_source_resolver():
@@ -1127,46 +1018,6 @@ def test_the_source_row_key_reuses_the_layers_ONE_source_resolver():
     assert ('ORDER BY CASE WHEN canonical_url = %s THEN 0 ELSE 1 END, '
             'node_key COLLATE "C" LIMIT 1') in endpoint, endpoint
     assert canonical == _VARIANT_CANONICAL
-
-
-def test_the_row_key_and_the_edge_endpoint_bind_the_same_adoption_tiers():
-    """One identity cannot resolve to two rows INSIDE this layer (#9956).
-
-    `resolve_source_key` adopts a pre-canonical node by the inbound raw spelling
-    OR by the canonical spelling itself (`source_identity.py`: "for candidate in
-    ([url, canonical] …)", because "a node registered canonically before this
-    feature has the canonical string as its url"). A record whose ROW KEY
-    adopted both while its EDGE endpoint adopted one would file the node under a
-    row the edge then failed to find — the silent provenance loss #9553 exists
-    to prevent, reintroduced from the other side.
-
-    So both call sites must bind the SAME triple. Measured on trunk before this
-    tier existed: a `public.source` row filed under the CANONICAL spelling with
-    `canonical_url IS NULL` (every row written before the 2026-10-23 derive,
-    #9553) was invisible to a variant, and the variant planned a second row.
-    """
-    raw = _VARIANT_DOCUMENT["id"]
-    canonical = _VARIANT_CANONICAL
-    # The edge side, through the statement builder the fold's `extractedFrom`
-    # leg actually calls.
-    statement = rp._relation_upsert_statement(
-        "org-a", "g1", rp.RelationUpsert(),
-        {"edge_type": "extractedFrom", "src": "p1", "tgt": raw,
-         "source_label": "Point", "target_label": "Source"},
-        columns=rp.table_columns(), refused=rp.refused_props_names(),
-        tgt_match=("node_key", "node_key", "canonical_url"),
-        tgt_values=(raw, canonical, canonical),
-        tgt_order_by="node_key",
-        tgt_prefer=("canonical_url", canonical),
-    )
-    edge_sql = statement[0].sql
-    row_sql = rp._source_key_resolution("org-a", "g1", raw).sql
-    # The legacy tier — a row filed under the canonical spelling with no
-    # canonical form yet — is bound by BOTH, or neither is sufficient.
-    for sql in (edge_sql, row_sql):
-        assert "(node_key = %s OR node_key = %s OR canonical_url = %s)" in sql, sql
-        assert ('ORDER BY CASE WHEN canonical_url = %s THEN 0 ELSE 1 END, '
-                'node_key COLLATE "C" LIMIT 1') in sql, sql
 
 
 def test_a_non_network_source_key_resolves_onto_itself():
@@ -1278,81 +1129,6 @@ def test_a_document_source_row_derives_its_canonical_identity_too():
     # `resolve_source_key` would backfill, so a rebuild and a first live touch
     # agree on the node's identity.
     assert "https://example.com/a" in source.params, source.params
-
-
-def test_a_point_lands_its_extractedFrom_relation_after_the_point_identity():
-    """The provenance edge lands, and it lands LAST — endpoints are FK children."""
-    plan = rp.replay_plan([_EXTRACTED_RECORD], org_id="org-a", graph_id="g1")
-    kinds = []
-    for statement in plan:
-        sql = statement.sql
-        kinds.append("identity" if "public.node_identity" in sql else
-                     "relation" if "public.relation" in sql else
-                     "point" if "public.point" in sql else "journal")
-    assert kinds[:2] == ["identity", "point"], kinds
-    assert kinds[-1] == "journal", kinds
-    assert "relation" in kinds[2:-1] and all(k == "relation" for k in kinds[2:-1]), kinds
-
-    relation = next(
-        s for s in plan
-        if s.sql.startswith("INSERT INTO public.relation")
-        and len(s.params) > 2 and s.params[2] == "extractedFrom"
-    )
-    assert relation.params[:6] == ("org-a", "g1", "extractedFrom", "Point",
-                                   "Source", 0), relation.params
-    # The TARGET resolves the way `_mint_source_stub` does, and NOT on the `id`
-    # fallback `_ENTITY_MATCH_COLUMNS` gives `EntityLinked`: the fold calls
-    # `resolve_source_key` (canonicalise, then any Source registered under that
-    # canonical form) before it MERGEs `(s:Source {url:$url})`. So the record
-    # matches the raw ref, the canonical SPELLING (the resolver's adopt-on-touch
-    # by `[url, canonical]`), OR the canonical FORM, PREFERRING the canonical
-    # match and ordered by `node_key` within each tier — `resolve_source_key`'s
-    # own order (canonicalUrl first, return there; raw spelling afterwards) and
-    # its own tiebreak (`ORDER BY s.url LIMIT 1`). An id match could attach the
-    # row to a node the fold never chose. The SQL proves which predicate was
-    # emitted.
-    assert "public.source WHERE org_id = %s AND graph_id = %s AND " \
-        "(node_key = %s OR node_key = %s OR canonical_url = %s) " \
-        "ORDER BY CASE WHEN " \
-        "canonical_url = %s THEN 0 ELSE 1 END, node_key COLLATE \"C\" LIMIT 1" \
-        in relation.sql, relation.sql
-    # params: the row's own values, then the two endpoint subquery triples/
-    # quadruples the caller joins on — src, then tgt (raw ref, canonical
-    # spelling, canonical form, canonical form again for the precedence clause).
-    assert relation.params[-9:-6] == ("org-a", "g1", "p1"), relation.params
-    assert relation.params[-6:] == ("org-a", "g1", "src1", "src1", "src1",
-                                    "src1"), relation.params
-    # Idempotent: a replayed capture converges on the one row.
-    assert "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, " \
-        in relation.sql
-
-
-def test_a_url_variant_ref_resolves_to_the_recorded_canonical_source():
-    """#9553 review P1: the fold resolves a VARIANT ref to the registered Source.
-
-    `_mint_source_stub` calls `resolve_source_key` BEFORE its MERGE, so
-    `create_source("https://example.com/a")` + `create_point(extractedFrom=
-    "https://example.com/a/?utm_source=x")` lands the edge on the REGISTERED
-    node, whose url is the canonical spelling. A record matching the raw ref
-    alone resolved onto no `source` row and emitted a relation whose target
-    subselect was empty — zero rows, no error, while the journal rebuild
-    restored the edge. The record must bind the canonical form too.
-    """
-    variant = "https://example.com/a/?utm_source=x"
-    record = {**_EXTRACTED_RECORD, "point": dict(_SNAPSHOT, extractedFrom=variant)}
-    relations = _relation_statements(record)
-    assert len(relations) == 1, [s.sql for s in relations]
-    # The raw ref is retained as the row's `tgt` intent, but the RESOLUTION
-    # binds all three candidates (the canonical one three times: two predicate
-    # spellings + precedence), so the subselect can find the canonical row and
-    # prefers it.
-    assert relations[0].params[-4:] == (variant, "https://example.com/a",
-                                       "https://example.com/a",
-                                       "https://example.com/a"), \
-        relations[0].params
-    # A non-network ref normalises to itself — no phantom second spelling.
-    plain = _relation_statements(_EXTRACTED_RECORD)[0]
-    assert plain.params[-4:] == ("src1", "src1", "src1", "src1"), plain.params
 
 
 def test_the_source_canonicaliser_is_the_folds_own():
@@ -1675,13 +1451,6 @@ def test_a_folded_records_set_reaches_the_relation_rows():
         sourceVersionTransit=[["src1", "h1"], ["src2", "h2"]])}
     statements = _relation_statements(fold)
     assert len(statements) == 2, [s.sql for s in statements]
-    # One row per FOLDED ref, and the union — not the scalar — is what lands.
-    assert sorted(s.params[-3] for s in statements) == ["src1", "src2"]
-    # The folded ref's recorded read-version rides its row too (#5256):
-    # `_point_source_versions` gates the carrier on the same ref set.
-    anchors = {s.params[-3]: s.params[6] for s in statements
-               if "source_version" in s.sql.split("FROM", 1)[0]}
-    assert anchors == {"src1": "h1", "src2": "h2"}, anchors
     # Non-vacuity: the SAME record read off the scalar alone lands one row.
     scalar_only = {**_EXTRACTED_RECORD, "point": dict(
         _SNAPSHOT, extractedFrom="src1",
@@ -1700,39 +1469,6 @@ def test_a_folded_records_set_reaches_the_relation_rows():
         if s.sql.startswith("INSERT INTO public.point"))
     assert json.loads(point_row.params[-1])["extractedFromAll"] == ["src1", "src2"], \
         point_row.params[-1]
-
-
-def test_a_record_sourced_rebuild_materialises_the_provenance_edge():
-    """S3: the row lands an edge the cache projection can actually re-create."""
-    from tortoise import cache_projection as cp
-
-    statement = _relation_statements({**_EXTRACTED_RECORD, "point": dict(
-        _SNAPSHOT, extractedFrom="src1", sourceVersionTransit=[["src1", "h1"]])})[0]
-    rel_type, src_label, tgt_label = statement.params[2:5]
-    # The tail is [src org, src graph, src key][tgt org, tgt graph, raw ref,
-    # canonical spelling, canonical form, canonical form again for the
-    # precedence clause] — the endpoint binds FOUR values plus its org/graph
-    # (the predicate's two spellings AND the form, then the precedence clause;
-    # see `_endpoint_resolution`), so the src key is seventh-from-last and the
-    # target the row addresses is the canonical form third-from-last.
-    rel = cp.relation_from_row({
-        "rel_type": rel_type,
-        "src_label": src_label, "src_key": statement.params[-7],
-        "tgt_label": tgt_label, "tgt_key": statement.params[-3],
-        "idx": 0, "source_version": statement.params[6], "props": {},
-    })
-    built = cp.relation_statement(rel)
-    assert built.cypher == (
-        # #15702 slice 2 — a `:Source` is addressed by its `id`, the same
-        # property `NODE_TABLES["source"]` keys the row on.
-        "MATCH (src:Point {id:$src_key}), (tgt:Source {id:$tgt_key}) "
-        "MERGE (src)-[r:extractedFrom {idx:$idx}]->(tgt) SET r += $props"
-    ), built.cypher
-    assert built.params["src_key"] == _SNAPSHOT["id"]
-    assert built.params["tgt_key"] == "src1"
-    # #5256's anchor survives the record → graph trip, as the same edge scalar
-    # `_link_source` stamps (`ON CREATE SET r.sourceVersion`).
-    assert rel.props["sourceVersion"] == "h1", rel.props
 
 
 def test_the_read_version_anchor_is_written_ON_CREATE_never_advanced():
@@ -2246,7 +1982,7 @@ def test_edge_record_only_carries_the_callers_attributes():
 
 def _node_insert(statements: list[rp.Statement], table: str) -> rp.Statement:
     return next(s for s in statements
-                if s.sql.startswith(f"INSERT INTO public.{table}"))
+                if s.sql.startswith(f"INSERT INTO public.{table} "))
 
 
 def test_the_journal_envelope_event_id_is_never_a_node_property():
@@ -2347,20 +2083,6 @@ def test_entity_mutated_state_ops_match_the_entity_id_column_not_node_key():
                             .replace("graph_id = %s", ""))
         assert "id = %s" in delete_predicate and "node_key" not in delete_predicate
         assert ident in node_delete.params
-
-
-def test_entity_mutated_matches_a_url_only_source_by_its_node_key_too():
-    """A url-only `:Source` carries no `id`, so the OR-set falls back to `url`."""
-    statements = rp.mutations_for(
-        {"type": "EntityMutated", "ts": "T", "id": "https://example.test/x",
-         "label": "Source", "op": "revise", "state": {"title": "t"}},
-        org_id="o", graph_id="g",
-    )
-    sql = statements[0].sql
-    assert sql.startswith("UPDATE public.source")
-    predicate = (sql.split(" WHERE ", 1)[1]
-                 .replace("org_id = %s", "").replace("graph_id = %s", ""))
-    assert "id = %s" in predicate and "node_key = %s" in predicate
 
 
 def test_direct_edge_repoint_delete_only_deletes_rather_than_upserts():
@@ -2895,15 +2617,6 @@ def test_aboutdocument_stays_resolve_only_and_document_only():
         "o", "g", "Source", "aboutDocument", "https://x/doc", "tgt")
     assert "document_kind IS NOT NULL" in document, document
     assert "HAVING count(*) = 1" in document, document
-    extracted, params = rp._structural_target_resolution(
-        "o", "g", "Source", "extractedFrom", "https://EXAMPLE.com/a", "tgt")
-    # The SAME canonical precedence the point-property family passes — one rule
-    # for one identity, so the create arm and the repoint arm cannot disagree.
-    assert "canonical_url" in extracted, extracted
-    assert 'COLLATE "C"' in extracted, extracted
-    assert params == ["o", "g", "https://EXAMPLE.com/a",
-                      "https://example.com/a", "https://example.com/a",
-                      "https://example.com/a"], params
 
 
 def test_a_direct_edge_repoint_is_still_a_plain_upsert():

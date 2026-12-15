@@ -290,9 +290,22 @@ def _is_safe_http_uri(val: Any) -> bool:
     )
 
 
+def _is_type_pin(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
+    """Private SKOS assignments can outlive the owner in the cache.
+
+    A pin can identify a session even when no owner remains to filter.
+    Only a full native dump needs this state for restoring future edits.
+    """
+    key = props.get("key")
+    return "Meta" in labels and isinstance(key, str) and key.startswith((
+        "skos:Point:", "skos:Source:", "skos:SourceEdit:", "skos:Subject:",
+        "skos:Object:", "skos:Event:", "skos:Document:",
+    ))
+
+
 def _is_bookkeeping_node(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
     label_set = set(labels)
-    if label_set & INTERNAL_BOOKKEEPING_LABELS:
+    if label_set & INTERNAL_BOOKKEEPING_LABELS or _is_type_pin(label_set, props):
         return True
     if "Meta" in label_set and props.get("key") in _SKIP_META_KEYS:  # noqa: SIM103
         return True
@@ -336,6 +349,11 @@ def _is_episodic_node(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
         ek = props.get("eventKind") or props.get("event_kind")
         if ek in _EPISODIC_EVENT_KINDS:
             return True
+        # Both hosted feeds can carry the only remaining turn discriminator
+        # in a creation or revision payload after the owner leaves the cache.
+        payload = props.get("payload")
+        if str(props.get("type")).startswith("Point") and isinstance(payload, Mapping):
+            return _is_episodic_node(("Point",), payload)
     if "Point" in label_set:
         # ⛔ `kind` is the EXPORT-SHAPED spelling of `pointKind`: the hosted
         # snapshot builder renames it (`tortoise/hosted_api.py`,

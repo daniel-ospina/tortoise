@@ -25040,7 +25040,9 @@ _SWEEP_EVENT_DELETE_CYPHER = (
     "WITH count(s) AS present "
     "WHERE present = 0 "
     "MATCH (e:Event) WHERE e.eventId = $eid DETACH DELETE e "
-    "RETURN count(e)"
+    "WITH e, e.eventId AS eid "
+    "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DELETE pin "
+    "RETURN count(DISTINCT e)"
 )
 
 
@@ -27192,7 +27194,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                         "WITH count(s) AS present "
                         "WHERE present = 0 "
                         "MATCH (p:Point) WHERE p.id IN $ids DETACH DELETE p "
-                        "RETURN count(p)",
+                        # A nonempty sweep journals the full set below, including
+                        # record-only turns. The guard must also gate their pins.
+                        "WITH count(p) AS removed WHERE removed > 0 "
+                        "UNWIND $ids AS pid "
+                        "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + pid}) DELETE pin "
+                        "RETURN coalesce(max(removed), 0)",
                         params={"sid": session_id, "ids": point_ids},
                     )
                     # #7951: journal the sweep ONLY when the guarded delete
@@ -27261,7 +27268,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     "WITH count(s) AS present "
                     "WHERE present = 0 "
                     "MATCH (src:Source {url:$url}) DETACH DELETE src "
-                    "RETURN count(src)",
+                    "WITH src, coalesce(src.id, src.url) AS srcId "
+                    "OPTIONAL MATCH (pin:Meta {key:'skos:Source:' + srcId}) DELETE pin "
+                    "RETURN count(DISTINCT src)",
                     params={"sid": session_id, "url": f"session:{session_id}"},
                 )
                 source_removed = bool(
@@ -33254,7 +33263,8 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         #    never deletes the issue/entity it referenced).
         deleted_point_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
-            "DETACH DELETE p RETURN p.id",
+            "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + p.id}) "
+            "DETACH DELETE p, pin RETURN DISTINCT p.id",
             params={"sid": session_id},
         ).result_set
         # #7951: journal each removed Point FROM THE DELETE'S OWN RESULT
@@ -33318,16 +33328,23 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
             _named = {r[0] for r in deleted_point_rows if r and r[0]}
             _record_turn_ids = _record_session_turn_ids(session_id,
                                                         _record_tenant)
-            for _tid in _record_turn_ids or ():
-                if _tid in _named:
-                    continue
-                _named.add(_tid)
-                sdk._journal_entity_mutation("Point", _tid, "delete")
+            # A record-only turn can retain an explicit type after eviction.
+            # End it only on this hard delete, using the tenant's own turn IDs.
+            _record_only = [tid for tid in dict.fromkeys(_record_turn_ids or ())
+                            if tid not in _named]
+            if _record_only:
+                proj.g.query(
+                    "UNWIND $ids AS tid MATCH (pin:Meta {key:'skos:Point:' + tid}) DELETE pin",
+                    params={"ids": _record_only},
+                )
+                for _tid in _record_only:
+                    sdk._journal_entity_mutation("Point", _tid, "delete")
 
         # 4) the sessionCaptured provenance Event(s) by the collected ids.
         if event_ids:
             proj.g.query(
-                "MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e",
+                "UNWIND $ids AS eid OPTIONAL MATCH (e:Event {eventId:eid}) "
+                "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DETACH DELETE e, pin",
                 params={"ids": event_ids},
             )
             # #7951: journal each removed Event (fold keys on `eventId`).
@@ -33335,10 +33352,7 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
                 sdk._journal_entity_mutation("Event", _eid, "delete")
 
         # 5) the agentSession Source stub (url = session:{id}) + the Session.
-        proj.g.query(
-            "MATCH (src:Source {url:$url}) DETACH DELETE src",
-            params={"url": url},
-        )
+        proj._delete_typed_entity("Source", "url", url, delete_missing=True)
         proj.g.query(
             "MATCH (s:Session {id:$sid}) DETACH DELETE s",
             params={"sid": session_id},
@@ -40685,7 +40699,7 @@ def _filter_tortoise_export_snapshot(
     live_only: bool = False,
     exclude_episodic: bool = False,
 ) -> tuple[list[dict], list[dict], list[dict], list[dict], dict[str, int]]:
-    from tortoise.export_formats import _is_episodic_node, _is_non_live_node
+    from tortoise.export_formats import _is_episodic_node, _is_non_live_node, _is_type_pin
 
     #: One accumulator for the whole export, so the count the caller is told is the
     #: number of credential spans this response actually rewrote (see
@@ -40694,14 +40708,19 @@ def _filter_tortoise_export_snapshot(
     redaction_counts: dict[str, int] = {}
 
     def _keep_node(labels: list[str], props: dict) -> bool:
+        if (live_only or exclude_episodic) and _is_type_pin(labels, props):
+            return False
         if live_only and _is_non_live_node(props):
             return False
         return not (exclude_episodic and _is_episodic_node(labels, props))
 
-    kept_points = [
-        _redact_export_value(p, counts=redaction_counts) for p in points
-        if _keep_node(["Point"], p)
-    ]
+    kept_points = []
+    excluded_ids: set[str] = set()
+    for point in points:
+        if _keep_node(["Point"], point):
+            kept_points.append(_redact_export_value(point, counts=redaction_counts))
+        elif point.get("id"):
+            excluded_ids.add(str(point["id"]))
     kept_entities = [
         _redact_export_value(e, counts=redaction_counts) for e in entities
         if _keep_node(list(e.get("labels") or []), e)
@@ -40715,10 +40734,24 @@ def _filter_tortoise_export_snapshot(
     # `format=jsonld`/`turtle` kept the non-episodic ones — one endpoint, two
     # answers. `live_only` had the symmetric gap (no non-live test on events at all),
     # and `_keep_node` already applies both.
-    kept_events = [
-        _redact_export_value(ev, counts=redaction_counts) for ev in events
-        if _keep_node(["Event"], ev)
-    ]
+    # Revisions carry edited content and assignments without repeating the
+    # original kind. The feed may be newest first and the owner already cold.
+    if exclude_episodic:
+        for ev in events:
+            payload = ev.get("payload")
+            if (str(ev.get("type")).startswith("Point") and isinstance(payload, dict)
+                    and payload.get("id") and _is_episodic_node(["Event"], ev)):
+                excluded_ids.add(str(payload["id"]))
+    kept_events = []
+    for ev in events:
+        if not _keep_node(["Event"], ev):
+            continue
+        payload = ev.get("payload")
+        if (excluded_ids and str(ev.get("type")).startswith("Point") and isinstance(payload, dict)
+                and any(str(payload[k]) in excluded_ids for k in ("id", "new_id", "corrected_by")
+                        if payload.get(k))):
+            continue
+        kept_events.append(_redact_export_value(ev, counts=redaction_counts))
 
     kept_ids: set[str] = set()
     for p in kept_points:

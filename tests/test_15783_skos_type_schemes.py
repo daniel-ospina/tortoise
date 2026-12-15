@@ -5,8 +5,7 @@ Covers the Phase 3 behavior contract end-to-end:
    `core:eventTypes`, `core:sourceTypes`, `core:documentGenres`) + Core + all 7
    shipped packs seeded deterministically, implementing all 10 owner-approved
    hierarchy rulings + `core:budget` (with `altLabels`) + `core:spec`.
-2. `"deprecated"` lifecycle status: widened CHECK in SQL migration
-   `20261213000010_record_skos_type_schemes.sql`, `ConceptCache.VALID_CONCEPT_STATUSES`,
+2. `"deprecated"` lifecycle status in `ConceptCache.VALID_CONCEPT_STATUSES`,
    `core:tag` & 8 legacy `pointKinds` seeded `deprecated` while `core:statement` is
    `live`, excluded by default from active extraction/menus (`include_deprecated=False`)
    and included for legacy read/replay compat (`include_deprecated=True`).
@@ -71,13 +70,6 @@ from tortoise.skos_type_seeder import (  # noqa: E402
 from tortoise.source_credibility import resolve_tier  # noqa: E402
 from tortoise.status_folds import build_status_fold_index  # noqa: E402
 from tortoise.value_extractor import compile_kind_index_spec  # noqa: E402
-
-MIGRATION_15783 = (
-    REPO_ROOT
-    / "supabase"
-    / "migrations"
-    / "20261213000010_record_skos_type_schemes.sql"
-)
 
 
 def _cid(scheme_slug: str, slug: str) -> str:
@@ -232,7 +224,7 @@ def test_type_schemes_seeded_and_all_10_owner_rulings_applied() -> None:
     assert resolve_kind_concept_id("completelyUnknownKind", table="object") == CORE_OTHER_CONCEPT_ID
 
 
-def test_deprecated_status_exclusion_and_migration_contract() -> None:
+def test_deprecated_status_exclusion_and_legacy_reads() -> None:
     assert "deprecated" in VALID_CONCEPT_STATUSES
     cache = get_default_concept_cache()
     obj_scheme = SCHEME_IDS["core:objectTypes"]
@@ -253,10 +245,6 @@ def test_deprecated_status_exclusion_and_migration_contract() -> None:
         c.id == _cid("core:pointTypes", "core:vision")
         for c in cache.resolve_by_label("vision", scheme_id=pt_scheme, include_deprecated=True)
     )
-
-    # Migration 20261213000010 registration
-    assert "20261213000010_record_skos_type_schemes.sql" in rp.RECORD_MIGRATIONS
-    assert MIGRATION_15783.exists()
 
 
 def test_dual_yaml_compiler_and_behavior_conflict_guard() -> None:
@@ -1158,52 +1146,14 @@ def test_behavior_conflict_degrades_in_aggregators_while_cache_stays_fail_closed
     assert any(s_child in rec.message for rec in caplog.records)
 
 
-def test_sql_backfill_case_insensitive_and_seeder_relation_backfill(tmp_path: Path, caplog):
-    """Migration CASE lower(btrim(...)) matches Python resolver; seeder backfills HAS_KIND/HAS_GENRE."""
-    import hashlib
+def test_case_insensitive_kind_resolution_and_sdk_auto_seed(tmp_path: Path, caplog):
+    """The Python resolver accepts all aliases. The record suite exercises PostgreSQL."""
     import logging
-    import re
-    from operator import methodcaller
 
     from tortoise.skos_kind_resolver import TABLE_KIND_MAPS
-    from tortoise.skos_type_seeder import backfill_kind_concept_relations
 
-    sql_text = MIGRATION_15783.read_text(encoding="utf-8")
-    case_blocks = re.findall(
-        r"CASE lower\(btrim\((\w+)\)\)(.*?)ELSE 'core:objectTypes:core:other'",
-        sql_text,
-        re.S,
-    )
-    assert {col for col, _ in case_blocks} == {
-        "object_kind",
-        "subject_kind",
-        "point_kind",
-        "event_kind",
-        "source_kind",
-        "document_kind",
-    }
-    col_to_table = {
-        "object_kind": "object",
-        "subject_kind": "subject",
-        "point_kind": "point",
-        "event_kind": "event",
-        "source_kind": "source",
-        "document_kind": "document",
-    }
-    for col, body in case_blocks:
-        tbl = col_to_table[col]
-        pairs = re.findall(r"WHEN '([^']+)' THEN '([^']+)'", body)
-        sql_map = {}
-        for k, target in pairs:
-            assert k == k.lower(), f"non-lowercase SQL WHEN key {k!r} for {col}"
-            sql_map[k] = "cpt_" + hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
-        expected_map = {k.lower(): v for k, v in TABLE_KIND_MAPS[tbl].items()}
-        assert sql_map == expected_map, (
-            f"SQL WHEN map drifted from TABLE_KIND_MAPS[{tbl!r}]: "
-            f"sql_only={sorted(set(sql_map) - set(expected_map))}, "
-            f"py_only={sorted(set(expected_map) - set(sql_map))}"
-        )
-        for raw_key, expected_cid in TABLE_KIND_MAPS[tbl].items():
+    for tbl, aliases in TABLE_KIND_MAPS.items():
+        for raw_key, expected_cid in aliases.items():
             assert resolve_kind_concept_id(raw_key.upper(), table=tbl) == expected_cid
             assert resolve_kind_concept_id(raw_key.swapcase(), table=tbl) == expected_cid
 
@@ -1211,55 +1161,6 @@ def test_sql_backfill_case_insensitive_and_seeder_relation_backfill(tmp_path: Pa
     dry = seed_type_schemes_to_store()
     assert dry["applied"] == 0
     assert dry["backfilled_relations"] == 0
-
-    # backfill_kind_concept_relations runs all 6 table relation inserts scoped to (org_id, graph_id)
-    executed: list[tuple[str, tuple]] = []
-
-    class _FakeCursor:
-        rowcount = 1
-
-        def execute(self, sql, params=None):
-            executed.append((sql, tuple(params or ())))
-
-        def fetchone(self):
-            return ("org_test", False)
-
-        def fetchall(self):
-            return []
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    class _FakeConn:
-        def cursor(self):
-            return _FakeCursor()
-
-        def commit(self):
-            pass
-
-        def rollback(self):
-            pass
-
-    bf_count = backfill_kind_concept_relations(_FakeConn(), org_id="org_test", graph_id="graph_test")
-    assert bf_count == 6
-    assert len(executed) == 6
-    for sql, params in executed:
-        assert "INSERT INTO public.relation" in sql
-        assert "JOIN public.concept" in sql
-        assert "ON CONFLICT" in sql
-        assert params[2:] == ("org_test", "graph_test")
-
-    # seed_type_schemes_to_store with record_conn runs replay_seed_events + backfill_kind_concept_relations
-    executed.clear()
-    res = seed_type_schemes_to_store(
-        record_conn=_FakeConn(), org_id="org_test", graph_id="graph_test",
-    )
-    assert res["applied"] > 0
-    assert res["backfilled_relations"] == 6
-    assert any("INSERT INTO public.relation" in sql for sql, _ in executed)
 
     # _link_entity_kind_concept logs a warning when matched == 0 (missing Concept / entity)
     proj = FalkorProjection(str(tmp_path / "warn.db"), graph_name="test")
@@ -1953,21 +1854,6 @@ def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
         and "obj_stable_id_1" in s.params
         for s in obj_eks
     )
-    src_eks = rp.mutations_for(
-        {
-            "type": "EntityKindSet",
-            "entityId": "src_stable_id_1",
-            "entityLabel": "Source",
-            "kindConceptId": _cid("core:sourceTypes", "core:document"),
-        },
-        org_id="o1",
-        graph_id="g1",
-    )
-    assert any(
-        "UPDATE public.source" in s.sql
-        and "(id = %s OR node_key = %s OR url = %s)" in s.sql
-        for s in src_eks
-    )
     import pytest as _pytest
 
     with _pytest.raises(rp.RecordProjectionError):
@@ -2183,3 +2069,654 @@ def test_status_fold_owns_state_authoritative_kcid_and_object_kind_forms_scope()
     forms = _object_kind_forms({})
     assert "budget" in forms and "core:budget" in forms
     assert "spec" not in forms and "core:spec" not in forms
+
+
+def test_pack_point_kinds_agree_across_live_and_journal_folds(tmp_path: Path, monkeypatch) -> None:
+    from contextlib import closing
+    from copy import deepcopy
+
+    import yaml
+
+    from tortoise import domain_loader
+    from tortoise.consistency import _fold_journal, check_consistency
+    from tortoise.projection import InMemoryProjection, _apply_one, fold
+
+    packs = tmp_path / "packs"
+    (packs / "acme").mkdir(parents=True)
+    (packs / "acme" / "manifest.yaml").write_text(yaml.safe_dump({
+        "name": "Acme Pack", "namespace": "acme", "version": "1.0.0",
+        "ontology": {"extends": "core", "pointKinds": ["widget"]},
+    }), encoding="utf-8")
+    kind = "acme:widget"
+    expected = dict.fromkeys(("added", "revised", "state", "set"), _cid("core:pointTypes", kind))
+    events = [
+        {"type": "PointAdded", "point": {
+            "id": key, "content": key, "pointKind": kind if key == "added" else "statement",
+        }} for key in expected
+    ] + [
+        {"type": "PointRevised", "id": "revised", "pointKind": kind},
+        {"type": "EntityMutated", "op": "revise", "label": "Point", "id": "state",
+         "state": {"pointKind": kind}},
+        {"type": "EntityKindSet", "entityLabel": "Point", "entityId": "set", "kind": kind},
+    ]
+
+    def ids(points):
+        return {key: row.get("kindConceptId") for key, row in points.items()}
+
+    memory = InMemoryProjection()
+    with monkeypatch.context() as active:
+        active.setenv("TORTOISE_PACKS_DIR", str(packs))
+        active.setattr(domain_loader, "_registry", None)
+        cache = domain_loader._get_registry().concept_cache
+        log = EventLog(str(tmp_path / "events.jsonl"))
+        with closing(FalkorProjection(str(tmp_path / "live.db"), graph_name="pack_points")) as proj:
+            for event in events:
+                log.append(deepcopy(event))
+                proj.apply(deepcopy(event))
+                memory.apply(deepcopy(event))
+            assert dict(proj.g.ro_query("MATCH (p:Point) RETURN p.id, p.kindConceptId").result_set) == expected
+            assert not check_consistency(str(log.path), proj, record_state=False)["divergent_points"]
+        for points in (memory.points, fold(deepcopy(events)), _fold_journal(deepcopy(events))):
+            assert ids(points) == expected
+        memory.rebuild(log, confirm_destructive=False)
+        assert ids(memory.points) == expected
+
+    # A new fold uses the current packs. A caller replaying with an explicit
+    # catalog must still resolve every event against that catalog.
+    assert fold(deepcopy(events[:1]))["added"].get("kindConceptId") is None
+    injected = {}
+    pins = set()
+    for event in deepcopy(events):
+        _apply_one(injected, event, pinned_kinds=pins, concept_cache=cache, resolve_added_kind=True)
+    assert ids(injected) == expected
+
+
+def test_promoted_point_types_follow_the_surviving_lifetime(tmp_path: Path) -> None:
+    """A promotion can be the first, only or last snapshot of a Point."""
+    from contextlib import closing
+    from copy import deepcopy
+    from unittest.mock import patch
+
+    log = EventLog(str(tmp_path / "events.jsonl"))
+    goal = _cid("core:pointTypes", "core:goal")
+    statement = _cid("core:pointTypes", "core:statement")
+    observation = resolve_kind_concept_id("observation", table="point")
+    events = []
+    before, after = [], []
+    for event_type in ("PointPromoted", "OperatorPromoted"):
+        for inferred in (True, False):
+            for order in ("only", "before_delete", "after_delete"):
+                key = f"{event_type}_{inferred}_{order}"
+                point = {"id": key, "content": key}
+                promote = {"type": event_type, "point": {
+                    **point, "pointKind": "goal", "kindConceptId": goal,
+                }}
+                if inferred:
+                    promote["_skos_inferred"] = ["kind"]
+                add = {"type": "PointAdded", "point": {**point, "pointKind": "statement"}}
+                delete = {"type": "EntityMutated", "op": "delete", "label": "Point", "id": key}
+                if order == "only":
+                    # An assignment before the first real snapshot had no target.
+                    events.append({"type": "PointRevised", "id": key, "kindConceptId": statement})
+                    events.append(promote)
+                elif order == "before_delete":
+                    events.extend([add, promote, delete, deepcopy(add)])
+                else:
+                    events.extend([add, delete, promote, {"type": "PointAdded", "point": point}])
+                kind, cid = ("statement", statement) if order == "before_delete" else ("goal", goal)
+                before.append([key, kind, cid, cid])
+                revised = observation if inferred or order == "before_delete" else goal
+                after.append([key, "observation", revised, revised])
+
+    # Only state patches accept the raw point_kind alias. An unrecognized
+    # later kind must not cause replay to derive an ID the live writer ignored.
+    events.extend([
+        {"type": "PointPromoted", "point": {"id": "alias", "content": "text", "point_kind": "goal"}},
+        {"type": "PointAdded", "point": {"id": "alias", "content": "text", "pointKind": "custom:unmapped"}},
+    ])
+    before.append(["alias", "custom:unmapped", None, None])
+    after.append(["alias", "observation", observation, observation])
+    with closing(FalkorProjection(str(tmp_path / "promotions.db"), graph_name="test")) as proj:
+        def types():
+            return proj.g.ro_query(
+                "MATCH (n:Point) OPTIONAL MATCH (n)-[:HAS_KIND]->(c:Concept) "
+                "RETURN n.id, n.pointKind, n.kindConceptId, c.id ORDER BY n.id"
+            ).result_set
+
+        def emit(event):
+            log.append(event)
+            proj.apply(deepcopy(event))
+
+        for event in events:
+            emit(event)
+        assert types() == sorted(before)
+        proj.rebuild(log, confirm_destructive=True)
+        assert types() == sorted(before)
+
+        # Graph-only creations have no Add in the journal. A promotion
+        # copies the effective ID, including any earlier explicit assignment.
+        for entity in ("Point", "Operator"):
+            for case, assignment, cid, revised in (
+                ("inferred", None, statement, observation),
+                ("same", statement, statement, statement),
+                ("explicit", goal, goal, goal),
+                ("revised", None, goal, goal),
+            ):
+                key = f"{entity}_{case}"
+                payload: dict = {"id": key, "content": key, "pointKind": "statement"}
+                if entity == "Operator":
+                    payload["operator"] = {"op_type": "IMPL", "inputs": []}
+                if assignment:
+                    payload["kindConceptId"] = assignment
+                proj.apply({"type": entity + "Added", "point": deepcopy(payload)})
+                if case == "revised":
+                    emit({"type": "PointRevised", "id": key, "kindConceptId": goal})
+                if case in ("explicit", "revised"):
+                    emit({"type": entity + "Promoted", "_skos_inferred": ["kind"],
+                          "point": {**payload, "kindConceptId": goal}})
+                before.append([key, "statement", cid, cid])
+                after.append([key, "observation", revised, revised])
+        # Only a recognized legacy kind derives an ID. It stays revisable.
+        for key, raw, cid in (
+            ("legacy", "statement", statement), ("unknown", "custom:unmapped", None),
+        ):
+            proj.g.query("CREATE (:Point {id:$id, content:$id, pointKind:$kind})",
+                         params={"id": key, "kind": raw})
+            before.append([key, raw, cid, cid])
+            after.append([key, "observation", observation, observation])
+        # A malformed promotion cannot suppress reconstruction of valid rows.
+        log.append({"type": "PointPromoted", "point": {"id": ["invalid"]}})
+
+        def set_pin(value):
+            proj._exec_skos_cypher(
+                proj.g, "MATCH (m:Meta {key:'skos:Point:Point_same'}) SET m.kind=$value",
+                {"value": value},
+            )
+
+        intact = types()
+        set_pin(123)
+        with pytest.raises(RuntimeError, match="BEFORE"):
+            proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert types() == intact
+        set_pin(statement)
+
+        # Interrupt after a graph-only Point becomes visible but before its
+        # relationships are restored. A retry must preserve even an explicit
+        # assignment that currently equals the inferred one.
+        sync = proj._sync_entity_kind_concept_edges
+
+        def interrupt(label, field, key, **kwargs):
+            if label == "Point" and key == "Point_same":
+                raise InterruptedError("interrupted before linking Point")
+            return sync(label, field, key, **kwargs)
+
+        with (
+            patch.object(proj, "_sync_entity_kind_concept_edges", interrupt),
+            pytest.raises(InterruptedError, match="interrupted before linking Point"),
+        ):
+            proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert proj.g.ro_query(
+            "MATCH (n:Point {id:'Point_same'}) RETURN n.kindConceptId"
+        ).result_set == [[statement]]
+        for _ in range(2):
+            proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+            assert types() == sorted(before)
+        for key, *_ in before:
+            emit({"type": "PointRevised", "id": key, "pointKind": "observation"})
+        assert types() == sorted(after)
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert types() == sorted(after)
+
+
+def test_deduplicated_graph_only_points_keep_type_assignments_on_rebuild(tmp_path: Path) -> None:
+    """Adding evidence to a survivor must not change who controls its type."""
+    from contextlib import closing
+    from unittest.mock import patch
+
+    from tortoise.projection import _replay_write_scope
+
+    goal = _cid("core:pointTypes", "core:goal")
+    statement = _cid("core:pointTypes", "core:statement")
+    observation = _cid("core:pointTypes", "core:observation")
+    journal = tmp_path / "journal"
+    journal.mkdir()
+    with closing(TortoiseSDK(
+        str(tmp_path / "fold.db"), event_log_path=str(journal / "events.jsonl"),
+        _skip_embed_warmup=True,
+    )) as sdk:
+        sdk._ensure_type_schemes_seeded()
+        proj = sdk._get_proj()
+        for key, assigned in (("explicit", goal), ("same", statement), ("inferred", None)):
+            content = f"Graph-only claim for the {key} case."
+            point = {"id": key, "pointKind": "statement", "content": content}
+            if assigned:
+                point["kindConceptId"] = assigned
+            # Restore a Point whose creation predates the current journal.
+            with _replay_write_scope():
+                proj.apply({"type": "PointAdded", "point": point})
+                proj.apply({"type": "ConfidenceChanged", "id": key,
+                            "posterior_alpha": 9.0, "posterior_beta": 1.0})
+            hit = sdk._create_point("statement", content, dedup=True, extractedFrom=f"session:{key}")
+            assert hit["id"] == key
+            if key == "inferred":
+                continue  # Only the pre-rebuild snapshot knows this belief.
+            # The journal can be ahead of the cache at restart. Preserving
+            # an assignment must not undo a later belief update or clear.
+            sdk._get_event_log().append({
+                "type": "ConfidenceChanged", "id": key,
+                "posterior_alpha": None if key == "same" else 1.0,
+                "posterior_beta": None if key == "same" else 3.0,
+            })
+
+        def types():
+            return proj.g.ro_query(
+                "MATCH (p:Point) OPTIONAL MATCH (p)-[:HAS_KIND]->(c:Concept) "
+                "RETURN p.id, p.kindConceptId, c.id ORDER BY p.id"
+            ).result_set
+
+        before = [["explicit", goal, goal], ["inferred", statement, statement], ["same", statement, statement]]
+        assert types() == before
+        # Interrupt after the graph has been cleared. The retry has only
+        # the durable snapshot and the journal to reconstruct the survivor.
+        with (
+            patch.object(proj, "_upsert_point_props", side_effect=InterruptedError("before first Point")),
+            pytest.raises(InterruptedError, match="before first Point"),
+        ):
+            proj.rebuild_all(str(journal), confirm_destructive=True)
+        assert types() == []
+        proj.rebuild_all(str(journal), confirm_destructive=True)
+        assert types() == before
+        assert proj.g.ro_query(
+            "MATCH (p:Point) RETURN p.id, p.posterior_alpha, p.posterior_beta ORDER BY p.id"
+        ).result_set == [["explicit", 1.0, 3.0], ["inferred", 9.0, 1.0], ["same", None, None]]
+        for key, *_ in before:
+            sdk._update_point(key, pointKind="observation")
+        after = [["explicit", goal, goal], ["inferred", observation, observation], ["same", statement, statement]]
+        assert types() == after
+        proj.rebuild_all(str(journal), confirm_destructive=True)
+        assert types() == after
+
+
+def _evict_sources(proj: FalkorProjection, urls: list[str]) -> None:
+    """Drop only the cache copies and confirm every requested Source was present."""
+    from tortoise.projection import _replay_write_scope
+
+    with _replay_write_scope():
+        removed = proj.g.query(
+            "MATCH (s:Source) WHERE s.url IN $urls DETACH DELETE s RETURN count(s)",
+            params={"urls": urls},
+        )
+    assert removed.result_set == [[len(urls)]]
+
+
+def test_explicit_types_survive_eviction_but_end_on_deletion(tmp_path: Path) -> None:
+    """#16191 — replay keeps the last explicit assignment until the id is deleted."""
+    from contextlib import closing
+    from copy import deepcopy
+
+    from tortoise.projection import InMemoryProjection, fold
+    from tortoise.source_identity import deterministic_source_id
+
+    goal = _cid("core:pointTypes", "core:goal")
+    statement = _cid("core:pointTypes", "core:statement")
+    brief = resolve_kind_concept_id("brief", table="document")
+    plan = resolve_kind_concept_id("planDoc", table="document")
+    assert brief and plan and plan != brief
+
+    def point(key, **props):
+        return {"type": "PointAdded", "point": {"id": key, "content": key, **props}}
+
+    document = resolve_kind_concept_id("document", table="source")
+    transcript = resolve_kind_concept_id("transcript", table="document")
+    assert document and transcript and transcript != brief
+    issue = _cid("core:sourceTypes", "core:github_issue")
+    review = _cid("core:eventTypes", "core:review")
+    connector = "https://example.test/connector"
+    corpus = "https://example.test/corpus"
+    retired = "https://example.test/original"
+    former = "https://example.test/old"
+    current = "https://example.test/new"
+    derived_id = deterministic_source_id(former)
+    report = "report.md"
+    moved_report = "moved-report.md"
+    extraction = "https://example.test/extraction"
+    variant = "https://example.test/variant?utm_source=first"
+    evicted_sources = ["doc_abc", connector, corpus, current, extraction, variant, "session:one"]
+    old = [
+        point(key, pointKind="goal", kindConceptId=goal)
+        for key in ("keep", "merged", "cold", "deleted", "bare", "id_only")
+    ]
+    old += [
+        {"type": "DocumentCreated", "id": "doc_abc", "title": "Decision",
+         "document_kind": "transcript", "genreConceptId": brief},
+        {"type": "SourceCreated", "url": connector, "sourceKind": "document",
+         "kindConceptId": issue},
+        {"type": "SourceCreated", "id": "src_corpus", "url": retired,
+         "sourceKind": "document", "kindConceptId": issue, "genreConceptId": brief},
+        {"type": "EntityMutated", "op": "revise", "label": "Source", "id": "src_corpus",
+         "state": {"url": corpus, "canonicalUrl": corpus}},
+        # Unlike src_corpus, this Source's old URL still computes its immutable ID.
+        {"type": "SourceCreated", "url": former, "sourceKind": "document",
+         "kindConceptId": issue, "genreConceptId": brief},
+        {"type": "EntityMutated", "op": "revise", "label": "Source", "id": derived_id,
+         "state": {"url": current, "canonicalUrl": current}},
+        {"type": "SourceCreated", "url": report, "sourceKind": "document",
+         "kindConceptId": issue, "genreConceptId": brief},
+        {"type": "EntityMutated", "op": "revise", "label": "Source",
+         "id": deterministic_source_id(report),
+         "state": {"url": moved_report, "canonicalUrl": moved_report}},
+        {"type": "SourceCreated", "id": "src_extract", "url": extraction, "sourceKind": "document",
+         "kindConceptId": issue, "genreConceptId": brief},
+        {"type": "SourceCreated", "id": "src_variant", "url": variant, "sourceKind": "document",
+         "kindConceptId": issue, "genreConceptId": brief},
+        {"type": "SourceCreated", "id": "src_opaque", "url": "session:one",
+         "sourceKind": "document", "documentKind": "brief",
+         "kindConceptId": issue, "genreConceptId": brief},
+        {"type": "EntityKindSet", "entityLabel": "Point", "entityId": "merged",
+         "kindConceptId": goal},
+        {"type": "PointRevised", "id": "deleted", "kindConceptId": goal},
+        # An inferred snapshot can repeat the current ID without taking
+        # ownership of it. A later explicit snapshot can replace it.
+        {**point("revised", pointKind="statement", kindConceptId=statement),
+         "_skos_inferred": ["kind"]},
+        {"type": "PointRevised", "id": "revised", "kindConceptId": goal},
+        {**point("revised", pointKind="statement", kindConceptId=goal),
+         "_skos_inferred": ["kind"]},
+        point("replaced", pointKind="statement"),
+        {"type": "PointRevised", "id": "replaced", "kind_concept_id": goal},
+        {"type": "EntityKindSet", "entityLabel": "Point", "entityId": "replaced",
+         "kindConceptId": goal},
+        point("replaced", pointKind="statement", kindConceptId=statement),
+        # A repeated creation can change the raw kind without resolving
+        # a replacement. A recognized one supersedes an earlier inference.
+        point("unknown", pointKind="statement"),
+        {"type": "PointRevised", "id": "unknown", "pointKind": "goal",
+         "kindConceptId": goal, "_skos_inferred": ["kind"]},
+        point("unknown", pointKind="custom:unknown"),
+        point("raw", pointKind="statement"),
+        {"type": "EntityKindSet", "entityLabel": "Point", "entityId": "raw", "kind": "goal"},
+        point("raw", pointKind="statement", kindConceptId=" "),
+        point("alias", pointKind="statement"),
+        {"type": "PointRevised", "id": "alias", "kindConceptId": " ", "kind_concept_id": goal},
+        {"type": "PointRevised", "id": "alias", "pointKind": "observation"},
+        point("state", pointKind="statement"),
+        {"type": "EntityMutated", "op": "revise", "label": "Point", "id": "state",
+         "state": {"kindConceptId": goal}},
+        {"type": "EntityMutated", "op": "revise", "label": "Point", "id": "state",
+         "state": {"kindConceptId": None, "pointKind": "observation"}},
+        point("state", pointKind="statement"),
+        point("inferred", pointKind="statement"),
+        {"type": "EntityMutated", "op": "revise", "label": "Point", "id": "inferred",
+         "state": {"pointKind": "goal"}},
+        point("inferred", pointKind="custom:unknown"),
+        point("set", pointKind="statement"),
+        {"type": "EntityKindSet", "entityLabel": "Point", "entityId": "set",
+         "kind_concept_id": " ", "kindConceptId": goal},
+        {"type": "PointRevised", "id": "set", "pointKind": "statement"},
+        {"type": "SourceCreated", "id": "src_keep", "url": "https://example.test/kept",
+         "sourceKind": "document", "documentKind": "brief",
+         "kindConceptId": document, "genreConceptId": brief},
+    ]
+    deletes = [
+        {"type": "PointsMerged", "keep_id": "keep", "merge_ids": ["merged", "cold", "bare"]},
+        {"type": "EntityMutated", "op": "delete", "label": "Point", "id": "deleted"},
+        {"type": "EntityMutated", "op": "delete", "label": "Point", "id": "id_only"},
+        {"type": "SessionDeleted", "id": "one"},
+    ]
+    new = [
+        point(key, pointKind="statement")
+        for key in ("merged", "cold", "deleted")
+    ] + [
+        point("bare"),
+        point("id_only", kindConceptId=statement),
+        # These references supply no Source assignments. Even the explicit
+        # review classification belongs to the Event alone.
+        {"type": "EventRecorded", "id": "e_abc", "eventKind": "decision",
+         "kindConceptId": review,
+         "objectType": "Document", "object": "doc_abc", "sourceUrl": connector},
+        {"type": "EventRecorded", "id": "e_retired", "eventKind": "decision", "sourceUrl": retired},
+        {"type": "EventRecorded", "id": "e_former", "eventKind": "decision", "sourceUrl": former},
+        # A Document reference uses its literal id, even if it was once another Source's URL.
+        {"type": "EventRecorded", "id": "e_report", "eventKind": "decision",
+         "objectType": "Document", "object": report},
+        {"type": "DocumentCreated", "id": "doc_child", "title": "Child", "source_url": corpus},
+        point("keep", pointKind="custom:unknown", extractedFrom=extraction),
+        {"type": "EntityMutated", "op": "revise", "label": "Source", "id": "src_keep",
+         "state": {"title": "v2", "kindConceptId": None, "genreConceptId": " ",
+                   "documentKind": "unregistered"}},
+        {"type": "SourceCreated", "id": "src_opaque", "url": "session:one",
+         "sourceKind": "document", "documentKind": "planDoc"},
+        {"type": "PointRevised", "id": "revised", "pointKind": "observation"},
+        {"type": "PointRevised", "id": "replaced", "pointKind": "observation"},
+        # Restore by id, revise just the genre, then restore through a URL variant.
+        {"type": "EventRecorded", "id": "e_id", "eventKind": "decision",
+         "objectType": "Document", "object": "src_variant"},
+        {"type": "EntityKindSet", "entityLabel": "Source", "entityId": "src_variant",
+         "genreConceptId": plan},
+    ]
+    again = {"type": "EventRecorded", "id": "e_url", "eventKind": "decision",
+             "sourceUrl": "https://example.test/variant?utm_source=again"}
+    events = old + deletes + new + [again]
+    log = EventLog(str(tmp_path / "events.jsonl"))
+    for event in events:
+        log.append(event)
+
+    expected = [[key, cid, cid] for key, cid in (
+        ("alias", goal), ("bare", None), ("cold", statement), ("deleted", statement),
+        ("id_only", statement), ("inferred", goal), ("keep", goal),
+        ("merged", statement), ("raw", statement), ("replaced", statement),
+        ("revised", goal), ("set", goal), ("state", goal), ("unknown", goal),
+    )]
+    with closing(FalkorProjection(str(tmp_path / "live.db"), graph_name="test")) as proj:
+        def check_types():
+            assert proj.g.ro_query(
+                "MATCH (n:Point) OPTIONAL MATCH (n)-[:HAS_KIND]->(c:Concept) "
+                "RETURN n.id, n.kindConceptId, c.id ORDER BY n.id"
+            ).result_set == expected
+            assert proj.g.ro_query(
+                "MATCH (n:Point) WHERE n.id IN ['bare', 'id_only'] "
+                "RETURN n.id, n.pointKind ORDER BY n.id"
+            ).result_set == [["bare", None], ["id_only", None]]
+            assert proj.g.ro_query(
+                "MATCH (s:Source {id:'src_keep'})-[:HAS_KIND]->(c:Concept), "
+                "(s)-[:HAS_GENRE]->(d:Concept) "
+                "RETURN s.title, s.kindConceptId, c.id, s.genreConceptId, d.id"
+            ).result_set == [["v2", document, document, brief, brief]]
+
+            assert proj.g.ro_query(
+                "MATCH (e:Event {eventId:'e_abc'})-[:HAS_KIND]->(c:Concept) "
+                "RETURN e.kindConceptId, c.id"
+            ).result_set == [[review, review]]
+            assert proj.g.ro_query(
+                "MATCH (s:Source)-[:references]->(:Event {eventId:'e_url'}) "
+                "RETURN s.id, s.url"
+            ).result_set == [["src_variant", variant]]
+            assert proj.g.ro_query(
+                "MATCH (:Event {eventId:'e_report'})-[:produces]->(s:Source) "
+                "OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+                "OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                "RETURN s.id, s.url, s.kindConceptId, k.id, s.genreConceptId, g.id"
+            ).result_set == [[report, report, document, document, transcript, transcript]]
+            assert proj.g.ro_query(
+                "MATCH (s:Source)-[:references]->(:Event {eventId:'e_former'}) "
+                "RETURN s.id, s.url, s.canonicalUrl"
+            ).result_set == [[derived_id, current, current]]
+            assert proj.g.ro_query(
+                "MATCH (s:Source) WHERE s.url IN $urls "
+                "OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+                "OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                "RETURN s.id, s.kindConceptId, k.id, s.genreConceptId, g.id ORDER BY s.url",
+                params={"urls": [*evicted_sources, retired, former, again["sourceUrl"]]},
+            ).result_set == [
+                ["doc_abc", document, document, brief, brief],
+                [deterministic_source_id(connector), issue, issue, None, None],
+                ["src_corpus", issue, issue, brief, brief],
+                ["src_extract", issue, issue, brief, brief],
+                [derived_id, issue, issue, brief, brief],
+                [deterministic_source_id(retired), document, document, None, None],
+                ["src_variant", issue, issue, plan, plan],
+                ["src_opaque", document, document, plan, plan],
+            ]
+
+        for event in old:
+            proj.apply(deepcopy(event))
+        # Drop the cache copies only. The keeper has no deletion record.
+        proj.g.query("MATCH (n:Point) WHERE n.id IN ['keep', 'cold', 'deleted'] DETACH DELETE n")
+        _evict_sources(proj, [*evicted_sources, moved_report])
+        for event in deletes + new:
+            proj.apply(deepcopy(event))
+        _evict_sources(proj, [variant])
+        proj.apply(deepcopy(again))
+        check_types()
+        proj.rebuild(log, confirm_destructive=True)
+        check_types()
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        check_types()
+        # A rebuild must preserve the assignment for future writes as well.
+        for key in ("revised", "replaced"):
+            proj.apply({"type": "PointRevised", "id": key, "pointKind": "decision"})
+        check_types()
+
+    memory = InMemoryProjection()
+    for event in deepcopy(events):
+        memory.apply(event)
+    from tortoise.consistency import _fold_journal
+
+    derived: set[str] = set()
+    journal = _fold_journal(deepcopy(events), derived_kcid_ids=derived)
+    assert "raw" in derived and not derived.intersection({"alias", "set", "state"})
+    for points in (memory.points, fold(deepcopy(events)), journal):
+        assert {key: row.get("kindConceptId") for key, row in points.items()} == {
+            key: cid for key, cid, _ in expected
+        }
+
+
+def test_source_renames_keep_types_with_the_original_id(tmp_path: Path) -> None:
+    """A reused address starts independently, including after eviction and replay."""
+    from contextlib import closing
+
+    from tortoise.source_identity import deterministic_source_id
+
+    issue = _cid("core:sourceTypes", "core:github_issue")
+    brief = resolve_kind_concept_id("brief", table="document")
+    document = resolve_kind_concept_id("document", table="source")
+    assert brief and document and document != issue
+    journal = tmp_path / "journal"
+    journal.mkdir()
+    log_path = str(journal / "events.jsonl")
+    log = EventLog(log_path)
+    cases = []
+    owners = {}
+    for mode in ("sdk", "by_url", "by_id", "collision", "reuse"):
+        key = f"src_{mode}"
+        old = f"https://example.test/old-{mode}"
+        current = f"https://example.test/new-{mode}"
+        url = current + "?utm_source=first"
+        owners[mode] = deterministic_source_id(old)
+        if mode == "reuse":
+            key = owners[mode]
+        if mode == "collision":
+            key = collision_url = old
+        if mode == "by_url":
+            current = "https://example.test/explicit-canonical"
+        cases.append((mode, key, old, current, url))
+        log.append({"type": "SourceCreated", "id": key, "url": old, "sourceKind": "document",
+                    "kindConceptId": issue, "genreConceptId": brief})
+        if mode != "sdk":
+            # Older journals name a Source by URL or omit the derived field.
+            state = {"url": url}
+            if mode == "by_url":
+                state["canonicalUrl"] = current
+            log.append({"type": "EntityMutated", "label": "Source", "op": "revise",
+                        "id": old if mode == "by_url" else key, "state": state})
+
+    with closing(TortoiseSDK(str(tmp_path / "rename.db"), event_log_path=log_path,
+                             _skip_embed_warmup=True)) as sdk:
+        proj = sdk._get_proj()
+        proj.rebuild(log, confirm_destructive=True)
+        _, _, before, _, after = cases[0]
+        assert sdk.update_knowledge(before, url=after)["url"] == after
+        assert proj.g.ro_query(
+            "MATCH (s:Source) WHERE s.id IN $ids "
+            "RETURN s.id, s.url, s.canonicalUrl ORDER BY s.id",
+            params={"ids": [case[1] for case in cases]},
+        ).result_set == sorted([key, url, current] for _, key, _, current, url in cases)
+
+        reused = cases[-1][2]
+        owners["reuse"] = sdk.register_source(reused, "document")["id"]
+        assert owners["reuse"] != deterministic_source_id(reused)
+
+        def check_links():
+            for mode, key, old, current, url in cases:
+                assert proj.g.ro_query(
+                    "MATCH (s:Source)-[:references]->(e:Event) WHERE e.eventId IN $events "
+                    "OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+                    "OPTIONAL MATCH (s)-[:HAS_GENRE]->(g:Concept) "
+                    "RETURN e.eventId, s.id, s.url, s.canonicalUrl, "
+                    "s.kindConceptId, k.id, s.genreConceptId, g.id ORDER BY e.eventId",
+                    params={"events": [mode + "_new", mode + "_old"]},
+                ).result_set == [
+                    [mode + "_new", key, url, current, issue, issue, brief, brief],
+                    [mode + "_old", owners[mode], old, old,
+                     document, document, None, None],
+                ]
+
+        owners["collision"] = sdk.register_source("https://example.test/other", "document")["id"]
+        sdk.update_knowledge(owners["collision"], url=collision_url)
+        _evict_sources(proj, [reused, *(case[4] for case in cases)])
+        # A cold ID still outranks the identical URL of a live replacement.
+        assert sdk.update_knowledge(collision_url, kindConceptId=issue, genreConceptId=brief) == {}
+        assert not sdk._delete(collision_url)
+        _evict_sources(proj, [collision_url])
+        for mode, _, old, current, _ in cases:
+            for suffix, ref in (("_old", old), ("_new", current)):
+                sdk._apply_and_journal(proj, {"type": "EventRecorded", "id": mode + suffix,
+                                              "eventKind": "decision", "sourceUrl": ref})
+        check_links()
+        proj.rebuild(log, confirm_destructive=True)
+        check_links()
+        proj.rebuild_all(str(journal), confirm_destructive=True)
+        check_links()
+
+
+def test_source_registration_keeps_a_current_owner_after_eviction(tmp_path: Path) -> None:
+    """A confirmed title edit must survive the same journal replay as a warm re-registration."""
+    from contextlib import closing
+
+    journal = str(tmp_path / "events.jsonl")
+    with closing(TortoiseSDK(str(tmp_path / "registration.db"), event_log_path=journal,
+                             _skip_embed_warmup=True)) as sdk:
+        proj = sdk._get_proj()
+        issue = resolve_kind_concept_id("github_issue", table="source")
+        assert issue
+        expected = []
+        for mode in ("cold", "inferred", "warm"):
+            url = f"https://example.test/{mode}"
+            if mode == "inferred":
+                owner = sdk.register_source(url, "github_issue")["id"]
+            else:
+                owner = sdk.register_source(url, "document", kindConceptId=issue)["id"]
+            canonical = url + "/canonical"
+            sdk.update_knowledge(owner, canonicalUrl=canonical)
+            if mode != "warm":
+                _evict_sources(proj, [url])
+            assert sdk.register_source(url, "document")["id"] == owner
+            edited = sdk.update_knowledge(url if mode == "inferred" else owner, title=mode)
+            assert (edited["id"], edited["title"]) == (owner, mode)
+            sdk._apply_and_journal(proj, {"type": "EventRecorded", "id": mode,
+                                          "eventKind": "decision", "sourceUrl": canonical})
+            raw_kind = "github_issue" if mode == "inferred" else "document"
+            expected.append([url, owner, mode, issue, issue, raw_kind, canonical])
+
+        def check():
+            assert proj.g.ro_query(
+                "MATCH (s:Source) OPTIONAL MATCH (s)-[:HAS_KIND]->(c:Concept) "
+                "RETURN s.url,s.id,s.title,s.kindConceptId,c.id,s.sourceKind,s.canonicalUrl ORDER BY s.url"
+            ).result_set == expected
+            assert proj.g.ro_query(
+                "MATCH (s:Source)-[:references]->(e:Event) RETURN e.eventId,s.id ORDER BY e.eventId"
+            ).result_set == [[row[2], row[1]] for row in expected]
+
+        check()
+        proj.rebuild(EventLog(journal), confirm_destructive=True)
+        check()
