@@ -897,6 +897,22 @@ _CONNECTOR_SOURCE_KINDS: frozenset = frozenset({
 })
 
 
+def _ordinary_source(previous, event):
+    """Only an ordinary Source's vector describes the registration text."""
+    from tortoise.cache_projection import is_episodic_source_node
+
+    # Registration only assigns sourceKind and URL on creation. A retry
+    # by ID can name a different kind without changing either property.
+    return not ((previous or {}).get("documentKind") or event.get("documentKind")
+                or is_episodic_source_node(previous or event))
+
+
+def _registration_text(event):
+    if event.get("_preserveSearchText"):
+        return None
+    return event.get("_searchText") or event.get("title")
+
+
 def _is_real_source_url(url: str) -> bool:
     """#388 conf-60: a REAL web URL (http(s) permalink / resource) vs a
     container-level fallback key (`slack:{channel}`, `linear:{team_key}`,
@@ -2671,6 +2687,7 @@ class _EntityHandlers:
         # record alone, and `_persist_extra_props` must not also write it (the
         # #330/#3312 one-sided-property class).
         "previousContentHash",
+        "_preserveSearchText",  # replay only: the accepted title is display-only
         # #3644 (§4.6 window half): the `SourceVersioned` record's PRIOR-window
         # close. Like `previousContentHash`, it describes the TRANSITION, not
         # the node — the node holds the CURRENT version's window (open end), so
@@ -8369,7 +8386,7 @@ class _EntityHandlers:
             _log_identity_skip("Source", key or sid, "id/url (resolved MERGE key)")
             return None
         canonical = normalize_source_url(raw_key)
-        search_text = ev.get("_searchText") or ev.get("title")
+        search_text = _registration_text(ev)
         run_clause = ", s.__runId = $rid" if merge_run_id is not None else ""
         # ── #5024 P1-A: the pre-write state, captured ATOMICALLY ───────────
         # `create_source`'s record DECISION needs the state the write found,
@@ -8665,7 +8682,7 @@ class _EntityHandlers:
             # fail and be mistaken for "no node".
             "RETURN _prev_props AS previousProps, "
             "       s.kindConceptId AS kindConceptId, "
-            "       s.genreConceptId AS genreConceptId",
+            "       s.genreConceptId AS genreConceptId, s.title, s._searchText",
             params={
                 "url": key, "id": sid,
                 "cu": canonical,
@@ -8737,9 +8754,23 @@ class _EntityHandlers:
         # about by SOME writer, never a cross-product, and asking MORE can only under-strip
         # (a graph copy the record no longer serves), never lose one the record keeps.
         _extra = ev
+        _src_rows = getattr(r, "result_set", None) or ()
+        previous = _src_rows[0][0] if _src_rows else None
         if not _derived_mirror_required("document") and not _derived_mirror_required("source"):
             _extra = dict(ev)
             _extra.pop("embedding", None)
+        elif previous and _ordinary_source(previous, ev):
+            accepted = _src_rows[0][-1]
+            if search_text is not None and search_text != accepted:
+                # The hash gate rejected this text and its companion vector.
+                _extra = dict(ev)
+                _extra.pop("embedding", None)
+            elif previous.get("embedding") is not None and previous.get("_searchText") != accepted:
+                # This fold writes caller vectors as extras after the MERGE.
+                # Its atomic pre-image tells us whether that copy is stale.
+                clear_stale_embedding(
+                    self.g, "(s:Source {id:$id})", "s", {"id": sid, "text": accepted},
+                    ev.get("embedding"), moved="s._searchText = $text")
         _persisted = self._persist_extra_props(
             "MATCH (n:Source {id: $id})", {"id": sid},
             _extra, self._SOURCE_HANDLED, allow_keys=_allow,
@@ -8757,7 +8788,6 @@ class _EntityHandlers:
                 "key to _SOURCE_EXTRA_PROPS if it is genuine metadata.",
                 len(_denied), key, sorted(_denied),
             )
-        _src_rows = getattr(r, "result_set", None) or ()
         _eff_kcid = _src_rows[0][1] if _src_rows and len(_src_rows[0]) > 1 else _src_kcid
         _eff_gcid = _src_rows[0][2] if _src_rows and len(_src_rows[0]) > 2 else _src_gcid
         self._sync_entity_kind_concept_edges(

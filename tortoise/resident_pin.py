@@ -76,7 +76,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .cache_evictor import EVICTION_MAX_NODES_ENV, Candidate
@@ -517,14 +517,20 @@ def _declaration(graph: Any) -> tuple[str, str, list[str]] | str:
     try:
         rows = _rows(
             graph,
-            "MATCH (n:Meta {key:$key}) RETURN n.label, n.key_prop, n.keys",
+            "MATCH (n:Meta {key:$key}) WITH n LIMIT 2 WITH collect(n) AS pins "
+            "RETURN [p IN pins | [p.label, p.key_prop, p.keys]]",
             {"key": PINS_META_KEY},
         )
     except Exception as exc:  # unreadable store
         return f"unreadable:{type(exc).__name__}: {exc}"
-    if not rows:
+    if len(rows) != 1 or not rows[0] or not isinstance(rows[0][0], list):
+        return "unreadable:missing pin declaration result"
+    pins = rows[0][0]
+    if not pins:
         return ("Point", "id", [])
-    row = rows[0]
+    if len(pins) != 1:
+        return "unreadable:ambiguous pin declaration"
+    row = pins[0]
     label = row[0] if len(row) > 0 else None
     key_prop = row[1] if len(row) > 1 else None
     raw_keys = row[2] if len(row) > 2 else None
@@ -592,70 +598,11 @@ def read(graph: Any, *, budget: PinBudget | None = None) -> PinReading:
         return PinReading(label=label, key_prop=key_prop, readable=False,
                           source=f"config:{exc}", budget=budget)
     asked = sorted(keys)[: limit + 1]
-    truncated = len(keys) > limit
-    try:
-        rows = _rows(
-            graph,
-            # ⛔ THE NEIGHBOUR IS LABEL-SCOPED, and that is a correctness fix rather
-            # than tidiness: `(n)--(m)` collects the key of a neighbour in ANY label, so
-            # a `:Point` whose neighbour is an `:Object` carrying a same-named property
-            # was counted into the closure AND gated by that key — an inflated footprint
-            # (false budget refusals) over nodes this control cannot protect anyway.
-            # Verified on falkordb: `--(m:Point)` returns 1 neighbour where `--(m)`
-            # returns 2 on the same graph. Cost of the narrow reading, stated so it is
-            # not read as an oversight: DEGREE is same-population degree, which is the
-            # footprint this control actually claims.
-            f"UNWIND $keys AS k "
-            f"MATCH (n:{label} {{{key_prop}: k}}) "
-            f"OPTIONAL MATCH (n)--(m:{label}) "
-            f"RETURN k, collect(DISTINCT id(m)), collect(DISTINCT m.{key_prop})",
-            {"keys": asked},
-        )
-    except Exception as exc:
-        return PinReading(label=label, key_prop=key_prop, readable=False,
-                          source=f"unreadable:{type(exc).__name__}: {exc}",
-                          budget=budget)
-
-    held: set[str] = set()
-    neighbours: set[str] = set()
-    degrees: dict[str, int] = {}
-    seen: set[str] = set()
-    for row in rows:
-        key = row[0]
-        if not isinstance(key, str):
-            continue
-        seen.add(key)
-        held.add(key)
-        nbr_ids = row[1] if len(row) > 1 and row[1] is not None else []
-        nbr_keys = row[2] if len(row) > 2 and row[2] is not None else []
-        # ⛔ MAX, not last-wins: `key_prop` is not a uniqueness guarantee at the engine
-        # level (the record's key is unique; a hand-written node need not be), and a
-        # duplicate key value split across two nodes under-reported its degree — which is
-        # the one number the ceiling reads, in the direction that lets a hub through.
-        degrees[key] = max(degrees.get(key, 0),
-                           len({i for i in nbr_ids if i is not None}))
-        for neighbour in nbr_keys:
-            # A neighbour with no key in this key space (another label, or a node whose
-            # key property is unset) cannot be gated by key. It is NOT counted into the
-            # closure: counting a node nothing can protect would inflate the footprint
-            # and make the budget lie in the safe-looking direction.
-            if isinstance(neighbour, str) and neighbour:
-                neighbours.add(neighbour)
-
-    missing = frozenset(k for k in asked if k not in seen)
-    closure = frozenset(held | (neighbours - held))
-    return PinReading(
-        label=label,
-        key_prop=key_prop,
-        keys=frozenset(asked),
-        closure=closure,
-        degrees=degrees,
-        missing=missing,
-        readable=True,
-        truncated=truncated or len(asked) > limit,
-        source=f"meta:{PINS_META_KEY}",
-        budget=budget,
-    )
+    reading = _closure_for(graph, asked, label=label, key_prop=key_prop, budget=budget)
+    if not reading.readable:
+        return reading
+    return replace(reading, keys=frozenset(asked), truncated=len(keys) > limit,
+                   source=f"meta:{PINS_META_KEY}")
 
 
 def _write(graph: Any, *, label: str, key_prop: str, keys: Sequence[str]) -> None:
@@ -868,9 +815,15 @@ def _closure_for(
             f"UNWIND $keys AS k "
             f"MATCH (n:{label} {{{key_prop}: k}}) "
             f"OPTIONAL MATCH (n)--(m:{label}) "
-            f"RETURN k, collect(DISTINCT id(m)), collect(DISTINCT m.{key_prop})",
+            f"WITH k, collect(DISTINCT id(m)) AS ids, collect(DISTINCT m.{key_prop}) AS neighbours "
+            "RETURN collect([k, ids, neighbours])",
             {"keys": list(keys)},
         )
+        # A capped result must never impersonate absent pins. The bounded
+        # closure comes back in one row, even when no declared key exists.
+        if len(rows) != 1 or not rows[0] or not isinstance(rows[0][0], list):
+            raise ValueError("missing pin closure result")
+        rows = rows[0][0]
     except Exception as exc:
         return PinReading(label=label, key_prop=key_prop, readable=False,
                           source=f"unreadable:{type(exc).__name__}: {exc}",
