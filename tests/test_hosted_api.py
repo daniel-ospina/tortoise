@@ -15945,22 +15945,65 @@ class TestHostedErrorBoundary16026:
             assert leak not in wrapped["error"], (leak, wrapped)
         assert re.search(r"err_[0-9a-zA-Z]+", wrapped["error"]), wrapped
 
-    def test_docs_index_job_fails_closed_on_a_wrapped_staging_fault(
-            self, monkeypatch):
-        """The docs walk's own wrapper — `GitHubFetchError("docs staging failed
-        for …")` — is the shape that carries a server-side fault (threat 2)."""
+    def test_docs_index_job_payload_never_echoes_a_foreign_exception(
+            self, monkeypatch, caplog):
+        """#15568: every docs-job failure arm publishes a ref, not the exception.
+
+        The three arms that can carry a foreign exception's own text: the walk's
+        `docs staging failed for …` wrapper (per-repo `errors`), the corpus-ingest
+        `except Exception`, and the outer catch-all. Each is forced with a fault
+        carrying a `host:port`, an absolute path, an `s3://` key and a credential —
+        the polled job body must carry NONE of them plus a quotable `err_…`, while
+        the operator's log keeps the text under that same ref (indicator 2).
+        """
         from tortoise.indexer.github_indexer import GitHubFetchError
 
+        leak = ("s3://secret-bucket", "db.internal:5432", "/var/lib",
+                "hunter2", "RuntimeError")
+        fault = ("s3://secret-bucket/key db.internal:5432 /var/lib/tortoise "
+                 "hunter2")
+
+        # ── the walk's own wrapper: per-repo error, the walk continues ───────
         job = self._run_docs_job(monkeypatch, walk_error=GitHubFetchError(
-            "docs staging failed for acme/api: TORTOISE_INGEST_BASE_DIR points "
-            "at /var/lib/tortoise/ingest which is not writable"))
+            f"docs staging failed for acme/api: {fault}"))
+        assert job["status"] == "completed", job
+        blob = json.dumps(job)
+        for marker in (*leak, "docs staging failed for"):
+            assert marker not in blob, (marker, job)
+        assert any(re.search(r"err_[0-9a-zA-Z]+", e)
+                   for e in job["errors"]), job
+
+        # ── corpus ingest: OUR words + a ref, not the extractor's text ───────
+        class _Sdk:
+            def index_sources_from_directory(self, *a, **k):
+                raise RuntimeError(fault)
+
+        job = self._run_docs_job(monkeypatch, sdk=_Sdk())
+        assert job["status"] == "completed", job
+        blob = json.dumps(job)
+        for marker in leak:
+            assert marker not in blob, (marker, job)
+        assert any(e.startswith("corpus ingest (err_")
+                   for e in job["errors"]), job
+
+        # ── the outer catch-all: terminal failure, ref-carrying sentence ─────
+        job = self._run_docs_job(monkeypatch,
+                                 resolve_error=RuntimeError(fault))
         assert job["status"] == "failed", job
         blob = json.dumps(job)
-        for leak in ("TORTOISE_INGEST_BASE_DIR", "/var/lib", "staging failed"):
-            assert leak not in blob, (leak, job)
-        # Per-repo errors ride the same body — the walk's error was recorded
-        # there (the docs walk continues past a bad repo), so check both places.
-        assert re.search(r"err_[0-9a-zA-Z]+", blob), job
+        for marker in leak:
+            assert marker not in blob, (marker, job)
+        ref = job["error"].split("(")[1].split(")")[0]
+        _assert_hosted_ref(ref)
+        # Indicator 2: the raw text is in the operator's log beside that ref.
+        assert any(ref in rec.getMessage() and "s3://secret-bucket" in rec.getMessage()
+                   for rec in caplog.records), [r.getMessage() for r in caplog.records]
+
+        # ── control: a customer-actionable GitHubFetchError stays readable ───
+        job = self._run_docs_job(monkeypatch, resolve_error=GitHubFetchError(
+            "GitHub org/user 'acme' not found or no access"))
+        assert job["status"] == "failed", job
+        assert "no access" in job["error"], job
 
     def test_every_capture_catch_all_arm_fails_closed_with_a_ref(
             self, client, monkeypatch):
@@ -16163,30 +16206,36 @@ class TestHostedErrorBoundary16026:
             _ha_mod._INDEX_JOBS.pop(job_id, None)
             _ha_mod._INDEX_JOB_OWNERS.pop(job_id, None)
 
-    def _run_docs_job(self, monkeypatch, *, walk_error):
-        def _docs_cls(token):
-            class _Docs:
-                def __init__(self):
-                    self.token = token
+    def _run_docs_job(self, monkeypatch, *, walk_error=None,
+                      resolve_error=None, sdk=None):
+        class _Docs:
+            def __init__(self, token=None):
+                self.token = token
 
-                @staticmethod
-                def org_root(org_id):
-                    return f"/tmp/{org_id}"
+            @staticmethod
+            def org_root(org_id):
+                return f"/tmp/{org_id}"
 
-                async def resolve_repos(self, org, allow_user_fallback=False):
-                    return ["acme/api"]
+            async def resolve_repos(self, org, allow_user_fallback=False):
+                if resolve_error is not None:
+                    raise resolve_error
+                return ["acme/api"]
 
-                async def walk_repo(self, org_id, repo, branch="main"):
+            async def walk_repo(self, org_id, repo, branch="main"):
+                if walk_error is not None:
                     raise walk_error
-
-            return _Docs()
+                return {"blobs_fetched": 0, "skipped_binary": 0,
+                        "skipped_oversized": 0}
 
         self._common_job_patches(monkeypatch)
+        if sdk is not None:
+            monkeypatch.setattr(_ha_mod, "_org_sdk_from_name",
+                                lambda org_id, name: sdk)
         monkeypatch.setattr(_ha_mod, "_cleanup_legacy_docs_corpus",
                             lambda *a, **k: None)
         monkeypatch.setenv("TORTOISE_INGEST_BASE_DIR", "/tmp/ingest-16026")
         import tortoise.indexer.github_docs as gd
-        monkeypatch.setattr(gd, "GitHubDocsIndexer", _docs_cls)
+        monkeypatch.setattr(gd, "GitHubDocsIndexer", _Docs)
 
         job_id, _is_new = _ha_mod._start_index_job(
             TEST_ORG_ID, kind="docs")
