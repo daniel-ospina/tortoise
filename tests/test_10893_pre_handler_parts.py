@@ -1108,6 +1108,17 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
 
     tc, org, key, ha, ms = authenticated_mcp
     identity_sentinel = org["id"]
+    # #16154: the first in-process encode can spend the optional dependency's
+    # import longer than the short transport limit below. Prepare one distinct
+    # synthetic input through that real path BEFORE the timed calls, require a
+    # vector, and retire the temporary collector on every exit; the preparation
+    # is not one of the measured requests.
+    try:
+        prepared = es.encode_query("mcp encoder preparation 16154")
+        assert prepared is not None, (
+            "the deterministic encoder returned no preparation vector")
+    finally:
+        es.install_backing(None)
     monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
     seen: list = []
     monkeypatch.setattr(
