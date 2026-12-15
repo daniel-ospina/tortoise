@@ -2318,8 +2318,9 @@ surfaces:
   # `tortoise/metering.py` + `tortoise/supabase_control.py` (both `api`
   # SOURCE_PATTERNS, and a named-surface match REPLACES the `core` fallback), so
   # a metering-only PR reaches the file only through here.
-  # Without this line `test_integrity_covers_all_test_files` fails (every
-  # tests/**/test_*.py must be classified — the scope-v5 drift trap).
+  # Without this line the file is derived into `core` at read time (#2876),
+  # where an `api`-only change would never select it (named-surface match
+  # replaces the `core` fallback).
   - test_4242_metering_period_end_refresh.py
   # #4488: embedding-encode measurement. Dual/triple-registered with `core` and
   # `eval`: the hook lives in tortoise/embeddings.py (an `eval`-owned module) and
@@ -2332,9 +2333,9 @@ surfaces:
   # tortoise/metering.py + tortoise/supabase_control.py and the /v1/team render
   # in tortoise/hosted_api.py — all `api` patterns — so `api` is the surface
   # that must run it when any of those moves; `core` covers the search_engine
-  # leg hooks and the migration-text contract. Without this line
-  # `test_integrity_covers_all_test_files` fails (every tests/**/test_*.py must
-  # be classified — the scope-v5 drift trap).
+  # leg hooks and the migration-text contract. Without this line the file is
+  # derived into `core` at read time (#2876), where an `api`-only change would
+  # never select it.
   - test_retrieval_metering.py
   # #12764: per-org Postgres bytes MEASURED from what we write. THREE of its four
   # subjects ARE `api` patterns — `tortoise/postgres_bytes.py` (the meter + audit
@@ -3034,9 +3035,8 @@ surfaces:
   # `api` because the step (`_reconcile_metering_periods`) and both call sites
   # live in `tortoise/hosted_api.py`, which SELECTS `api` — a named-surface match
   # REPLACES the `core` fallback (#2938), so a core-only registration would never
-  # run on an api-only PR. Without this line
-  # `test_integrity_covers_all_test_files` fails (every tests/**/test_*.py must
-  # be classified — the scope-v5 drift trap).
+  # run on an api-only PR. Without this line the file is derived into `core`
+  # at read time (#2876), where an `api`-only change would never select it.
   - test_4241_metering_period_reconciliation.py
   # #1890: the terminal-state invite-ghost sweep's live caller. Registered with
   # `api` because the step (`_sweep_invite_ghosts`) and both call sites
@@ -8135,8 +8135,7 @@ surfaces:
   # ONLY failure: 1 failed, 5160 passed); and the slow leg below, because
   # `tests/test_ci_selection.py` makes the same assertion and is a gating-slow file
   # (`slow_files`, not `carve_out`, not on-demand) — job `test-slow (c)` 133859918151, the
-  # shard that carries it, reds SIX of its tests from this one cause:
-  # `test_integrity_covers_all_test_files`,
+  # shard that carries it, reds several of its tests from this one cause:
   # `test_gh_read_cache_guard_is_REGISTERED_so_the_required_gate_can_see_it` and
   # `test_the_blank_session_id_guard_keeps_its_core_arm_too` assert the integrity result
   # carrying this filename; `test_the_lane_is_a_classification_for_integrity_too` asserts the
@@ -10075,8 +10074,8 @@ surfaces:
   - test_query_suggestions.py
   # #4299: the launchd schedule installer's guard (install-reaper-schedule.sh).
   # Registered here because it guards the same subsystem as test_reaper.py;
-  # without this line `test_integrity_covers_all_test_files` fails — every
-  # tests/**/test_*.py must be classified (the scope-v5 drift trap).
+  # without this line the file is derived into `core` at read time (#2876)
+  # instead of this lane.
   - test_install_reaper_schedule.py
   # #14559: the SCHEDULE for `tools/reap_empty_test_graphs.py` — a job that
   # DELETES graphs on the production instance. Registered `core` beside its
@@ -13180,9 +13179,8 @@ surfaces:
   # record (closed `_covers`, its shared-instant consequence, and the OPEN
   # closed-vs-half-open decision). Registered under `sdk` because `tortoise/sdk.py`
   # — a SHARED_MODULE that already forces the full matrix — carries the code half,
-  # and the doc half is `docs/ONTOLOGY.md`; without a registration
-  # test_integrity_covers_all_test_files reds (docker-lane; URI-less it needs
-  # TORTOISE_TEST_CARVE_OUT=1).
+  # and the doc half is `docs/ONTOLOGY.md`; without a registration the file
+  # falls into the derived `core` row rather than `sdk` (#2876).
   - test_7818_boundary_ambiguity_contract.py
   - test_log.py
   - test_5917_torn_tail_seal.py   # #5917: a torn tail is sealed by the next append + read byte-safely (the record after a tear used to be lost)

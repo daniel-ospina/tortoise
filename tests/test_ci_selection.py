@@ -3975,31 +3975,6 @@ def test_existing_test_files_are_derived_at_read_time(monkeypatch, tmp_path):
         cs.leg_coverage_issues(eff_carve)
 
 
-def test_integrity_rglob_registered_subdir_clean(monkeypatch, tmp_path):
-    # registering the subdir file (relative-path key) clears the flag
-    import tools.ci_selection as cs
-    (tmp_path / "test_top.py").write_text("")
-    (tmp_path / "bench").mkdir()
-    (tmp_path / "bench" / "test_bench_x.py").write_text("")
-    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
-    manifest = load_manifest()
-    manifest["surfaces"]["core"].append("test_top.py")
-    manifest["surfaces"]["eval"].append("bench/test_bench_x.py")
-    assert cs.integrity(manifest) == []
-
-
-def test_integrity_rglob_skips_e2e(monkeypatch, tmp_path):
-    # tests/e2e/ (4 direct + 13 hosted) is deliberately NOT registered —
-    # covered by welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES
-    import tools.ci_selection as cs
-    (tmp_path / "e2e").mkdir()
-    (tmp_path / "e2e" / "test_browser.py").write_text("")
-    (tmp_path / "e2e" / "hosted").mkdir()
-    (tmp_path / "e2e" / "hosted" / "test_01_signup.py").write_text("")
-    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
-    assert cs.integrity(load_manifest()) == []
-
-
 def test_classify_relative_path_and_basename_backcompat():
     m = load_manifest()
     # relative-path form (subdir files, #1349)
