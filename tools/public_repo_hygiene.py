@@ -467,14 +467,18 @@ def _key_has_non_merge_tag(line: str, handles: dict[str, str]) -> bool:
 
 
 def _tag_uri(token: str, handles: dict[str, str]) -> str | None:
-    """The URI a tag token names, resolved through the `%TAG` handles, or None."""
+    """The URI a tag token names, resolved through the `%TAG` handles, or None.
+
+    A DECLARED handle wins over the built-in `!!` prefix: `%TAG !! tag:yaml.org,2002:merg`
+    remaps the secondary handle, and ignoring it left `!!e x: *b` unresolved (#15936
+    review)."""
     if token.startswith("!<") and token.endswith(">"):
         return token[2:-1]
-    if token.startswith("!!"):
-        return "tag:yaml.org,2002:" + token[2:]
     handle = _HANDLE_TAG.match(token)
     if handle and handle.group(1) in handles:
         return handles[handle.group(1)] + handle.group(2)
+    if token.startswith("!!"):
+        return "tag:yaml.org,2002:" + token[2:]
     return None
 
 
@@ -921,16 +925,9 @@ def _tag_is_merge(token: str, handles: dict[str, str]) -> bool:
     """Is this node-property token the YAML merge tag (`!!merge`, `!<…:merge>`, `%TAG` handle)?"""
     if not token.startswith("!"):
         return False
-    if token.startswith("!<") and token.endswith(">"):
-        return _unquote_tag(token[2:-1]) == _YAML_MERGE_TAG
-    if token.startswith("!!"):
-        return _unquote_tag("tag:yaml.org,2002:" + token[2:]) == _YAML_MERGE_TAG
-    handle = _HANDLE_TAG.match(token)
-    if handle and handle.group(1) in handles:
-        uri = handles[handle.group(1)] + handle.group(2)
-        return _unquote_tag(uri) == _YAML_MERGE_TAG
+    uri = _tag_uri(token, handles)
     # An UNDECLARED local tag (`!merge`) is not `tag:yaml.org,2002:merge`.
-    return False
+    return uri is not None and _unquote_tag(uri) == _YAML_MERGE_TAG
 
 
 def _flow_top_entries(text: str) -> list[str]:
@@ -1117,37 +1114,85 @@ def _aliases_in_flow_merge_value(value: str, handles: dict[str, str]) -> list[st
     return []
 
 
-def _flow_merge_aliases(
+def _flow_merge_groups(
     flow: Sequence[str], handles: dict[str, str] | None = None
-) -> list[list[str]]:
-    """Alias groups, one per `<<:` (or merge-tagged) entry in a flow mapping.
+) -> list[tuple[list[str], list[str]]]:
+    """`(aliases, literals)` groups, one per `<<:` (or merge-tagged) entry in a flow mapping.
 
     The flow scanner cannot see a merge key, so an anchored flow mapping
     (`b: &b {<<: *c}`) merged its payload in silence and published (#15936 review). The
     groups stay SEPARATE so a later `<<:` entry overrides an earlier one (duplicate-key
     last-wins) while entries inside one sequence keep earlier-wins."""
     tag_handles = handles or {}
-    groups: list[list[str]] = []
+    groups: list[tuple[list[str], list[str]]] = []
     for entry in _flow_top_entries("\n".join(flow)):
         stripped = entry.strip()
         if stripped.startswith("{"):
             # A mapping nested in a merged node's flow SEQUENCE (`b: &b [{<<: *c}]`):
             # YAML merges every mapping node in the sequence, so recurse into it (#15936
             # review).
-            groups.extend(_flow_merge_aliases([stripped], tag_handles))
+            groups.extend(_flow_merge_groups([stripped], tag_handles))
             continue
         if stripped.startswith("["):
             for item in _flow_top_entries(stripped):
                 item_stripped = item.strip()
                 if item_stripped.startswith(("{", "[")):
-                    groups.extend(_flow_merge_aliases([item_stripped], tag_handles))
+                    groups.extend(_flow_merge_groups([item_stripped], tag_handles))
             continue
         value = _flow_entry_merge_value(entry, tag_handles)
         if value is not None:
-            # Keep an EMPTY group for a merge key whose value yielded no resolvable alias —
-            # callers fail closed instead of dropping the merge (#15936 review).
-            groups.append(_aliases_in_flow_merge_value(value, tag_handles))
+            aliases = _aliases_in_flow_merge_value(value, tag_handles)
+            node = re.sub(r"^(?:[!&]\S*\s+)*", "", value.strip()).strip()
+            literals = [node] if node.startswith(("{", "[")) else []
+            # An EMPTY group (no alias and no literal mapping) is kept so callers fail closed
+            # instead of dropping the merge; a literal mapping is REDUCED instead of refused
+            # (`{<<: {tags: x}}`) (#15936 review).
+            groups.append((aliases, literals))
     return groups
+
+
+def _apply_flow_merge_groups(
+    fields: Frontmatter,
+    flow: Sequence[str],
+    block: Sequence[str],
+    depth: int,
+    memo: dict[object, Frontmatter],
+    root: Sequence[str] | None,
+    flow_start: int,
+    root_before: int | None,
+    tag_handles: dict[str, str] | None,
+) -> None:
+    """Apply every merge entry a flow collection carries (alias items and literal maps)."""
+    for aliases_group, literals_group in _flow_merge_groups(flow, tag_handles):
+        if not aliases_group and not literals_group:
+            fields.unreadable_flow = True
+            continue
+        for merge_alias in reversed(aliases_group):
+            _merge_alias_into(
+                fields,
+                block,
+                merge_alias,
+                depth,
+                memo,
+                root,
+                flow_start,
+                root_before,
+                tag_handles,
+            )
+        for literal in literals_group:
+            _apply_merged_fields(
+                fields,
+                _cached_frontmatter(
+                    f"---\n{literal}\n---\n", depth + 1, memo, root, root_before, tag_handles
+                ),
+            )
+
+
+def _flow_merge_aliases(
+    flow: Sequence[str], handles: dict[str, str] | None = None
+) -> list[list[str]]:
+    """Alias groups only (the alias-extraction half of :func:`_flow_merge_groups`)."""
+    return [aliases for aliases, _ in _flow_merge_groups(flow, handles)]
 
 
 def _block_is_alias(lines: Sequence[str], index: int) -> bool:
@@ -1361,6 +1406,53 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
     return masked
 
 
+def _anchor_node(
+    block: Sequence[str],
+    index: int,
+    line_indent: int,
+    rest: str,
+    *,
+    own_line: bool,
+) -> tuple[str, object]:
+    """The node written with an anchor: ("scalar", text), ("block", lines), or
+    ("block_scalar", header) when this reader cannot reduce it.
+
+    A multi-line flow collection is gathered into one text so it can be reduced instead of
+    refused; an anchor on its OWN line owns the same-indent node lines below it as well as
+    an indentless sequence (#15936 review)."""
+    rest = rest.strip()
+    if rest and not rest.startswith("#"):
+        if _is_block_scalar(rest):
+            return ("block_scalar", rest)
+        if rest[:1] in "{[":
+            depth, fquote, fescaped = _flow_depth(rest)
+            if depth > 0:
+                flow_text = [rest]
+                for look in block[index + 1 :]:
+                    flow_text.append(look)
+                    delta, fquote, fescaped = _flow_depth(look, fquote, fescaped)
+                    depth += delta
+                    if depth <= 0:
+                        break
+                if depth <= 0:
+                    return ("scalar", "\n".join(flow_text))
+                return ("block_scalar", rest)
+        return ("scalar", rest)
+    nested: list[str] = []
+    for look in block[index + 1 :]:
+        if not look.strip() or look.lstrip().startswith("#"):
+            nested.append(look)
+            continue
+        look_indent = len(look) - len(look.lstrip())
+        # An INDENTLESS block sequence (`base: &b` then `- confidential: true` at the key's
+        # own column) is this anchor's node, not the next key.
+        same_indent_ok = own_line or bool(re.match(r"-(?:\s|$)", look.lstrip()))
+        if look_indent < line_indent or (look_indent == line_indent and not same_indent_ok):
+            break
+        nested.append(look)
+    return ("block", nested) if nested else ("block_scalar", "")
+
+
 def _anchor_definition(
     block: Sequence[str], name: str, before: int | None = None
 ) -> tuple[str, object] | None:
@@ -1394,77 +1486,28 @@ def _anchor_definition(
             skip_indent = None
         if stripped.startswith("#"):
             continue
+        # An anchor at the START of a line is a node property, not a mapping key — even
+        # when the node it names is a flow collection with a colon (`&b {tags: [docs]}`)
+        # or the node sits on the following lines (`base:` then `  &b`) (#15936 review).
+        if stripped.startswith("&") or _node_property_only(line):
+            own = _ANCHOR_TOKEN.match(stripped)
+            if own is None:
+                own = next(
+                    (m for tok in stripped.split() if (m := _ANCHOR_TOKEN.match(tok)) is not None),
+                    None,
+                )
+            if own and own.group(1) == name:
+                found = _anchor_node(block, index, line_indent, own.group(2) or "", own_line=True)
+            if own is not None or stripped.startswith("&"):
+                continue
         split = _split_mapping_line(line)
         if split is None:
-            # An anchor on its OWN line (`base:` then `  &b` then the node) defines the
-            # anchor for the node below it — a form the key-line scan missed (#15936
-            # review).
-            if _node_property_only(line):
-                own = _ANCHOR_TOKEN.match(stripped)
-                if own and own.group(1) == name:
-                    nested = []
-                    for look in block[index + 1 :]:
-                        if not look.strip() or look.lstrip().startswith("#"):
-                            nested.append(look)
-                            continue
-                        look_indent = len(look) - len(look.lstrip())
-                        indentless_item = look_indent == line_indent and bool(
-                            re.match(r"-(?:\s|$)", look.lstrip())
-                        )
-                        if look_indent < line_indent or (
-                            look_indent == line_indent and not indentless_item
-                        ):
-                            break
-                        nested.append(look)
-                    found = ("block", nested) if nested else ("block_scalar", "")
             continue
         _, value = split
         is_block_header = _block_scalar_header(value)
         match = _ANCHOR_TOKEN.match(value.strip())
         if match and match.group(1) == name:
-            rest = (match.group(2) or "").strip()
-            if rest and not rest.startswith("#"):
-                # An anchored block scalar or unterminated flow collection is not reducible;
-                # callers fail closed on it. A flow collection that CLOSES on later lines is
-                # gathered into one text and resolved from it (#15936 review).
-                if _is_block_scalar(rest):
-                    found = ("block_scalar", rest)
-                elif rest[:1] in "{[":
-                    depth, fquote, fescaped = _flow_depth(rest)
-                    if depth > 0:
-                        flow_text = [rest]
-                        for look in block[index + 1 :]:
-                            flow_text.append(look)
-                            delta, fquote, fescaped = _flow_depth(look, fquote, fescaped)
-                            depth += delta
-                            if depth <= 0:
-                                break
-                        found = (
-                            ("scalar", "\n".join(flow_text))
-                            if depth <= 0
-                            else ("block_scalar", rest)
-                        )
-                    else:
-                        found = ("scalar", rest)
-                else:
-                    found = ("scalar", rest)
-            else:
-                indent = line_indent
-                nested: list[str] = []
-                for look in block[index + 1 :]:
-                    if not look.strip() or look.lstrip().startswith("#"):
-                        nested.append(look)
-                        continue
-                    look_indent = len(look) - len(look.lstrip())
-                    # An INDENTLESS block sequence (`base: &b` then `- confidential: true`
-                    # at the key's own column) is this anchor's node, not the next key.
-                    indentless_item = look_indent == indent and bool(
-                        re.match(r"-(?:\s|$)", look.lstrip())
-                    )
-                    if look_indent < indent or (look_indent == indent and not indentless_item):
-                        break
-                    nested.append(look)
-                found = ("block", nested)
+            found = _anchor_node(block, index, line_indent, match.group(2) or "", own_line=False)
             if is_block_header:
                 skip_indent = line_indent
             continue
@@ -1531,6 +1574,43 @@ def _cached_frontmatter(
     return result
 
 
+def _apply_flow_sequence_merge(
+    fields: Frontmatter,
+    inline: str,
+    block: Sequence[str],
+    depth: int,
+    memo: dict[object, Frontmatter],
+    root: Sequence[str] | None,
+    before: int | None,
+    root_cut: int | None,
+    tag_handles: dict[str, str] | None,
+) -> None:
+    """Merge a flow SEQUENCE node: every alias item and inline mapping item, earlier wins."""
+    for item in reversed(_flow_top_entries(inline)):
+        item = item.strip()
+        if re.match(r"^\*[^\s:]+$", item):
+            _merge_alias_into(
+                fields,
+                block,
+                item[1:].strip(),
+                depth + 1,
+                memo,
+                root,
+                before,
+                root_cut,
+                tag_handles,
+            )
+        elif item.startswith("{"):
+            _apply_merged_fields(
+                fields,
+                _cached_frontmatter(
+                    f"---\n{item}\n---\n", depth + 1, memo, root, root_cut, tag_handles
+                ),
+            )
+        elif item:
+            fields.unreadable_flow = True
+
+
 def _merge_alias_into(
     fields: Frontmatter,
     block: Sequence[str],
@@ -1558,34 +1638,9 @@ def _merge_alias_into(
                 # A flow SEQUENCE is a merge value too (`b: &b [*c]`): resolve every alias
                 # item (earlier wins) and reduce any inline mapping it names; an item this
                 # reader cannot classify fails closed (#15936 review).
-                for item in reversed(_flow_top_entries(inline)):
-                    item = item.strip()
-                    if re.match(r"^\*[^\s:]+$", item):
-                        _merge_alias_into(
-                            fields,
-                            block,
-                            item[1:].strip(),
-                            depth + 1,
-                            memo,
-                            root,
-                            before,
-                            root_cut,
-                            tag_handles,
-                        )
-                    elif item.startswith("{"):
-                        _apply_merged_fields(
-                            fields,
-                            _cached_frontmatter(
-                                f"---\n{item}\n---\n",
-                                depth + 1,
-                                memo,
-                                root,
-                                root_cut,
-                                tag_handles,
-                            ),
-                        )
-                    elif item:
-                        fields.unreadable_flow = True
+                _apply_flow_sequence_merge(
+                    fields, inline, block, depth, memo, root, before, root_cut, tag_handles
+                )
                 return
             _apply_merged_fields(
                 fields,
@@ -1605,6 +1660,24 @@ def _merge_alias_into(
     if not lines:
         # An anchor whose node this parser cannot see is an UNKNOWN, not "nothing merged".
         fields.unreadable_flow = True
+        return
+    first_line = next(
+        (ln.strip() for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), ""
+    )
+    if first_line.startswith("["):
+        # A flow SEQUENCE node written on the following lines (`b: &b` then `[*c]`) is a
+        # merge sequence as much as an inline one (#15936 review).
+        _apply_flow_sequence_merge(
+            fields,
+            "\n".join(lines),
+            block,
+            depth,
+            memo,
+            root,
+            before,
+            root_cut,
+            tag_handles,
+        )
         return
     groups = _merge_block_groups(lines)
     if groups is None:
@@ -1806,6 +1879,14 @@ def _apply_merge_groups(
     tag_handles: dict[str, str] | None,
 ) -> None:
     """Merge a block merge-value that is a sequence of items or a nested mapping."""
+    first_line = next(
+        (ln.strip() for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), ""
+    )
+    if first_line.startswith("["):
+        _apply_flow_sequence_merge(
+            fields, "\n".join(lines), block, depth, memo, root, before, root_cut, tag_handles
+        )
+        return
     groups = _merge_block_groups(lines)
     if groups is None:
         _apply_merged_fields(
@@ -2019,24 +2100,9 @@ def frontmatter(
             if flow_depth <= 0:
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
-                # One group per merge key: later merge keys override earlier ones, while
-                # sequence entries inside one key keep earlier-wins (applied in reverse).
-                for aliases_group in _flow_merge_aliases(flow, tag_handles):
-                    if not aliases_group:
-                        fields.unreadable_flow = True
-                        continue
-                    for merge_alias in reversed(aliases_group):
-                        _merge_alias_into(
-                            fields,
-                            block,
-                            merge_alias,
-                            _depth,
-                            _memo,
-                            root,
-                            flow_start,
-                            root_before,
-                            tag_handles,
-                        )
+                _apply_flow_merge_groups(
+                    fields, flow, block, _depth, _memo, root, flow_start, root_before, tag_handles
+                )
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
         if not line.strip() or line[:1] in {" ", "\t", "#", "-"}:
@@ -2054,24 +2120,9 @@ def frontmatter(
             if flow_depth <= 0:
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
-                # One group per merge key: later merge keys override earlier ones, while
-                # sequence entries inside one key keep earlier-wins (applied in reverse).
-                for aliases_group in _flow_merge_aliases(flow, tag_handles):
-                    if not aliases_group:
-                        fields.unreadable_flow = True
-                        continue
-                    for merge_alias in reversed(aliases_group):
-                        _merge_alias_into(
-                            fields,
-                            block,
-                            merge_alias,
-                            _depth,
-                            _memo,
-                            root,
-                            flow_start,
-                            root_before,
-                            tag_handles,
-                        )
+                _apply_flow_merge_groups(
+                    fields, flow, block, _depth, _memo, root, flow_start, root_before, tag_handles
+                )
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
         if line[:1] == "?":

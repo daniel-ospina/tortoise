@@ -1031,6 +1031,29 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/merge-indented-block-sequence.md",
             "---\n<<:\n  - confidential: true\n---\n",
         ),
+        # A flow-sequence merge node written on the FOLLOWING lines is merged as well.
+        _write(
+            repo,
+            "docs/notes/merge-indented-flow-sequence.md",
+            "---\nc: &c\n  confidential: true\n<<:\n  [*c]\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-anchor-nextline-flow-sequence.md",
+            "---\nc: &c\n  confidential: true\nb: &b\n  [*c]\n<<: *b\n---\n",
+        ),
+        # A `%TAG !!` override remaps the secondary handle, so `!!e` is the merge tag.
+        _write(
+            repo,
+            "docs/notes/tag-override-merge.md",
+            "%TAG !! tag:yaml.org,2002:merg\n---\nbase: &b\n  confidential: true\n!!e x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/tag-override-merge-flow.md",
+            "%TAG !! tag:yaml.org,2002:merg\n---\nc: &c\n  confidential: true\n"
+            "b: &b {!!e x: *c}\n<<: *b\n---\n",
+        ),
         _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
         _write(
             repo,
@@ -1212,6 +1235,23 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/tag-str-merge-looking-key.md",
             "---\nbase: &b\n  tags: [docs]\n!!str <<: x\n---\n",
+        ),
+        # A flow merge whose value is a LITERAL mapping is honest, and an anchor on its
+        # own line before a mapping (or a flow node on the next line) resolves.
+        _write(
+            repo,
+            "docs/notes/flow-merge-literal-mapping-honest.md",
+            "---\n{<<: {tags: x}}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-own-line-mapping-honest.md",
+            "---\nbase:\n  &b\n  tags: [docs]\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-flow-on-next-line-honest.md",
+            "---\nbase:\n  &b {tags: [docs]}\n<<: *b\n---\n",
         ),
     ]
 
