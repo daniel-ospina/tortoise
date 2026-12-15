@@ -417,7 +417,14 @@ _DOC_MARKER = re.compile(r"^(?:---|\.\.\.)[ \t]*$")
 #: The YAML merge tag — a key carrying it is a merge key whatever its literal name
 #: (`!!merge x: *b`, `!<tag:yaml.org,2002:merge> x: *b`, or a `%TAG` handle) (#15936 review).
 _YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
-_TAG_DIRECTIVE = re.compile(r"^%TAG\s+(!\S*!)\s+(\S+)")
+#: Handles: the primary `!`, the secondary `!!`, or a named `!x!`.
+_TAG_DIRECTIVE = re.compile(r"^%TAG\s+(!(?:[^!\s]*!)?)\s+(\S+)")
+_HANDLE_TAG = re.compile(r"^(!(?:[^!]*!)?)(.*)$")
+
+
+def _unquote_tag(uri: str) -> str:
+    """Decode YAML tag URI `%XX` escapes (`!<…:merg%65>` is the merge tag)."""
+    return re.sub(r"%([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), uri)
 
 
 def _merge_tagged_key(line: str, handles: dict[str, str]) -> bool:
@@ -434,10 +441,10 @@ def _merge_tagged_key(line: str, handles: dict[str, str]) -> bool:
         elif token.startswith("!!"):
             uri = "tag:yaml.org,2002:" + token[2:]
         else:
-            handle = re.match(r"^(![^!]*!)(.*)$", token)
+            handle = _HANDLE_TAG.match(token)
             if handle and handle.group(1) in handles:
                 uri = handles[handle.group(1)] + handle.group(2)
-        if uri == _YAML_MERGE_TAG:
+        if uri is not None and _unquote_tag(uri) == _YAML_MERGE_TAG:
             return True
     return False
 
@@ -564,7 +571,9 @@ _NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
 #: `{? "x}": 1}` opens its span in each of them.
 _FLOW_SCALAR_START = re.compile(r"(?:^|[{,\[]|:)\s*(?:(?:[?&!]\S*)\s*)*$")
 #: Characters after which PyYAML treats `#` as a flow comment at a token boundary
-#: (opening/closing delimiters and a closed quote) — not only after whitespace.
+#: (opening/closing delimiters and an explicit-key `?`) — not only after whitespace.
+#: A CLOSED quoted scalar is handled by the quote state, so a quote character in a
+#: plain scalar (`{a"#b, ...}`) is NOT a comment boundary.
 _FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?")
 
 
@@ -589,39 +598,56 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
     cleared at the line boundary."""
     depth = 0
     previous = ""
+    closed_quote = False
     for index, char in enumerate(line):
         if escaped:
             escaped = False
+            closed_quote = False
             if not char.isspace():
                 previous = char
             continue
         if quote:
-            if char == "\\" and quote == '"':
+            if quote == '"' and char == "\\":
+                escaped = True
+            elif quote == "'" and char == "'" and index + 1 < len(line) and line[index + 1] == "'":
+                # YAML single-quoted `''` is a literal quote, not a terminator.
                 escaped = True
             elif char == quote:
                 quote = ""
-        elif char in {'"', "'"} and _FLOW_SCALAR_START.search(line[:index]):
+                closed_quote = True
+            if not char.isspace():
+                previous = char
+            continue
+        if char in {'"', "'"} and _FLOW_SCALAR_START.search(line[:index]):
             # A quote opens a span only where a SCALAR can start, as in
             # `_flow_names_guard_key`: an apostrophe in plain prose (`{note: it's fine}`)
             # otherwise opened one that never closed, the braces after it stopped counting,
             # and the collection read as UNTERMINATED — refused over text it does not read
             # (#15929 review). Node properties (`?`, `&a`, `!!str`) keep scalar position.
             quote = char
-        elif char == "#" and (
+            closed_quote = False
+            previous = char
+            continue
+        if char == "#" and (
             previous == ""
             or previous in _FLOW_COMMENT_PRECEDERS
+            or closed_quote
             or (index > 0 and line[index - 1] in " \t")
         ):
             # A comment runs to end of line — YAML also allows one immediately after a
-            # flow collection delimiter (`{# …`, `[# …`) or an explicit-key `?` (`?#`),
-            # where there is no whitespace.
+            # flow collection delimiter (`{# …`, `[# …`), an explicit-key `?` (`?#`), or
+            # a CLOSED quoted scalar (`{"x": "y"# …}`), where there is no whitespace.
             # `previous` holds the last NON-space char, so the whitespace-before-comment
             # test has to read the raw line (`{a: 1 # }` is a comment, not a close).
             break
-        elif char in "{[":
+        if char in "{[":
             depth += 1
+            closed_quote = False
         elif char in "}]":
             depth -= 1
+            closed_quote = False
+        elif not char.isspace():
+            closed_quote = False
         if not char.isspace():
             previous = char
     return depth, quote, False
@@ -650,6 +676,9 @@ def _quoted_span_end(text: str, start: int) -> int:
     while index < len(text):
         char = text[index]
         if quote == '"' and char == "\\":
+            index += 2
+            continue
+        if quote == "'" and char == "'" and index + 1 < len(text) and text[index + 1] == "'":
             index += 2
             continue
         if char == quote:
@@ -683,6 +712,7 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     # (#15929 review, both directions).
     visible: list[str] = []
     index = 0
+    last_quote_end = -1
     while index < len(text):
         char = text[index]
         if char in {'"', "'"}:
@@ -717,10 +747,14 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
             key = _unescape(re.sub(r"\\\r?\n[ \t]*", "", body))
             is_guard_key = bool(re.match(r"\s*:", rest)) and _key_name(key) in GUARD_KEYS
             visible.append(key if is_guard_key else '""')
+            last_quote_end = end
             index = end + 1
             continue
         if char == "#" and (
-            index == 0 or text[index - 1].isspace() or text[index - 1] in _FLOW_COMMENT_PRECEDERS
+            index == 0
+            or text[index - 1].isspace()
+            or text[index - 1] in _FLOW_COMMENT_PRECEDERS
+            or index == last_quote_end + 1
         ):
             newline = text.find("\n", index)
             index = len(text) if newline < 0 else newline
@@ -748,12 +782,13 @@ def _tag_is_merge(token: str, handles: dict[str, str]) -> bool:
     if not token.startswith("!"):
         return False
     if token.startswith("!<") and token.endswith(">"):
-        return token[2:-1] == _YAML_MERGE_TAG
+        return _unquote_tag(token[2:-1]) == _YAML_MERGE_TAG
     if token.startswith("!!"):
-        return "tag:yaml.org,2002:" + token[2:] == _YAML_MERGE_TAG
-    handle = re.match(r"^(![^!]*!)(.*)$", token)
+        return _unquote_tag("tag:yaml.org,2002:" + token[2:]) == _YAML_MERGE_TAG
+    handle = _HANDLE_TAG.match(token)
     if handle and handle.group(1) in handles:
-        return handles[handle.group(1)] + handle.group(2) == _YAML_MERGE_TAG
+        uri = handles[handle.group(1)] + handle.group(2)
+        return _unquote_tag(uri) == _YAML_MERGE_TAG
     return handle is not None and handle.group(2) == "merge"
 
 
@@ -914,21 +949,33 @@ def _split_mapping_line(line: str) -> tuple[str, str] | None:
                 quote = ""
             continue
         if char in {'"', "'"}:
-            quote = char
+            # A quote opens a KEY span only where the key can start (column 0 after
+            # optional node properties) — an apostrophe inside a plain key (`it's: |`) is
+            # plain text, not a span that never closes (#15936 review).
+            prefix = line[:index]
+            if (
+                not prefix.strip()
+                or re.fullmatch(r"(?:[!&]\S*|[-?])\s+", prefix)
+                or re.fullmatch(r"\s*(?:(?:[!&]\S*|[-?])\s+)+", prefix)
+            ):
+                quote = char
+                continue
             continue
         if char == ":" and (index + 1 == len(line) or line[index + 1] in " \t"):
             return line[:index], line[index + 1 :]
     return None
 
 
-def _anchor_definition(block: Sequence[str], name: str) -> tuple[str, object] | None:
-    """The node `&name` MOST RECENTLY anchors here: ("scalar", text), ("block", lines),
-    or ("block_scalar", header).
+def _anchor_definition(
+    block: Sequence[str], name: str, before: int | None = None
+) -> tuple[str, object] | None:
+    """The node `&name` MOST RECENTLY anchors at or before `before`: ("scalar", text),
+    ("block", lines), or ("block_scalar", header).
 
     Only value-position anchors (`key: &name …`) are collected — that is where a mapping
     an alias or merge key consumes is written. A YAML alias resolves to the most recent
-    node carrying its anchor, so a later duplicate replaces an earlier one. Returns None
-    when no anchor matches.
+    node PRECEDING it carrying that anchor, so `before` bounds the scan (a later duplicate
+    cannot resolve an earlier alias). Returns None when no anchor matches.
 
     ⛔ A BLOCK SCALAR's content is text, not YAML: a `fake: &a public` line INSIDE a
     `notes: |` scalar is not an anchor definition and must not shadow the real one, and an
@@ -937,6 +984,8 @@ def _anchor_definition(block: Sequence[str], name: str) -> tuple[str, object] | 
     found: tuple[str, object] | None = None
     skip_indent: int | None = None
     for index, line in enumerate(block):
+        if before is not None and index >= before:
+            break
         stripped = line.strip()
         if not stripped:
             continue
@@ -981,7 +1030,8 @@ def _anchor_definition(block: Sequence[str], name: str) -> tuple[str, object] | 
         if is_block_header:
             # Its content (indented deeper) is scalar text — no anchors live in it.
             skip_indent = line_indent
-        # Keep scanning so a later duplicate anchor replaces an earlier one (last wins).
+        # Keep scanning so a later duplicate anchor replaces an earlier one before the
+        # alias/merge position (most recent definition before use).
     return found
 
 
@@ -1030,9 +1080,10 @@ def _merge_alias_into(
     depth: int,
     memo: dict[str, Frontmatter],
     root: Sequence[str] | None = None,
+    before: int | None = None,
 ) -> None:
     """Resolve `<<: *alias` against the anchor's node; unknown targets fail closed."""
-    found = _anchor_definition(block, alias)
+    found = _anchor_definition(block, alias, before)
     if found is None and root is not None and root is not block:
         found = _anchor_definition(root, alias)
     if found is None:
@@ -1067,7 +1118,7 @@ def _merge_alias_into(
         _scalar(ln.strip()) for ln in lines if re.match(r"^\*[^\s:]+(?:\s*#.*)?$", ln.strip())
     ]
     for item in aliased:
-        _merge_alias_into(fields, block, item[1:].strip(), depth + 1, memo, root)
+        _merge_alias_into(fields, block, item[1:].strip(), depth + 1, memo, root, before)
     lines = [ln for ln in lines if not re.match(r"^\*[^\s:]+(?:\s*#.*)?$", ln.strip())]
     if not lines:
         return
@@ -1127,7 +1178,7 @@ def _merge_value_into(
     node_value = re.sub(r"^(?:[!&]\S*\s+)*", "", stripped).strip()
     # The RAW value decides an alias: a quoted `"*b"` is a plain string, not one.
     if node_value.startswith("*"):
-        _merge_alias_into(fields, block, _scalar(node_value)[1:].strip(), depth, memo, root)
+        _merge_alias_into(fields, block, _scalar(node_value)[1:].strip(), depth, memo, root, index)
         return
     if node_value.startswith(("[", "{")):
         if node_value.startswith("["):
@@ -1136,7 +1187,7 @@ def _merge_value_into(
             # later one (yaml.org/type/merge.html), while `_apply_merged_fields` lets the
             # last call win — so the aliases are applied in reverse (#15936 review).
             for alias in reversed(list(aliases)):
-                _merge_alias_into(fields, block, alias, depth, memo, root)
+                _merge_alias_into(fields, block, alias, depth, memo, root, index)
         # A merge sequence may mix aliases with inline mappings (`[*a, {confidential:
         # true}]`); YAML merges EVERY mapping node, so the flow scan must also reduce
         # the non-alias entries instead of returning after the aliases (#15936 review).
@@ -1258,6 +1309,7 @@ def frontmatter(
     flow_depth = 0
     flow_quote = ""
     flow_escaped = False
+    flow_start = 0
     for index, line in enumerate(block):
         if flow_depth > 0:
             flow.append(line)
@@ -1267,7 +1319,7 @@ def frontmatter(
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
                 for merge_alias in _flow_merge_aliases(flow, tag_handles):
-                    _merge_alias_into(fields, block, merge_alias, _depth, _memo, root)
+                    _merge_alias_into(fields, block, merge_alias, _depth, _memo, root, flow_start)
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
         if not line.strip() or line[:1] in {" ", "\t", "#", "-"}:
@@ -1281,11 +1333,12 @@ def frontmatter(
         if _NODE_PREFIX.sub("", line)[:1] in {"{", "["}:
             flow_depth, flow_quote, flow_escaped = _flow_depth(line)
             flow = [line]
+            flow_start = index
             if flow_depth <= 0:
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
                 for merge_alias in _flow_merge_aliases(flow, tag_handles):
-                    _merge_alias_into(fields, block, merge_alias, _depth, _memo, root)
+                    _merge_alias_into(fields, block, merge_alias, _depth, _memo, root, flow_start)
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
         if line[:1] == "?":
@@ -1311,7 +1364,7 @@ def frontmatter(
         # its anchor holds. Resolve a scalar anchor; an unresolvable/non-scalar alias key is
         # an UNKNOWN (it could be any guard key) and takes the fail-closed arm (#15936).
         if key_token.startswith("*"):
-            resolved = _anchor_definition(block, key_token[1:].strip())
+            resolved = _anchor_definition(block, key_token[1:].strip(), index)
             if resolved is None and root is not block:
                 resolved = _anchor_definition(root, key_token[1:].strip())
             if resolved is None or resolved[0] != "scalar":

@@ -695,6 +695,23 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/anchor-colon-key-scalar.md",
             '---\nz: &a confidential\n"k: v": |\n  fake: &a public\n*a: true\n---\n',
         ),
+        # An apostrophe inside a PLAIN block key is not a quote span.
+        _write(
+            repo,
+            "docs/notes/anchor-apostrophe-key-scalar.md",
+            "---\nx: &a confidential\nit's: |\n  fake: &a public\n*a: true\n---\n",
+        ),
+        # An alias/merge resolves to the most recent anchor BEFORE it, not a later one.
+        _write(
+            repo,
+            "docs/notes/anchor-alias-before-later-duplicate.md",
+            "---\nx: &a confidential\n*a: true\ny: &a public\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-before-later-duplicate.md",
+            "---\nbase: &b\n  confidential: true\n<<: *b\nother: &b\n  tags: [docs]\n---\n",
+        ),
         # A merge sequence item that is a bare alias (`- *c`) still merges.
         _write(
             repo,
@@ -719,14 +736,30 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
         ),
         _write(
             repo,
+            "docs/notes/merge-tag-primary-handle.md",
+            "%TAG ! tag:yaml.org,2002:\n---\nbase: &b\n  confidential: true\n!merge x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-uri-escaped.md",
+            "---\nbase: &b\n  confidential: true\n!<tag:yaml.org,2002:merg%65> x: *b\n---\n",
+        ),
+        _write(
+            repo,
             "docs/notes/tag-uri-key.md",
             "---\n!<tag:yaml.org,2002:str> confidential: true\n---\n",
         ),
-        # A quote character inside a PLAIN flow scalar is not a comment boundary.
+        # A quote character directly after a CLOSED quoted scalar is a comment boundary.
         _write(
             repo,
-            "docs/notes/flow-quote-in-plain-scalar.md",
-            '---\n{a"#b, confidential: true\n}\n---\n',
+            "docs/notes/flow-quote-after-closed-quote.md",
+            '---\n{"x": "y"# }\n, confidential: true}\n---\n',
+        ),
+        # Single-quoted flow scalars double `''` is a literal quote, not a terminator.
+        _write(
+            repo,
+            "docs/notes/flow-single-quote-doubled.md",
+            "---\n{note: 'it''s}'\n, confidential: true}\n---\n",
         ),
         # A merge key inside an anchored FLOW mapping (`&b {<<: *c}`) still merges.
         _write(
