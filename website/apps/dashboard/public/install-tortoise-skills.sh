@@ -230,6 +230,10 @@ private_dir_ok() {
 }
 # ── Ownership / active-copy checks (before mkdir or curl) ─────────────────
 own_fail() { echo "  ✗ $1" >&2; echo "      remedy: $2" >&2; exit 1; }
+# Closed-stderr guard: a `>&2` write with fd 2 closed (`2>&-`) fails and, under
+# `set -e`, aborts the run BEFORE rollback/marker/pending cleanup. Delivery-time
+# diagnostics go through this so a closed fd 2 degrades to silence, not an abort.
+emit_err() { printf '%s\n' "$*" >&2 2>/dev/null || true; }
 check_path_links() {
   local _path="$1" _base _rest _acc _comp _par
   case "$_path" in
@@ -245,6 +249,32 @@ check_path_links() {
     _acc="$_acc/$_comp"
     [ -L "$_acc" ] && own_fail "linked path component: $_acc" "replace the link with a real directory (do not install through a link)"
     [ -e "$_acc" ] && [ ! -d "$_acc" ] && own_fail "path component is not a directory: $_acc" "fix the path or remove the file"
+  done
+  return 0
+}
+# Return-based path-link walk for delivery-time re-checks: the same component
+# checks as `check_path_links`, but it RETURNS 1 instead of exiting — a
+# delivery-time exit would strand a half-updated set without running
+# `delivery_fail`/`recover_conflict`.
+check_path_links_rc() {
+  local _path="$1" _base _rest _acc _comp _par
+  case "$_path" in
+    "$HOME"/*) _base="$HOME"; _rest="${_path#"$HOME"/}" ;;
+    /*) _base=""; _rest="$_path" ;;
+    *) _base="$PWD"; _rest="$_path" ;;
+  esac
+  if [ -z "$_base" ]; then
+    [ -L "$_path" ] && return 1
+    _par="$(dirname "$_path")"; [ -L "$_par" ] && return 1
+    return 0
+  fi
+  _acc="$_base"
+  while [ -n "$_rest" ]; do
+    _rest="${_rest#/}"; _comp="${_rest%%/*}"; [ -n "$_comp" ] || break
+    if [ "$_rest" = "$_comp" ]; then _rest=""; else _rest="${_rest#*/}"; fi
+    _acc="$_acc/$_comp"
+    [ -L "$_acc" ] && return 1
+    [ -e "$_acc" ] && [ ! -d "$_acc" ] && return 1
   done
   return 0
 }
@@ -271,7 +301,8 @@ phys_dir() {
 }
 check_competing_root() {
   if { [ -e "$1" ] || [ -L "$1" ]; } && root_has_any "$1" \
-     && [ "$(phys_dir "$1")" != "$(phys_dir "$DEST")" ]; then
+     && [ "$(phys_dir "$1")" != "$(phys_dir "$DEST")" ] \
+     && { [ -z "$LEGACY_DEST" ] || [ "$(phys_dir "$1")" != "$(phys_dir "$LEGACY_DEST")" ]; }; then
     own_fail "competing Tortoise skills copy at $1 (this install targets $DEST)" \
       "keep one active copy — remove or reconcile $1 before installing"
   fi
@@ -282,7 +313,7 @@ check_competing_root() {
 # therefore yield to a recoverable pending update: the recovery restores the
 # receipt, after which ownership is re-read. (#16312)
 pending_recovery_marker() {
-  [ -f "$DEST/.tortoise-skills.pending" ] || return 1
+  [ -f "$DEST/.tortoise-skills.pending" ] && [ ! -L "$DEST/.tortoise-skills.pending" ] || return 1
   [ "$(field_of "$DEST/.tortoise-skills.pending" state)" = "pending" ] || return 1
 }
 LEGACY_DEST=""
@@ -370,10 +401,16 @@ declaration_of() { # file -> sorted tools; rc 0 found, 1 none, 2 ambiguous/malfo
     NR == 1 { if ($0 !~ /^---[ \t]*$/) badfm = 1; next }
     !closed && !badfm {
       if ($0 ~ /^---[ \t]*$/) { closed = 1; next }
-      if ($0 ~ /^allowed-tools:/) { cnt++; val = $0; sub(/^allowed-tools:/, "", val) }
+      # #16312: an indented continuation under `allowed-tools:` is a multiline
+      # declaration this parser does not read; reject it (exit 2) rather than
+      # silently dropping the continuation tokens.
+      if ($0 ~ /^[ \t]/) { if (in_allowed) multiline = 1; next }
+      in_allowed = 0
+      if ($0 ~ /^allowed-tools:/) { cnt++; val = $0; sub(/^allowed-tools:/, "", val); in_allowed = 1 }
     }
     END {
       if (badfm || !closed) exit 2
+      if (multiline) exit 2
       if (cnt == 0) exit 1
       if (cnt > 1) exit 2
       allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_,./: -"
@@ -433,6 +470,7 @@ merge_skill_file() {
       return ""
     }
     FNR == 1 { f++ }
+    { sub(/\r$/, "", $0) }
     { if (f == 1) p[++pn] = $0; else e[++en] = $0 }
     END {
       printf "" > rpt
@@ -542,7 +580,8 @@ new_token() {
 kv_set() { # file key value (meta only; private dir)
   local _f _k _v _t
   _f="$1"; _k="$2"; _v="$3"
-  _t="${_f}.tmp.$$"
+  _t="$(mktemp "${_f}.tmp.XXXXXX" 2>/dev/null || true)"
+  [ -n "$_t" ] || return 1
   # Build the replacement into a temp file and rename it into place only when
   # every step succeeds. A failing `awk` used to be swallowed by the trailing
   # `printf`, truncating `meta` to the single new key and dropping the rest.
@@ -589,8 +628,8 @@ ensure_recovery_dirs() {
   return 0
 }
 write_marker() { # file id state
-  printf 'id=%s\nhost=%s\npid=%s\nstate=%s\n' "$2" "$HOST_NAME" "$$" "$3" > "$1"
-  chmod 600 "$1" 2>/dev/null || true
+  printf 'id=%s\nhost=%s\npid=%s\nstate=%s\n' "$2" "$HOST_NAME" "$$" "$3" > "$1" || return 1
+  chmod 600 "$1" 2>/dev/null || return 1
 }
 acquire_reservation() {
   local _tmp _oh _op _oi _os _stale _nt _ns
@@ -624,6 +663,10 @@ acquire_reservation() {
        && ln "$_tmp" "$PENDING_MARKER" 2>/dev/null; then
       rm -f "$_stale" "$_tmp"
       LOCK_TOKEN="$_nt"; LOCK_ACQUIRED=1
+      # #16312: taking over a dead process's `state=pending` marker is a recovery
+      # in progress — a signal before `recover_pending` would otherwise see
+      # PENDING_ACTIVE=0 and delete the marker + $PEND_DIR.
+      if [ "$_ns" = "pending" ]; then PENDING_ACTIVE=1; fi
       return 0
     fi
     if [ -f "$_stale" ]; then ln "$_stale" "$PENDING_MARKER" 2>/dev/null || true; rm -f "$_stale"; fi
@@ -660,6 +703,25 @@ clean_owned_temps() {
   for _cs in "${SKILLS[@]}"; do
     rm -f "$DEST/$_cs/.SKILL.md.new."* "$DEST/$_cs/.SKILL.md.restore."* "$DEST/$_cs/.SKILL.md.bak."* 2>/dev/null || true
   done
+  rm -f "$DEST"/.tortoise-stamp.* 2>/dev/null || true
+}
+# #16312: a rollback must also drop the installer's OWN `SKILL.md.bak` and any
+# now-empty skill directory (a fresh install/migration with no prior dir), even
+# for skills the restore loop skips (`prior`-classified, pre-`mv` interruption)
+# or the `_any=0` early exit. `clean_owned_temps` runs first so a leftover
+# `.SKILL.md.new.*`/`.bak.*` temp cannot keep `rmdir` from succeeding.
+clean_rollback_leftovers() {
+  local _cs _dp
+  clean_owned_temps
+  for _cs in "${SKILLS[@]}"; do
+    if [ "$(field_of "$PEND_DIR/meta" "backup-$_cs")" = "1" ]; then
+      rm -f "$DEST/$_cs/SKILL.md.bak" 2>/dev/null || true
+    fi
+    _dp="$(field_of "$PEND_DIR/state" "prior-$_cs.dirpresent")"
+    if [ "$_dp" = "0" ] && [ -d "$DEST/$_cs" ] && [ ! -L "$DEST/$_cs" ]; then
+      rmdir "$DEST/$_cs" 2>/dev/null || true
+    fi
+  done
 }
 remove_pending_dir() {
   if [ -n "$PEND_DIR" ]; then
@@ -675,6 +737,18 @@ cleanup_on_abort() {
   if [ "$PENDING_ACTIVE" = "0" ]; then remove_pending_dir; clean_stage_dir; release_reservation; fi
   rm -f "$DEST"/.tortoise-stamp.* 2>/dev/null || true
   exit "$_rc"
+}
+# Last-resort cleanup for an unexpected `set -e` abort (e.g. a closed fd 2) that
+# bypassed delivery_fail / the signal traps. Idempotent; disarmed on clean
+# return, so it only fires on a path that otherwise leaks reservation/stage
+# state. When PENDING_ACTIVE=1 (recovery in progress) it deliberately preserves
+# the marker + $PEND_DIR so the next run can finish the recovery.
+cleanup_on_exit() {
+  local _rc=$?
+  set +e
+  if [ "$PENDING_ACTIVE" = "0" ]; then remove_pending_dir; clean_stage_dir; release_reservation; fi
+  rm -f "$DEST"/.tortoise-stamp.* 2>/dev/null || true
+  return "$_rc"
 }
 # ── Private state copies and verification ─────────────────────────────────
 save_copy_pair() { # dir key src [stored_mode]
@@ -858,7 +932,7 @@ recover_conflict() { # message [live-file] [recoverable-original]
   return 3
 }
 recover_pending() { # token
-  local _tok _phase _sd _conflict _any _st _rst _dest _pv _pm _sib _rpv _rpm _rtmp _orig _bsrc s
+  local _tok _phase _sd _conflict _any _st _rst _dest _pv _pm _sib _rpv _rpm _rtmp _orig _bsrc _consent_key s
   _tok="$1"
   case "$_tok" in ''|*[!0-9A-Za-z_-]*) echo "  ✗ invalid pending identifier" >&2; return 3 ;; esac
   PEND_DIR="$REC_DIR/pending-$_tok"
@@ -871,9 +945,16 @@ recover_pending() { # token
   _sd="$DEST/.tortoise-skills.stage-$_tok"
   if [ "$_phase" = "completed" ] || [ "$_phase" = "completed_advisory" ]; then
     case "$_sd" in "$DEST"/.tortoise-skills.stage-*) rm -rf "$_sd" 2>/dev/null || true ;; esac
+    # #16312: drop the cached consent bound to this now-applied update BEFORE the
+    # record goes, so reverting narrowed permissions via `.bak` cannot reuse it.
+    _consent_key="$(field_of "$PEND_DIR/meta" "consent_key")"
+    if [ -n "$_consent_key" ]; then rm -f "$REC_DIR/consent-$_consent_key" 2>/dev/null || true; fi
     # Release the pending marker BEFORE dropping the record: a crash between the
     # two must not strand `state=pending` with no $PEND_DIR to recover from.
-    set_marker_state active >/dev/null 2>&1 || true
+    if ! set_marker_state active >/dev/null 2>&1; then
+      emit_err "  ✗ could not release the pending reservation; recovery record kept at: $PEND_DIR"
+      return 3
+    fi
     clean_owned_temps; remove_pending_dir
     PENDING_ACTIVE=0
     echo "  ✓ the previous skills update had completed; pending record closed" >&2
@@ -909,8 +990,11 @@ recover_pending() { # token
   fi
   if [ "$_any" = "0" ]; then
     case "$_sd" in "$DEST"/.tortoise-skills.stage-*) rm -rf "$_sd" 2>/dev/null || true ;; esac
-    set_marker_state active >/dev/null 2>&1 || true
-    clean_owned_temps; remove_pending_dir
+    if ! set_marker_state active >/dev/null 2>&1; then
+      emit_err "  ✗ could not release the pending reservation; recovery record kept at: $PEND_DIR"
+      return 3
+    fi
+    clean_rollback_leftovers; remove_pending_dir
     PENDING_ACTIVE=0
     echo "  ✓ interrupted run stopped before changing any installed file; previous set intact" >&2
     return 0
@@ -929,14 +1013,19 @@ recover_pending() { # token
       _sib="$(mktemp "$DEST/$s/.SKILL.md.restore.XXXXXX" 2>/dev/null || true)"
       if [ -z "$_sib" ] || ! cp "$_orig" "$_sib" || ! chmod "$_pm" "$_sib" 2>/dev/null || ! cmp -s "$_sib" "$_orig"; then [ -n "$_sib" ] && rm -f "$_sib"; recover_conflict "could not verify the restored copy for $s" "$_dest" "$_orig" || return 3; fi
       if [ "$(classify_skill "$_dest" "$s")" != "proposed" ]; then rm -f "$_sib"; recover_conflict "$s changed while recovering" "$_dest" "$_orig" || return 3; fi
+      check_path_links_rc "$DEST" || { rm -f "$_sib"; recover_conflict "a linked path component appeared while recovering $s" "$_dest" "$_orig" || return 3; }
+      [ ! -L "$DEST/$s" ] || { rm -f "$_sib"; recover_conflict "a linked skill directory appeared while recovering $s" "$_dest" "$_orig" || return 3; }
+      [ ! -L "$_dest" ] || { rm -f "$_sib"; recover_conflict "a linked destination file appeared while recovering $s" "$_dest" "$_orig" || return 3; }
       if ! mv -f "$_sib" "$_dest" 2>/dev/null; then rm -f "$_sib"; recover_conflict "could not restore $s" "$_dest" "$_orig" || return 3; fi
     else
       if [ "$(classify_skill "$_dest" "$s")" != "proposed" ]; then recover_conflict "$s changed while recovering" "$_dest" || return 3; fi
       if ! rm -f "$_dest" 2>/dev/null; then recover_conflict "could not remove newly installed $s" "$_dest" || return 3; fi
       if [ "$(field_of "$PEND_DIR/state" "prior-$s.dirpresent")" = "0" ]; then
-        # #16312: a fresh legacy migration creates $DEST/$s/SKILL.md.bak, so
-        # rmdir below would fail on the non-empty dir and strand an empty one.
-        # Remove the backup we created first.
+        # #16312: a fresh legacy migration creates $DEST/$s/SKILL.md.bak, and a
+        # pre-`mv` interruption can leave `.SKILL.md.new.*`/`.bak.*` temps, so
+        # clean the temps BEFORE rmdir (a non-empty dir is never removed) and
+        # drop the backup we created.
+        clean_owned_temps
         if [ "$(field_of "$PEND_DIR/meta" "backup-$s")" = "1" ]; then
           rm -f "$DEST/$s/SKILL.md.bak" 2>/dev/null || true
         fi
@@ -974,8 +1063,11 @@ recover_pending() { # token
     fi
   done
   case "$_sd" in "$DEST"/.tortoise-skills.stage-*) rm -rf "$_sd" 2>/dev/null || true ;; esac
-  set_marker_state active >/dev/null 2>&1 || true
-  clean_owned_temps; remove_pending_dir
+  if ! set_marker_state active >/dev/null 2>&1; then
+    emit_err "  ✗ could not release the pending reservation; recovery record kept at: $PEND_DIR"
+    return 3
+  fi
+  clean_rollback_leftovers; remove_pending_dir
   PENDING_ACTIVE=0
   echo "  ✓ restored the previous complete skills set and receipt after an interrupted update" >&2
   return 0
@@ -1005,6 +1097,7 @@ recheck_sources() {
   # #16312 security: a concurrent process can swap $DEST or a skill dir for a
   # symlink after the startup checks ran; mkdir/mktemp/mv later would follow it.
   if [ -L "$DEST" ]; then echo "  ✗ linked destination appeared during update: $DEST" >&2; return 1; fi
+  check_path_links_rc "$DEST" || { echo "  ✗ linked path component appeared during update: $DEST" >&2; return 1; }
   for _s in "${SKILLS[@]}"; do
     [ ! -L "$DEST/$_s" ] || { echo "  ✗ linked skill directory appeared during update: $DEST/$_s" >&2; return 1; }
     [ ! -L "$DEST/$_s/SKILL.md" ] || { echo "  ✗ linked destination file appeared during update: $DEST/$_s/SKILL.md" >&2; return 1; }
@@ -1036,9 +1129,9 @@ recheck_sources() {
   return 0
 }
 delivery_fail() { # message
-  echo "  ✗ $1" >&2
+  emit_err "  ✗ $1"
   if [ "$PENDING_ACTIVE" = "1" ]; then
-    if recover_pending "$LOCK_TOKEN"; then echo "      the previous complete set was restored; nothing was left half-updated" >&2; else echo "      recovery conflict left for inspection at: $PEND_DIR" >&2; trap - INT TERM HUP; exit 1; fi
+    if recover_pending "$LOCK_TOKEN"; then emit_err "      the previous complete set was restored; nothing was left half-updated"; else emit_err "      recovery conflict left for inspection at: $PEND_DIR"; trap - INT TERM HUP; exit 1; fi
   else
     remove_pending_dir
   fi
@@ -1058,6 +1151,7 @@ run_skills_delivery() {
   trap 'cleanup_on_abort 130' INT
   trap 'cleanup_on_abort 143' TERM
   trap 'cleanup_on_abort 129' HUP
+  trap 'cleanup_on_exit' EXIT
   DEST_PHYS="$(CDPATH='' cd -P -- "$DEST" 2>/dev/null && pwd -P)" || { echo "  ✗ could not resolve $DEST" >&2; exit 1; }
   REC_DIR="$RECOVERY_ROOT/$(sha_string "$DEST_PHYS")"
   if acquire_reservation; then
@@ -1079,6 +1173,10 @@ run_skills_delivery() {
   _mstate="$(field_of "$PENDING_MARKER" state)"
   if [ "$_mstate" = "pending" ]; then
     if ! recover_pending "$LOCK_TOKEN"; then trap - INT TERM HUP; exit 1; fi
+    # #16312: recovery restored the parked receipt, so ownership and the
+    # previous version must be re-read before the migration/competing-location
+    # checks and the version-transition report below.
+    read_ownership
   else
     PENDING_ACTIVE=0
     rm -rf "$DEST"/.tortoise-skills.stage-* 2>/dev/null || true
@@ -1217,7 +1315,7 @@ run_skills_delivery() {
     stamp_ok=1
     clean_stage_dir
     release_reservation
-    trap - INT TERM HUP
+    trap - INT TERM HUP EXIT
     return 0
   fi
   if [ "$_needs_consent" = "1" ]; then
@@ -1255,13 +1353,13 @@ run_skills_delivery() {
       if [ "$_cached" != "1" ]; then _write_consent=1; fi
     else
       if [ "$_had_tty" = "1" ]; then
-        if [ "$_timed" = "1" ]; then echo "  ✗ timed out waiting for the new-access decision — the previous working set is unchanged" >&2; else echo "  ✗ new tool access was declined — the previous working set is unchanged" >&2; fi
+        if [ "$_timed" = "1" ]; then emit_err "  ✗ timed out waiting for the new-access decision — the previous working set is unchanged"; else emit_err "  ✗ new tool access was declined — the previous working set is unchanged"; fi
       else
-        echo "  ✗ new tool access needs an interactive decision, but no terminal is available — the previous working set is unchanged" >&2
-        echo "      review the requested tools below and re-run interactively to accept or decline" >&2
+        emit_err "  ✗ new tool access needs an interactive decision, but no terminal is available — the previous working set is unchanged"
+        emit_err "      review the requested tools below and re-run interactively to accept or decline"
       fi
-      echo "Tortoise skills update requests new access:" >&2
-      cat "$_summary" >&2
+      emit_err "Tortoise skills update requests new access:"
+      cat "$_summary" >&2 2>/dev/null || true
       clean_stage_dir
       release_reservation
       trap - INT TERM HUP
@@ -1303,6 +1401,9 @@ run_skills_delivery() {
     for s in "${SKILLS[@]}"; do
       printf 'source-%s=%s\n' "$s" "$(field_of "$SNAP/state" "source-$s.from")"
     done
+    if [ -n "${_ckey:-}" ]; then
+      printf 'consent_key=%s\n' "$_ckey"
+    fi
   } > "$PEND_DIR/meta"
   chmod 600 "$PEND_DIR/meta" 2>/dev/null || true
   if ! verify_state_dir "$PEND_DIR"; then delivery_fail "the saved recovery record did not verify: $VERIFY_ERR"; fi
@@ -1315,6 +1416,8 @@ run_skills_delivery() {
     state_matches "$STAMP" "$PEND_DIR" "receipt-prior" || delivery_fail "the old receipt changed before it could be parked; nothing was overwritten — review and re-run"
     rm -f "$STAMP" 2>/dev/null || delivery_fail "could not park the old receipt"
     [ ! -e "$STAMP" ] && [ ! -L "$STAMP" ] || delivery_fail "could not park the old receipt"
+  elif [ -f "$STAMP" ] && [ ! -L "$STAMP" ]; then
+    delivery_fail "a version stamp appeared concurrently before it could be published; nothing was overwritten — review and re-run"
   elif [ -L "$STAMP" ]; then
     rm -f "$STAMP" 2>/dev/null || true
   fi
@@ -1349,7 +1452,12 @@ run_skills_delivery() {
         printf 'backup-%s=1\n' "$s" >> "$PEND_DIR/meta" || delivery_fail "could not record the first backup for $s"
         _new_backup=0
         if ln "$_btmp" "$_dest.bak" 2>/dev/null; then _new_backup=1
-        elif [ -e "$_dest.bak" ] || [ -L "$_dest.bak" ]; then _new_backup=0
+        elif [ -e "$_dest.bak" ] || [ -L "$_dest.bak" ]; then
+          _new_backup=0
+          # A PRE-EXISTING `.bak` is not ours: correct the intent record so the
+          # completion report does not claim we created it and rollback does not
+          # delete it.
+          kv_set "$PEND_DIR/meta" "backup-$s" "0" || delivery_fail "could not record the pre-existing backup for $s"
         else rm -f "$_btmp"; delivery_fail "$s — could not create the first backup without clobbering"; fi
         rm -f "$_btmp"
         if [ "$_new_backup" = "1" ]; then
@@ -1361,12 +1469,16 @@ run_skills_delivery() {
     _sib="$(mktemp "$DEST/$s/.SKILL.md.new.XXXXXX" 2>/dev/null || true)"
     if [ -z "$_sib" ] || ! cp "$PEND_DIR/proposed-$s.copy1" "$_sib" || ! chmod "$_pmode" "$_sib" 2>/dev/null || ! cmp -s "$_sib" "$PEND_DIR/proposed-$s.copy1"; then [ -n "$_sib" ] && rm -f "$_sib"; delivery_fail "$s — could not prepare its replacement file"; fi
     if ! state_matches "$_dest" "$PEND_DIR" "prior-$s"; then rm -f "$_sib"; delivery_fail "$s — destination changed before replacement; later changes preserved"; fi
+    check_path_links_rc "$DEST" || { rm -f "$_sib"; delivery_fail "$s — a linked path component appeared before replacement; nothing was overwritten"; }
+    [ ! -L "$DEST/$s" ] || { rm -f "$_sib"; delivery_fail "$s — a linked skill directory appeared before replacement; nothing was overwritten"; }
+    [ ! -L "$_dest" ] || { rm -f "$_sib"; delivery_fail "$s — a linked destination file appeared before replacement; nothing was overwritten"; }
     if ! mv -f "$_sib" "$_dest" 2>/dev/null; then rm -f "$_sib"; delivery_fail "$s — could not replace $_dest"; fi
     state_matches "$_dest" "$PEND_DIR" "proposed-$s" || delivery_fail "$s — installed file did not read back as prepared"
   done
   for s in "${SKILLS[@]}"; do
     state_matches "$DEST/$s/SKILL.md" "$PEND_DIR" "proposed-$s" || delivery_fail "$s — installed file did not read back as prepared"
   done
+  check_path_links_rc "$DEST" || delivery_fail "a linked path component appeared before the stamp was published; nothing was overwritten"
   _published=0
   if [ ! -d "$STAMP" ]; then
     _stmp="$(mktemp "$DEST/.tortoise-stamp.XXXXXX" 2>/dev/null || true)"
@@ -1403,7 +1515,7 @@ run_skills_delivery() {
     rm -f "$REC_DIR/consent-$_ckey" 2>/dev/null || true
   fi
   while IFS='|' read -r _kind _ws _text; do
-    if [ "$_kind" = "warn" ]; then printf '%s\n' "$_text" >&2; fi
+    if [ "$_kind" = "warn" ]; then emit_err "$_text"; fi
   done < "$PEND_DIR/notes"
   for s in "${SKILLS[@]}"; do
     _keep=0
@@ -1433,13 +1545,13 @@ run_skills_delivery() {
       fi
     fi
   done
-  if [ -z "$SHA_TOOL" ]; then echo "   ⚠ no SHA-256 utility found; the receipt records version names only (missing per-file digests), and byte comparisons used the independent recovery copies" >&2; fi
+  if [ -z "$SHA_TOOL" ]; then emit_err "   ⚠ no SHA-256 utility found; the receipt records version names only (missing per-file digests), and byte comparisons used the independent recovery copies"; fi
   if [ "$LOCK_ACQUIRED" = "1" ] && [ -f "$PENDING_MARKER" ] && [ "$(field_of "$PENDING_MARKER" id)" = "$LOCK_TOKEN" ]; then rm -f "$PENDING_MARKER"; fi
   PENDING_ACTIVE=0
   LOCK_ACQUIRED=0
   remove_pending_dir
   clean_stage_dir
-  trap - INT TERM HUP
+  trap - INT TERM HUP EXIT
   return 0
 }
 run_skills_delivery

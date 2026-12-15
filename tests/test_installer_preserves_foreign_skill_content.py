@@ -32,6 +32,7 @@ Mutations that turn these RED (each verified RED before merge):
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import pty
@@ -582,7 +583,7 @@ def _install_journey(tmp_path: Path) -> dict:
             "bindir": bindir, "tmp_path": tmp_path}
 
 
-def _base_env(j: dict, *, home: Path | None = None, cwd: Path | None = None,
+def _base_env(j: dict, *, home: Path | None = None,
               extra: dict[str, str] | None = None,
               log: Path | None = None) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_")}
@@ -595,7 +596,7 @@ def _base_env(j: dict, *, home: Path | None = None, cwd: Path | None = None,
     if log is not None:
         env["STUB_REQUEST_LOG"] = str(log)
     if extra:
-        env.update(extra)
+        env = {**env, **extra}
     return env
 
 
@@ -607,7 +608,7 @@ def _run_piped(j: dict, harness: str, *, extra: dict[str, str] | None = None,
         ["bash", "-s", "--", "--harness", harness],
         input=SCRIPT_BYTES.decode("utf-8"),
         cwd=str(cwd or j["project"]),
-        env=_base_env(j, home=home, cwd=cwd, extra=extra, log=log),
+        env=_base_env(j, home=home, extra=extra, log=log),
         capture_output=True, text=True, timeout=timeout, start_new_session=True)
 
 
@@ -616,7 +617,6 @@ def _run_pty_piped(j: dict, harness: str, reply: str | None = "y\n", *,
                    home: Path | None = None, cwd: Path | None = None,
                    log: Path | None = None,
                    deadline_s: float = 25.0) -> tuple[int, str]:
-    import fcntl
     r_script, w_script = os.pipe()
     pid, master = pty.fork()
     if pid == 0:
@@ -625,9 +625,9 @@ def _run_pty_piped(j: dict, harness: str, reply: str | None = "y\n", *,
             os.dup2(r_script, 0)
             if r_script != 0:
                 os.close(r_script)
-            env = _base_env(j, home=home, cwd=cwd, extra=extra, log=log)
+            env = _base_env(j, home=home, extra=extra, log=log)
             os.chdir(str(cwd or j["project"]))
-            os.execvpe("bash", ["bash", "-s", "--", "--harness", harness], env)
+            os.execvpe("bash", ["bash", "-s", "--", "--harness", harness], env)  # noqa: S606 — deliberate exec of the system bash to drive the installer
         except BaseException:
             os._exit(127)
     os.close(r_script)
@@ -650,10 +650,8 @@ def _run_pty_piped(j: dict, harness: str, reply: str | None = "y\n", *,
             except (BlockingIOError, BrokenPipeError):
                 closed_w = True
         if pos >= len(SCRIPT_BYTES) and not closed_w:
-            try:
+            with contextlib.suppress(OSError):
                 os.close(w_script)
-            except OSError:
-                pass
             closed_w = True
         if master in r:
             try:
@@ -690,14 +688,10 @@ def _run_pty_piped(j: dict, harness: str, reply: str | None = "y\n", *,
         os.kill(pid, signal.SIGKILL)
         _, status = os.waitpid(pid, 0)
     if not closed_w:
-        try:
+        with contextlib.suppress(OSError):
             os.close(w_script)
-        except OSError:
-            pass
-    try:
+    with contextlib.suppress(OSError):
         os.close(master)
-    except OSError:
-        pass
     return os.waitstatus_to_exitcode(status), output.decode("utf-8", "replace")
 
 
@@ -782,13 +776,12 @@ def _spawn_paused(j: dict, harness: str, pause_at: str, *,
                   log: Path | None = None) -> dict:
     import threading
     ready = j["tmp_path"] / f"pause-{pause_at}-ready"
-    env_extra = dict(extra or {})
-    env_extra.update({"STUB_PAUSE_AT": pause_at, "STUB_PAUSE_READY": str(ready)})
+    env_extra = {**(extra or {}), "STUB_PAUSE_AT": pause_at, "STUB_PAUSE_READY": str(ready)}
     proc = subprocess.Popen(
         ["bash", "-s", "--", "--harness", harness],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         cwd=str(cwd or j["project"]),
-        env=_base_env(j, home=home, cwd=cwd, extra=env_extra, log=log),
+        env=_base_env(j, home=home, extra=env_extra, log=log),
         start_new_session=True)
 
     def feed() -> None:
@@ -811,14 +804,10 @@ def _spawn_paused(j: dict, harness: str, pause_at: str, *,
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
-    try:
+    with contextlib.suppress(ProcessLookupError):
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    try:
+    with contextlib.suppress(subprocess.TimeoutExpired):
         proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        pass
     for stream in (proc.stdin, proc.stdout, proc.stderr):
         try:
             if stream:
