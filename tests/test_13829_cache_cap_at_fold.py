@@ -2085,6 +2085,12 @@ def test_slice1_over_cap_doors_commit_to_record_and_skip_falkordb(
         assert "error" not in ann_res, ann_res
         assert ann_res["annotator_precision"] == 0.8
         assert sdk._get_point(op_id) == {}
+        assert any(
+            r.get("type") == "OperatorAnnotated"
+            and r.get("id") == op_id
+            and r.get("annotator_precision") == 0.8
+            for r in _journal(events)
+        )
         assert cache_fold_denial() is None
 
         # 7. tortoise_write_question (multi-step: WorkItems + Event + consideredIn +
@@ -2374,11 +2380,22 @@ def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
 
 
 def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
-        journal_sdk):
-    """#16385/#16390 review fix: closed-mechanism (#12067) and ownedBy cycle guards
-    hold over a stale cache under CacheFoldDenial AND across over-cap/under-cap
-    transitions, without false-positive blocking on star targets.
+        journal_sdk, monkeypatch):
+    """#16385/#16390 review fix:
+    - Under-cap normal writes pay ZERO O(journal) scans when no cache-skipped
+      write exists on the SDK or journal.
+    - Closed-mechanism (#12067) and ownedBy cycle guards hold over a stale cache
+      under CacheFoldDenial AND across over-cap/under-cap transitions, without
+      false-positive blocking on star targets.
+    - Re-mitigating a record-only Postgres Point without credibility preserves
+      its author-set baseline instead of resetting to system-default.
+    - Armed Postgres truth-store readers never fall back to local JSONL on
+      transient Postgres errors.
     """
+    import contextlib
+
+    from tortoise import record_serve, record_writer
+
     sdk, events_path = journal_sdk
     armed = _limits(max_graph_storage_mb=77)
 
@@ -2386,7 +2403,29 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
         enforce_allowances(armed, resource="points", meters=OVER_CAP,
                            truth_carried=True)
 
-    # Seed Claims + Subjects under cap (or over cap — mix both regimes)
+    # 0. P2 zero-scan check: BEFORE any over-cap write, normal under-cap writes
+    #    must perform 0 JSONL scans via `_iter_journal_lines`.
+    up1 = sdk._create_point("statement", "Under-cap Claim 1")["id"]
+    up2 = sdk._create_point("statement", "Under-cap Claim 2")["id"]
+    us1 = sdk._create_subject("Under-cap Owner 1", subjectKind="core:person")["id"]
+    us2 = sdk._create_subject("Under-cap Owner 2", subjectKind="core:person")["id"]
+    scan_count = 0
+    _orig_iter = sdk._iter_journal_lines
+
+    def _counted_iter():
+        nonlocal scan_count
+        scan_count += 1
+        return _orig_iter()
+
+    monkeypatch.setattr(sdk, "_iter_journal_lines", _counted_iter)
+    uc_op = sdk._create_operator("IMPL", up1, [up2])["id"]
+    sdk.link_entities("IMPL", up2, up1)
+    sdk.link_entities("ownedBy", us1, us2)
+    sdk._mitigate_operator(uc_op, "Normal hot mitigation", charge="decrease", magnitude="moderate")
+    assert scan_count == 0
+    monkeypatch.setattr(sdk, "_iter_journal_lines", _orig_iter)
+
+    # Seed Claims under cap/over cap for over-cap invariant tests
     _arm()
     p1 = sdk._create_point("statement", "Claim A")["id"]
     _arm()
@@ -2458,4 +2497,90 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
     with pytest.raises(ValueError, match="Circular ownership"):
         sdk.link_entities("ownedBy", s3, s1)
     assert len(_journal(events_path)) == before
+
+    # 5. P1 Postgres record-only re-mitigation without credibility preserves author prior
+    pg_op_id = sdk._create_operator("IMPL", up1, [us1])["id"]
+    pg_mit_id = "pg-mit-only-16390"
+
+    class _PgCur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            return None
+
+        def fetchall(self):
+            return [(pg_mit_id,)]
+
+        def fetchone(self):
+            return None
+
+    class _PgConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _PgCur()
+
+    @contextlib.contextmanager
+    def _open_pg_stub():
+        yield _PgConn()
+
+    def _read_pg_node(conn, *, org_id, graph_id, label, key):
+        if label == "Point" and key == pg_mit_id:
+            return {
+                "id": pg_mit_id,
+                "content": "[MITIGATION] Original author prior",
+                "status": "live",
+                "baseline_source": "set-by-author",
+                "baseline_alpha": 4.0,
+                "baseline_beta": 2.0,
+            }
+        return None
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sdk, "_record_tenant", ("org-pg", "graph-pg"))
+        mp.setattr(record_writer, "record_dsn", lambda: "postgresql://fake")
+        mp.setattr(record_writer, "write_live_record", lambda *a, **kw: None)
+        mp.setattr(record_serve, "open_record", _open_pg_stub)
+        mp.setattr(record_serve, "read_node", _read_pg_node)
+        before_pg = len(_journal(events_path))
+        _arm()
+        pg_remit = sdk._mitigate_operator(
+            pg_op_id, "Updated note", charge="decrease", magnitude="strong")
+        assert cache_fold_denial() is None
+        assert pg_remit["id"] == pg_mit_id
+        assert pg_remit["baseline_source"] == "set-by-author"
+        assert pg_remit["baseline_alpha"] == 4.0
+        assert pg_remit["baseline_beta"] == 2.0
+        new_recs = _journal(events_path)[before_pg:]
+        rev_evs = [r for r in new_recs if r.get("type") == "PointRevised" and r.get("id") == pg_mit_id]
+        assert len(rev_evs) == 1
+        assert all(
+            k not in rev_evs[0]
+            for k in ("baseline_source", "baseline_alpha", "baseline_beta", "credibility")
+        ), rev_evs[0]
+        assert not any(
+            r.get("type") == "ConfidenceChanged" and r.get("id") == pg_mit_id
+            for r in new_recs
+        ), new_recs
+
+        # 6. P3 Armed-Postgres non-fallthrough on transient outage (never consults JSONL)
+        @contextlib.contextmanager
+        def _broken_pg():
+            raise RuntimeError("transient pg outage")
+            yield
+
+        mp.setattr(record_serve, "open_record", _broken_pg)
+        assert sdk._lookup_nodes_in_record([p1]) == {}
+        assert sdk._has_edge_in_record(s1, s2, "ownedBy") is False
+        assert sdk._lookup_active_mitigation_in_record(uc_op) == []
+        assert sdk._mechanism_population_in_record({p1, p2}) == ({}, [])
+        assert sdk._has_owned_by_path_in_record([s1], [s3]) is False
 

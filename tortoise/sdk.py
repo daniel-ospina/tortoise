@@ -14191,6 +14191,18 @@ def _published_cache_fold_denial():
     return cache_fold_denial()
 
 
+_CACHE_SKIPPED_JOURNALS: set[str] = set()
+
+
+def _has_pending_cache_fold_denial() -> bool:
+    """Return True when a CacheFoldDenial is active or pending, without consuming it (#16385)."""
+    try:
+        from .allowance_gate import has_cache_fold_denial
+    except Exception:  # noqa: BLE001, RUF100
+        return False
+    return has_cache_fold_denial()
+
+
 def _discard_published_cache_fold_denial() -> None:
     """Forget a published verdict on a write arm that never touches the cache.
 
@@ -18058,6 +18070,35 @@ class TortoiseSDK:
         except Exception:  # noqa: BLE001, RUF100
             _logger.warning("event retention purge failed — continuing", exc_info=True)
 
+    def _pg_record_scope(self) -> tuple[str, str] | None:
+        """Return ``(org_id, graph_id)`` when Postgres record access is armed (#16385)."""
+        tenant = getattr(self, "_record_tenant", None)
+        if not (isinstance(tenant, tuple) and len(tenant) == 2
+                and tenant[0] and tenant[1]):
+            return None
+        try:
+            from . import record_writer
+
+            if record_writer.record_dsn() is not None:
+                return str(tenant[0]), str(tenant[1])
+        except Exception:  # noqa: BLE001, RUF100
+            return None
+        return None
+
+    def _mark_cache_skipped_write(self) -> None:
+        """Remember that this SDK / journal has writes skipped from FalkorDB (#16385)."""
+        self._cache_skipped_writes = True
+        log_path = getattr(self, "_event_log_path", None)
+        if log_path:
+            _CACHE_SKIPPED_JOURNALS.add(os.path.realpath(str(log_path)))
+
+    def _has_unprojected_jsonl_writes(self) -> bool:
+        """Return True iff local JSONL may hold writes not yet folded into FalkorDB (#16385)."""
+        if _has_pending_cache_fold_denial() or getattr(self, "_cache_skipped_writes", False):
+            return True
+        log_path = getattr(self, "_event_log_path", None)
+        return bool(log_path and os.path.realpath(str(log_path)) in _CACHE_SKIPPED_JOURNALS)
+
     def _iter_journal_lines(self):
         """Yield raw JSONL lines (as ``bytes``) from the configured EventLog (#16385)."""
         if not getattr(self, "_event_log_path", None):
@@ -18079,9 +18120,10 @@ class TortoiseSDK:
         """Look up *ids* missing from FalkorDB in the truth store (#16385).
 
         Consults Postgres (``record_serve.open_record`` + ``read_node``) when
-        ``TORTOISE_RECORD_DSN`` and ``self._record_tenant`` are armed, then
-        falls back to the configured JSONL event log for any still-missing IDs
-        (embedded/local journaled deployments). Deleted nodes are excluded so
+        ``TORTOISE_RECORD_DSN`` and ``self._record_tenant`` are armed (never
+        falling through to local JSONL on cut-over graphs, even on transient DB
+        errors), and otherwise scans the configured JSONL event log for missing
+        IDs (embedded/local journaled deployments). Deleted nodes are excluded so
         genuine missing-endpoint refusals remain intact. Never raises into a
         write path — unreadable record stores simply return ``{}``.
         """
@@ -18089,66 +18131,53 @@ class TortoiseSDK:
         if not want:
             return {}
         found: dict[str, tuple[str, dict]] = {}
-        # 1. Postgres record (when armed + tenant bound)
-        _pg_authoritative = False
-        tenant = getattr(self, "_record_tenant", None)
-        if (isinstance(tenant, tuple) and len(tenant) == 2
-                and tenant[0] and tenant[1]):
+        # 1. Postgres record (authoritative when armed + tenant bound; never
+        #    fall through to pre-cutover JSONL even on transient outage).
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
             try:
-                from . import record_serve, record_writer
+                from . import record_serve
 
-                if record_writer.record_dsn() is not None:
-                    org_id, graph_id = tenant
-                    _pg_failed = False
-                    with record_serve.open_record() as conn:
-                        for nid in sorted(want):
-                            for label in labels:
-                                try:
-                                    props = record_serve.read_node(
-                                        conn,
-                                        org_id=org_id,
-                                        graph_id=graph_id,
-                                        label=label,
-                                        key=nid,
-                                    )
-                                    if props is None and label == "Source":
-                                        with conn.cursor() as cur:
-                                            cur.execute(
-                                                "SELECT node_key FROM public.source "
-                                                "WHERE org_id = %s AND graph_id = %s "
-                                                "AND url = %s LIMIT 1",
-                                                (org_id, graph_id, nid),
-                                            )
-                                            _srow = cur.fetchone()
-                                        if _srow and _srow[0]:
-                                            props = record_serve.read_node(
-                                                conn,
-                                                org_id=org_id,
-                                                graph_id=graph_id,
-                                                label="Source",
-                                                key=_srow[0],
-                                            )
-                                except Exception:  # noqa: BLE001, RUF100
-                                    _pg_failed = True
-                                    props = None
-                                if isinstance(props, dict) and props:
-                                    props = dict(props)
-                                    props.setdefault("id", nid)
-                                    if label == "Event":
-                                        props.setdefault("eventId", props["id"])
-                                    found[nid] = (label, props)
-                                    break
-                    if not _pg_failed:
-                        _pg_authoritative = True
+                with record_serve.open_record() as conn:
+                    for nid in sorted(want):
+                        for label in labels:
+                            try:
+                                props = record_serve.read_node(
+                                    conn,
+                                    org_id=org_id,
+                                    graph_id=graph_id,
+                                    label=label,
+                                    key=nid,
+                                )
+                                if props is None and label == "Source":
+                                    with conn.cursor() as cur:
+                                        cur.execute(
+                                            "SELECT node_key FROM public.source "
+                                            "WHERE org_id = %s AND graph_id = %s "
+                                            "AND url = %s LIMIT 1",
+                                            (org_id, graph_id, nid),
+                                        )
+                                        _srow = cur.fetchone()
+                                    if _srow and _srow[0]:
+                                        props = record_serve.read_node(
+                                            conn,
+                                            org_id=org_id,
+                                            graph_id=graph_id,
+                                            label="Source",
+                                            key=_srow[0],
+                                        )
+                            except Exception:  # noqa: BLE001, RUF100
+                                props = None
+                            if isinstance(props, dict) and props:
+                                props = dict(props)
+                                props.setdefault("id", nid)
+                                if label == "Event":
+                                    props.setdefault("eventId", props["id"])
+                                found[nid] = (label, props)
+                                break
             except Exception:  # noqa: BLE001, RUF100 — fallback read never breaks write
                 pass
-        # Authoritative Postgres reads (cut-over graphs, #14002) must NOT fall
-        # through to a potentially stale pre-cutover JSONL file, which would
-        # resurrect nodes deleted in Postgres (#16385).
-        if _pg_authoritative:
-            return found
-        remaining = want - set(found)
-        if not remaining:
             return found
         # 2. Local JSONL event log (embedded/journaled deployments)
         if not getattr(self, "_event_log_path", None):
@@ -18177,7 +18206,7 @@ class TortoiseSDK:
                     pt = ev.get("point")
                     if isinstance(pt, dict):
                         pid = pt.get("id")
-                        if isinstance(pid, str) and pid in remaining:
+                        if isinstance(pid, str) and pid in want:
                             replayed[pid] = ("Point", dict(pt))
                 elif etype in ("PointRevised", "OperatorAnnotated"):
                     pid = ev.get("id")
@@ -18218,13 +18247,13 @@ class TortoiseSDK:
                         replayed.pop(mid, None)
                 elif etype == "ObjectRegistered":
                     oid = ev.get("id")
-                    if isinstance(oid, str) and oid in remaining:
+                    if isinstance(oid, str) and oid in want:
                         props = {k: v for k, v in ev.items() if k not in _envelope}
                         props.setdefault("id", oid)
                         replayed[oid] = ("Object", props)
                 elif etype == "SubjectAdded":
                     sid = ev.get("id")
-                    if isinstance(sid, str) and sid in remaining:
+                    if isinstance(sid, str) and sid in want:
                         props = {k: v for k, v in ev.items() if k not in _envelope}
                         props.setdefault("id", sid)
                         replayed[sid] = ("Subject", props)
@@ -18232,7 +18261,7 @@ class TortoiseSDK:
                     src_ev = ev.get("event") if isinstance(ev.get("event"), dict) else ev
                     eid = src_ev.get("id") or src_ev.get("eventId")
                     ev_id = src_ev.get("eventId") or eid
-                    matched = [k for k in (eid, ev_id) if isinstance(k, str) and k in remaining]
+                    matched = [k for k in (eid, ev_id) if isinstance(k, str) and k in want]
                     if matched:
                         props = {k: v for k, v in src_ev.items() if k not in _envelope}
                         props["id"] = eid or ev_id
@@ -18242,7 +18271,7 @@ class TortoiseSDK:
                 elif etype in ("DocumentCreated", "SourceCreated"):
                     sid = ev.get("id")
                     surl = ev.get("url")
-                    matched = [k for k in (sid, surl) if isinstance(k, str) and k in remaining]
+                    matched = [k for k in (sid, surl) if isinstance(k, str) and k in want]
                     if matched:
                         props = {k: v for k, v in ev.items() if k not in _envelope}
                         for mk in matched:
@@ -18304,26 +18333,25 @@ class TortoiseSDK:
 
     def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""
-        tenant = getattr(self, "_record_tenant", None)
-        if (isinstance(tenant, tuple) and len(tenant) == 2
-                and tenant[0] and tenant[1]):
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
             try:
-                from . import record_serve, record_writer
+                from . import record_serve
 
-                if record_writer.record_dsn() is not None:
-                    org_id, graph_id = tenant
-                    with record_serve.open_record() as conn, conn.cursor() as cur:
-                        cur.execute(
-                            "SELECT 1 FROM public.relation "
-                            "WHERE org_id = %s AND graph_id = %s "
-                            "AND rel_type = %s AND src_key = %s "
-                            "AND tgt_key = %s LIMIT 1",
-                            (org_id, graph_id, edge_type, src_id, tgt_id),
-                        )
-                        return bool(cur.fetchone())
+                with record_serve.open_record() as conn, conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT 1 FROM public.relation "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND rel_type = %s AND src_key = %s "
+                        "AND tgt_key = %s LIMIT 1",
+                        (org_id, graph_id, edge_type, src_id, tgt_id),
+                    )
+                    return bool(cur.fetchone())
             except Exception:  # noqa: BLE001, RUF100
-                pass
-        if not getattr(self, "_event_log_path", None):
+                return False
+        if (not getattr(self, "_event_log_path", None)
+                or not self._has_unprojected_jsonl_writes()):
             return False
         import json as _json
 
@@ -18368,41 +18396,40 @@ class TortoiseSDK:
 
     def _lookup_active_mitigation_in_record(self, op_id: str) -> list[list[str]]:
         """Return ``[[mid]]`` for a live (non-terminal) mitigation on *op_id* in the truth store (#16385)."""
-        tenant = getattr(self, "_record_tenant", None)
-        if (isinstance(tenant, tuple) and len(tenant) == 2
-                and tenant[0] and tenant[1]):
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
             try:
-                from . import record_serve, record_writer
+                from . import record_serve
 
-                if record_writer.record_dsn() is not None:
-                    org_id, graph_id = tenant
-                    with record_serve.open_record() as conn:
-                        with conn.cursor() as cur:
-                            cur.execute(
-                                "SELECT tgt_key FROM public.relation "
-                                "WHERE org_id = %s AND graph_id = %s "
-                                "AND rel_type = 'mitigated_by' AND src_key = %s",
-                                (org_id, graph_id, op_id),
-                            )
-                            tgt_keys = [row[0] for row in cur.fetchall() if row and row[0]]
-                        for mid in tgt_keys:
-                            props = record_serve.read_node(
-                                conn, org_id=org_id, graph_id=graph_id,
-                                label="Point", key=mid,
-                            )
-                            if props is None:
-                                continue
-                            if not is_terminal_status(
-                                props.get("status"),
-                                props.get("outdated"),
-                                is_closed=props.get("isClosed"),
-                                stage_slot=props.get("pipelineSlot"),
-                            ):
-                                return [[mid]]
-                    return []
+                with record_serve.open_record() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT tgt_key FROM public.relation "
+                            "WHERE org_id = %s AND graph_id = %s "
+                            "AND rel_type = 'mitigated_by' AND src_key = %s",
+                            (org_id, graph_id, op_id),
+                        )
+                        tgt_keys = [row[0] for row in cur.fetchall() if row and row[0]]
+                    for mid in tgt_keys:
+                        props = record_serve.read_node(
+                            conn, org_id=org_id, graph_id=graph_id,
+                            label="Point", key=mid,
+                        )
+                        if props is None:
+                            continue
+                        if not is_terminal_status(
+                            props.get("status"),
+                            props.get("outdated"),
+                            is_closed=props.get("isClosed"),
+                            stage_slot=props.get("pipelineSlot"),
+                        ):
+                            return [[mid]]
+                return []
             except Exception:  # noqa: BLE001, RUF100
-                pass
-        if not getattr(self, "_event_log_path", None):
+                return []
+        if (not getattr(self, "_event_log_path", None)
+                or not self._has_unprojected_jsonl_writes()):
             return []
         import json as _json
 
@@ -18509,21 +18536,15 @@ class TortoiseSDK:
         return []
 
     def _mechanism_population_pg(
-        self, sorted_ids: list[str],
-    ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]] | None:
+        self, pg_scope: tuple[str, str], sorted_ids: list[str],
+    ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]]:
         """Postgres truth-store read for ``_mechanism_population_in_record`` (#16385)."""
-        tenant = getattr(self, "_record_tenant", None)
-        if not (isinstance(tenant, tuple) and len(tenant) == 2
-                and tenant[0] and tenant[1]):
-            return None
+        org_id, graph_id = pg_scope
         try:
-            from . import record_serve, record_writer
-
-            if record_writer.record_dsn() is None:
-                return None
             import json as _json
 
-            org_id, graph_id = tenant
+            from . import record_serve
+
             rows: dict[str, tuple[str | None, str | None, dict[str, int | None]]] = {}
             bare: list[tuple[str, str, str]] = []
             with record_serve.open_record() as conn, conn.cursor() as cur:
@@ -18596,13 +18617,14 @@ class TortoiseSDK:
                         bare.append((_a, _b, _t))
             return _operator_slots_to_priced(rows), bare
         except Exception:  # noqa: BLE001, RUF100
-            return None
+            return {}, []
 
     def _mechanism_population_jsonl(
         self, ids: set[str],
     ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]]:
         """JSONL truth-store replay for ``_mechanism_population_in_record`` (#16385)."""
-        if not getattr(self, "_event_log_path", None):
+        if (not getattr(self, "_event_log_path", None)
+                or not self._has_unprojected_jsonl_writes()):
             return {}, []
         import json as _json
 
@@ -18791,25 +18813,19 @@ class TortoiseSDK:
         sorted_ids = sorted(i for i in ids if isinstance(i, str) and i)
         if not sorted_ids:
             return {}, []
-        pg_res = self._mechanism_population_pg(sorted_ids)
-        if pg_res is not None:
-            return pg_res
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            return self._mechanism_population_pg(pg_scope, sorted_ids)
         return self._mechanism_population_jsonl(set(sorted_ids))
 
     def _owned_by_path_pg(
-        self, starts: list[str], goals: list[str], *, max_hops: int,
-    ) -> bool | None:
+        self, pg_scope: tuple[str, str], starts: list[str], goals: list[str], *, max_hops: int,
+    ) -> bool:
         """Postgres truth-store bounded ``ownedBy`` reachability check (#16385)."""
-        tenant = getattr(self, "_record_tenant", None)
-        if not (isinstance(tenant, tuple) and len(tenant) == 2
-                and tenant[0] and tenant[1]):
-            return None
+        org_id, graph_id = pg_scope
         try:
-            from . import record_serve, record_writer
+            from . import record_serve
 
-            if record_writer.record_dsn() is None:
-                return None
-            org_id, graph_id = tenant
             with record_serve.open_record() as conn, conn.cursor() as cur:
                 cur.execute(
                     "WITH RECURSIVE walk(node_key, depth, path) AS ("
@@ -18835,13 +18851,14 @@ class TortoiseSDK:
                 )
                 return bool(cur.fetchone())
         except Exception:  # noqa: BLE001, RUF100
-            return None
+            return False
 
     def _owned_by_path_jsonl(
         self, starts: list[str], goals: set[str], *, max_hops: int,
     ) -> bool:
         """JSONL truth-store bounded ``ownedBy`` reachability check (#16385)."""
-        if not getattr(self, "_event_log_path", None):
+        if (not getattr(self, "_event_log_path", None)
+                or not self._has_unprojected_jsonl_writes()):
             return False
         import json as _json
 
@@ -18921,9 +18938,9 @@ class TortoiseSDK:
         goals = {str(x) for x in goal_ids if isinstance(x, str) and x}
         if not starts or not goals or max_hops <= 0:
             return False
-        pg_hit = self._owned_by_path_pg(starts, sorted(goals), max_hops=max_hops)
-        if pg_hit is not None:
-            return pg_hit
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            return self._owned_by_path_pg(pg_scope, starts, sorted(goals), max_hops=max_hops)
         return self._owned_by_path_jsonl(starts, goals, max_hops=max_hops)
 
     def _probe_operator_endpoints(self, proj, inputs: list[str]) -> tuple[set[str], set[str], dict[str, set[str]]]:
@@ -22292,6 +22309,7 @@ class TortoiseSDK:
                 estimated=True if _cache_denial.estimated else None,
             )
         if _cache_denial is not None:
+            self._mark_cache_skipped_write()
             _logger.warning(
                 "create_point: the DERIVED cache DECLINED %s (#13829) — %s. "
                 "The journal and the record hold the write; the point is served "
@@ -28521,6 +28539,7 @@ class TortoiseSDK:
         # does not bind for it.
         if _cache_fold_denial is not None:
             if _promote_arm:
+                self._mark_cache_skipped_write()
                 _logger.warning(
                     "update_point: the DERIVED cache DECLINED %s (#13829) — %s. "
                     "The status arm is APPLY-FIRST (#8830), so its cache write "
@@ -28529,6 +28548,7 @@ class TortoiseSDK:
             else:
                 if _record_committed is not True:
                     _raise_cache_fold_quota_exceeded(_cache_fold_denial)
+                self._mark_cache_skipped_write()
                 _logger.warning(
                     "update_point: the DERIVED cache DECLINED %s (#13829) — %s. "
                     "The record holds the revision; the point is served from the "
@@ -34522,6 +34542,7 @@ class TortoiseSDK:
         if _cache_denial is not None and _record_committed is not True:
             _raise_cache_fold_quota_exceeded(_cache_denial)
         if _cache_denial is not None:
+            self._mark_cache_skipped_write()
             _logger.warning(
                 "create_operator: the DERIVED cache DECLINED %s (#16385) — %s. "
                 "The record holds OperatorAdded; FalkorDB fold, promote_source, "
@@ -34716,6 +34737,7 @@ class TortoiseSDK:
             if _cache_denial is not None and _record_committed is not True:
                 _raise_cache_fold_quota_exceeded(_cache_denial)
             if _cache_denial is not None:
+                self._mark_cache_skipped_write()
                 _logger.warning(
                     "annotate_operator: the DERIVED cache DECLINED %s (#16385) — %s. "
                     "The record holds OperatorAnnotated; FalkorDB update skipped.",
@@ -34947,6 +34969,7 @@ class TortoiseSDK:
                 _hot_pt = self._get_point(mid)
                 _in_cache = bool(_hot_pt) and _hot_pt.get("residency") != "not-hot" and "id" in _hot_pt
                 if _cache_denial is not None or not _in_cache:
+                    _rec_mit = None
                     if _in_cache:
                         existing_pt = dict(_hot_pt)
                     else:
@@ -34962,6 +34985,15 @@ class TortoiseSDK:
                     _reply_overlay: dict[str, Any] = dict(rev_props)
                     _baseline_mirror: float | None = None
                     _clear_posteriors = False
+                    _has_existing_baseline = bool(
+                        existing_pt.get("baseline_set")
+                        or existing_pt.get("baseline_source")
+                        or existing_pt.get("baseline_alpha") is not None
+                    )
+                    _can_verify_missing_baseline = (
+                        _in_cache
+                        or (_rec_mit is not None and self._pg_record_scope() is None)
+                    )
                     if author_prior is not None:
                         _mit_label = canonical_tier(credibility)
                         _baseline_mirror = belief_value(
@@ -34988,7 +35020,7 @@ class TortoiseSDK:
                             "posterior_alpha": None,
                             "posterior_beta": None,
                         }
-                    elif not existing_pt.get("baseline_set"):
+                    elif _can_verify_missing_baseline and not _has_existing_baseline:
                         alpha, beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
                         _baseline_mirror = belief_value(
                             posterior_alpha=alpha,
@@ -35035,6 +35067,7 @@ class TortoiseSDK:
                             confidence=_baseline_mirror,
                             posterior_alpha=None, posterior_beta=None)
                     if _cache_denial is not None:
+                        self._mark_cache_skipped_write()
                         _logger.warning(
                             "mitigate_operator: the DERIVED cache DECLINED re-mitigation %s "
                             "(#16385) — %s. The record holds PointRevised; FalkorDB skipped.",
@@ -35123,6 +35156,7 @@ class TortoiseSDK:
             if _cache_denial is not None and _record_committed is not True:
                 _raise_cache_fold_quota_exceeded(_cache_denial)
             if _cache_denial is not None:
+                self._mark_cache_skipped_write()
                 _logger.warning(
                     "mitigate_operator: the DERIVED cache DECLINED %s (#16385) — %s. "
                     "The record holds PointAdded + OperatorAdded; FalkorDB skipped.",
@@ -42832,6 +42866,7 @@ class TortoiseSDK:
         if _cache_denial is not None and _record_committed is not True:
             _raise_cache_fold_quota_exceeded(_cache_denial)
         if _cache_denial is not None:
+            self._mark_cache_skipped_write()
             _logger.warning(
                 "create_direct_edge: the DERIVED cache DECLINED %s->%s:%s "
                 "(#16385) — %s. The record holds DirectEdgeCreated; FalkorDB skipped.",
@@ -62210,6 +62245,7 @@ class TortoiseSDK:
                         operation=f"create_{label.lower()}")
                 if _ce_committed is not True:
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                self._mark_cache_skipped_write()
                 _logger.warning(
                     "create_entity(%s): the DERIVED cache DECLINED %s (#16385) — %s. "
                     "The record holds %s; FalkorDB fold skipped.",
@@ -72713,6 +72749,7 @@ class TortoiseSDK:
                     operation="create_edge")
             if _rc is not True:
                 _raise_cache_fold_quota_exceeded(_cache_denial)
+        self._mark_cache_skipped_write()
         _logger.warning(
             "create_edge: the DERIVED cache DECLINED %s->%s:%s (#16385) — %s. "
             "The record holds DirectEdgeCreated; FalkorDB MERGE skipped.",
