@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 import httpx
@@ -181,6 +182,7 @@ def _settled_embedder_outcome(payload: object) -> str | None:
     if state == "ready":
         return "ready" if available is True and failure_kind is None else None
     if (state == "cooldown" and available is False
+            and isinstance(failure_kind, str)
             and failure_kind in _OPTIONAL_MODEL_FAILURES):
         return failure_kind
     return None
@@ -209,16 +211,19 @@ def _unsettled_health_reason(payload: object) -> str:
             f"failure_kind={repr(embedder.get('failure_kind'))[:80]}")
 
 
-def _reap_failed_start(proc: subprocess.Popen, log) -> None:
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5.0)
-    if not log.closed:
-        log.close()
+def _reap_failed_start(proc: subprocess.Popen | None, log) -> None:
+    try:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                with suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=5.0)
+    finally:
+        if not log.closed:
+            log.close()
 
 
 def _start_server(tmp_path: Path, launcher: Path, *, home: Path,
@@ -241,19 +246,20 @@ def _start_server(tmp_path: Path, launcher: Path, *, home: Path,
     }
     log_path = tmp_path / log_name
     log = open(log_path, "wb")  # noqa: SIM115 - closed in _stop_server/finally
-    proc = subprocess.Popen(
-        [sys.executable, str(launcher)], env=env, cwd=str(_WORKTREE),
-        stdout=log, stderr=subprocess.STDOUT)
-    deadline = time.monotonic() + 90.0
-    base = f"http://127.0.0.1:{port}"
-    last_reason = "no health response yet"
-
-    def fail(summary: str):
-        tail = log_path.read_text(errors="replace")[-4000:]
-        _reap_failed_start(proc, log)
-        raise AssertionError(f"{summary}: {last_reason}\n{tail}")
-
+    proc = None
     try:
+        proc = subprocess.Popen(
+            [sys.executable, str(launcher)], env=env, cwd=str(_WORKTREE),
+            stdout=log, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 90.0
+        base = f"http://127.0.0.1:{port}"
+        last_reason = "no health response yet"
+
+        def fail(summary: str):
+            tail = log_path.read_text(errors="replace")[-4000:]
+            _reap_failed_start(proc, log)
+            raise AssertionError(f"{summary}: {last_reason}\n{tail}")
+
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
