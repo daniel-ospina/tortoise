@@ -1279,6 +1279,14 @@ class TestCoMentionIsNotContainment:
             "Harbor and Quickstart include it.",
             "Harbor, like Quickstart, includes it.",
             "Unlike Harbor, Acme contains Quickstart.",
+            "Unlike the legacy Harbor, Acme contains Quickstart.",
+            "Unlike both Harbor and Acme, Foo contains Quickstart.",
+            # Post-cue negation / trailing conditional, and the own-item bypass.
+            "The item inside Harbor is not Quickstart.",
+            "Inside Harbor is not Quickstart.",
+            "The feature contained in Harbor is not Quickstart.",
+            "Harbor contains Quickstart if the plan ships.",
+            "The roadmap is inside Harbor.",
         ):
             out = dispatch_connections(_batch(part_text))
             assert out["relations"] == [], (part_text, out["relations"])
@@ -1294,6 +1302,7 @@ class TestCoMentionIsNotContainment:
             "The newest capability inside it is Quickstart.",
             "Quickstart is part of Harbor.",
             "Harbor contains Quickstart.",
+            "Harbor contains Quickstart, not Acme.",
         ):
             found = dispatch_connections(_batch(part_text))
             assert _edges(found) == {("Harbor", "Quickstart")}, (

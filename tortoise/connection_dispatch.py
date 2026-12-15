@@ -1403,8 +1403,18 @@ def _part_claim_tokens(embed_list: Mapping, part: Mapping) -> frozenset[str]:
 
 
 def _contrast_between(tokens: Sequence[str], start: int, end: int) -> bool:
-    """Does a contrastive marker sit between a cue and its named end?"""
+    """Does a contrastive/negating marker sit between a cue and its named end?"""
     return any(t in _CONTAINMENT_CONTRAST for t in tokens[start + 1:end])
+
+
+def _contrast_before(tokens: Sequence[str], position: int) -> bool:
+    """Does a contrast marker open the noun phrase ending at ``position``?
+
+    Scans back a bounded window (a modifier can sit between `unlike` and the
+    name: "Unlike the legacy Harbor" / "Unlike both Harbor and Acme").
+    """
+    return any(t in _CONTAINMENT_CONTRAST
+               for t in tokens[max(0, position - 8):position])
 
 
 def _states_containment(embed_list: Mapping, part: Mapping,
@@ -1474,6 +1484,11 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 if any(t in _CONTAINMENT_BLOCK_BEFORE
                        for t in tokens[:index]):
                     continue
+                # A trailing conditional/hedge governs the whole claim ("Harbor
+                # contains Quickstart if the plan ships").
+                if any(t in _CONTAINMENT_POST_CONDITIONAL
+                       for t in tokens[index + 1:]):
+                    continue
                 is_verb = token in _CONTAINMENT_VERB_CUES
                 # An object pronoun right after the cue (never a demonstrative),
                 # and only in the part's own item so its subject is this part.
@@ -1483,7 +1498,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 if is_verb:
                     container_before = any(
                         0 <= index - j <= 8
-                        and not (j > 0 and tokens[j - 1] in _CONTAINMENT_CONTRAST)
+                        and not _contrast_before(tokens, j)
                         for j in container_at)
                     part_after_at = [j for j in part_at
                                      if 0 < j - index <= 8
@@ -1501,12 +1516,18 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         0 < j - index <= 8
                         and not _contrast_between(tokens, index, j)
                         for j in container_at)
-                    if container_after and (part_present or own_item):
+                    part_ok = (not part_present
+                               or any(j < index for j in part_at)
+                               or any(j > index
+                                      and not _contrast_between(tokens, index, j)
+                                      for j in part_at))
+                    if container_after and part_present and part_ok:
                         return token
                     # An anaphor cannot override a named container explicitly on
                     # the WRONG side of the cue: "Harbor belongs to it" says
                     # Harbor is the part — the inverse of Harbor containing it.
-                    if anaphor and not (container_present and not container_after):
+                    if (anaphor and part_ok
+                            and not (container_present and not container_after)):
                         return token
     return None
 
@@ -1816,10 +1837,18 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
     "if", "whether", "unless", "may", "might", "could", "would",
 })
 
-#: Contrastive markers between a cue and its named end — "Harbor includes
-#: search and export, unlike Quickstart" states Quickstart is NOT included.
+#: Contrastive / negating markers between a cue and its named end — "Harbor
+#: includes search and export, unlike Quickstart" states Quickstart is NOT
+#: included, and "inside Harbor is not Quickstart" negates the containment.
 _CONTAINMENT_CONTRAST: frozenset[str] = frozenset({
     "unlike", "except", "excluding", "than", "not", "no", "never",
+    "cannot", "without", "neither", "nor", "none",
+})
+
+#: Trailing conditional/hedge tokens that make the whole claim non-asserted
+#: ("Harbor contains Quickstart if the plan ships").
+_CONTAINMENT_POST_CONDITIONAL: frozenset[str] = frozenset({
+    "if", "whether", "unless", "may", "might", "could", "would",
 })
 
 
