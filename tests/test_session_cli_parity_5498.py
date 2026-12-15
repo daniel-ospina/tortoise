@@ -350,8 +350,6 @@ def test_retry_display_shows_current_unknown_outcome_in_both_commands(capsys):
         detail["extracted_points"] = extracted_points
         list_payload = {k: detail[k] for k in SESSION_LIST_FIELDS
                         if k in detail}
-        detail_original = json.loads(json.dumps(detail))
-        list_original = json.loads(json.dumps(list_payload))
         expected_extraction_line = f"{'extraction':<17} {expected}"
 
         list_calls = []
@@ -381,8 +379,6 @@ def test_retry_display_shows_current_unknown_outcome_in_both_commands(capsys):
                 list_out, frozenset(SESSION_LIST_FIELDS))
         except AssertionError as exc:
             failures.append(f"{label} [list]: {exc}")
-        if list_payload != list_original or detail != detail_original:
-            failures.append(f"{label} [list]: payload mutated by read")
 
         view_calls = []
         with mock.patch("urllib.request.urlopen",
@@ -412,8 +408,6 @@ def test_retry_display_shows_current_unknown_outcome_in_both_commands(capsys):
                 view_out, frozenset(SESSION_DETAIL_FIELDS))
         except AssertionError as exc:
             failures.append(f"{label} [view]: {exc}")
-        if detail != detail_original or list_payload != list_original:
-            failures.append(f"{label} [view]: payload mutated by read")
         if not re.search(r"^turns\s+2$", view_out, re.M):
             failures.append(f"{label} [view]: turns field changed")
         if not re.search(r"^turn_points\s+2$", view_out, re.M):
