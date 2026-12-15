@@ -3959,6 +3959,11 @@ surfaces:
   # `hosted_api._batch_item_runner`, and `tortoise/hosted_api.py` is an exact
   # `api` SOURCE_PATTERNS match that replaces the `core` fallback.
   - test_14718_doc_parser_and_bulk_ingest.py
+  # #15444: DUAL-REGISTERED with `core` because this suite drives the hosted
+  # `GET /v1/points` handler in tortoise/hosted_api.py, which is an EXACT `api`
+  # SOURCE_PATTERNS match — and a named-surface match REPLACES the `core`
+  # fallback, so a hosted_api.py-only diff would select neither file otherwise.
+  - test_15444_list_points_wire_shape.py
   # #15853 (#15761 Slice 3): DUAL-REGISTERED with `core` because it exercises
   # `tortoise/mcp_auth.py::RequestBodySizeMiddleware.MAX_BODY`, which maps to
   # `api` (not `core`).
@@ -4295,6 +4300,7 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_15444_list_points_wire_shape.py
   - test_16155_issue_insight_repo_objects.py
   # #16025: the hosted provider credit-balance monitor. `core` because EVERY
   # subject it pins is `core`-selecting — `tortoise/provider_balance.py` (the tier

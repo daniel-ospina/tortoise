@@ -34767,9 +34767,10 @@ class TortoiseSDK:
         :func:`_drop_vector_props` — so a caller of any of them sees the same
         narrower row than before, which is the point. ⚠️ NOT every read in this SDK
         does: the point-by-id read keeps the vector deliberately
-        (read-modify-write needs it) and the hosted ``GET /v1/points`` list route is
-        a separate door with its own wire shape (#15444) — a narrower claim,
-        because the absolute one was false.
+        (read-modify-write needs it). The hosted ``GET /v1/points`` list route is
+        a separate door, and it projects its rows through the same helper
+        (#15444) — the absolute claim is still narrower than "every read",
+        because point-by-id is deliberately exempt.
         """
         mode = (mode or "hybrid").strip().lower()
         if mode not in self.SEARCH_KNOWLEDGE_MODES:
