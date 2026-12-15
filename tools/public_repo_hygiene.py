@@ -642,6 +642,28 @@ _NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
 #: it is a real mapping separator (`{"a":# }`), not inside a plain scalar (`{a:#x}`).
 _FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?")
 _FLOW_ENTRY_END = re.compile(r"[,}\]]")
+#: Text that can actually REFERENCE an anchor: a merge key (`<<:` or the YAML merge tag) or
+#: an alias token (`*name` at a token boundary). A literal `*` inside a plain or quoted
+#: scalar (`note: a * b`) is text, not an alias — treating every `*` as a reference made
+#: the merge memo miss on every interleaved anchor definition (#16309 review).
+_ANCHOR_REFERENCE = re.compile(
+    r"<<\s*:|!!merge|tag:yaml\.org,2002:merge|(?:^|[\s,\[\]{}:])\*[^\s,\[\]{}:]", re.M
+)
+_ANCHOR_REFERENCE_CACHE: dict[str, bool] = {}
+
+
+def _references_anchors(text: str) -> bool:
+    """Whether `text` can reference an anchor (merge key or alias token), memoised."""
+    cached = _ANCHOR_REFERENCE_CACHE.get(text)
+    if cached is not None:
+        return cached
+    result = bool(_ANCHOR_REFERENCE.search(text))
+    if len(_ANCHOR_REFERENCE_CACHE) > 512:
+        _ANCHOR_REFERENCE_CACHE.clear()
+    _ANCHOR_REFERENCE_CACHE[text] = result
+    return result
+
+
 _FLOW_TAG_WORD = re.compile(r"![^\s]*")
 _FLOW_ANCHOR_WORD = re.compile(r"[&*][^\s,\[\]{}:]+")
 _FLOW_ANCHOR_NAME = re.compile(r"&([^\s,\[\]{}:]+)\s*")
@@ -2244,7 +2266,7 @@ def _cached_frontmatter(
     block otherwise changed the environment on every definition and re-parsed the block
     each time (63 KB took 28 s) (#16309 review).
     """
-    references_anchors = "<<" in text or "*" in text
+    references_anchors = _references_anchors(text)
     key = (text, _anchor_environment(root, root_before) if references_anchors else -1)
     cached = memo.get(key)
     if cached is not None:
