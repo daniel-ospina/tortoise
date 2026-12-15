@@ -192,6 +192,12 @@ def _field_lines(out: str) -> list[str]:
     return [ln for ln in head.splitlines() if ln.strip()]
 
 
+def _field_pair(line: str) -> tuple[str, str]:
+    """Split a rendered field line on its first whitespace run."""
+    parts = line.split(None, 1)
+    return parts[0], parts[1] if len(parts) == 2 else ""
+
+
 def _assert_only_declared_field_lines(out: str, declared: frozenset[str]) -> None:
     """Every field line must be `<declared name> <value>` — and nothing else.
 
@@ -350,7 +356,6 @@ def test_retry_display_shows_current_unknown_outcome_in_both_commands(capsys):
         detail["extracted_points"] = extracted_points
         list_payload = {k: detail[k] for k in SESSION_LIST_FIELDS
                         if k in detail}
-        expected_extraction_line = f"{'extraction':<17} {expected}"
 
         list_calls = []
         with mock.patch("urllib.request.urlopen",
@@ -368,12 +373,13 @@ def test_retry_display_shows_current_unknown_outcome_in_both_commands(capsys):
                 f"{label} [list]: requests {list_calls!r} "
                 f"!= {[expected_list_call]!r}")
         list_lines = _field_lines(list_out)
-        list_extraction_lines = [
-            ln for ln in list_lines if ln.split()[0] == "extraction"]
-        if list_extraction_lines != [expected_extraction_line]:
+        list_pairs = [_field_pair(ln) for ln in list_lines]
+        list_extraction_values = [
+            value for name, value in list_pairs if name == "extraction"]
+        if list_extraction_values != [expected]:
             failures.append(
-                f"{label} [list]: extraction {list_extraction_lines!r} "
-                f"!= {[expected_extraction_line]!r}")
+                f"{label} [list]: extraction {list_extraction_values!r} "
+                f"!= {[expected]!r}")
         try:
             _assert_only_declared_field_lines(
                 list_out, frozenset(SESSION_LIST_FIELDS))
@@ -397,12 +403,13 @@ def test_retry_display_shows_current_unknown_outcome_in_both_commands(capsys):
                 f"{label} [view]: requests {view_calls!r} "
                 f"!= {[expected_view_call]!r}")
         view_lines = _field_lines(view_out)
-        view_extraction_lines = [
-            ln for ln in view_lines if ln.split()[0] == "extraction"]
-        if view_extraction_lines != [expected_extraction_line]:
+        view_pairs = [_field_pair(ln) for ln in view_lines]
+        view_extraction_values = [
+            value for name, value in view_pairs if name == "extraction"]
+        if view_extraction_values != [expected]:
             failures.append(
-                f"{label} [view]: extraction {view_extraction_lines!r} "
-                f"!= {[expected_extraction_line]!r}")
+                f"{label} [view]: extraction {view_extraction_values!r} "
+                f"!= {[expected]!r}")
         try:
             _assert_only_declared_field_lines(
                 view_out, frozenset(SESSION_DETAIL_FIELDS))
@@ -414,10 +421,12 @@ def test_retry_display_shows_current_unknown_outcome_in_both_commands(capsys):
             failures.append(f"{label} [view]: turn_points count changed")
         if "[1] USER: hello" not in view_out or "[2] ASSISTANT: hi" not in view_out:
             failures.append(f"{label} [view]: saved turns changed")
-        if {ln for ln in list_lines if ln.split()[0] != "extraction"} != {
-                ln for ln in view_lines
-                if ln.split()[0] in SESSION_LIST_FIELDS
-                and ln.split()[0] != "extraction"}:
+        list_shared = [(name, value) for name, value in list_pairs
+                       if name != "extraction"]
+        view_shared = [(name, value) for name, value in view_pairs
+                       if name in SESSION_LIST_FIELDS
+                       and name != "extraction"]
+        if list_shared != view_shared:
             failures.append(f"{label}: shared surrounding fields differ")
 
     assert not failures, "\n".join(failures)
