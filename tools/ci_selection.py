@@ -5179,6 +5179,7 @@ def effective_manifest(manifest: dict, tests_dir: Path | None = None) -> dict:
         s: list(_surface_members(v))
         for s, v in raw_surfaces.items()
     }
+    created_core = "core" not in surfaces
     core = surfaces.setdefault("core", [])
     present = set(core)
     for rel in derived:
@@ -5187,6 +5188,37 @@ def effective_manifest(manifest: dict, tests_dir: Path | None = None) -> dict:
             present.add(rel)
     out = dict(manifest)
     out["surfaces"] = surfaces
+    # Provenance for the declaration graders: lets them recover the declared
+    # view (so a deleted/emptied block is not masked by a derived row) without
+    # re-reading the manifest file.
+    out["_derived_tests"] = tuple(derived)
+    if created_core:
+        out["_derived_core_created"] = True
+    return out
+
+
+def _declared_view(manifest: dict) -> dict:
+    """The declaration behind an effective manifest (removes derived members).
+
+    A no-op for a manifest with no derivation provenance. Used by the
+    declaration-sanity checks (`integrity`, `leg_coverage_issues`) so that a
+    row synthesized by :func:`effective_manifest` cannot mask a broken or
+    missing declaration.
+    """
+    derived = manifest.get("_derived_tests")
+    if not derived:
+        return manifest
+    raw_surfaces = manifest.get("surfaces")
+    surfaces = {
+        s: [m for m in _surface_members(v) if m not in set(derived)]
+        for s, v in (raw_surfaces.items() if isinstance(raw_surfaces, dict) else ())
+    }
+    if manifest.get("_derived_core_created"):
+        surfaces.pop("core", None)
+    out = dict(manifest)
+    out["surfaces"] = surfaces
+    out.pop("_derived_tests", None)
+    out.pop("_derived_core_created", None)
     return out
 
 
@@ -5740,32 +5772,35 @@ def select(changed_files: list[str], event: str, manifest: dict,
 
 
 def integrity(manifest: dict) -> list[str]:
-    """The manifest-integrity gate: declaration sanity + derived existence.
+    """The manifest-integrity gate: declaration sanity for the surfaces map.
 
-    #1431 owner ruling / #2876: test-file EXISTENCE is derived at read time, so
-    an existing non-lane test file no surface lists is classified into ``core``
-    by :func:`effective_manifest` and is no longer reported as drift — that is
-    what ends the repeated repo-wide red. What this function still REDS on:
+    #1431 owner ruling / #2876: test-file EXISTENCE is derived at read time
+    (``effective_manifest`` places every existing non-lane test file in
+    ``core``), so an ordinary new test file no longer reds this gate or lands
+    unselected. What THIS function still asserts is the DECLARED ``surfaces``
+    block — on the declared view (``_declared_view``), so derivation cannot
+    mask a broken declaration:
 
-    * a broken ``surfaces`` declaration — missing/null/list/empty, or a
-      ``SOURCE_PATTERNS`` surface block (e.g. ``api:``) deleted from the
-      manifest. Derivation must not repair a broken declaration (that would
-      turn a dropped surface into a silent coverage loss);
-    * any existing non-lane test file ``effective_manifest`` still fails to
-      classify (a tripwire on the derivation itself; ``tests/e2e/`` is skipped
-      per #1349 — covered by welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES).
+    * ``surfaces`` must be a non-empty mapping;
+    * every registerable surface block (``REGISTERABLE_SURFACES``, which
+      covers the ``SOURCE_PATTERNS`` keys plus ``core`` and ``classify``) must
+      be present, and its value a non-empty list — an emptied, null or scalar
+      block would otherwise be "repaired" by derivation into ``core``, while a
+      diff matching that surface selects no tests from it (the named-surface
+      match replaces the core fallback).
 
-    ``slow_file_issues`` / ``duration_issues`` / the shard checks are separate
-    legs of the same ``--integrity`` composition and still red independently.
+    ``slow_file_issues`` / ``leg_coverage_issues`` / ``duration_issues`` / the
+    shard checks are separate legs of the same ``--integrity`` composition and
+    still red independently (they grade declarations, not derived membership).
     """
-    declared = manifest.get("surfaces")
+    declared = _declared_view(manifest).get("surfaces")
     if not isinstance(declared, dict) or not declared:
         return [
             f"surfaces is missing or not a mapping ({declared!r}) — a manifest "
             "with no surface blocks cannot classify any test file"
         ]
     issues: list[str] = []
-    for surface in (*SOURCE_PATTERNS, "core"):
+    for surface in REGISTERABLE_SURFACES:
         if surface not in declared:
             issues.append(
                 f"manifest has no `{surface}:` surface block — a deleted surface "
@@ -5773,18 +5808,16 @@ def integrity(manifest: dict) -> list[str]:
                 "classifies existing files into `core`, it does not repair the "
                 "declaration)"
             )
-    effective = effective_manifest(manifest)
-    on_demand = on_demand_files(effective)
-    for rel in existing_test_files():
-        base = rel.rsplit("/", 1)[-1]
-        # The on-demand lane is a CLASSIFICATION into a lane, not a surface;
-        # those files are deliberately outside the merge gate.
-        if rel in on_demand or base in on_demand:
             continue
-        if classify_test_file(rel, effective) is None:
-            issues.append(rel)
+        value = declared[surface]
+        if not isinstance(value, list) or not value:
+            issues.append(
+                f"`{surface}:` surface block is empty or malformed ({value!r}) — "
+                "an empty/null/scalar block would have its files derived into "
+                "`core`, so a diff matching this surface would select no tests "
+                "from it"
+            )
     return issues
-
 
 def duplicate_entries(manifest: dict) -> list[str]:
     """#2913: names listed more than once WITHIN one surface.
@@ -7196,10 +7229,15 @@ def leg_coverage_issues(manifest: dict) -> list[str]:
         issues.append(f"on-demand/carve-out overlap: {sorted(on_demand & carve_out)}")
     if on_demand & ENV_BROKEN_FILES:
         issues.append(f"on-demand/env-broken overlap: {sorted(on_demand & ENV_BROKEN_FILES)}")
+    # Grade the "carve-out / env-broken / push_extra file is not classified"
+    # terms on the DECLARED view: derivation must not mask a dropped surface
+    # row by homing the file into `core` (that would also stop its owning
+    # surface from arming `carve_out_run`).
+    declared_view = _declared_view(manifest)
     classified = set()
-    for s, files in manifest["surfaces"].items():  # noqa: B007
-        classified.update(files)
-    classified.update(manifest.get("tier1", []))
+    for s, files in declared_view["surfaces"].items():  # noqa: B007
+        classified.update(_surface_members(files))
+    classified.update(declared_view.get("tier1", []))
     classified.update(slow)
     # DEAD-ENTRY check, mirroring the carve-out lane's. The membership test
     # that used to be here was VACUOUS: `classified` had just been updated with
@@ -8906,7 +8944,8 @@ def main() -> int:
         return 1
 
     if args.integrity:
-        missing = integrity(manifest)
+        declared = _raw_manifest()
+        missing = integrity(declared)
         # #3407 review P1: `duration_issues` must run BEFORE `leg_coverage_issues`
         # — the latter calls `push_legs()` -> `split_fast_gate()`, so a malformed
         # durations value used to raise inside the packer before the check that
@@ -8948,7 +8987,7 @@ def main() -> int:
         # not in any surface" term must still red a hand-edit that adds a slow
         # entry without a surface row (derivation would otherwise mask it).
         problems = duplicate_mapping_key_issues() + missing \
-            + slow_file_issues(_raw_manifest()) \
+            + slow_file_issues(declared) \
             + _manifest_contract_issues(manifest) \
             + carve_shard_issues(manifest) \
             + slow_shard_issues(manifest) \

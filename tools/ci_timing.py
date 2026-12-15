@@ -3610,7 +3610,7 @@ def integrity_problems(manifest_text: str) -> list[str]:
     stamp_issue = ci_manifest.unparseable_stamp_issue(manifest)
     if stamp_issue is not None:
         red = [*red, stamp_issue]
-    problems = (cs.integrity(manifest)
+    problems = (cs.integrity(declared)
                 + cs.slow_file_issues(declared)
                 + red
                 + cs.carve_shard_issues(manifest)

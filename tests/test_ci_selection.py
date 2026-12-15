@@ -3904,7 +3904,10 @@ def test_existing_test_files_are_derived_at_read_time(monkeypatch, tmp_path):
     (tmp_path / "e2e" / "test_browser.py").write_text("")
     monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
 
-    surfaces = {surface: [] for surface in cs.SOURCE_PATTERNS}
+    surfaces = {
+        surface: [f"test_hold_{surface}.py"]
+        for surface in cs.REGISTERABLE_SURFACES
+    }
     surfaces["core"] = ["test_known.py"]
     raw = {
         "surfaces": surfaces,
@@ -3948,6 +3951,34 @@ def test_existing_test_files_are_derived_at_read_time(monkeypatch, tmp_path):
     }
     issues = cs.integrity(dropped)
     assert any("`api:`" in i for i in issues), issues
+    # An EMPTIED/null/scalar surface block is equally a red (a diff matching
+    # that surface would select no tests while derivation words its files into
+    # `core`).
+    for bad_value in ([], None, "test_scalar.py"):
+        emptied = {**raw, "surfaces": {**surfaces, "api": bad_value}}
+        assert any("`api:`" in i and "empty or malformed" in i
+                   for i in cs.integrity(emptied)), (bad_value, cs.integrity(emptied))
+    # A deleted `core:` block must red even through the EFFECTIVE manifest
+    # (effective_manifest synthesizes core for derivation, and the declaration
+    # check recovers the declared view so derivation cannot mask it).
+    no_core = {
+        **raw,
+        "surfaces": {k: v for k, v in surfaces.items() if k != "core"},
+    }
+    eff_no_core = cs.effective_manifest(no_core)
+    assert "core" in eff_no_core["surfaces"]
+    assert any("`core:`" in i for i in cs.integrity(eff_no_core)), \
+        cs.integrity(eff_no_core)
+
+    # Carve-out classification is graded on the declared view too: dropping a
+    # carve-out file's surface row is not masked by derivation into `core`.
+    (tmp_path / "test_carve.py").write_text("")
+    carve_raw = {**raw, "carve_out": ["test_carve.py"]}
+    eff_carve = cs.effective_manifest(carve_raw)
+    assert cs.classify_test_file("test_carve.py", eff_carve) == "core"
+    assert any("carve-out test_carve.py is not classified" in i
+               for i in cs.leg_coverage_issues(eff_carve)), \
+        cs.leg_coverage_issues(eff_carve)
 
 
 def test_integrity_rglob_registered_subdir_clean(monkeypatch, tmp_path):
