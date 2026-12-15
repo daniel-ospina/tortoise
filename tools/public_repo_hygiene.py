@@ -2238,9 +2238,14 @@ def _cached_frontmatter(
     still find an `&b` defined above it (#15936 review) — `root_before` preserves the
     merge's line position so a LATER duplicate anchor in the root cannot resolve it. The
     memo key uses the anchor ENVIRONMENT at `root_before` (`_anchor_environment`), not the
-    raw line, so consecutive merge lines reuse ONE parse (#16309 review).
+    raw line, so consecutive merge lines reuse ONE parse (#16309 review). A block whose
+    text names no merge key and no alias cannot depend on the enclosing anchors at all, so
+    it keys on the text ALONE: interleaving new anchors with merges of one large anchor
+    block otherwise changed the environment on every definition and re-parsed the block
+    each time (63 KB took 28 s) (#16309 review).
     """
-    key = (text, _anchor_environment(root, root_before))
+    references_anchors = "<<" in text or "*" in text
+    key = (text, _anchor_environment(root, root_before) if references_anchors else -1)
     cached = memo.get(key)
     if cached is not None:
         copy = Frontmatter(cached)
@@ -2904,6 +2909,19 @@ def frontmatter(
             leading = line[: len(line) - len(line.lstrip(" \t"))]
             if "\t" in leading:
                 fields.unreadable_flow = True
+                # A tab is not valid YAML indentation, so the line is an UNKNOWN — but
+                # `origin/main` read a tab-indented `confidential: true` as a HARD private
+                # declaration and refused it (a marker could NOT lift it). Record the
+                # declaration itself so the marker cannot lift this one either (#16309
+                # review). A tab-indented `false` never cancels an earlier declaration.
+                tab_split = _split_mapping_line(line[len(leading) :])
+                if tab_split is not None:
+                    tab_key = _key_name(tab_split[0])
+                    tab_value = _scalar(tab_split[1]).strip().lower()
+                    if tab_key == "audience" and tab_value == "private":
+                        fields["audience"] = "private"
+                    elif tab_key == "confidential" and tab_value in _TRUE_VALUES:
+                        fields["confidential"] = "true"
             continue
         # A FLOW collection (`{confidential: true}`, `{"confidential": true}`) has no
         # `key:` line at all, so every declaration inside it is invisible to this parser.
