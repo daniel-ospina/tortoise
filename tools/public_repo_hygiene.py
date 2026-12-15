@@ -691,9 +691,20 @@ def _flow_scalar_start(text: str) -> bool:
             cursor = probe
         node = re.search(r"[?&!]\S*$", text[:cursor])
         if node:
-            cursor = node.start()
-            space_after = False
-            continue
+            start = node.start()
+            token = node.group(0)
+            # A node property is a TOKEN, so it must begin at a token boundary (`^`,
+            # whitespace, or a flow delimiter), and a shorthand/anchor token cannot
+            # swallow a flow delimiter. A `!`/`&` inside a plain scalar (`a!b,`) is
+            # scalar TEXT, not a property — stripping it from mid-scalar made the
+            # position look like a scalar start and hid a quoted guard key after it
+            # (#16309 review).
+            boundary = start == 0 or text[start - 1] in "{[,:? \t\n\r"
+            delimited = token.startswith("!<") or not any(ch in token for ch in ",[]{}")
+            if boundary and delimited:
+                cursor = start
+                space_after = False
+                continue
         break
     if cursor == 0:
         return True
@@ -1551,7 +1562,11 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
             # outer key (#15936 review).
             continue
         value = re.sub(r"^(?:[!&]\S*\s+)*", "", candidate.strip())
-        if not value:
+        if not value or value.startswith("#"):
+            # An EMPTY or COMMENT-ONLY value (`base: # c`) has no scalar to continue:
+            # treating the comment as a plain scalar opened a fake continuation and
+            # masked the block scalar below it, so a fake anchor in its content shadowed
+            # the real one (#16309 review).
             continue
         if value[0] in "{[":
             delta, flow_quote, flow_escaped = _flow_depth(value)
@@ -1931,6 +1946,11 @@ def _apply_flow_sequence_merge(
     tag_handles: dict[str, str] | None,
 ) -> None:
     """Merge a flow SEQUENCE node: every alias item and inline mapping item, earlier wins."""
+    if depth > 8:
+        # A cyclic merge/alias graph is not a mapping this parser can reduce — fail
+        # closed instead of recursing forever (#16309 review).
+        fields.unreadable_flow = True
+        return
     for item in reversed(_flow_top_entries(inline)):
         item = item.strip()
         if re.match(r"^\*[^\s:]+$", item):
@@ -1968,6 +1988,11 @@ def _merge_alias_into(
     tag_handles: dict[str, str] | None = None,
 ) -> None:
     """Resolve `<<: *alias` against the anchor's node; unknown targets fail closed."""
+    if depth > 8:
+        # A cyclic merge/alias graph is not a mapping this parser can reduce — fail
+        # closed instead of recursing forever (#16309 review).
+        fields.unreadable_flow = True
+        return
     root_cut = root_before if root_before is not None else before
     found = _anchor_definition(block, alias, before)
     if found is None and root is not None and root is not block:

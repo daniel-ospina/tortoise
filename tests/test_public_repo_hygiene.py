@@ -1438,6 +1438,45 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
         _write(
             repo, "docs/notes/directive-reserved.md", "%FOO bar\n---\nconfidential: true\n---\n"
         ),
+        # A `!`/`&` inside a plain scalar is text, not a node property: it must not hide a
+        # quoted guard key after it or a `}` inside the quoted value (#16309 review).
+        _write(
+            repo,
+            "docs/notes/flow-plain-bang-before-quoted-key.md",
+            '---\n{note: a!b, "confidential": true}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-plain-amp-before-quoted-key.md",
+            '---\n{note: a&b, "audience": private}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-plain-bang-before-quoted-value-brace.md",
+            '---\n{note: a!b, "x } y": 1,\n confidential: true}\n---\n',
+        ),
+        # A comment-only value (`base: # c`) opens no plain scalar, so the block scalar
+        # below it masks its content and a fake anchor inside cannot shadow the real one.
+        _write(
+            repo,
+            "docs/notes/anchor-fake-after-comment-before-block-scalar.md",
+            "---\nx: &a confidential\nbase: # c\n  - |\n    fake: &a public\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-after-comment-before-block-scalar-merge.md",
+            "---\nreal: &b\n  confidential: true\nnotes: # c\n  |\n"
+            "  fake: &b {}\n<<: *b\n---\n",
+        ),
+        # A cyclic merge/alias graph fails closed instead of raising RecursionError.
+        _write(
+            repo, "docs/notes/cyclic-flow-merge-anchor.md", "---\na: &a [*a]\n<<: *a\n---\n"
+        ),
+        _write(
+            repo,
+            "docs/notes/cyclic-block-merge-anchor.md",
+            "---\na: &a\n  - *a\n<<: *a\n---\n",
+        ),
     ]
     allowed = [
         _write(
@@ -1481,6 +1520,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/merge-indentless-public.md",
             "---\nbase: &b\n- tags: [docs]\n<<: *b\n---\n",
+        ),
+        # A `!`/`&` inside a plain scalar is honest text when no guard key follows.
+        _write(
+            repo,
+            "docs/notes/flow-plain-bang-public.md",
+            '---\n{note: a!b, "title": hello}\n---\n',
         ),
         _write(
             repo,
