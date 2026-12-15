@@ -734,6 +734,24 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/flow-merge-anchor.md",
             "---\nc: &c\n  confidential: true\nb: &b {<<: *c}\n!!merge confidential: *b\n---\n",
         ),
+        # The merge key inside the flow may carry `?` / node properties, or a merge value
+        # that is a nested sequence (`[{...}, *c]`) whose later alias must still resolve.
+        _write(
+            repo,
+            "docs/notes/flow-merge-explicit-key.md",
+            "---\nc: &c\n  confidential: true\nb: &b {? <<: *c}\n!!merge confidential: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-merge-nested-sequence.md",
+            "---\nc: &c\n  confidential: true\nb: &b {<<: [{tags: x}, *c]}\n!!merge confidential: *b\n---\n",
+        ),
+        # A block-sequence alias item with a trailing comment still resolves.
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-alias-comment.md",
+            "---\nc: &c\n  confidential: true\nb: &b\n  - *c # comment\n!!merge confidential: *b\n---\n",
+        ),
         _write(repo, "docs/notes/alias-key.md", "---\nx: &a confidential\n*a: true\n---\n"),
         # The escape-decoded twin of the alias key, and of a quoted block VALUE.
         _write(

@@ -743,24 +743,102 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     return bool(re.search(r"(?:^|[{,\[])\s*(?:\?\s*)?\*[^\s,\[\]{}:]+\s*:", joined))
 
 
-#: A merge key inside a FLOW mapping — `{<<: *c}` or a merge-tagged key.
-_FLOW_MERGE_KEY = re.compile(
-    r"(?:^|[{,\[])\s*(?:<{2}|(?:!!merge|![^!\s]*!merge|!<[^>]*:merge>)\s+[^\s:]+)\s*:"
-)
+def _tag_is_merge(token: str, handles: dict[str, str]) -> bool:
+    """Is this node-property token the YAML merge tag (`!!merge`, `!<…:merge>`, `%TAG` handle)?"""
+    if not token.startswith("!"):
+        return False
+    if token.startswith("!<") and token.endswith(">"):
+        return token[2:-1] == _YAML_MERGE_TAG
+    if token.startswith("!!"):
+        return "tag:yaml.org,2002:" + token[2:] == _YAML_MERGE_TAG
+    handle = re.match(r"^(![^!]*!)(.*)$", token)
+    if handle and handle.group(1) in handles:
+        return handles[handle.group(1)] + handle.group(2) == _YAML_MERGE_TAG
+    return handle is not None and handle.group(2) == "merge"
 
 
-def _flow_merge_aliases(flow: Sequence[str]) -> list[str]:
+def _flow_top_entries(text: str) -> list[str]:
+    """The comma-separated entries at depth 1 of a flow collection (quotes aware).
+
+    A flow merge value may itself be a flow mapping or sequence
+    (`{<<: [{tags: x}, *c]}`), so the split has to balance the nested delimiters —
+    cutting at the first `}`/`]` dropped every alias after it (#15936 review)."""
+    inner = text.strip()
+    if inner[:1] in "{[":
+        inner = inner[1:]
+    entries: list[str] = []
+    depth = 0
+    quote = ""
+    escaped = False
+    start = 0
+    for index, char in enumerate(inner):
+        if escaped:
+            escaped = False
+        elif quote:
+            if char == "\\" and quote == '"':
+                escaped = True
+            elif char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            if depth == 0:
+                entries.append(inner[start:index])
+                return [entry for entry in entries if entry.strip()]
+            depth -= 1
+        elif char == "," and depth == 0:
+            entries.append(inner[start:index])
+            start = index + 1
+    entries.append(inner[start:])
+    return [entry for entry in entries if entry.strip()]
+
+
+def _flow_entry_merge_value(entry: str, handles: dict[str, str]) -> str | None:
+    """The value text when this flow entry is a merge key, else None.
+
+    An explicit-key `?` and node properties (`&anchor`, tags) may precede OR wrap the key
+    (`{? <<: *c}`, `{&x <<: *c}`, `{!!merge &x y: *c}`, `{!!merge y &x: *c}`), so they are
+    stripped before the `<<` / merge-tag test (#15936 review)."""
+    rest = entry.lstrip()
+    tagged_merge = False
+    while True:
+        if rest.startswith("?"):
+            rest = rest[1:].lstrip()
+            continue
+        prop = re.match(r"^(!<[^>]*>|![^\s]*|&[^\s]+)\s+", rest)
+        if prop:
+            if _tag_is_merge(prop.group(1), handles):
+                tagged_merge = True
+            rest = rest[prop.end() :]
+            continue
+        break
+    key, sep, value = rest.partition(":")
+    if not sep:
+        return None
+    key_tokens = key.split()
+    for token in key_tokens:
+        if _tag_is_merge(token, handles):
+            tagged_merge = True
+    key = re.sub(r"(?:[!&]\S*\s*)*", "", key).strip()
+    if key == "<<" or tagged_merge:
+        return value
+    return None
+
+
+def _flow_merge_aliases(flow: Sequence[str], handles: dict[str, str] | None = None) -> list[str]:
     """The alias targets a `<<:` (or merge-tagged) key inside a flow mapping merges.
 
     The flow scanner cannot see a merge key, so an anchored flow mapping
     (`b: &b {<<: *c}`) merged its payload in silence and published (#15936 review). The
     aliases are collected here so the caller resolves them through the anchor machinery."""
-    text = "\n".join(flow)
+    tag_handles = handles or {}
     aliases: list[str] = []
-    for match in _FLOW_MERGE_KEY.finditer(text):
-        rest = text[match.end() :]
-        value = re.split(r"[}\]]", rest, maxsplit=1)[0]
-        aliases.extend(re.findall(r"\*([^\s,\[\]{}]+)", value))
+    for entry in _flow_top_entries("\n".join(flow)):
+        value = _flow_entry_merge_value(entry, tag_handles)
+        if value is not None:
+            aliases.extend(re.findall(r"\*([^\s,\[\]{}]+)", value))
     return aliases
 
 
@@ -984,10 +1062,13 @@ def _merge_alias_into(
     lines = _merge_block_as_mapping(lines)
     # A sequence ITEM may be a bare alias (`outer: &d` / `- *c` / `<<: *d`): blanking the
     # item indicator leaves `*c`, which the line reader ignores — resolve it (#15936 review).
-    aliased = [ln.strip() for ln in lines if re.match(r"^\*[^\s:]\s*$", ln.strip())]
+    # `_scalar` strips a trailing `# comment`, so `- *c # note` still resolves as an alias.
+    aliased = [
+        _scalar(ln.strip()) for ln in lines if re.match(r"^\*[^\s:]+(?:\s*#.*)?$", ln.strip())
+    ]
     for item in aliased:
         _merge_alias_into(fields, block, item[1:].strip(), depth + 1, memo, root)
-    lines = [ln for ln in lines if not re.match(r"^\*[^\s:]\s*$", ln.strip())]
+    lines = [ln for ln in lines if not re.match(r"^\*[^\s:]+(?:\s*#.*)?$", ln.strip())]
     if not lines:
         return
     sub = _cached_frontmatter("---\n" + "\n".join(lines) + "\n---\n", depth + 1, memo, root)
@@ -1185,7 +1266,7 @@ def frontmatter(
             if flow_depth <= 0:
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
-                for merge_alias in _flow_merge_aliases(flow):
+                for merge_alias in _flow_merge_aliases(flow, tag_handles):
                     _merge_alias_into(fields, block, merge_alias, _depth, _memo, root)
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
@@ -1203,7 +1284,7 @@ def frontmatter(
             if flow_depth <= 0:
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
-                for merge_alias in _flow_merge_aliases(flow):
+                for merge_alias in _flow_merge_aliases(flow, tag_handles):
                     _merge_alias_into(fields, block, merge_alias, _depth, _memo, root)
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
