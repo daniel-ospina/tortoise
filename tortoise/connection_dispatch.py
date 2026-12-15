@@ -1408,13 +1408,27 @@ def _contrast_between(tokens: Sequence[str], start: int, end: int) -> bool:
 
 
 def _contrast_before(tokens: Sequence[str], position: int) -> bool:
-    """Does a contrast marker open the noun phrase ending at ``position``?
+    """Does a contrast marker open the clause before ``position``?
 
-    Scans back a bounded window (a modifier can sit between `unlike` and the
-    name: "Unlike the legacy Harbor" / "Unlike both Harbor and Acme").
+    Scans back to the clause start, not a fixed window: a modifier can sit
+    between `unlike` and the name, and so can a long noun phrase ("Unlike the
+    older enterprise products in our portfolio like Harbor, Acme contains …").
     """
-    return any(t in _CONTAINMENT_CONTRAST
-               for t in tokens[max(0, position - 8):position])
+    return any(t in _CONTAINMENT_CONTRAST for t in tokens[:position])
+
+
+def _trailing_conditional(tokens: Sequence[str], start: int) -> bool:
+    """Does a conditional / time-subordinate clause attach to this cue?
+
+    Bounded to the clause around the cue: a later relative clause's `when`
+    ("inside it is salience decay, which lowers a claim's weight when nothing
+    references it") does not make the containment conditional.
+    """
+    tail = tokens[start:start + 8]
+    if any(t in _CONTAINMENT_POST_CONDITIONAL for t in tail):
+        return True
+    return any(tail[k] in {"as", "so"} and tail[k + 1] == "long"
+               for k in range(len(tail) - 1))
 
 
 def _states_containment(embed_list: Mapping, part: Mapping,
@@ -1485,9 +1499,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                        for t in tokens[:index]):
                     continue
                 # A trailing conditional/hedge governs the whole claim ("Harbor
-                # contains Quickstart if the plan ships").
-                if any(t in _CONTAINMENT_POST_CONDITIONAL
-                       for t in tokens[index + 1:]):
+                # contains Quickstart if the plan ships" / "whenever …").
+                if _trailing_conditional(tokens, index + 1):
                     continue
                 is_verb = token in _CONTAINMENT_VERB_CUES
                 # An object pronoun right after the cue (never a demonstrative),
@@ -1512,20 +1525,28 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     if container_before and (part_after or anaphor_ok):
                         return token
                 else:
+                    # Prepositional cues take the container as their IMMEDIATE
+                    # object (a small noun phrase): a container inside a later
+                    # relative/subordinate clause ("part of the suite that
+                    # includes Harbor") is not the cue's object.
                     container_after = any(
-                        0 < j - index <= 8
+                        0 < j - index <= 4
                         and not _contrast_between(tokens, index, j)
                         for j in container_at)
-                    part_ok = (not part_present
-                               or any(j < index for j in part_at)
-                               or any(j > index
-                                      and not _contrast_between(tokens, index, j)
-                                      for j in part_at))
-                    if container_after and part_present and part_ok:
+                    part_ok = (part_present
+                               and (any(j < index for j in part_at)
+                                    or any(j > index
+                                           and not _contrast_between(
+                                               tokens, index, j)
+                                           for j in part_at)))
+                    if container_after and part_ok:
                         return token
                     # An anaphor cannot override a named container explicitly on
                     # the WRONG side of the cue: "Harbor belongs to it" says
                     # Harbor is the part — the inverse of Harbor containing it.
+                    # It also needs the part NAMED in the sentence: the item
+                    # being about the part does not make its subject the part
+                    # ("The admin can find settings inside it.").
                     if (anaphor and part_ok
                             and not (container_present and not container_after)):
                         return token
@@ -1846,9 +1867,10 @@ _CONTAINMENT_CONTRAST: frozenset[str] = frozenset({
 })
 
 #: Trailing conditional/hedge tokens that make the whole claim non-asserted
-#: ("Harbor contains Quickstart if the plan ships").
+#: ("Harbor contains Quickstart if the plan ships" / "whenever …").
 _CONTAINMENT_POST_CONDITIONAL: frozenset[str] = frozenset({
     "if", "whether", "unless", "may", "might", "could", "would",
+    "when", "whenever", "until", "provided", "assuming", "wherever",
 })
 
 

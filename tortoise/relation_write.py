@@ -166,9 +166,11 @@ ACCOUNTING
 ----------
 ``written + dropped + folded`` reconciles with the stated population, on EVERY
 arm — including the four where it did not (#11548 round 3 P2 + review F3) — with
-ONE disclosed exception, named in the last bullet and repeated here so the
-headline cannot be read as unqualified: two statements that the ORIENTATION leg
-folds into one edge report ``written=1`` for a stated population of ``2``.
+TWO disclosed exceptions, named in the bullets below and repeated here so the
+headline cannot be read as unqualified: (a) two statements that the ORIENTATION
+leg folds into one edge, and (b) two CONTAINMENT spellings over one pair that the
+containment re-predication leg unifies (``contains`` / ``hasPart`` /
+``partOfSprint``), each report ``written=1`` for a stated population of ``2``.
 
 * a refused edge that carried a fold reports one drop per LOST MEANING (never a
   bare "1 drop" for two statements);
@@ -205,6 +207,11 @@ folds into one edge report ``written=1`` for a stated population of ``2``.
   nowhere in the receipt. Nothing is mis-written — the graph result is identical
   — but a reader auditing "was every correction declared?" must read this
   sentence, not the count.
+* ⚠️ TWO containment spellings over one pair (``contains``, ``hasPart``,
+  ``partOfSprint`` …) are ONE containment fact once the declaration/orientation
+  leg re-predicates them. They dedupe with ``folded=0`` in EITHER input order,
+  exactly like a literal repeat — ``written=1, dropped=0, folded=0`` for two
+  stated relations is intended here, not a lost meaning.
 
 RESIDUALS THIS LEG DOES NOT CLOSE (measured, not assumed)
 ---------------------------------------------------------
@@ -1581,14 +1588,16 @@ def apply_relation_edges(
     a stated relation that produced no edge of its own is never silent — and
     ``written + dropped + folded`` reconciles with the stated population
     (``folded`` counts MEANINGS, so one edge that absorbed two verbs counts 2).
-    ⚠️ ONE EXCEPTION, stated rather than left to be found: two statements that
-    become the SAME edge after the ORIENTATION leg ran (``A owns B`` and
+    ⚠️ TWO EXCEPTIONS, stated rather than left to be found: (a) two statements
+    that become the SAME edge after the ORIENTATION leg ran (``A owns B`` and
     ``B --ownedBy--> A``, #14304) are one edge and are deduped — silently, and
     only the FIRST spelling's correction reaches ``orientation``/``warnings``/
     ``reoriented``; the module header's order-dependence bullet is the full
-    disclosure. Two statements can therefore yield ``written=1, dropped=0,
-    folded=0`` with one of them unaccounted, and that is intended, not a lost
-    meaning.
+    disclosure; and (b) two containment spellings over one pair (``contains`` /
+    ``hasPart`` / ``partOfSprint``) re-predicated onto the declared spelling are
+    one fact and also dedupe silently with ``folded=0``. Two statements can
+    therefore yield ``written=1, dropped=0, folded=0`` with one of them
+    unaccounted, and that is intended, not a lost meaning.
     That holds on the REFUSAL arm too: a refused edge that had absorbed a
     meaning yields one drop row per lost MEANING, so a refused fold is counted
     as the loss it is rather than reported as ``written=0, dropped=1`` for a

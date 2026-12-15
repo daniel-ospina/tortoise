@@ -1286,7 +1286,20 @@ class TestCoMentionIsNotContainment:
             "Inside Harbor is not Quickstart.",
             "The feature contained in Harbor is not Quickstart.",
             "Harbor contains Quickstart if the plan ships.",
+            "Harbor contains Quickstart whenever the plan ships.",
+            "Harbor contains Quickstart when configured.",
+            "Harbor contains Quickstart as long as the plan ships.",
             "The roadmap is inside Harbor.",
+            # Prepositional object must be the cue's immediate noun phrase, not a
+            # container inside a downstream relative clause, and the anaphor
+            # branch still needs the part named in the sentence.
+            "Quickstart is part of the product suite that includes Harbor.",
+            "Quickstart belongs to the suite that contains Harbor.",
+            "Quickstart is new and within the team we use Harbor.",
+            "The admin can find settings inside it.",
+            # A long contrast phrase before the container still excludes it.
+            "Unlike the older enterprise products in our portfolio like Harbor, "
+            "Acme contains Quickstart.",
         ):
             out = dispatch_connections(_batch(part_text))
             assert out["relations"] == [], (part_text, out["relations"])
