@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -23,7 +24,7 @@ from tortoise.live import ReadingValueImmutableError
 from tortoise.log import EventLog
 from tortoise.money import money_props
 from tortoise.percent import PercentValueError
-from tortoise.projection import _replay_write_scope
+from tortoise.projection import _replay_write_scope, fold
 from tortoise.quantity import (
     QuantityValueError,
     quantity_props,
@@ -275,6 +276,14 @@ def test_legacy_eventid_only_target_is_refused_without_writing(q_env):
     assert tuple(row) == (15, 0, "orgs")
     assert len(_journal(journal)) == before
 
+    # `create_entity("event", _server_id=legacy_eventId)` is the SAME `_create_entity`
+    # door as `_create_event`; it probes BOTH `id` and `eventId`, so the in-place
+    # value edit on the legacy reading is refused too.
+    with pytest.raises(ReadingValueImmutableError):
+        sdk.create_entity("event", "correction", _server_id=ev_id,
+                          eventKind="measurement",
+                          **quantity_props(19, unit="orgs"))
+
     proj.rebuild_all(str(events), confirm_destructive=True)
     assert _components(sdk, "Event", "id", ev_id) == (15, 0, "orgs")
 
@@ -469,20 +478,45 @@ def test_delayed_writer_across_competing_correction_cannot_rewrite_winner(q_env)
     old = _reading(sdk, indicator["id"], 15, at=observation_time)
     old_id = old["id"]
 
-    # The competing same-observation-time correction and retirement land FIRST
-    # as REAL committed writes (never a monkeypatch of the private guard). A
-    # delayed writer that then tries an in-place value edit on the retired
-    # reading is refused, so the winner's value, history and answer survive.
+    # The competing same-observation-time correction lands as a NEW reading
+    # Event (never an in-place edit) and the old one is retired by status.
     winner = _reading(sdk, indicator["id"], 19, at=observation_time,
                       name="correction")
     winner_id = winner["id"]
-    sdk.update_knowledge(old_id, status="superseded")
 
-    before = len(_journal(journal))
-    with pytest.raises(ReadingValueImmutableError):
-        sdk.update_knowledge(old_id, quantityMinor=17)
-    assert len(_journal(journal)) == before, (
-        "the refused delayed write must append nothing to the journal")
+    # Two REAL threads race a retirement and a delayed in-place value edit on
+    # the SAME reading id. The barrier forces both to begin their guard reads
+    # together; `reading_event_lock_for` (held across `_update_entity`'s whole
+    # read→write window, R3) serializes the two windows so the delayed writer
+    # grades the committed state and is refused — deleting the lock would let
+    # the two read→write windows interleave and the edit land.
+    barrier = threading.Barrier(2)
+    results = {}
+
+    def _retire():
+        barrier.wait()
+        sdk.update_knowledge(old_id, status="superseded")
+        results["retire"] = "done"
+
+    def _delayed_edit():
+        barrier.wait()
+        try:
+            sdk.update_knowledge(old_id, quantityMinor=17)
+        except ReadingValueImmutableError:
+            results["edit"] = "refused"
+        else:
+            results["edit"] = "admitted"
+
+    t1 = threading.Thread(target=_retire)
+    t2 = threading.Thread(target=_delayed_edit)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    assert results["retire"] == "done"
+    assert results["edit"] == "refused", (
+        "the delayed writer must not rewrite a reading's value in place")
 
     assert _components(sdk, "Event", "id", old_id) == (15, 0, "orgs")
     assert _node(sdk, "Event", "id", old_id)["status"] == "superseded"
@@ -593,8 +627,32 @@ def test_decode_reading_row_edge_cases():
     assert _decode_reading_row(
         row(quantityMinor=1, quantityExponent=-1000, unit="orgs"))[0] is None
 
+    # a NEGATIVE in-range exponent is still out of the 0..9 bound → None.
+    assert _decode_reading_row(
+        row(quantityMinor=1, quantityExponent=-1, unit="orgs"))[0] is None
+
+    # an EMPTY unit is a half-quantity → None.
+    assert _decode_reading_row(
+        row(quantityMinor=1, quantityExponent=0, unit=""))[0] is None
+
+    # a NON-STR unit is a half-quantity → None.
+    assert _decode_reading_row(
+        row(quantityMinor=1, quantityExponent=0, unit=123))[0] is None
+
+    # a basisPoints so large `float()` raises OverflowError → None (never a
+    # crash on the row walk).
+    assert _decode_reading_row(row(basisPoints=10 ** 400))[0] is None
+
     # scalar value still wins over any structural field.
     value, unit = _decode_reading_row(row(value=7, unit="minutes"))
+    assert (value, unit) == (7.0, "minutes")
+
+    # …even when every structural column is ALSO populated (precedence holds
+    # over a well-formed money/percent/quantity set).
+    value, unit = _decode_reading_row(
+        row(value=7, unit="minutes", amountMinor=1900, minorUnitExponent=2,
+            currency="USD", basisPoints=1200, quantityMinor=42,
+            quantityExponent=2))
     assert (value, unit) == (7.0, "minutes")
 
 
@@ -615,17 +673,25 @@ def test_event_recorded_omitting_eventkind_preserves_measurement(q_env, tmp_path
     assert _components(sdk, "Event", "id", old_id) == (15, 0, "orgs")
 
 
-def test_emit_split_event_recorded_and_positional_point(tmp_path):
+def test_emit_split_event_recorded_and_positional_point(q_env, tmp_path):
+    sdk, _events, _jp = q_env
+    indicator = sdk._create_object("Paying orgs", "indicator")
+    old = _reading(sdk, indicator["id"], 15, at="2026-12-12T00:00:00Z")
+    old_id = old["id"]
     api = EventAPI(EventLog(str(tmp_path / "split-events.jsonl")),
-                   initiated_by="extractor")
-    # A SPLIT EventRecorded shape: `id`/`eventKind` positionally and the
-    # reading-value fields in the kwargs — the spliced guard must see the
-    # combined map and refuse the malformed quantity (mantissa with no unit).
-    with pytest.raises(QuantityValueError):
-        api._emit("EventRecorded", {"id": "ev_split",
+                   initiated_by="extractor", projection=sdk._get_proj())
+    # A SPLIT EventRecorded shape against an EXISTING reading Event: `id` /
+    # `eventKind` positionally and the reading-value field in the kwargs — the
+    # spliced guard (`_er_guards`) must see the combined map and refuse the
+    # in-place value edit on the reading (the prior version tested a nonexistent
+    # id on an empty log, so it never reached the reading-value refusal).
+    with pytest.raises(ReadingValueImmutableError):
+        api._emit("EventRecorded", {"id": old_id,
                                     "eventKind": "measurement"},
-                  quantityMinor=10)
+                  quantityMinor=19)
     assert _journal(tmp_path / "split-events.jsonl") == []
+    assert _components(sdk, "Event", "id", old_id) == (15, 0, "orgs")
+    assert _node(sdk, "Event", "id", old_id)["eventKind"] == "measurement"
 
 
 def test_journal_event_value_state_unwraps_point_and_delete(tmp_path):
@@ -642,6 +708,24 @@ def test_journal_event_value_state_unwraps_point_and_delete(tmp_path):
     log.append({"type": "EntityMutated", "id": "ev",
                 "point": {"op": "delete"}})
     assert _journal_event_value_state(log, "ev") is None
+
+
+def test_journal_event_value_state_canonical_non_event_delete_is_not_id_wide(
+        tmp_path):
+    from tortoise.api import _journal_event_value_state
+    log = EventLog(str(tmp_path / "j2.jsonl"))
+    log.append({"type": "EventRecorded", "id": "ev",
+                "eventKind": "measurement", "quantityMinor": 15,
+                "quantityExponent": 0, "unit": "orgs"})
+    # A CANONICAL non-Event delete (`label="Object"`) deletes only that kind —
+    # the `:Event` is untouched, so the prior reading state survives (only a
+    # label-LESS / non-canonical record clears id-wide).
+    log.append({"type": "EntityMutated", "id": "ev", "label": "Object",
+                "op": "delete"})
+    state = _journal_event_value_state(log, "ev")
+    assert state is not None
+    assert state["eventKind"] == "measurement"
+    assert state["quantityMinor"] == 15
 
 
 def test_degrade_read_fails_closed_when_state_unknowable(q_env, tmp_path):
@@ -709,14 +793,142 @@ def test_rebuild_all_same_id_point_added_reemit_and_recreate_parity(q_env):
     point = sdk._create_point("statement", "Quantity point",
                               **quantity_props(15, unit="orgs"))
     pid = point["id"]
-    sdk._update_point(pid, quantityMinor=19)
-    # A same-id PointAdded re-emit that OMITS the quantity must carry it forward
-    # (the MERGE keeps the stored value), so live and rebuild agree.
-    with _replay_write_scope():
-        proj = sdk._get_proj()
-        proj.apply({"type": "PointAdded", "point": {"id": pid,
-                                                   "content": "Quantity point",
-                                                   "status": "live"}})
+    # A PointRevised that carries the derived-only `verbatim` evidence field.
+    sdk._update_point(pid, **quantity_props(19, unit="orgs",
+                                            verbatim="19 orgs"))
     assert _components(sdk, "Point", "id", pid) == (19, 0, "orgs")
+    assert _node(sdk, "Point", "id", pid).get("verbatim") == "19 orgs"
+
+    # A later same-file PointAdded re-emit that OMITS `verbatim` (a subset
+    # carrier) must not suppress the earlier PointRevised's `verbatim` — the
+    # shared quantity anchor (R2) dropped ALL four fields on rebuild, so the
+    # live-valid `verbatim` vanished; the per-property anchor (R3) suppresses
+    # only the three the re-emit actually wrote.
+    reemit = {"type": "PointAdded", "point": {
+        "id": pid, "content": "Quantity point",
+        "quantityMinor": 19, "quantityExponent": 0, "unit": "orgs",
+        "status": "live"}}
+    with _replay_write_scope():
+        sdk._get_proj().apply(reemit)
+    with journal.open("a") as f:
+        f.write(json.dumps(reemit) + "\n")
+
+    # live: the MERGE keeps `verbatim`.
+    assert _node(sdk, "Point", "id", pid).get("verbatim") == "19 orgs"
+    # fold: the pure journal fold keeps it too.
+    assert fold(_journal(journal))[pid].get("verbatim") == "19 orgs"
+    # rebuild_all: the graph rebuild keeps it (the per-property anchor).
     sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
     assert _components(sdk, "Point", "id", pid) == (19, 0, "orgs")
+    assert _node(sdk, "Point", "id", pid).get("verbatim") == "19 orgs"
+
+    # A hard delete → recreate tail: id-wide delete, then a recreate carrying
+    # the quantity triple but no verbatim (the evidence died with the deleted
+    # node). Live, fold and rebuild_all all agree on the final state.
+    delete = {"type": "EntityMutated", "id": pid, "op": "delete"}
+    recreate = {"type": "PointAdded", "point": {
+        "id": pid, "content": "Quantity point",
+        "quantityMinor": 19, "quantityExponent": 0, "unit": "orgs",
+        "status": "live"}}
+    with _replay_write_scope():
+        proj = sdk._get_proj()
+        proj.apply(delete)
+        proj.apply(recreate)
+    for rec in (delete, recreate):
+        with journal.open("a") as f:
+            f.write(json.dumps(rec) + "\n")
+
+    assert _components(sdk, "Point", "id", pid) == (19, 0, "orgs")
+    assert _node(sdk, "Point", "id", pid).get("verbatim") is None
+    folded = fold(_journal(journal))
+    assert folded[pid].get("quantityMinor") == 19
+    assert folded[pid].get("verbatim") is None
+    sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+    assert _components(sdk, "Point", "id", pid) == (19, 0, "orgs")
+    assert _node(sdk, "Point", "id", pid).get("verbatim") is None
+
+
+class _KHash(str):
+    """A `str` subclass whose hash lies — the `_refuse_non_str_keys` KHash trick.
+
+    Content names a guarded field, but hash membership misses it, so every
+    hash-only presence test (`"quantityMinor" in props`) reads it as absent
+    while the writer files it under `str(key)`.
+    """
+
+    def __hash__(self):
+        return 0x5F3A1
+
+
+def test_str_subclass_and_duplicate_rendered_key_smuggling(q_env, tmp_path):
+    sdk, _events, _jp = q_env
+    # A str-subclass key (content names the quantity field, hash lies) is filed
+    # under the guarded name by the writer but missed by hash membership — the
+    # renderer-union view must still grade it as a malformed quantity.
+    with pytest.raises(QuantityValueError):
+        sdk._create_object("Broken", "indicator",
+                           **{_KHash("quantityMinor"): 10})
+    # A duplicate-rendered-key write (two DISTINCT keys rendering to one
+    # guarded field) has an unknowable landing value and is refused.
+    with pytest.raises(ValueError):
+        sdk._create_object("Broken2", "indicator", quantityMinor=10,
+                           quantityExponent=0, unit="orgs",
+                           **{_KHash("quantityMinor"): 12})
+    # The EventAPI seams refuse the same smuggling shapes.
+    api = EventAPI(EventLog(str(tmp_path / "smuggle.jsonl")),
+                   initiated_by="extractor")
+    with pytest.raises((QuantityValueError, ValueError)):
+        api._emit("EventRecorded", {_KHash("quantityMinor"): 10})
+    assert _journal(tmp_path / "smuggle.jsonl") == []
+
+
+def test_event_api_point_reading_value_refusal(q_env, tmp_path):
+    sdk, _events, _journal_path = q_env
+    point = sdk._create_point("statement", "Reading point",
+                              **quantity_props(15, unit="orgs"))
+    sdk.update_knowledge(point["id"], eventKind="measurement")
+    assert _node(sdk, "Point", "id", point["id"])["eventKind"] == "measurement"
+    api = EventAPI(EventLog(str(tmp_path / "pt.jsonl")), initiated_by="extractor",
+                   projection=sdk._get_proj())
+    # PointRevised editing a measurement `:Point` reading is refused (in-place
+    # value edit), through both channels.
+    with pytest.raises(ReadingValueImmutableError):
+        api._emit("PointRevised", {"id": point["id"],
+                                   **quantity_props(19, unit="orgs")})
+    with pytest.raises(ReadingValueImmutableError):
+        api.emit_belief("PointRevised", id=point["id"],
+                        **quantity_props(19, unit="orgs"))
+    # EntityMutated(label="Point") on the same reading is refused too.
+    with pytest.raises(ReadingValueImmutableError):
+        api.emit_belief("EntityMutated", id=point["id"], label="Point",
+                        op="revise", state=quantity_props(19, unit="orgs"))
+    assert _components(sdk, "Point", "id", point["id"]) == (15, 0, "orgs")
+    assert _journal(tmp_path / "pt.jsonl") == []
+
+    # PointRevised(unit=None) on a quantity-bearing (non-reading) Point is a
+    # one-sided quantity strip and is refused.
+    ordinary = sdk._create_point("statement", "Ordinary point",
+                                 **quantity_props(42, unit="orgs"))
+    with pytest.raises(QuantityValueError):
+        api._emit("PointRevised", {"id": ordinary["id"], "unit": None})
+    with pytest.raises(QuantityValueError):
+        api.emit_belief("PointRevised", id=ordinary["id"], unit=None)
+    assert _components(sdk, "Point", "id", ordinary["id"]) == (42, 0, "orgs")
+
+
+def test_event_recorded_explicit_none_eventkind_preserves_measurement_on_replay(
+        q_env):
+    sdk, events, journal = q_env
+    indicator = sdk._create_object("Paying orgs", "indicator")
+    old = _reading(sdk, indicator["id"], 15, at="2026-12-12T00:00:00Z")
+    old_id = old["id"]
+    # An explicit `eventKind: None` in the journal is the SAME silence as an
+    # omitted key: the fold preserves `measurement` (matching
+    # `_journal_event_value_state`), never strips it.
+    with journal.open("a") as f:
+        f.write(json.dumps({"type": "EventRecorded", "id": old_id,
+                            "eventKind": None, "quantityMinor": 15,
+                            "quantityExponent": 0, "unit": "orgs"}) + "\n")
+    sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+    assert _node(sdk, "Event", "id", old_id)["eventKind"] == "measurement"
+    assert _components(sdk, "Event", "id", old_id) == (15, 0, "orgs")

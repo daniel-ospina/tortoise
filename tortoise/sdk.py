@@ -150,6 +150,7 @@ from .live import (
     refuse_reading_value_change,
 )
 from .live import lifecycle_props_by_rendering, keys_rendering_as, reading_event_lock_for  # #9649 review 13: shape-independent presence
+from .live import normalized_rendered_view, refuse_ambiguous_rendered_keys  # #16297 review 3: duplicate-rendered-key refusal
 from .live import TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
 from .live import ending_axes  # #13450: the ONE currency rule — both axes, named
 from .live import _live_only  # #6597 dream coverage closure mirrors EP liveness
@@ -9998,14 +9999,19 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # value field had no storable shape at all: the extraction prompt rendered
     # `targetPct(percent, required)` and nothing in the tree could hold it
     # (#11915).
-    refuse_malformed_percent(props, door="props")
+    refuse_malformed_percent(
+        normalized_rendered_view(props, PERCENT_VALUE_FIELDS, door="props"),
+        door="props")
     # #15910: the QUANTITY shape at the same one intake. Like money (and unlike
     # percent's single scalar) the scale triple is a GROUP, so an UPDATE is
     # graded on the state it LEAVES — the update doors pass the merge built by
     # `_quantity_views_for_update` (`stored` union `props`, a `None` deleting).
     # On a CREATE no views are passed and the bag IS the state.
     if not quantity_views:
-        refuse_malformed_quantity(props, door="props")
+        refuse_malformed_quantity(
+            normalized_rendered_view(props, QUANTITY_VALUE_FIELDS,
+                                     door="props"),
+            door="props")
     else:
         for _view in quantity_views:
             refuse_malformed_quantity(_view, door="props")
@@ -10015,7 +10021,12 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # already carries (probed by the update doors, `None` on a create where
     # nothing is stored), exactly like `money_views`: the same "grade the state
     # the write leaves, never the bag alone" rule this function states above.
-    refuse_shared_evidence(props, stored=value_shapes, door="props")
+    # #16297 review 3: grade the RENDERER-union view (duplicate-rendered-key
+    # ambiguity refused), so a `str`-subclass key the writer files under a
+    # value/evidence field is seen here too.
+    refuse_shared_evidence(
+        normalized_rendered_view(props, _VALUE_FIELDS, door="props"),
+        stored=value_shapes, door="props")
     for key in ("sourcePath", "source_path"):
         if key in props:
             raise ValueError(
@@ -14636,6 +14647,9 @@ def _quantity_views_for_update(g, props: dict, *, node_id: str,
     # #16297 review 2: read the quantity members through the RENDERER union, so a
     # `str` subclass key (written by `str(key)` but missed by hash membership)
     # is graded the same way the writer files it.
+    # #16297 review 3: refuse the ambiguous duplicate-rendered-key write first.
+    refuse_ambiguous_rendered_keys(props, QUANTITY_VALUE_FIELDS,
+                                   door="quantity views")
     norm_patch = lifecycle_props_by_rendering(props, QUANTITY_VALUE_FIELDS)
     group = (QUANTITY_MINOR, QUANTITY_EXPONENT, QUANTITY_UNIT)
     views: list[dict] = []
@@ -14679,6 +14693,11 @@ def _stored_value_shapes(g, props: dict, *, node_id: str, label: str = "",
     """
     if lifecycle_props_by_rendering(props, {VERBATIM}).get(VERBATIM) is None:
         return None
+    # #16297 review 3: a duplicate-rendered-key write (two distinct keys naming
+    # one guarded value/evidence field) has an unknowable landing value — refuse
+    # it rather than grade a guess.
+    refuse_ambiguous_rendered_keys(props, _VALUE_FIELDS,
+                                   door="stored value shapes")
     shapes: set[str] = set()
     for probe_key in (keys or ((label, "id"),)):
         for stored in _probe_entity_value_rows(g, probe_key, node_id):
@@ -15897,6 +15916,29 @@ def _whole_limit(limit: int, *, door: str) -> int:
                 f"{door}: limit must be a whole number, got {limit!r}")
         return int(limit)
     return limit
+
+
+def _serialized_reading_event_write(fn):
+    """#16297 review 3: hold the per-id lock across a whole reading write door.
+
+    Wraps a door whose FIRST positional argument (after ``self``) is the target
+    id, so the reading-value guard's read and the commit at the foot of the
+    method run under the same ``reading_event_lock_for(id)`` — the lookup→commit
+    TOCTOU window the guard alone cannot close. Re-entrant ``RLock``: a nested
+    SDK→EventAPI write to the same id re-acquires on this thread, so the two
+    locks cannot deadlock.
+
+    Decorator form (rather than a hand-placed ``with``) for the same reason as
+    ``_declares_apply_first_write_lane``: the door's write region IS its body,
+    and a re-indent would bury a one-line semantic change under a mechanical one.
+    """
+
+    @functools.wraps(fn)
+    def _locked(self, id_val, *args, **kwargs):
+        with reading_event_lock_for(id_val):
+            return fn(self, id_val, *args, **kwargs)
+
+    return _locked
 
 
 class TortoiseSDK:
@@ -26641,6 +26683,7 @@ class TortoiseSDK:
         """
         return self._delete(id)
 
+    @_serialized_reading_event_write
     @_declares_apply_first_write_lane("update_point")
     def _update_point(self, id: str, *, is_episodic: bool | None = None, **props) -> dict:
         """Update properties on an existing Point. Returns updated point dict.
@@ -62554,6 +62597,7 @@ class TortoiseSDK:
             f"can still supply the missing half.)"
         )
 
+    @_serialized_reading_event_write
     @_declares_apply_first_write_lane("_update_entity")
     def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (), **props) -> dict:
         # #2296 review: `_reserved_supplied` is the set of reserved names the
@@ -63049,9 +63093,13 @@ class TortoiseSDK:
         # must be journalled on the SAME `PointRevised` record (the one record
         # that door emits for a property revise) so a rebuild does not revert
         # the valid edit — never a second `EntityMutated` for the same write.
-        for _quantity_field in QUANTITY_VALUE_FIELDS:
-            if _quantity_field in props:
-                journaled_updates[_quantity_field] = props[_quantity_field]
+        # #16297 review 3: read the quantity members through the RENDERER union
+        # (`lifecycle_props_by_rendering`) so a valid `str`-subclass key —
+        # written by `str(key)` but missed by `"quantityMinor" in props` hash
+        # membership — is recorded in the `PointRevised` and survives rebuild.
+        for _qk, _qv in lifecycle_props_by_rendering(
+                props, QUANTITY_VALUE_FIELDS).items():
+            journaled_updates[_qk] = _qv
         # #3860 one-table rule: consume the SAME label→id-property table the
         # replay fold and `_delete_entity` use, so the MUTATION/DELETE producer
         # and the fold cannot drift. (Byte-equivalent to the tuple this
@@ -70124,8 +70172,21 @@ class TortoiseSDK:
         # `_sanitize_props` still journals its bag), so a malformed quantity or
         # a single evidence string beside two value shapes must be refused here
         # rather than admitted into a durable `SourceCreated` record.
-        refuse_malformed_quantity(ev, door="create_source")
-        refuse_shared_evidence(ev, door="create_source")
+        # #16297 review 3: grade the RENDERER-union view (duplicate-rendered-key
+        # ambiguity refused) and also enforce the PERCENT shape, which the
+        # `_skip_sanitize` seam previously let past entirely.
+        refuse_malformed_percent(
+            normalized_rendered_view(ev, PERCENT_VALUE_FIELDS,
+                                     door="create_source"),
+            door="create_source")
+        refuse_malformed_quantity(
+            normalized_rendered_view(ev, QUANTITY_VALUE_FIELDS,
+                                     door="create_source"),
+            door="create_source")
+        refuse_shared_evidence(
+            normalized_rendered_view(ev, _VALUE_FIELDS,
+                                     door="create_source"),
+            door="create_source")
         # ── #5024 (T6): ONE clock for the transition ────────────────
         # `_upsert_source`'s ON MATCH sets `updatedAt = coalesce($updatedAt,
         # $now)` where `$now` is `_now_iso()` called INSIDE the fold. Reading

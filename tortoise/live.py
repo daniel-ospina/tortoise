@@ -50,7 +50,6 @@ from .money import MONEY_VALUE_FIELDS
 from .percent import PERCENT_VALUE_FIELDS
 from .quantity import QUANTITY_VALUE_FIELDS
 
-
 # #16297 review 2: in-process per-reading-Event write lock. The reading-value
 # gate reads the stored Event and the commit MERGEs it a moment later; two
 # threads targeting the SAME event id can interleave that read and that write,
@@ -981,6 +980,10 @@ def refuse_reading_value_change(stored: dict | None, props: dict, *,
     # (`lifecycle_props_by_rendering` / `keys_rendering_as`), so a `str` subclass
     # key — written by `str(key)` but missed by hash membership — is graded the
     # same way the writer files it, never silently skipped.
+    # #16297 review 3: refuse the ambiguous DUPLICATE-rendered-key write FIRST
+    # (more than one distinct key rendering to a guarded field) — the landing
+    # value of such a write is unknowable, and grading a guess is a bypass.
+    refuse_ambiguous_rendered_keys(props, READING_MUTATION_FIELDS, door=door)
     rendered = lifecycle_props_by_rendering(props, READING_MUTATION_FIELDS)
     if not rendered:
         return
@@ -1152,6 +1155,60 @@ def keys_rendering_as(props, names) -> list:
     wanted = frozenset(names)
     return [key for key in props
             if wanted.intersection(_event_state_key_names(key))]
+
+
+def ambiguous_rendered_names(props, guarded) -> frozenset[str]:
+    """The guarded names this props bag files under MORE THAN ONE distinct key.
+
+    :func:`lifecycle_props_by_rendering` is FIRST-WINS over the renderer union,
+    while the live map write applies ``str(key)`` (the journal keeps the
+    CONTENT) — both are LAST-WINS over the caller's iteration order. So two
+    DISTINCT keys that render to the same guarded name have an unknowable
+    landing value; guessing is a bypass (the #12786 rule, generalised to any
+    guarded field). The count is by KEY IDENTITY, never by value comparison:
+    a crafted ``__eq__``/``__repr__`` must not decide which word lands.
+    """
+    wanted = frozenset(guarded)
+    per_name: dict[str, set[int]] = {}
+    for key in props:
+        for name in _event_state_key_names(key):
+            if name in wanted:
+                per_name.setdefault(name, set()).add(id(key))
+    return frozenset(name for name, ids in per_name.items() if len(ids) > 1)
+
+
+def refuse_ambiguous_rendered_keys(props, guarded, *, door: str) -> None:
+    """Refuse a props bag that files MORE THAN ONE key under one guarded name.
+
+    The ambiguous write's landing value cannot be known here (the two channels
+    render a `str` subclass key differently, and the writer is last-wins over
+    both), so the call is refused rather than graded on a guess. Used by the
+    quantity/percent/evidence and reading-value guards so a duplicate-rendered-
+    key smuggling attempt fails CLOSED at the same seam the guard runs.
+    """
+    ambiguous = ambiguous_rendered_names(props, guarded)
+    if not ambiguous:
+        return
+    raise ValueError(
+        f"refused at `{door}`: more than one key in this call renders as "
+        f"{', '.join(sorted(ambiguous))}. A `str` subclass whose content and "
+        f"`__str__` differ is filed under one name by the live write and the "
+        f"other by the journal, so which value lands cannot be known here. "
+        f"Pass each field ONCE, as a plain `str`."
+    )
+
+
+def normalized_rendered_view(props, guarded, *, door: str) -> dict:
+    """The ``{guarded name: value}`` view a guard must grade instead of the bag.
+
+    Refuses the ambiguous duplicate-rendered-key write, then returns
+    :func:`lifecycle_props_by_rendering` — the renderer-union view the
+    refuse_* predicates grade, so a `str` subclass key (written by ``str(key)``
+    but missed by the hash membership ``props.get(name)`` uses) is seen exactly
+    as the writer files it.
+    """
+    refuse_ambiguous_rendered_keys(props, guarded, door=door)
+    return lifecycle_props_by_rendering(props, guarded)
 
 
 def event_label_names(value) -> tuple[str, ...]:

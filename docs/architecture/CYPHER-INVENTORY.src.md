@@ -36,9 +36,9 @@ this document classifies **statements**.
 |---|---|
 | product surface (`tortoise/**/*.py`, test modules excluded) | **355** files scanned |
 | files carrying at least one statement site | **111** |
-| **statement sites (this census)** | **1396** |
-| of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **932** (640 read, 292 write) |
-| **`plain` READS — the migration candidates** | **640** |
+| **statement sites (this census)** | **1398** |
+| of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **934** (642 read, 292 write) |
+| **`plain` READS — the migration candidates** | **642** |
 | `adjacency` (edge pattern, fixed length) | 305 |
 | `ep` (the epistemic scalars) | 31 |
 | `traversal` (variable length) | 3 |
@@ -46,12 +46,12 @@ this document classifies **statements**.
 | `ddl` | 17 |
 | `unresolved` (statement not statically resolvable) | 106 |
 | non-Cypher door calls (excluded from every shape total) | 295 |
-| **AST door calls** = census + non-Cypher | **1691** |
+| **AST door calls** = census + non-Cypher | **1693** |
 
-> **The finding, with its count: 640 of 1396 product statements (45.8 %) need none of the
+> **The finding, with its count: 642 of 1398 product statements (45.9 %) need none of the
 > four graph-only capabilities.** They are lookups, listings, filters, aggregates and ordered reads —
 > and they are served from a store that costs ~584× as much per GB as the record (`#13082`). That is
-> not an adjective; it is 640 statements.
+> not an adjective; it is 642 statements.
 
 ---
 
@@ -247,7 +247,7 @@ placement table — or, for a shape §3 names explicitly, a reopen argued on `#4
 
 | shape | total | roles |
 |---|---|---|
-| `plain` | **932** | read=640, write=292 |
+| `plain` | **934** | read=642, write=292 |
 | `adjacency` | **305** | read=207, write=98 |
 | `ep` | **31** | read=20, write=11 |
 | `ddl` | **17** | ddl=17 |
@@ -261,9 +261,9 @@ and it then still read `882` / `read=595` with `unresolved` **105** while §0, t
 anchors and this branch's own narrative had already been re-cut to `884` / `597` / `103`
 by `#15117`'s two re-classifications, which this branch carries. Every row above is now
 the tool's own `shape_matrix` at this tree (`--json`), and the same reading the 25 pins
-carry: `plain` **932** (`read` **640** + `write` **292**), `adjacency` **305** (207/98),
+carry: `plain` **934** (`read` **642** + `write` **292**), `adjacency` **305** (207/98),
 `ep` **31** (20/11), `ddl` **17**, `traversal` **3**, `fulltext` **2**, `unresolved`
-**106** — which sums to **1,396** = `sites`, as a shape table must. ⛔ **THIS TABLE AND THE
+**106** — which sums to **1,398** = `sites`, as a shape table must. ⛔ **THIS TABLE AND THE
 READING IN THIS SENTENCE WERE RE-CUT AT THE MERGED HEAD OF `#16070`** (`--json` → `shape_matrix`),
 because the cut that PR makes moves `plain` by three reads and one write and nothing else; the
 paragraphs above and below it are each that cut's own reading and stay as history at their bases.

@@ -6790,7 +6790,7 @@ class _EntityHandlers:
                 except Exception:
                     pass
         _event_kind = inner.get("eventKind")
-        if "eventKind" not in inner:
+        if inner.get("eventKind") is None:
             # #16297 review 2: a re-emit of an EXISTING measurement Event that
             # OMITS `eventKind` must not strip `measurement` — the reading
             # immutability gate keys on it, so stripping it would unlock a
@@ -6798,11 +6798,21 @@ class _EntityHandlers:
             # once; the fixed "" default still applies to a fresh node or a
             # non-reading kind, and a read failure degrades to that default
             # rather than aborting the fold.
+            # #16297 review 3: an explicit `eventKind: None` is the SAME
+            # silence as an absent key (matching `_journal_event_value_state`),
+            # and EVERY row the OR probe returns is scanned — a legacy
+            # eventId-only node and a canonical id node can both match, and
+            # `measurement` on ANY of them is preserved. Read through
+            # `_ro_query` (test doubles fall back to `query`).
             try:
-                _stored_rows = self.g.ro_query(
+                _stored_rows = self._ro_query(
                     "MATCH (e:Event) WHERE e.id = $id OR e.eventId = $id "
                     "RETURN e.eventKind", params={"id": eid}).result_set
-                _stored_kind = _stored_rows[0][0] if _stored_rows else None
+                _stored_kind = (
+                    "measurement"
+                    if any(row and row[0] == "measurement"
+                           for row in _stored_rows)
+                    else None)
             except Exception:  # noqa: BLE001, RUF100
                 _stored_kind = None
             _event_kind = "measurement" if _stored_kind == "measurement" else ""
