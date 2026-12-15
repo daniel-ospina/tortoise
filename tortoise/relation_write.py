@@ -930,6 +930,19 @@ def _fold_onto(
                   else f"{kept_base}:{kept.qualifier}")
     if label == kept_label or label in kept.folded:
         return
+    # Two CONTAINMENT spellings over the same pair (`contains` / `hasPart` /
+    # `partOfSprint`) are ONE fact once the declaration or the orientation leg
+    # has re-predicated them: not a lost second meaning. Without this the plan
+    # was input-order dependent — `[card contains S, S partOfSprint card]`
+    # recorded no fold, the reverse order recorded `contains` as folded.
+    try:
+        from .connection_dispatch import CONTAINMENT_DIRECTION
+        both_containment = (stated_predicate in CONTAINMENT_DIRECTION
+                            and kept.stated_predicate in CONTAINMENT_DIRECTION)
+    except Exception:  # noqa: BLE001, RUF100 — a cue read must not raise
+        both_containment = False
+    if both_containment and stated_qualifier == kept.qualifier:
+        return
     edges[kept_at] = dataclasses.replace(
         kept, folded=(*kept.folded, label))
 

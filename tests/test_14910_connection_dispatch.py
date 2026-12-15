@@ -1252,9 +1252,13 @@ class TestCoMentionIsNotContainment:
             "Quickstart belongs to everyone.",
             "Quickstart is a key part of this roadmap.",
             "Quickstart belongs to this team.",
+            "Quickstart belongs to them.",
             "Quickstart contains Harbor.",
             "Quickstart includes Harbor.",
             "Quickstart includes search and export, unlike Harbor.",
+            "Quickstart plays a part, and Harbor is the product.",
+            "Harbor belongs to it.",
+            "Harbor is inside it.",
         ):
             out = dispatch_connections(_batch(part_text))
             assert out["relations"] == [], (part_text, out["relations"])
@@ -1314,8 +1318,15 @@ class TestCoMentionIsNotContainment:
         assert answered_dec["band"] == "choice", answered_dec
 
     def test_reversed_containment_spellings_collapse_to_one_edge(self) -> None:
+        from types import SimpleNamespace
+
+        from tortoise.connection_dispatch import (
+            PART_FIRST,
+            containment_declarations,
+        )
         from tortoise.relation_write import (
             _containment_kind_eq,
+            _containment_orientation,
             plan_relation_edges,
         )
 
@@ -1382,13 +1393,30 @@ class TestCoMentionIsNotContainment:
         assert len(both) == 1, both
         assert drops and "partOfSprint" in drops[0].reason and "DISAGREEMENT" in drops[0].reason, drops
 
+        # The same two statements in EITHER order are one containment fact —
+        # neither order records a fold for the other spelling.
+        for rels in (
+            [{"src": "card", "dst": "Sprint 14", "predicate": "contains"},
+             {"src": "Sprint 14", "dst": "card", "predicate": "partOfSprint"}],
+            [{"src": "Sprint 14", "dst": "card", "predicate": "partOfSprint"},
+             {"src": "card", "dst": "Sprint 14", "predicate": "contains"}],
+        ):
+            edges, drops = plan_relation_edges(rels, idx)
+            assert len(edges) == 1 and not drops, (rels, edges, drops)
+            assert edges[0].folded == (), (rels, edges[0].folded)
+
+        # A `part_first` hierarchy row keeps its written (part, container) order
+        # in the declaration table itself — not swapped to container-first.
+        rows = containment_declarations({}, hierarchy=[SimpleNamespace(
+            from_kind="venture:program", to_kind="venture:investment",
+            predicate="partOf", pack="test", path="Program -> Investment")])
+        assert len(rows) == 1, rows
+        assert (rows[0].container_kind, rows[0].part_kind) == (
+            "venture:investment", "venture:program"), rows[0]
+        assert rows[0].written_as == PART_FIRST, rows[0]
+
         # A `part_first` declaration's AX `declaredFor` carries the pack's own
         # written order (part, container) — not re-ordered container-first.
-        from types import SimpleNamespace
-
-        from tortoise.connection_dispatch import PART_FIRST
-        from tortoise.relation_write import _containment_orientation
-
         decl = SimpleNamespace(
             container_kind="venture:investment", part_kind="venture:program",
             predicate="partOf", written_as=PART_FIRST, source="test")

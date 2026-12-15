@@ -570,14 +570,20 @@ def containment_declarations(
                 type(exc).__name__, exc)
             hierarchy = ()
     for h in hierarchy:
-        # The edge's own written order comes from the declared predicate's
-        # direction (`partOf` writes PART first), not a blanket container-first:
-        # a hierarchy row typed `partOf` elsewhere would otherwise be written
-        # backwards by the dispatch AND by `relation_write`'s orientation leg.
+        # The hierarchy's `from_kind -> to_kind` agrees with its declared
+        # predicate's written order (a `partOf` row is part -> container), so the
+        # container PART slots come from the direction, never assumed from_kind
+        # = container: a `partOf` hierarchy row would otherwise store the pair
+        # backwards. Same rule for both the dispatch and `relation_write`'s
+        # orientation leg (which reads `written_as`).
         declared_predicate = h.predicate or "hasPart"
-        add(h.from_kind, h.to_kind, declared_predicate,
-            CONTAINMENT_DIRECTION.get(declared_predicate, CONTAINER_FIRST),
-            f"hierarchy:{h.pack}:{h.path}")
+        direction = CONTAINMENT_DIRECTION.get(declared_predicate, CONTAINER_FIRST)
+        if direction == PART_FIRST:
+            add(h.to_kind, h.from_kind, declared_predicate, direction,
+                f"hierarchy:{h.pack}:{h.path}")
+        else:
+            add(h.from_kind, h.to_kind, declared_predicate, direction,
+                f"hierarchy:{h.pack}:{h.path}")
     return rows
 
 
@@ -1443,6 +1449,12 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             for index, token in enumerate(tokens):
                 if token not in CONTAINMENT_CUES and token not in CONTAINMENT_CUES_ANCHORED:
                     continue
+                # `part` alone is ordinary prose ("plays a part", "for the most
+                # part"): only the phrase `part of` states containment.
+                if (token == "part"
+                        and (index + 1 >= len(tokens)
+                             or tokens[index + 1] != "of")):
+                    continue
                 is_verb = token in _CONTAINMENT_VERB_CUES
                 # An object pronoun right after the cue (never a demonstrative),
                 # and only in the part's own item so its subject is this part.
@@ -1458,9 +1470,12 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 else:
                     container_after = any(
                         0 < j - index <= 8 for j in container_at)
-                    if anaphor:
+                    if container_after and (part_present or own_item):
                         return token
-                    if container_after and part_present:
+                    # An anaphor cannot override a named container explicitly on
+                    # the WRONG side of the cue: "Harbor belongs to it" says
+                    # Harbor is the part — the inverse of Harbor containing it.
+                    if anaphor and not (container_present and not container_after):
                         return token
     return None
 
@@ -1765,10 +1780,11 @@ _CONTAINMENT_VERB_CUES: frozenset[str] = frozenset({
 
 #: Object pronouns that can stand for the candidate container in an anaphoric
 #: containment phrase ("the newest capability inside it is X"). ⛔ Demonstratives
-#: (`this`/`that`/`these`/`those`) are deliberately ABSENT — "a key part of this
-#: roadmap" is not a statement about the candidate container.
+#: (`this`/`that`/`these`/`those`) and the plural `them` are deliberately
+#: ABSENT — "a key part of this roadmap", "belongs to this team" and "belongs
+#: to them" are not statements about the candidate container.
 CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({
-    "it", "itself", "them",
+    "it", "itself",
 })
 
 
