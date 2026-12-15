@@ -75,7 +75,8 @@ def _base_env(home: Path) -> dict[str, str]:
         p for p in dict.fromkeys(roots)
         if p and os.path.isabs(p) and os.pathsep not in p
     )
-    env.update(_interpreter_library_env())
+    for key, value in _interpreter_library_env().items():
+        env[key] = value
     return env
 
 
