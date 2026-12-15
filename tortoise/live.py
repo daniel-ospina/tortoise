@@ -913,6 +913,13 @@ READING_VALUE_FIELDS: frozenset[str] = (
     | frozenset({"value", "unit"})
 )
 
+#: The properties whose presence engages the reading-immutability gate: the
+#: value/evidence fields plus ``eventKind`` — reclassifying a measurement Event
+#: away from ``measurement`` would otherwise let a following edit rewrite the
+#: prior reading through an ordinary-Event door (#16297 review 1).
+READING_MUTATION_FIELDS: frozenset[str] = READING_VALUE_FIELDS | frozenset(
+    {"eventKind"})
+
 
 class ReadingValueImmutableError(ValueError):
     """An in-place edit would change an existing reading Event's value."""
@@ -927,16 +934,27 @@ def refuse_reading_value_change(stored: dict | None, props: dict, *,
     measurement Event (``eventKind == "measurement"``) is a reading here, so an
     ordinary entity or Event keeps its normal editable behaviour. The merge
     mirrors ``SET n += $props`` (a ``None`` value DELETES), and an identical
-    re-assertion is not a change.
+    re-assertion is not a change. Reclassifying the Event away from
+    ``measurement`` is refused too: the prior reading must stay a reading, or a
+    later ordinary-Event edit could rewrite its value.
 
     One home (the #2901 rule): the SDK update doors and the Event API's
     ``EventRecorded``/``EntityMutated`` arms all call this predicate, so no two
     doors can disagree about what a reading value is.
     """
-    if not isinstance(stored, dict) or stored.get("eventKind") != "measurement":
+    if (not isinstance(stored, dict)
+            or stored.get("eventKind") != "measurement"
+            or not isinstance(props, dict)):
         return
-    if not any(key in props for key in READING_VALUE_FIELDS):
+    if not any(key in props for key in READING_MUTATION_FIELDS):
         return
+    if "eventKind" in props and props["eventKind"] != "measurement":
+        raise ReadingValueImmutableError(
+            f"refused at `{door}`: a reading Event cannot be reclassified away "
+            "from `measurement` — its value is immutable in place (#7860 D3; "
+            "measurement design §4), so reclassification followed by an edit "
+            "could rewrite the prior reading."
+        )
     before = {key: stored.get(key) for key in READING_VALUE_FIELDS
               if stored.get(key) is not None}
     after = dict(before)

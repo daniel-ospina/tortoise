@@ -30,6 +30,7 @@ from .kind_fallbacks import named_kind
 # `_update_entity` — runs the same guard, so the table holds here too. `live` is
 # the leaf status module and imports nothing from here, so this adds no cycle.
 from .live import (
+    READING_MUTATION_FIELDS,
     READING_VALUE_FIELDS,
     ReadingValueImmutableError,
     label_names_an_event,
@@ -59,7 +60,12 @@ from .projection import (
 )
 
 # #15910: the quantity shape's gate at the same seam, same walk.
-from .quantity import refuse_malformed_quantity_in_payload
+from .quantity import (
+    QUANTITY_VALUE_FIELDS,
+    quantity_view_after_update,
+    refuse_malformed_quantity,
+    refuse_malformed_quantity_in_payload,
+)
 
 # #5140: the `documents` METER KEY's defender for THIS producer. `quota` is a
 # leaf module (stdlib-only at import time), so this adds no cycle.
@@ -81,6 +87,83 @@ _READING_VALUE_PROBE = (
     "e.minorUnitExponent, e.verbatim, e.basisPoints, e.quantityMinor, "
     "e.quantityExponent"
 )
+
+#: The value/evidence fields (everything but ``eventKind``) reconstructed from a
+#: journal when no live graph is attached to the EventAPI.
+_READING_PRIOR_VALUE_KEYS: tuple[str, ...] = _READING_VALUE_PROBE_COLUMNS[1:]
+
+
+def _journal_event_value_state(log, event_id: str) -> dict | None:
+    """The prior ``:Event`` value state proven by the journal alone.
+
+    The no-projection reopen case (#16297 review 1): an EventAPI reopened on an
+    existing journal attaches no projection, so the stored-state probe has no
+    graph to grade. The journal IS the reconstruction source, so mirror the
+    two folds that write these fields — ``EventRecorded`` (``_upsert_event`` +
+    ``_persist_extra_props``: non-null extras only, fixed ``eventKind``
+    defaulting to ``""``) and an ``EntityMutated`` state op (``SET n += $state``
+    over an existing Event, where a null CLEARS).
+
+    Returns ``None`` when the journal proves no Event ever materialised under
+    ``event_id`` (a fresh creation). Raises :class:`ReadingValueImmutableError`
+    when prior state cannot be established (journal unreadable or lacks
+    ``read_all``) so the caller withholds an edit rather than guessing.
+    """
+    read_all = getattr(log, "read_all", None)
+    if read_all is None:
+        raise ReadingValueImmutableError(
+            "prior reading state cannot be established: the EventAPI holds no "
+            "projection and its log has no readable journal, so an edit cannot "
+            "be distinguished from a fresh creation — withholding the write"
+        )
+    try:
+        records = read_all()
+    except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
+        raise ReadingValueImmutableError(
+            "prior reading state cannot be established: the journal could not "
+            f"be read ({exc}) — withholding the write"
+        ) from exc
+    state: dict | None = None
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        rtype = rec.get("type")
+        if rtype == "EventRecorded":
+            inner = rec.get("event")
+            src = inner if isinstance(inner, dict) else rec
+            rid = src.get("id") or src.get("eventId")
+            if rid != event_id:
+                continue
+            if state is None:
+                state = {}
+            kind = src.get("eventKind")
+            state["eventKind"] = "" if kind is None else kind
+            for key in _READING_PRIOR_VALUE_KEYS:
+                value = src.get(key)
+                if value is not None:
+                    state[key] = value
+        elif rtype == "EntityMutated":
+            if rec.get("id") != event_id:
+                continue
+            if not label_names_an_event(rec.get("label")):
+                continue
+            op = rec.get("op")
+            if op == "delete":
+                state = None
+                continue
+            if op not in _ENTITY_MUTATION_STATE_OPS or state is None:
+                continue
+            patch = rec.get("state")
+            if not isinstance(patch, dict):
+                continue
+            for key in _READING_VALUE_PROBE_COLUMNS:
+                if key not in patch:
+                    continue
+                if patch[key] is None:
+                    state.pop(key, None)
+                else:
+                    state[key] = patch[key]
+    return state
 
 #: The journal's SERVER-MANAGED embedding fields, in ONE spelling.
 #: #11835 review finding 1 (P2): `_emit` is a journal door in its own right, and
@@ -1631,37 +1714,58 @@ class EventAPI:
         metadata write names no reading-value field so it pays no read.
         """
         if not isinstance(props, dict) or not any(
-                key in props for key in READING_VALUE_FIELDS):
-            return
-        g = getattr(getattr(self, "projection", None), "g", None)
-        if g is None:
+                key in props for key in READING_MUTATION_FIELDS):
             return
         _id = record_map.get("id") if isinstance(record_map, dict) else None
         if _id is None and isinstance(record_map, dict):
             _id = record_map.get("eventId")
         if not isinstance(_id, str):
             return
-        try:
-            rows = g.ro_query(_READING_VALUE_PROBE,
-                              params={"id": _id}).result_set
-        except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
-            if not degrade_read:
+        g = getattr(getattr(self, "projection", None), "g", None)
+        stored_states: list[dict] = []
+        if g is None:
+            # No live graph: prior state comes from the journal (the real
+            # reconstruction source). An edit whose prior state cannot be
+            # established is withheld; an eventKind-only declaration writes no
+            # value, so an unreadable journal cannot hide a value edit there.
+            try:
+                prior = _journal_event_value_state(self.log, _id)
+            except ReadingValueImmutableError:
+                if not any(key in props for key in READING_VALUE_FIELDS):
+                    return
                 raise
-            logger.warning(
-                "stored reading value unreadable at %s (%s); withholding the "
-                "affected edit", door, exc)
-            return
-        for row in rows:
-            if len(row) != len(_READING_VALUE_PROBE_COLUMNS):
-                raise ValueError(
-                    "reading value probe returned an unexpected column count — "
-                    "refusing the edit rather than grading a mis-mapped row")
-            stored = {
-                name: value for name, value in zip(
-                    _READING_VALUE_PROBE_COLUMNS, row, strict=True)
-                if value is not None
-            }
+            if prior is not None:
+                stored_states.append(prior)
+        else:
+            try:
+                rows = g.ro_query(_READING_VALUE_PROBE,
+                                  params={"id": _id}).result_set
+            except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
+                if not degrade_read:
+                    raise
+                logger.warning(
+                    "stored reading value unreadable at %s (%s); withholding the "
+                    "affected edit", door, exc)
+                return
+            for row in rows:
+                if len(row) != len(_READING_VALUE_PROBE_COLUMNS):
+                    raise ValueError(
+                        "reading value probe returned an unexpected column "
+                        "count — refusing the edit rather than grading a "
+                        "mis-mapped row")
+                stored_states.append({
+                    name: value for name, value in zip(
+                        _READING_VALUE_PROBE_COLUMNS, row, strict=True)
+                    if value is not None
+                })
+        for stored in stored_states:
             refuse_reading_value_change(stored, props, door=door)
+            if any(key in props for key in QUANTITY_VALUE_FIELDS):
+                # The merged-state quantity gate also holds on this seam for an
+                # ordinary Event: a one-sided patch that would strip a member of
+                # a well-formed value is refused before the journal append.
+                refuse_malformed_quantity(
+                    quantity_view_after_update(stored, props), door=door)
 
     def _refuse_unapproved_kinds(self, payload: dict, *,
                                 graph_reads: bool = True) -> None:

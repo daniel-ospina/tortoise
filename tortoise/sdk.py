@@ -145,7 +145,10 @@ from .validity import (  # #2350: the ONE home for the precision PROP NAMES
     FROM_PRECISION_PROP,
     TO_PRECISION_PROP,
 )
-from .live import READING_VALUE_FIELDS, refuse_reading_value_change
+from .live import (
+    READING_MUTATION_FIELDS,
+    refuse_reading_value_change,
+)
 from .live import lifecycle_props_by_rendering, keys_rendering_as  # #9649 review 13: shape-independent presence
 from .live import TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
 from .live import ending_axes  # #13450: the ONE currency rule — both axes, named
@@ -14697,14 +14700,14 @@ def _refuse_reading_value_update(g, props: dict, *, node_id: str, door: str,
     EVERY targeted row; an unknown/failed probe raises before the write (withhold
     the edit rather than risk overwriting an unseen reading).
     """
-    if not any(key in props for key in READING_VALUE_FIELDS):
+    if not any(key in props for key in READING_MUTATION_FIELDS):
         return
     for probe_key in (keys or ((label, "id"),)):
         for stored in _probe_entity_value_rows(g, probe_key, node_id):
             refuse_reading_value_change(stored, props, door=door)
 
 
-def _refuse_inconsistent_validity_precision(g, props: dict, *, 
+def _refuse_inconsistent_validity_precision(g, props: dict, *,
                                             point_id: str | None = None) -> None:
     """#2350: refuse a validity-precision declaration that contradicts its bound.
 
