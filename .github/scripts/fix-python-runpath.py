@@ -40,17 +40,27 @@ It FAILS CLOSED (exit 1) rather than corrupting the binary when the patch cannot
 be applied safely:
 
 * the ``.dynstr`` slot is shorter than ``$ORIGIN/../lib``;
-* another ``.dynsym`` ``st_name`` or a ``.dynamic`` string tag (``DT_NEEDED``,
-  ``DT_SONAME``, ``DT_RPATH``, ``DT_RUNPATH``) references an offset inside the
-  RUNPATH string's old slot. The check is deliberately CONSERVATIVE: a
-  reference into ``[offset, offset+len]`` is refused for a ``.dynsym`` ``st_name``
-  or a ``DT_NEEDED``/``DT_SONAME`` tag (a reference AT ``offset`` would be
-  rewritten just like one inside it), while the ``DT_RUNPATH``/``DT_RPATH`` tag
-  itself may point at ``offset`` — that is the string being rewritten, so it is
-  the one reference excluded. A shared suffix or a NUL-term REUSE is therefore
-  never silently overwritten. (A reference that *spans* into the slot from
-  before ``offset`` cannot exist in a well-formed ``.dynstr``: ``offset`` is a
-  string start, so the byte before it is a NUL.)
+* another ``.dynsym`` ``st_name`` or a flat ``.dynamic`` string tag
+  (``DT_NEEDED``/``DT_SONAME``/``DT_RPATH``/``DT_RUNPATH`` and the SVR4 extras
+  ``DT_CONFIG``/``DT_DEPAUDIT``/``DT_AUDIT``/``DT_AUXILIARY``/``DT_FILTER``)
+  references an offset inside the RUNPATH string's old slot. The check is
+  deliberately CONSERVATIVE: a reference into ``[offset, offset+len]`` is refused
+  for a ``.dynsym`` ``st_name`` or any tag other than the ``DT_RUNPATH``/
+  ``DT_RPATH`` being rewritten (a reference AT ``offset`` would be rewritten just
+  like one inside it); the ``DT_RUNPATH``/``DT_RPATH`` tag itself may point at
+  ``offset`` — that is the string being rewritten, so it is the one reference
+  excluded. A shared suffix or a NUL-term REUSE is therefore never silently
+  overwritten. (A reference that *spans* into the slot from before ``offset``
+  cannot exist in a well-formed ``.dynstr``: ``offset`` is a string start, so the
+  byte before it is a NUL.)
+
+  DECLARED RESIDUAL: the version-name strings reachable only through the
+  ``DT_VERNEED``/``DT_VERDEF`` structs (``vna_name``/``vda_name``) are NOT
+  walked — they are an extra indirection, not a flat string tag. A version
+  dependency name that reused the RUNPATH slot would be overwritten, but the
+  interpreters this heals never share the ``/opt/hostedtoolcache/...`` RUNPATH
+  with a version name, so the residual is theoretical and the cost of walking
+  the version structs is not paid for a case that cannot fire.
 
 A binary whose section-header table cannot be located (``strip --strip-all``)
 is reported as NO-OP rather than patched — the healer keys the ``.dynamic``
@@ -103,10 +113,29 @@ DT_NEEDED = 1
 DT_SONAME = 14
 DT_RPATH = 15
 DT_RUNPATH = 29
+# The remaining `.dynstr`-offset string tags (all positive, all OS/SVR4 extras):
+DT_CONFIG = 0x6FFFFFFB
+DT_DEPAUDIT = 0x6FFFFFFF
+DT_AUDIT = 0x6FFFFFFC
+DT_AUXILIARY = 0x7FFFFFFD
+DT_FILTER = 0x7FFFFFFF
 
 # Every dynamic tag whose value is an offset into `.dynstr`.  A patch must not
-# overwrite a byte another one of these references.
-_STRING_TAGS = {DT_NEEDED, DT_SONAME, DT_RPATH, DT_RUNPATH}
+# overwrite a byte another one of these references.  Deliberately NOT here:
+# `DT_VERNEED` / `DT_VERDEF` — their values point at version STRUCTS, and the
+# `.dynstr` offsets live one level deeper in the aux entries' `vna_name` /
+# `vda_name` (see the declared residual in the module docstring).
+_STRING_TAGS = {
+    DT_NEEDED,
+    DT_SONAME,
+    DT_RPATH,
+    DT_RUNPATH,
+    DT_CONFIG,
+    DT_DEPAUDIT,
+    DT_AUDIT,
+    DT_AUXILIARY,
+    DT_FILTER,
+}
 
 # The replacement we write into the existing RUNPATH/RPATH string slot.
 NEW_RUNPATH = b"$ORIGIN/../lib"

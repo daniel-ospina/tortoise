@@ -295,6 +295,18 @@ def test_fail_closed_when_a_needed_tag_is_the_runpath_offset(tmp_path):
     assert FIX.main(["--python", str(exe)]) == 1
 
 
+def test_fail_closed_when_an_svr4_string_tag_overlaps(tmp_path):
+    # DT_FILTER (an SVR4 string tag) reusing bytes INSIDE the RUNPATH slot must
+    # be refused like DT_NEEDED — the flat string-tag class is covered as a set.
+    blob = _build_elf64(
+        runpath="/nonexistent-hostedtoolcache/Python/3.12.16/x64/lib",
+        extra_dyn_entries=((FIX.DT_FILTER, RUNPATH_OFFSET + 5),),
+    )
+    exe = _write_binary(tmp_path, blob)
+
+    assert FIX.main(["--python", str(exe)]) == 1
+
+
 def test_all_nine_pip_wedge_sites_chain_the_healer():
     lines = WORKFLOW_PATH.read_text(encoding="utf-8").splitlines()
     sites = [ln for ln in lines if "pip-wedge.sh clear tortoise-graph" in ln]
