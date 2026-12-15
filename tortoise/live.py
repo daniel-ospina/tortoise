@@ -964,6 +964,17 @@ class ReadingValueImmutableError(ValueError):
     """An in-place edit would change an existing reading Event's value."""
 
 
+def _plain_content(value):
+    """``value``'s base-``str`` content when it is a ``str``, else unchanged.
+
+    #16297 review 4 (P2): ``rendered["eventKind"] != "measurement"`` used
+    ``__eq__``, so a ``str`` subclass overriding ``__eq__``/``__hash__`` graded
+    a different name from the durable record (which keeps the CONTENT).
+    ``str.__str__`` is the content, never a ``__str__``/``__eq__`` override.
+    """
+    return str.__str__(value) if isinstance(value, str) else value
+
+
 def refuse_reading_value_change(stored: dict | None, props: dict, *,
                                 door: str) -> None:
     """Refuse an in-place edit that would change a reading Event's value.
@@ -982,7 +993,7 @@ def refuse_reading_value_change(stored: dict | None, props: dict, *,
     doors can disagree about what a reading value is.
     """
     if (not isinstance(stored, dict)
-            or stored.get("eventKind") != "measurement"
+            or _plain_content(stored.get("eventKind")) != "measurement"
             or not isinstance(props, dict)):
         return
     # #16297 review 2: read the mutation members through the RENDERER union
@@ -996,7 +1007,8 @@ def refuse_reading_value_change(stored: dict | None, props: dict, *,
     rendered = lifecycle_props_by_rendering(props, READING_MUTATION_FIELDS)
     if not rendered:
         return
-    if "eventKind" in rendered and rendered["eventKind"] != "measurement":
+    if ("eventKind" in rendered
+            and _plain_content(rendered["eventKind"]) != "measurement"):
         raise ReadingValueImmutableError(
             f"refused at `{door}`: a reading Event cannot be reclassified away "
             "from `measurement` — its value is immutable in place (#7860 D3; "

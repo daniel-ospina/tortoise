@@ -79,7 +79,7 @@ QUANTITY_MINOR = "quantityMinor"
 QUANTITY_EXPONENT = "quantityExponent"
 QUANTITY_UNIT = "unit"
 #: Canonical alias, so a caller reading the shape's unit spelling does not have
-#: to know which sibling's vocabulary it borrowed (#15899 PostHog uses it too).
+#: to know which sibling's vocabulary it borrowed (#15899).
 UNIT = QUANTITY_UNIT
 
 QUANTITY_MIN_EXPONENT = 0

@@ -1660,6 +1660,44 @@ def _refuse_invisible_point_kinds_in_payload(payload: dict) -> None:
             _refuse_invisible_kind("pointKind", value, door="EventAPI")
 
 
+def _plain_str(value):
+    """``value``'s base-``str`` content when it is a ``str``, else unchanged.
+
+    #16297 review 4 (P1): a ``str`` subclass overriding ``__hash__``/``__eq__``
+    passes the ``type_``/``op`` comparisons while the journal's encoder writes
+    its BASE content — so the guard and the durable record grade two different
+    names. ``str.__str__`` is the content (never a ``__str__``/``__eq__``
+    override), so normalising here makes the guards grade the SAME name the
+    journal keeps.
+    """
+    return str.__str__(value) if isinstance(value, str) else value
+
+
+def _event_target_id(mapping) -> str | None:
+    """The ``:Event`` id a record addresses, matching ``_upsert_event``.
+
+    #16297 review 4 (P1): ``_upsert_event`` resolves ``inner.get("id") or
+    inner.get("eventId")`` — an EMPTY ``id`` is falsy, so the MERGE key falls
+    back to ``eventId``. The guards here read ``isinstance(_id, str)`` /
+    ``_id is None``, which treat ``""`` as a REAL id, so
+    ``id="", eventId=<reading_id>`` locked and probed ``""`` while the fold
+    overwrote ``<reading_id>`` — a reading-immutability bypass. Normalise to
+    the base-``str`` content (``str.__str__``) so a subclass whose
+    ``__hash__``/``__bool__`` lies resolves like the fold's ``or``.
+    """
+    if not isinstance(mapping, dict):
+        return None
+    _id = mapping.get("id")
+    if isinstance(_id, str):
+        _content = str.__str__(_id)
+        if _content:
+            return _content
+    _eid = mapping.get("eventId")
+    if isinstance(_eid, str):
+        return str.__str__(_eid)
+    return None
+
+
 def _serialized_event_api_reading_write(fn):
     """#16297 review 3: hold the per-id lock across an EventAPI reading write.
 
@@ -1677,19 +1715,26 @@ def _serialized_event_api_reading_write(fn):
     def _locked(self, type_, *record, corrects=None, actor=None, **payload):
         # Resolve the reading target id the SAME way the guard and the fold do:
         # splice the positional record over the envelope (`_norm`), unwrap a
-        # nested `event` map (`event.get("event", event)`), then read `id` /
-        # `eventId`. A payload/record id conflict targets the SPLICED id (record
-        # wins), and a nested `event` record targets the inner id — neither may
-        # run the write with no lock (or the wrong one).
+        # nested `event` map ONLY for `EventRecorded` (the fold's own
+        # `event.get("event", event)` read), then read `id` / `eventId` through
+        # the `_event_target_id` fallback. A payload/record id conflict targets
+        # the SPLICED id (record wins), and a nested `event` record targets the
+        # inner id — neither may run the write with no lock (or the wrong one).
+        type_ = _plain_str(type_)
         _merged = dict(payload) if isinstance(payload, dict) else {}
-        if record and isinstance(record[0], dict):
+        if record and type(record[0]) is dict:
             _merged = {**_merged, **record[0]}
-        _inner = _merged.get("event")
-        _target = _inner if isinstance(_inner, dict) else _merged
-        _id = _target.get("id")
-        if not isinstance(_id, str):
-            _id = _target.get("eventId")
-        if isinstance(_id, str):
+        _target = _merged
+        # #16297 review 4 (P2): unwrap a nested `event` map ONLY for
+        # `EventRecorded` — the one record type `_upsert_event` reads through
+        # `event.get("event", event)`. A `PointRevised` carrying
+        # `event={"id": "decoy"}` must lock the POINT, not the decoy.
+        if type_ == "EventRecorded":
+            _inner = _merged.get("event")
+            if type(_inner) is dict:
+                _target = _inner
+        _id = _event_target_id(_target)
+        if _id is not None:
             with reading_event_lock_for(_id):
                 return fn(self, type_, *record, corrects=corrects, actor=actor,
                           **payload)
@@ -1770,9 +1815,7 @@ class EventAPI:
         # `emit_belief` can still say the graph is read once per record.
         _stored = None
         if declares_event_state_key(props):
-            _id = record_map.get("id")
-            if _id is None:
-                _id = record_map.get("eventId")
+            _id = _event_target_id(record_map)
             try:
                 _stored = stored_event_lifecycle(
                     getattr(self.projection, "g", None), _id)
@@ -1826,10 +1869,8 @@ class EventAPI:
         if not isinstance(props, dict) or not any(
                 key in props for key in READING_MUTATION_FIELDS):
             return
-        _id = record_map.get("id") if isinstance(record_map, dict) else None
-        if _id is None and isinstance(record_map, dict):
-            _id = record_map.get("eventId")
-        if not isinstance(_id, str):
+        _id = _event_target_id(record_map)
+        if _id is None:
             return
         g = getattr(getattr(self, "projection", None), "g", None)
         stored_states: list[dict] = []
@@ -1848,7 +1889,7 @@ class EventAPI:
                 # (it would unlock a later ordinary-Event value overwrite).
                 is_state_op = (
                     isinstance(record_map, dict)
-                    and record_map.get("op") in _ENTITY_MUTATION_STATE_OPS)
+                    and _plain_str(record_map.get("op")) in _ENTITY_MUTATION_STATE_OPS)
                 if not is_state_op and not any(
                         key in props for key in READING_VALUE_FIELDS):
                     return
@@ -2113,6 +2154,11 @@ class EventAPI:
     @derived_embedding.one_encode_scope
     def _emit(self, type_: str, *record: dict, corrects=None,
               actor: str | None = None, **payload) -> dict:
+        # #16297 review 4 (P1): normalise `type_` to its base-`str` content
+        # BEFORE any `== "EventRecorded"` / `== "PointRevised"` / … comparison
+        # or journal write — a `str` subclass overriding `__eq__`/`__hash__`
+        # bypasses the guards while the encoder writes the base content.
+        type_ = _plain_str(type_)
         # ⛔ THE RECORD PAYLOAD IS POSITIONAL (`*record`), and only
         # `add_point` / `add_operator` pass one. See `_NESTED_RECORD_KEYS` for
         # why: a kwargs splat cannot bind the positional SLOT, so a caller's
@@ -2322,7 +2368,7 @@ class EventAPI:
             # folding it stored `status='superseded'`). `live.label_names_an_event`
             # is that union, shared with the Phase-1 arm in `sdk._validate_bundle`
             # so the two cannot disagree.
-            _op = _map.get("op")
+            _op = _plain_str(_map.get("op"))
             if (isinstance(_op, str)
                     and label_names_an_event(_map.get("label"))
                     and _op in _ENTITY_MUTATION_STATE_OPS):
@@ -2770,7 +2816,8 @@ class EventAPI:
             projection=self.projection, scope_label="event_api._emit")
         return event
 
-    def emit_belief(self, type_: str, **payload) -> None:
+    @_serialized_event_api_reading_write
+    def emit_belief(self, type_: str, corrects=None, actor=None, **payload) -> None:
         """#2884 A6: best-effort journal append for the EP/dream belief write-back.
 
         The ingest CLI's lazy EP propagation passes its ``EventAPI`` here
@@ -2825,6 +2872,11 @@ class EventAPI:
         because the flat claim "every payload-shape refusal is raised here"
         stopped being true the moment the pure-only call landed.
         """
+        # #16297 review 4 (P1): normalise `type_`/`op` to their base-`str`
+        # content before the eager comparisons below — a `str` subclass
+        # overriding `__eq__`/`__hash__` passes them while the journal's encoder
+        # writes the base content (the guard and the record grade two names).
+        type_ = _plain_str(type_)
         _refuse_caller_named_funnel_keys(payload, "`emit_belief`")
         # …and the MONEY family, which is the other gate `_emit` runs and this
         # arm would otherwise swallow the same way. Found by the review of the
@@ -2938,9 +2990,10 @@ class EventAPI:
         # The eager check is what gives the caller a refusal NAMING the door they used;
         # making it unconditional is also what keeps the two predicates identical rather
         # than one being shadowed for a record type both accept.
+        _op = _plain_str(payload.get("op"))
         if label_names_an_event(payload.get("label")) \
-                and isinstance(payload.get("op"), str) \
-                and payload.get("op") in _ENTITY_MUTATION_STATE_OPS:
+                and isinstance(_op, str) \
+                and _op in _ENTITY_MUTATION_STATE_OPS:
             # ── #15179 review P1: the STORED half, at this door too ───────
             # The same read, merge and table as `_emit`'s state-op arm — this
             # call exists to answer with a refusal that NAMES the door the caller
@@ -2956,8 +3009,8 @@ class EventAPI:
                 payload.get("state") if isinstance(payload.get("state"), dict)
                 else {}, payload, door="EventAPI.emit_belief",
                 degrade_read=True)
-        elif (isinstance(payload.get("op"), str)
-                and payload.get("op") in _ENTITY_MUTATION_STATE_OPS
+        elif (isinstance(_op, str)
+                and _op in _ENTITY_MUTATION_STATE_OPS
                 and _canonical_label_content(payload.get("label"))
                 in _CANONICAL_ENTITY_LABELS):
             # #16297 review 2: a NON-Event state op still writes quantity
@@ -2987,7 +3040,7 @@ class EventAPI:
                 payload, payload, door="EventAPI.emit_belief",
                 degrade_read=True)
         try:
-            self._emit(type_, **payload)
+            self._emit(type_, corrects=corrects, actor=actor, **payload)
         except Exception as exc:  # noqa: BLE001, RUF100
             # ⛔ A DETERMINISTIC PAYLOAD REFUSAL IS NOT THE I/O FAILURE THIS ARM
             # EXISTS TO SWALLOW. The approval half of the kind gate is the one

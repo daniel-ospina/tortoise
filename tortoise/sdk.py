@@ -32,6 +32,7 @@ import contextlib
 import contextvars
 import functools
 import hashlib
+import inspect
 import json as _json
 import logging
 import os
@@ -14703,13 +14704,15 @@ def _stored_value_shapes(g, props: dict, *, node_id: str, label: str = "",
     `eventId` — which the writes reach — is probed too. A `{id:$id}`-only read
     would be inert exactly where the write is not.
     """
-    if lifecycle_props_by_rendering(props, {VERBATIM}).get(VERBATIM) is None:
-        return None
-    # #16297 review 3: a duplicate-rendered-key write (two distinct keys naming
-    # one guarded value/evidence field) has an unknowable landing value — refuse
-    # it rather than grade a guess.
+    # #16297 review 3/4: refuse the ambiguous duplicate-rendered-key write
+    # FIRST — BEFORE the `verbatim` early return below. A bag like
+    # `{_KHash("verbatim"): None, "verbatim": "$19"}` is FIRST-WINS `None` under
+    # `lifecycle_props_by_rendering`, so the early return would skip the
+    # ambiguity refusal and admit an unknowable landing value.
     refuse_ambiguous_rendered_keys(props, _VALUE_FIELDS,
                                    door="stored value shapes")
+    if lifecycle_props_by_rendering(props, {VERBATIM}).get(VERBATIM) is None:
+        return None
     shapes: set[str] = set()
     for probe_key in (keys or ((label, "id"),)):
         for stored in _probe_entity_value_rows(g, probe_key, node_id):
@@ -15946,9 +15949,28 @@ def _serialized_reading_event_write(fn):
     """
 
     @functools.wraps(fn)
-    def _locked(self, id_val, *args, **kwargs):
-        with reading_event_lock_for(id_val):
-            return fn(self, id_val, *args, **kwargs)
+    def _locked(self, *args, **kwargs):
+        # #16297 review 4 (P2): resolve the target id from the WRAPPED method's
+        # own signature, never from a positional `id_val` slot. The earlier
+        # `_locked(self, id_val, *args, **kwargs)` broke `_update_point(id=…)`
+        # (the keyword bound to `**kwargs`, leaving `id_val` unbound →
+        # TypeError), collided with a caller prop named `id_val`, and let an
+        # unhashable non-`str` id raise `TypeError` in `reading_event_lock_for`'s
+        # dict lookup before the method's own validation could name it.
+        # `bind_partial` resolves `id`/`id_val` however it was supplied; a
+        # non-`str` target skips the lock and reaches the method's validation.
+        _sig = inspect.signature(fn)
+        _bound = _sig.bind_partial(self, *args, **kwargs)
+        target_id = None
+        for _name in ("id", "id_val"):
+            _param = _bound.arguments.get(_name)
+            if _param is not None:
+                target_id = _param
+                break
+        if isinstance(target_id, str):
+            with reading_event_lock_for(str.__str__(target_id)):
+                return fn(self, *args, **kwargs)
+        return fn(self, *args, **kwargs)
 
     return _locked
 
@@ -20536,17 +20558,21 @@ class TortoiseSDK:
                 # neither raises nor deletes: that is what "idempotent creation"
                 # means for this verb. Same class, same remedy as the
                 # ``mentions=None`` pop above ("a CREATE must not DELETE").
-                for _money_field in MONEY_VALUE_FIELDS:
-                    if _money_field in props and props[_money_field] is None:
-                        props.pop(_money_field, None)
-                # #15910: the same "a CREATE never DELETES" rule for the
-                # quantity members — `quantity_view_after_update` reads a null as
-                # a delete, so forwarding one would make the retry of an
-                # idempotent create drop a member the first run installed.
-                for _quantity_field in QUANTITY_VALUE_FIELDS:
-                    if (_quantity_field in props
-                            and props[_quantity_field] is None):
-                        props.pop(_quantity_field, None)
+                # #16297 review 4 (P1): pop via the RENDERER union, never hash
+                # membership — a `str`-subclass key whose hash lies
+                # (`_KHash("verbatim"): None`) passes `_field in props` yet is
+                # filed under the guarded name by the writer, so forwarding it
+                # to `update_point` would DELETE the stored field. Refuse the
+                # ambiguous duplicate-rendered-key shape first (the landing
+                # value is unknowable), then drop EVERY key rendering to a
+                # money/quantity field whose value is `None`.
+                _value_guarded = (frozenset(MONEY_VALUE_FIELDS)
+                                   | frozenset(QUANTITY_VALUE_FIELDS))
+                refuse_ambiguous_rendered_keys(
+                    props, _value_guarded, door="create_point")
+                for _value_key in keys_rendering_as(props, _value_guarded):
+                    if props[_value_key] is None:
+                        props.pop(_value_key, None)
                 # ── #7704 (OWNER RULING 2026-10-25): a dedup hit KEEPS the new
                 # evidence. The owner ruled the W4-b "twin" case a DUPLICATION
                 # defect — "The dedup is the key here to solve the problem you
@@ -61287,16 +61313,23 @@ class TortoiseSDK:
         # that reads `record_ts` (`record_ts=event.get("ts")`); the Object /
         # Subject / Document / Source folds keep their pre-#9419 input dicts
         # byte-identical.
-        if label == "Event" and hasattr(proj.g, "ro_query"):
-            # #16297 R1: `create_event` MERGEs on `id`, so it can address an
-            # EXISTING reading Event. An in-place value edit is refused here too
-            # (before the fold or any journal append); a fresh id has no stored
-            # row and is unaffected. (`hasattr` keeps query-only test doubles
-            # used by read-counter tests working; production has `ro_query`.)
-            # #16297 review 2: the guard and the commit run under the SAME
-            # per-event lock so a competing write to this id cannot interleave
-            # the read and the MERGE (the lookup→commit TOCTOU window).
-            with reading_event_lock_for(id_val):
+        # #16297 review 4 (P1): hold the per-id lock across BOTH `proj.apply`
+        # AND the Event `_emit_event` — the earlier shape released the lock at
+        # the foot of `proj.apply`, so a concurrent writer to the same id could
+        # invert graph vs journal order between the two (the lookup→commit
+        # TOCTOU window). Non-Event labels take a `nullcontext` (no reading
+        # lock). Re-entrant, so a nested SDK→EventAPI write to the same id
+        # cannot deadlock.
+        _entity_write_lock = (
+            reading_event_lock_for(id_val)
+            if label == "Event" else contextlib.nullcontext())
+        with _entity_write_lock:
+            if label == "Event" and hasattr(proj.g, "ro_query"):
+                # #16297 R1: `create_event` MERGEs on `id`, so it can address an
+                # EXISTING reading Event. An in-place value edit is refused here too
+                # (before the fold or any journal append); a fresh id has no stored
+                # row and is unaffected. (`hasattr` keeps query-only test doubles
+                # used by read-counter tests working; production has `ro_query`.)
                 _refuse_reading_value_update(
                     proj.g, props, node_id=id_val, door="create_event",
                     label=":Event",
@@ -61320,18 +61353,56 @@ class TortoiseSDK:
                 # unchanged and still recorded at the module-top contract.
                 with self._record_tenant_scope(), _live_write_scope("create_entity"):
                     apply_result = proj.apply(event)
-        else:
-            _record_ts = None
+            else:
+                _record_ts = None
+                if label == "Event":
+                    from .ids import now_iso
+                    _record_ts = now_iso()
+                    event["ts"] = _record_ts
+                # Apply through projection (writes to FalkorDB)
+                # #7951 §17.1: the live-write scope (see the Event arm above).
+                with self._record_tenant_scope(), _live_write_scope("create_entity"):
+                    apply_result = proj.apply(event)
+            if getattr(proj, "_type_schemes_seeded", False):
+                self._type_schemes_seeded = True
             if label == "Event":
-                from .ids import now_iso
-                _record_ts = now_iso()
-                event["ts"] = _record_ts
-            # Apply through projection (writes to FalkorDB)
-            # #7951 §17.1: the live-write scope (see the Event arm above).
-            with self._record_tenant_scope(), _live_write_scope("create_entity"):
-                apply_result = proj.apply(event)
-        if getattr(proj, "_type_schemes_seeded", False):
-            self._type_schemes_seeded = True
+                # #2061: journal EventRecorded so SDK-created Events survive
+                # rebuild_all (fold parity for Event-input operators).
+                # proj.apply writes the LIVE graph only — the SDK JSONL journal
+                # is written exclusively via _emit_event, and without this line a
+                # rebuild replays EventRecorded (pass 1b → _upsert_event) but
+                # never sees this Event → an operator with an Event input loses
+                # its INPUT edge on replay ("input source ... does not resolve").
+                # The journaled payload mirrors the exact dict applied above
+                # (minus 'type'/'id' — _emit_event carries those; 'point'/
+                # 'payload' were popped pre-apply and the journal envelope keys
+                # event_id/ts/initiated_by/projection_version are excluded so a
+                # caller prop can never override them) so replay upserts a
+                # byte-identical Event node. EventRecorded is NOT in
+                # _GRAPH_EVENT_TYPES → JSONL-only emission, no graph-event-store
+                # double-write. The session-indexing path (_session_event_write)
+                # journals its own EventRecorded and never routes through
+                # _create_entity — no double-emission.
+                self._emit_event(
+                    "EventRecorded",
+                    id=event["id"],
+                    # (#9419) the SAME instant the fold above read as `record_ts`
+                    # — see the stamp's comment, just before `proj.apply`.
+                    recorded_ts=_record_ts,
+                    # #8398 P1-1: ONE dict, never two `**`-splats. Two splats that
+                    # share a key raise `TypeError: _emit_event() got multiple
+                    # values for keyword argument 'aboutLinks'` — AFTER the live
+                    # write has committed and BEFORE the record is appended, so the
+                    # Event stayed live-only and the next rebuild deleted it
+                    # (measured: `create_event(..., aboutObject=oid,
+                    # aboutLinks=["caller"])` on a38d6e775; on `origin/main` the
+                    # same call works, so it was a regression). Merging here makes
+                    # the collision impossible, and `_journal_extra` — the
+                    # write-time EDGE facts — stays authoritative over a caller
+                    # prop of the same name.
+                    **{**_journal_record_payload(event),
+                       **(_journal_extra or {})},
+                )
         # ⛔ #15708: journal the array the WRITER stored, never the caller's.
         # `Object`/`Subject` are MERGE folds and their alias rule is a UNION in
         # the writer (`projection.entities._union_entity_aliases`, existing
@@ -61370,44 +61441,6 @@ class TortoiseSDK:
                     # either — a stray `aliases: []` here would make the two
                     # stores disagree about the property's SHAPE.
                     event.pop("aliases", None)
-        if label == "Event":
-            # #2061: journal EventRecorded so SDK-created Events survive
-            # rebuild_all (fold parity for Event-input operators).
-            # proj.apply writes the LIVE graph only — the SDK JSONL journal
-            # is written exclusively via _emit_event, and without this line a
-            # rebuild replays EventRecorded (pass 1b → _upsert_event) but
-            # never sees this Event → an operator with an Event input loses
-            # its INPUT edge on replay ("input source ... does not resolve").
-            # The journaled payload mirrors the exact dict applied above
-            # (minus 'type'/'id' — _emit_event carries those; 'point'/
-            # 'payload' were popped pre-apply and the journal envelope keys
-            # event_id/ts/initiated_by/projection_version are excluded so a
-            # caller prop can never override them) so replay upserts a
-            # byte-identical Event node. EventRecorded is NOT in
-            # _GRAPH_EVENT_TYPES → JSONL-only emission, no graph-event-store
-            # double-write. The session-indexing path (_session_event_write)
-            # journals its own EventRecorded and never routes through
-            # _create_entity — no double-emission.
-            self._emit_event(
-                "EventRecorded",
-                id=event["id"],
-                # (#9419) the SAME instant the fold above read as `record_ts`
-                # — see the stamp's comment, just before `proj.apply`.
-                recorded_ts=_record_ts,
-                # #8398 P1-1: ONE dict, never two `**`-splats. Two splats that
-                # share a key raise `TypeError: _emit_event() got multiple
-                # values for keyword argument 'aboutLinks'` — AFTER the live
-                # write has committed and BEFORE the record is appended, so the
-                # Event stayed live-only and the next rebuild deleted it
-                # (measured: `create_event(..., aboutObject=oid,
-                # aboutLinks=["caller"])` on a38d6e775; on `origin/main` the
-                # same call works, so it was a regression). Merging here makes
-                # the collision impossible, and `_journal_extra` — the
-                # write-time EDGE facts — stays authoritative over a caller
-                # prop of the same name.
-                **{**_journal_record_payload(event),
-                   **(_journal_extra or {})},
-            )
         if label == "Object" and _journal_object_registration:
             # (#2194) Mirror the EventRecorded block above: payload = the
             # exact applied dict (minus type/id + envelope-reserved keys) so
@@ -62633,13 +62666,13 @@ class TortoiseSDK:
         # `id` alone was inert on an `:Event` keyed by `eventId` (measured,
         # #11836 review Finding 1), in both directions. See
         # `_money_views_for_update`.
-        # #16297 review 2 (TOCTOU): the reading-value guard reads the stored
+        # #16297 review 2/4 (TOCTOU): the reading-value guard reads the stored
         # Event here and the commit runs at the foot of this method — the window
-        # between them is the lookup→commit race. The tight `_create_entity`
-        # Event path serializes it with `reading_event_lock_for`; THIS window is
-        # the whole sanitize→commit body (validation sits between the read and
-        # the write), so it is documented rather than falsely claimed locked.
-        # The cross-process boundary is stated on `reading_event_lock_for`.
+        # between them is the lookup→commit race. `@_serialized_reading_event_write`
+        # holds `reading_event_lock_for(id_val)` across this WHOLE door (the
+        # decorator resolves `id`/`id_val` via `bind_partial`), so the read and
+        # the commit are serialized, not merely documented. The cross-process
+        # boundary is stated on `reading_event_lock_for`.
         _refuse_reading_value_update(
             self._get_proj().g, props, node_id=id_val,
             door="update_knowledge", keys=_entity_identity_probes())
