@@ -647,17 +647,62 @@ _FLOW_ENTRY_END = re.compile(r"[,}\]]")
 #: scalar (`note: a * b`) is text, not an alias — treating every `*` as a reference made
 #: the merge memo miss on every interleaved anchor definition (#16309 review).
 _ANCHOR_REFERENCE = re.compile(
-    r"<<\s*:|!!merge|tag:yaml\.org,2002:merge|(?:^|[\s,\[\]{}:])\*[^\s,\[\]{}:]", re.M
+    # A merge key sits at a MAPPING KEY position: line start (optionally a sequence dash and
+    # node properties) or after a flow delimiter. A `<<:` inside a plain scalar value
+    # (`line0: a <<: b`) is text, not a key.
+    r"(?:^[ \t]*(?:-(?:[ \t])+)?(?:[!&][^\s]*[ \t]+)*|[{,][ \t]*)(?:<<|'<<'|\"<<\")\s*:"
+    # An alias token anywhere it can appear (`<<: *b`, `[*a]`, `- *a`).
+    r"|(?:^|[\s,\[\]{}:])\*[^\s,\[\]{}:]",
+    re.M,
 )
 _ANCHOR_REFERENCE_CACHE: dict[str, bool] = {}
 
 
 def _references_anchors(text: str) -> bool:
-    """Whether `text` can reference an anchor (merge key or alias token), memoised."""
+    """Whether `text` can reference an anchor (merge key or alias token), memoised.
+
+    Quote- and comment-aware: a literal `<<:`/`!!merge`/`*name` inside a quoted or
+    commented scalar (`note: "literal <<: text"`) is TEXT, not a reference — counting it
+    keyed the merge memo on the anchor environment, so every interleaved anchor definition
+    invalidated it and a 64 KiB block was re-parsed per merge (10.9 s, #16309 review)."""
     cached = _ANCHOR_REFERENCE_CACHE.get(text)
     if cached is not None:
         return cached
-    result = bool(_ANCHOR_REFERENCE.search(text))
+    visible: list[str] = []
+    quote = ""
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if quote:
+            if quote == '"' and char == "\\" and index + 1 < length:
+                index += 2
+                continue
+            if quote == "'" and char == "'" and index + 1 < length and text[index + 1] == "'":
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in {'"', "'"}:
+            # A quote OPENS a scalar only at a token start: an apostrophe inside a plain
+            # scalar (`note: it's fine`) is text, and treating it as an open quote hid
+            # every alias that followed it on the later lines (#16309 review).
+            previous = text[index - 1] if index else ""
+            if not previous or previous in " \t\n\r[{,:":
+                quote = char
+                index += 1
+                continue
+        if char == "#" and (index == 0 or text[index - 1] in " \t\n\r[{,?:"):
+            newline = text.find("\n", index)
+            if newline < 0:
+                break
+            index = newline + 1
+            continue
+        visible.append(char)
+        index += 1
+    result = bool(_ANCHOR_REFERENCE.search("".join(visible)))
     if len(_ANCHOR_REFERENCE_CACHE) > 512:
         _ANCHOR_REFERENCE_CACHE.clear()
     _ANCHOR_REFERENCE_CACHE[text] = result
