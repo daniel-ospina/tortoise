@@ -279,9 +279,11 @@ __all__ = [
     "CapBand",
     "MeterReading",
     "cache_fold_denial",
+    "cache_fold_denial_scope",
     "carry_allowance_keys",
     "carry_resolved_allowances",
     "clear_cache_fold_denial",
+    "discard_published_cache_fold_denial",
     "enforce_allowances",
     "make_live_graph_storage_meter",
     "meter_is_live",
@@ -2052,19 +2054,71 @@ class CacheFoldDenial:
 _CACHE_FOLD_DENIED: ContextVar[CacheFoldDenial | None] = ContextVar(
     "tortoise_cache_fold_denied", default=None)
 
+#: Multi-step door scope (#16385): when a single truth-carried door performs
+#: multiple SDK writes (`write_question`, `record_decision`, `link_entities`,
+#: `_mitigate_operator`, `_annotate_operator`), ``cache_fold_denial_scope``
+#: consumes ``_CACHE_FOLD_DENIED`` once at door entry and holds the verdict in
+#: this ContextVar for the duration of the ``with`` block, resetting it in
+#: ``finally`` so the verdict never leaks past the door while every sub-write
+#: within the door honors the same denial.
+_ACTIVE_DENIAL_SCOPE: ContextVar[CacheFoldDenial | None] = ContextVar(
+    "tortoise_active_denial_scope", default=None)
+
 
 def cache_fold_denial() -> CacheFoldDenial | None:
     """CONSUME the derived cache's over-cap verdict for the write in flight.
 
     Consume-once by design: the fold asks this question at the moment it is about
     to touch the cache, and a verdict that outlived one fold would silently deny
-    the NEXT write in the same context. Answers ``None`` for every write whose
-    door did not publish one — which is the unarmed, un-tenanted (stdio/operator)
-    and not-truth-carried cases alike, all of which fold exactly as before.
+    the NEXT write in the same context. Inside an active
+    :func:`cache_fold_denial_scope` (#16385), returns the scoped denial without
+    clearing it — the scope's ``finally`` owns the lifetime for that multi-step
+    door. Answers ``None`` for every write whose door did not publish one —
+    which is the unarmed, un-tenanted (stdio/operator) and not-truth-carried
+    cases alike, all of which fold exactly as before.
     """
+    scoped = _ACTIVE_DENIAL_SCOPE.get()
+    if scoped is not None:
+        return scoped
     denial = _CACHE_FOLD_DENIED.get()
     _CACHE_FOLD_DENIED.set(None)
     return denial
+
+
+@contextlib.contextmanager
+def cache_fold_denial_scope():
+    """Bind the current write's :class:`CacheFoldDenial` across a multi-step door (#16385).
+
+    Consumes ``_CACHE_FOLD_DENIED`` once on entry (preserving consume-once at
+    the door boundary) and exposes that same verdict to every sub-write inside
+    the block via :func:`cache_fold_denial`. Nested scopes inherit the active
+    verdict without re-consuming or clearing it prematurely. On exit (including
+    exceptions), resets ``_ACTIVE_DENIAL_SCOPE`` and clears ``_CACHE_FOLD_DENIED``
+    so no verdict can leak past the door.
+    """
+    existing = _ACTIVE_DENIAL_SCOPE.get()
+    if existing is not None:
+        yield existing
+        return
+    denial = _CACHE_FOLD_DENIED.get()
+    _CACHE_FOLD_DENIED.set(None)
+    token = _ACTIVE_DENIAL_SCOPE.set(denial)
+    try:
+        yield denial
+    finally:
+        _ACTIVE_DENIAL_SCOPE.reset(token)
+        _CACHE_FOLD_DENIED.set(None)
+
+
+def discard_published_cache_fold_denial() -> None:
+    """Discard an unconsumed top-level denial without wiping an enclosing scope (#16385).
+
+    Called by unit-level raise guards (``_spends_the_verdict_on_raise_13829``)
+    and non-folding arms: clears ``_CACHE_FOLD_DENIED`` so an unconsumed verdict
+    never leaks, while leaving any enclosing :func:`cache_fold_denial_scope`
+    intact (its own ``finally`` handles cleanup when the outer door exits).
+    """
+    _CACHE_FOLD_DENIED.set(None)
 
 
 def clear_cache_fold_denial() -> None:
@@ -2092,6 +2146,7 @@ def clear_cache_fold_denial() -> None:
     none does today.
     """
     _CACHE_FOLD_DENIED.set(None)
+    _ACTIVE_DENIAL_SCOPE.set(None)
 
 
 def _finite_used(reading: MeterReading, dim: AllowanceDimension,

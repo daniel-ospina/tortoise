@@ -5983,7 +5983,9 @@ def tortoise_create_operator(op_type: str, source_id: str, target_ids: Any,
         return _SafeError({"error": f"create_operator target_ids exceed the cap "
                                     f"({MAX_OPERATOR_TARGETS})",
                            "code": ERR_QUOTA})
-    return _safe(_quota_gated(_get_org_sdk()._create_operator, "points", abuse_weight=1), op_type, source_id, target_ids,
+    return _safe(_quota_gated(_get_org_sdk()._create_operator, "points",
+                              abuse_weight=1, truth_carried=True),
+                 op_type, source_id, target_ids,
                  direction=direction, semantics=semantics)
 
 
@@ -6134,10 +6136,12 @@ def tortoise_mitigate_operator(id: str, reason: str,
             "alone (legacy).")})
     if strength is not None:
         return _safe(
-            _quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+            _quota_gated(_get_org_sdk()._mitigate_operator, "points",
+                         abuse_weight=1, truth_carried=True),
             id, reason, strength, credibility)
     from tortoise.weights import MITIGATION_CHARGE_DEFAULT, MITIGATION_MAGNITUDE_DEFAULT
-    return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+    return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points",
+                              abuse_weight=1, truth_carried=True),
                  id, reason,
                  charge=MITIGATION_CHARGE_DEFAULT if charge is None else charge,
                  magnitude=(MITIGATION_MAGNITUDE_DEFAULT if magnitude is None
@@ -6285,7 +6289,8 @@ def tortoise_file_decision(options: Any, evidence: Any,
                               1
                               + max(len(a[0] or []),
                                     len((k or {}).get("option_entities") or []))
-                              + len(a[1] or []))),
+                              + len(a[1] or [])),
+                          truth_carried=True),
                    options, evidence, choice, **(
                        {} if option_entities is None
                        else {"option_entities": option_entities}))
@@ -6317,7 +6322,8 @@ def tortoise_file_human_approval(approver_id: str, artifact_id: str,
     Returns {event_id, decision_point_id, impl_operator_ids, confidence_delta}.
     """
     point_ids = _parse(point_ids)
-    return _safe(_quota_gated(_get_org_sdk().record_decision, "points", abuse_weight=1),
+    return _safe(_quota_gated(_get_org_sdk().record_decision, "points",
+                              abuse_weight=1, truth_carried=True),
                  approver_id, artifact_id, point_ids, decision_content)
 
 
@@ -7467,7 +7473,8 @@ def tortoise_operator_action(action: str, id: str, reason: str | None = None,
                 "closed choices), or strength alone (legacy).")})
         if magnitude is not None or charge is not None:
             return _safe(
-                _quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+                _quota_gated(_get_org_sdk()._mitigate_operator, "points",
+                             abuse_weight=1, truth_carried=True),
                 id, reason,
                 **({} if magnitude is None else {"magnitude": magnitude}),
                 **({} if charge is None else {"charge": charge}),
@@ -7480,10 +7487,12 @@ def tortoise_operator_action(action: str, id: str, reason: str | None = None,
             # one every other door advertises.
             from tortoise.weights import MITIGATION_CHARGE_DEFAULT, MITIGATION_MAGNITUDE_DEFAULT
             return _safe(
-                _quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+                _quota_gated(_get_org_sdk()._mitigate_operator, "points",
+                             abuse_weight=1, truth_carried=True),
                 id, reason, charge=MITIGATION_CHARGE_DEFAULT,
                 magnitude=MITIGATION_MAGNITUDE_DEFAULT, credibility=credibility)
-        return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
+        return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points",
+                                  abuse_weight=1, truth_carried=True),
                      id, reason, strength, credibility)
     if action == "annotate":
         dims = (bias, precision, consistency, directness)
@@ -7499,7 +7508,8 @@ def tortoise_operator_action(action: str, id: str, reason: str | None = None,
                 f"operator_action(action='annotate') cannot record "
                 f"{', '.join(stray)} — those belong to the 'mitigate' arm. "
                 "ONE arm per call.")})
-        return _safe(_quota_gated(_get_org_sdk()._annotate_operator, "points"),
+        return _safe(_quota_gated(_get_org_sdk()._annotate_operator, "points",
+                                  truth_carried=True),
                      id, *dims)
     return _SafeError({"error": f"operator_action: unknown action {action!r} — "
                                  f"must be 'mitigate' or 'annotate'"})
@@ -8303,6 +8313,20 @@ def _link_entities_scalar_abuse_weight(result, args, kwargs) -> int:
     return 1 if (upper in epistemic or kwargs.get("operator") is True) else 0
 
 
+def _link_entities_truth_carried(args: tuple, kwargs: dict) -> bool:
+    """Does this scalar ``link_entities`` call reach a record-first writer (#16385)?
+
+    Every arm of ``TortoiseSDK.link_entities`` commits to Postgres/journal
+    before FalkorDB EXCEPT the provenance arm (which calls
+    ``proj.link_source_to_entity`` directly with no journal record). No other
+    arm honors ``entity_label`` (every other arm refuses it), and an omitted
+    ``relation=""`` with ``entity_label`` can infer ``"references"`` and route
+    to the provenance arm — so any truthy ``entity_label`` fails closed at the
+    gate without publishing a ``CacheFoldDenial``.
+    """
+    return not bool(kwargs.get("entity_label"))
+
+
 def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
                            target_ids: Any = None,
                            operator: Any = None,
@@ -8450,7 +8474,8 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
                     "code": ERR_INVALID})
             op_type, semantics = SEMANTICS_MECHANISMS[door_meaning], door_meaning
         return _safe(
-            _quota_gated(sdk._create_operator, "points", abuse_weight=1),
+            _quota_gated(sdk._create_operator, "points",
+                         abuse_weight=1, truth_carried=True),
             op_type, from_id, targets, label=label,
             direction=direction or "bidirectional",
             promote_source=promote_source, semantics=semantics)
@@ -8481,7 +8506,8 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
     # majority; passing none under-counts the operator half. The helper reads the SDK's
     # own dispatch table, so the two spellings cannot drift.
     return _safe(_quota_gated(sdk.link_entities, "points",
-                              abuse_weight=_link_entities_scalar_abuse_weight),
+                              abuse_weight=_link_entities_scalar_abuse_weight,
+                              truth_carried=_link_entities_truth_carried),
                  relation, from_id, targets[0],
                  operator=op_flag, direction=direction, confidence=confidence,
                  weight=weight, label=label, batch_id=batch_id,
@@ -8524,7 +8550,8 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
     _bare_refusal = bare_edge_refusal(predicate)
     if _bare_refusal is not None:
         return _SafeError({"error": _bare_refusal, "code": ERR_INVALID})
-    return _safe(_quota_gated(_get_org_sdk()._create_edge, "points"),
+    return _safe(_quota_gated(_get_org_sdk()._create_edge, "points",
+                              truth_carried=True),
                  predicate, source_id, target_id)
 
 

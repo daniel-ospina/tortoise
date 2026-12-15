@@ -259,7 +259,7 @@ _APPLY_FIRST_DOORS = {
     # ⛔ #12901 privatised these four; the inventory is keyed on the census's
     # FUNCTION name, which is the `def` in `sdk.py`.
     "_compute_confidence",    # SET n.confidence per row, then ConfidenceChanged
-    "_mitigate_operator",     # CREATE the mitigation, then its records
+    # #16385: `_mitigate_operator` inverted to record-first (`_live_write_scope`)
     "_promote_point",         # CAS SET status='live', then PointPromoted
     "_set_point_baseline",    # SET the baseline, then its record
 }
@@ -3999,8 +3999,8 @@ _APPLY_FIRST_DECLARED_DOORS = {
     # The mechanical apply-first doors (#9206): their record is built from the
     # node they just wrote, so the append cannot precede the write without
     # changing the door's commit contract (#9124 part 2).
-    "_create_operator",
-    "_create_direct_edge",
+    # #16385: `_create_operator` and `_create_direct_edge` inverted to
+    # record-first (`_live_write_scope`) and left this set.
     "_update_entity",
     "_delete_entity",
     "_write_capture_turns",
@@ -4347,8 +4347,8 @@ _DECLARED_DOOR_NESTED_INVENTORIED = {
     # inventoried rather than journaled.
     "_update_point": {"_mark_dirty"},
     "_delete_point": {"_mark_dirty"},
-    "_create_operator": {"_mark_dirty"},
-    "_create_direct_edge": {"_mark_dirty"},
+    # #16385: `_create_operator` and `_create_direct_edge` moved to inline
+    # `_live_write_scope` (no whole-door decorator; `_mark_dirty` sits outside).
     # #15691: the props door now reaches `_mark_dirty` too, so a content
     # correction through `update_knowledge`/`_update_entity` marks the belief
     # network instead of leaving it believing the old content. Reviewed line:
@@ -5083,6 +5083,15 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # clauses themselves are `_dedup_match_clauses`', the one identity predicate
     # the fold and the probe share.
     ("tortoise/sdk.py", "TortoiseSDK._claim_candidate_rows"),
+    # #16385 Slice 1: read-only pre-write probes extracted out of journal-first
+    # doors (`_create_operator`, `_mitigate_operator`, `_create_direct_edge`,
+    # `_create_structural_edge_with_denial`). Each issues `ro_query` MATCH…RETURN
+    # statements only, with no SET/CREATE/MERGE/DELETE/REMOVE and no record emit.
+    ("tortoise/sdk.py", "TortoiseSDK._probe_operator_endpoints"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_endpoints"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_exists"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_owned_by_cycle"),
 }
 
 #: WHAT WAS PROVEN, not only whose statement was — keyed like `_PROVEN_READS`,
@@ -5151,6 +5160,12 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     # Rung 2). The verb is `ro_query` for the same reason `_belief_timeline`'s
     # is: a READ must not reach the write handle (§17.1's own subject).
     ("tortoise/sdk.py", "TortoiseSDK._claim_candidate_rows"): ("ro_query",),
+    # #16385 Slice 1 read-only probes (all `ro_query` MATCH…RETURN):
+    ("tortoise/sdk.py", "TortoiseSDK._probe_operator_endpoints"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_endpoints"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_exists"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_owned_by_cycle"): ("ro_query",),
 }
 
 

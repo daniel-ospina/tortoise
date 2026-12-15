@@ -676,7 +676,13 @@ def test_the_mcp_gate_defaults_to_the_protective_arm():
 #: ⛔ It is not hand-listed (#14891 review F1): a hand-listed set could not see
 #: `tortoise_diary_write`/`tortoise_checkpoint`, which write a Point through the
 #: SAME proven writer and declared nothing.
-_CHOKEPOINT_CALLEES = frozenset({"_create_point", "create_entity"})
+_CHOKEPOINT_CALLEES = frozenset({
+    "_create_point", "create_entity",
+    # #16385 Slice 1 — record-first link, operator, adjust & decision writers
+    "_create_operator", "link_entities", "_create_edge",
+    "_mitigate_operator", "_annotate_operator",
+    "write_question", "record_decision",
+})
 
 #: Every call site in `tortoise/mcp_server.py` that declares the write is
 #: truth-carried, and the value it declares. ⛔ ADDING A ROW IS THE POINT of this
@@ -709,6 +715,16 @@ _DECLARING_SITES = {
     # grades all three halves of that — ONE `_create_point` call, the sweep
     # never reaching `_update_point`, and that an UPDATE still consumes.
     ("tortoise_assess_source", "_assess_source"): "True",
+    # #16385 Slice 1 — record-first link, operator, adjust & decision doors:
+    ("tortoise_link_entities", "_create_operator"): "True",
+    ("tortoise_link_entities", "link_entities"): "_link_entities_truth_carried",
+    ("tortoise_create_operator", "_create_operator"): "True",
+    ("tortoise_create_edge", "_create_edge"): "True",
+    ("tortoise_mitigate_operator", "_mitigate_operator"): "True",
+    ("tortoise_operator_action", "_mitigate_operator"): "True",
+    ("tortoise_operator_action", "_annotate_operator"): "True",
+    ("tortoise_file_decision", "write_question"): "True",
+    ("tortoise_file_human_approval", "record_decision"): "True",
 }
 
 #: Doors whose gated callee DOES relay to the chokepoint but which must NOT
@@ -1956,3 +1972,402 @@ def test_a_raise_installing_the_metering_tally_does_not_leave_the_verdict_set(
             "it was told it owns (#13829)")
     finally:
         _current_org_id.reset(token)
+
+
+# ── 8. #16385 Slice 1 — link/operator/adjust/decision doors record-first ─────
+
+
+def test_slice1_over_cap_doors_commit_to_record_and_skip_falkordb(
+        monkeypatch, journal_sdk):
+    """#16385 Slice 1: over-cap graph_storage serves all Slice 1 MCP doors into
+    the truth store and skips FalkorDB without -32006, while keeping the
+    unbacked `references` + `entity_label` provenance arm protected.
+    """
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _transport_mode
+
+    sdk, events = journal_sdk
+    armed = _limits(max_graph_storage_mb=77)
+
+    # Seed baseline Subject + Object while under cap so record_decision has
+    # pre-existing approver & artifact nodes (also exercises mixed hot + cold).
+    approver = sdk._create_subject("Approver Alice", subjectKind="core:person")
+    artifact = sdk._create_object("RFC-16385", objectKind="core:document")
+
+    def _over_cap_gate(resource="points", *, truth_carried=False):
+        clear_cache_fold_denial()
+        enforce_allowances(armed, resource=resource, meters=OVER_CAP,
+                           truth_carried=truth_carried)
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota", _over_cap_gate)
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+    monkeypatch.setattr(mcp_server, "_maybe_onboarding_auto_complete",
+                        lambda **_kw: None)
+
+    token = _transport_mode.set("stdio")
+    try:
+        # 1. Create two claims while over-cap (record-only, absent from FalkorDB).
+        c1_res = mcp_server.tortoise_create_entity("point", "Claim A (#16385)")
+        c2_res = mcp_server.tortoise_create_entity("point", "Claim B (#16385)")
+        assert "error" not in c1_res and "error" not in c2_res
+        p1, p2 = c1_res["node"]["id"], c2_res["node"]["id"]
+        assert sdk._get_point(p1) == {}
+        assert sdk._get_point(p2) == {}
+
+        # 2. tortoise_link_entities: operator arm over record-only endpoints.
+        op_res = mcp_server.tortoise_link_entities(
+            "supports", p1, [p2], label="supports")
+        assert "error" not in op_res, op_res
+        op_id = op_res["id"]
+        assert op_res["is_operator"] is True
+        assert sdk._get_point(op_id) == {}
+        assert cache_fold_denial() is None
+
+        # 3. tortoise_link_entities: direct-edge arm (IMPL scalar) over record-only endpoints,
+        #    plus repeated call idempotency (`created=False` via `_has_edge_in_record`).
+        c3_res = mcp_server.tortoise_create_entity("point", "Claim C (#16385)")
+        p3 = c3_res["node"]["id"]
+        de_res = mcp_server.tortoise_link_entities("IMPL", p2, p3)
+        assert "error" not in de_res, de_res
+        assert de_res["direct_edge"] == "IMPL"
+        assert de_res["created"] is True
+        de_dup = mcp_server.tortoise_link_entities("IMPL", p2, p3)
+        assert "error" not in de_dup, de_dup
+        assert de_dup["created"] is False
+        assert cache_fold_denial() is None
+
+        # 4. tortoise_link_entities: plain structural edge + wasDerivedFrom arms.
+        se_res = mcp_server.tortoise_link_entities("related", p1, p3)
+        assert "error" not in se_res, se_res
+        assert se_res["created"] is True
+        der_res = mcp_server.tortoise_link_entities("wasDerivedFrom", p1, p2)
+        assert "error" not in der_res, der_res
+        assert der_res["derived"] is True
+        assert cache_fold_denial() is None
+
+        # 5. Protective arm: `references` + `entity_label` (and any truthy
+        #    `entity_label`) is NOT truth-carried and must still refuse with
+        #    ERR_QUOTA over cap.
+        ref_res = mcp_server.tortoise_link_entities(
+            "references", "https://example.test/doc", artifact["id"],
+            entity_label="Object")
+        assert "error" in ref_res and ref_res.get("code") == mcp_server.ERR_QUOTA, ref_res
+        ref_empty_res = mcp_server.tortoise_link_entities(
+            "", "https://example.test/doc", artifact["id"],
+            entity_label="Object")
+        assert "error" in ref_empty_res and ref_empty_res.get("code") == mcp_server.ERR_QUOTA, ref_empty_res
+        assert cache_fold_denial() is None
+
+        # 6. tortoise_adjust_relationship: modulate (_mitigate_operator),
+        #    re-mitigation idempotency on record-only mitigation, and annotate.
+        mit_res = mcp_server.tortoise_adjust_relationship(
+            op_id, reason="Limited sample size", charge="decrease",
+            magnitude="moderate")
+        assert "error" not in mit_res, mit_res
+        mit_id = mit_res["id"]
+        assert sdk._get_point(mit_id) == {}
+        assert cache_fold_denial() is None
+
+        # Re-mitigating the same record-only operator updates `mit_id` in place
+        # instead of minting a duplicate mitigation Point.
+        remit_res = mcp_server.tortoise_adjust_relationship(
+            op_id, reason="Updated sample limitation", charge="decrease",
+            magnitude="strong", credibility="high")
+        assert "error" not in remit_res, remit_res
+        assert remit_res["id"] == mit_id
+        assert remit_res["mitigation_magnitude"] == "strong"
+        assert "posterior_alpha" not in remit_res
+        assert cache_fold_denial() is None
+
+        ann_res = mcp_server.tortoise_adjust_relationship(
+            op_id, action="annotate",
+            bias=0.2, precision=0.8, consistency=0.9, directness=0.7)
+        assert "error" not in ann_res, ann_res
+        assert ann_res["annotator_precision"] == 0.8
+        assert sdk._get_point(op_id) == {}
+        assert cache_fold_denial() is None
+
+        # 7. tortoise_write_question (multi-step: WorkItems + Event + consideredIn +
+        #    restatus + evidence Points + IMPL operators + selectedIn).
+        wq_res = mcp_server.tortoise_write_question(
+            options=["Postgres record", "FalkorDB only"],
+            evidence=["Postgres is system of record"],
+            choice=0,
+        )
+        assert "error" not in wq_res, wq_res
+        assert wq_res["decision_id"]
+        assert len(wq_res["option_ids"]) == 2
+        assert len(wq_res["evidence_ids"]) == 1
+        assert "concluded" in wq_res
+        assert cache_fold_denial() is None
+
+        # 8. tortoise_record_decision (multi-step: humanApproval Event + performs +
+        #    uses + aboutPoint + approvedBy IMPL operator, skipping EP/grounding).
+        rd_res = mcp_server.tortoise_record_decision(
+            approver["id"], artifact["id"], [p1, p2],
+            decision_content="Approved Slice 1 design",
+        )
+        assert "error" not in rd_res, rd_res
+        assert rd_res["event_id"]
+        assert rd_res["decision_point_id"] is None
+        assert len(rd_res["impl_operator_ids"]) == 1
+        assert rd_res["confidence_delta"] == {p1: None, p2: None}
+        assert cache_fold_denial() is None
+
+        # 8b. Protective case: record_decision with a `:Source` artifact fails
+        #     closed BEFORE emitting an orphaned humanApproval Event (because
+        #     `(Event)-[:uses]->(Source)` is not record-addressable).
+        doc_src = sdk.register_source(
+            "https://example.test/rfc-16385",
+            "document",
+            title="RFC 16385 Source",
+        )
+        src_url = doc_src.get("url") or "https://example.test/rfc-16385"
+        before_events = len(_journal(events))
+        rd_src_res = mcp_server.tortoise_record_decision(
+            approver["id"], src_url, [p1],
+            decision_content="Should fail closed for Source artifact",
+        )
+        assert "error" in rd_src_res and rd_src_res.get("code") == mcp_server.ERR_QUOTA, rd_src_res
+        assert len(_journal(events)) == before_events
+        assert cache_fold_denial() is None
+    finally:
+        _transport_mode.reset(token)
+
+    # Verify FalkorDB took ZERO of the over-cap writes:
+    proj = sdk._get_proj()
+    assert proj.g.ro_query(
+        "MATCH (n:Point) WHERE n.id IN $ids RETURN count(n)",
+        params={"ids": [p1, p2, p3, op_id, mit_id,
+                        *wq_res["evidence_ids"], *rd_res["impl_operator_ids"]]},
+    ).result_set[0][0] == 0
+    assert proj.g.ro_query(
+        "MATCH (e:Event) WHERE e.id IN $ids OR e.eventId IN $ids RETURN count(e)",
+        params={"ids": [wq_res["decision_id"], rd_res["event_id"]]},
+    ).result_set[0][0] == 0
+    assert proj.g.ro_query(
+        "MATCH (o:Object) WHERE o.id IN $ids RETURN count(o)",
+        params={"ids": wq_res["option_ids"]},
+    ).result_set[0][0] == 0
+
+    # Verify the durable journal holds every Slice 1 event type and no
+    # OperatorAdded snapshot leaks transient advisory dicts (`warnings`,
+    # `relation_declaration`).
+    all_records = _journal(events)
+    rec_types = {e.get("type") for e in all_records}
+    assert {
+        "PointAdded", "PointRevised", "OperatorAdded", "OperatorAnnotated",
+        "DirectEdgeCreated", "ObjectRegistered", "EventRecorded",
+        "EntityMutated",
+    }.issubset(rec_types), rec_types
+    for rec in all_records:
+        if rec.get("type") == "OperatorAdded":
+            pt = rec.get("point") or {}
+            assert "warnings" not in pt and "relation_declaration" not in pt, pt
+
+
+def test_slice1_journal_less_doors_fail_closed_with_quota_exceeded(tmp_path):
+    """#16385 Slice 1 protective case: on a journal-less deployment, every Slice 1
+    writer fails closed with QuotaExceededError under an over-cap CacheFoldDenial
+    and leaves no stale denial behind.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK(str(tmp_path / "nojournal-slice1.db"))
+    try:
+        assert sdk._get_event_log() is None
+        armed = _limits(max_graph_storage_mb=77)
+        # Seed endpoints while under cap
+        p1 = sdk._create_point("statement", "Claim 1")["id"]
+        p2 = sdk._create_point("statement", "Claim 2")["id"]
+        op_id = sdk._create_operator("IMPL", p1, [p2])["id"]
+        approver = sdk._create_subject("Approver", subjectKind="core:person")["id"]
+        artifact = sdk._create_object("Artifact", objectKind="core:document")["id"]
+
+        def _arm_denial():
+            enforce_allowances(armed, resource="points", meters=OVER_CAP,
+                               truth_carried=True)
+
+        # 1. _create_operator
+        _arm_denial()
+        with pytest.raises(QuotaExceededError):
+            sdk._create_operator("IMPL", p2, [p1])
+        assert cache_fold_denial() is None
+
+        # 2. _create_direct_edge (via link_entities)
+        _arm_denial()
+        with pytest.raises(QuotaExceededError):
+            sdk.link_entities("IMPL", p2, p1)
+        assert cache_fold_denial() is None
+
+        # 3. _create_edge
+        _arm_denial()
+        with pytest.raises(QuotaExceededError):
+            sdk._create_edge("related", p1, p2)
+        assert cache_fold_denial() is None
+
+        # 4. _create_derivation (via link_entities)
+        _arm_denial()
+        with pytest.raises(QuotaExceededError):
+            sdk.link_entities("wasDerivedFrom", p1, p2)
+        assert cache_fold_denial() is None
+
+        # 5. _annotate_operator
+        _arm_denial()
+        with pytest.raises(QuotaExceededError):
+            sdk._annotate_operator(op_id, 0.1, 0.8, 0.8, 0.8)
+        assert cache_fold_denial() is None
+
+        # 6. _mitigate_operator
+        _arm_denial()
+        with pytest.raises(QuotaExceededError):
+            sdk._mitigate_operator(op_id, "No journal backing",
+                                   charge="decrease", magnitude="moderate")
+        assert cache_fold_denial() is None
+
+        # 7. write_question
+        _arm_denial()
+        with pytest.raises(QuotaExceededError):
+            sdk.write_question(["A", "B"], ["Evidence"], 0)
+        assert cache_fold_denial() is None
+
+        # 8. record_decision
+        _arm_denial()
+        with pytest.raises(QuotaExceededError):
+            sdk.record_decision(approver, artifact, [p1])
+        assert cache_fold_denial() is None
+    finally:
+        sdk.close()
+
+
+def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
+        tmp_path, journal_sdk):
+    """#16385 Slice 1 replay verification: writes landed while FalkorDB was over
+    cap (skipped in cache) reconstruct completely on journal replay (`rebuild_all`)
+    and plan cleanly through `record_projection.plan` for Postgres.
+    """
+    from tortoise import record_projection
+    from tortoise.projection import FalkorProjection
+
+    sdk, events_path = journal_sdk
+    armed = _limits(max_graph_storage_mb=77)
+
+    # Seed baseline Subject + Object under cap (also journaled)
+    approver = sdk._create_subject("Approver Bob", subjectKind="core:person")["id"]
+    artifact = sdk._create_object("Plan-16385", objectKind="core:document")["id"]
+
+    def _arm():
+        enforce_allowances(armed, resource="points", meters=OVER_CAP,
+                           truth_carried=True)
+
+    # Perform all Slice 1 writes under over-cap denial (ZERO FalkorDB writes)
+    _arm()
+    p1 = sdk._create_point("statement", "Replay claim 1")["id"]
+    _arm()
+    p2 = sdk._create_point("statement", "Replay claim 2")["id"]
+    _arm()
+    p3 = sdk._create_point("statement", "Replay claim 3")["id"]
+    _arm()
+    op_id = sdk._create_operator("IMPL", p1, [p2], label="supports")["id"]
+    _arm()
+    sdk._annotate_operator(op_id, 0.25, 0.75, 0.85, 0.9)
+    _arm()
+    mit_id = sdk._mitigate_operator(
+        op_id, "Small cohort", charge="decrease", magnitude="moderate")["id"]
+    # Re-mitigate the same record-only operator while still over-cap: must
+    # update `mit_id` in place (not mint a duplicate) and replay cleanly.
+    _arm()
+    remit = sdk._mitigate_operator(
+        op_id, "Small cohort revised", charge="decrease", magnitude="strong",
+        credibility="high")
+    assert remit["id"] == mit_id
+    _arm()
+    sdk.link_entities("IMPL", p2, p3)
+    _arm()
+    sdk._create_edge("related", p1, p3)
+    _arm()
+    wq = sdk.write_question(["Opt X", "Opt Y"], ["Ev X"], 0)
+    _arm()
+    rd = sdk.record_decision(approver, artifact, [p1])
+
+    # 1. Verify every emitted record plans cleanly for Postgres record_projection
+    records = _journal(events_path)
+    assert records
+    stmts = record_projection.replay_plan(
+        records, org_id="org-replay", graph_id="graph-replay",
+    )
+    assert len(stmts) >= len(records)
+
+    # 2. Replay the journal into a brand-new FalkorDB projection and verify
+    #    every operator, annotation, mitigation, direct edge, structural edge,
+    #    question decision, and human approval was reconstructed.
+    rebuilt = FalkorProjection(str(tmp_path / "rebuilt.db"))
+    try:
+        rebuilt.rebuild_all(str(events_path.parent), confirm_destructive=True)
+
+        # Operator + IMPL/INPUT edges + annotation dimensions
+        op_rows = rebuilt.g.ro_query(
+            "MATCH (o:Point {id:$id}) "
+            "RETURN o.is_operator, o.op_type, o.annotator_bias, "
+            "o.annotator_precision, o.annotator_consistency, o.annotator_directness",
+            params={"id": op_id},
+        ).result_set
+        assert op_rows == [[True, "IMPL", 0.25, 0.75, 0.85, 0.9]]
+        assert rebuilt.g.ro_query(
+            "MATCH (o:Point {id:$id})-[:IMPL]->(t) RETURN count(t)",
+            params={"id": op_id},
+        ).result_set[0][0] == 2
+
+        # Mitigation Point + IMPL + mitigated_by edges (exactly ONE active
+        # mitigation Point after over-cap re-mitigation, with revised props)
+        mit_rows = rebuilt.g.ro_query(
+            "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m:Point) "
+            "RETURN m.id, m.mitigation_charge, m.mitigation_magnitude",
+            params={"oid": op_id},
+        ).result_set
+        assert mit_rows == [[mit_id, "decrease", "strong"]]
+
+        # Direct IMPL edge + structural related edge
+        assert rebuilt.g.ro_query(
+            "MATCH (a:Point {id:$a})-[:IMPL]->(b:Point {id:$b}) RETURN count(*)",
+            params={"a": p2, "b": p3},
+        ).result_set[0][0] == 1
+        assert rebuilt.g.ro_query(
+            "MATCH (a:Point {id:$a})-[:related]->(b:Point {id:$b}) RETURN count(*)",
+            params={"a": p1, "b": p3},
+        ).result_set[0][0] == 1
+
+        # write_question: Event + WorkItem options + consideredIn + selectedIn + evidence IMPL
+        assert rebuilt.g.ro_query(
+            "MATCH (e:Event {id:$eid}) RETURN e.eventKind, e.endedAt IS NOT NULL",
+            params={"eid": wq["decision_id"]},
+        ).result_set == [["decision", True]]
+        assert rebuilt.g.ro_query(
+            "MATCH (o:Object)-[:consideredIn]->(e:Event {id:$eid}) RETURN count(o)",
+            params={"eid": wq["decision_id"]},
+        ).result_set[0][0] == 2
+        assert rebuilt.g.ro_query(
+            "MATCH (o:Object {id:$oid})-[:selectedIn]->(e:Event {id:$eid}) RETURN count(*)",
+            params={"oid": wq["outcome"], "eid": wq["decision_id"]},
+        ).result_set[0][0] == 1
+
+        # record_decision: humanApproval Event + performs + uses + aboutPoint + approvedBy IMPL
+        assert rebuilt.g.ro_query(
+            "MATCH (e:Event {id:$eid}) RETURN e.eventKind",
+            params={"eid": rd["event_id"]},
+        ).result_set == [["humanApproval"]]
+        assert rebuilt.g.ro_query(
+            "MATCH (s:Subject {id:$sid})-[:performs]->(e:Event {id:$eid})-[:uses]->(a:Object {id:$aid}) "
+            "RETURN count(*)",
+            params={"sid": approver, "eid": rd["event_id"], "aid": artifact},
+        ).result_set[0][0] == 1
+        assert rebuilt.g.ro_query(
+            "MATCH (e:Event {id:$eid})-[:aboutPoint]->(p:Point {id:$pid}) RETURN count(*)",
+            params={"eid": rd["event_id"], "pid": p1},
+        ).result_set[0][0] == 1
+        assert rebuilt.g.ro_query(
+            "MATCH (o:Point {id:$oid})-[:IMPL]->(p:Point {id:$pid}) RETURN count(*)",
+            params={"oid": rd["impl_operator_ids"][0], "pid": p1},
+        ).result_set[0][0] == 1
+    finally:
+        rebuilt.close()
