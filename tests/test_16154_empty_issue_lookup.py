@@ -1057,8 +1057,8 @@ def test_scoped_checks_bracket_graph_count_and_mid_request_commit_is_found(
 def test_real_operator_point_prevents_combined_zero_shortcut(
         imported, encoder_gate):
     sdk = _scoped_sdk(imported)
-    proj = sdk._get_proj()
-    proj.g.query("CREATE (:Point {is_operator: true})")
+    sdk._create_point(kind="decision", content="operator point",
+                      props={"is_operator": True})
     _assert_ordinary_search(sdk, encoder_gate)
 
 
@@ -1671,8 +1671,9 @@ def test_probe_joins_active_fallback_build_then_declines_when_invalidated(
         assert built.wait(timeout=5), "fallback build did not start"
         # Remove only the disposable graph copy, bypassing SDK invalidation so
         # the generation stays unchanged while the build still holds the decision.
-        proj.g.query("MATCH (n:Point) DETACH DELETE n")
-        remaining = proj.g.query(
+        deleted = proj._delete_entity_by_id(point_id, "Point")
+        assert deleted == 1, deleted
+        remaining = proj._ro_query(
             "MATCH (n:Point) RETURN count(n)").result_set[0][0]
         assert remaining == 0
         assert fs._store.generation(key) == generation_before
@@ -2107,7 +2108,7 @@ def test_real_postgres_mid_check_record_commit_remains_findable(
         result = box["result"]
         assert any(dp.get("kind") == "decision"
                    for dp in result["data_points"]), result
-        graph_points = sdk._get_proj().g.query(
+        graph_points = sdk._get_proj()._ro_query(
             "MATCH (n:Point) RETURN count(n)").result_set[0][0]
         assert graph_points == 0
     finally:
@@ -2174,7 +2175,7 @@ def test_real_postgres_pool_reset_at_borrow_and_probe_reuse(monkeypatch):
     org2 = f"org-16154-reuse-b-{tag}"
     graph2 = f"graph-16154-reuse-b-{tag}"
     parts = urlsplit(_app_role_dsn(dsn))
-    query = parse_qs(parts.query)
+    query = parse_qs(parts[3])
     query["application_name"] = [f"t16154-{tag}"]
     unique_dsn = urlunsplit(parts._replace(
         query=urlencode(query, doseq=True, quote_via=quote)))
