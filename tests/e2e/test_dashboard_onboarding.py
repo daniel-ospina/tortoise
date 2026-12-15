@@ -861,11 +861,11 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
     _advance_connect_to_data_sources(page)
     expect(page.locator(".integrations-grid")).to_be_visible(timeout=10_000)
     # the sr-only step count reads "of 5" (the literal regression this pins).
-    # #3513 review P1: the wizard renders TWO span.sr-only[role='status'] nodes
-    # (the welcome-head status and the step announcement), so an unscoped
-    # locator hits Playwright strict mode before any text comparison — scope to
-    # the wizard card's span, which is the one that carries the announcement.
-    expect(page.locator(".wizard span.sr-only[role='status']")).to_contain_text("of 5", timeout=5_000)
+    # #15900: the six coming-soon tiles each carry an sr-only role=status
+    # announcement inside the wizard, so a descendant locator matched seven
+    # nodes and hit Playwright strict mode. Scope to the step announcement's
+    # OWN direct child span inside `.wizard`.
+    expect(page.locator(".wizard > span.sr-only[role='status']")).to_contain_text("of 5", timeout=5_000)
     # RENDER ORDER is asserted on the DOM, not inferred from the array literal:
     # sessions → issues → docs, then the coming-soon group.
     keys = page.locator(".integration-tile").evaluate_all(
@@ -1176,6 +1176,11 @@ def test_coming_soon_click_is_recorded_with_its_success_state(page: Page) -> Non
     """
     cap = _open_grid(page)
 
+    # The mount performed its history read pinned to the selected Organization.
+    _wait_until(lambda: len(cap["demand_gets"]) >= 1, page=page,
+                message="the picker read its Organization history")
+    assert all(g["org_id"] == GRID_PROJECTION["org_id"] for g in cap["demand_gets"]), cap["demand_gets"]
+
     tile = page.locator(".integration-tile.coming-soon").first
     key = tile.get_attribute("data-integration-key")
     # the state-bearing aria-label (#3514/#15900 tile contract): name AND state.
@@ -1197,6 +1202,73 @@ def test_coming_soon_click_is_recorded_with_its_success_state(page: Page) -> Non
     assert sent["org_id"] == GRID_PROJECTION["org_id"], sent
     assert "org_key" not in sent["body"], "org_key is server-derived — the client must not send one"
     assert sent["idempotency_key"], "the click must carry an idempotency key (a replay, not a double record)"
+
+
+def test_settings_mount_one_click_targets_selected_organization_and_keeps_focus(page: Page) -> None:
+    """#15900: the Settings mount uses the same picker, pins both verbs to the
+    selected Organization, sends nothing while browsing/filtering, and keeps
+    focus contained in both directions with restoration to the filtered tile."""
+    _seed_cookie(page, "u-settings-grid")
+    cap = _wire(page, role="owner", key_rows=[DURABLE_ROW],
+                onboarding_projection=GRID_PROJECTION)
+    page.goto(DASHBOARD_URL + "#settings-memory-heading", wait_until="domcontentloaded")
+    expect(page.locator("#settings-memory-heading")).to_be_focused(timeout=10_000)
+    expect(page.locator(".integrations-grid")).to_be_visible(timeout=10_000)
+    _wait_until(lambda: len(cap["demand_gets"]) >= 1, page=page,
+                message="the Settings picker read its Organization history")
+    assert all(g["org_id"] == GRID_PROJECTION["org_id"] for g in cap["demand_gets"]), cap["demand_gets"]
+
+    search = page.get_by_role("searchbox", name="Search integrations")
+    search.fill("slack")
+    slack = page.locator('.integration-tile[data-integration-key="slack"]')
+    expect(slack).to_be_visible()
+    search.fill("zzzz")
+    expect(page.get_by_text("No matching integrations")).to_be_visible()
+    page.get_by_role("button", name="Clear filters").click()
+    # Shipped connector still opens its real setup; browsing wrote nothing.
+    page.locator('.integration-tile[data-integration-key="github_issues"]').click()
+    expect(page.locator(".integration-source-modal")).to_be_visible()
+    page.keyboard.press("Escape")
+    assert cap["demand"] == [], f"browsing must never record demand: {cap['demand']}"
+
+    search.fill("slack")
+    slack.focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_be_visible(timeout=5_000)
+    expect(dialog.locator("#integration-modal-title")).to_have_text("Coming soon")
+    expect(dialog.get_by_role("button", name="Close")).to_be_visible()
+    assert dialog.get_by_role("button").count() == 1, "Close is the only dialog action"
+    body = dialog.inner_text().lower()
+    assert "deliver" not in body and "48" not in body, f"no delivery promise: {body!r}"
+
+    in_dialog = "() => !!(document.activeElement && document.activeElement.closest(\"[role='dialog']\"))"
+    assert page.evaluate(in_dialog), "initial focus is inside the dialog"
+    page.keyboard.press("Tab")
+    assert page.evaluate(in_dialog), "Tab stays contained in the dialog"
+    page.keyboard.press("Shift+Tab")
+    assert page.evaluate(in_dialog), "Shift+Tab stays contained in the dialog"
+
+    expect(slack.locator(".integration-badge")).to_have_text("Interest recorded", timeout=10_000)
+    assert len(cap["demand"]) == 1, cap["demand"]
+    sent = cap["demand"][0]
+    assert sent["org_id"] == GRID_PROJECTION["org_id"], sent
+    assert sent["body"] == {"integration_key": "slack", "action": "click", "surface": "settings"}, sent
+    assert sent["idempotency_key"]
+    assert "org_key" not in sent["body"]
+
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    _wait_until(lambda: page.evaluate(
+        "() => document.activeElement && document.activeElement.dataset.integrationKey") == "slack",
+        page=page, message="focus returned to the filtered invoking tile")
+    assert search.input_value() == "slack", "closing keeps the filtered catalog context"
+    # Reopening the recorded tile never posts again.
+    page.keyboard.press("Enter")
+    expect(dialog).to_be_visible(timeout=5_000)
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    assert len(cap["demand"]) == 1
 
 
 def test_second_open_of_a_recorded_tile_does_not_record_twice(page: Page) -> None:

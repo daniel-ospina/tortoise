@@ -87,10 +87,10 @@ import {
 // #3514 / #15900: the one-click interest client — Organization-pinned POST/GET,
 // strict confirmation, background reconciliation and session-shared identity.
 import {
-  DEMAND_HISTORY_PARTIAL_COPY, DEMAND_SURFACE_SETTINGS, DEMAND_SURFACE_WIZARD,
-  createDemandSession, demandAccessCopy, demandHistoryStatus, demandInterestPending,
-  demandInterestState, demandUnconfirmedCopy, readDemand, recordDemand,
-  refreshDemandHistory, runDemandInterest,
+  DEMAND_ATTEMPT_STORAGE_PREFIX, DEMAND_HISTORY_PARTIAL_COPY, DEMAND_SURFACE_SETTINGS,
+  DEMAND_SURFACE_WIZARD, createDemandSession, demandAccessCopy, demandHistoryStatus,
+  demandInterestPending, demandInterestState, demandUnconfirmedCopy, readDemand,
+  recordDemand, refreshDemandHistory, runDemandInterest,
 } from './demandCapture.js'
 // #1894: indexed-state + job-progress derivations — pure, node --test
 // unit-tested (memorySourcesStatus.test.js).
@@ -3591,6 +3591,11 @@ function claimIntentInFlight() {
       err.status = res.status
       if (sus) err.suspended = sus
       if (coded && typeof coded.code === 'string') err.code = coded.code
+      // #15900: the BFF proxy collapses an upstream 429 to a retryable 503 but
+      // carries the real upstream status on the body; keep it so the demand
+      // client can distinguish a definite rate-limit refusal from an uncertain
+      // write without parsing prose.
+      if (Number.isInteger(body.upstream_status)) err.upstreamStatus = body.upstream_status
       // #2728: `error_code` is the convention most hosted_api routes use
       // (`detail={"error_code": "PACK_SET_REVISION_CONFLICT", …}`), so a
       // surface that classifies on a machine-readable code must be able to
@@ -10863,6 +10868,7 @@ function claimIntentInFlight() {
     recordDemandClick,
     demandOrgId: currentOrgId,
     demandOrgName: teams.find((t) => t.org_id === currentOrgId)?.org_name || '',
+    demandMemberId: sessionMetaRef.current?.id || '',
     demandSession,
     loadDemandHistory,
     // #3513 §2 + #3514: the SETTINGS surface default. The shared bundle IS the
@@ -14559,6 +14565,7 @@ function MemorySources(props) {
     recordDemandClick = null,
     demandOrgId = null,
     demandOrgName = '',
+    demandMemberId = '',
     demandSession: sharedDemandSession = null,
     loadDemandHistory = null,
   } = props
@@ -14683,6 +14690,25 @@ function MemorySources(props) {
     return undefined
   }, [demandOrg, demandSession])
 
+  // Another tab/page committing the same member/Organization/tile claim writes
+  // only a coordination record. Refresh the read-only server history so this
+  // page never asserts a save from local evidence.
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+    const onStorage = (e) => {
+      if (!e || typeof e.key !== 'string' || !e.key.startsWith(DEMAND_ATTEMPT_STORAGE_PREFIX)) return
+      demandSession.notify()
+      const loader = historyLoaderRef.current
+      if (demandOrg && typeof loader === 'function') {
+        void refreshDemandHistory({
+          session: demandSession, orgId: demandOrg, loadDemandHistory: loader, force: true,
+        })
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [demandOrg, demandSession])
+
   const dialogArmed = !!comingSoonKey && comingSoonOrg === demandOrg
   React.useEffect(() => {
     if (!dialogArmed || typeof document === 'undefined') return undefined
@@ -14716,6 +14742,7 @@ function MemorySources(props) {
     void runDemandInterest({
       session: demandSession,
       orgId: demandOrg,
+      memberId: demandMemberId,
       integrationKey: key,
       surface,
       recordDemandClick: recordInterestRef.current,
@@ -14790,7 +14817,7 @@ function MemorySources(props) {
   // disagree.
   const interestStates = {}
   for (const tile of comingSoonTiles()) {
-    interestStates[tile.key] = demandInterestState(demandSession, demandOrg, tile.key)
+    interestStates[tile.key] = demandInterestState(demandSession, demandOrg, tile.key, demandMemberId)
   }
   const interestAccess = demandAccessCopy(demandSession, demandOrg, demandOrgName)
   const historyInfo = demandHistoryStatus(demandSession, demandOrg)
@@ -15478,7 +15505,7 @@ function MemorySources(props) {
             aria-modal="true"
             aria-labelledby="integration-modal-title"
             aria-describedby="integration-modal-body integration-access-status"
-            aria-busy={demandInterestPending(demandSession, demandOrg, comingSoonTile.key)}
+            aria-busy={demandInterestPending(demandSession, demandOrg, comingSoonTile.key, demandMemberId)}
             ref={comingSoonDialogRef}
             tabIndex={-1}
             onKeyDown={(e) => {

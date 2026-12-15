@@ -1,5 +1,6 @@
 // demandPickerDom.test.jsx — #15900: the real MemorySources picker rendered in
-// jsdom, exercising one-click interest in both surfaces with isolated loaders.
+// jsdom, exercising one-click interest in both surfaces, member-scoped attempt
+// coordination, Organization targeting and recovery on the settled outcome.
 import { test, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import React from 'react'
@@ -8,11 +9,17 @@ import { MemorySources } from './main.jsx'
 import { createDemandSession } from './demandCapture.js'
 import { DATA_SOURCES_ORDER } from './integrationsGrid.js'
 
-if (typeof globalThis.requestAnimationFrame !== 'function') {
-  globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 0)
-}
+// Deterministic animation frame: no fixed sleeps for focus restoration.
+let rafQueue = []
+const fakeRaf = (cb) => { rafQueue.push(cb); return rafQueue.length }
+if (typeof globalThis.requestAnimationFrame !== 'function') globalThis.requestAnimationFrame = fakeRaf
+if (typeof window !== 'undefined') window.requestAnimationFrame = fakeRaf
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  rafQueue = []
+  try { localStorage.clear() } catch { /* optional */ }
+})
 
 const ORG_A = 'org-a'
 const ORG_B = 'org-b'
@@ -26,30 +33,70 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
-const flush = async () => {
-  await act(async () => {
-    await Promise.resolve()
-    await new Promise((resolve) => setTimeout(resolve, 0))
+function memoryStorage() {
+  const data = new Map()
+  return {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => { data.set(key, String(value)) },
+    removeItem: (key) => { data.delete(key) },
+    entries: () => [...data.entries()],
+  }
+}
+
+function sharedLocks() {
+  const queues = new Map()
+  return {
+    request(name, callback) {
+      const prev = queues.get(name) || Promise.resolve()
+      const run = prev.then(() => callback())
+      queues.set(name, run.then(() => undefined, () => undefined))
+      return run
+    },
+  }
+}
+
+function newSession(overrides = {}) {
+  return createDemandSession({
+    storage: overrides.storage || memoryStorage(),
+    locks: overrides.locks || sharedLocks(),
   })
 }
 
-const history = ({ org = ORG_A, positive = [], status = 200, unreadable = false } = {}) => ({
+const settle = async (turns = 24) => {
+  for (let i = 0; i < turns; i += 1) {
+    await act(async () => { await Promise.resolve() })
+  }
+}
+
+const flushFrame = async () => {
+  await settle(4)
+  const queued = rafQueue
+  rafQueue = []
+  if (queued.length) await act(async () => { for (const cb of queued) cb(Date.now()) })
+  await settle(8)
+}
+
+const receiptFor = (org) => (org === ORG_A ? RECEIPT_A : RECEIPT_B)
+
+const history = ({
+  org = ORG_A, positive = [], status = 200, unreadable = false, orgKey = receiptFor(org),
+} = {}) => ({
   ok: !unreadable && status === 200,
   status,
   clicks: new Map(positive.map(([key, count = 1]) => [key, count])),
   partial: false,
   unreadable,
-  orgKey: org === ORG_A ? RECEIPT_A : RECEIPT_B,
+  orgKey,
   reason: unreadable ? 'unreadable demand read' : null,
 })
 
-const writeOk = (key, org = ORG_A) => ({
-  ok: true, status: 200, integrationKey: key, replayed: false, clickCount: null,
-  orgKey: org === ORG_A ? RECEIPT_A : RECEIPT_B, reason: null,
+const writeOk = (key, org = ORG_A, extra = {}) => ({
+  ok: true, status: 200, integrationKey: key, replayed: false, clickCount: 1,
+  orgKey: receiptFor(org), reason: null, ...extra,
 })
 
 function props(overrides = {}) {
-  const session = overrides.demandSession || createDemandSession()
+  const session = overrides.demandSession || newSession()
   return {
     state: {
       github_connected: false, session_recording: false, capture_extract: true,
@@ -88,6 +135,7 @@ function props(overrides = {}) {
     loadDemandHistory: async ({ orgId }) => history({ org: orgId }),
     demandOrgId: ORG_A,
     demandOrgName: 'Acorn Studio',
+    demandMemberId: 'member-a',
     demandSession: session,
     ...overrides,
   }
@@ -105,7 +153,7 @@ test('one click opens Coming soon immediately with Close only and records once f
     recordDemandClick: (args) => { calls.push(args); return pending.promise },
   })} />)
   const { container } = view
-  await flush()
+  await settle()
 
   assert.equal(badge(container, 'slack'), 'Show interest')
   fireEvent.click(tile(container, 'slack'))
@@ -115,27 +163,38 @@ test('one click opens Coming soon immediately with Close only and records once f
   assert.equal(dialogEl.querySelector('#integration-modal-title').textContent, 'Coming soon')
   assert.match(dialogEl.querySelector('#integration-modal-body').textContent, /Slack/)
   assert.match(dialogEl.querySelector('#integration-modal-body').textContent, /available yet/)
+  assert.doesNotMatch(dialogEl.textContent, /deliver|48.?hour|date|Retry|try again|not confirmed/i,
+    'no delivery promise and no technical retry copy in the dialog')
   const dialogButtons = buttons(dialogEl)
   assert.equal(dialogButtons.length, 1, 'Close is the only dialog action')
   assert.equal(dialogButtons[0].textContent.trim(), 'Close')
 
+  // The request is observed before dismissal, carrying the selected Organization.
+  await settle(6)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].orgId, ORG_A)
   assert.equal(calls[0].integrationKey, 'slack')
   assert.equal(calls[0].surface, 'settings')
   assert.ok(calls[0].idempotencyKey)
+  assert.equal(demandPendingOnDialog(dialogEl), true)
 
-  await act(async () => { pending.resolve(writeOk('slack')) })
-  await flush()
-  assert.equal(badge(container, 'slack'), 'Interest recorded')
-
+  // Close can dismiss while the request is still pending; release settles later.
   fireEvent.click(dialogButtons[0])
-  await flush()
+  await settle()
   assert.equal(dialog(container), null)
+  await act(async () => { pending.resolve(writeOk('slack')) })
+  await settle()
+  assert.equal(badge(container, 'slack'), 'Interest recorded')
 })
 
+function demandPendingOnDialog(el) {
+  return el.getAttribute('aria-busy') === 'true'
+}
+
 test('both pickers share one pending click; rapid clicks combine and working connectors still open setup', async () => {
-  const session = createDemandSession()
+  const storage = memoryStorage()
+  const locks = sharedLocks()
+  const session = newSession({ storage, locks })
   const pending = deferred()
   const calls = []
   const loads = []
@@ -147,21 +206,23 @@ test('both pickers share one pending click; rapid clicks combine and working con
   const settings = render(<MemorySources {...props({
     demandSession: session, surface: 'settings', recordDemandClick, loadDemandHistory,
   })} />)
-  await flush()
+  await settle()
 
   assert.equal(tile(wizard.container, 'agent_sessions'), null, 'wizard keeps its recording exclusion')
   assert.ok(tile(settings.container, 'agent_sessions'), 'Settings keeps the recording tile')
-  assert.equal(loads.length, 1, 'history is read once per Organization across the shared session')
+  assert.deepEqual(loads, [ORG_A], 'history is read once per Organization across the shared session')
 
   const slackWizard = tile(wizard.container, 'slack')
   fireEvent.click(slackWizard)
   fireEvent.click(slackWizard)
   fireEvent.click(tile(settings.container, 'slack'))
+  await settle()
   assert.equal(calls.length, 1, 'overlapping clicks across both pickers make one write')
+  assert.equal(calls[0].orgId, ORG_A)
   assert.equal(badge(settings.container, 'slack'), 'Interest unconfirmed')
 
   await act(async () => { pending.resolve(writeOk('slack')) })
-  await flush()
+  await settle()
   assert.equal(badge(wizard.container, 'slack'), 'Interest recorded')
   assert.equal(badge(settings.container, 'slack'), 'Interest recorded')
 
@@ -173,8 +234,8 @@ test('both pickers share one pending click; rapid clicks combine and working con
   assert.equal(calls.length, 1)
 })
 
-test('search, focus, filtering and organization/picker switching never send a request', async () => {
-  const session = createDemandSession()
+test('search, focus, filtering and shipped controls never send a request; no selection sends no request', async () => {
+  const session = newSession()
   const calls = []
   const loads = []
   const recordDemandClick = async (args) => { calls.push(args); return writeOk(args.integrationKey, args.orgId) }
@@ -183,7 +244,7 @@ test('search, focus, filtering and organization/picker switching never send a re
     demandSession: session, recordDemandClick, loadDemandHistory,
   })} />)
   const { container } = view
-  await flush()
+  await settle()
   const search = container.querySelector('input[type="search"]')
   assert.ok(search)
   fireEvent.focus(search)
@@ -205,40 +266,136 @@ test('search, focus, filtering and organization/picker switching never send a re
   assert.equal(container.querySelector('input[type="search"]').value, '')
   assert.ok(tile(container, 'linear'), 'Clear filters restores the catalog')
 
-  // Switching Organization reads the new Organization's history only — no write.
-  view.rerender(<MemorySources {...props({
-    demandSession: session, recordDemandClick, loadDemandHistory,
-    demandOrgId: ORG_B, demandOrgName: 'Elm Studio',
-  })} />)
-  await flush()
-  assert.deepEqual(loads, [ORG_A, ORG_B])
+  // A shipped connector opens its own setup — no demand write.
+  fireEvent.click(tile(container, 'github_issues'))
+  assert.ok(container.querySelector('.integration-source-modal'))
   assert.equal(calls.length, 0)
+  assert.deepEqual(loads, [ORG_A])
+
+  // No selected Organization: no read and no write; the dialog names the action.
+  fireEvent.click(container.querySelector('.integration-source-modal .ghost'))
+  const noOrg = render(<MemorySources {...props({
+    demandSession: newSession(), recordDemandClick, loadDemandHistory,
+    demandOrgId: '', demandOrgName: '',
+  })} />)
+  await settle()
+  assert.deepEqual(loads, [ORG_A], 'no selection sends no GET')
+  assert.equal(badge(noOrg.container, 'slack'), 'View details')
+  fireEvent.click(tile(noOrg.container, 'slack'))
+  await settle()
+  const noOrgDialog = dialog(noOrg.container)
+  assert.ok(noOrgDialog)
+  assert.match(noOrgDialog.textContent, /Choose an Organization to show interest/)
+  assert.equal(noOrgDialog.querySelectorAll('button').length, 1)
+  assert.equal(calls.length, 0, 'no selection sends no POST')
 })
 
-test('a lost reply reconciles by reading history without a blind second POST', async () => {
+test('both mounts with a second membership target GET and POST to the selected Organization; delayed A never leaks into B', async () => {
+  const storage = memoryStorage()
+  const locks = sharedLocks()
+  const session = newSession({ storage, locks })
   const calls = []
+  const loads = []
+  const pendingAWrite = deferred()
+  const pendingAHistory = deferred()
+  let holdAHistory = true
+  const recordDemandClick = (args) => {
+    calls.push(args)
+    if (args.orgId === ORG_A && args.integrationKey === 'slack') return pendingAWrite.promise
+    return Promise.resolve(writeOk(args.integrationKey, args.orgId))
+  }
+  const loadDemandHistory = async ({ orgId }) => {
+    loads.push(orgId)
+    if (orgId === ORG_B) return history({ org: ORG_B, positive: [['linear', 1]] })
+    if (holdAHistory) { holdAHistory = false; return pendingAHistory.promise }
+    return history({ org: ORG_A })
+  }
+  const shared = {
+    demandSession: session, recordDemandClick, loadDemandHistory,
+  }
+  const settings = render(<MemorySources {...props({ ...shared, surface: 'settings' })} />)
+  const wizard = render(<MemorySources {...props({ ...shared, surface: 'wizard' })} />)
+  await settle()
+  assert.deepEqual(loads, [ORG_A], 'one Organization history read shared by both mounts')
+  assert.equal(tile(wizard.container, 'agent_sessions'), null, 'wizard keeps its recording exclusion')
+  assert.ok(tile(settings.container, 'agent_sessions'), 'Settings keeps its recording tile')
+
+  fireEvent.click(tile(wizard.container, 'slack'))
+  await settle()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].orgId, ORG_A)
+  assert.equal(calls[0].surface, 'wizard')
+
+  // Switch BOTH mounts to the second membership while A's write/history are held.
+  settings.rerender(<MemorySources {...props({
+    ...shared, surface: 'settings', demandOrgId: ORG_B, demandOrgName: 'Elm Studio',
+  })} />)
+  wizard.rerender(<MemorySources {...props({
+    ...shared, surface: 'wizard', demandOrgId: ORG_B, demandOrgName: 'Elm Studio',
+  })} />)
+  await settle()
+  assert.deepEqual(loads, [ORG_A, ORG_B], 'each Organization gets its own GET')
+  assert.equal(dialog(settings.container), null, 'switching Organization closes the old notice')
+  assert.equal(badge(settings.container, 'slack'), 'Show interest')
+  assert.equal(badge(wizard.container, 'slack'), 'Show interest')
+  assert.equal(badge(settings.container, 'linear'), 'Interest recorded', 'B shows B server history only')
+
+  // An intentional click in B targets B, never A.
+  fireEvent.click(tile(settings.container, 'slack'))
+  await settle()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].orgId, ORG_B)
+  assert.equal(calls[1].surface, 'settings')
+  assert.equal(badge(wizard.container, 'slack'), 'Interest recorded')
+
+  // Resolve A's held write/history while B is on screen: B stays untouched.
+  await act(async () => {
+    pendingAWrite.resolve(writeOk('slack', ORG_A))
+    pendingAHistory.resolve(history({ org: ORG_A, positive: [['notion', 1]] }))
+  })
+  await settle()
+  assert.equal(badge(settings.container, 'notion'), 'Show interest', 'A delayed state never leaks to B')
+
+  settings.rerender(<MemorySources {...props({
+    ...shared, surface: 'settings', demandOrgId: ORG_A, demandOrgName: 'Acorn Studio',
+  })} />)
+  wizard.rerender(<MemorySources {...props({
+    ...shared, surface: 'wizard', demandOrgId: ORG_A, demandOrgName: 'Acorn Studio',
+  })} />)
+  await settle()
+  assert.equal(badge(settings.container, 'slack'), 'Interest recorded')
+  assert.equal(badge(settings.container, 'notion'), 'Interest recorded', 'A own delayed history is kept')
+  assert.equal(badge(wizard.container, 'linear'), 'Show interest', 'B history never leaks to A')
+  assert.equal(calls.length, 2, 'returning to A reuses A state, no new write')
+})
+
+test('a lost reply reconciles with a fresh read ordered after the attempt and never blind-POSTs', async () => {
+  const calls = []
+  const loadOrder = []
   let loadCount = 0
   const recordDemandClick = async (args) => {
     calls.push(args)
+    loadOrder.push('POST')
     return { ok: false, status: null, reason: 'request timed out' }
   }
   const loadDemandHistory = async ({ orgId }) => {
     loadCount += 1
+    loadOrder.push(`GET-${loadCount}`)
     return loadCount === 1
       ? history({ org: orgId })
       : history({ org: orgId, positive: [['slack', 1]] })
   }
   const { container } = render(<MemorySources {...props({ recordDemandClick, loadDemandHistory })} />)
-  await flush()
+  await settle()
   fireEvent.click(tile(container, 'slack'))
-  await flush()
-  await flush()
+  await settle()
   assert.equal(calls.length, 1, 'the uncertain attempt is not resent')
   assert.equal(badge(container, 'slack'), 'Interest recorded')
-  assert.ok(loadCount >= 2, 'history corroborated the committed row')
+  assert.equal(loadCount, 2, 'the reconciliation read is a fresh read after the attempt')
+  assert.deepEqual(loadOrder, ['GET-1', 'POST', 'GET-2'])
 
   fireEvent.click(tile(container, 'slack'))
-  await flush()
+  await settle()
   assert.equal(calls.length, 1, 'reopening a confirmed tile never posts again')
 })
 
@@ -250,10 +407,9 @@ test('an uncertain result stays unconfirmed with no retry UI and no second POST'
   }
   const loadDemandHistory = async ({ orgId }) => history({ org: orgId })
   const { container } = render(<MemorySources {...props({ recordDemandClick, loadDemandHistory })} />)
-  await flush()
+  await settle()
   fireEvent.click(tile(container, 'slack'))
-  await flush()
-  await flush()
+  await settle()
   assert.equal(calls.length, 1)
   assert.equal(badge(container, 'slack'), 'Interest unconfirmed')
   const dialogEl = dialog(container)
@@ -262,118 +418,154 @@ test('an uncertain result stays unconfirmed with no retry UI and no second POST'
   assert.doesNotMatch(dialogEl.textContent, /Retry|not confirmed|try again/i)
 
   fireEvent.click(tile(container, 'slack'))
-  await flush()
+  await settle()
   assert.equal(calls.length, 1, 'a repeat action only reconciles history')
   assert.equal(badge(container, 'slack'), 'Interest unconfirmed')
 })
 
-test('organization switches isolate held responses and A -> B -> A keeps A own state', async () => {
-  const session = createDemandSession()
-  const pendingA = deferred()
-  const loadsA = []
+test('429 recovery preserves request identity; malformed receipt reconciles by read; late denial blocks until valid authority', async () => {
   const calls = []
-  const recordDemandClick = (args) => {
-    calls.push(args)
-    if (args.orgId === ORG_A) return pendingA.promise
-    return Promise.resolve(writeOk(args.integrationKey, args.orgId))
-  }
-  let holdAHistory = true
-  const pendingAHistory = deferred()
-  const loadDemandHistory = async ({ orgId }) => {
-    if (orgId === ORG_B) return history({ org: ORG_B })
-    loadsA.push(orgId)
-    if (holdAHistory) {
-      holdAHistory = false
-      return pendingAHistory.promise
-    }
-    return history({ org: ORG_A })
-  }
-  const view = render(<MemorySources {...props({
-    demandSession: session, recordDemandClick, loadDemandHistory,
-  })} />)
-  await flush()
-  fireEvent.click(tile(view.container, 'slack'))
-  assert.equal(calls.length, 1)
-  const heldWrite = calls[0]
-
-  view.rerender(<MemorySources {...props({
-    demandSession: session, recordDemandClick, loadDemandHistory,
-    demandOrgId: ORG_B, demandOrgName: 'Elm Studio',
-  })} />)
-  await flush()
-  assert.equal(dialog(view.container), null, 'switching Organization closes the old notice')
-  assert.equal(badge(view.container, 'slack'), 'Show interest', 'A pending or recorded state never leaks to B')
-  assert.equal(badge(view.container, 'linear'), 'Show interest')
-
-  // Resolve A's held write and history while B is on screen: B stays clean.
-  await act(async () => {
-    pendingA.resolve(writeOk('slack', ORG_A))
-    pendingAHistory.resolve(history({ org: ORG_A, positive: [['slack', 1]] }))
-  })
-  await flush()
-  assert.equal(badge(view.container, 'slack'), 'Show interest')
-  assert.equal(heldWrite.orgId, ORG_A)
-
-  view.rerender(<MemorySources {...props({
-    demandSession: session, recordDemandClick, loadDemandHistory,
-    demandOrgId: ORG_A, demandOrgName: 'Acorn Studio',
-  })} />)
-  await flush()
-  assert.equal(badge(view.container, 'slack'), 'Interest recorded')
-  assert.equal(calls.length, 1, 'returning to A reuses the confirmed record, no new write')
-})
-
-test('a late access denial hides confirmation and blocks further writes', async () => {
-  const session = createDemandSession()
-  const calls = []
-  let denyA = false
+  let writeStatus = 429
+  let historyMode = 'empty'
+  let denyHistory = false
   const recordDemandClick = async (args) => {
     calls.push(args)
-    return writeOk(args.integrationKey, args.orgId)
+    if (writeStatus === 200) return writeOk(args.integrationKey, args.orgId)
+    if (writeStatus === 429) return { ok: false, status: 429, reason: 'rate cap' }
+    if (writeStatus === 503) return { ok: false, status: 503, reason: 'upstream_unavailable' }
+    return { ok: false, status: null, received: true, reason: 'invalid Organization receipt' }
   }
   const loadDemandHistory = async ({ orgId }) => {
-    if (orgId === ORG_A && denyA) {
-      return { ok: false, status: 403, clicks: new Map(), partial: false, unreadable: true, reason: 'No membership in team' }
-    }
-    return history({ org: orgId, positive: orgId === ORG_A ? [['slack', 1]] : [] })
+    if (denyHistory) return history({ org: orgId, status: 403, unreadable: true })
+    const positive = historyMode === 'slack'
+      ? [['slack', 1]]
+      : (historyMode === 'notion' ? [['notion', 1]] : [])
+    return history({ org: orgId, positive })
   }
-  const view = render(<MemorySources {...props({
-    demandSession: session, recordDemandClick, loadDemandHistory,
-  })} />)
-  await flush()
-  assert.equal(badge(view.container, 'slack'), 'Interest recorded')
+  const { container } = render(<MemorySources {...props({ recordDemandClick, loadDemandHistory })} />)
+  await settle()
 
-  view.rerender(<MemorySources {...props({
-    demandSession: session, recordDemandClick, loadDemandHistory,
-    demandOrgId: ORG_B, demandOrgName: 'Elm Studio',
-  })} />)
-  await flush()
-  denyA = true
-  view.rerender(<MemorySources {...props({
-    demandSession: session, recordDemandClick, loadDemandHistory,
-  })} />)
-  await flush()
-  assert.equal(badge(view.container, 'slack'), 'View details', 'the late denial hides the earlier confirmation')
-  fireEvent.click(tile(view.container, 'slack'))
-  await flush()
-  const dialogEl = dialog(view.container)
-  assert.ok(dialogEl)
-  assert.match(dialogEl.textContent, /You need access to Acorn Studio to show interest/)
-  assert.equal(calls.length, 0, 'a denied Organization never receives a write')
-  assert.equal(dialogEl.querySelectorAll('button').length, 1)
+  // 429: definite refusal, unconfirmed, next intentional click reuses key.
+  fireEvent.click(tile(container, 'slack'))
+  await settle()
+  assert.equal(calls.length, 1)
+  assert.equal(badge(container, 'slack'), 'Interest unconfirmed')
+  const firstKey = calls[0].idempotencyKey
+  writeStatus = 200
+  fireEvent.click(tile(container, 'slack'))
+  await settle()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].idempotencyKey, firstKey, 'retry preserves request identity')
+  assert.equal(badge(container, 'slack'), 'Interest recorded')
+
+  // Malformed 200 receipt: reconcile by fresh read, no second POST.
+  writeStatus = 'malformed'
+  historyMode = 'notion'
+  fireEvent.click(tile(container, 'notion'))
+  await settle()
+  const afterMalformed = calls.length
+  assert.equal(badge(container, 'notion'), 'Interest recorded')
+  fireEvent.click(tile(container, 'notion'))
+  await settle()
+  assert.equal(calls.length, afterMalformed)
+
+  // Late denial hides earlier confirmation and blocks further writes.
+  denyHistory = true
+  writeStatus = 200
+  // Denial on A arrives through a fresh read (fresh mount), hiding confirmations.
+  const aView = render(<MemorySources {...props({ recordDemandClick, loadDemandHistory })} />)
+  await settle()
+  assert.equal(badge(aView.container, 'slack'), 'View details')
+  const beforeDeniedClick = calls.length
+  fireEvent.click(tile(aView.container, 'linear'))
+  await settle()
+  assert.equal(calls.length, beforeDeniedClick, 'a denied Organization never receives a write')
+  const deniedDialog = dialog(aView.container)
+  assert.match(deniedDialog.textContent, /You need access to Acorn Studio to show interest/)
+  assert.equal(deniedDialog.querySelectorAll('button').length, 1)
+
+  // Current valid authority restores; the next intentional click records.
+  denyHistory = false
+  historyMode = 'empty'
+  const restored = render(<MemorySources {...props({ recordDemandClick, loadDemandHistory })} />)
+  await settle()
+  fireEvent.click(tile(restored.container, 'linear'))
+  await settle()
+  assert.equal(calls.length, beforeDeniedClick + 1)
+  assert.equal(badge(restored.container, 'linear'), 'Interest recorded')
 })
 
-test('keyboard Escape closes the notice and returns focus to the invoking tile', async () => {
+test('independent pages sharing member/Organization/tile coordinate one write through storage and locks', async () => {
+  const storage = memoryStorage()
+  const locks = sharedLocks()
+  const calls = []
+  const pending = deferred()
+  const recordDemandClick = (args) => {
+    calls.push(args)
+    return pending.promise
+  }
+  const loadDemandHistory = async ({ orgId }) => history({ org: orgId })
+  const pageOne = render(<MemorySources {...props({
+    demandSession: newSession({ storage, locks }),
+    demandMemberId: 'member-a', recordDemandClick, loadDemandHistory,
+  })} />)
+  const pageTwo = render(<MemorySources {...props({
+    demandSession: newSession({ storage, locks }),
+    demandMemberId: 'member-a', recordDemandClick, loadDemandHistory,
+  })} />)
+  await settle()
+  fireEvent.click(tile(pageOne.container, 'slack'))
+  fireEvent.click(tile(pageTwo.container, 'slack'))
+  await settle()
+  assert.equal(calls.length, 1, 'independent pages emit one write for one claim')
+  await act(async () => { pending.resolve(writeOk('slack')) })
+  await settle()
+  assert.equal(badge(pageOne.container, 'slack'), 'Interest recorded')
+
+  // A fresh member scope in the same browser storage records its own request.
+  const memberB = render(<MemorySources {...props({
+    demandSession: newSession({ storage, locks }),
+    demandMemberId: 'member-b', recordDemandClick: async (args) => {
+      calls.push(args); return writeOk(args.integrationKey, args.orgId)
+    }, loadDemandHistory,
+  })} />)
+  await settle()
+  fireEvent.click(tile(memberB.container, 'slack'))
+  await settle()
+  assert.equal(calls.length, 2, 'a different signed-in member is a distinct intentional request')
+})
+
+test('keyboard focus containment both directions, Escape/Close restore and return to the filtered tile', async () => {
   const { container } = render(<MemorySources {...props()} />)
-  await flush()
+  await settle()
+  const search = container.querySelector('input[type="search"]')
+  fireEvent.change(search, { target: { value: 'slack' } })
   const slack = tile(container, 'slack')
   slack.focus()
   fireEvent.click(slack)
+  await flushFrame()
   const dialogEl = dialog(container)
   assert.ok(dialogEl)
-  assert.equal(document.activeElement, dialogEl.querySelector('button'))
+  const close = dialogEl.querySelector('button')
+  assert.equal(document.activeElement, close, 'initial focus is Close inside the dialog')
+
+  // Both Tab directions stay inside the single-control dialog.
+  fireEvent.keyDown(dialogEl, { key: 'Tab', shiftKey: false })
+  assert.equal(dialogEl.contains(document.activeElement), true)
+  fireEvent.keyDown(dialogEl, { key: 'Tab', shiftKey: true })
+  assert.equal(dialogEl.contains(document.activeElement), true)
+
+  // Escape closes and returns focus to the filtered invoking tile (no sleep).
   fireEvent.keyDown(dialogEl, { key: 'Escape' })
-  await new Promise((resolve) => setTimeout(resolve, 15))
+  await flushFrame()
   assert.equal(dialog(container), null)
+  assert.equal(document.activeElement, slack, 'focus returns to the filtered tile')
+  assert.equal(search.value, 'slack', 'closing keeps the catalog filter context')
+
+  // Close button path restores focus to the tile too.
+  fireEvent.click(slack)
+  await flushFrame()
+  fireEvent.click(dialog(container).querySelector('button'))
+  await flushFrame()
   assert.equal(document.activeElement, slack)
 })

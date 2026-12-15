@@ -17,6 +17,7 @@ test('#15900: the shared bundle gives both mounts the selected Organization and 
   const end = src.indexOf('\n  }\n', start)
   const bundle = src.slice(start, end)
   assert.match(bundle, /demandOrgId:\s*currentOrgId/)
+  assert.match(bundle, /demandMemberId:\s*sessionMetaRef\.current\?\.id/)
   assert.match(bundle, /demandSession,/)
   assert.match(bundle, /loadDemandHistory,/)
   assert.match(bundle, /recordDemandClick,/)
