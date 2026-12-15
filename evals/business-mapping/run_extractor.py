@@ -119,7 +119,7 @@ def _is_scorable_positive(row):
         return False
     if row["id"].startswith("E-"):
         return want in KINDS
-    if row["id"].startswith("C-"):
+    if row["id"].startswith(("C-", "W-")):
         return want != "replace"
     return True
 
@@ -236,10 +236,8 @@ def main():
     usage = [((r["result"].get("stats") or {}).get("llm") or {}) for r in rows]
     total_usd = round(sum(u.get("cost_usd") or 0 for u in usage), 6)
     incomplete_cost = sum(
-        u.get("cost_complete") is False
-        or ("cost_usd" in u and u["cost_usd"] is None)
-        or (not u and r["verdict"] == "error")
-        for r, u in zip(rows, usage, strict=True)
+        u.get("cost_complete") is False or u.get("cost_usd") is None
+        for u in usage
     )
     if incomplete_cost:
         print(

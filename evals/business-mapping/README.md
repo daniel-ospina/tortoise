@@ -121,8 +121,8 @@ missing. If the registry is unreadable, the runner marks that comparison incompl
 still reports scores and metered cost. `positive hits` counts only scorable positive
 labels — undeclared entity labels, value labels and `replace` are permanently unscored
 and excluded from the denominator, while an errored scorable positive stays in it.
-`metered USD` discloses when any case is unpriced, partial (`cost_complete: false`), or
-errored without usage metadata, so the printed total is then a floor rather than a full
+`metered USD` discloses when any case is unpriced (missing or null `cost_usd`) or
+partial (`cost_complete: false`), so the printed total is then a floor rather than a full
 bill. Execution errors and incomplete comparisons cause a nonzero exit. A miss alone is
 a measurement. Replay shows each result without changing
 the saved files.

@@ -231,7 +231,7 @@ def test_live_cli_isolates_inputs_and_records_admission_demotions(tmp_path):
         "        'relations': [{'src': 'Pine', 'dst': 'Lea', 'predicate': 'managedBy'}] if text == 'Lea manages Pine.' else [],\n"
         "        'errors': [],\n"
         "        'warnings': [],\n"
-        "        'stats': {'llm': {'cost_usd': 0.03}},\n"
+        "        'stats': {'llm': {'cost_usd': 0.03, 'cost_complete': True}},\n"
         "        'admission': {'demoted': demoted, 'stats': {'demoted': 1}},\n"
         "    }\n"
         "model_adapters.build_extractor_model = fake_build\n"
@@ -280,7 +280,7 @@ def test_live_cli_isolates_inputs_and_records_admission_demotions(tmp_path):
         check=False,
     )
     assert replay.returncode == 0, replay.stdout + "\n" + replay.stderr
-    assert "USD 0.15" in replay.stdout
+    assert re.search(r"(?m)^metered USD\s+0\.15$", replay.stdout), replay.stdout
     assert "E-1 hit" in replay.stdout and "R-1 hit" in replay.stdout
 
 
@@ -291,7 +291,7 @@ def test_replay_keeps_scores_and_cost_with_an_unreadable_registry(tmp_path):
     out.mkdir()
 
     def save(case_id, text, cost, **result):
-        result["stats"] = {"llm": {"cost_usd": cost}}
+        result["stats"] = {"llm": {"cost_usd": cost, "cost_complete": True}}
         receipt = {"id": case_id, "input": text, "result": result}
         (out / f"{case_id}.json").write_text(json.dumps(receipt))
 
@@ -339,8 +339,7 @@ def test_replay_keeps_scores_and_cost_with_an_unreadable_registry(tmp_path):
             ("R", "2", "1", "1"),
             ("W", "1", "0", "0"),
         ]
-        assert [float(cost) for cost in re.findall(r"\bUSD\s+([\d.]+)", report)] == [0.15]
-        assert "unpriced or partial" not in report
+        assert re.search(r"(?m)^metered USD\s+0\.15$", report), report
         # Read the missing-predicate counts separately from any availability warning.
         summaries = re.findall(
             r"(?im)^[^\n{]*\b(?:outside|missing|undeclared|gaps?)\b[^\n{]*\s*(\{[^}\n]*\})",
@@ -365,8 +364,8 @@ def test_replay_keeps_scores_and_cost_with_an_unreadable_registry(tmp_path):
 def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
     # Permanently unscored labels stay out of the `positive hits` denominator even
     # when they error, while an errored scorable positive stays in it — and the
-    # metered USD line discloses partial/unpriced/errored-missing usage instead of
-    # silently summing those rows as $0.
+    # metered USD line discloses unpriced (missing/null cost_usd) or partial usage
+    # instead of silently summing those rows as $0.
     script = shutil.copyfile(RUNNER, tmp_path / RUNNER.name)
     pair = {"from": "Lea", "to": "Pine"}
     fixtures = {
@@ -381,6 +380,7 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
         "03-constraints.json": [
             {"id": "C-1", "a": "Pine is open.", "b": "Pine is shut.", "want": "replace"},
             {"id": "C-2", "a": "Pine is open.", "b": "Pine is shut.", "want": "conflict"},
+            {"id": "C-3", "a": "Pine is open.", "b": "Pine is shut.", "want": "nothing"},
         ],
         "04-weakening.json": [
             {
@@ -389,6 +389,13 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
                 "conclusion": "We should leave.",
                 "attacker": "It is warm.",
                 "want": "none",
+            },
+            {
+                "id": "W-2",
+                "premise": "It is late.",
+                "conclusion": "We should leave.",
+                "attacker": "It is warm.",
+                "want": "replace",
             },
         ],
     }
@@ -402,9 +409,9 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
         receipt = {"id": case_id, "input": text, "result": result}
         (out / f"{case_id}.json").write_text(json.dumps(receipt))
 
-    # E-1: scorable positive that errors with no usage metadata.
+    # E-1: scorable positive that errors with no usage metadata (1/4 incomplete).
     save("E-1", "Lea left.", {"errors": ["provider error"]})
-    # E-2: undeclared entity label (always unscored) with a complete, priced row.
+    # E-2: undeclared entity label (always unscored) with complete, priced usage.
     save(
         "E-2",
         "The budget is committed.",
@@ -413,9 +420,16 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
             "stats": {"llm": {"cost_usd": 0.01, "cost_complete": True}},
         },
     )
-    # E-3: the same undeclared label, but errored — still out of the denominator.
-    save("E-3", "The amount is large.", {"errors": ["provider error"]})
-    # R-1: priced but partial usage.
+    # E-3: undeclared entity label that errors WITH complete usage — neither in denom nor incomplete.
+    save(
+        "E-3",
+        "The amount is large.",
+        {
+            "errors": ["provider error"],
+            "stats": {"llm": {"cost_usd": 0.01, "cost_complete": True}},
+        },
+    )
+    # R-1: priced but partial usage (2/4 incomplete).
     save(
         "R-1",
         "Lea manages Pine.",
@@ -425,16 +439,35 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
             "stats": {"llm": {"cost_usd": 0.02, "cost_complete": False}},
         },
     )
-    # C-1: `replace` is permanently unscored.
-    save("C-1", "Pine is open.\nPine is shut.", {"payload": {}})
-    # C-2: scorable, but explicitly unpriced.
+    # C-1: `replace` that errors WITH complete usage — still excluded and completely billed.
+    save(
+        "C-1",
+        "Pine is open.\nPine is shut.",
+        {
+            "errors": ["provider error"],
+            "stats": {"llm": {"cost_usd": 0.01, "cost_complete": True}},
+        },
+    )
+    # C-2: scorable, with explicit `cost_usd: None` even without `cost_complete` (3/4 incomplete).
     save(
         "C-2",
         "Pine is open.\nPine is shut.",
-        {"payload": {}, "stats": {"llm": {"cost_usd": None, "cost_complete": False}}},
+        {"payload": {}, "stats": {"llm": {"cost_usd": None}}},
     )
-    # W-1: a `none` label is excluded from positive.
-    save("W-1", "It is late.\nWe should leave.\nIt is warm.", {"payload": {}})
+    # C-3: `nothing` label with non-error empty `stats.llm` (missing `cost_usd` key, 4/4 incomplete).
+    save("C-3", "Pine is open.\nPine is shut.", {"payload": {}, "stats": {"llm": {}}})
+    # W-1: `none` label with complete $0.0 usage — neither in denom nor flagged incomplete.
+    save(
+        "W-1",
+        "It is late.\nWe should leave.\nIt is warm.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": 0.0, "cost_complete": True}}},
+    )
+    # W-2: `replace` on weakening with complete $0.0 usage — also out of denom and complete.
+    save(
+        "W-2",
+        "It is late.\nWe should leave.\nIt is warm.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": 0.0, "cost_complete": True}}},
+    )
 
     invoke = (
         "import json, runpy, sys\n"
@@ -455,26 +488,27 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
         check=False,
     )
     report = result.stdout + "\n" + result.stderr
-    assert result.returncode > 0, report  # the two errored entity cases exit nonzero
-    # Every case still appears with its verdict, including the errored unscored one.
+    assert result.returncode > 0, report  # errored cases still force nonzero exit
+    # Every case appears with its verdict, including errored unscored labels.
     assert sorted(re.findall(r"(?m)^([ECRW]-\S+)\s+(\w+)", report)) == [
-        ("C-1", "unscored"),
+        ("C-1", "error"),
         ("C-2", "miss"),
+        ("C-3", "unscored"),
         ("E-1", "error"),
         ("E-2", "unscored"),
         ("E-3", "error"),
         ("R-1", "hit"),
         ("W-1", "unscored"),
+        ("W-2", "unscored"),
     ], report
-    # The denominator keeps the errored scorable positive (E-1) and drops every
-    # permanently unscored label (E-2, E-3, C-1) — group sizes still count them all.
+    # Denominator keeps errored scorable E-1 and drops undeclared/none/nothing/replace labels.
     totals = re.findall(r"(?m)^([ECRW])\s+(\d+)\b.*?(\d+)\s*/\s*(\d+)\b", report)
     assert sorted(totals) == [
-        ("C", "2", "0", "1"),
+        ("C", "3", "0", "1"),
         ("E", "3", "0", "1"),
         ("R", "1", "1", "1"),
-        ("W", "1", "0", "0"),
+        ("W", "2", "0", "0"),
     ], report
-    # The total is the priced rows only, and the disclosure names the four gaps.
-    assert [float(cost) for cost in re.findall(r"\bUSD\s+([\d.]+)", report)] == [0.03], report
-    assert re.search(r"\(incomplete: 4/7 cases unpriced or partial\)", report), report
+    # Total sums priced rows ($0.05) and names the 4/9 partial or unpriced gaps.
+    assert [float(cost) for cost in re.findall(r"\bUSD\s+([\d.]+)", report)] == [0.05], report
+    assert re.search(r"\(incomplete: 4/9 cases unpriced or partial\)", report), report
