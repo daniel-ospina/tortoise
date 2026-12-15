@@ -343,8 +343,8 @@ _TEXT_BOMS: tuple[tuple[bytes, str], ...] = (
 )
 
 
-def _decode(raw: bytes) -> str | None:
-    """A file head as text (lenient), or None when there is nothing to decode.
+def _decode(raw: bytes) -> str:
+    """A file head as text (lenient); every byte sequence decodes.
 
     A NUL in the first 8 KiB is git's binary heuristic, but a document can contain a
     stray NUL and the head reader can truncate in the middle of a multi-byte character —
@@ -796,15 +796,19 @@ _ANCHOR_TOKEN = re.compile(r"^&([^\s,\[\]{}]+)(?:\s+(.*))?$")
 
 
 def _anchor_definition(block: Sequence[str], name: str) -> tuple[str, object] | None:
-    """The node an `&name` anchors in this block: ("scalar", text) or ("block", lines).
+    """The node `&name` MOST RECENTLY anchors here: ("scalar", text), ("block", lines),
+    or ("block_scalar", header).
 
     Only value-position anchors (`key: &name …`) are collected — that is where a mapping
-    an alias or merge key consumes is written. Returns None when no anchor matches.
+    an alias or merge key consumes is written. A YAML alias resolves to the most recent
+    node carrying its anchor, so a later duplicate replaces an earlier one. Returns None
+    when no anchor matches.
 
     ⛔ A BLOCK SCALAR's content is text, not YAML: a `fake: &a public` line INSIDE a
     `notes: |` scalar is not an anchor definition and must not shadow the real one, and an
     anchor whose node IS `|-` is a block scalar this parser cannot reduce ("block_scalar",
     which callers fail closed on) (#15936 review)."""
+    found: tuple[str, object] | None = None
     skip_indent: int | None = None
     for index, line in enumerate(block):
         stripped = line.strip()
@@ -820,34 +824,38 @@ def _anchor_definition(block: Sequence[str], name: str) -> tuple[str, object] | 
         _, sep, value = line.partition(":")
         if not sep:
             continue
-        if _is_block_scalar(_scalar(value)):
+        is_block_header = _is_block_scalar(_scalar(value))
+        match = _ANCHOR_TOKEN.match(value.strip())
+        if match and match.group(1) == name:
+            rest = (match.group(2) or "").strip()
+            if rest and not rest.startswith("#"):
+                # An anchored block scalar is not reducible; callers fail closed on it.
+                found = ("block_scalar", rest) if _is_block_scalar(rest) else ("scalar", rest)
+            else:
+                indent = line_indent
+                nested: list[str] = []
+                for look in block[index + 1 :]:
+                    if not look.strip() or look.lstrip().startswith("#"):
+                        nested.append(look)
+                        continue
+                    look_indent = len(look) - len(look.lstrip())
+                    # An INDENTLESS block sequence (`base: &b` then `- confidential: true`
+                    # at the key's own column) is this anchor's node, not the next key.
+                    indentless_item = look_indent == indent and bool(
+                        re.match(r"-(?:\s|$)", look.lstrip())
+                    )
+                    if look_indent < indent or (look_indent == indent and not indentless_item):
+                        break
+                    nested.append(look)
+                found = ("block", nested)
+            if is_block_header:
+                skip_indent = line_indent
+            continue
+        if is_block_header:
             # Its content (indented deeper) is scalar text — no anchors live in it.
             skip_indent = line_indent
-            continue
-        match = _ANCHOR_TOKEN.match(value.strip())
-        if not match or match.group(1) != name:
-            continue
-        rest = (match.group(2) or "").strip()
-        if rest and not rest.startswith("#"):
-            if _is_block_scalar(rest):
-                # The anchored node is a block scalar — not reducible, fail closed.
-                return ("block_scalar", rest)
-            return ("scalar", rest)
-        indent = line_indent
-        nested: list[str] = []
-        for look in block[index + 1 :]:
-            if not look.strip() or look.lstrip().startswith("#"):
-                nested.append(look)
-                continue
-            look_indent = len(look) - len(look.lstrip())
-            # An INDENTLESS block sequence (`base: &b` then `- confidential: true` at the
-            # key's own column) is this anchor's node, not the next mapping key.
-            indentless_item = look_indent == indent and bool(re.match(r"-(?:\s|$)", look.lstrip()))
-            if look_indent < indent or (look_indent == indent and not indentless_item):
-                break
-            nested.append(look)
-        return ("block", nested)
-    return None
+        # Keep scanning so a later duplicate anchor replaces an earlier one (last wins).
+    return found
 
 
 def _apply_merged_fields(fields: Frontmatter, merged: Frontmatter) -> None:
@@ -1297,18 +1305,10 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
     5. a commercial `type:`                     → refuse
     """
     raw = (read or _filesystem_reader(root))(path)
+    # `_decode` is LENIENT for every head (including a binary-looking one), so the marker
+    # scan still works on a chart named for a private class — the one file class whose
+    # refusal has no other escape (#15921 review).
     text = _decode(raw) if raw is not None else None
-    # ⛔ The marker is scanned in a LENIENT decode when the file is not text. A binary (a
-    # chart named for a private class) cannot carry frontmatter, but `render()` prints
-    # `# public-repo-ok:` as the universal escape — scanning only strict text made that
-    # escape unreachable for the one file class with no other: measured at #15921 review, a
-    # PNG whose first bytes carried the marker was refused with advice it could not follow,
-    # leaving rename-or-`--no-verify`.
-    lenient = (
-        text
-        if text is not None
-        else (raw.decode("utf-8-sig", errors="replace") if raw is not None else None)
-    )
     fields = frontmatter(text) if text is not None else Frontmatter()
 
     declared = _hard_private_declaration(fields)
@@ -1321,7 +1321,7 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             overrides="none",
         )
 
-    if lenient is not None and override_reason(lenient) is not None:
+    if text is not None and override_reason(text) is not None:
         return None
 
     # 2b. a declaration written in a form this parser cannot READ — a flow collection
@@ -1399,9 +1399,8 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
 
 
 #: What the guard reads for one repo-relative path: its first HEAD_BYTES as RAW BYTES, or
-#: None when the object does not exist. Raw, not text, because the two questions this guard
-#: asks of the same bytes need different decodings: `frontmatter()` must refuse to parse a
-#: binary, while the `public-repo-ok` scan must still work on one (a chart named for a
+#: None when the object does not exist. Raw, not text, because `_decode` is the ONE lenient
+#: decoder both the frontmatter arms and the `public-repo-ok` scan read (a chart named for a
 #: private class is a legitimate binary with a legitimate override). The MODE chooses the
 #: source — see the module docstring.
 Reader = Callable[[str], bytes | None]

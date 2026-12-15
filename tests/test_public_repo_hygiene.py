@@ -683,6 +683,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/anchor-fake-in-scalar.md",
             "---\nnotes: |\n  fake: &a public\nx: &a confidential\n*a: true\n---\n",
         ),
+        # A duplicate anchor name: the alias resolves to the MOST RECENT node.
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-last-wins.md",
+            "---\nx: &a public\ny: &a confidential\n*a: true\n---\n",
+        ),
         # A merge sequence item that is a bare alias (`- *c`) still merges.
         _write(
             repo,
