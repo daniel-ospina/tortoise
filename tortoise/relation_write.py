@@ -860,10 +860,7 @@ def _containment_orientation(
         declared_container_is_src = claimed_container_is_src
     decl_direction = CONTAINMENT_DIRECTION.get(match.predicate, CONTAINER_FIRST)
     # The declared predicate's own written order fixes which end is written first.
-    if decl_direction == CONTAINER_FIRST:
-        want_src_is_container = True
-    else:
-        want_src_is_container = False
+    want_src_is_container = decl_direction == CONTAINER_FIRST
     swap = want_src_is_container != declared_container_is_src
     if not swap and predicate == match.predicate:
         return None
