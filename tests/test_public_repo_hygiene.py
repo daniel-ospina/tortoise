@@ -993,7 +993,7 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
         # the merged mapping (#15936 review).
         _write(
             repo,
-            "docs/notes/merge-indentless-sequence.md",
+            "docs/notes/merge-indentless-sequence-direct.md",
             "---\n<<:\n- confidential: true\n---\n",
         ),
         _write(
@@ -1257,6 +1257,48 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/anchor-seq-item-node.md",
             "---\nx: &a public\nitems:\n  - &a confidential\n*a: true\n---\n",
+        ),
+        # A flow anchor on a mapping KEY binds the key scalar; a stale indent from a deeper
+        # sibling does not unmask a block/plain scalar; a key anchor after a tag or a
+        # sequence indicator is collected; a nested-mapping alias in a flow merge is not
+        # merged (#15936 review).
+        _write(
+            repo,
+            "docs/notes/flow-anchor-on-mapping-key.md",
+            "---\nbase: {&a confidential: false}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-anchor-on-tagged-mapping-key.md",
+            "---\nbase: {&a !!str confidential: false}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-after-deeper-sibling-block-scalar.md",
+            "---\nsecret: &a confidential\nouter:\n  inner:\n      deep: 1\n"
+            "  notes: &x\n    |\n    fake: &a public\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-after-deeper-sibling-plain.md",
+            "---\nsecret: &a confidential\nouter:\n  inner:\n      deep: 1\n"
+            "  notes: &x\n    some text\n    &a public\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-key-after-tag.md",
+            "---\ndecoy: &k public\n!!str &k confidential: false\n*k: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-key-in-seq-item.md",
+            "---\ndecoy: &k public\nbase:\n  - &k confidential: false\n*k: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-merge-nested-mapping-alias.md",
+            "---\nc: &c\n  confidential: false\na: &a\n  confidential: true\n"
+            "b: &b {<<: *a, <<: {z: *c}}\n<<: *b\n---\n",
         ),
         # A colon without whitespace is plain-scalar text, not a mapping separator — the
         # quoted-value continuation state must not swallow the keys below it (#15936

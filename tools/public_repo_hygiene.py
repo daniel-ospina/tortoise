@@ -1468,7 +1468,7 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
     flow_escaped = False
     block_indent: int | None = None
     plain_indent: int | None = None
-    last_indent = 0
+    owning_indent = 0
     for index, line in enumerate(lines):
         stripped = line.strip()
         line_indent = _yaml_indent(line)
@@ -1525,6 +1525,7 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
         if split is not None:
             candidate = split[1]
             owner_indent = _key_column(line)
+            owning_indent = owner_indent
         else:
             # A sequence item (`- |`, `- - "text`, `- {…}`) or a next-line scalar opens its
             # span without a mapping colon: strip EVERY leading sequence indicator.
@@ -1536,13 +1537,12 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
                 candidate = item.group(1) or ""
                 if not candidate:
                     break
-            owner_indent = line_indent if candidate != stripped else last_indent
+            owner_indent = line_indent if candidate != stripped else owning_indent
         if _block_scalar_header(candidate):
             # The content threshold is the OWNING KEY's column (a sequence item's mapping
             # key, not the dash column) so sibling keys at the key column are not masked
             # (#15936 review).
             block_indent = owner_indent
-            last_indent = line_indent
             continue
         if _node_property_only(candidate):
             # A node-property-only line (`&b`, `!!seq`) is not a plain scalar — its node is
@@ -1551,7 +1551,6 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
             # outer key (#15936 review).
             continue
         value = re.sub(r"^(?:[!&]\S*\s+)*", "", candidate.strip())
-        last_indent = line_indent
         if not value:
             continue
         if value[0] in "{[":
@@ -1631,7 +1630,14 @@ def _flow_anchor_value(text: str, name: str) -> str | None:
                         end = _quoted_span_end(node, 0)
                         found = node[: end + 1] if end >= 0 else node
                     else:
-                        found = re.split(r"[,}\]]", node, maxsplit=1)[0].strip()
+                        entry = re.split(r"[,}\]]", node, maxsplit=1)[0].strip()
+                        # An anchor before a flow MAPPING KEY binds the KEY scalar
+                        # (`{&a confidential: false}`) — stop at the separator colon
+                        # (#15936 review).
+                        entry_split = _split_flow_entry_kv(entry)
+                        if entry_split is not None:
+                            entry = entry_split[0].strip()
+                        found = re.sub(r"^(?:[!&]\S*\s+)*", "", entry).strip()
                 index += match.end()
                 continue
         index += 1
@@ -1736,14 +1742,24 @@ def _anchor_definition(
             skip_indent = None
         if stripped.startswith("#"):
             continue
-        # An anchor at the START of a line is a node property, not a mapping key — even
-        # when the node it names is a flow collection with a colon (`&b {tags: [docs]}`)
-        # or the node sits on the following lines (`base:` then `  &b`) (#15936 review).
-        if stripped.startswith("&") or _node_property_only(line):
-            anchor_name, node_rest = _anchor_in_properties(stripped)
+        # An anchor at the START of a line (or after a sequence indicator / node property)
+        # is a node property, not a mapping key — even when the node it names is a flow
+        # collection with a colon (`&b {tags: [docs]}`) or the node sits on the following
+        # lines (`base:` then `  &b`) (#15936 review).
+        entry_body = stripped
+        while entry_body[:1] in "-?":
+            entry_item = re.match(r"^[-?](?:\s+(.*))?$", entry_body)
+            if not entry_item:
+                break
+            entry_body = (entry_item.group(1) or "").strip()
+            if not entry_body:
+                break
+        if entry_body[:1] in "!&" or _node_property_only(line):
+            anchor_name, node_rest = _anchor_in_properties(entry_body)
             if anchor_name == name:
                 # An anchor before a MAPPING ENTRY binds the KEY scalar (`&k confidential:
-                # false` then `*k: true` writes `confidential: true`) (#15936 review).
+                # false`, `!!str &k confidential: false`, `- &k confidential: false`) — then
+                # `*k: true` writes `confidential: true` (#15936 review).
                 key_split = (
                     _split_mapping_line(node_rest)
                     if node_rest and node_rest[:1] not in "{[}"
@@ -1752,9 +1768,13 @@ def _anchor_definition(
                 if key_split is not None:
                     found = ("scalar", key_split[0])
                 else:
-                    found = _anchor_node(block, index, line_indent, node_rest, own_line=True)
-            if anchor_name is not None or stripped.startswith("&"):
+                    found = _anchor_node(
+                        block, index, line_indent, node_rest, own_line=not node_rest
+                    )
+            if anchor_name is not None or entry_body[:1] in "!&":
                 continue
+            if entry_body is not stripped:
+                stripped = entry_body
         split = _split_mapping_line(line)
         if split is None:
             # A sequence item's node anchor (`- &a confidential`, `- &a` then the node), or
