@@ -868,6 +868,15 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "---\nbase: &b\n  confidential: true\n<<: {<<: *b}\nother: &b\n  tags: [docs]\n---\n",
         ),
         _write(repo, "docs/notes/alias-key.md", "---\nx: &a confidential\n*a: true\n---\n"),
+        # A PLAIN scalar anchor that CONTINUES on the next line: yaml folds it into
+        # `confidential extra`, so `*a: false` does NOT overwrite `confidential: true`.
+        # Reading the node as the bare first line resolved the alias key to `confidential`
+        # and its `false` overwrote the declaration (#16309 review).
+        _write(
+            repo,
+            "docs/notes/alias-key-continued-plain-scalar.md",
+            "---\nconfidential: true\nx: &a confidential\n  extra\n*a: false\n---\n",
+        ),
         # The escape-decoded twin of the alias key, and of a quoted block VALUE.
         _write(
             repo,

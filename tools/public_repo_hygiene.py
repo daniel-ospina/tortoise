@@ -1886,6 +1886,19 @@ def _anchor_node(
                 if depth <= 0:
                     return ("scalar", "\n".join(flow_text))
                 return ("block_scalar", rest)
+        # A PLAIN scalar CONTINUES on the following lines indented deeper than the key, and
+        # yaml folds them into ONE string: `x: &a confidential` then `  extra` is
+        # `"confidential extra"`, so `*a: false` writes `confidential extra: false` and the
+        # real `confidential: true` stands. Truncating the node to its first line resolved
+        # the alias key to `confidential`, whose `false` overwrote the declaration and
+        # published — a regression against main (#16309 review). Plain-scalar folding
+        # (blank lines, comments, multi-line joins) is not modelled here, so a continued
+        # scalar is an UNKNOWN kind and every caller fails closed on it.
+        if any(
+            look.strip() and not look.lstrip().startswith("#") and _yaml_indent(look) > line_indent
+            for look in block[index + 1 :]
+        ):
+            return ("block_scalar", rest)
         return ("scalar", rest)
     nested: list[str] = []
     for look in block[index + 1 :]:
