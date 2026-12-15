@@ -270,6 +270,31 @@ def test_fail_closed_when_a_dynsym_name_overlaps(tmp_path):
     assert FIX.main(["--python", str(exe)]) == 1
 
 
+def test_fail_closed_when_a_dynsym_name_is_the_runpath_offset(tmp_path):
+    # A symbol NAMED by the RUNPATH string (st_name == the RUNPATH offset) would
+    # have its name silently rewritten — the .dynsym check must include the
+    # offset itself, unlike the .dynamic check which excludes the tag it rewrites.
+    blob = _build_elf64(
+        runpath="/nonexistent-hostedtoolcache/Python/3.12.16/x64/lib",
+        dynsym_st_names=(RUNPATH_OFFSET,),
+    )
+    exe = _write_binary(tmp_path, blob)
+
+    assert FIX.main(["--python", str(exe)]) == 1
+
+
+def test_fail_closed_when_a_needed_tag_is_the_runpath_offset(tmp_path):
+    # DT_NEEDED referencing the RUNPATH offset itself must be refused — only the
+    # DT_RUNPATH/DT_RPATH tag being rewritten may reference that offset.
+    blob = _build_elf64(
+        runpath="/nonexistent-hostedtoolcache/Python/3.12.16/x64/lib",
+        extra_dyn_entries=((FIX.DT_NEEDED, RUNPATH_OFFSET),),
+    )
+    exe = _write_binary(tmp_path, blob)
+
+    assert FIX.main(["--python", str(exe)]) == 1
+
+
 def test_all_nine_pip_wedge_sites_chain_the_healer():
     lines = WORKFLOW_PATH.read_text(encoding="utf-8").splitlines()
     sites = [ln for ln in lines if "pip-wedge.sh clear tortoise-graph" in ln]

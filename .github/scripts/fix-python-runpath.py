@@ -42,14 +42,15 @@ be applied safely:
 * the ``.dynstr`` slot is shorter than ``$ORIGIN/../lib``;
 * another ``.dynsym`` ``st_name`` or a ``.dynamic`` string tag (``DT_NEEDED``,
   ``DT_SONAME``, ``DT_RPATH``, ``DT_RUNPATH``) references an offset inside the
-  RUNPATH string's old slot. The check is deliberately CONSERVATIVE: any
-  reference into ``(offset, offset+len]`` is refused — a shared suffix or a
-  NUL-term REUSE would otherwise be silently overwritten — so the guard fails
-  closed on the whole slot rather than only on the bytes ``$ORIGIN/../lib``
-  replaces. (A reference at ``offset`` itself is the tag being rewritten, so it
-  is excluded; a reference that *spans* into the slot from before ``offset``
-  cannot exist in a well-formed ``.dynstr``, because ``offset`` is a string
-  start and the byte before it is a NUL.)
+  RUNPATH string's old slot. The check is deliberately CONSERVATIVE: a
+  reference into ``[offset, offset+len]`` is refused for a ``.dynsym`` ``st_name``
+  or a ``DT_NEEDED``/``DT_SONAME`` tag (a reference AT ``offset`` would be
+  rewritten just like one inside it), while the ``DT_RUNPATH``/``DT_RPATH`` tag
+  itself may point at ``offset`` — that is the string being rewritten, so it is
+  the one reference excluded. A shared suffix or a NUL-term REUSE is therefore
+  never silently overwritten. (A reference that *spans* into the slot from
+  before ``offset`` cannot exist in a well-formed ``.dynstr``: ``offset`` is a
+  string start, so the byte before it is a NUL.)
 
 A binary whose section-header table cannot be located (``strip --strip-all``)
 is reported as NO-OP rather than patched — the healer keys the ``.dynamic``
@@ -211,8 +212,9 @@ def _atomic_replace(exe: Path, patched: bytes) -> bool:
     except OSError as exc:
         _log(f"REFUSED: cannot stat {exe}: {exc}")
         return False
-    fd, tmp = tempfile.mkstemp(dir=str(exe.parent), prefix=".fix-python-runpath-")
+    fd = tmp = None
     try:
+        fd, tmp = tempfile.mkstemp(dir=str(exe.parent), prefix=".fix-python-runpath-")
         with os.fdopen(fd, "wb") as handle:
             handle.write(patched)
             handle.flush()
@@ -222,8 +224,9 @@ def _atomic_replace(exe: Path, patched: bytes) -> bool:
         return True
     except OSError as exc:
         _log(f"REFUSED: could not replace {exe}: {exc}")
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
         return False
 
 
@@ -237,7 +240,7 @@ def _needs_patch(data: bytes, exe: Path, sections: dict[str, tuple[int, int, int
     dynstr_off, dynstr_size, _ = sections[".dynstr"]
 
     rpath_val = None
-    str_refs: list[int] = []
+    str_refs: list[tuple[int, int]] = []
     for off in range(dyn_off, dyn_off + dyn_size, 16):
         d_tag = struct.unpack_from("<q", data, off)[0]
         d_val = struct.unpack_from("<Q", data, off + 8)[0]
@@ -246,7 +249,7 @@ def _needs_patch(data: bytes, exe: Path, sections: dict[str, tuple[int, int, int
         elif d_tag == DT_RPATH and rpath_val is None:
             rpath_val = d_val
         if d_tag in _STRING_TAGS:
-            str_refs.append(d_val)
+            str_refs.append((d_tag, d_val))
         if d_tag == DT_NULL:
             break
 
@@ -330,17 +333,25 @@ def main(argv: list[str] | None = None) -> int:
         entsize = dynsym_entsize or 24  # Elf64_Sym is 24 bytes
         for off in range(dynsym_off, dynsym_off + dynsym_size, entsize):
             st_name = struct.unpack_from("<I", data, off)[0]
-            if st_name and rpath_val < st_name <= end:
+            if st_name and rpath_val <= st_name <= end:
                 _log(
                     f"REFUSED: .dynsym st_name {st_name} overlaps the RUNPATH "
-                    f"slot ({rpath_val}, {end}]"
+                    f"slot [{rpath_val}, {end}]"
                 )
                 return 1
-    for ref in str_refs:
-        if rpath_val < ref <= end:
+    for tag, ref in str_refs:
+        # DT_RUNPATH / DT_RPATH legitimately reference `rpath_val` (that is the
+        # string being rewritten); DT_NEEDED / DT_SONAME must not point anywhere
+        # into the slot — a reference AT `rpath_val` from them would be corrupted
+        # just like one inside it.
+        if tag in (DT_RPATH, DT_RUNPATH):
+            overlap = rpath_val < ref <= end
+        else:
+            overlap = rpath_val <= ref <= end
+        if overlap:
             _log(
-                f"REFUSED: .dynamic string tag offset {ref} overlaps the RUNPATH "
-                f"slot ({rpath_val}, {end}]"
+                f"REFUSED: .dynamic string tag {tag} offset {ref} overlaps the "
+                f"RUNPATH slot ({rpath_val}, {end}]"
             )
             return 1
 
