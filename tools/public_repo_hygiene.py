@@ -647,19 +647,21 @@ class _FlowChars:
     """An incrementally appended character buffer that can answer `_flow_scalar_start`
     in O(log n) per char, without re-scanning or joining the whole prefix."""
 
-    __slots__ = ("bounds", "candidates", "chars")
-    _RUN_BOUNDS = frozenset(" \t\n\r{[,]}")
+    __slots__ = ("candidates", "chars", "delims", "ws")
 
     def __init__(self) -> None:
         self.chars: list[str] = []
-        self.bounds: list[int] = []
+        self.ws: list[int] = []
+        self.delims: list[int] = []
         self.candidates: list[int] = []
 
     def append(self, ch: str) -> None:
         index = len(self.chars)
         self.chars.append(ch)
-        if ch in self._RUN_BOUNDS:
-            self.bounds.append(index)
+        if ch in " \t\n\r":
+            self.ws.append(index)
+        if ch in ",[]{}":
+            self.delims.append(index)
         if ch in "?&!":
             self.candidates.append(index)
 
@@ -677,39 +679,22 @@ class _FlowChars:
         return "".join(self.chars)
 
 
-def _token_start_at(seq: Sequence[str] | _FlowChars, end: int, delimiters: str) -> int:
-    """Start index of a trailing node-property token in `seq[:end]`, or -1.
+def _token_start_at(seq: Sequence[str] | _FlowChars, end: int) -> int:
+    r"""Start index of the leftmost node-property marker in the trailing word of
+    `seq[:end]`, or -1.
 
-    `delimiters` is the set of non-whitespace characters a token cannot cross (a flow
-    delimiter / entry separator). Uses the buffer's boundary/candidate index lists for a
-    `_FlowChars` and C-speed `rfind`/`find` for a str, so the cost is logarithmic rather
-    than a full-prefix scan (#16309 review)."""
+    The trailing word is the whitespace-delimited run (the old `[?&!]\S*$` match). Uses
+    the buffer's whitespace/candidate index lists for a `_FlowChars` and C-speed
+    `rfind`/`find` for a str, so no prefix scan is needed (#16309 review)."""
     if isinstance(seq, _FlowChars):
-        chars = seq.chars
-        if end > 0 and chars[end - 1] == ">":
-            open_idx = end - 2
-            while open_idx >= 1:
-                if chars[open_idx - 1] == "!" and chars[open_idx] == "<":
-                    return open_idx - 1
-                if chars[open_idx] in " \t\n\r":
-                    break
-                open_idx -= 1
-        bound_idx = bisect_left(seq.bounds, end) - 1
-        run_start = seq.bounds[bound_idx] + 1 if bound_idx >= 0 else 0
+        ws_idx = bisect_left(seq.ws, end) - 1
+        run_start = seq.ws[ws_idx] + 1 if ws_idx >= 0 else 0
         cand_idx = bisect_left(seq.candidates, run_start)
         if cand_idx < len(seq.candidates) and seq.candidates[cand_idx] < end:
             return seq.candidates[cand_idx]
         return -1
-    if end > 0 and seq[end - 1] == ">":
-        open_idx = end - 2
-        while open_idx >= 1:
-            if seq[open_idx - 1] == "!" and seq[open_idx] == "<":
-                return open_idx - 1
-            if seq[open_idx] in " \t\n\r":
-                break
-            open_idx -= 1
     run_start = 0
-    for boundary in " \t\n\r" + delimiters:
+    for boundary in " \t\n\r":
         index = seq.rfind(boundary, 0, end)
         if index >= run_start:
             run_start = index + 1
@@ -733,7 +718,7 @@ def _flow_token_start_at(seq: Sequence[str] | _FlowChars, end: int) -> bool:
             return True
         if seq[cursor - 1] in "{,[":
             return True
-        token_start = _token_start_at(seq, cursor, "{[,]}")
+        token_start = _token_start_at(seq, cursor)
         if token_start < 0:
             return False
         if token_start > 0 and seq[token_start - 1] not in "{,[ \t\n\r":
@@ -786,7 +771,7 @@ def _flow_scalar_start_seq(
         if probe != cursor:
             space_after = True
             cursor = probe
-        token_start = _token_start_at(seq, cursor, "{[,]}")
+        token_start = _token_start_at(seq, cursor)
         if token_start >= 0:
             # A node property is a TOKEN, so it must begin at a token boundary (`^`,
             # whitespace, or a flow delimiter), and a shorthand/anchor token cannot
@@ -798,13 +783,8 @@ def _flow_scalar_start_seq(
             if token_start + 1 < cursor and seq[token_start] == "!" and seq[token_start + 1] == "<":
                 delimited = True
             elif isinstance(seq, _FlowChars):
-                delimited = True
-                bound_idx = bisect_left(seq.bounds, token_start + 1)
-                while bound_idx < len(seq.bounds) and seq.bounds[bound_idx] < cursor:
-                    if seq.chars[seq.bounds[bound_idx]] in ",[]{}":
-                        delimited = False
-                        break
-                    bound_idx += 1
+                delim_idx = bisect_left(seq.delims, token_start + 1)
+                delimited = not (delim_idx < len(seq.delims) and seq.delims[delim_idx] < cursor)
             else:
                 delimited = not any(
                     seq.find(ch, token_start + 1, cursor) >= 0 for ch in ",[]{}"
@@ -910,7 +890,10 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
     previous = ""
     closed_quote = False
     skip_until = -1
+    seen = _FlowChars()
     for index, char in enumerate(line):
+        if index > 0:
+            seen.append(line[index - 1])
         if index < skip_until:
             continue
         if escaped:
@@ -932,7 +915,7 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
                 previous = char
             continue
         if char in "!&":
-            end = _flow_node_token_end(line, index)
+            end = _flow_node_token_end(line, index, _flow_scalar_start_chars(seen))
             if end > index:
                 # A tag/anchor token at a node-property position may contain flow
                 # indicators (`!<tag:x]y>`, `!x]y`): they are part of the token, not the
@@ -943,7 +926,7 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
                 previous = line[end - 1]
                 skip_until = end
                 continue
-        if char in {'"', "'"} and _flow_scalar_start_at(line, index):
+        if char in {'"', "'"} and _flow_scalar_start_chars(seen):
             # A quote opens a span only where a SCALAR can start, as in
             # `_flow_names_guard_key`: an apostrophe in plain prose (`{note: it's fine}`)
             # otherwise opened one that never closed, the braces after it stopped counting,
@@ -1205,7 +1188,10 @@ def _flow_top_entries(text: str) -> list[str]:
     last_quote_end = -1
     start = 0
     index = 0
+    seen = _FlowChars()
     while index < len(inner):
+        if index > 0:
+            seen.append(inner[index - 1])
         char = inner[index]
         if in_comment:
             if char == "\n":
@@ -1222,7 +1208,7 @@ def _flow_top_entries(text: str) -> list[str]:
             elif char == quote:
                 quote = ""
                 last_quote_end = index
-        elif char in "\"'" and _flow_scalar_start_at(inner, index):
+        elif char in "\"'" and _flow_scalar_start_chars(seen):
             quote = char
         elif char == "#" and (
             index == 0

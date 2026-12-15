@@ -1539,6 +1539,11 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/plain-scalar-bang-dense.md",
             '---\n{note: ' + '"a!' * 2000 + ", confidential: true}\n---\n",
         ),
+        _write(
+            repo,
+            "docs/notes/plain-scalar-gt-bang-dense.md",
+            "---\n{" + "x>!" * 2000 + ", confidential: true}\n---\n",
+        ),
     ]
     allowed = [
         _write(
