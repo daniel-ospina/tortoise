@@ -388,7 +388,7 @@ function ensureAttemptLoaded(session, bucket, identity, integrationKey) {
         // Cross-tab updates may advance state, resolve a sibling's idle `pending`
         // claim to `retryable` after a 429/401/403 refusal, or adopt a sibling
         // attempt while still `retryable`, without ever downgrading `uncertain`/`settled`.
-        const resolvedPending = existing.state === 'pending' && stored.state === 'retryable'
+        const resolvedPending = existing.state === 'pending' && stored.state === 'retryable' && stored.id === existing.id
         if (storedRank > existingRank || resolvedPending || (stored.id !== existing.id && existing.state === 'retryable')) {
           existing.id = stored.id
           existing.state = stored.state

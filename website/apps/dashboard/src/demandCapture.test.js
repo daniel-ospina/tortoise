@@ -838,6 +838,7 @@ test('#15900: absent write seam, unconfirmed 2xx, null-count replay, rejecting l
   const crossRetryLocks = sharedLocks()
   const tabOne = freshSession({ storage: crossRetryStore, locks: crossRetryLocks })
   const tabTwo = freshSession({ storage: crossRetryStore, locks: crossRetryLocks })
+  await refreshDemandHistory({ session: tabTwo, orgId: 'org-a', loadDemandHistory: async () => historyOk() })
   const tabPosts = []
   let holdTabOne
   const tabOneRun = runDemandInterest({
@@ -867,4 +868,28 @@ test('#15900: absent write seam, unconfirmed 2xx, null-count replay, rejecting l
   assert.equal(tabPosts.length, 2)
   assert.equal(tabPosts[1], tabPosts[0])
   assert.equal(demandInterestState(tabTwo, 'org-a', 'asana', 'm-cross-429'), 'recorded')
+
+  // A different stored retryable attempt id must NOT downgrade an idle cached pending id.
+  const mismatchStore = memoryStorage()
+  const mismatchOne = freshSession({ storage: mismatchStore, locks: sharedLocks() })
+  const mismatchTwo = freshSession({ storage: mismatchStore, locks: sharedLocks() })
+  await refreshDemandHistory({ session: mismatchTwo, orgId: 'org-a', loadDemandHistory: async () => historyOk() })
+  let holdMismatch
+  const mismatchRun = runDemandInterest({
+    session: mismatchOne, memberId: 'm-mismatch', orgId: 'org-a', integrationKey: 'asana', surface: 'settings',
+    recordDemandClick: () => new Promise((resolve) => { holdMismatch = resolve }),
+    loadDemandHistory: async () => historyOk(),
+  })
+  for (let i = 0; i < 4; i += 1) await Promise.resolve()
+  assert.equal(demandInterestState(mismatchTwo, 'org-a', 'asana', 'm-mismatch'), 'unconfirmed')
+  const [[storedKey]] = mismatchStore.entries()
+  mismatchStore.setItem(storedKey, JSON.stringify({ v: 1, id: newDemandKey('asana'), state: 'retryable' }))
+  const mismatchClick = await runDemandInterest({
+    session: mismatchTwo, memberId: 'm-mismatch', orgId: 'org-a', integrationKey: 'asana', surface: 'settings',
+    recordDemandClick: async () => { throw new Error('must not POST when retryable id differs from cached pending id') },
+    loadDemandHistory: async () => historyOk(),
+  })
+  assert.equal(mismatchClick.sent, false)
+  holdMismatch({ ok: false, status: 503 })
+  await mismatchRun
 })
