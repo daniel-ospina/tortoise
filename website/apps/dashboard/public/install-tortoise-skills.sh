@@ -401,10 +401,13 @@ declaration_of() { # file -> sorted tools; rc 0 found, 1 none, 2 ambiguous/malfo
     NR == 1 { if ($0 !~ /^---[ \t]*$/) badfm = 1; next }
     !closed && !badfm {
       if ($0 ~ /^---[ \t]*$/) { closed = 1; next }
-      # #16312: an indented continuation under `allowed-tools:` is a multiline
-      # declaration this parser does not read; reject it (exit 2) rather than
-      # silently dropping the continuation tokens.
-      if ($0 ~ /^[ \t]/) { if (in_allowed) multiline = 1; next }
+      # #16312: mirror merge_skill_file — a blank line or a non-key line inside
+      # `allowed-tools:` (an indented continuation, or an unindented `- tool`
+      # list) is a multiline declaration this parser does not read; reject it
+      # (exit 2) rather than silently dropping the continuation tokens. A blank
+      # line does not end the value, so keep `in_allowed` across it.
+      if ($0 ~ /^[ \t]*$/) next
+      if (in_allowed && $0 !~ /^[A-Za-z0-9_.-]+:/) multiline = 1
       in_allowed = 0
       if ($0 ~ /^allowed-tools:/) { cnt++; val = $0; sub(/^allowed-tools:/, "", val); in_allowed = 1 }
     }
@@ -637,7 +640,7 @@ acquire_reservation() {
   if [ ! -e "$PENDING_MARKER" ] && [ ! -L "$PENDING_MARKER" ]; then
     _tmp="$(mktemp "$DEST/.tortoise-skills.res.XXXXXX" 2>/dev/null || true)"
     [ -n "$_tmp" ] || return 1
-    write_marker "$_tmp" "$LOCK_TOKEN" active
+    write_marker "$_tmp" "$LOCK_TOKEN" active || { rm -f "$_tmp"; return 1; }
     if ln "$_tmp" "$PENDING_MARKER" 2>/dev/null; then rm -f "$_tmp"; LOCK_ACQUIRED=1; return 0; fi
     rm -f "$_tmp"
   fi
@@ -653,7 +656,7 @@ acquire_reservation() {
     if [ "${_os:-active}" = "pending" ]; then _nt="$_oi"; _ns="pending"; else _nt="$LOCK_TOKEN"; _ns="active"; fi
     _tmp="$(mktemp "$DEST/.tortoise-skills.res.XXXXXX" 2>/dev/null || true)"
     [ -n "$_tmp" ] || return 1
-    write_marker "$_tmp" "$_nt" "$_ns"
+    write_marker "$_tmp" "$_nt" "$_ns" || { rm -f "$_tmp"; return 1; }
     # #16312 security: the stale name must be UNPREDICTABLE (mktemp), never
     # `.$$` — a planted symlink at a predictable `.tortoise-skills.stale.<pid>`
     # pointing at a directory made `mv` move the marker INTO it.
@@ -662,11 +665,12 @@ acquire_reservation() {
     if mv "$PENDING_MARKER" "$_stale" 2>/dev/null && [ "$(field_of "$_stale" id)" = "$_oi" ] \
        && ln "$_tmp" "$PENDING_MARKER" 2>/dev/null; then
       rm -f "$_stale" "$_tmp"
-      LOCK_TOKEN="$_nt"; LOCK_ACQUIRED=1
+      LOCK_TOKEN="$_nt"
       # #16312: taking over a dead process's `state=pending` marker is a recovery
-      # in progress — a signal before `recover_pending` would otherwise see
-      # PENDING_ACTIVE=0 and delete the marker + $PEND_DIR.
+      # in progress — set PENDING_ACTIVE BEFORE LOCK_ACQUIRED so a signal in the
+      # window cannot see PENDING_ACTIVE=0 and delete the marker + $PEND_DIR.
       if [ "$_ns" = "pending" ]; then PENDING_ACTIVE=1; fi
+      LOCK_ACQUIRED=1
       return 0
     fi
     if [ -f "$_stale" ]; then ln "$_stale" "$PENDING_MARKER" 2>/dev/null || true; rm -f "$_stale"; fi
@@ -680,7 +684,7 @@ set_marker_state() { # state
   local _t2
   _t2="$(mktemp "$DEST/.tortoise-skills.res.XXXXXX" 2>/dev/null || true)"
   [ -n "$_t2" ] || return 1
-  write_marker "$_t2" "$LOCK_TOKEN" "$1"
+  write_marker "$_t2" "$LOCK_TOKEN" "$1" || { rm -f "$_t2"; return 1; }
   if mv -f "$_t2" "$PENDING_MARKER" 2>/dev/null; then return 0; fi
   rm -f "$_t2"; return 1
 }
@@ -700,6 +704,7 @@ clean_stage_dir() {
   SNAP=""
 }
 clean_owned_temps() {
+  local _cs
   for _cs in "${SKILLS[@]}"; do
     rm -f "$DEST/$_cs/.SKILL.md.new."* "$DEST/$_cs/.SKILL.md.restore."* "$DEST/$_cs/.SKILL.md.bak."* 2>/dev/null || true
   done
@@ -735,7 +740,7 @@ cleanup_on_abort() {
   local _rc
   _rc="$1"
   if [ "$PENDING_ACTIVE" = "0" ]; then remove_pending_dir; clean_stage_dir; release_reservation; fi
-  rm -f "$DEST"/.tortoise-stamp.* 2>/dev/null || true
+  if [ "$LOCK_ACQUIRED" = "1" ]; then rm -f "$DEST"/.tortoise-stamp.* 2>/dev/null || true; fi
   exit "$_rc"
 }
 # Last-resort cleanup for an unexpected `set -e` abort (e.g. a closed fd 2) that
@@ -747,7 +752,7 @@ cleanup_on_exit() {
   local _rc=$?
   set +e
   if [ "$PENDING_ACTIVE" = "0" ]; then remove_pending_dir; clean_stage_dir; release_reservation; fi
-  rm -f "$DEST"/.tortoise-stamp.* 2>/dev/null || true
+  if [ "$LOCK_ACQUIRED" = "1" ]; then rm -f "$DEST"/.tortoise-stamp.* 2>/dev/null || true; fi
   return "$_rc"
 }
 # ── Private state copies and verification ─────────────────────────────────
@@ -790,7 +795,7 @@ state_matches() { # file dir key
   _pv="$(field_of "$_dir/state" "$_key.present")"
   case "$_pv" in
     0)
-      [ ! -e "$_file" ] && [ ! -L "$_file" ] && return 0
+      [ ! -f "$_file" ] && [ ! -L "$_file" ] && return 0
       return 1 ;;
     1)
       [ -f "$_file" ] && [ ! -L "$_file" ] || return 1
@@ -855,7 +860,7 @@ verify_state_dir() { # dir
   if [ -n "$SHA_TOOL" ]; then
     [ -f "$_d/integrity" ] && [ ! -L "$_d/integrity" ] || { vfail "integrity record missing: $_d/integrity"; return 1; }
     _seen_state=0
-    while IFS= read -r _ln; do
+    while IFS= read -r _ln || [ -n "$_ln" ]; do
       case "$_ln" in *=*) _n="${_ln%%=*}"; _h="${_ln#*=}" ;; *) vfail "malformed integrity line in $_d/integrity"; return 1 ;; esac
       if [ "$_n" = "state" ]; then _f="$_d/state"; _seen_state=1; else
         case "$_n" in ''|*/*|.*|*..*) vfail "unsafe integrity entry $_n"; return 1 ;; esac
@@ -1167,7 +1172,7 @@ run_skills_delivery() {
     else
       echo "  ✗ could not reserve the destination $DEST — nothing was changed" >&2
     fi
-    trap - INT TERM HUP
+    trap - INT TERM HUP EXIT
     exit 1
   fi
   _mstate="$(field_of "$PENDING_MARKER" state)"
@@ -1546,7 +1551,7 @@ run_skills_delivery() {
     fi
   done
   if [ -z "$SHA_TOOL" ]; then emit_err "   ⚠ no SHA-256 utility found; the receipt records version names only (missing per-file digests), and byte comparisons used the independent recovery copies"; fi
-  if [ "$LOCK_ACQUIRED" = "1" ] && [ -f "$PENDING_MARKER" ] && [ "$(field_of "$PENDING_MARKER" id)" = "$LOCK_TOKEN" ]; then rm -f "$PENDING_MARKER"; fi
+  if [ "$LOCK_ACQUIRED" = "1" ] && [ -f "$PENDING_MARKER" ] && [ ! -L "$PENDING_MARKER" ] && [ "$(field_of "$PENDING_MARKER" id)" = "$LOCK_TOKEN" ]; then rm -f "$PENDING_MARKER"; fi
   PENDING_ACTIVE=0
   LOCK_ACQUIRED=0
   remove_pending_dir
@@ -2202,7 +2207,7 @@ if [ ${#missing[@]} -eq 0 ]; then
     fi
     echo "   version stamp: $STAMP (cat it to see what is installed)"
   else
-    echo "   ⚠ could not write the version stamp to $STAMP" >&2
+    emit_err "   ⚠ could not write the version stamp to $STAMP"
   fi
   echo ""
   # #4365: onboarding is NOT one of the installed skills — say where it lives,
@@ -2253,13 +2258,13 @@ if [ ${#missing[@]} -eq 0 ]; then
     # and their banner has printed. Exit 3 separates "AGENTS.md was not upgraded"
     # from "the install broke", and the line below says which.
     emit_codex_agents_block || {
-      echo "  (skills above ARE installed; only the AGENTS.md block was not upgraded — exit 3)" >&2
+      emit_err "  (skills above ARE installed; only the AGENTS.md block was not upgraded — exit 3)"
       exit 3
     }
   fi
 else
   echo ""
-  echo "⚠️  Some skills did not verify in $DEST: ${missing[*]}" >&2
-  echo "   Check the directory + permissions, then re-run the installer." >&2
+  emit_err "⚠️  Some skills did not verify in $DEST: ${missing[*]}"
+  emit_err "   Check the directory + permissions, then re-run the installer."
   exit 1
 fi
