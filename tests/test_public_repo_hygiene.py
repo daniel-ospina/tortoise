@@ -671,6 +671,45 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/decorated-doc-marker-in-block.md",
             "---\n--- &r\nconfidential: true\n---\n",
         ),
+        # A block scalar's content is text, not YAML: no anchors live inside it, and an
+        # anchor whose node IS a block scalar is not reducible.
+        _write(
+            repo,
+            "docs/notes/anchor-block-scalar.md",
+            "---\nx: &a |-\n  confidential\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-scalar.md",
+            "---\nnotes: |\n  fake: &a public\nx: &a confidential\n*a: true\n---\n",
+        ),
+        # A merge sequence item that is a bare alias (`- *c`) still merges.
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-alias.md",
+            "---\ninner: &c\n  confidential: true\nouter: &d\n  - *c\n<<: *d\n---\n",
+        ),
+        # The YAML merge TAG, not just the literal `<<` key, is a merge key.
+        _write(
+            repo,
+            "docs/notes/merge-tag-short.md",
+            "---\nbase: &b\n  confidential: true\n!!merge x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-uri.md",
+            "---\nbase: &b\n  confidential: true\n!<tag:yaml.org,2002:merge> x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-handle.md",
+            "%TAG !m! tag:yaml.org,2002:\n---\nbase: &b\n  confidential: true\n!m!merge x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/tag-uri-key.md",
+            "---\n!<tag:yaml.org,2002:str> confidential: true\n---\n",
+        ),
         _write(repo, "docs/notes/alias-key.md", "---\nx: &a confidential\n*a: true\n---\n"),
         # The escape-decoded twin of the alias key, and of a quoted block VALUE.
         _write(
@@ -807,6 +846,14 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/merge-indentless-public.md",
             "---\nbase: &b\n- tags: [docs]\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-alias-public.md",
+            "---\ninner: &c\n  tags: [docs]\nouter: &d\n  - *c\n<<: *d\n---\n",
+        ),
+        _write(
+            repo, "docs/notes/block-scalar-honest.md", "---\nnotes: |\n  fake: &a public\n---\n"
         ),
     ]
 

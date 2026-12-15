@@ -414,6 +414,32 @@ _YAML_DIRECTIVE = re.compile(r"^%")
 #: content, not the end of the block, and treating it as one truncated the block before a
 #: declaration below it (#15936 review).
 _DOC_MARKER = re.compile(r"^(?:---|\.\.\.)[ \t]*$")
+#: The YAML merge tag — a key carrying it is a merge key whatever its literal name
+#: (`!!merge x: *b`, `!<tag:yaml.org,2002:merge> x: *b`, or a `%TAG` handle) (#15936 review).
+_YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
+_TAG_DIRECTIVE = re.compile(r"^%TAG\s+(!\S*!)\s+(\S+)")
+
+
+def _merge_tagged_key(line: str, handles: dict[str, str]) -> bool:
+    """Does this line's KEY carry the YAML merge tag (`!!merge x:`, `!<…:merge> x:`)?"""
+    prefix = _NODE_PREFIX.match(line)
+    if not prefix:
+        return False
+    for token in prefix.group(0).split():
+        if not token.startswith("!"):
+            continue
+        uri: str | None = None
+        if token.startswith("!<") and token.endswith(">"):
+            uri = token[2:-1]
+        elif token.startswith("!!"):
+            uri = "tag:yaml.org,2002:" + token[2:]
+        else:
+            handle = re.match(r"^(![^!]*!)(.*)$", token)
+            if handle and handle.group(1) in handles:
+                uri = handles[handle.group(1)] + handle.group(2)
+        if uri == _YAML_MERGE_TAG:
+            return True
+    return False
 
 
 def _is_block_scalar(value: str) -> bool:
@@ -774,21 +800,40 @@ def _anchor_definition(block: Sequence[str], name: str) -> tuple[str, object] | 
 
     Only value-position anchors (`key: &name …`) are collected — that is where a mapping
     an alias or merge key consumes is written. Returns None when no anchor matches.
-    """
+
+    ⛔ A BLOCK SCALAR's content is text, not YAML: a `fake: &a public` line INSIDE a
+    `notes: |` scalar is not an anchor definition and must not shadow the real one, and an
+    anchor whose node IS `|-` is a block scalar this parser cannot reduce ("block_scalar",
+    which callers fail closed on) (#15936 review)."""
+    skip_indent: int | None = None
     for index, line in enumerate(block):
         stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if not stripped:
+            continue
+        line_indent = len(line) - len(line.lstrip())
+        if skip_indent is not None:
+            if stripped.startswith("#") or line_indent > skip_indent:
+                continue
+            skip_indent = None
+        if stripped.startswith("#"):
             continue
         _, sep, value = line.partition(":")
         if not sep:
+            continue
+        if _is_block_scalar(_scalar(value)):
+            # Its content (indented deeper) is scalar text — no anchors live in it.
+            skip_indent = line_indent
             continue
         match = _ANCHOR_TOKEN.match(value.strip())
         if not match or match.group(1) != name:
             continue
         rest = (match.group(2) or "").strip()
         if rest and not rest.startswith("#"):
+            if _is_block_scalar(rest):
+                # The anchored node is a block scalar — not reducible, fail closed.
+                return ("block_scalar", rest)
             return ("scalar", rest)
-        indent = len(line) - len(line.lstrip())
+        indent = line_indent
         nested: list[str] = []
         for look in block[index + 1 :]:
             if not look.strip() or look.lstrip().startswith("#"):
@@ -870,12 +915,24 @@ def _merge_alias_into(
         # A scalar is not a mapping, so this merge cannot be reduced to guard keys.
         fields.unreadable_flow = True
         return
+    if kind != "block":
+        # `block_scalar` (or any kind this reader does not know) cannot be reduced.
+        fields.unreadable_flow = True
+        return
     lines = list(content)  # type: ignore[arg-type]
     if not lines:
         # An anchor whose node this parser cannot see is an UNKNOWN, not "nothing merged".
         fields.unreadable_flow = True
         return
     lines = _merge_block_as_mapping(lines)
+    # A sequence ITEM may be a bare alias (`outer: &d` / `- *c` / `<<: *d`): blanking the
+    # item indicator leaves `*c`, which the line reader ignores — resolve it (#15936 review).
+    aliased = [ln.strip() for ln in lines if re.match(r"^\*[^\s:]\s*$", ln.strip())]
+    for item in aliased:
+        _merge_alias_into(fields, block, item[1:].strip(), depth + 1, memo, root)
+    lines = [ln for ln in lines if not re.match(r"^\*[^\s:]\s*$", ln.strip())]
+    if not lines:
+        return
     sub = _cached_frontmatter("---\n" + "\n".join(lines) + "\n---\n", depth + 1, memo, root)
     _apply_merged_fields(fields, sub)
 
@@ -997,6 +1054,7 @@ def frontmatter(
     # all precede the opening fence (`# header\n---\n…`, `%YAML 1.1\n# c\n---\n…`). Skipping
     # only blanks/directives dropped the whole block when a comment stood in front of it, so
     # the declaration inside published (#15936 review).
+    tag_handles: dict[str, str] = {}
     while start < len(lines):
         stripped_preamble = lines[start].strip()
         if (
@@ -1004,6 +1062,9 @@ def frontmatter(
             or stripped_preamble.startswith("#")
             or _YAML_DIRECTIVE.match(stripped_preamble)
         ):
+            tag_match = _TAG_DIRECTIVE.match(stripped_preamble) if stripped_preamble else None
+            if tag_match:
+                tag_handles.setdefault(tag_match.group(1), tag_match.group(2))
             start += 1
             continue
         break
@@ -1098,12 +1159,14 @@ def frontmatter(
             # read, so it fails closed rather than dropping the line (#15936 review).
             fields.unreadable_flow = True
             continue
-        key, sep, value = line.partition(":")
+        # A node property on the KEY may contain a COLON (`!<tag:yaml.org,2002:str> k: v`),
+        # so it is stripped BEFORE the separator is located — partitioning first split the
+        # key inside the tag URI and published (#15936 review). The tag itself is still
+        # inspected for the YAML merge tag below.
+        key, sep, value = _NODE_PREFIX.sub("", line).partition(":")
         if not sep:
             continue
-        # A node property on the KEY (`&a confidential: true`, `!!str confidential: true`,
-        # `! confidential: true`) names how the key is written; the key is what follows it.
-        key_token = _NODE_PREFIX.sub("", key).strip()
+        key_token = key.strip()
         # An ALIAS used as the KEY (`x: &a confidential` then `*a: true`) names whatever
         # its anchor holds. Resolve a scalar anchor; an unresolvable/non-scalar alias key is
         # an UNKNOWN (it could be any guard key) and takes the fail-closed arm (#15936).
@@ -1124,7 +1187,7 @@ def frontmatter(
             name = _key_name(scalar_key)
         else:
             name = _key_name(key_token)
-        if name == "<<":
+        if name == "<<" or _merge_tagged_key(line, tag_handles):
             # A YAML merge key merges another mapping into this one; resolve its guard
             # keys from the anchor (or fail closed when the source cannot be reduced).
             _merge_value_into(fields, block, index, value, _depth, _memo, root)
