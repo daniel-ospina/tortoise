@@ -235,6 +235,16 @@ def test_an_explicit_override_publishes_and_never_beats_a_private_declaration(
             "docs/notes/declared-private.md",
             "---\naudience: private\n---\n# public-repo-ok: someone tried it\n",
         ),
+        # An anchor's plain scalar followed by ANOTHER key with a nested line: only the
+        # CONTIGUOUS continuation belongs to the anchor, so `&a confidential` stays a hard
+        # declaration and the alias key cannot be downgraded to a marker-liftable UNKNOWN
+        # (#16309 review).
+        _write(
+            repo,
+            "docs/notes/anchor-scalar-sibling-key.md",
+            "---\nx: &a confidential\nnotes:\n  tags: [docs]\n*a: true\n---\n"
+            "# public-repo-ok: harmless\n",
+        ),
         # A binary named for a private class with NO marker: the path rule still applies.
         _write_bytes(
             repo,

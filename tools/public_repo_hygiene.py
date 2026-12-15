@@ -84,7 +84,7 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -1886,18 +1886,25 @@ def _anchor_node(
                 if depth <= 0:
                     return ("scalar", "\n".join(flow_text))
                 return ("block_scalar", rest)
-        # A PLAIN scalar CONTINUES on the following lines indented deeper than the key, and
-        # yaml folds them into ONE string: `x: &a confidential` then `  extra` is
-        # `"confidential extra"`, so `*a: false` writes `confidential extra: false` and the
-        # real `confidential: true` stands. Truncating the node to its first line resolved
-        # the alias key to `confidential`, whose `false` overwrote the declaration and
-        # published — a regression against main (#16309 review). Plain-scalar folding
-        # (blank lines, comments, multi-line joins) is not modelled here, so a continued
-        # scalar is an UNKNOWN kind and every caller fails closed on it.
-        if any(
-            look.strip() and not look.lstrip().startswith("#") and _yaml_indent(look) > line_indent
-            for look in block[index + 1 :]
-        ):
+        # A PLAIN scalar CONTINUES on the line(s) below it, and yaml folds them into ONE
+        # string: `x: &a confidential` then `  extra` is `"confidential extra"`, so
+        # `*a: false` writes `confidential extra: false` and the real `confidential: true`
+        # stands. Truncating the node to its first line resolved the alias key to
+        # `confidential`, whose `false` overwrote the declaration and published — a
+        # regression against main (#16309 review). Plain-scalar folding (blank lines,
+        # comments, multi-line joins) is not modelled here, so a continued scalar is an
+        # UNKNOWN kind and every caller fails closed on it. ⛔ Only the CONTIGUOUS
+        # continuation counts: scanning the whole rest of the block downgraded every later
+        # indented line into the anchor, so a plain `&a confidential` became an UNKNOWN that
+        # the `public-repo-ok` marker could lift — a fail-open — and rescanned the block per
+        # anchor (#16309 review).
+        continued = False
+        for look in block[index + 1 :]:
+            if not look.strip() or look.lstrip().startswith("#"):
+                continue
+            continued = _yaml_indent(look) > line_indent
+            break
+        if continued:
             return ("block_scalar", rest)
         return ("scalar", rest)
     nested: list[str] = []
@@ -2135,6 +2142,32 @@ def _anchor_occurrences(block: Sequence[str], name: str) -> list[tuple[int, tupl
     return _anchor_index(block).get(name, [])
 
 
+_ANCHOR_LINES_CACHE: dict[int, tuple[Sequence[str], list[int]]] = {}
+
+
+def _anchor_environment(block: Sequence[str] | None, position: int | None) -> int:
+    """Which anchor definitions are VISIBLE at `position` in `block` — as ONE integer.
+
+    `_cached_frontmatter` memoises a re-parsed block's verdict on the anchor environment it
+    resolves against, not on the raw line index: `root_before` differs for every `<<: *a`
+    line, so keying on it re-parsed the same anchor tree once per merge line and a 17 KB
+    document of 150 merges took 8.8 s (#16309 review). Two merge lines with no anchor
+    definition between them see the SAME environment, so the count of anchor-defining
+    lines at or before `position` names it (`-1` when the block or the position is absent)."""
+    if block is None or position is None:
+        return -1
+    cached = _ANCHOR_LINES_CACHE.get(id(block))
+    if cached is None or cached[0] is not block:
+        lines = sorted(
+            {item[0] for occurrences in _anchor_index(block).values() for item in occurrences}
+        )
+        if len(_ANCHOR_LINES_CACHE) > 256:
+            _ANCHOR_LINES_CACHE.clear()
+        _ANCHOR_LINES_CACHE[id(block)] = (block, lines)
+        cached = (block, lines)
+    return bisect_right(cached[1], position) - 1
+
+
 def _anchor_definition(
     block: Sequence[str], name: str, before: int | None = None
 ) -> tuple[str, object] | None:
@@ -2191,9 +2224,11 @@ def _cached_frontmatter(
     fails closed on cycles. `root` is the ENCLOSING document block: anchors are scoped to
     the document, not to the sub-block a merge re-parses, so `other: &c { <<: *b }` must
     still find an `&b` defined above it (#15936 review) — `root_before` preserves the
-    merge's line position so a LATER duplicate anchor in the root cannot resolve it.
+    merge's line position so a LATER duplicate anchor in the root cannot resolve it. The
+    memo key uses the anchor ENVIRONMENT at `root_before` (`_anchor_environment`), not the
+    raw line, so consecutive merge lines reuse ONE parse (#16309 review).
     """
-    key = (text, root_before)
+    key = (text, _anchor_environment(root, root_before))
     cached = memo.get(key)
     if cached is not None:
         copy = Frontmatter(cached)
