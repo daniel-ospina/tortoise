@@ -1673,8 +1673,8 @@ REUSE_CUES: frozenset[str] = frozenset({
 CONTAINMENT_CUES: frozenset[str] = frozenset({
     "inside", "within", "contains", "contain", "contained", "includes",
     "include", "included", "comprise", "comprises", "comprised", "consists",
-    "consisting", "composed", "comprising", "belongs", "belong", "hasp",
-    "part",
+    "consisting", "composed", "comprising", "belongs", "belong", "haspart",
+    "partof", "part",
 })
 
 
