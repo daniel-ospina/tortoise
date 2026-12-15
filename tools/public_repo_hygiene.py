@@ -401,6 +401,17 @@ _ESCAPED_CHAR = re.compile(r"\\U([0-9a-fA-F]{8})|\\u([0-9a-fA-F]{4})|\\x([0-9a-f
 #: A leading tag or anchor on a node (`!!map {…}`, `&anchor {…}`, and the bare local tag
 #: `!`) names its type, not its content — the collection still starts after it.
 _NODE_PREFIX = re.compile(r"^(?:[!&]\S*\s+)+")
+#: A line that is ONLY node properties (`!!map`, `!!seq`, `&r`, `!`): it names the type of
+#: the node on the lines that follow and is neither a mapping entry nor a structural line.
+_NODE_PROPERTY_LINE = re.compile(r"^(?:[!&]\S*\s*)+$")
+
+
+def _node_property_only(raw: str) -> bool:
+    """Is this line only node properties (a tag/anchor with no content of its own)?"""
+    stripped = re.split(r"\s+#", raw.strip(), maxsplit=1)[0].strip()
+    return bool(stripped) and bool(_NODE_PROPERTY_LINE.match(stripped))
+
+
 #: A YAML block-scalar header: `|`/`>` with an optional chomping indicator (`+`/`-`) and an
 #: optional 1-9 indentation indicator, in either order (`|2`, `>2-`, `|-2`).
 _BLOCK_SCALAR_HEADER = re.compile(r"^[|>](?:[1-9][+-]?|[+-][1-9]?)?$")
@@ -453,6 +464,19 @@ def _is_block_scalar(value: str) -> bool:
     return bool(_BLOCK_SCALAR_HEADER.match(value.strip()))
 
 
+def _block_scalar_header(raw: str) -> bool:
+    """Does the RAW value write a block-scalar HEADER (an unquoted `|`/`>` indicator)?
+
+    The test has to run on the raw value: `_scalar` strips quotes first, so
+    `confidential: "|2"` — the plain STRING `|2`, not a block scalar — was refused as an
+    unreadable block (#15936 review)."""
+    value = raw.strip()
+    tagged = re.match(r"^(?:[!&]\S*\s+)*", value)
+    if tagged:
+        value = value[tagged.end() :].strip()
+    return bool(value) and _is_block_scalar(value)
+
+
 class Frontmatter(dict[str, str]):
     """Top-level `key: value` pairs, plus whether a FLOW collection was seen.
 
@@ -469,6 +493,10 @@ class Frontmatter(dict[str, str]):
     #: one — YAML's precedence, and first-wins published `<<: *a(false)` + `<<: *b(true)`
     #: (#15936 review).
     explicit: frozenset[str] = frozenset()
+    #: Guard keys whose value was an UNQUOTED block-scalar header this parser could not
+    #: reduce. Kept beside the value so a QUOTED string that merely looks like a header
+    #: (`confidential: "|2"`) is not refused as one (#15936 review).
+    block_unreadable: frozenset[str] = frozenset()
 
 
 def _key_name(raw_key: str) -> str:
@@ -566,16 +594,84 @@ def _scalar(value: str) -> str:
 _NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
 
 
-#: Where a flow SCALAR can start: after a delimiter/colon, optionally preceded by node
-#: properties (`?`, `&anchor`, `!!tag`). Shared by both flow scanners so a quoted key
-#: `{? "x}": 1}` opens its span in each of them.
-_FLOW_SCALAR_START = re.compile(r"(?:^|[{,\[]|:)\s*(?:(?:[?&!]\S*)\s*)*$")
+#: Where a flow SCALAR can start: after an opening delimiter/comma, optionally preceded by
+#: node properties (`?`, `&anchor`, `!!tag`). The mapping-separator colon is handled by
+#: `_flow_scalar_start`, which knows a colon inside a plain scalar (`{a: foo:"bar}`) is not
+#: a separator.
+_FLOW_SCALAR_START = re.compile(r"(?:^|[{,\[])\s*(?:(?:[?&!]\S*)\s*)*$")
 #: Characters after which PyYAML treats `#` as a flow comment at a token boundary
 #: (opening/closing delimiters and an explicit-key `?`) — not only after whitespace.
 #: A CLOSED quoted scalar is handled by the quote state, so a quote character in a
 #: plain scalar (`{a"#b, ...}`) is NOT a comment boundary; a `:` is a boundary only when
 #: it is a real mapping separator (`{"a":# }`), not inside a plain scalar (`{a:#x}`).
 _FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?")
+
+
+def _quote_closes_token(text: str, end: int) -> bool:
+    """Does the quote at `end` CLOSE a quoted scalar that opened at a scalar-start spot?"""
+    quote = text[end]
+    cursor = end - 1
+    while cursor >= 0:
+        char = text[cursor]
+        if char == quote:
+            if quote == "'" and cursor > 0 and text[cursor - 1] == "'":
+                cursor -= 2
+                continue
+            if quote == '"':
+                back = 0
+                probe = cursor - 1
+                while probe >= 0 and text[probe] == "\\":
+                    back += 1
+                    probe -= 1
+                if back % 2:
+                    cursor -= 1
+                    continue
+            return bool(_FLOW_SCALAR_START.search(text[:cursor]))
+        cursor -= 1
+    return False
+
+
+def _flow_scalar_start(text: str) -> bool:
+    """Does `text` end where a flow SCALAR (a quoted span) can START?
+
+    After an opening delimiter, a comma, or a REAL mapping-separator colon. A colon is a
+    separator only when followed by WHITESPACE (`{a: "b"}`) or when the key before it is a
+    CLOSED quoted scalar or a flow collection (`{"a":"b"}`, JSON-compatible YAML). In a
+    plain scalar a colon followed by a quote is plain text (`{a: foo:"bar}` is ONE scalar),
+    and opening a span at that quote swallowed the guard key on the next line (#15936
+    review)."""
+    cursor = len(text)
+    space_after = False
+    while True:
+        probe = cursor
+        while probe > 0 and text[probe - 1] in " \t\n\r":
+            probe -= 1
+        if probe != cursor:
+            space_after = True
+            cursor = probe
+        node = re.search(r"[?&!]\S*$", text[:cursor])
+        if node:
+            cursor = node.start()
+            space_after = False
+            continue
+        break
+    if cursor == 0:
+        return True
+    delim = text[cursor - 1]
+    if delim in "{[,?":
+        return True
+    if delim != ":":
+        return False
+    if space_after:
+        return True
+    before = text[: cursor - 1]
+    if not before:
+        return False
+    if before[-1] in "}]":
+        return True
+    if before[-1] in "\"'":
+        return _quote_closes_token(before, len(before) - 1)
+    return False
 
 
 def _hash_after_separator_colon(text: str, index: int) -> bool:
@@ -585,7 +681,17 @@ def _hash_after_separator_colon(text: str, index: int) -> bool:
     probe = index - 2
     while probe >= 0 and text[probe] in " \t":
         probe -= 1
-    return probe >= 0 and text[probe] in "\"'}]"
+    if probe < 0:
+        return False
+    if text[probe] in "}]":
+        return True
+    if text[probe] in "\"'":
+        # The quote must CLOSE a real quoted token: a quote inside a plain scalar
+        # (`{x: foo"bar":#b}`) does not, and the `#` there is plain scalar text —
+        # treating it as a comment dropped the comma and the key that followed (#15936
+        # review).
+        return _quote_closes_token(text[: probe + 1], probe)
+    return False
 
 
 def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int, str, bool]:
@@ -629,7 +735,7 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
             if not char.isspace():
                 previous = char
             continue
-        if char in {'"', "'"} and _FLOW_SCALAR_START.search(line[:index]):
+        if char in {'"', "'"} and _flow_scalar_start(line[:index]):
             # A quote opens a span only where a SCALAR can start, as in
             # `_flow_names_guard_key`: an apostrophe in plain prose (`{note: it's fine}`)
             # otherwise opened one that never closed, the braces after it stopped counting,
@@ -737,11 +843,13 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
             # the raw text, and looking past it made a quoted key after a comment line read
             # as mid-scalar — so `{\n  # generated\n  "confidential": true\n}` stopped
             # being refused (#15929 review).
-            previous = "".join(visible).rstrip()
+            previous_raw = "".join(visible)
             # …and a NODE PROPERTY keeps scalar position: `{&a "confidential": true}`,
             # `{!!str "…"}`, `{? "…"}` all wrap a scalar, and reading only the last
-            # character published all three (#15929 review, P0).
-            starts_scalar = bool(re.search(r"(?:^|[{,\[]|:)\s*(?:(?:[?&!]\S*)\s*)*$", previous))
+            # character published all three (#15929 review, P0). The UNSTRIPPED text keeps
+            # the space after a mapping colon (`{note: "…"}`), which is what makes the
+            # colon a separator rather than part of a plain scalar (#15936 review).
+            starts_scalar = _flow_scalar_start(previous_raw)
             end = _quoted_span_end(text, index) if starts_scalar else -1
             if end < 0:
                 visible.append(char)
@@ -842,7 +950,7 @@ def _flow_top_entries(text: str) -> list[str]:
             elif char == quote:
                 quote = ""
                 last_quote_end = index
-        elif char in "\"'" and _FLOW_SCALAR_START.search(inner[:index]):
+        elif char in "\"'" and _flow_scalar_start(inner[:index]):
             quote = char
         elif char == "#" and (
             index == 0
@@ -1153,8 +1261,14 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
         if not stripped or line.lstrip().startswith("#"):
             continue
         split = _split_mapping_line(line)
-        candidate = split[1] if split is not None else stripped
-        if split is not None and _is_block_scalar(_scalar(candidate)):
+        if split is not None:
+            candidate = split[1]
+        else:
+            # A sequence item (`- |`, `- "text`, `- {…}`) or a standalone block-scalar
+            # header (`notes:` then `  |`) opens its span without a mapping colon.
+            item = re.match(r"^[-?](?:\s+(.*))?$", stripped)
+            candidate = (item.group(1) or "") if item else stripped
+        if _block_scalar_header(candidate):
             block_indent = len(line) - len(line.lstrip())
             continue
         value = re.sub(r"^(?:[!&]\S*\s+)*", "", candidate.strip())
@@ -1233,7 +1347,7 @@ def _anchor_definition(
         if split is None:
             continue
         _, value = split
-        is_block_header = _is_block_scalar(_scalar(value))
+        is_block_header = _block_scalar_header(value)
         match = _ANCHOR_TOKEN.match(value.strip())
         if match and match.group(1) == name:
             rest = (match.group(2) or "").strip()
@@ -1282,6 +1396,8 @@ def _apply_merged_fields(fields: Frontmatter, merged: Frontmatter) -> None:
     if merged.unreadable_flow:
         fields.unreadable_flow = True
     for key in GUARD_KEYS:
+        if key in merged.block_unreadable and key not in fields.explicit:
+            fields.block_unreadable = fields.block_unreadable | {key}
         if key in merged and key not in fields.explicit:
             fields[key] = merged[key]
 
@@ -1310,6 +1426,7 @@ def _cached_frontmatter(
         copy = Frontmatter(cached)
         copy.unreadable_flow = cached.unreadable_flow
         copy.explicit = cached.explicit
+        copy.block_unreadable = cached.block_unreadable
         return copy
     result = frontmatter(
         text,
@@ -1457,7 +1574,10 @@ def _merge_block_groups(lines: Sequence[str]) -> list[list[str]] | None:
     content = [
         ln
         for idx, ln in enumerate(lines)
-        if idx not in masked and ln.strip() and not ln.lstrip().startswith("#")
+        if idx not in masked
+        and ln.strip()
+        and not ln.lstrip().startswith("#")
+        and not _node_property_only(ln)
     ]
     if not content:
         return None
@@ -1540,12 +1660,47 @@ def _merge_value_into(
         return
     block_value = _block_value(block, index)
     if not block_value:
+        # A merge value may be an INDENTLESS block sequence written on the lines below
+        # (`<<:` then `- confidential: true`) — valid YAML this parser cannot drop.
+        sequence = _indentless_sequence(block, index)
+        if sequence is not None:
+            groups = _merge_block_groups(sequence)
+            if groups is None:
+                fields.unreadable_flow = True
+            else:
+                # Earlier sequence entry wins, as in the flow arm: apply in reverse.
+                for group in reversed(groups):
+                    _apply_merged_fields(
+                        fields,
+                        _cached_frontmatter(
+                            "---\n" + "\n".join(group) + "\n---\n",
+                            depth + 1,
+                            memo,
+                            root,
+                            root_cut,
+                            tag_handles,
+                        ),
+                    )
+            return
         # A merge value with CONTENT on this line that no arm above could classify is an
         # UNKNOWN, not an empty merge — silently returning published it (#15936 review).
         if stripped:
             fields.unreadable_flow = True
         return
     fields.unreadable_flow = True
+
+
+def _indentless_sequence(lines: Sequence[str], index: int) -> list[str] | None:
+    """The column-0 block sequence written below `index` (indentless under a merge key)."""
+    sequence: list[str] = []
+    for look in lines[index + 1 :]:
+        stripped = look.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not re.match(r"^-(?:\s|$)", stripped):
+            break
+        sequence.append(look)
+    return sequence or None
 
 
 def frontmatter(
@@ -1639,7 +1794,7 @@ def frontmatter(
     indents = [
         len(raw) - len(raw.lstrip())
         for raw in block
-        if raw.strip() and not raw.lstrip().startswith("#")
+        if raw.strip() and not raw.lstrip().startswith("#") and not _node_property_only(raw)
     ]
     if indents and min(indents) > 0:
         floor = min(indents)
@@ -1762,7 +1917,9 @@ def frontmatter(
             name = _key_name(scalar_key)
         else:
             name = _key_name(key_token)
-        if name == "<<" or _merge_tagged_key(line, tag_handles):
+        # A quoted `"<"` / `"<<"` key is the plain STRING `<<`, NOT the YAML merge key:
+        # match the RAW key token, before `_key_name` strips the quotes (#15936 review).
+        if key_token == "<<" or _merge_tagged_key(line, tag_handles):
             # A YAML merge key merges another mapping into this one; resolve its guard
             # keys from the anchor (or fail closed when the source cannot be reduced).
             _merge_value_into(
@@ -1783,10 +1940,11 @@ def frontmatter(
             fields.unreadable_flow = True
             continue
         scalar = _scalar(value)
+        block_header = _block_scalar_header(value)
         # (An alias at the TOP of the value — `a: &v true` then `confidential: *v` — is
         # caught above: it resolves to a value this parser cannot see, so it takes the same
         # UNKNOWN arm as a flow collection.)
-        if not scalar or _is_block_scalar(scalar):
+        if not scalar or block_header:
             # The value, if any, is on the following INDENTED line(s) — `audience:` then
             # `  private`, or `audience: >` then `  private`. Read it; keep the indicator
             # when the block cannot be reduced, so the unreadable arm still refuses it.
@@ -1800,6 +1958,13 @@ def frontmatter(
                     # the test ran on the parsed scalar (#15929 review).
                     fields.unreadable_flow = True
                     continue
+                if _is_block_scalar(scalar):
+                    fields.block_unreadable = fields.block_unreadable | {name}
+            elif block_header:
+                # An empty block-scalar value cannot be reduced — record it on the key so
+                # the 2c arm refuses it (a quoted `"|2"` is a plain string and does NOT
+                # take this arm) (#15936 review).
+                fields.block_unreadable = fields.block_unreadable | {name}
         fields[name] = scalar
         fields.explicit = fields.explicit | {name}
     if flow and flow_depth > 0:
@@ -1919,7 +2084,7 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
     #     placing: a readable `audience: public` must not outbid it, and the marker above is
     #     the escape. (It used to sit after step 3, which let `confidential: >` + a public
     #     claim publish — measured at #15929 review.)
-    unreadable = sorted(key for key in GUARD_KEYS if _is_block_scalar(fields.get(key, "")))
+    unreadable = sorted(key for key in GUARD_KEYS if key in fields.block_unreadable)
     if unreadable:
         return Finding(
             path=path,

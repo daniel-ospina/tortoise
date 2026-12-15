@@ -959,6 +959,55 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "---\na: &a\n  confidential: true\n'it''s: x': |\n"
             "  fake: &a {tags: [docs]}\n<<: *a\n---\n",
         ),
+        # A quote INSIDE a plain scalar neither opens a quoted span nor makes a `#` after a
+        # colon a comment: both treat the guard key that follows as text (#15936 review).
+        _write(
+            repo,
+            "docs/notes/flow-hash-after-plain-quote.md",
+            '---\n{\nx: foo"bar":#b,\nconfidential: true\n}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-colon-in-plain-quote.md",
+            '---\n{\na: foo:"bar\n, confidential: true\n, b: x"y\n}\n---\n',
+        ),
+        # A scalar span opened on a sequence item or a standalone block-scalar header is
+        # still TEXT: a fake anchor inside it must not shadow the real `&a` (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-seq-block-scalar.md",
+            "---\nx: &a confidential\nbase:\n  - |\n    fake: &a public\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-next-line-scalar.md",
+            "---\nreal: &a\n  confidential: true\nnotes:\n  |\n    fake: &a\n"
+            "      tags: [x]\n<<: *a\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-seq-quoted.md",
+            '---\nx: &a confidential\nbase:\n  - "text\n    fake: &a public"\n*a: true\n---\n',
+        ),
+        # An INDENTLESS merge sequence and a tag-only line before a sequence item are still
+        # the merged mapping (#15936 review).
+        _write(
+            repo,
+            "docs/notes/merge-indentless-sequence.md",
+            "---\n<<:\n- confidential: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-only-sequence.md",
+            "---\nbase: &b\n  !!seq\n  - confidential: true\n<<: *b\n---\n",
+        ),
+        # A standalone node-property line is not a structural line: the indented block below
+        # it is still the document's root mapping (#15936 review).
+        _write(
+            repo,
+            "docs/notes/node-property-line-indented-root.md",
+            "---\n!!map\n  confidential: true\n---\n",
+        ),
         _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
         _write(
             repo,
@@ -1089,6 +1138,20 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/flow-merge-public.md",
             "---\nbase: &b\n  tags: [docs]\n{<<: *b}\n---\n",
+        ),
+        # A QUOTED `"<<"` is the plain string key `<<`, not a merge key, and a quoted
+        # `"|2"` is a plain string, not a block-scalar header (#15936 review).
+        _write(repo, "docs/notes/quoted-merge-key-honest.md", '---\n"<<": hello\n---\n'),
+        _write(
+            repo,
+            "docs/notes/quoted-block-header-string.md",
+            '---\nconfidential: "|2"\n---\n',
+        ),
+        # An indentless merge sequence whose items name no guard key still publishes.
+        _write(
+            repo,
+            "docs/notes/merge-indentless-sequence-honest.md",
+            "---\n<<:\n- tags: [docs]\n---\n",
         ),
     ]
 
