@@ -3974,6 +3974,17 @@ def test_existing_test_files_are_derived_at_read_time(monkeypatch, tmp_path):
                for i in cs.leg_coverage_issues(eff_carve)), \
         cs.leg_coverage_issues(eff_carve)
 
+    # `uri_requiring` is subtracted from every pre-merge leg by select(), so a
+    # dropped surface row must red on the declared view too (otherwise the file
+    # runs in NO leg while --integrity exits 0).
+    (tmp_path / "test_uri.py").write_text("")
+    uri_raw = {**raw, "uri_requiring": ["test_uri.py"]}
+    eff_uri = cs.effective_manifest(uri_raw)
+    assert cs.classify_test_file("test_uri.py", eff_uri) == "core"
+    assert any("uri_requiring test_uri.py is not classified" in i
+               for i in cs.leg_coverage_issues(eff_uri)), \
+        cs.leg_coverage_issues(eff_uri)
+
 
 def test_classify_relative_path_and_basename_backcompat():
     m = load_manifest()

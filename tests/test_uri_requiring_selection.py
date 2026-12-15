@@ -616,7 +616,8 @@ def test_declared_entries_exist_and_are_classified() -> None:
     A dead entry (a file no surface owns) is a no-op that protects nothing: it
     would be subtracted from a selection that never contained it.
     """
-    manifest = _MANIFEST()
+    # Declared manifest: a derived `core` row must not mask a dropped surface.
+    manifest = load_manifest(derive=False)
     for name in sorted(uri_requiring_files(manifest)):
         assert (TESTS / name).is_file(), f"uri_requiring names a missing file: {name}"
         assert classify_test_file(name, manifest) is not None, (

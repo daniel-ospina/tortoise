@@ -8128,7 +8128,8 @@ surfaces:
   # readers stop answering it themselves. ⛔ REGISTERED LATE, and this row is the main-red
   # repair: the file landed on main with NO manifest row, so `ci_selection.py --integrity`
   # went red ('manifest drift') and `python-ci`'s manifest-integrity leg went with it —
-  # an unlisted file is a #1262 red AND runs in no leg (#1349/#2938). ⛔ FIVE legs, not one:
+  # an unlisted file WAS a #1262 red AND ran in no leg (#1349/#2938; under #2876
+  # existence is derived into `core` instead of redding). ⛔ FIVE legs, not one:
   # `manifest-integrity`; the FAST shard `test (c)` (run 44025094904, job 133859918441), where
   # `tests/test_ci_manifest.py::test_integrity_notices_unknown_and_still_fails_red` drives
   # `--integrity` over a copy of the committed manifest and reds `assert 1 == 0` (that job's

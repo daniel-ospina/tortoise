@@ -5954,7 +5954,8 @@ def unlisted_tests(tests_dir: Path, manifest: dict) -> list[str]:
     """Top-level tests/test_*.py absent from every surface in the manifest.
 
     Kept from origin/main's refactor — callers (workflow matrix checks)
-    use the top-level glob; :func:`integrity` uses the recursive rglob form.
+    use the top-level glob; test-file existence is checked by
+    :func:`existing_test_files` / :func:`effective_manifest` at read time.
     """
     lane = on_demand_files(manifest)
     missing = []
@@ -7277,6 +7278,13 @@ def leg_coverage_issues(manifest: dict) -> list[str]:
             continue  # slow carve-out files (test_reaper et al.) are legit
         if not (TESTS_DIR / f).exists():
             issues.append(f"carve-out {f} has no tests/{f} (dead entry)")
+    # A uri_requiring file is subtracted from every pre-merge leg by select();
+    # if its surface row is dropped and derivation homes it into `core`, the
+    # declared-view classified set still exposes it as unclassified (otherwise
+    # it would run in NO leg while --integrity stayed green).
+    for f in sorted(uri_requiring_files(manifest)):
+        if f not in classified:
+            issues.append(f"uri_requiring {f} is not classified in any surface")
     return issues
 
 

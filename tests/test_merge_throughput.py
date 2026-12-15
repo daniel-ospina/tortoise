@@ -1852,6 +1852,7 @@ def test_fast_files_collector_grades_the_declared_manifest(tmp_path, monkeypatch
     manifest_file.write_text("surfaces:\n  core:\n  - test_known.py\n")
     monkeypatch.setattr(mt, "REPO", tmp_path)
     monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(cs, "TESTS_DIR", tests)
     monkeypatch.setitem(_sys.modules, "ci_selection", cs)
     collect = mt.collect_fast_files_unclassified()
     assert collect["fast_files_unclassified"] == ["test_unlisted.py"], collect

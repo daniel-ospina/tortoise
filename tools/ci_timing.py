@@ -3578,9 +3578,9 @@ def integrity_problems(manifest_text: str) -> list[str]:
     wrapped, so a drift touching only unlisted terms is still a review duty at
     the two call sites.
 
-    Repo-scoped: `cs.integrity` walks this repo's `tests/` and the matrix
-    checks read `python-ci.yml`, so this is defined only over this repo's own
-    manifest — the refresh's only production target.
+    Repo-scoped: `effective_manifest` walks this repo's `tests/` (existence is
+    derived at read time) and the matrix checks read `python-ci.yml`, so this is
+    defined only over this repo's own manifest — the refresh's only production target.
     """
     import ci_selection as cs
 
