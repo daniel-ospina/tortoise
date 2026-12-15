@@ -36,6 +36,7 @@ What this file pins, in order of what would break silently:
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import re
@@ -754,8 +755,8 @@ def _install_stage_clock(monkeypatch):
     return clock, timelines
 
 
-@pytest.fixture
-def authenticated_mcp(tmp_path, monkeypatch):
+@contextlib.contextmanager
+def _mounted_authenticated_mcp(tmp_path, monkeypatch):
     """Authenticated HTTP MCP over a disposable tenant and graph."""
     import uuid
     from contextlib import asynccontextmanager
@@ -796,6 +797,33 @@ def authenticated_mcp(tmp_path, monkeypatch):
     finally:
         _restore_db_path(prev_db)
         _restore_tortoise_sdk_init(orig_init)
+
+
+@pytest.fixture
+def authenticated_mcp(tmp_path, monkeypatch):
+    """Authenticated HTTP MCP over a disposable tenant and graph."""
+    with _mounted_authenticated_mcp(tmp_path, monkeypatch) as mounted:
+        yield mounted
+
+
+@contextlib.contextmanager
+def _json_response_mounted_mcp(tmp_path, monkeypatch):
+    """The mounted authenticated app in FastMCP's one-response JSON mode.
+
+    The locked FastMCP 4.2.7 transport factory reads
+    ``fastmcp.settings.json_response`` when ``http_app`` is given no explicit
+    option, so the process setting is selected BEFORE the app is constructed
+    and restored on every exit — normal or error.
+    """
+    import fastmcp
+
+    before = fastmcp.settings.json_response
+    fastmcp.settings.json_response = True
+    try:
+        with _mounted_authenticated_mcp(tmp_path, monkeypatch) as mounted:
+            yield mounted
+    finally:
+        fastmcp.settings.json_response = before
 
 
 def _assert_published_parts(parts):
@@ -1573,3 +1601,232 @@ async def test_mcp_seam_without_transport_parent_keeps_stdio_unmarked(monkeypatc
         "stdio/standalone MCP bound an eligible refusal signal without a "
         "trusted hosted exchange")
 
+
+def test_outer_http_refusal_reaches_waiting_mcp_search(
+        tmp_path, force_embedder_on, monkeypatch):
+    """#16154: a final outer HTTP 504 reaches a waiting authenticated MCP search.
+
+    The app is mounted in FastMCP's one-response JSON mode so the transport
+    has not started a response before dispatching: the outer
+    ``WaitBoundMiddleware`` deadline is then the refusal that reaches the
+    caller. Only the inner tool wait is given extra time, so the OUTER 504
+    fires first while a real authenticated ``tortoise_search_knowledge`` call
+    sits queued behind a held batch. The test requires the eligible question
+    to be observed pending BEFORE the 504, the 504 to carry the wait-bound
+    JSON-RPC body with exactly one counted breach, the live batch and the
+    abandoned handler to complete normally with no cancellation or unobserved
+    exception, and the refused question never to reach the backing. The
+    test-local JSON response setting is restored on both the passing path and
+    a forced error, proved by comparing the FastMCP option before setup and
+    after teardown in this same interpreter.
+    """
+    import fastmcp
+
+    import tortoise.embed_seam as es
+    from tortoise import monitoring
+
+    option_before = fastmcp.settings.json_response
+
+    sentinel = "outer-refusal-sentinel-16154"
+    blocker_text = "outer-refusal-blocker-16154"
+    (tmp_path / "main").mkdir()
+    with _json_response_mounted_mcp(tmp_path / "main", monkeypatch) as (
+            tc, org, key, ha, ms):
+        assert fastmcp.settings.json_response is True
+        assert ha._mcp_auth.ERR_TIMEOUT == -32009
+        monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 2.5)
+
+        # Deadline order only: the middleware passes on_starved/budget_state
+        # and keeps the real bound; only the MCP tool seam gets extra time so
+        # the OUTER refusal is the first final timeout.
+        real_await = ha._mcp_auth.await_under_wait_bound
+
+        async def _extended_inner_wait(task, timeout, *, reference,
+                                       owner=None, on_starved=None,
+                                       budget_state=None):
+            if on_starved is None and budget_state is None:
+                timeout = float(timeout) + 10.0
+            return await real_await(
+                task, timeout, reference=reference, owner=owner,
+                on_starved=on_starved, budget_state=budget_state)
+
+        monkeypatch.setattr(ha._mcp_auth, "await_under_wait_bound",
+                            _extended_inner_wait)
+
+        seen: list = []
+        monkeypatch.setattr(
+            ha, "_track_analytics_event",
+            lambda org_id, ev, props: seen.append((ev, dict(props))))
+
+        late: dict = {"tasks": [], "done": threading.Event()}
+        real_track = ha._track_wait_bound_request
+
+        def _observe_abandoned(task):
+            late["tasks"].append(task)
+
+            def _completed(t):
+                late["cancelled"] = t.cancelled()
+                try:
+                    late["error"] = t.exception()
+                except BaseException as exc:  # pragma: no cover
+                    late["error"] = exc
+                finally:
+                    late["done"].set()
+
+            task.add_done_callback(_completed)
+            real_track(task)
+
+        monkeypatch.setattr(ha, "_track_wait_bound_request",
+                            _observe_abandoned)
+
+        backing = _MCPGateBacking()
+        es.install_backing(backing)
+        blocker_state: dict = {}
+
+        def _run_blocker():
+            try:
+                blocker_state["result"] = es.encode_query(blocker_text)
+            except BaseException as exc:
+                blocker_state["error"] = exc
+
+        blocker = threading.Thread(target=_run_blocker, daemon=True)
+        response: dict = {}
+        request_thread = None
+        baseline = monitoring.wait_bound_breach_counts()["total"]
+        try:
+            blocker.start()
+            assert backing.first_entered.wait(10.0), (
+                "the active encoder call never entered the held backing")
+
+            # Negative control: an invalid key is rejected and never queues.
+            bad = tc.post(
+                "/mcp/",
+                headers={**_MCP_TOOL_HEADERS,
+                         "Authorization": "Bearer tt_invalid_16154"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": "tortoise_search_knowledge",
+                                 "arguments": {
+                                     "query": "bad-key-sentinel-16154",
+                                     "limit": 3}}})
+            assert bad.status_code == 401, bad.text
+            collector = es._collector
+            bad_pending = (collector is not None and any(
+                "bad-key-sentinel-16154" in getattr(t, "text", "")
+                for t in list(collector._queue)))
+            assert not bad_pending, "a rejected key queued model work"
+            assert monitoring.wait_bound_breach_counts()["total"] == baseline
+
+            def _request():
+                try:
+                    response["r"] = tc.post(
+                        "/mcp/",
+                        headers={**_MCP_TOOL_HEADERS,
+                                 "Authorization": f"Bearer {key}"},
+                        json={"jsonrpc": "2.0", "id": 1,
+                              "method": "tools/call",
+                              "params": {
+                                  "name": "tortoise_search_knowledge",
+                                  "arguments": {"query": sentinel,
+                                                "limit": 3}}})
+                except BaseException as exc:
+                    response["error"] = exc
+
+            request_thread = threading.Thread(target=_request, daemon=True)
+            request_thread.start()
+
+            # Positively witness THIS request's eligible input pending in the
+            # collector BEFORE the outer deadline can answer the caller.
+            pending = None
+            for _ in range(4000):
+                collector = es._collector
+                if collector is not None:
+                    pending = [t for t in list(collector._queue)
+                               if sentinel in getattr(t, "text", "")]
+                if pending:
+                    break
+                threading.Event().wait(0.005)
+            assert pending, (
+                "the eligible MCP search never queued a model input")
+            assert request_thread.is_alive() and not response, (
+                "the queued input was only seen after the outer refusal "
+                "already returned")
+
+            request_thread.join(timeout=15.0)
+            assert not request_thread.is_alive()
+            assert "error" not in response, response
+            r = response["r"]
+            assert r.status_code == 504, (
+                f"expected the outer HTTP 504, got {r.status_code}: "
+                f"{r.text[:300]}")
+            body = r.json()
+            assert body["error"]["code"] == ha._mcp_auth.ERR_TIMEOUT, body
+            assert body["error"]["message"] == (
+                ha._mcp_auth._TRANSPORT_WAIT_BOUND_MESSAGE), body
+            assert r.headers.get("retry-after") == str(
+                ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S), r.headers
+            assert sentinel not in r.text
+            assert org["id"] not in r.text
+            assert len(late["tasks"]) == 1, (
+                f"expected one abandoned app task, got {late['tasks']}")
+            assert monitoring.wait_bound_breach_counts()["total"] - baseline == 1
+            assert len(backing.calls) == 1 and not backing.later_call.is_set(), (
+                f"the still-held bundle called the backing: {backing.calls}")
+
+            # Release the live work. The active call must finish normally...
+            backing.release_first.set()
+            blocker.join(timeout=10.0)
+            assert not blocker.is_alive()
+            assert "error" not in blocker_state, blocker_state
+            assert blocker_state.get("result") is not None, blocker_state
+            # ...and the abandoned handler must end normally, not cancelled
+            # and with no unobserved exception.
+            assert late["done"].wait(15.0), (
+                "the abandoned handler never completed after the hold released")
+            assert late.get("cancelled") is False, late
+            assert late.get("error") is None, late
+            _drain_mcp_dispatch(ms)
+
+            # The refused question never entered a model batch.
+            calls = [" ".join(batch) for batch in backing.calls]
+            assert any(blocker_text in text for text in calls), calls
+            assert all(sentinel not in text for text in calls), (
+                f"the refused question reached the model batch: "
+                f"{backing.calls}")
+            assert len(backing.calls) == 1 and not backing.later_call.is_set(), (
+                f"the omitted question reached the backing: {backing.calls}")
+
+            deadline = time.monotonic() + 5.0
+            events = [p for e, p in list(seen)
+                      if e == ha._TRANSPORT_WAIT_BOUND_EVENT]
+            while time.monotonic() < deadline and not events:
+                time.sleep(0.01)
+                events = [p for e, p in list(seen)
+                          if e == ha._TRANSPORT_WAIT_BOUND_EVENT]
+            assert len(events) == 1, events
+            assert events[0].get("method") == "POST", events[0]
+            assert events[0].get("path", "").startswith("/mcp"), events[0]
+            assert set(events[0]) <= ha._ALLOWED_ANALYTICS_PROPS
+            assert sentinel not in json.dumps(events[0])
+            assert org["id"] not in json.dumps(events[0])
+        finally:
+            backing.release_first.set()
+            if request_thread is not None and request_thread.is_alive():
+                request_thread.join(timeout=10.0)
+            if blocker.is_alive():
+                blocker.join(timeout=10.0)
+            es.install_backing(None)
+
+    assert fastmcp.settings.json_response == option_before, (
+        "the test-local JSON response mode leaked past the passing fixture")
+
+    # Same interpreter, forced error: restoration must survive a raise inside
+    # the mounted fixture as well.
+    (tmp_path / "forced").mkdir()
+    with (
+        pytest.raises(RuntimeError, match="forced setup/response error"),
+        _json_response_mounted_mcp(tmp_path / "forced", monkeypatch),
+    ):
+        assert fastmcp.settings.json_response is True
+        raise RuntimeError("forced setup/response error")
+    assert fastmcp.settings.json_response == option_before, (
+        "the test-local JSON response mode leaked past a forced error")
