@@ -136,6 +136,7 @@ def test_operator_evidence_requires_exact_claims_at_the_referenced_endpoints():
     for case, excerpt, detected, absent in [
         (roles, "head of sales", "hit", "miss"),
         (currencies, "500,000 GBP", "miss", "unscored"),
+        (dict(currencies, want="replace"), "500,000 GBP", "unscored", "unscored"),
     ]:
         points = [
             {"id": "p7", "quote": excerpt, "content": case["a"].upper()},
@@ -231,7 +232,7 @@ def test_live_cli_isolates_inputs_and_records_admission_demotions(tmp_path):
         "        'relations': [{'src': 'Pine', 'dst': 'Lea', 'predicate': 'managedBy'}] if text == 'Lea manages Pine.' else [],\n"
         "        'errors': [],\n"
         "        'warnings': [],\n"
-        "        'stats': {'llm': {'cost_usd': 0.03}},\n"
+        "        'stats': {'llm': {'cost_usd': 0.03, 'cost_complete': True}},\n"
         "        'admission': {'demoted': demoted, 'stats': {'demoted': 1}},\n"
         "    }\n"
         "model_adapters.build_extractor_model = fake_build\n"
@@ -252,6 +253,7 @@ def test_live_cli_isolates_inputs_and_records_admission_demotions(tmp_path):
         check=False,
     )
     assert live.returncode == 0, live.stdout + "\n" + live.stderr
+    assert re.search(r"(?m)^metered USD[ \t]+0\.15$", live.stdout), live.stdout
     calls = json.loads(calls_file.read_text())
     expected_inputs = {
         "Lea left.",
@@ -280,7 +282,7 @@ def test_live_cli_isolates_inputs_and_records_admission_demotions(tmp_path):
         check=False,
     )
     assert replay.returncode == 0, replay.stdout + "\n" + replay.stderr
-    assert "USD 0.15" in replay.stdout
+    assert re.search(r"(?m)^metered USD[ \t]+0\.15$", replay.stdout), replay.stdout
     assert "E-1 hit" in replay.stdout and "R-1 hit" in replay.stdout
 
 
@@ -291,7 +293,7 @@ def test_replay_keeps_scores_and_cost_with_an_unreadable_registry(tmp_path):
     out.mkdir()
 
     def save(case_id, text, cost, **result):
-        result["stats"] = {"llm": {"cost_usd": cost}}
+        result["stats"] = {"llm": {"cost_usd": cost, "cost_complete": True}}
         receipt = {"id": case_id, "input": text, "result": result}
         (out / f"{case_id}.json").write_text(json.dumps(receipt))
 
@@ -339,7 +341,7 @@ def test_replay_keeps_scores_and_cost_with_an_unreadable_registry(tmp_path):
             ("R", "2", "1", "1"),
             ("W", "1", "0", "0"),
         ]
-        assert [float(cost) for cost in re.findall(r"\bUSD\s+([\d.]+)", report)] == [0.15]
+        assert re.search(r"(?m)^metered USD[ \t]+0\.15$", report), report
         # Read the missing-predicate counts separately from any availability warning.
         summaries = re.findall(
             r"(?im)^[^\n{]*\b(?:outside|missing|undeclared|gaps?)\b[^\n{]*\s*(\{[^}\n]*\})",
@@ -359,3 +361,282 @@ def test_replay_keeps_scores_and_cost_with_an_unreadable_registry(tmp_path):
     assert status > 0
     assert incomplete
     assert not gaps
+
+
+def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
+    # Permanently unscored labels stay out of the `positive hits` denominator even
+    # when they miss or error, while scorable positives stay in it across all four
+    # sections — and metered USD discloses unpriced (missing/null/invalid cost_usd),
+    # non-dict stats/llm, or partial usage rather than silently summing as $0.
+    script = shutil.copyfile(RUNNER, tmp_path / RUNNER.name)
+    pair = {"from": "Lea", "to": "Pine"}
+    fixtures = {
+        "01-entities.json": [
+            {"id": "E-1", "text": "Lea left.", "target": "Lea", "want": "person"},
+            {"id": "E-2", "text": "The budget is committed.", "target": "the budget", "want": "budgetCommitment"},
+            {"id": "E-3", "text": "The amount is large.", "target": "the amount", "want": "budgetCommitment"},
+            {"id": "E-4", "text": "The reserve is held.", "target": "the reserve", "want": "budgetCommitment"},
+            {"id": "E-5", "text": "The balance is small.", "target": "the balance", "want": "budgetCommitment"},
+            {"id": "E-6", "text": "The fee is flat.", "target": "the fee", "want": "budgetCommitment"},
+        ],
+        "02-relations.json": [
+            dict(pair, id="R-1", text="Lea manages Pine.", want="managedBy", dir="reversed"),
+            dict(pair, id="R-2", text="Lea and Pine are listed.", want="none", dir="na"),
+            dict(pair, id="R-3", text="Lea and Pine met.", want="none", dir="na"),
+            dict(pair, id="R-4", text="Lea and Pine talked.", want="none", dir="na"),
+            dict(pair, id="R-5", text="Lea and Pine spoke.", want="none", dir="na"),
+        ],
+        "03-constraints.json": [
+            {"id": "C-1", "a": "Pine is open.", "b": "Pine is shut.", "want": "replace"},
+            {"id": "C-2", "a": "Pine is open.", "b": "Pine is shut.", "want": "conflict"},
+            {"id": "C-3", "a": "Pine is open.", "b": "Pine is shut.", "want": "nothing"},
+            {"id": "C-4", "a": "Pine is open.", "b": "Pine is shut.", "want": "nothing"},
+            {"id": "C-5", "a": "Pine is open.", "b": "Pine is shut.", "want": "nothing"},
+            {"id": "C-6", "a": "Pine is open.", "b": "Pine is shut.", "want": "nothing"},
+        ],
+        "04-weakening.json": [
+            {
+                "id": "W-1",
+                "premise": "It is late.",
+                "conclusion": "We should leave.",
+                "attacker": "It is warm.",
+                "want": "none",
+            },
+            {
+                "id": "W-2",
+                "premise": "It is late.",
+                "conclusion": "We should leave.",
+                "attacker": "It is warm.",
+                "want": "replace",
+            },
+            {
+                "id": "W-3",
+                "premise": "It is late.",
+                "conclusion": "We should leave.",
+                "attacker": "It is warm.",
+                "want": "undercut",
+            },
+        ],
+    }
+    for filename, items in fixtures.items():
+        (tmp_path / filename).write_text(json.dumps({"items": items}))
+
+    out = tmp_path / "saved"
+    out.mkdir()
+
+    def save(case_id, text, result):
+        receipt = {"id": case_id, "input": text, "result": result}
+        (out / f"{case_id}.json").write_text(json.dumps(receipt))
+
+    # E-1: scorable positive that errors with no usage metadata (1/13 incomplete).
+    save("E-1", "Lea left.", {"errors": ["provider error"]})
+    # E-2: undeclared entity label with omitted `cost_complete` — complete & priced (+$0.01).
+    save(
+        "E-2",
+        "The budget is committed.",
+        {
+            "payload": {"entities": [{"name": "the budget", "kind": "core:agreement"}]},
+            "stats": {"llm": {"cost_usd": 0.01}},
+        },
+    )
+    # E-3: undeclared entity label that errors WITH complete usage (+$0.01).
+    save(
+        "E-3",
+        "The amount is large.",
+        {
+            "errors": ["provider error"],
+            "stats": {"llm": {"cost_usd": 0.01, "cost_complete": True}},
+        },
+    )
+    # E-4: non-numeric string `cost_usd` — ignored without TypeError (2/13 incomplete).
+    save(
+        "E-4",
+        "The reserve is held.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": "0.03", "cost_complete": True}}},
+    )
+    # E-5: negative `cost_usd` — does not reduce total_usd (3/13 incomplete).
+    save(
+        "E-5",
+        "The balance is small.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": -0.05, "cost_complete": True}}},
+    )
+    # E-6: errorless non-dict `payload` with complete $0.0 usage — error Verdict, complete.
+    save(
+        "E-6",
+        "The fee is flat.",
+        {"payload": None, "stats": {"llm": {"cost_usd": 0.0, "cost_complete": True}}},
+    )
+    # R-1: priced but partial usage (4/13 incomplete, +$0.02).
+    save(
+        "R-1",
+        "Lea manages Pine.",
+        {
+            "payload": {},
+            "relations": [{"src": "Pine", "dst": "Lea", "predicate": "managedBy"}],
+            "stats": {"llm": {"cost_usd": 0.02, "cost_complete": False}},
+        },
+    )
+    # R-2: NaN `cost_usd` — does not poison total_usd (5/13 incomplete).
+    save(
+        "R-2",
+        "Lea and Pine are listed.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": float("nan"), "cost_complete": True}}},
+    )
+    # R-3: non-dict `stats.llm` — handled without AttributeError (6/13 incomplete).
+    save(
+        "R-3",
+        "Lea and Pine met.",
+        {"payload": {}, "stats": {"llm": "unavailable"}},
+    )
+    # R-4: truthy non-dict `stats` — handled without AttributeError (7/13 incomplete).
+    save(
+        "R-4",
+        "Lea and Pine talked.",
+        {"payload": {}, "stats": "unavailable"},
+    )
+    # R-5: non-dict `result` — graded as error and counted incomplete (8/13 incomplete).
+    save("R-5", "Lea and Pine spoke.", None)
+    # C-1: `replace` that errors WITH complete usage (+$0.01).
+    save(
+        "C-1",
+        "Pine is open.\nPine is shut.",
+        {
+            "errors": ["provider error"],
+            "stats": {"llm": {"cost_usd": 0.01, "cost_complete": True}},
+        },
+    )
+    # C-2: scorable, explicit `cost_usd: None` without `cost_complete` (9/13 incomplete).
+    save(
+        "C-2",
+        "Pine is open.\nPine is shut.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": None}}},
+    )
+    # C-3: `nothing` label forced to `miss` (unmasked!) with empty `stats.llm` (10/13 incomplete).
+    save(
+        "C-3",
+        "Pine is open.\nPine is shut.",
+        {
+            "payload": {
+                "points": [
+                    {"id": "p1", "quote": "Pine is open."},
+                    {"id": "p2", "quote": "Pine is shut."},
+                ],
+                "operators": [{"op_type": "NAND", "src": "p1", "dst": "p2"}],
+            },
+            "stats": {"llm": {}},
+        },
+    )
+    # C-4: bool `cost_usd` — does not add $1.00 to total_usd (11/13 incomplete).
+    save(
+        "C-4",
+        "Pine is open.\nPine is shut.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": True, "cost_complete": True}}},
+    )
+    # C-5: huge int `cost_usd` — rejected without OverflowError (12/13 incomplete).
+    save(
+        "C-5",
+        "Pine is open.\nPine is shut.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": 10**400, "cost_complete": True}}},
+    )
+    # C-6: positive infinity `cost_usd` — rejected cleanly (13/13 incomplete).
+    save(
+        "C-6",
+        "Pine is open.\nPine is shut.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": float("inf"), "cost_complete": True}}},
+    )
+    # W-1: `none` label with complete integer `0` usage — NOT flagged incomplete.
+    save(
+        "W-1",
+        "It is late.\nWe should leave.\nIt is warm.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": 0, "cost_complete": True}}},
+    )
+    # W-2: `replace` on weakening with error + $0.0 complete usage (unmasked!).
+    save(
+        "W-2",
+        "It is late.\nWe should leave.\nIt is warm.",
+        {
+            "errors": ["provider error"],
+            "stats": {"llm": {"cost_usd": 0.0, "cost_complete": True}},
+        },
+    )
+    # W-3: scorable positive weakening (`undercut`) hit with complete usage (+$0.01).
+    save(
+        "W-3",
+        "It is late.\nWe should leave.\nIt is warm.",
+        {
+            "payload": {
+                "points": [
+                    {"id": "p1", "quote": "It is late."},
+                    {"id": "p2", "quote": "We should leave."},
+                    {"id": "p3", "quote": "It is warm."},
+                ],
+                "operators": [
+                    {
+                        "op_type": "MITIGATES",
+                        "src": "p3",
+                        "dst": "p2",
+                        "target": {"op_type": "IMPL", "src": "p1", "dst": "p2"},
+                    }
+                ],
+            },
+            "stats": {"llm": {"cost_usd": 0.01, "cost_complete": True}},
+        },
+    )
+
+    invoke = (
+        "import json, runpy, sys\n"
+        "from tortoise import pack_registry\n"
+        "names = json.load(sys.stdin)\n"
+        "predicates = None if names is None else frozenset(names)\n"
+        "pack_registry.declared_relation_predicates = lambda: predicates\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", invoke, str(script), "--out", str(out), "--replay"],
+        cwd=RUNNER.parents[2],
+        input=json.dumps(["managedBy"]),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    report = result.stdout + "\n" + result.stderr
+    assert result.returncode > 0, report  # errored cases still force nonzero exit
+    # Every case appears with its verdict, including errored/missed unscored labels.
+    assert sorted(re.findall(r"(?m)^([ECRW]-\S+)\s+(\w+)", report)) == [
+        ("C-1", "error"),
+        ("C-2", "miss"),
+        ("C-3", "miss"),
+        ("C-4", "unscored"),
+        ("C-5", "unscored"),
+        ("C-6", "unscored"),
+        ("E-1", "error"),
+        ("E-2", "unscored"),
+        ("E-3", "error"),
+        ("E-4", "unscored"),
+        ("E-5", "unscored"),
+        ("E-6", "error"),
+        ("R-1", "hit"),
+        ("R-2", "hit"),
+        ("R-3", "hit"),
+        ("R-4", "hit"),
+        ("R-5", "error"),
+        ("W-1", "unscored"),
+        ("W-2", "error"),
+        ("W-3", "hit"),
+    ], report
+    # Denominator keeps scorable positives (including E-1, W-3) and drops undeclared/none/nothing/replace.
+    totals = re.findall(r"(?m)^([ECRW])\s+(\d+)\b.*?(\d+)\s*/\s*(\d+)\b", report)
+    assert sorted(totals) == [
+        ("C", "6", "0", "1"),
+        ("E", "6", "0", "1"),
+        ("R", "5", "1", "1"),
+        ("W", "3", "1", "1"),
+    ], report
+    # Total sums valid finite numbers ($0.06) and co-locates the 13/20 incomplete notice on that line.
+    assert [float(cost) for cost in re.findall(r"\bUSD[ \t]+([\d.]+)", report)] == [0.06], report
+    assert re.search(
+        r"(?im)^metered USD[ \t]+0\.06\b[^\n]*\b(?:incomplete|unpriced|partial)\b[^\n]*\b13/20\b",
+        report,
+    ), report

@@ -8247,6 +8247,48 @@ def _inject_kind_concept_columns(
             col_values[flag] = _SqlExpr("TRUE")
 
 
+def _bind_derived_columns(
+    node: Node,
+    col_values: dict[str, Any],
+    derived: Mapping[str, Any] | None,
+    columns: Mapping[str, frozenset[str]],
+) -> None:
+    """Bind the RECORD's own derived column values onto a node's column map.
+
+    #13220 — the values the RECORD computes that the JOURNAL does not carry
+    (`object`/`subject` fingerprints, an event's composed vector, a SOURCE
+    row's text vector, and since #15975 a `PointRevised` content edit's point
+    vector). Bound AFTER `_split_properties` and not merged into `props`, so one
+    name cannot behave differently depending on who supplied it in the same
+    dict — the rule nobody could read.
+
+    ⛔ NOT ONLY `DERIVED_COLUMNS` ANY MORE. `event`/`document`/`source` are
+    served from the record (`record_vector.LABEL_SERVED`) and their payloads DO
+    carry `embedding` (a caller's passthrough, e.g. `_SOURCE_EXTRA_PROPS`), so on
+    those three the payload may write the column through the ordinary split.
+    What is enforced here is "the record's derivation is the LAST writer WHERE IT
+    WRITES", not "the payload may not write it" (which is what the original
+    comment said, and it was false for three of the five labels) and not "a
+    carried value is always overwritten": `event`, `source` and `PointRevised`
+    derive NOTHING when the record carries a vector, so there the payload's own
+    value is the one that stands (see the `source` paragraph on
+    `DERIVED_COLUMNS`). `DERIVED_COLUMNS` still names the labels where a
+    payload value is REFUSED (`object`/`subject`).
+
+    ONE helper on BOTH the `NodeSnapshot` and the `NodePatch` arms — a second
+    copy of this rule is how the patch arm came to drop the derived column
+    altogether (#15975).
+    """
+    for column, value in (derived or {}).items():
+        if column in GENERATED_COLUMNS or column in _BOOKKEEPING_COLUMNS:
+            # Postgres computes it / the payload may not write it: the same two
+            # arms the split applies, restated here so a derived name cannot
+            # reach a column the schema refuses.
+            continue
+        if column in columns.get(node.table, frozenset()):
+            col_values[column] = value
+
+
 def _declared_mutations(
     record: Mapping[str, Any],
     *,
@@ -8427,36 +8469,7 @@ def _declared_mutations(
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
         _inject_kind_concept_columns(node.table, col_values, columns, record)
-        if derived:
-            # #13220 — the values the RECORD computes that the JOURNAL does not
-            # carry (`object`/`subject` fingerprints, an event's composed vector,
-            # a SOURCE row's text vector — a document's `_searchText` and a
-            # plain `:Source`'s `_searchText`, `#13412`/`#13418`). Bound
-            # AFTER the split and not merged into `props`, so one name cannot
-            # behave differently depending on who supplied it in the same dict —
-            # the rule nobody could read.
-            #
-            # ⛔ NOT ONLY `DERIVED_COLUMNS` ANY MORE. `event`/`document`/`source`
-            # are served from the record (`record_vector.LABEL_SERVED`) and their
-            # payloads DO carry `embedding` (a caller's passthrough, e.g.
-            # `_SOURCE_EXTRA_PROPS`), so on those three the payload may write the
-            # column through the ordinary split. What is enforced here is "the
-            # record's derivation is the LAST writer WHERE IT WRITES", not "the
-            # payload may not write it" (which is what this comment said, and it
-            # was false for three of the five labels) and not "a carried value is
-            # always overwritten": `event` and `source` derive NOTHING when the
-            # record carries a vector, so there the payload's own value is the one
-            # that stands (see the `source` paragraph on `DERIVED_COLUMNS`).
-            # `DERIVED_COLUMNS` still names the two labels where a payload value is
-            # REFUSED (`object`/`subject`).
-            for column, value in derived.items():
-                if column in GENERATED_COLUMNS or column in _BOOKKEEPING_COLUMNS:
-                    # Postgres computes it / the payload may not write it: the
-                    # same two arms the split applies, restated here so a derived
-                    # name cannot reach a column the schema refuses.
-                    continue
-                if column in columns.get(node.table, frozenset()):
-                    col_values[column] = value
+        _bind_derived_columns(node, col_values, derived, columns)
         if node.key_column not in col_values or col_values[node.key_column] is None:
             col_values[node.key_column] = key
         # ⛔ `event_id` IS A MIRROR OF THE EVENT'S CANONICAL KEY, AND THE SCHEMA
@@ -8689,10 +8702,11 @@ def _declared_mutations(
                                             # property, so the column must
                                             # clear too (#11783, measured). ⛔ `OperatorAnnotated` ALSO rides this branch but folds annotator dims only — on it the column clears while the node keeps its value (round 27 P3).
                                             patch=True)
-        stmts = [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
+        _bind_derived_columns(node, col_values, derived, columns)
         if record_type == "PointRevised":
             _inject_kind_concept_columns(node.table, col_values, columns, record)
-            stmts = [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
+        stmts = [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
+        if record_type == "PointRevised":
             stmts.extend(_kind_concept_relation_statements(
                 org_id, graph_id, node.table, node.label,
                 col_values=col_values,

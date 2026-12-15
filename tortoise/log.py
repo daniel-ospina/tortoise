@@ -887,6 +887,15 @@ def _read_exactly(f, want: int) -> bytes:
 #: Suffix of the position cache beside a journal (`events.jsonl.position`).
 POSITION_SUFFIX = ".position"
 
+#: Sidecar marking that one or more journaled writes were skipped from the
+#: derived FalkorDB cache due to a CacheFoldDenial (#16385). Survives
+#: process restarts so under-cap writes keep consulting the JSONL truth
+#: store until replay catches the cache up and clears this marker.
+CACHE_SKIPPED_SUFFIX = ".cache-skipped"
+
+#: In-process fallback if the sidecar path cannot be written (e.g. RO mount).
+_CACHE_SKIPPED_FALLBACK: set[str] = set()
+
 #: What the position's optional work is allowed to raise. Named once, because
 #: every one of these sites has the same job: report an unproven position, never
 #: fail the append. ``OSError`` covers the syscalls; ``MemoryError`` covers the
@@ -926,6 +935,10 @@ _UNPROVEN_SEAL_REPORTED: set[str] = set()
 
 def _position_cache_path(path: Path) -> Path:
     return path.with_name(path.name + POSITION_SUFFIX)
+
+
+def _cache_skipped_path(path: Path) -> Path:
+    return path.with_name(path.name + CACHE_SKIPPED_SUFFIX)
 
 
 def _position_cache_dead(key: str) -> bool:
@@ -2428,6 +2441,49 @@ class EventLog:
         count = payload.get("records")
         return (isinstance(count, int) and not isinstance(count, bool)
                 and count > 0)
+
+    def mark_cache_skipped(self) -> None:
+        """Record that a journaled write was skipped from FalkorDB (#16385)."""
+        target = _cache_skipped_path(Path(self.path))
+        try:
+            target.write_text("1\n", encoding="utf-8")
+        except OSError as exc:
+            logging.getLogger(__name__).warning(
+                "EventLog %s: could not write cache-skipped sidecar (%s); "
+                "using process-local fallback",
+                self.path, exc,
+            )
+            _CACHE_SKIPPED_FALLBACK.add(os.path.realpath(str(self.path)))
+
+    def has_cache_skipped(self) -> bool:
+        """Return True iff the journal may hold writes skipped from FalkorDB (#16385)."""
+        target = _cache_skipped_path(Path(self.path))
+        try:
+            if target.exists():
+                return True
+        except OSError:
+            return True
+        return os.path.realpath(str(self.path)) in _CACHE_SKIPPED_FALLBACK
+
+    def clear_cache_skipped(self) -> None:
+        """Clear the cache-skipped marker after replay catches the cache up (#16385)."""
+        _CACHE_SKIPPED_FALLBACK.discard(os.path.realpath(str(self.path)))
+        with contextlib.suppress(OSError):
+            _cache_skipped_path(Path(self.path)).unlink(missing_ok=True)
+
+    @classmethod
+    def clear_cache_skipped_dir(cls, log_dir: str | Path) -> None:
+        """Best-effort clear of cache-skipped sidecars in *log_dir* (#16385)."""
+        with contextlib.suppress(OSError):
+            root = Path(log_dir)
+            if not root.is_dir():
+                return
+            for entry in root.glob("*.jsonl"):
+                cls(entry).clear_cache_skipped()
+            for sidecar in root.glob(f"*{CACHE_SKIPPED_SUFFIX}"):
+                base_name = sidecar.name[:-len(CACHE_SKIPPED_SUFFIX)]
+                if base_name:
+                    cls(sidecar.with_name(base_name)).clear_cache_skipped()
 
     def read_all(self, *, salvage: bool = False) -> list[dict]:
         """Read all events in the log.
