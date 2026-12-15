@@ -767,6 +767,128 @@ def _declared_orientation(predicate: str, src_kind: str | None,
     return None
 
 
+def _containment_kind_eq(left: object, right: object) -> bool:
+    """One kind spelling, tolerating ONLY a bare vs namespaced spelling.
+
+    ``product`` matches ``product-strategy:product``; ``core:Product`` does NOT
+    (two different namespaces are different kinds even when the local name
+    collides — matching it re-predicated a real ``core:Product`` capture).
+    """
+    a = str(left or "").strip().casefold()
+    b = str(right or "").strip().casefold()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if ":" in a and ":" in b:
+        return False
+    return a.rpartition(":")[2] == b.rpartition(":")[2]
+
+
+def _containment_orientation(
+    predicate: str, src_kind: str | None, dst_kind: str | None,
+) -> tuple[dict | None, str] | None:
+    """Declaration-driven orientation for a CONTAINMENT statement.
+
+    The same rule #14304 applies to ``ownedBy``, extended to the containment
+    family (``contains`` / ``hasPart`` / ``partOf`` / ...): the packs declare
+    which KIND is the container and which is the part for a pair
+    (:func:`connection_dispatch.containment_declarations`, the ONE table the
+    stage-3 dispatch also reads). A stated containment whose kinds are the
+    REVERSE of the declaration is redirecting the pair *and* re-predicating it
+    to the declared containment spelling; a statement already in the declared
+    direction keeps its order (or is re-predicated by the hierarchy arm).
+
+    Returns ``(orientation_payload_or_None, effective_predicate)`` when a
+    declaration reaches the pair, ``None`` when it does not (a non-containment
+    predicate, an unreadable declaration set, or kinds no pack constrains).
+    The orientation payload is present only when the ENDS move — a
+    predicate-only rewrite is the same re-predication the hierarchy arm already
+    performs, and does not inflate ``reoriented``.
+
+    Measured (#14910, 2026-12-14): the extractor wrote ``Quickstart --hasPart-->
+    Harbor`` beside the dispatch's ``Harbor --contains--> Quickstart`` for the
+    same product/feature pair; the declaration puts the product first, so both
+    were one edge and the reversed one survived only because no containment
+    orientation leg existed.
+    """
+    try:
+        from .connection_dispatch import (
+            CONTAINER_FIRST,
+            CONTAINMENT_DIRECTION,
+            containment_declarations,
+        )
+        from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+    direction = CONTAINMENT_DIRECTION.get(predicate)
+    if direction is None:
+        return None
+    if not (isinstance(src_kind, str) and src_kind.strip()
+            and isinstance(dst_kind, str) and dst_kind.strip()):
+        return None
+    try:
+        declarations = containment_declarations()
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+    if not declarations:
+        return None
+    # What the STATED spelling claims: container end and part end.
+    if direction == CONTAINER_FIRST:
+        claimed_container_kind, claimed_part_kind = src_kind, dst_kind
+        claimed_container_is_src = True
+    else:
+        claimed_container_kind, claimed_part_kind = dst_kind, src_kind
+        claimed_container_is_src = False
+    match = None
+    reversed_vs_decl = False
+    for decl in declarations:
+        if (_containment_kind_eq(claimed_container_kind, decl.container_kind)
+                and _containment_kind_eq(claimed_part_kind, decl.part_kind)):
+            match, reversed_vs_decl = decl, False
+            break
+        if (_containment_kind_eq(claimed_container_kind, decl.part_kind)
+                and _containment_kind_eq(claimed_part_kind, decl.container_kind)):
+            match, reversed_vs_decl = decl, True
+            break
+    if match is None:
+        return None
+    # Which ORIGINAL end is the declared container?
+    if reversed_vs_decl:
+        declared_container_is_src = not claimed_container_is_src
+    else:
+        declared_container_is_src = claimed_container_is_src
+    decl_direction = CONTAINMENT_DIRECTION.get(match.predicate, CONTAINER_FIRST)
+    # The declared predicate's own written order fixes which end is written first.
+    if decl_direction == CONTAINER_FIRST:
+        want_src_is_container = True
+    else:
+        want_src_is_container = False
+    swap = want_src_is_container != declared_container_is_src
+    if not swap and predicate == match.predicate:
+        return None
+    payload = None
+    if swap:
+        payload = {
+            "outcome": ORIENTATION_REVERSED,
+            "predicate": match.predicate,
+            "stated": {"from": src_kind, "to": dst_kind},
+            "written": {"from": dst_kind, "to": src_kind},
+            "rule": RULE_ORIENTATION,
+            "evidence": ("declared-containment"
+                         if not reversed_vs_decl
+                         else "declared-containment-reversed"),
+            "declaredFor": [{"fromKind": match.container_kind,
+                             "toKind": match.part_kind}],
+            "message": (
+                f"containment '{predicate}' ({src_kind} -> {dst_kind}) is "
+                f"re-oriented to the declared containment "
+                f"'{match.predicate}' ({match.container_kind} contains "
+                f"{match.part_kind}) (#14910)"),
+        }
+    return payload, match.predicate
+
+
 def _fold_onto(
     edges: list[RelationEdge], kept_at: int, stated_predicate: str,
     *, stated_qualifier: str | None = None,
@@ -1095,6 +1217,7 @@ def plan_relation_edges(
         predicate = str(rel.get("predicate") or "").strip()
         if not src or not dst or not predicate:
             continue
+        stated_predicate = predicate
         semantics = rel.get("semantics")
         semantics = semantics if isinstance(semantics, str) else None
         reason = _endpoint_reason(entity_index, src) \
@@ -1181,6 +1304,13 @@ def plan_relation_edges(
         if orientation is not None:
             src_id, dst_id = dst_id, src_id
             src_kind, dst_kind = dst_kind, src_kind
+        elif declared_pairs is not None:
+            containment = _containment_orientation(predicate, src_kind, dst_kind)
+            if containment is not None:
+                orientation, predicate = containment
+                if orientation is not None:
+                    src_id, dst_id = dst_id, src_id
+                    src_kind, dst_kind = dst_kind, src_kind
 
         # ── 1. a DECLARED hierarchy over the stated pair wins ──────────────
         planned = plan_hierarchy_edges(
@@ -1218,7 +1348,7 @@ def plan_relation_edges(
                     # same edge. A different verb is a second meaning folded
                     # onto it and is NAMED; a literal repeat is the same
                     # statement and is deduped silently.
-                    _fold_onto(edges, kept_at, predicate, stated_qualifier=qualifier)
+                    _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
                     landed = True
                     continue
                 routed = _routed_away_reason(edge.predicate)
@@ -1230,7 +1360,7 @@ def plan_relation_edges(
                 edges.append(RelationEdge(
                     src_id=src_id, dst_id=dst_id, predicate=edge.predicate,
                     write_path=RELATION_STRUCTURAL, declared_by=edge.pack,
-                    stated_predicate=predicate,
+                    stated_predicate=stated_predicate,
                     src_name=src, dst_name=dst, orientation=orientation,
                     qualifier=qualifier))
                 landed = True
@@ -1295,7 +1425,7 @@ def plan_relation_edges(
             key = (predicate, src_id, dst_id)
             kept_at = structural_at.get(key)
             if kept_at is not None:
-                _fold_onto(edges, kept_at, predicate, stated_qualifier=qualifier)
+                _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
                 continue
             routed = _routed_away_reason(predicate)
             if routed:
@@ -1307,7 +1437,7 @@ def plan_relation_edges(
             edges.append(RelationEdge(
                 src_id=src_id, dst_id=dst_id, predicate=predicate,
                 write_path=RELATION_STRUCTURAL, declared_by=None,
-                stated_predicate=predicate,
+                stated_predicate=stated_predicate,
                 src_name=src, dst_name=dst, orientation=orientation,
                 qualifier=qualifier))
             continue
@@ -1331,13 +1461,13 @@ def plan_relation_edges(
             key = (mechanism, src_id, dst_id)
             kept_at = direct_at.get(key)
             if kept_at is not None:
-                _fold_onto(edges, kept_at, predicate, stated_qualifier=qualifier)
+                _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
                 continue
             direct_at[key] = len(edges)
             edges.append(RelationEdge(
                 src_id=src_id, dst_id=dst_id, predicate=mechanism,
                 write_path=RELATION_DIRECT, declared_by=None,
-                stated_predicate=predicate, mechanism=mechanism,
+                stated_predicate=stated_predicate, mechanism=mechanism,
                 label=label, src_name=src, dst_name=dst,
                 orientation=orientation, qualifier=qualifier,
                 # The meaning's RULED direction, not the writer's IMPL default
