@@ -61,8 +61,10 @@ tenant transport, over the same seed the capstone suite uses, and
 `mcp-selection/` reads the same `TOOL_REGISTRY` descriptions but asks a different
 question: not "does each door answer" but "does an agent CHOOSE it" — with ~30
 foreign tools loaded, since that is the condition a real user's agent is in.
-`business-mapping/` remains the prototype one (`evals/business-mapping/run_constraints.py`
-imports nothing from `tortoise/`).
+`business-mapping/` now exercises the shipped document extractor alongside its prototype
+(`evals/business-mapping/run_extractor.py` runs `extract_session_v2(..., extract_mode="document")`
+against the 98-item suite; `evals/business-mapping/run_constraints.py` remains the standalone
+prototype leg).
 
 ## Running
 
@@ -73,6 +75,7 @@ python3 evals/claim-relations/run.py --mechanism llm # the chat model, decider s
 python3 evals/claim-relations/run.py --mechanism llm-escalate  # …escalate slot (1 call)
 python3 evals/claim-relations/run.py --all           # the five-mechanism table (#15629)
 python3 evals/business-mapping/run_constraints.py    # needs ~/.pi/agent/jev-config.json
+PYTHONPATH=. python3 evals/business-mapping/run_extractor.py --out <dir>  # shipped document extractor
 python3 evals/mcp-selection/run.py                   # deterministic ranker, no model, no cost
 python3 evals/mcp-selection/run.py --transport pi     # the graded selection number
 python3 evals/injection-ax/l2_routing.py --check --transport scripted  # deterministic L2 routing proxy, no cost

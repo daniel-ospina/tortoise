@@ -118,8 +118,13 @@ from existing graph context. It makes no claim about persistence or search. The 
 keeps all cases in the totals, separates explicit errors and lists expected predicates
 missing from the current registry. An empty registry means every expected predicate is
 missing. If the registry is unreadable, the runner marks that comparison incomplete and
-still reports scores and metered cost. Execution errors and incomplete comparisons cause
-a nonzero exit. A miss alone is a measurement. Replay shows each result without changing
+still reports scores and metered cost. `positive hits` counts only scorable positive
+labels — undeclared entity labels, value labels and `replace` are permanently unscored
+and excluded from the denominator, while an errored scorable positive stays in it.
+`metered USD` discloses when any case is unpriced, partial (`cost_complete: false`), or
+errored without usage metadata, so the printed total is then a floor rather than a full
+bill. Execution errors and incomplete comparisons cause a nonzero exit. A miss alone is
+a measurement. Replay shows each result without changing
 the saved files.
 
 - Entity matches require the named span and its primary kind. Name matching folds case,

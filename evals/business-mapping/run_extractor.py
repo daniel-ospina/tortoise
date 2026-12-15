@@ -112,6 +112,18 @@ def _grade(case, result):
     return ("hit" if want in observed else "miss"), sorted(observed)
 
 
+def _is_scorable_positive(row):
+    """True when a positive label is graded, not permanently unscored."""
+    want = row["want"]
+    if want in {"none", "nothing"}:
+        return False
+    if row["id"].startswith("E-"):
+        return want in KINDS
+    if row["id"].startswith("C-"):
+        return want != "replace"
+    return True
+
+
 def evaluate(case, extract):
     """Use only the source words for extraction. Retain evidence for offline grading."""
     fields = (
@@ -196,7 +208,7 @@ def main():
         rows = list(pool.map(run, cases))
     for prefix in ("E", "R", "C", "W"):
         group = [r for r in rows if r["id"].startswith(prefix + "-")]
-        positive = [r for r in group if r["want"] not in {"none", "nothing"}]
+        positive = [r for r in group if _is_scorable_positive(r)]
         print(
             prefix,
             len(group),
@@ -222,7 +234,21 @@ def main():
         for row in rows:
             print(row["id"], row["verdict"], row["want"], row["observed"])
     usage = [((r["result"].get("stats") or {}).get("llm") or {}) for r in rows]
-    print("metered USD", round(sum(u.get("cost_usd") or 0 for u in usage), 6))
+    total_usd = round(sum(u.get("cost_usd") or 0 for u in usage), 6)
+    incomplete_cost = sum(
+        u.get("cost_complete") is False
+        or ("cost_usd" in u and u["cost_usd"] is None)
+        or (not u and r["verdict"] == "error")
+        for r, u in zip(rows, usage, strict=True)
+    )
+    if incomplete_cost:
+        print(
+            "metered USD",
+            total_usd,
+            f"(incomplete: {incomplete_cost}/{len(rows)} cases unpriced or partial)",
+        )
+    else:
+        print("metered USD", total_usd)
     return int(allowed is None or any(r["verdict"] == "error" for r in rows))
 
 

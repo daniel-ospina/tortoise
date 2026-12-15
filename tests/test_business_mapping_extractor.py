@@ -340,6 +340,7 @@ def test_replay_keeps_scores_and_cost_with_an_unreadable_registry(tmp_path):
             ("W", "1", "0", "0"),
         ]
         assert [float(cost) for cost in re.findall(r"\bUSD\s+([\d.]+)", report)] == [0.15]
+        assert "unpriced or partial" not in report
         # Read the missing-predicate counts separately from any availability warning.
         summaries = re.findall(
             r"(?im)^[^\n{]*\b(?:outside|missing|undeclared|gaps?)\b[^\n{]*\s*(\{[^}\n]*\})",
@@ -359,3 +360,121 @@ def test_replay_keeps_scores_and_cost_with_an_unreadable_registry(tmp_path):
     assert status > 0
     assert incomplete
     assert not gaps
+
+
+def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
+    # Permanently unscored labels stay out of the `positive hits` denominator even
+    # when they error, while an errored scorable positive stays in it — and the
+    # metered USD line discloses partial/unpriced/errored-missing usage instead of
+    # silently summing those rows as $0.
+    script = shutil.copyfile(RUNNER, tmp_path / RUNNER.name)
+    pair = {"from": "Lea", "to": "Pine"}
+    fixtures = {
+        "01-entities.json": [
+            {"id": "E-1", "text": "Lea left.", "target": "Lea", "want": "person"},
+            {"id": "E-2", "text": "The budget is committed.", "target": "the budget", "want": "budgetCommitment"},
+            {"id": "E-3", "text": "The amount is large.", "target": "the amount", "want": "budgetCommitment"},
+        ],
+        "02-relations.json": [
+            dict(pair, id="R-1", text="Lea manages Pine.", want="managedBy", dir="reversed"),
+        ],
+        "03-constraints.json": [
+            {"id": "C-1", "a": "Pine is open.", "b": "Pine is shut.", "want": "replace"},
+            {"id": "C-2", "a": "Pine is open.", "b": "Pine is shut.", "want": "conflict"},
+        ],
+        "04-weakening.json": [
+            {
+                "id": "W-1",
+                "premise": "It is late.",
+                "conclusion": "We should leave.",
+                "attacker": "It is warm.",
+                "want": "none",
+            },
+        ],
+    }
+    for filename, items in fixtures.items():
+        (tmp_path / filename).write_text(json.dumps({"items": items}))
+
+    out = tmp_path / "saved"
+    out.mkdir()
+
+    def save(case_id, text, result):
+        receipt = {"id": case_id, "input": text, "result": result}
+        (out / f"{case_id}.json").write_text(json.dumps(receipt))
+
+    # E-1: scorable positive that errors with no usage metadata.
+    save("E-1", "Lea left.", {"errors": ["provider error"]})
+    # E-2: undeclared entity label (always unscored) with a complete, priced row.
+    save(
+        "E-2",
+        "The budget is committed.",
+        {
+            "payload": {"entities": [{"name": "the budget", "kind": "core:agreement"}]},
+            "stats": {"llm": {"cost_usd": 0.01, "cost_complete": True}},
+        },
+    )
+    # E-3: the same undeclared label, but errored — still out of the denominator.
+    save("E-3", "The amount is large.", {"errors": ["provider error"]})
+    # R-1: priced but partial usage.
+    save(
+        "R-1",
+        "Lea manages Pine.",
+        {
+            "payload": {},
+            "relations": [{"src": "Pine", "dst": "Lea", "predicate": "managedBy"}],
+            "stats": {"llm": {"cost_usd": 0.02, "cost_complete": False}},
+        },
+    )
+    # C-1: `replace` is permanently unscored.
+    save("C-1", "Pine is open.\nPine is shut.", {"payload": {}})
+    # C-2: scorable, but explicitly unpriced.
+    save(
+        "C-2",
+        "Pine is open.\nPine is shut.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": None, "cost_complete": False}}},
+    )
+    # W-1: a `none` label is excluded from positive.
+    save("W-1", "It is late.\nWe should leave.\nIt is warm.", {"payload": {}})
+
+    invoke = (
+        "import json, runpy, sys\n"
+        "from tortoise import pack_registry\n"
+        "names = json.load(sys.stdin)\n"
+        "predicates = None if names is None else frozenset(names)\n"
+        "pack_registry.declared_relation_predicates = lambda: predicates\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", invoke, str(script), "--out", str(out), "--replay"],
+        cwd=RUNNER.parents[2],
+        input=json.dumps(["managedBy"]),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    report = result.stdout + "\n" + result.stderr
+    assert result.returncode > 0, report  # the two errored entity cases exit nonzero
+    # Every case still appears with its verdict, including the errored unscored one.
+    assert sorted(re.findall(r"(?m)^([ECRW]-\S+)\s+(\w+)", report)) == [
+        ("C-1", "unscored"),
+        ("C-2", "miss"),
+        ("E-1", "error"),
+        ("E-2", "unscored"),
+        ("E-3", "error"),
+        ("R-1", "hit"),
+        ("W-1", "unscored"),
+    ], report
+    # The denominator keeps the errored scorable positive (E-1) and drops every
+    # permanently unscored label (E-2, E-3, C-1) — group sizes still count them all.
+    totals = re.findall(r"(?m)^([ECRW])\s+(\d+)\b.*?(\d+)\s*/\s*(\d+)\b", report)
+    assert sorted(totals) == [
+        ("C", "2", "0", "1"),
+        ("E", "3", "0", "1"),
+        ("R", "1", "1", "1"),
+        ("W", "1", "0", "0"),
+    ], report
+    # The total is the priced rows only, and the disclosure names the four gaps.
+    assert [float(cost) for cost in re.findall(r"\bUSD\s+([\d.]+)", report)] == [0.03], report
+    assert re.search(r"\(incomplete: 4/7 cases unpriced or partial\)", report), report
