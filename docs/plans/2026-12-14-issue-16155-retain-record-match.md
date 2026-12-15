@@ -1,3 +1,15 @@
+---
+title: "Return an already selected decision during issue lookup (#16155)"
+type: engineering
+domain: platform
+doc_status: live
+created: 2026-12-14
+subjects.team: epistemic-team
+ownedBy: epistemic-team
+aboutSubjects: tortoise-infra, hosted availability
+aboutObjects: tortoise, issue lookup, search
+---
+
 <!-- research-path: https://github.com/daniel-ospina/tortoise/issues/16155#issuecomment-7717370857 -->
 <!-- plan-review: cycles=2, status=clean, version=2.3.0 -->
 <!-- doc_status: live -->
