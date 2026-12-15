@@ -807,7 +807,7 @@ recover_conflict() { # message [live-file] [recoverable-original]
   return 3
 }
 recover_pending() { # token
-  local _tok _phase _sd _conflict _any _st _rst _dest _pv _pm _sib _rpv _rpm _rtmp _orig s
+  local _tok _phase _sd _conflict _any _st _rst _dest _pv _pm _sib _rpv _rpm _rtmp _orig _bsrc s
   _tok="$1"
   case "$_tok" in ''|*[!0-9A-Za-z_-]*) echo "  ✗ invalid pending identifier" >&2; return 3 ;; esac
   PEND_DIR="$REC_DIR/pending-$_tok"
@@ -902,10 +902,10 @@ recover_pending() { # token
   done
   if ! state_matches "$STAMP" "$PEND_DIR" "receipt-prior"; then recover_conflict "prior receipt could not be verified" "$STAMP" "$PEND_DIR/receipt-prior.copy1" || return 3; fi
   for s in "${SKILLS[@]}"; do
-    if [ "$(field_of "$PEND_DIR/meta" "backup-$s")" = "1" ] \
-       && [ -f "$DEST/$s/SKILL.md.bak" ] && [ ! -L "$DEST/$s/SKILL.md.bak" ] \
-       && cmp -s "$DEST/$s/SKILL.md.bak" "$PEND_DIR/prior-$s.copy1" 2>/dev/null; then
-      rm -f "$DEST/$s/SKILL.md.bak" 2>/dev/null || true
+    if [ "$(field_of "$PEND_DIR/meta" "backup-$s")" = "1" ] && [ -f "$DEST/$s/SKILL.md.bak" ] && [ ! -L "$DEST/$s/SKILL.md.bak" ]; then
+      _bsrc="$PEND_DIR/prior-$s.copy1"
+      if [ "$(field_of "$PEND_DIR/state" "prior-$s.present")" != "1" ]; then _bsrc="$PEND_DIR/source-$s.copy1"; fi
+      if cmp -s "$DEST/$s/SKILL.md.bak" "$_bsrc" 2>/dev/null; then rm -f "$DEST/$s/SKILL.md.bak" 2>/dev/null || true; fi
     fi
   done
   case "$_sd" in "$DEST"/.tortoise-skills.stage-*) rm -rf "$_sd" 2>/dev/null || true ;; esac
@@ -976,7 +976,7 @@ delivery_fail() { # message
   exit 1
 }
 run_skills_delivery() {
-  local _rc _arc _mstate _ou _tmp _dest _legacy _ht _hl _dp _from _raw _prop _rep _pm _needs_consent _summary _key_src _approved _nrc _new _old _orc _act _added _plain _srcfile _recorded _diskh _any_update _receipt_changed _ckey _cfile _accepted _cached _had_tty _timed _ans _write_consent _tty_ok _prior_present _btmp _new_backup _pmode _sib _published _stmp _prior_stamp _keep _kind _ws _text _epath _ns _src _s _wl _rl _nm
+  local _rc _arc _mstate _ou _tmp _dest _legacy _ht _hl _dp _from _raw _prop _rep _pm _needs_consent _summary _key_src _approved _nrc _new _old _orc _act _added _plain _srcfile _recorded _diskh _any_update _receipt_changed _ckey _cfile _accepted _cached _had_tty _timed _ans _write_consent _tty_ok _prior_present _btmp _new_backup _pmode _sib _published _stmp _prior_stamp _keep _kind _ws _text _epath _ns _src _s _wl _rl _nm _bk_src _bk_mode
   trap 'cleanup_on_abort 130' INT
   trap 'cleanup_on_abort 143' TERM
   trap 'cleanup_on_abort 129' HUP
@@ -1146,7 +1146,11 @@ run_skills_delivery() {
     if [ -f "$_cfile" ] && [ ! -L "$_cfile" ]; then _accepted=1; _cached=1; fi
     if [ "$_accepted" != "1" ]; then
       _tty_ok=0
-      { exec 9<>/dev/tty; } 2>/dev/null && _tty_ok=1
+      exec 8>&2
+      exec 2>/dev/null
+      if exec 9<>/dev/tty; then _tty_ok=1; fi
+      exec 2>&8
+      exec 8>&-
       if [ "$_tty_ok" = "1" ]; then
         _had_tty=1
         {
@@ -1189,6 +1193,7 @@ run_skills_delivery() {
   chmod 700 "$PEND_DIR" 2>/dev/null || delivery_fail "could not protect the private recovery record"
   for s in "${SKILLS[@]}"; do
     carry_key "$SNAP" "$PEND_DIR" "prior-$s" || delivery_fail "could not verify the saved previous copy of $s"
+    if [ "$(field_of "$SNAP/state" "source-$s.from")" = "legacy" ]; then carry_key "$SNAP" "$PEND_DIR" "source-$s" || delivery_fail "could not verify the saved legacy copy of $s"; fi
     state_add "$PEND_DIR" "prior-$s.dirpresent" "$(field_of "$SNAP/state" "prior-$s.dirpresent")" || delivery_fail "could not record directory state for $s"
     _nm="$(field_of "$SNAP/state" "newmode-$s")"
     save_copy_pair "$PEND_DIR" "proposed-$s" "$STAGE_DIR/$s.proposed" "$_nm" || delivery_fail "could not verify the prepared copy of $s"
@@ -1236,20 +1241,26 @@ run_skills_delivery() {
     fi
     if [ "$_keep" = "1" ]; then continue; fi
     state_matches "$_dest" "$PEND_DIR" "prior-$s" || delivery_fail "$s — destination changed before replacement; later changes preserved"
+    if [ ! -d "$DEST/$s" ]; then mkdir -p "$DEST/$s" 2>/dev/null || delivery_fail "$s — could not create its skill directory"; fi
     _prior_present="$(field_of "$PEND_DIR/state" "prior-$s.present")"
-    if [ "$_prior_present" = "1" ]; then
+    _from="$(field_of "$PEND_DIR/meta" "source-$s")"
+    if [ "$_prior_present" = "1" ] || [ "$_from" = "legacy" ]; then
       if [ ! -e "$_dest.bak" ] && [ ! -L "$_dest.bak" ]; then
+        if [ "$_prior_present" = "1" ]; then _bk_src="$_dest"; _bk_mode="$(field_of "$PEND_DIR/state" "prior-$s.mode")"
+        else _bk_src="$PEND_DIR/source-$s.copy1"; _bk_mode="$(field_of "$PEND_DIR/state" "source-$s.mode")"; fi
         _btmp="$(mktemp "$DEST/$s/.SKILL.md.bak.XXXXXX" 2>/dev/null || true)"
-        if [ -z "$_btmp" ] || ! cp -p "$_dest" "$_btmp" || ! cmp -s "$_btmp" "$_dest"; then [ -n "$_btmp" ] && rm -f "$_btmp"; delivery_fail "$s — could not prepare the first backup"; fi
+        if [ -z "$_btmp" ] || ! cp "$_bk_src" "$_btmp" || ! chmod "$_bk_mode" "$_btmp" 2>/dev/null || ! cmp -s "$_btmp" "$_bk_src"; then [ -n "$_btmp" ] && rm -f "$_btmp"; delivery_fail "$s — could not prepare the first backup"; fi
         _new_backup=0
         if ln "$_btmp" "$_dest.bak" 2>/dev/null; then _new_backup=1
         elif [ -e "$_dest.bak" ] || [ -L "$_dest.bak" ]; then _new_backup=0
         else rm -f "$_btmp"; delivery_fail "$s — could not create the first backup without clobbering"; fi
         rm -f "$_btmp"
-        if [ "$_new_backup" = "1" ]; then cmp -s "$_dest.bak" "$PEND_DIR/prior-$s.copy1" || delivery_fail "$s — the first backup did not verify"; printf 'backup-%s=1\n' "$s" >> "$PEND_DIR/meta" || delivery_fail "could not record the first backup for $s"; fi
+        if [ "$_new_backup" = "1" ]; then
+          cmp -s "$_dest.bak" "$_bk_src" && [ "$(mode_of "$_dest.bak")" = "$_bk_mode" ] || delivery_fail "$s — the first backup did not verify"
+          printf 'backup-%s=1\n' "$s" >> "$PEND_DIR/meta" || delivery_fail "could not record the first backup for $s"
+        fi
       fi
     fi
-    if [ ! -d "$DEST/$s" ]; then mkdir -p "$DEST/$s" 2>/dev/null || delivery_fail "$s — could not create its skill directory"; fi
     _pmode="$(field_of "$PEND_DIR/state" "proposed-$s.mode")"
     _sib="$(mktemp "$DEST/$s/.SKILL.md.new.XXXXXX" 2>/dev/null || true)"
     if [ -z "$_sib" ] || ! cp "$PEND_DIR/proposed-$s.copy1" "$_sib" || ! chmod "$_pmode" "$_sib" 2>/dev/null || ! cmp -s "$_sib" "$PEND_DIR/proposed-$s.copy1"; then [ -n "$_sib" ] && rm -f "$_sib"; delivery_fail "$s — could not prepare its replacement file"; fi
@@ -1307,7 +1318,10 @@ run_skills_delivery() {
       else
         echo "  ✓ $s"
       fi
-      if [ "$(field_of "$PEND_DIR/meta" "source-$s")" = "legacy" ]; then echo "      · migrated from legacy copy → $LEGACY_DEST/$s/SKILL.md (original preserved)"; fi
+      if [ "$(field_of "$PEND_DIR/meta" "source-$s")" = "legacy" ]; then
+        echo "      · migrated from legacy copy → $LEGACY_DEST/$s/SKILL.md (original preserved)"
+        if [ "$(field_of "$PEND_DIR/meta" "backup-$s")" = "1" ]; then echo "      · backed up original copy → $DEST/$s/SKILL.md.bak"; fi
+      fi
       while IFS='|' read -r _kind _ns _text; do
         if [ "$_kind" = "report" ] && [ "$_ns" = "$s" ]; then printf '      · %s\n' "$_text"; fi
       done < "$PEND_DIR/notes"

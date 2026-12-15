@@ -1009,6 +1009,8 @@ def test_legacy_copy_is_read_for_merge_and_access_comparison(tmp_path, harness, 
                           text, count=1, flags=re.M)
         (d / "SKILL.md").write_text(text, encoding="utf-8")
     legacy_snapshot = _snap(legacy_root)
+    legacy_originals = {name: (legacy_root / name / "SKILL.md").read_bytes()
+                        for name in SKILLS}
     _serve_version(j["served"], "B")
 
     # New access in the public payload needs consent; no TTY defers before write.
@@ -1024,6 +1026,8 @@ def test_legacy_copy_is_read_for_merge_and_access_comparison(tmp_path, harness, 
     rc, out = _run_pty_piped(j, harness, "y\n")
     assert rc == 0, out
     assert _snap(legacy_root) == legacy_snapshot, "legacy original was not preserved"
+    for name in SKILLS:
+        assert (skills / name / "SKILL.md.bak").read_bytes() == legacy_originals[name]
     live = skills / "tortoise-decide" / "SKILL.md"
     merged = live.read_text(encoding="utf-8")
     assert "subjects.team: legacy-team" in merged
