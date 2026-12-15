@@ -364,7 +364,7 @@ def _decode(raw: bytes) -> str | None:
     `utf-8-sig` comment below names."""
     for bom, codec in _TEXT_BOMS:
         if raw.startswith(bom):
-            return raw.decode(codec, errors="replace").replace("\x00", "")
+            return raw.decode(codec, errors="replace").replace("\x00", "").lstrip("\ufeff")
     # ⛔ "utf-8-sig", NOT "utf-8": a leading BOM decodes to U+FEFF under plain utf-8,
     # so `frontmatter()`'s `lines[0].strip() == "---"` test fails on a file that
     # visibly starts with `---` and the override-marker scan never matches either.
@@ -373,7 +373,10 @@ def _decode(raw: bytes) -> str | None:
     # Windows editor or a generator had touched, and the two escapes the refusal
     # block prints did not work on it either. A BOM is an encoding artifact, not an
     # evasion, which is exactly why it must not be able to disarm a security check.
-    return raw.decode("utf-8-sig", errors="replace").replace("\x00", "")
+    # ⛔ `.lstrip("\ufeff")`: a BOM AFTER a dropped NUL (or a doubled BOM) survives the
+    # codec's own BOM strip as U+FEFF, which is not whitespace — `strip()` kept it, the
+    # fence match failed and the declaration published (#15936 review).
+    return raw.decode("utf-8-sig", errors="replace").replace("\x00", "").lstrip("\ufeff")
 
 
 #: Frontmatter keys this guard reads. A value this parser cannot reduce to a flat scalar
@@ -402,7 +405,10 @@ _NODE_PREFIX = re.compile(r"^(?:[!&]\S*\s+)+")
 #: optional 1-9 indentation indicator, in either order (`|2`, `>2-`, `|-2`).
 _BLOCK_SCALAR_HEADER = re.compile(r"^[|>](?:[1-9][+-]?|[+-][1-9]?)?$")
 #: A leading YAML directive (`%YAML 1.1`, `%TAG …`) that may precede the opening fence.
-_YAML_DIRECTIVE = re.compile(r"^%(?:YAML|TAG)(?:\s|$)")
+#: ANY `%` line is a directive (YAML names are case-insensitive — `%yaml` — and a reserved
+#: directive is ignored by parsers), so one this guard does not know still precedes the
+#: fence and must be skipped with it, not turned into a non-fence line (#15936 review).
+_YAML_DIRECTIVE = re.compile(r"^%")
 #: A document marker at COLUMN 0 — an indented `  ---` is block-scalar CONTENT, never a fence.
 _DOC_MARKER = re.compile(r"^(?:---|\.\.\.)(?:\s|$)")
 
@@ -643,7 +649,10 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
             # a `\u` escape still compares as itself. Anywhere else it is a VALUE and is
             # blanked, because a value that merely MENTIONS a guard key
             # (`{"x, type": "y"}`) cannot be mistaken for one (#15929 review).
-            key = _unescape(body)
+            # A double-quoted span may continue across lines and an ESCAPED LINE BREAK joins
+            # the halves (`"confi\` + `\n  dential"` is `confidential`), so the escape and
+            # its indentation are dropped before the key compares as itself (#15936 review).
+            key = _unescape(re.sub(r"\\\r?\n[ \t]*", "", body))
             is_guard_key = bool(re.match(r"\s*:", rest)) and _key_name(key) in GUARD_KEYS
             visible.append(key if is_guard_key else '""')
             index = end + 1
@@ -763,20 +772,24 @@ def _apply_merged_fields(fields: Frontmatter, merged: Frontmatter) -> None:
             fields[key] = merged[key]
 
 
-def _cached_frontmatter(text: str, depth: int, memo: dict[str, Frontmatter]) -> Frontmatter:
+def _cached_frontmatter(
+    text: str, depth: int, memo: dict[str, Frontmatter], root: Sequence[str] | None = None
+) -> Frontmatter:
     """Parse synthetic frontmatter once per distinct block, not once per alias.
 
     Anchor merge graphs branch (`<<: [*a, *a, …]` at each nesting level), so re-parsing
     the same anchor block for every reference is exponential in the input size (#15936
     review). Memoising the per-block verdict keeps it linear; the depth cap still
-    fails closed on cycles.
+    fails closed on cycles. `root` is the ENCLOSING document block: anchors are scoped to
+    the document, not to the sub-block a merge re-parses, so `other: &c { <<: *b }` must
+    still find an `&b` defined above it (#15936 review).
     """
     cached = memo.get(text)
     if cached is not None:
         copy = Frontmatter(cached)
         copy.unreadable_flow = cached.unreadable_flow
         return copy
-    result = frontmatter(text, _depth=depth, _memo=memo)
+    result = frontmatter(text, _depth=depth, _memo=memo, _root=root)
     if depth <= 8:
         memo[text] = result
     return result
@@ -788,9 +801,12 @@ def _merge_alias_into(
     alias: str,
     depth: int,
     memo: dict[str, Frontmatter],
+    root: Sequence[str] | None = None,
 ) -> None:
     """Resolve `<<: *alias` against the anchor's node; unknown targets fail closed."""
     found = _anchor_definition(block, alias)
+    if found is None and root is not None and root is not block:
+        found = _anchor_definition(root, alias)
     if found is None:
         fields.unreadable_flow = True
         return
@@ -799,7 +815,8 @@ def _merge_alias_into(
         inline = str(content).strip()
         if inline.startswith(("{", "[")):
             _apply_merged_fields(
-                fields, _cached_frontmatter(f"---\n{inline}\n---\n", depth + 1, memo)
+                fields,
+                _cached_frontmatter(f"---\n{inline}\n---\n", depth + 1, memo, root),
             )
             return
         # A scalar is not a mapping, so this merge cannot be reduced to guard keys.
@@ -809,7 +826,7 @@ def _merge_alias_into(
     if not lines:
         return
     lines = _merge_block_as_mapping(lines)
-    sub = _cached_frontmatter("---\n" + "\n".join(lines) + "\n---\n", depth + 1, memo)
+    sub = _cached_frontmatter("---\n" + "\n".join(lines) + "\n---\n", depth + 1, memo, root)
     _apply_merged_fields(fields, sub)
 
 
@@ -847,6 +864,7 @@ def _merge_value_into(
     value: str,
     depth: int,
     memo: dict[str, Frontmatter],
+    root: Sequence[str] | None = None,
 ) -> None:
     """Resolve a top-level `<<:` merge key (alias, flow collection, or block value)."""
     stripped = value.strip()
@@ -856,18 +874,18 @@ def _merge_value_into(
     node_value = re.sub(r"^(?:[!&]\S*\s+)*", "", stripped).strip()
     # The RAW value decides an alias: a quoted `"*b"` is a plain string, not one.
     if node_value.startswith("*"):
-        _merge_alias_into(fields, block, _scalar(node_value)[1:].strip(), depth, memo)
+        _merge_alias_into(fields, block, _scalar(node_value)[1:].strip(), depth, memo, root)
         return
     if node_value.startswith(("[", "{")):
         if node_value.startswith("["):
             aliases = dict.fromkeys(re.findall(r"\*([^\s,\[\]{}]+)", node_value))
             for alias in aliases:
-                _merge_alias_into(fields, block, alias, depth, memo)
+                _merge_alias_into(fields, block, alias, depth, memo, root)
         # A merge sequence may mix aliases with inline mappings (`[*a, {confidential:
         # true}]`); YAML merges EVERY mapping node, so the flow scan must also reduce
         # the non-alias entries instead of returning after the aliases (#15936 review).
         _apply_merged_fields(
-            fields, _cached_frontmatter(f"---\n{node_value}\n---\n", depth + 1, memo)
+            fields, _cached_frontmatter(f"---\n{node_value}\n---\n", depth + 1, memo, root)
         )
         return
     block_value = _block_value(block, index)
@@ -881,7 +899,11 @@ def _merge_value_into(
 
 
 def frontmatter(
-    text: str, *, _depth: int = 0, _memo: dict[str, Frontmatter] | None = None
+    text: str,
+    *,
+    _depth: int = 0,
+    _memo: dict[str, Frontmatter] | None = None,
+    _root: Sequence[str] | None = None,
 ) -> Frontmatter:
     """Top-level `key: value` pairs from a leading YAML frontmatter block.
 
@@ -967,6 +989,9 @@ def frontmatter(
             raw[floor:] if raw.strip() and (len(raw) - len(raw.lstrip())) >= floor else raw
             for raw in block
         ]
+    #: The enclosing document block anchors are scoped to — a merge re-parses a sub-block,
+    #: and must still resolve an anchor defined at the document's own level (#15936 review).
+    root = _root if _root is not None else block
     fields = Frontmatter()
     #: Lines of an open flow collection; a `{…}` may span several lines (JSON frontmatter).
     flow: list[str] = []
@@ -1003,6 +1028,12 @@ def frontmatter(
             # not read; recording it as absent published the declaration (#15929 review).
             fields.unreadable_flow = True
             continue
+        if _unterminated_quote(line):
+            # A double-quoted KEY that does not close on its line continues onto the next
+            # (`"confi\` + `\ndential": true`) — a multi-line scalar this parser cannot
+            # read, so it fails closed rather than dropping the line (#15936 review).
+            fields.unreadable_flow = True
+            continue
         key, sep, value = line.partition(":")
         if not sep:
             continue
@@ -1014,6 +1045,8 @@ def frontmatter(
         # an UNKNOWN (it could be any guard key) and takes the fail-closed arm (#15936).
         if key_token.startswith("*"):
             resolved = _anchor_definition(block, key_token[1:].strip())
+            if resolved is None and root is not block:
+                resolved = _anchor_definition(root, key_token[1:].strip())
             if resolved is None or resolved[0] != "scalar":
                 fields.unreadable_flow = True
                 continue
@@ -1030,7 +1063,7 @@ def frontmatter(
         if name == "<<":
             # A YAML merge key merges another mapping into this one; resolve its guard
             # keys from the anchor (or fail closed when the source cannot be reduced).
-            _merge_value_into(fields, block, index, value, _depth, _memo)
+            _merge_value_into(fields, block, index, value, _depth, _memo, root)
             continue
         # ⛔ The ALIAS test reads the RAW value, before `_scalar` strips quotes: a quoted
         # `confidential: "*v"` is the plain string `*v`, not an alias, and was refused as an

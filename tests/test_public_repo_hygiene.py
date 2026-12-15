@@ -669,6 +669,28 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
         _write_bytes(
             repo, "docs/notes/nul-before-bad-byte.md", b"---\nconfidential: true\n---\n\x00\xff"
         ),
+        # A NUL before a BOM (or a doubled BOM) still leaves U+FEFF at the head.
+        _write_bytes(
+            repo, "docs/notes/nul-then-bom.md", b"\x00\xef\xbb\xbf---\nconfidential: true\n---\n"
+        ),
+        # YAML's escaped line break inside a double-quoted key (flow and block forms).
+        _write(
+            repo,
+            "docs/notes/flow-key-continued.md",
+            '---\n{? "confi\\\n  dential"\n: true}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/block-key-continued.md",
+            '---\n"confi\\\ndential": true\n---\n',
+        ),
+        # A directive is `%…` at line start — case-insensitive names and reserved ones too.
+        _write(
+            repo, "docs/notes/directive-lowercase.md", "%yaml 1.1\n---\nconfidential: true\n---\n"
+        ),
+        _write(
+            repo, "docs/notes/directive-reserved.md", "%FOO bar\n---\nconfidential: true\n---\n"
+        ),
     ]
     allowed = [
         _write(
@@ -684,6 +706,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
         _write(repo, "docs/notes/fence-comment-public.md", "--- # header\ntags: [docs]\n---\n"),
         _write(
             repo, "docs/notes/fence-leading-comment-public.md", "# header\n---\ntags: [docs]\n---\n"
+        ),
+        # An anchor defined at the document's own level stays resolvable from a nested merge.
+        _write(
+            repo,
+            "docs/notes/merge-nested-anchor-public.md",
+            "---\nbase: &b\n  tags: [docs]\nother: &c\n  <<: *b\n<<: *c\n---\n",
         ),
     ]
 
