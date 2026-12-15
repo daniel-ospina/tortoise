@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -36,6 +35,8 @@ def _name(value):
 
 
 def _grade(case, result):
+    if not isinstance(result, dict):
+        return "error", []
     payload = result.get("payload")
     if not isinstance(payload, dict) or result.get("errors"):
         return "error", []
@@ -127,7 +128,7 @@ def _is_scorable_positive(row):
 
 def _case_cost(result):
     """Return (finite_usd_contribution, is_incomplete) for one saved result."""
-    stats = result.get("stats")
+    stats = result.get("stats") if isinstance(result, dict) else None
     llm = stats.get("llm") if isinstance(stats, dict) else None
     if not isinstance(llm, dict):
         return 0.0, True
@@ -135,7 +136,7 @@ def _case_cost(result):
     valid = (
         isinstance(raw, (int, float))
         and not isinstance(raw, bool)
-        and math.isfinite(raw)
+        and 0 <= raw <= 1e300
     )
     return (float(raw) if valid else 0.0), (llm.get("cost_complete") is False or not valid)
 

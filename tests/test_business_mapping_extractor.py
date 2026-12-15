@@ -136,6 +136,7 @@ def test_operator_evidence_requires_exact_claims_at_the_referenced_endpoints():
     for case, excerpt, detected, absent in [
         (roles, "head of sales", "hit", "miss"),
         (currencies, "500,000 GBP", "miss", "unscored"),
+        (dict(currencies, want="replace"), "500,000 GBP", "unscored", "unscored"),
     ]:
         points = [
             {"id": "p7", "quote": excerpt, "content": case["a"].upper()},
@@ -375,17 +376,20 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
             {"id": "E-2", "text": "The budget is committed.", "target": "the budget", "want": "budgetCommitment"},
             {"id": "E-3", "text": "The amount is large.", "target": "the amount", "want": "budgetCommitment"},
             {"id": "E-4", "text": "The reserve is held.", "target": "the reserve", "want": "budgetCommitment"},
+            {"id": "E-5", "text": "The balance is small.", "target": "the balance", "want": "budgetCommitment"},
         ],
         "02-relations.json": [
             dict(pair, id="R-1", text="Lea manages Pine.", want="managedBy", dir="reversed"),
             dict(pair, id="R-2", text="Lea and Pine are listed.", want="none", dir="na"),
             dict(pair, id="R-3", text="Lea and Pine met.", want="none", dir="na"),
+            dict(pair, id="R-4", text="Lea and Pine talked.", want="none", dir="na"),
         ],
         "03-constraints.json": [
             {"id": "C-1", "a": "Pine is open.", "b": "Pine is shut.", "want": "replace"},
             {"id": "C-2", "a": "Pine is open.", "b": "Pine is shut.", "want": "conflict"},
             {"id": "C-3", "a": "Pine is open.", "b": "Pine is shut.", "want": "nothing"},
             {"id": "C-4", "a": "Pine is open.", "b": "Pine is shut.", "want": "nothing"},
+            {"id": "C-5", "a": "Pine is open.", "b": "Pine is shut.", "want": "nothing"},
         ],
         "04-weakening.json": [
             {
@@ -441,13 +445,19 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
             "stats": {"llm": {"cost_usd": 0.01, "cost_complete": True}},
         },
     )
-    # E-4: non-numeric string `cost_usd` — ignored without TypeError (2/8 incomplete).
+    # E-4: non-numeric string `cost_usd` — ignored without TypeError (2/11 incomplete).
     save(
         "E-4",
         "The reserve is held.",
         {"payload": {}, "stats": {"llm": {"cost_usd": "0.03", "cost_complete": True}}},
     )
-    # R-1: priced but partial usage (3/8 incomplete, +$0.02).
+    # E-5: negative `cost_usd` — does not reduce total_usd (3/11 incomplete).
+    save(
+        "E-5",
+        "The balance is small.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": -0.05, "cost_complete": True}}},
+    )
+    # R-1: priced but partial usage (4/11 incomplete, +$0.02).
     save(
         "R-1",
         "Lea manages Pine.",
@@ -457,17 +467,23 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
             "stats": {"llm": {"cost_usd": 0.02, "cost_complete": False}},
         },
     )
-    # R-2: NaN `cost_usd` — does not poison total_usd (4/8 incomplete).
+    # R-2: NaN `cost_usd` — does not poison total_usd (5/11 incomplete).
     save(
         "R-2",
         "Lea and Pine are listed.",
         {"payload": {}, "stats": {"llm": {"cost_usd": float("nan"), "cost_complete": True}}},
     )
-    # R-3: non-dict `stats.llm` — handled without AttributeError (5/8 incomplete).
+    # R-3: non-dict `stats.llm` — handled without AttributeError (6/11 incomplete).
     save(
         "R-3",
         "Lea and Pine met.",
         {"payload": {}, "stats": {"llm": "unavailable"}},
+    )
+    # R-4: truthy non-dict `stats` — handled without AttributeError (7/11 incomplete).
+    save(
+        "R-4",
+        "Lea and Pine talked.",
+        {"payload": {}, "stats": "unavailable"},
     )
     # C-1: `replace` that errors WITH complete usage (+$0.01).
     save(
@@ -478,13 +494,13 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
             "stats": {"llm": {"cost_usd": 0.01, "cost_complete": True}},
         },
     )
-    # C-2: scorable, explicit `cost_usd: None` without `cost_complete` (6/8 incomplete).
+    # C-2: scorable, explicit `cost_usd: None` without `cost_complete` (8/11 incomplete).
     save(
         "C-2",
         "Pine is open.\nPine is shut.",
         {"payload": {}, "stats": {"llm": {"cost_usd": None}}},
     )
-    # C-3: `nothing` label forced to `miss` (unmasked!) with empty `stats.llm` (7/8 incomplete).
+    # C-3: `nothing` label forced to `miss` (unmasked!) with empty `stats.llm` (9/11 incomplete).
     save(
         "C-3",
         "Pine is open.\nPine is shut.",
@@ -499,17 +515,23 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
             "stats": {"llm": {}},
         },
     )
-    # C-4: bool `cost_usd` — does not add $1.00 to total_usd (8/8 incomplete).
+    # C-4: bool `cost_usd` — does not add $1.00 to total_usd (10/11 incomplete).
     save(
         "C-4",
         "Pine is open.\nPine is shut.",
         {"payload": {}, "stats": {"llm": {"cost_usd": True, "cost_complete": True}}},
     )
-    # W-1: `none` label with complete $0.0 usage — NOT flagged incomplete.
+    # C-5: huge int `cost_usd` — rejected without OverflowError (11/11 incomplete).
+    save(
+        "C-5",
+        "Pine is open.\nPine is shut.",
+        {"payload": {}, "stats": {"llm": {"cost_usd": 10**400, "cost_complete": True}}},
+    )
+    # W-1: `none` label with complete integer `0` usage — NOT flagged incomplete.
     save(
         "W-1",
         "It is late.\nWe should leave.\nIt is warm.",
-        {"payload": {}, "stats": {"llm": {"cost_usd": 0.0, "cost_complete": True}}},
+        {"payload": {}, "stats": {"llm": {"cost_usd": 0, "cost_complete": True}}},
     )
     # W-2: `replace` on weakening with error + $0.0 complete usage (unmasked!).
     save(
@@ -570,13 +592,16 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
         ("C-2", "miss"),
         ("C-3", "miss"),
         ("C-4", "unscored"),
+        ("C-5", "unscored"),
         ("E-1", "error"),
         ("E-2", "unscored"),
         ("E-3", "error"),
         ("E-4", "unscored"),
+        ("E-5", "unscored"),
         ("R-1", "hit"),
         ("R-2", "hit"),
         ("R-3", "hit"),
+        ("R-4", "hit"),
         ("W-1", "unscored"),
         ("W-2", "error"),
         ("W-3", "hit"),
@@ -584,14 +609,14 @@ def test_replay_discloses_unscored_denominator_and_incomplete_cost(tmp_path):
     # Denominator keeps scorable positives (including E-1, W-3) and drops undeclared/none/nothing/replace.
     totals = re.findall(r"(?m)^([ECRW])\s+(\d+)\b.*?(\d+)\s*/\s*(\d+)\b", report)
     assert sorted(totals) == [
-        ("C", "4", "0", "1"),
-        ("E", "4", "0", "1"),
-        ("R", "3", "1", "1"),
+        ("C", "5", "0", "1"),
+        ("E", "5", "0", "1"),
+        ("R", "4", "1", "1"),
         ("W", "3", "1", "1"),
     ], report
-    # Total sums valid finite numbers ($0.06) and co-locates the 8/14 incomplete notice on that line.
+    # Total sums valid finite numbers ($0.06) and co-locates the 11/17 incomplete notice on that line.
     assert [float(cost) for cost in re.findall(r"\bUSD[ \t]+([\d.]+)", report)] == [0.06], report
     assert re.search(
-        r"(?im)^metered USD[ \t]+0\.06\b[^\n]*\b(?:incomplete|unpriced|partial)\b[^\n]*\b8/14\b",
+        r"(?im)^metered USD[ \t]+0\.06\b[^\n]*\b(?:incomplete|unpriced|partial)\b[^\n]*\b11/17\b",
         report,
     ), report
