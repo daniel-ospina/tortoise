@@ -99,11 +99,12 @@ class FallbackSnapshotStore:
         #: Deliberately NOT pruned yet, and the reason is stated honestly because the
         #: first version of this comment got it WRONG (review round 7, P3): it claimed
         #: pruning "needs ``_FLIGHTS_GUARD`` while ``self._lock`` is held — the inverse
-        #: of the order ``get_or_build`` takes, i.e. a deadlock". That order does not
-        #: exist: the two locks are NEVER nested anywhere (``_flight_begin``/
-        #: ``_flight_end`` touch only ``_FLIGHTS_GUARD``; every store-lock acquisition
-        #: in ``get_or_build`` sits outside those guard blocks). Pruning under
-        #: ``self._lock`` → ``_FLIGHTS_GUARD`` would therefore be safe.
+        #: of the order ``get_or_build`` takes, i.e. a deadlock". ``get_or_build``
+        #: itself never nests them (``_flight_begin``/``_flight_end`` touch only
+        #: ``_FLIGHTS_GUARD``); ``_absence_proof_token`` does nest them in the
+        #: ``self._lock`` → ``_FLIGHTS_GUARD`` order, both acquired non-blocking and
+        #: released on every path, which is the safe order this comment names. Pruning
+        #: under ``self._lock`` → ``_FLIGHTS_GUARD`` is therefore still safe.
         #:
         #: The real trade: growth is MONOTONIC and UNCAPPED in the number of distinct
         #: (graph, namespace) keys this process has ever invalidated (~200 bytes each —
@@ -113,7 +114,7 @@ class FallbackSnapshotStore:
         #: snapshot bodies it protects (50k-row corpora), and pruning it would be new
         #: concurrency surface on a P0 read path for no measured gain. It IS a real
         #: follow-up for a long-lived process serving very many graphs (bound the dict
-        #: to keys present in ``_store`` or in flight, which the never-nested lock order
+        #: to keys present in ``_store`` or in flight, which the existing lock order
         #: permits). Do not read this as "negligible by construction".
         self._key_generation: dict[tuple, int] = {}
         #: graph_name -> corpus counter, bumped by ``invalidate_graph(name)`` for every
@@ -441,6 +442,43 @@ def _flight_end(store, key: tuple, generation: tuple[int, int, int], flight: _Fl
         flight.waiters -= 1
         if flight.waiters <= 0 and _FLIGHTS.get(slot) is flight:
             del _FLIGHTS[slot]
+
+
+def _absence_proof_token(proj, namespace: str | None, *,
+                         store: FallbackSnapshotStore | None = None):
+    """Read-only nonblocking proof that no fallback can serve a Point here (#16154).
+
+    Samples the store entry, its generation stamp and any joinable build for
+    this store/key/generation together, acquiring both existing locks without
+    waiting and releasing them on every path. Returns ``(key, generation)``
+    only when the cache is absent or holds a well-formed empty point list and
+    no build (including a completed one still available to join) exists for
+    that exact generation; otherwise ``None``. Never builds, waits or mutates.
+    """
+    store = _store if store is None else store
+    key = snapshot_key(proj, namespace)
+    if not store._lock.acquire(blocking=False):
+        return None
+    try:
+        if not _FLIGHTS_GUARD.acquire(blocking=False):
+            return None
+        try:
+            generation = (store._generation, store._graph_stamp(key),
+                          store._key_generation.get(key, 0))
+            snap = store._store.get(key)
+            if snap is not None:
+                if not isinstance(snap, dict) or snap.get("dirty"):
+                    return None
+                points = snap.get("points")
+                if not isinstance(points, list) or points:
+                    return None
+            if _flight_slot(store, key, generation) in _FLIGHTS:
+                return None
+            return (key, generation)
+        finally:
+            _FLIGHTS_GUARD.release()
+    finally:
+        store._lock.release()
 
 
 def get_or_build(proj, key: tuple, *, store: FallbackSnapshotStore | None = None,

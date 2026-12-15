@@ -1,0 +1,1751 @@
+"""#16154 — an empty issue lookup does not wait for the claim-search encoder.
+
+The reported failure was an issue lookup on a workspace holding imported
+GitHub issues and no Point claims: the semantic stage entered the title encoder
+before reading the repository history, so a held/slow encoder consumed the
+caller's whole budget. The reviewed plan narrows the shortcut to a *proven*
+absence (complete graph count, configured record scoped check, and no joinable
+fallback build) and leaves every uncertain case on the ordinary path.
+
+These are behavior-boundary tests: they drive the real GitHub indexer and
+compare whole replies with the ordinary warm lookup. The controlled encoder
+pause signals actual query-model entry and is always released in cleanup.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import threading
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+
+import httpx
+import pytest
+
+from tests._github_mock import MockGitHubTransport, gh_issue
+from tortoise.embeddings import EmbeddingModel
+from tortoise.indexer.github_indexer import GitHubIndexer
+from tortoise.sdk import TortoiseSDK
+
+TITLE = "Login crashes after refresh"
+REPO = "acme/widget"
+
+
+def _sdk(tmp_path) -> TortoiseSDK:
+    return TortoiseSDK(os.path.join(str(tmp_path), "t.db"),
+                       namespace=f"test_16154_{os.urandom(4).hex()}")
+
+
+def _import_issues(sdk: TortoiseSDK, repo: str, issues: list[dict]) -> dict:
+    transport = MockGitHubTransport(issues_by_repo={repo: issues}, repos=[repo])
+    indexer = GitHubIndexer(
+        "fake-token", httpx_client=httpx.AsyncClient(transport=transport))
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(indexer.index_repo(sdk, repo))
+    finally:
+        loop.close()
+
+
+def _seed_imported_issues(sdk: TortoiseSDK, repo: str, total: int = 126,
+                          open_count: int = 84) -> None:
+    """Seed the issue Objects/Events the indexer writes (126 / 84 open R1 set)."""
+    from tortoise import github_map
+
+    proj = sdk._get_proj()
+    for number in range(1, total + 1):
+        state = "open" if number <= open_count else "closed"
+        issue = {
+            "number": number,
+            "title": TITLE if number == 1 else f"Imported issue {number}",
+            "state": state,
+            "created_at": "2026-07-10T10:00:00Z",
+            "closed_at": (None if state == "open"
+                          else "2026-07-12T09:00:00Z"),
+            "html_url": f"https://github.com/{repo}/issues/{number}",
+            "labels": [],
+            "assignees": [],
+            "user": {"login": "reporter"},
+            "body": "",
+        }
+        proj.apply(github_map.issue_to_object(issue, repo))
+        proj.apply(github_map.issue_to_event(issue, repo))
+
+
+@pytest.fixture()
+def imported(tmp_path):
+    """Real imported issue Objects, zero Points (small fixture for speed)."""
+    sdk = _sdk(tmp_path)
+    issues = [
+        gh_issue(n, state=("open" if n <= 3 else "closed"),
+                 title=(TITLE if n == 1 else f"Imported issue {n}"),
+                 repo=REPO,
+                 closed_at=(None if n <= 3 else "2026-07-12T09:00:00Z"))
+        for n in range(1, 5)
+    ]
+    _import_issues(sdk, REPO, issues)
+    return sdk
+
+
+class _EncoderGate:
+    """Pause at the real query-encoder call boundary; always releasable."""
+
+    def __init__(self, monkeypatch):
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.calls: list[str] = []
+        self.armed = False
+        self.wait_timeout = 15
+
+        def _ready(cls, budget):
+            return None
+
+        def _get(cls, load_timeout=None):
+            return object()
+
+        def _encode(text):
+            if self.armed:
+                self.calls.append(text)
+                self.entered.set()
+                self.release.wait(timeout=self.wait_timeout)
+            return None
+
+        monkeypatch.setattr(EmbeddingModel, "await_read_ready_reason",
+                            classmethod(_ready))
+        monkeypatch.setattr(EmbeddingModel, "get", classmethod(_get))
+        import tortoise.sdk as sdk_mod
+        monkeypatch.setattr(sdk_mod._embed_seam, "encode_query", _encode)
+
+    def arm(self, wait_timeout=15):
+        self.entered.clear()
+        self.release.clear()
+        self.calls.clear()
+        self.wait_timeout = wait_timeout
+        self.armed = True
+
+    def release_gate(self):
+        self.armed = False
+        self.release.set()
+
+
+@pytest.fixture()
+def encoder_gate(monkeypatch):
+    gate = _EncoderGate(monkeypatch)
+    try:
+        yield gate
+    finally:
+        gate.release_gate()
+
+
+def _start_bounded(fn):
+    """Run ``fn`` in a daemon thread with this context; return (thread, box)."""
+    import contextvars
+
+    box: dict = {}
+
+    def _run():
+        try:
+            box["result"] = fn()
+        except BaseException as exc:  # surfaced to the caller below
+            box["error"] = exc
+
+    ctx = contextvars.copy_context()
+    t = threading.Thread(target=lambda: ctx.run(_run), daemon=True)
+    t.start()
+    return t, box
+
+
+# ── plan step 1: prove the cost before changing anything ───────────────────
+
+
+def test_empty_imported_lookup_does_not_wait_for_withheld_encoder(
+        imported, encoder_gate, monkeypatch):
+    """The unchanged base enters the model and misses this short bound."""
+    sdk = imported
+    # Force the ordinary search for the control (an ineligible required-embedder
+    # request) so the comparison is shortcut-vs-ordinary, not shortcut-vs-shortcut.
+    with monkeypatch.context() as m:
+        m.setattr(EmbeddingModel, "_embedder_required", classmethod(lambda cls: True))
+        control = sdk._issue_insight(title=TITLE, repo=REPO)
+
+    encoder_gate.arm()
+    worker = None
+    try:
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        worker.join(timeout=5.0)
+        assert not worker.is_alive(), (
+            "an emptied-title lookup waited on the withheld query encoder instead "
+            "of using the proven repository history")
+        assert "error" not in box, box.get("error")
+        assert not encoder_gate.calls, (
+            f"the empty lookup entered the query model: {encoder_gate.calls!r}")
+        assert box["result"] == control, (
+            f"shortcut reply differs from the ordinary warm reply: "
+            f"{box.get('result')!r} != {control!r}")
+    finally:
+        encoder_gate.release_gate()
+        if worker is not None:
+            worker.join(timeout=15)
+
+
+def test_populated_point_lookup_still_enters_the_model(
+        tmp_path, encoder_gate):
+    """Positive control: a populated graph keeps the ordinary model search."""
+    sdk = _sdk(tmp_path)
+    _import_issues(sdk, REPO, [
+        gh_issue(1, state="open", title="Other issue", repo=REPO),
+    ])
+    sdk._create_point(
+        kind="decision",
+        content="decision: login crashes come from stale refresh tokens")
+    control = sdk._issue_insight(title=TITLE, repo=REPO)
+    assert any(dp.get("kind") != "repo" for dp in control["data_points"]), control
+
+    encoder_gate.arm()
+    worker = None
+    try:
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        assert encoder_gate.entered.wait(timeout=5), (
+            "a populated lookup must not skip the ordinary query model")
+        assert worker.is_alive(), "the pause should have withheld the encoder"
+        encoder_gate.release_gate()
+        worker.join(timeout=15)
+        assert not worker.is_alive(), "the released lookup never finished"
+        assert "error" not in box, box.get("error")
+        assert box["result"] == control
+    finally:
+        encoder_gate.release_gate()
+        if worker is not None:
+            worker.join(timeout=15)
+
+
+# ── boundary fakes for the optional record probe ────────────────────────────
+
+class _FakeCursor:
+    def __init__(self, db):
+        self._db = db
+
+    def execute(self, sql, params=None):
+        import tortoise.record_projection as rp
+
+        db = self._db
+        db.executed.append((sql, params))
+        db.on_execute(sql, params)
+        if sql == rp.TENANT_GUC_SQL:
+            db.guc = params[0] if params else None
+            db._next_row = (db.guc, False)
+        elif sql == rp.TENANT_SCOPE_SQL:
+            db._next_row = (db.guc, False)
+        elif "EXISTS (SELECT 1 FROM public.point" in sql:
+            idx = db.check_index
+            db.check_index += 1
+            db.check_params.append(params)
+            db.on_check(idx, params)
+            if idx < len(db.check_rows):
+                row = db.check_rows[idx]
+            else:
+                row = db.check_rows[-1] if db.check_rows else None
+            if callable(row):
+                row = row(params)
+            db._next_row = row
+        else:
+            db._next_row = None
+
+    def fetchone(self):
+        row = self._db._next_row
+        self._db._next_row = None
+        return row
+
+
+class _FakeConn:
+    def __init__(self, db):
+        self._db = db
+
+    def cursor(self):
+        return _FakeCursor(self._db)
+
+    def rollback(self):
+        self._db.rolled_back.set()
+        self._db.on_cleanup("rollback")
+
+    def close(self):
+        self._db.closed.set()
+        self._db.on_cleanup("close")
+
+
+class _FakeRecordDB:
+    def __init__(self, rows=None, *, on_open=None, on_execute=None,
+                 on_check=None, on_cleanup=None):
+        self.check_rows = list(rows or [])
+        self.open_kwargs: list = []
+        self.check_index = 0
+        self.check_params: list = []
+        self.executed: list = []
+        self._next_row = None
+        self.guc = None
+        self.rolled_back = threading.Event()
+        self.closed = threading.Event()
+        self.cleaned = threading.Event()
+        self.cleanup_order: list[str] = []
+        self.opened = False
+        self.on_open = on_open
+        self.on_execute = on_execute or (lambda sql, params: None)
+        self.on_check = on_check or (lambda idx, params: None)
+        self.on_cleanup_cb = on_cleanup
+        self._cleanup_count = 0
+
+    def on_cleanup(self, which):
+        self.cleanup_order.append(which)
+        if self.on_cleanup_cb is not None:
+            self.on_cleanup_cb(which)
+        if which == "close":
+            self.cleaned.set()
+
+
+def _assert_cleanup_ordered(db):
+    """Every open handle is rolled back before it is closed (plan step 6)."""
+    assert db.cleaned.wait(timeout=5), "probe cleanup never finished"
+    assert db.rolled_back.is_set(), "the probe connection was never rolled back"
+    assert db.cleanup_order, "no cleanup was recorded"
+    rolled = False
+    for event in db.cleanup_order:
+        if event == "rollback":
+            rolled = True
+        elif event == "close":
+            assert rolled, f"close without rollback: {db.cleanup_order!r}"
+            rolled = False
+
+
+def _assert_scope_ran(db, org_id):
+    """The existing record door scoped the tenant and role before the read."""
+    import tortoise.record_projection as rp
+
+    sqls = [sql for sql, _params in db.executed]
+    assert rp.TENANT_GUC_SQL in sqls, sqls
+    assert rp.TENANT_SCOPE_SQL in sqls, sqls
+    check_at = next(i for i, sql in enumerate(sqls)
+                    if "EXISTS (SELECT 1 FROM public.point" in sql)
+    assert sqls.index(rp.TENANT_GUC_SQL) < sqls.index(rp.TENANT_SCOPE_SQL) < check_at
+    assert db.guc == org_id
+
+
+def _replace_ro_query(monkeypatch, proj, *, rows=None, exc=None):
+    """Intercept only the Point-count read on the existing read-only helper."""
+    real_ro = proj._ro_query
+    from types import SimpleNamespace
+
+    def _fake(sql, *args, **kwargs):
+        if "n:Point" in sql and "count(" in sql:
+            if exc is not None:
+                raise exc
+            return SimpleNamespace(result_set=rows)
+        return real_ro(sql, *args, **kwargs)
+
+    monkeypatch.setattr(proj, "_ro_query", _fake)
+    return real_ro
+
+
+def _row(snapshot="10:10:", present=False, primary=True,
+         iso="read committed", tenant="org-1"):
+    return (primary, iso, tenant, snapshot, present)
+
+
+@pytest.fixture()
+def fake_record(monkeypatch):
+    """Wire a configured record (carried scope) to a boundary fake DB."""
+    import tortoise.record_serve as rs
+
+    dbs: list[_FakeRecordDB] = []
+    created: list[_FakeRecordDB] = []
+
+    def install(db):
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://u@h:1/db")
+        dbs.append(db)
+
+        def _capture_open(dsn, **kw):
+            db.open_kwargs.append(kw)
+            return _open(db)
+
+        monkeypatch.setattr(rs, "open_record", _capture_open)
+        return db
+
+    def _open(db):
+        db.opened = True
+        if db.on_open is not None:
+            db.on_open(db)
+        return _FakeConn(db)
+
+    def _make(rows=None, **kw):
+        db = _FakeRecordDB(rows, **kw)
+        created.append(db)
+        install(db)
+        return db
+
+    yield _make
+    for db in created:
+        # Never leave a boundary fake blocked at test teardown.
+        for attr in ("open_release", "cleanup_release"):
+            ev = getattr(db, attr, None)
+            if ev is not None:
+                ev.set()
+    # reclaim any probe workers still cleaning up (bounded)
+    import time as _time
+    deadline = _time.monotonic() + 5
+    while _time.monotonic() < deadline and any(
+            db.opened and not db.cleaned.is_set() for db in created):
+        _time.sleep(0.01)
+
+
+def _scoped_sdk(imported):
+    imported._record_tenant = ("org-1", "graph-1")
+    return imported
+
+
+def _assert_shortcut(sdk, encoder_gate, *, title=TITLE, repo=REPO, limit=2,
+                     control="__compute__"):
+    if control == "__compute__":
+        control = _ordinary_empty_control(
+            sdk, title=title, repo=repo, limit=limit)
+    encoder_gate.arm()
+    worker = None
+    try:
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=title, repo=repo, limit=limit))
+        worker.join(timeout=5.0)
+        assert not worker.is_alive(), (
+            "lookup waited on the withheld encoder instead of the proven absence")
+        assert "error" not in box, box.get("error")
+        assert not encoder_gate.calls, (
+            f"proven-empty lookup entered the query model: {encoder_gate.calls!r}")
+        if control is not None:
+            assert box["result"] == control
+        return box["result"]
+    finally:
+        encoder_gate.release_gate()
+        if worker is not None:
+            worker.join(timeout=15)
+
+
+def _assert_ordinary_search(sdk, encoder_gate, *, title=TITLE, repo=REPO,
+                            limit=2, control="__compute__"):
+    if control == "__compute__":
+        control = sdk._issue_insight(title=title, repo=repo, limit=limit)
+    encoder_gate.arm()
+    worker = None
+    try:
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=title, repo=repo, limit=limit))
+        assert encoder_gate.entered.wait(timeout=5), (
+            "uncertain/refused lookup skipped the ordinary query model")
+        assert worker.is_alive(), "the pause should have withheld the encoder"
+        encoder_gate.release_gate()
+        worker.join(timeout=15)
+        assert not worker.is_alive(), "the released lookup never finished"
+        assert "error" not in box, box.get("error")
+        if control is not None:
+            assert box["result"] == control
+        return box["result"]
+    finally:
+        encoder_gate.release_gate()
+        if worker is not None:
+            worker.join(timeout=15)
+
+
+def _ordinary_empty_control(sdk, *, title=TITLE, repo=REPO, limit=2):
+    """Compare a configured shortcut with an ordinary warm lookup, not another
+    shortcut: forcing the required-embedder refusal branch makes the proof
+    decline while the original search still answers on the empty graph."""
+    from unittest.mock import patch
+
+    with patch.object(
+            EmbeddingModel, "_embedder_required",
+            classmethod(lambda cls: True)):
+        return sdk._issue_insight(title=title, repo=repo, limit=limit)
+
+
+def _prove_two_slots(sdk, fake_record, encoder_gate):
+    """Hold one permit and prove a fresh shortcut still runs on the other."""
+    blocker = fake_record([_row(), _row()])
+    blocker.open_release = threading.Event()
+    opened = threading.Event()
+
+    def _open_blocked(db_):
+        opened.set()
+        assert db_.open_release.wait(timeout=15)
+
+    blocker.on_open = _open_blocked
+    lookup_worker = None
+    try:
+        lookup_worker, _box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        assert opened.wait(timeout=5), "blocker probe never opened"
+        # Let the blocker's caller finish its ordinary search so the encoder gate
+        # armed below can only be entered by the second-slot candidate.
+        lookup_worker.join(timeout=5)
+        assert not lookup_worker.is_alive()
+        good = fake_record([_row(), _row()])
+        _assert_shortcut(sdk, encoder_gate, control=None)
+        assert good.cleaned.wait(timeout=5)
+        _assert_cleanup_ordered(good)
+    finally:
+        blocker.open_release.set()
+        if lookup_worker is not None:
+            lookup_worker.join(timeout=15)
+    assert blocker.cleaned.wait(timeout=5), "blocker probe did not clean up"
+    _assert_cleanup_ordered(blocker)
+
+
+def test_scoped_primary_negative_skips_withheld_encoder(
+        imported, fake_record, encoder_gate):
+    import tortoise.issue_insight_absence as absmod
+
+    sdk = _scoped_sdk(imported)
+    control = _ordinary_empty_control(sdk)
+    db = fake_record([_row(), _row()])
+    _assert_shortcut(sdk, encoder_gate, control=control)
+    _assert_cleanup_ordered(db)
+    assert db.check_index >= 2
+    assert all(params == ("org-1", "graph-1")
+               for params in db.check_params)
+    _assert_scope_ran(db, "org-1")
+    assert db.open_kwargs, "record open never ran"
+    assert all(kw.get("statement_timeout_ms")
+               == absmod.PROBE_STATEMENT_TIMEOUT_MS
+               for kw in db.open_kwargs), db.open_kwargs
+
+
+@pytest.mark.parametrize("rows", [
+    [_row(primary=False)],
+    [_row(iso="repeatable read")],
+    [_row(tenant="org-other")],
+    [_row(snapshot="not-a-snapshot")],
+    [_row(present=True)],
+    [_row(snapshot="10:10:"), _row(snapshot="10:11:")],
+    [_row(present=False), _row(present=True)],
+    [(True, "read committed")],
+    [None],
+])
+def test_uncertain_record_proof_keeps_ordinary_search(
+        imported, fake_record, encoder_gate, rows):
+    sdk = _scoped_sdk(imported)
+    control = sdk._issue_insight(title=TITLE, repo=REPO)
+    db = fake_record(rows)
+    _assert_ordinary_search(sdk, encoder_gate, control=control)
+    _assert_cleanup_ordered(db)
+
+
+def test_absent_record_scope_keeps_ordinary_search(
+        imported, fake_record, encoder_gate):
+    imported._record_tenant = None
+    # DSN configured, but no carried or ambient tenant resolves.
+    fake_record([_row()])
+    _assert_ordinary_search(imported, encoder_gate)
+
+
+def test_carried_scope_wins_over_conflicting_ambient(
+        imported, fake_record, encoder_gate):
+    from tortoise.record_writer import use_record_tenant
+
+    sdk = _scoped_sdk(imported)
+    sdk._record_tenant = ("org-carried", "graph-carried")
+    control = sdk._issue_insight(title=TITLE, repo=REPO)
+    db = fake_record([_row(tenant="org-carried"), _row(tenant="org-carried")])
+    with use_record_tenant("org-ambient", "graph-ambient"):
+        _assert_shortcut(sdk, encoder_gate, control=control)
+    _assert_cleanup_ordered(db)
+    assert all(params == ("org-carried", "graph-carried")
+               for params in db.check_params)
+    _assert_scope_ran(db, "org-carried")
+
+
+def test_probe_budget_bounds_wait_despite_blocked_connection(
+        imported, fake_record, encoder_gate):
+    import time
+
+    db = fake_record([_row(), _row()])
+    db.open_release = threading.Event()
+    opened = threading.Event()
+
+    def _open_blocked(db_):
+        opened.set()
+        assert db_.open_release.wait(timeout=15)
+
+    db.on_open = _open_blocked
+    sdk = _scoped_sdk(imported)
+    encoder_gate.arm()
+    worker = None
+    try:
+        start = time.monotonic()
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        assert encoder_gate.entered.wait(timeout=0.5), (
+            "a blocked record open consumed the caller budget before ordinary search")
+        elapsed = time.monotonic() - start
+        assert elapsed < 0.5, f"ordinary search entered late: {elapsed:.3f}s"
+        encoder_gate.release_gate()
+        worker.join(timeout=15)
+        assert not worker.is_alive()
+        assert "error" not in box, box.get("error")
+    finally:
+        encoder_gate.release_gate()
+        db.open_release.set()
+        if worker is not None:
+            worker.join(timeout=15)
+    assert db.cleaned.wait(timeout=5), "probe cleanup never finished after release"
+    _assert_cleanup_ordered(db)
+
+
+def test_probe_holds_permit_until_cleanup_and_recovers(
+        imported, fake_record, encoder_gate):
+    import time
+
+    # A successful probe whose cleanup is withheld holds its admission slot.
+    cleanup_release = threading.Event()
+    db1 = fake_record([_row(), _row()])
+    db1.cleanup_release = cleanup_release
+
+    def _slow_cleanup(which):
+        assert cleanup_release.wait(timeout=15)
+
+    db1.on_cleanup_cb = _slow_cleanup
+    sdk = _scoped_sdk(imported)
+
+    encoder_gate.arm()
+    worker = None
+    try:
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        worker.join(timeout=5.0)
+        assert not worker.is_alive(), "shortcut did not complete while cleanup ran"
+        assert "error" not in box, box.get("error")
+        assert not encoder_gate.calls
+        assert not db1.cleaned.is_set(), "cleanup was expected to still be running"
+    finally:
+        encoder_gate.release_gate()
+        if worker is not None:
+            worker.join(timeout=15)
+
+    # Occupy the second slot with another blocked probe.
+    db2 = fake_record([_row(), _row()])
+    db2.open_release = threading.Event()
+    opened2 = threading.Event()
+
+    def _open_blocked2(db_):
+        opened2.set()
+        assert db_.open_release.wait(timeout=15)
+
+    db2.on_open = _open_blocked2
+    encoder_gate.release_gate()
+    worker2 = worker3 = None
+    try:
+        worker2, _ = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        assert opened2.wait(timeout=5)
+        # Let worker2's caller finish with the encoder unarmed; its probe worker
+        # remains blocked in open(), holding the second permit.
+        worker2.join(timeout=5)
+        assert not worker2.is_alive()
+        # Third lookup has no permit: it must reach ordinary search immediately.
+        encoder_gate.arm()
+        start3 = time.monotonic()
+        worker3, box3 = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        assert encoder_gate.entered.wait(timeout=0.5), (
+            "a lookup queued behind two live probes instead of using ordinary search")
+        elapsed3 = time.monotonic() - start3
+        assert elapsed3 < 0.5, (
+            f"lookup with no free permit waited {elapsed3:.3f}s instead of declining "
+            "immediately (no waiting queue)")
+        encoder_gate.release_gate()
+        worker3.join(timeout=15)
+        assert not worker3.is_alive()
+        assert "error" not in box3, box3.get("error")
+    finally:
+        encoder_gate.release_gate()
+        db2.open_release.set()
+        cleanup_release.set()
+        for w in (worker2, worker3):
+            if w is not None:
+                w.join(timeout=15)
+    assert db1.cleaned.wait(timeout=5)
+    assert db2.cleaned.wait(timeout=5)
+    _assert_cleanup_ordered(db1)
+    _assert_cleanup_ordered(db2)
+    # Both slots recovered: holding one still leaves the other usable.
+    _prove_two_slots(sdk, fake_record, encoder_gate)
+
+
+def test_graph_error_notifies_probe_and_recovers_slot(
+        imported, fake_record, encoder_gate, monkeypatch):
+    import tortoise.issue_insight_absence as absmod
+
+    sdk = _scoped_sdk(imported)
+    db = fake_record([_row(), _row()])
+    proj = sdk._get_proj()
+    real_ro = _replace_ro_query(monkeypatch, proj, exc=RuntimeError("graph count failed"))
+    # A long budget makes a missing abort notification visible immediately:
+    # the worker otherwise sleeps on count_done until this deadline.
+    with monkeypatch.context() as m:
+        m.setattr(absmod, "PROBE_BUDGET_S", 2.0)
+        with pytest.raises(RuntimeError, match="graph count failed"):
+            sdk._issue_insight(title=TITLE, repo=REPO)
+        assert db.cleaned.wait(timeout=0.5), (
+            "worker was not notified/cleaned promptly after graph error")
+    monkeypatch.setattr(proj, "_ro_query", real_ro)
+    _assert_cleanup_ordered(db)
+    # Both permits are still available: holding one still leaves the other usable.
+    _prove_two_slots(sdk, fake_record, encoder_gate)
+
+
+def test_probe_start_failure_releases_permit(
+        imported, fake_record, encoder_gate, monkeypatch):
+    import threading as _threading
+    import types
+
+    import tortoise.issue_insight_absence as absmod
+
+    sdk = _scoped_sdk(imported)
+    control = _ordinary_empty_control(sdk)
+    db = fake_record([_row(), _row()])
+    real_threading = absmod.threading
+
+    class _NoThread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("thread start refused")
+
+    monkeypatch.setattr(
+        absmod, "threading",
+        types.SimpleNamespace(Event=_threading.Event, Thread=_NoThread))
+    try:
+        _assert_ordinary_search(sdk, encoder_gate, control=control)
+        _assert_ordinary_search(sdk, encoder_gate, control=control)
+    finally:
+        monkeypatch.setattr(absmod, "threading", real_threading)
+    # Both failed startups released their permits: a real shortcut still works.
+    _assert_shortcut(sdk, encoder_gate, control=control)
+    assert db.cleaned.wait(timeout=5)
+    _assert_cleanup_ordered(db)
+
+
+def test_committed_point_is_found_after_previous_shortcut(
+        imported, encoder_gate):
+    sdk = _scoped_sdk(imported)
+    control = sdk._issue_insight(title=TITLE, repo=REPO)
+    _assert_shortcut(sdk, encoder_gate, control=control)
+    sdk._create_point(
+        kind="decision",
+        content="decision: login crashes come from stale refresh tokens")
+    result = sdk._issue_insight(title=TITLE, repo=REPO)
+    assert any(dp.get("kind") == "decision" for dp in result["data_points"]), result
+
+
+def test_negative_is_not_reused_across_record_scopes(
+        imported, fake_record, encoder_gate):
+    sdk = _scoped_sdk(imported)
+    control = sdk._issue_insight(title=TITLE, repo=REPO)
+
+    def _row_for(params):
+        org_id, graph_id = params
+        return _row(tenant=org_id, present=(graph_id == "graph-b"))
+
+    db = fake_record([_row_for])
+    sdk._record_tenant = ("org-a", "graph-a")
+    _assert_shortcut(sdk, encoder_gate, control=control)
+    sdk._record_tenant = ("org-b", "graph-b")
+    _assert_ordinary_search(sdk, encoder_gate, control=control)
+    _assert_cleanup_ordered(db)
+    assert db.check_params == [
+        ("org-a", "graph-a"), ("org-a", "graph-a"), ("org-b", "graph-b")]
+
+
+
+def test_scoped_checks_bracket_graph_count_and_mid_request_commit_is_found(
+        imported, fake_record, encoder_gate, monkeypatch):
+    import tortoise.issue_insight_absence as absmod
+    import tortoise.record_projection as rp
+
+    # Give the deliberately slow write helper enough room to land between the
+    # two scoped reads; this test is about bracketing, not the budget bound.
+    monkeypatch.setattr(absmod, "PROBE_BUDGET_S", 5.0)
+    sdk = _scoped_sdk(imported)
+    proj = sdk._get_proj()
+    committed = {"done": False}
+    events: list[str] = []
+
+    def _row_for(params):
+        org_id, _graph_id = params
+        return _row(tenant=org_id, present=committed["done"])
+
+    def _on_check(idx, params):
+        events.append("first" if idx == 0 else "second")
+
+    db = fake_record([_row_for], on_check=_on_check)
+    real_ro = proj._ro_query
+
+    def _observing_ro(sql, *args, **kwargs):
+        result = real_ro(sql, *args, **kwargs)
+        if "n:Point" in sql and "count(" in sql:
+            events.append("count")
+        return result
+
+    import tortoise.record_vector as rv
+
+    real_scope = rv._resolve_scope
+    scope_calls = {"n": 0}
+
+    def _resolve_and_commit(carried=None):
+        scope_calls["n"] += 1
+        if "count" in events and not committed["done"]:
+            sdk._create_point(
+                kind="decision",
+                content="decision: login crashes after refresh from stale tokens")
+            committed["done"] = True
+        return real_scope(carried=carried)
+
+    monkeypatch.setattr(proj, "_ro_query", _observing_ro)
+    monkeypatch.setattr(rv, "_resolve_scope", _resolve_and_commit)
+    result = sdk._issue_insight(title=TITLE, repo=REPO)
+    assert events == ["first", "count", "second"], events
+    assert any(dp.get("kind") == "decision"
+               for dp in result["data_points"]), result
+    _assert_cleanup_ordered(db)
+    assert all(params == ("org-1", "graph-1") for params in db.check_params)
+    # The snapshot check saw the same first snapshot on both reads via fake rows;
+    # the committed Point forced the second read positive and ordinary search.
+    assert rp.TENANT_GUC_SQL in [sql for sql, _ in db.executed]
+
+
+def test_real_operator_point_prevents_combined_zero_shortcut(
+        imported, encoder_gate):
+    sdk = _scoped_sdk(imported)
+    proj = sdk._get_proj()
+    proj.g.query("CREATE (:Point {is_operator: true})")
+    _assert_ordinary_search(sdk, encoder_gate)
+
+
+def test_fallback_states_block_shortcut_nonblocking(
+        imported, fake_record, encoder_gate):
+    import time as _time
+
+    import tortoise.fallback_snapshot as fs
+
+    fs._store.clear()
+    try:
+        sdk = _scoped_sdk(imported)
+        proj = sdk._get_proj()
+        key = fs.snapshot_key(proj, sdk._namespace)
+        # A populated snapshot may serve a decision: do not skip the search.
+        fs._store.put(key, {"built_at": _time.monotonic(), "dirty": False,
+                            "points": [{
+                                "id": "p1",
+                                "content": "decision: login crashes after refresh",
+                                "pointKind": "decision", "status": "active",
+                                "outdated": False, "search_keys": "",
+                                "has_answer": False, "quote": "",
+                                "_aliasText": "",
+                            }]})
+        served = _assert_ordinary_search(sdk, encoder_gate)
+        assert any(dp.get("kind") == "decision" for dp in served["data_points"]), served
+        # An empty well-formed snapshot is safe.
+        fs._store.put(key, {"built_at": _time.monotonic(), "dirty": False,
+                            "points": []})
+        _assert_shortcut(sdk, encoder_gate)
+        # Clear the empty cache so the joinable flight is what serves the read.
+        fs._store.invalidate(key)
+        # A joinable build for the same generation (even completed) is unsafe.
+        gen = fs._store.generation(key)
+        flight = fs._Flight()
+        flight.done.set()
+        flight.result = {"points": [{
+            "id": "p2",
+            "content": "decision: login crashes after refresh",
+            "pointKind": "decision", "status": "active",
+            "outdated": False, "search_keys": "",
+            "has_answer": False, "quote": "", "_aliasText": "",
+        }]}
+        flight.waiters = 1
+        fs._FLIGHTS[fs._flight_slot(fs._store, key, gen)] = flight
+        try:
+            joined = _assert_ordinary_search(sdk, encoder_gate)
+            assert any(dp.get("kind") == "decision"
+                       for dp in joined["data_points"]), joined
+        finally:
+            fs._FLIGHTS.pop(fs._flight_slot(fs._store, key, gen), None)
+        _assert_shortcut(sdk, encoder_gate)
+        # Lock contention must decline without blocking.
+        control = sdk._issue_insight(title=TITLE, repo=REPO)
+        locked = threading.Event()
+        release = threading.Event()
+
+        def _hold():
+            with fs._store._lock:
+                locked.set()
+                release.wait(timeout=10)
+
+        holder = threading.Thread(target=_hold, daemon=True)
+        holder.start()
+        assert locked.wait(timeout=5)
+        encoder_gate.arm()
+        worker = None
+        try:
+            start = _time.monotonic()
+            worker, box = _start_bounded(
+                lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+            assert encoder_gate.entered.wait(timeout=0.5), (
+                "lock contention skipped the ordinary search instead of declining")
+            assert _time.monotonic() - start < 1.0
+        finally:
+            encoder_gate.release_gate()
+            release.set()
+            holder.join(timeout=10)
+            if worker is not None:
+                worker.join(timeout=15)
+        assert not worker.is_alive()
+        assert "error" not in box, box.get("error")
+        assert box["result"] == control
+        fs._store.invalidate(key)
+        _assert_shortcut(sdk, encoder_gate)
+    finally:
+        fs._store.clear()
+
+
+def test_ledger_and_metering_contract_on_shortcut(
+        imported, fake_record, encoder_gate, tmp_path, monkeypatch):
+    import json
+
+    import tortoise.retrieval_metering as rm
+
+    ledger = tmp_path / "ledger.jsonl"
+    usage = tmp_path / "usage.jsonl"
+    monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
+    monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(ledger))
+    monkeypatch.setenv("TORTOISE_READ_LEDGER_TENANT", "org-ledger")
+    monkeypatch.delenv("TORTOISE_READ_LEDGER_MAX_BYTES", raising=False)
+    monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
+    monkeypatch.setenv("TORTOISE_USAGE_SIGNAL_PATH", str(usage))
+    monkeypatch.delenv("TORTOISE_USAGE_SIGNAL_MAX_BYTES", raising=False)
+    monkeypatch.delenv("TORTOISE_USAGE_SIGNAL_WINDOW_DAYS", raising=False)
+    sdk = _scoped_sdk(imported)
+    control = sdk._issue_insight(title=TITLE, repo=REPO)
+    db = fake_record([_row(tenant="org-1"), _row(tenant="org-1")])
+
+    def _events():
+        if not ledger.exists():
+            return []
+        return [json.loads(line) for line in
+                ledger.read_text().splitlines() if line.strip()]
+
+    # Shortcut: one caller query event, no Point read/credit, zero engine work.
+    before = len(_events())
+    rm.arm()
+    try:
+        _assert_shortcut(sdk, encoder_gate, control=control)
+        tally = rm.take_and_reset()
+    finally:
+        rm.take_and_reset()
+    new_events = _events()[before:]
+    assert [e for e in new_events if e.get("event") == "read"] == []
+    queries = [e for e in new_events if e.get("event") == "query"]
+    assert len(queries) == 1, new_events
+    assert queries[0]["kind"] == "vector"
+    assert queries[0]["label"] == "Point"
+    assert queries[0]["returned"] == 0
+    assert queries[0]["tenant"] == "org-ledger"
+    assert tally is not None
+    assert tally.queries == 0 and tally.wall_ms == 0.0
+    assert tally.leg_runs == 0
+    assert not usage.exists() or usage.read_text().strip() == "", (
+        "the shortcut wrote a usage-serve credit for no Point")
+
+    # Ordinary control (missing repository history -> regular search): same
+    # query event shape, one engine query with legs.
+    control2 = sdk._issue_insight(title=TITLE, repo="acme/nothing")
+    before2 = len(_events())
+    rm.arm()
+    try:
+        _assert_ordinary_search(sdk, encoder_gate, title=TITLE,
+                                repo="acme/nothing", control=control2)
+        tally2 = rm.take_and_reset()
+    finally:
+        rm.take_and_reset()
+    new2 = _events()[before2:]
+    q2 = [e for e in new2 if e.get("event") == "query"]
+    assert len(q2) == 1, new2
+    assert q2[0]["kind"] == "vector" and q2[0]["label"] == "Point"
+    assert q2[0]["returned"] == 0
+    assert q2[0]["tenant"] == "org-ledger"
+    assert tally2 is not None and tally2.queries == 1
+    assert tally2.leg_runs > 0
+
+    # Ledger off stays off.
+    off = tmp_path / "ledger-off.jsonl"
+    monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(off))
+    monkeypatch.delenv("TORTOISE_READ_LEDGER", raising=False)
+    _assert_shortcut(sdk, encoder_gate, control=control)
+    assert not off.exists()
+    db.cleaned.wait(timeout=5)
+    _assert_cleanup_ordered(db)
+
+
+def test_limits_and_missing_history_preserve_behavior(
+        imported, encoder_gate):
+    sdk = _scoped_sdk(imported)
+    with pytest.raises(ValueError):
+        sdk._issue_insight(title=TITLE, repo=REPO, limit=0)
+    # 2000 -> pool window 10000 stays eligible; 2001 -> 10005 declines and
+    # keeps the existing tool-level refusal.
+    _assert_shortcut(sdk, encoder_gate, title=TITLE, repo=REPO, limit=2000)
+    with pytest.raises(ValueError, match="limit must be 1-10000"):
+        sdk._issue_insight(title=TITLE, repo=REPO, limit=2001)
+
+    result = _assert_ordinary_search(
+        sdk, encoder_gate, title=TITLE, repo="acme/nothing")
+    assert result["repo_not_indexed"] is True
+
+
+def test_required_embedding_error_is_preserved(
+        imported, monkeypatch):
+    import time
+
+    from tortoise.exceptions import EmbedderUnavailableError
+
+    sdk = _scoped_sdk(imported)
+    monkeypatch.setenv("TORTOISE_EMBEDDING_MODEL_REQUIRED", "1")
+    monkeypatch.setattr(EmbeddingModel, "_instance", None)
+    monkeypatch.setattr(EmbeddingModel, "_last_failed_at", time.monotonic())
+    monkeypatch.setattr(EmbeddingModel, "_last_failure_kind", "load_failed")
+    monkeypatch.setattr(EmbeddingModel, "_last_error", "torch OOM")
+    with pytest.raises(EmbedderUnavailableError) as ei:
+        sdk._issue_insight(title=TITLE, repo=REPO)
+    assert ei.value.failure_kind == "load_failed"
+
+
+@pytest.mark.parametrize("count_rows", [
+    [[0]], [[False, 0]], [[0, False]], [[0, 1]], [], [[]],
+])
+def test_malformed_counts_never_prove_absence(
+        imported, encoder_gate, monkeypatch, count_rows):
+    sdk = _scoped_sdk(imported)
+    control = sdk._issue_insight(title=TITLE, repo=REPO)
+    proj = sdk._get_proj()
+    _replace_ro_query(monkeypatch, proj, rows=count_rows)
+    if count_rows == [[]]:
+        # Original conversion (`count_rows[0][0]`) raises and is preserved.
+        with pytest.raises(IndexError):
+            sdk._issue_insight(title=TITLE, repo=REPO)
+    else:
+        _assert_ordinary_search(sdk, encoder_gate, control=control)
+
+
+def test_null_count_row_preserves_original_conversion_error(
+        imported, monkeypatch):
+    sdk = _scoped_sdk(imported)
+    proj = sdk._get_proj()
+    _replace_ro_query(monkeypatch, proj, rows=[[None, None]])
+    with pytest.raises(TypeError):
+        sdk._issue_insight(title=TITLE, repo=REPO)
+
+
+def test_graph_and_repository_faults_propagate(
+        imported, encoder_gate, monkeypatch):
+    sdk = _scoped_sdk(imported)
+    proj = sdk._get_proj()
+    real_ro = _replace_ro_query(monkeypatch, proj, exc=RuntimeError("count boom"))
+    with pytest.raises(RuntimeError, match="count boom"):
+        sdk._issue_insight(title=TITLE, repo=REPO)
+    monkeypatch.setattr(proj, "_ro_query", real_ro)
+
+    def _repo_boom(proj_, repo_):
+        raise RuntimeError("repo boom")
+
+    monkeypatch.setattr(sdk, "_issue_insight_repo_issues", _repo_boom)
+    with pytest.raises(RuntimeError, match="repo boom"):
+        sdk._issue_insight(title=TITLE, repo=REPO)
+
+
+def test_probe_cumulative_budget_across_open_scope_and_statement(
+        imported, fake_record, encoder_gate):
+    """Three 200ms phases must not reset the 300ms budget."""
+    import time
+
+    import tortoise.record_projection as rp
+
+    db = fake_record([_row(), _row()])
+
+    def _slow_open(_db):
+        time.sleep(0.2)
+
+    def _slow_execute(sql, _params):
+        if sql in (rp.TENANT_GUC_SQL, rp.TENANT_SCOPE_SQL) \
+                or "EXISTS (SELECT 1 FROM public.point" in sql:
+            time.sleep(0.2)
+
+    db.on_open = _slow_open
+    db.on_execute = _slow_execute
+    sdk = _scoped_sdk(imported)
+    encoder_gate.arm()
+    worker = None
+    try:
+        start = time.monotonic()
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        assert encoder_gate.entered.wait(timeout=0.5), (
+            "the ordinary search did not begin after the cumulative budget expired")
+        elapsed = time.monotonic() - start
+        assert elapsed < 0.5, (
+            f"budget was reset across phases; ordinary search began at {elapsed:.3f}s")
+    finally:
+        encoder_gate.release_gate()
+        if worker is not None:
+            worker.join(timeout=15)
+    assert worker is not None and not worker.is_alive()
+    assert "error" not in box, box.get("error")
+    assert db.cleaned.wait(timeout=5)
+    _assert_cleanup_ordered(db)
+
+
+def test_probe_delayed_statement_and_cleanup_do_not_extend_caller_budget(
+        imported, fake_record, encoder_gate):
+    """A slow statement or cleanup never holds the caller past the deadline."""
+    import time
+
+    db = fake_record([_row(), _row()])
+
+    def _slow_statement(sql, _params):
+        if "EXISTS (SELECT 1 FROM public.point" in sql:
+            time.sleep(0.4)
+
+    def _slow_cleanup(_which):
+        time.sleep(0.4)
+
+    db.on_execute = _slow_statement
+    db.on_cleanup_cb = _slow_cleanup
+    sdk = _scoped_sdk(imported)
+    encoder_gate.arm()
+    worker = None
+    try:
+        start = time.monotonic()
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        assert encoder_gate.entered.wait(timeout=0.5), (
+            "slow statement/cleanup held the caller past the probe budget")
+        assert time.monotonic() - start < 0.5
+        assert not db.cleaned.is_set(), "cleanup was expected to lag the caller"
+    finally:
+        encoder_gate.release_gate()
+        if worker is not None:
+            worker.join(timeout=15)
+    assert worker is not None and not worker.is_alive()
+    assert "error" not in box, box.get("error")
+    assert db.cleaned.wait(timeout=5)
+    _assert_cleanup_ordered(db)
+
+
+def test_probe_deadline_is_cumulative_across_open_scope_and_statement(
+        monkeypatch):
+    """Fake clock: 3 x 120ms phases with a 300ms deadline must not prove absence.
+    Resetting the worker deadline after open/scope would set first_ok on the
+    first check and fail this test."""
+    from types import SimpleNamespace
+
+    import tortoise.issue_insight_absence as absmod
+    import tortoise.record_projection as rp
+    import tortoise.record_serve as rs
+
+    clock = SimpleNamespace(t=1000.0)
+    clock.monotonic = lambda: clock.t
+    monkeypatch.setattr(absmod, "time", clock)
+    cleanup: list[str] = []
+
+    class _Conn:
+        def rollback(self):
+            cleanup.append("rollback")
+
+        def close(self):
+            cleanup.append("close")
+
+    class _Permits:
+        def __init__(self):
+            self.released = 0
+
+        def release(self):
+            self.released += 1
+
+    conn = _Conn()
+    permits = _Permits()
+    signals = absmod._Signals()
+    signals.count_done.set()
+    result = {"first_ok": False, "second_ok": False}
+
+    def _open(dsn, **kw):
+        assert kw.get("statement_timeout_ms") == absmod.PROBE_STATEMENT_TIMEOUT_MS
+        clock.t += 0.12
+        return conn
+
+    def _scope(conn_, org_id):
+        assert conn_ is conn
+        clock.t += 0.12
+        return SimpleNamespace()
+
+    def _check(cur, org_id, graph_id):
+        clock.t += 0.12
+        return "10:10:"
+
+    monkeypatch.setattr(rs, "open_record", _open)
+    monkeypatch.setattr(rp, "scope_connection", _scope)
+    monkeypatch.setattr(absmod, "_scoped_negative", _check)
+    deadline = clock.t + absmod.PROBE_BUDGET_S
+    absmod._run_probe(signals, result, "dsn", "org", "graph", deadline, permits)
+    assert result == {"first_ok": False, "second_ok": False}, result
+    assert permits.released == 1
+    assert cleanup == ["rollback", "close"], cleanup
+
+
+def test_probe_wait_does_not_reset_budget_between_checks(monkeypatch):
+    """Fake events/clock: first wait consumes 200ms; the second wait has only
+    ~100ms remaining, not a fresh 300ms."""
+    from types import SimpleNamespace
+
+    import tortoise.issue_insight_absence as absmod
+
+    clock = SimpleNamespace(t=2000.0)
+    clock.monotonic = lambda: clock.t
+    monkeypatch.setattr(absmod, "time", clock)
+
+    class _Event:
+        def __init__(self, advance, outcome):
+            self.advance = advance
+            self.outcome = outcome
+
+        def wait(self, timeout=None):
+            clock.t += min(self.advance, timeout if timeout is not None else self.advance)
+            return self.outcome
+
+    signals = absmod._Signals()
+    signals.first_done = _Event(0.2, True)
+    signals.second_done = _Event(0.5, False)
+    result = {"first_ok": True, "second_ok": False}
+    probe = absmod._Probe(clock.t + absmod.PROBE_BUDGET_S, signals, result)
+    assert probe.wait_first() is True
+    assert probe.wait_second() is False
+    elapsed = clock.t - 2000.0
+    assert elapsed <= 0.31, (
+        f"second wait got a fresh budget; elapsed {elapsed:.3f}s instead of <= 0.31s")
+
+
+def test_probe_joins_active_fallback_build_then_declines_when_invalidated(
+        imported, fake_record, encoder_gate, monkeypatch):
+    """R2 window: build reads a decision, graph copy is removed pre-invalidation,
+    the lookup joins and serves that decision, and invalidation drops it."""
+    import threading as _threading
+    import time as _time
+
+    import tortoise.fallback_snapshot as fs
+    import tortoise.retrieval_metering as rm
+    import tortoise.search_engine as se
+
+    sdk = _scoped_sdk(imported)
+    point = sdk._create_point(
+        kind="decision",
+        content="decision: login crashes come from stale refresh tokens")
+    point_id = point.get("id") if isinstance(point, dict) else getattr(point, "id", None)
+    assert point_id, point
+    proj = sdk._get_proj()
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setattr(se, "degradation_chain", lambda *a, **k: {})
+    fs._store.clear()
+    key = fs.snapshot_key(proj, sdk._namespace)
+    generation_before = fs._store.generation(key)
+    built = _threading.Event()
+    release = _threading.Event()
+
+    def _builder(proj_):
+        snap = fs.build_snapshot(proj_)
+        assert snap is not None
+        assert any(p.get("id") == point_id for p in snap["points"]), snap
+        built.set()
+        assert release.wait(timeout=15)
+        return snap
+
+    leader = _threading.Thread(
+        target=lambda: fs.get_or_build(proj, key, builder=_builder), daemon=True)
+    leader.start()
+    worker = None
+    db = fake_record([_row(), _row()])
+    try:
+        assert built.wait(timeout=5), "fallback build did not start"
+        # Remove only the disposable graph copy, bypassing SDK invalidation so
+        # the generation stays unchanged while the build still holds the decision.
+        proj.g.query("MATCH (n:Point) DETACH DELETE n")
+        remaining = proj.g.query(
+            "MATCH (n:Point) RETURN count(n)").result_set[0][0]
+        assert remaining == 0
+        assert fs._store.generation(key) == generation_before
+        assert fs._store.get(key) is None
+        rm.arm()
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        _time.sleep(0.15)
+        assert worker.is_alive(), (
+            "lookup returned while a joinable fallback build held the decision")
+        release.set()
+        worker.join(timeout=10)
+        leader.join(timeout=10)
+        assert not worker.is_alive(), "lookup never finished after build release"
+        assert "error" not in box, box.get("error")
+        tally = rm.take_and_reset()
+        assert tally is not None and tally.queries == 1, tally
+        assert tally.leg_runs == 0, tally
+        result = box["result"]
+        assert any(dp.get("kind") == "decision"
+                   for dp in result["data_points"]), result
+        # Warm configured/ordinary control stands on the same populated cache.
+        control = sdk._issue_insight(title=TITLE, repo=REPO)
+        assert result == control
+        # Invalidate the cache: the stale decision must disappear.
+        fs._store.invalidate(key)
+        rm.arm()
+        try:
+            after = _assert_shortcut(sdk, encoder_gate, control=None)
+            tally2 = rm.take_and_reset()
+        finally:
+            rm.take_and_reset()
+        assert tally2 is not None and tally2.queries == 0, tally2
+        assert not any(dp.get("kind") == "decision"
+                       for dp in after["data_points"]), after
+        assert db.cleaned.wait(timeout=5)
+        _assert_cleanup_ordered(db)
+    finally:
+        release.set()
+        leader.join(timeout=10)
+        encoder_gate.release_gate()
+        if worker is not None:
+            worker.join(timeout=15)
+        rm.take_and_reset()
+        fs._store.clear()
+
+
+
+def test_authenticated_http_mcp_and_rest_issue_lookup_shortcut(
+        tmp_path, encoder_gate, fake_record, monkeypatch):
+    """Real HTTP + real API-key auth: MCP search in issue mode, the
+    compatibility tool, and REST all proxy the SDK shortcut with 126 imported
+    issues (84 open), with both unconfigured and scoped-record states."""
+    import json
+    from contextlib import asynccontextmanager
+
+    from fastapi.testclient import TestClient
+    from starlette.applications import Starlette
+    from starlette.routing import Mount
+    from starlette.testclient import TestClient as StarletteClient
+
+    import tortoise.hosted_api as ha
+    from tortoise.mcp_server import create_http_app
+
+    db_path = str(tmp_path / "http-auth.db")
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    monkeypatch.setenv("TORTOISE_DB_PATH", db_path)
+    monkeypatch.setenv("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+    reg = TortoiseSDK(db_path=db_path, namespace="registry")
+    team = reg._org_create("team-16154-http")
+    org_id = team["id"]
+    key = reg._apikey_create(
+        org_id, "fixture", scopes=["graphs:read"])["api_key"]
+    denied_key = reg._apikey_create(
+        org_id, "fixture-denied", scopes=["keys:manage"])["api_key"]
+    data_sdk = TortoiseSDK(db_path=db_path, namespace=org_id)
+    _seed_imported_issues(data_sdk, REPO, total=126, open_count=84)
+    control = _ordinary_empty_control(data_sdk)
+    assert control["repo_stats"] == {
+        "repo": REPO, "prior_issues": 126, "open": 84}, control
+    auth = {"Authorization": f"Bearer {key}"}
+
+    def _parse_mcp(r):
+        text = r.text
+        if r.status_code != 200:
+            return None
+        if text.startswith("event:") or "\ndata: " in text:
+            for line in text.splitlines():
+                if line.startswith("data: "):
+                    return json.loads(line[len("data: "):])
+            return None
+        return r.json()
+
+    def _mcp_result(body):
+        result = body["result"]
+        return result.get("structuredContent") or json.loads(
+            result["content"][0]["text"])
+
+    rest = TestClient(ha.app)
+    with rest:
+        assert rest.get("/v1/issue-insight",
+                        params={"title": TITLE, "repo": REPO}).status_code == 401
+        assert rest.get(
+            "/v1/issue-insight", params={"title": TITLE, "repo": REPO},
+            headers={"Authorization": f"Bearer {denied_key}"}).status_code == 403
+
+        # Unconfigured record: REST via real auth/HTTP and encoder withheld.
+        encoder_gate.arm(wait_timeout=1.0)
+        r = rest.get("/v1/issue-insight",
+                     params={"title": TITLE, "repo": REPO}, headers=auth)
+        assert r.status_code == 200, r.text
+        assert not encoder_gate.calls, encoder_gate.calls
+        assert r.json() == control
+
+        mcp_app = create_http_app(allowed_origins=[], _registry_sdk=reg)
+
+        @asynccontextmanager
+        async def _lifespan(parent_app):
+            async with mcp_app.lifespan(mcp_app):
+                yield
+
+        parent = Starlette(lifespan=_lifespan,
+                           routes=[Mount("/mcp", app=mcp_app)])
+        with StarletteClient(parent) as mcp:
+            headers = {
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            }
+            unauth = mcp.post("/mcp", headers=headers, json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "tortoise_issue_insight",
+                           "arguments": {"title": TITLE, "repo": REPO}}})
+            assert unauth.status_code == 401
+            for denied_name, denied_args in (
+                ("tortoise_issue_insight", {"title": TITLE, "repo": REPO}),
+                ("tortoise_search_knowledge", {
+                    "query": TITLE, "mode": "issue_insight",
+                    "title": TITLE, "repo": REPO}),
+            ):
+                denied_resp = mcp.post(
+                    "/mcp",
+                    headers={**headers,
+                             "Authorization": f"Bearer {denied_key}"},
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": denied_name,
+                                     "arguments": denied_args}})
+                assert denied_resp.status_code == 200, denied_resp.text
+                denied_body = _parse_mcp(denied_resp)
+                denied_result = denied_body.get("result", {})
+                assert denied_result.get("isError") is True, denied_body
+                denied_text = " ".join(
+                    item.get("text", "") for item in
+                    denied_result.get("content", []))
+                assert "lacks a graph data scope" in denied_text, denied_body
+            mcp_headers = {**headers, **auth}
+            for name, args in (
+                ("tortoise_issue_insight", {"title": TITLE, "repo": REPO}),
+                ("tortoise_search_knowledge", {
+                    "query": TITLE, "mode": "issue_insight",
+                    "title": TITLE, "repo": REPO}),
+            ):
+                encoder_gate.arm(wait_timeout=1.0)
+                r = mcp.post("/mcp", headers=mcp_headers, json={
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": args}})
+                assert r.status_code == 200, r.text
+                assert not encoder_gate.calls, (name, encoder_gate.calls)
+                assert _mcp_result(_parse_mcp(r)) == control, name
+
+            # Configured idle scoped primary with no Point: both HTTP surfaces
+            # keep the scoped probe and skip the withheld encoder.
+            db = fake_record([
+                _row(tenant="org-http"), _row(tenant="org-http")])
+            monkeypatch.setenv("TORTOISE_RECORD_ORG_ID", "org-http")
+            monkeypatch.setenv("TORTOISE_RECORD_GRAPH_ID", "graph-http")
+            monkeypatch.setenv("TORTOISE_RECORD_SINGLE_TENANT", "1")
+            encoder_gate.arm(wait_timeout=1.0)
+            r = rest.get("/v1/issue-insight",
+                         params={"title": TITLE, "repo": REPO}, headers=auth)
+            assert r.status_code == 200, r.text
+            assert not encoder_gate.calls, encoder_gate.calls
+            assert r.json() == control
+            encoder_gate.arm(wait_timeout=1.0)
+            r = mcp.post("/mcp", headers=mcp_headers, json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "tortoise_search_knowledge", "arguments": {
+                    "query": TITLE, "mode": "issue_insight",
+                    "title": TITLE, "repo": REPO}}})
+            assert r.status_code == 200, r.text
+            assert not encoder_gate.calls, encoder_gate.calls
+            assert _mcp_result(_parse_mcp(r)) == control
+            assert db.cleaned.wait(timeout=5)
+            _assert_cleanup_ordered(db)
+
+            # Real populated response: both HTTP surfaces serve a decision.
+            data_sdk._create_point(
+                kind="decision",
+                content="decision: login crashes after refresh from stale tokens")
+            encoder_gate.release_gate()
+            r = rest.get("/v1/issue-insight",
+                         params={"title": TITLE, "repo": REPO}, headers=auth)
+            assert r.status_code == 200, r.text
+            assert any(dp.get("kind") == "decision"
+                       for dp in r.json()["data_points"]), r.text
+            r = mcp.post("/mcp", headers=mcp_headers, json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "tortoise_issue_insight", "arguments": {
+                    "title": TITLE, "repo": REPO}}})
+            assert r.status_code == 200, r.text
+            assert any(dp.get("kind") == "decision"
+                       for dp in _mcp_result(_parse_mcp(r))["data_points"])
+    encoder_gate.release_gate()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TEST_RECORD_DB_URI"),
+    reason="TEST_RECORD_DB_URI not set — no PostgreSQL for the record proof")
+def test_real_postgres_scoped_absence_and_record_only_row(
+        tmp_path, encoder_gate, monkeypatch):
+    """Real PG16 RLS: clean scope shortcuts; a record-only row forces search;
+    two Organizations and sibling graphs stay isolated; text leg on and off."""
+    import uuid
+
+    import psycopg2
+
+    import tortoise.record_projection as rp
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _seed_tenant,
+    )
+
+    dsn = os.environ["TEST_RECORD_DB_URI"]
+    admin = psycopg2.connect(dsn)
+    admin.autocommit = True
+    tag = uuid.uuid4().hex[:10]
+    org = f"org-16154-{tag}"
+    graph = f"graph-16154-{tag}"
+    sibling = f"graph-16154-sib-{tag}"
+    org2 = f"org-16154-b-{tag}"
+    graph2 = f"graph-16154-b-{tag}"
+    app_dsn = _app_role_dsn(dsn)
+    sdk = _sdk(tmp_path)
+    _import_issues(sdk, REPO, [
+        gh_issue(1, state="open", title=TITLE, repo=REPO),
+    ])
+    sdk._record_tenant = (org, graph)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", app_dsn)
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    read = None
+
+    def _ordinary(reason):
+        encoder_gate.arm()
+        worker = None
+        try:
+            worker, box = _start_bounded(
+                lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+            assert encoder_gate.entered.wait(timeout=5), reason
+            encoder_gate.release_gate()
+            worker.join(timeout=15)
+            assert not worker.is_alive()
+            assert "error" not in box, box.get("error")
+            return box["result"]
+        finally:
+            encoder_gate.release_gate()
+            if worker is not None:
+                worker.join(timeout=15)
+
+    try:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, (org, graph))
+        _seed_tenant(admin, (org, sibling))
+        _seed_tenant(admin, (org2, graph2))
+        # Another Organization holds a row: RLS must hide it from org1.
+        with admin.cursor() as cur:
+            cur.execute(
+                "INSERT INTO public.node_identity "
+                "(org_id, graph_id, node_label, node_key) "
+                "VALUES (%s, %s, 'Point', 'p-org2') "
+                "ON CONFLICT DO NOTHING", (org2, graph2))
+            cur.execute(
+                "INSERT INTO public.point (org_id, graph_id, node_key, id, "
+                "content, point_kind, is_episodic, cache_tier) "
+                "VALUES (%s, %s, 'p-org2', 'p-org2', %s, "
+                "'decision', false, 'record_only')",
+                (org2, graph2,
+                 "decision: login crashes after refresh in org2"))
+        # Clean scope: proven absent through the real app-role door even while
+        # another tenant has a record-only row.
+        _assert_shortcut(sdk, encoder_gate)
+        # An org1 record-only decision (no graph projection, no embedding) is
+        # uncertainty: text leg off and on both take ordinary search; only on
+        # can serve the stored text.
+        with admin.cursor() as cur:
+            cur.execute(
+                "INSERT INTO public.node_identity "
+                "(org_id, graph_id, node_label, node_key) "
+                "VALUES (%s, %s, 'Point', 'p-record-only') "
+                "ON CONFLICT DO NOTHING", (org, graph))
+            cur.execute(
+                "INSERT INTO public.point (org_id, graph_id, node_key, id, "
+                "content, point_kind, is_episodic, cache_tier) "
+                "VALUES (%s, %s, 'p-record-only', 'p-record-only', %s, "
+                "'decision', false, 'record_only')",
+                (org, graph,
+                 "decision: login crashes after refresh from stale tokens"))
+        monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "0")
+        off = _ordinary("a present record-only row skipped the query model (text off)")
+        assert not any(dp.get("kind") == "decision"
+                       for dp in off["data_points"]), off
+        monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+        on = _ordinary("a present record-only row skipped the query model (text on)")
+        assert any(dp.get("kind") == "decision"
+                   for dp in on["data_points"]), on
+        # Sibling graph within the same Organization stays clean and shortcuts.
+        sdk._record_tenant = (org, sibling)
+        _assert_shortcut(sdk, encoder_gate)
+        # The second Organization sees its OWN present row and takes ordinary
+        # search (its carried scope must not be dropped or replaced by ambient).
+        sdk._record_tenant = (org2, graph2)
+        org2_result = _ordinary(
+            "the second Organization's present row was ignored")
+        assert any(dp.get("kind") == "decision"
+                   for dp in org2_result["data_points"]), org2_result
+        # Direct RLS check as the app role: each Organization sees 1, not 2.
+        read = psycopg2.connect(app_dsn)
+        scoped = rp.scope_connection(read, org)
+        scoped.execute("SELECT count(*) FROM public.point")
+        assert scoped.fetchone()[0] == 1
+        scoped.execute(
+            "SELECT count(*) FROM public.point WHERE graph_id = %s", (sibling,))
+        assert scoped.fetchone()[0] == 0
+        read.rollback()
+        scoped = rp.scope_connection(read, org2)
+        scoped.execute("SELECT count(*) FROM public.point")
+        assert scoped.fetchone()[0] == 1
+        read.rollback()
+    finally:
+        if read is not None:
+            read.close()
+        with admin.cursor() as cur:
+            for o, g in ((org, graph), (org2, graph2)):
+                for table in ("node_identity", "point"):
+                    cur.execute(
+                        f"DELETE FROM public.{table} "
+                        "WHERE org_id=%s AND graph_id=%s", (o, g))
+            for g in (graph, sibling, graph2):
+                cur.execute("DELETE FROM public.graphs WHERE id=%s", (g,))
+            for o in (org, org2):
+                cur.execute("DELETE FROM public.organizations WHERE id=%s", (o,))
+        admin.close()
+
+
+def test_state_question_keeps_ordinary_path(imported, encoder_gate):
+    """A state question with imported history and no Point keeps ordinary search."""
+    sdk = _scoped_sdk(imported)
+    title = "what are we currently committed to"
+    result = _assert_ordinary_search(
+        sdk, encoder_gate, title=title, repo=REPO)
+    assert result["repo_stats"]["prior_issues"] == 4, result
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TEST_RECORD_DB_URI"),
+    reason="TEST_RECORD_DB_URI not set — no PostgreSQL for the record proof")
+def test_real_postgres_mid_check_record_commit_remains_findable(
+        tmp_path, encoder_gate, monkeypatch):
+    """Commit a record-only decision between scoped checks with no graph copy:
+    the second check sees it and ordinary record search finds it."""
+    import uuid
+
+    import psycopg2
+
+    import tortoise.record_vector as rv
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _seed_tenant,
+    )
+
+    dsn = os.environ["TEST_RECORD_DB_URI"]
+    admin = psycopg2.connect(dsn)
+    admin.autocommit = True
+    tag = uuid.uuid4().hex[:10]
+    org = f"org-16154-mid-{tag}"
+    graph = f"graph-16154-mid-{tag}"
+    app_dsn = _app_role_dsn(dsn)
+    sdk = _sdk(tmp_path)
+    _import_issues(sdk, REPO, [
+        gh_issue(1, state="open", title=TITLE, repo=REPO),
+    ])
+    sdk._record_tenant = (org, graph)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", app_dsn)
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    worker = None
+    try:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, (org, graph))
+        real_scope = rv._resolve_scope
+        calls = {"n": 0, "inserted": False}
+
+        def _scope_and_insert(carried=None):
+            calls["n"] += 1
+            if calls["n"] == 2 and not calls["inserted"]:
+                with admin.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO public.node_identity "
+                        "(org_id, graph_id, node_label, node_key) "
+                        "VALUES (%s, %s, 'Point', 'p-mid') "
+                        "ON CONFLICT DO NOTHING", (org, graph))
+                    cur.execute(
+                        "INSERT INTO public.point (org_id, graph_id, node_key, "
+                        "id, content, point_kind, is_episodic, cache_tier) "
+                        "VALUES (%s, %s, 'p-mid', 'p-mid', %s, "
+                        "'decision', false, 'record_only')",
+                        (org, graph,
+                         "decision: login crashes after refresh between checks"))
+                calls["inserted"] = True
+            return real_scope(carried=carried)
+
+        monkeypatch.setattr(rv, "_resolve_scope", _scope_and_insert)
+        encoder_gate.arm()
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        assert encoder_gate.entered.wait(timeout=5), (
+            "record row committed between checks did not force ordinary search")
+        encoder_gate.release_gate()
+        worker.join(timeout=15)
+        assert not worker.is_alive()
+        assert "error" not in box, box.get("error")
+        assert calls["inserted"] is True
+        result = box["result"]
+        assert any(dp.get("kind") == "decision"
+                   for dp in result["data_points"]), result
+        graph_points = sdk._get_proj().g.query(
+            "MATCH (n:Point) RETURN count(n)").result_set[0][0]
+        assert graph_points == 0
+    finally:
+        encoder_gate.release_gate()
+        if worker is not None:
+            worker.join(timeout=15)
+        with admin.cursor() as cur:
+            for table in ("node_identity", "point"):
+                cur.execute(
+                    f"DELETE FROM public.{table} "
+                    "WHERE org_id=%s AND graph_id=%s", (org, graph))
+            cur.execute("DELETE FROM public.graphs WHERE id=%s", (graph,))
+            cur.execute("DELETE FROM public.organizations WHERE id=%s", (org,))
+        admin.close()
+
+
+@pytest.mark.parametrize("bad_scope_factory", [
+    lambda: None,
+    lambda: type("S", (), {"org_id": 123, "graph_id": "graph-1"})(),
+    lambda: type("S", (), {"org_id": "org-1", "graph_id": None})(),
+    lambda: object(),
+])
+def test_ill_typed_or_missing_resolved_scope_keeps_ordinary_search(
+        imported, fake_record, encoder_gate, monkeypatch, bad_scope_factory):
+    sdk = _scoped_sdk(imported)
+    control = sdk._issue_insight(title=TITLE, repo=REPO)
+    fake_record([_row()])
+    import tortoise.record_vector as rv
+    monkeypatch.setattr(rv, "_resolve_scope",
+                        lambda carried=None: bad_scope_factory())
+    _assert_ordinary_search(sdk, encoder_gate, control=control)
