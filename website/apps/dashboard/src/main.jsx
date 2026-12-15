@@ -76,23 +76,21 @@ import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, d
 // presentation rules (order, the coming-soon bound, state-bearing aria-labels,
 // the monogram fallback). node --test unit-tested (integrationsGrid.test.js).
 import {
-  COMING_SOON_DIALOG_BODY, COMING_SOON_DIALOG_FOOTNOTE, COMING_SOON_DIALOG_TITLE,
-  DATA_SOURCES_ORDER, INTEGRATION_STATE,
-  comingSoonShowMoreLabel, orderedTiles, tileActionLabel, tileAriaLabel, tileByKey, tileMark,
-  tileStatus, visibleComingSoon,
+  CATALOG_ALL, CATALOG_CLEAR_FILTERS_LABEL, CATALOG_HEAD_ROW, CATALOG_HEADING,
+  CATALOG_SEARCH_LABEL,
+  COMING_SOON_DIALOG_BODY, COMING_SOON_DIALOG_TITLE,
+  DATA_SOURCES_ORDER, INTEGRATION_STATE, INTEREST_STATE,
+  catalogAnnouncement, catalogCategoriesFor, comingSoonShowMoreLabel, comingSoonTiles,
+  filterCatalogTiles, isCatalogHead, orderedTiles, tileActionLabel, tileAriaLabel, tileByKey,
+  tileMark, tileStatus, visibleComingSoon,
 } from './integrationsGrid.js'
-// #3514 (epic #1714 J4): the coming-soon click's client half — the pinned body,
-// the per-(mount, tile) idempotency key, and the idle/sending/recorded/failed
-// states with their copy. Pure, node --test unit-tested
-// (demandCapture.test.js): the states are pinned here so the dialog cannot grow
-// a second, divergent notion of "recorded".
+// #3514 / #15900: the one-click interest client — Organization-pinned POST/GET,
+// strict confirmation, background reconciliation and session-shared identity.
 import {
-  DEMAND_DISMISS_LABEL, DEMAND_FAILED, DEMAND_FAILED_COPY, DEMAND_PRIMARY_LABEL,
-  DEMAND_RECORDED, DEMAND_RECORDED_COPY, DEMAND_RETRY_LABEL, DEMAND_SENDING,
-  DEMAND_SENDING_COPY, DEMAND_SENDING_LABEL, DEMAND_SURFACE_SETTINGS,
-  DEMAND_SURFACE_WIZARD,
-  demandBusy, demandFailed, demandInitialState, demandKeyFor, demandRecorded,
-  demandRecordedDetail, demandSending, recordDemand,
+  DEMAND_HISTORY_PARTIAL_COPY, DEMAND_SURFACE_SETTINGS, DEMAND_SURFACE_WIZARD,
+  createDemandSession, demandAccessCopy, demandHistoryStatus, demandInterestPending,
+  demandInterestState, demandUnconfirmedCopy, readDemand, recordDemand,
+  refreshDemandHistory, runDemandInterest,
 } from './demandCapture.js'
 // #1894: indexed-state + job-progress derivations — pure, node --test
 // unit-tested (memorySourcesStatus.test.js).
@@ -1759,6 +1757,11 @@ function claimIntentInFlight() {
 }
 
   const [authed, setAuthed] = React.useState(false)
+  // #15900: shared one-click interest session for the signed-in account.
+  const [demandSession, setDemandSession] = React.useState(createDemandSession)
+  React.useEffect(() => {
+    if (!authed) setDemandSession(createDemandSession())
+  }, [authed])
   // #1559: a session-resolution / mount or team-load failure (e.g. 429 rate
   // limit, 5xx, suspension) must surface an actionable error — never the
   // silent "Redirecting to the sign-in page…" shell (which does NOT redirect
@@ -3634,8 +3637,14 @@ function claimIntentInFlight() {
   // BFF proxy every other call already uses. `recordDemand` never throws and
   // never reports a failed write as recorded, so the dialog's error state is
   // driven by the RESULT, not by an exception escaping React.
-  async function recordDemandClick({ integrationKey, surface, idempotencyKey }) {
-    return recordDemand({ integrationKey, surface, idempotencyKey, request: api })
+  async function recordDemandClick({ integrationKey, surface, idempotencyKey, orgId, expectedOrgKey, timeoutMs }) {
+    return recordDemand({ integrationKey, surface, idempotencyKey, orgId, expectedOrgKey, request: api, timeoutMs })
+  }
+
+  // ONE scoped history read per active mount and Organization (the component
+  // owns the effect). A failure returns unreadable rather than throwing.
+  async function loadDemandHistory({ orgId, timeoutMs }) {
+    return readDemand({ orgId, request: api, timeoutMs })
   }
 
   // ── #1765 identity surface: inventory fetch + link/unlink/resend handlers ──
@@ -10850,8 +10859,12 @@ function claimIntentInFlight() {
     onIssuesScopeChange: handleIssuesScopeChange,
     onLoadBranches: loadBranches,
     order: DATA_SOURCES_ORDER,
-    // #3514: the coming-soon click's request seam.
+    // #3514 / #15900: the coming-soon click's request seam + selected Organization.
     recordDemandClick,
+    demandOrgId: currentOrgId,
+    demandOrgName: teams.find((t) => t.org_id === currentOrgId)?.org_name || '',
+    demandSession,
+    loadDemandHistory,
     // #3513 §2 + #3514: the SETTINGS surface default. The shared bundle IS the
     // Settings mount (the one that carries the collapsed manual-install
     // disclosure); the wizard mount overrides it with `DEMAND_SURFACE_WIZARD`
@@ -14540,10 +14553,14 @@ function MemorySources(props) {
     // gate is kept here verbatim — an undeclared mount records a click as a
     // wizard click, never as a Settings one it never rendered.
     surface = DEMAND_SURFACE_WIZARD,
-    // #3514: the request seam the click posts through. `null` on a mount with no
-    // seam (the ARCHIVED rollback block) means the tile renders no posting
-    // primary at all, rather than a control that silently does nothing.
+    // #3514 / #15900: the request seam the click posts through and the selected
+    // Organization. Absent on the ARCHIVED rollback block, so it fails closed
+    // (opens the notice, never writes an unpinned record).
     recordDemandClick = null,
+    demandOrgId = null,
+    demandOrgName = '',
+    demandSession: sharedDemandSession = null,
+    loadDemandHistory = null,
   } = props
 
   // #1894: relative-time ticker — keeps "Indexed · 2 min ago" and the job
@@ -14625,28 +14642,50 @@ function MemorySources(props) {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [sourceModalArmed])
   const [comingSoonKey, setComingSoonKey] = React.useState(null)
+  const [comingSoonOrg, setComingSoonOrg] = React.useState(null)
   const [comingSoonExpanded, setComingSoonExpanded] = React.useState(false)
-  // #2392: restore focus to the tile that opened the dialog (dialogFocus.js),
-  // and close it on Escape. The expanded coming-soon state resets on close
-  // (per-open, never persisted).
+  // #15900: catalog discovery controls are local to the mount (never persisted).
+  const [catalogQuery, setCatalogQuery] = React.useState('')
+  const [catalogCategory, setCatalogCategory] = React.useState(CATALOG_ALL)
+  // #2392: restore focus to the tile that opened the dialog (or the catalog
+  // search if the invoker is gone), and close on Escape.
   const comingSoonRestoreRef = React.useRef(null)
-  // #3514 review P2: the dialog's focus TARGETS. Each state transition moves
-  // focus deliberately (the effect below) instead of relying on `autoFocus`,
-  // which React honours only on MOUNT — and the failed state RECONCILES the
-  // primary in place (same element type, same slot), so its `autoFocus` never
-  // fired where it was needed.
+  const catalogSearchRef = React.useRef(null)
   const comingSoonCloseRef = React.useRef(null)
-  const comingSoonDismissRef = React.useRef(null)
-  const comingSoonRetryRef = React.useRef(null)
-  // #8670 (a11y): the #2577 APG containment set for the coming-soon dialog. The
-  // card announced modality but left the page behind it reachable — Tab walked
-  // out of it and, with no `inert` background, a screen reader's virtual cursor
-  // reached the integrations grid underneath. Release held in a ref so the close
-  // path can run it BEFORE the deferred restoreFocus below.
+  // #8670 (a11y): APG containment for the coming-soon dialog; release held in
+  // a ref so the close path can run it BEFORE the deferred restoreFocus.
   const comingSoonDialogRef = React.useRef(null)
   const comingSoonInertRef = React.useRef(null)
+  const comingSoonClosingRef = React.useRef(false)
+
+  // #15900: one-click interest state lives in the session shared by both pickers
+  // and is keyed by Organization. The selected Organization comes from the App
+  // (fail-closed: absent means no request is sent).
+  const demandOrg = typeof demandOrgId === 'string' ? demandOrgId.trim() : ''
+  const [localDemandSession] = React.useState(createDemandSession)
+  const demandSession = sharedDemandSession || localDemandSession
+  const [, bumpDemandSession] = React.useReducer((n) => n + 1, 0)
+  React.useEffect(() => demandSession.subscribe(() => bumpDemandSession()), [demandSession])
+  const historyLoaderRef = React.useRef(loadDemandHistory)
+  historyLoaderRef.current = loadDemandHistory
+  const recordInterestRef = React.useRef(recordDemandClick)
+  recordInterestRef.current = recordDemandClick
+
+  // ONE history read per active mount and Organization. A switch clears the
+  // dialog immediately and lets the new Organization's state stand alone.
   React.useEffect(() => {
-    if (!comingSoonKey || typeof document === 'undefined') return undefined
+    setComingSoonKey(null)
+    setComingSoonOrg(null)
+    if (!demandOrg || demandSession.signedOut) return undefined
+    const loader = historyLoaderRef.current
+    if (typeof loader !== 'function') return undefined
+    void refreshDemandHistory({ session: demandSession, orgId: demandOrg, loadDemandHistory: loader })
+    return undefined
+  }, [demandOrg, demandSession])
+
+  const dialogArmed = !!comingSoonKey && comingSoonOrg === demandOrg
+  React.useEffect(() => {
+    if (!dialogArmed || typeof document === 'undefined') return undefined
     const el = comingSoonDialogRef.current
     if (!el) return undefined
     const release = applyBackgroundInert(el, document)
@@ -14654,102 +14693,45 @@ function MemorySources(props) {
     if (typeof el.focus === 'function'
       && !(el.contains && el.contains(document.activeElement))) el.focus()
     return () => { comingSoonInertRef.current = null; release() }
-  }, [comingSoonKey])
+  }, [dialogArmed])
   const closeComingSoon = () => {
+    if (comingSoonClosingRef.current) return
+    comingSoonClosingRef.current = true
     setComingSoonKey(null)
-    setComingSoonExpanded(false)
-    // #8670: release the inert background BEFORE the restore lands — the restore
-    // is already deferred by a frame (#3514), and an element inside an inert
-    // subtree is not focusable, so the ordering has to be explicit (#2577).
+    setComingSoonOrg(null)
+    // #8670: release the inert background BEFORE the restore lands.
     if (comingSoonInertRef.current) comingSoonInertRef.current()
-    requestAnimationFrame(() => restoreFocus(comingSoonRestoreRef))
+    requestAnimationFrame(() => {
+      if (restoreFocus(comingSoonRestoreRef)) return
+      catalogSearchRef.current?.focus()
+    })
   }
   const openComingSoon = (key, trigger) => {
+    comingSoonClosingRef.current = false
     rememberFocusedTrigger(comingSoonRestoreRef, undefined)
     if (trigger) rememberRestoreTarget(comingSoonRestoreRef, trigger)
     setComingSoonKey(key)
+    setComingSoonOrg(demandOrg)
+    // The notice is immediate; the interest record reconciles in the background.
+    void runDemandInterest({
+      session: demandSession,
+      orgId: demandOrg,
+      integrationKey: key,
+      surface,
+      recordDemandClick: recordInterestRef.current,
+      loadDemandHistory: historyLoaderRef.current,
+    })
   }
-
-  // #3514 (epic #1714 J4): the coming-soon click's post-action states.
-  //
-  // `demandStates` is keyed by integration key and lives for the MOUNT, so a
-  // second click on the same tile opens the dialog in its recorded state
-  // instead of promising a second record — the idempotency key minted once per
-  // (mount, tile) makes that a server-side replay as well, not only a UI
-  // opinion. `demandKeysRef` holds those keys; a fresh page load starts a fresh
-  // set, which is the honest reading of R4's one record per click.
-  const [demandStates, setDemandStates] = React.useState({})
-  const demandKeysRef = React.useRef(new Map())
-  const comingSoonDemand = comingSoonKey
-    ? (demandStates[comingSoonKey] || demandInitialState())
-    : demandInitialState()
-  const recordComingSoonClick = async () => {
-    const key = comingSoonKey
-    if (!key) return
-    // #3514 review P2: one submit in flight per tile. The primary is already
-    // `disabled` while busy; this guard is the second half (the Retry control
-    // and a re-opened dialog both reach this function) and it is what makes the
-    // state machine's `sending` arm authoritative rather than decorative. The
-    // request is server-idempotent regardless, so a guard that misses costs a
-    // replay, never a second record.
-    if (demandBusy(demandStates[key])) return
-    const idempotencyKey = demandKeyFor(demandKeysRef.current, key)
-    setDemandStates((s) => ({ ...s, [key]: demandSending(s[key] || demandInitialState()) }))
-    // No try/catch: `recordDemand` cannot throw — a transport failure, a 503 from
-    // a sink that refused the write and a 422 all arrive as `ok: false`, so the
-    // failure is SHOWN rather than swallowed (and never reads as recorded).
-    const outcome = typeof recordDemandClick === 'function'
-      ? await recordDemandClick({ integrationKey: key, surface, idempotencyKey })
-      // A mount with no request seam (the archived rollback block renders its own
-      // inline subset) reports the failure instead of offering an inert control:
-      // the action always DOES something and its outcome is always shown.
-      : { ok: false, status: null, reason: 'no request seam' }
-    setDemandStates((s) => ({
-      ...s,
-      [key]: outcome.ok
-        ? demandRecorded(s[key] || demandInitialState(), outcome)
-        : demandFailed(s[key] || demandInitialState(), outcome),
-    }))
-  }
-
-  // #3514 review P2 — FOCUS, and why Escape is bound TWICE.
-  //
-  // Escape is handled on the DOCUMENT while the dialog is open, in addition to
-  // the dialog's own `onKeyDown` (#3513's pinned handler, kept verbatim below).
-  // A keydown only reaches an element when the event's target is inside it, and
-  // a browser moves focus to <body> the moment the focused control becomes
-  // `disabled` — which is exactly what the sending transition does to the
-  // primary the user just pressed. With the modal-only handler, Escape stopped
-  // closing the dialog for the whole in-flight window. Both handlers are
-  // idempotent (close sets the key to null), so the double delivery of one
-  // Escape press costs a second no-op.
-  //
-  // The deps list is deliberately `[comingSoonKey]`: `closeComingSoon` is
-  // re-created on every render, and a deps array is evaluated EAGERLY during
-  // render (the #2709 white-screen shape), so naming it would only re-register
-  // the listener each render for no behaviour change.
+  // Escape is bound on the document too: focus can move out of the dialog only
+  // if the card itself loses focus, and the close path stays idempotent.
   React.useEffect(() => {
-    if (!comingSoonKey) return undefined
+    if (!dialogArmed) return undefined
     function onKeyDown(e) {
       if (e.key === 'Escape') closeComingSoon()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [comingSoonKey])
-
-  // #3514 review P2: move focus on the transitions that change the controls, so
-  // it never rests on <body>:
-  //   sending  → Close, the control that is STILL ENABLED (the primary just
-  //              became disabled under the user's focus and a browser blurs it);
-  //   recorded → Dismiss (the only control), failed → Retry (the next action).
-  // The idle state keeps #3513's pinned initial focus on Close via `autoFocus`.
-  const comingSoonStatus = comingSoonDemand.status
-  React.useEffect(() => {
-    if (!comingSoonKey) return
-    if (comingSoonStatus === DEMAND_SENDING) comingSoonCloseRef.current?.focus()
-    else if (comingSoonStatus === DEMAND_FAILED) comingSoonRetryRef.current?.focus()
-    else if (comingSoonStatus === DEMAND_RECORDED) comingSoonDismissRef.current?.focus()
-  }, [comingSoonKey, comingSoonStatus])
+  }, [dialogArmed])
 
   if (loading) {
     return <div className="memory-sources"><p className="dim">Loading data sources…</p></div>
@@ -14806,7 +14788,13 @@ function MemorySources(props) {
   // with the remainder behind "Show more". The four state inputs are the SAME
   // values the switches below render, so a tile's state and its panel cannot
   // disagree.
-  const tileStatusInputs = { sessionsOn, issuesOn, docsOn, githubConnected }
+  const interestStates = {}
+  for (const tile of comingSoonTiles()) {
+    interestStates[tile.key] = demandInterestState(demandSession, demandOrg, tile.key)
+  }
+  const interestAccess = demandAccessCopy(demandSession, demandOrg, demandOrgName)
+  const historyInfo = demandHistoryStatus(demandSession, demandOrg)
+  const tileStatusInputs = { sessionsOn, issuesOn, docsOn, githubConnected, interestStates }
   // ⛔ review cycle 4: the exclusion list is derived ONCE, ABOVE both groups.
   // (It was first written below `shippedGridTiles`, which read it — a temporal
   // dead zone that only the browser lane caught: 1200 unit tests parse this file
@@ -14822,8 +14810,29 @@ function MemorySources(props) {
   // (`.filter(SHIPPED)` above). So threading `exclude` through `orderedTiles`
   // alone excluded nothing that RENDERS. The same list goes to both groups.
   const comingSoon = visibleComingSoon({ expanded: comingSoonExpanded, exclude: gridExclude })
-  const gridTiles = [...shippedGridTiles, ...comingSoon.shown]
+  const catalogFilterActive = catalogQuery.trim() !== '' || catalogCategory !== CATALOG_ALL
+  const catalogPool = catalogFilterActive
+    ? visibleComingSoon({ expanded: true, exclude: gridExclude })
+    : comingSoon
+  const catalogCategories = catalogCategoriesFor(
+    visibleComingSoon({ expanded: true, exclude: gridExclude }).shown,
+  )
+  const catalogMatches = filterCatalogTiles(catalogPool.shown, {
+    query: catalogQuery, category: catalogCategory,
+  })
+  const catalogHeadVisible = catalogPool.shown.length > 0
+  const catalogEmpty = catalogFilterActive && catalogMatches.length === 0
+  const gridTiles = [
+    ...shippedGridTiles,
+    ...(catalogHeadVisible ? [CATALOG_HEAD_ROW] : []),
+    ...catalogMatches,
+  ]
   const comingSoonTile = comingSoonKey ? tileByKey(comingSoonKey) : null
+  const clearCatalogFilters = () => {
+    setCatalogQuery('')
+    setCatalogCategory(CATALOG_ALL)
+    catalogSearchRef.current?.focus()
+  }
 
   return (
     <div className="memory-sources">
@@ -14836,6 +14845,49 @@ function MemorySources(props) {
           because these are independent actions, not a data grid. */}
       <ul className="integrations-grid" aria-label="Data sources">
         {gridTiles.map((t) => {
+          if (isCatalogHead(t)) {
+            return (
+              <li key={t.key} role="presentation" className="integration-catalog-head">
+                <h4 className="integration-catalog-heading">{CATALOG_HEADING}</h4>
+                <div className="integration-catalog-controls">
+                  <input
+                    type="search"
+                    className="integration-catalog-search"
+                    ref={catalogSearchRef}
+                    value={catalogQuery}
+                    placeholder={CATALOG_SEARCH_LABEL}
+                    aria-label={CATALOG_SEARCH_LABEL}
+                    onChange={(e) => setCatalogQuery(e.target.value)}
+                  />
+                  <div className="integration-catalog-filters" role="group" aria-label="Filter integrations">
+                    {catalogCategories.map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        data-filter={entry.id}
+                        className={'ghost small'
+                          + (catalogCategory === entry.id ? ' integration-catalog-chip-active' : '')}
+                        aria-pressed={catalogCategory === entry.id}
+                        onClick={() => setCatalogCategory(entry.id)}
+                      >
+                        {entry.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="dim small integration-catalog-status" role="status">
+                  {catalogAnnouncement({
+                    query: catalogQuery, category: catalogCategory, shown: catalogMatches.length,
+                  })}
+                </p>
+                {catalogEmpty && (
+                  <button type="button" className="ghost small" onClick={clearCatalogFilters}>
+                    {CATALOG_CLEAR_FILTERS_LABEL}
+                  </button>
+                )}
+              </li>
+            )
+          }
           const isComingSoon = t.state === INTEGRATION_STATE.COMING_SOON
           const isSourceModal = !isComingSoon && (t.source === 'issues' || t.source === 'docs')
           const mark = tileMark(t)
@@ -14860,6 +14912,7 @@ function MemorySources(props) {
                 type="button"
                 className={'integration-tile'
                   + (isComingSoon ? ' coming-soon' : '')
+                  + (isComingSoon && interestStates[t.key] === INTEREST_STATE.RECORDED ? ' interest-recorded' : '')
                   + (open ? ' active' : '')}
                 data-integration-key={t.key}
                 data-state={tileStatus(t, tileStatusInputs)}
@@ -14914,7 +14967,7 @@ function MemorySources(props) {
                       opacity-muted or disabled tile — a faded tile reads as
                       disabled and would suppress the click that IS the signal. */}
                   <span className="integration-badge">
-                    {isComingSoon ? 'Coming soon' : tileActionLabel(t, tileStatusInputs)}
+                    {tileActionLabel(t, tileStatusInputs)}
                   </span>
                 </span>
               </button>
@@ -14933,6 +14986,17 @@ function MemorySources(props) {
                   {t.tooltip}
                 </span>
               )}
+              {isComingSoon && (
+                <span
+                  id={`integration-interest-${t.key}`}
+                  className="sr-only"
+                  role="status"
+                >
+                  {interestStates[t.key] === INTEREST_STATE.UNCONFIRMED
+                    ? demandUnconfirmedCopy(t.name, demandOrgName)
+                    : ''}
+                </span>
+              )}
             </li>
           )
         })}
@@ -14941,7 +15005,7 @@ function MemorySources(props) {
           same buttons as the first paint, so their click is identical. The
           control renders ONLY when it reveals something — an inert control is
           worse than an absent one. */}
-      {comingSoon.overBound && (
+      {comingSoon.overBound && !catalogFilterActive && (
         <button
           type="button"
           className="ghost small"
@@ -15398,35 +15462,12 @@ function MemorySources(props) {
       )}
       </>)}
 
-      {/* #3513: the coming-soon dialog SHELL + a11y contract. The modal contract
-          is pinned by the issue: role=dialog, aria-modal, aria-labelledby on the
-          "Not available yet" heading, initial focus INTO the dialog, Escape
-          closes (returning focus to the invoking tile via dialogFocus.js), and
-          the expansion resets per open.
-
-          #3514: the POSTING PRIMARY and its post-action states. The click is
-          RECORDED, never delivered (epic #1714 R2/R4) — the primary is a label
-          on the intent signal, it creates no delivery obligation and no extra
-          state. States are pinned (no silent black hole):
-            idle     — primary enabled, Copy says nothing yet;
-            sending  — primary DISABLED (a double submit is impossible, and the
-                       request is idempotent at the server regardless), and the
-                       ghost Close stays ENABLED: it is the only control left
-                       that can hold focus;
-            recorded — the recorded state inline, with Dismiss;
-            failed   — "your request was not confirmed" + Retry, and the state
-                       never reads as recorded. Deliberately NOT "nothing was
-                       saved": the in-flight `503` arm can only mean THIS
-                       request did not record, so the client claims no more.
-          FOCUS stays INSIDE the dialog in every state, and it is MOVED on each
-          transition (the focus effect in MemorySources) instead of being left
-          to `autoFocus` — React fires that only on MOUNT, so a control a branch
-          RECONCILES in place (the failed state's Retry sits in the primary's
-          slot) never took it. This is not cosmetic: a browser blurs a control
-          that becomes `disabled` (focus falls to <body>), and a keydown whose
-          target is <body> never traverses this dialog — which is why Escape is
-          also bound on the document (see the effect in MemorySources). */}
-      {comingSoonTile && (
+      {/* #15900 owner decision: an intentional click on an unavailable tile
+          immediately opens this "Coming soon" notice; Close is the only action.
+          The interest record reconciles in the background and updates the
+          tile's own state — this dialog never asks the person to manage a
+          technical retry or promises a delivery date. */}
+      {comingSoonTile && comingSoonOrg === demandOrg && (
         <div
           className="integration-modal-backdrop"
           onMouseDown={(e) => { if (e.target === e.currentTarget) closeComingSoon() }}
@@ -15436,89 +15477,38 @@ function MemorySources(props) {
             role="dialog"
             aria-modal="true"
             aria-labelledby="integration-modal-title"
-            aria-describedby="integration-modal-body"
+            aria-describedby="integration-modal-body integration-access-status"
+            aria-busy={demandInterestPending(demandSession, demandOrg, comingSoonTile.key)}
             ref={comingSoonDialogRef}
             tabIndex={-1}
             onKeyDown={(e) => {
-              // #8670: APG modal containment — the keyboard cannot leave the
-              // card (the inert background is the screen-reader half). Escape is
-              // kept verbatim from #3513; the document-level handler below stays
-              // the recovery path for a busy transition that blurs to <body>.
               if (e.key === 'Tab') { if (containTabFocus(e.currentTarget, { shiftKey: e.shiftKey })) e.preventDefault() }
               else if (e.key === 'Escape') closeComingSoon()
             }}
           >
             <h3 id="integration-modal-title">{COMING_SOON_DIALOG_TITLE}</h3>
             <p id="integration-modal-body">
-              <strong>{comingSoonTile.name}.</strong> {COMING_SOON_DIALOG_BODY}
+              <strong>{comingSoonTile.name}</strong>
+              {!interestAccess && demandOrg && demandOrgName ? ` · ${demandOrgName}` : ''}
+              <br />{COMING_SOON_DIALOG_BODY}
             </p>
-            <p className="dim small">{COMING_SOON_DIALOG_FOOTNOTE}</p>
-            {/* The status region is the ONE place a post-action outcome is
-                announced (aria-live=polite, per the pinned dialog contract). It
-                carries no assertive alert role: that would upgrade the region
-                and contradict the politeness the contract pins. */}
-            <div
-              className="integration-demand-status"
-              aria-live="polite"
-              aria-busy={comingSoonDemand.status === DEMAND_SENDING}
-            >
-              {comingSoonDemand.status === DEMAND_SENDING && (
-                <p className="dim small">{DEMAND_SENDING_COPY}</p>
-              )}
-              {comingSoonDemand.status === DEMAND_RECORDED && (
-                <>
-                  <p className="small">{DEMAND_RECORDED_COPY}</p>
-                  {demandRecordedDetail(comingSoonDemand) && (
-                    <p className="dim small">{demandRecordedDetail(comingSoonDemand)}</p>
-                  )}
-                </>
-              )}
-              {comingSoonDemand.status === DEMAND_FAILED && (
-                <p className="error small">{DEMAND_FAILED_COPY}</p>
+            <div id="integration-access-status" role="status" aria-live="polite">
+              {interestAccess && <p className="error small">{interestAccess}</p>}
+              {!interestAccess && historyInfo.partial
+                && interestStates[comingSoonTile.key] !== INTEREST_STATE.RECORDED && (
+                  <p className="dim small">{DEMAND_HISTORY_PARTIAL_COPY}</p>
               )}
             </div>
             <div className="wizard-actions">
-              {comingSoonDemand.status === DEMAND_RECORDED ? (
-                <button type="button" className="btn-primary" ref={comingSoonDismissRef}
-                  onClick={closeComingSoon}>
-                  {DEMAND_DISMISS_LABEL}
-                </button>
-              ) : comingSoonDemand.status === DEMAND_FAILED ? (
-                <>
-                  <button type="button" className="btn-primary" ref={comingSoonRetryRef}
-                    onClick={recordComingSoonClick}>
-                    {DEMAND_RETRY_LABEL}
-                  </button>
-                  <button type="button" className="ghost" onClick={closeComingSoon}>Close</button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={demandBusy(comingSoonDemand)}
-                    onClick={recordComingSoonClick}
-                  >
-                    {demandBusy(comingSoonDemand) ? DEMAND_SENDING_LABEL : DEMAND_PRIMARY_LABEL}
-                  </button>
-                  {/* #3514 review P2: Close is NOT disabled while the POST is
-                      in flight. Disabling the primary already makes a double
-                      submit impossible, and the request is idempotent at the
-                      server — while disabling Close too left the dialog with NO
-                      focusable control for the whole round trip: the browser
-                      parks focus on <body> (a disabled control cannot hold it),
-                      which is the state the Escape handler cannot reach. */}
-                  <button
-                    type="button"
-                    className="ghost"
-                    autoFocus
-                    ref={comingSoonCloseRef}
-                    onClick={closeComingSoon}
-                  >
-                    Close
-                  </button>
-                </>
-              )}
+              <button
+                type="button"
+                className="btn-primary"
+                autoFocus
+                ref={comingSoonCloseRef}
+                onClick={closeComingSoon}
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>
@@ -15595,4 +15585,8 @@ function DocsIndexStatus({ job, now }) {
   return null
 }
 
-createRoot(document.getElementById('root')).render(<App />)
+export { MemorySources }
+
+if (typeof document !== 'undefined' && document.getElementById('root')) {
+  createRoot(document.getElementById('root')).render(<App />)
+}

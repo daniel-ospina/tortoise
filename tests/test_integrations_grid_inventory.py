@@ -324,5 +324,5 @@ def test_the_client_half_is_wired_not_merely_declared() -> None:
     """
     main = MAIN_JS.read_text()
     assert "from './demandCapture.js'" in main
-    assert "recordDemand({ integrationKey, surface, idempotencyKey, request: api })" in main
+    assert "recordDemand({ integrationKey, surface, idempotencyKey, orgId, expectedOrgKey, request: api, timeoutMs })" in main
     assert "X-Idempotency-Key" in DEMAND_JS.read_text()

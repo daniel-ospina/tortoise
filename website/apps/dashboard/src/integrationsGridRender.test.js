@@ -1024,7 +1024,9 @@ test('#3513: every tile is a real button with a state-bearing aria-label and no 
 
 test('#3513: a coming-soon tile is full contrast with a badge and opens the demand dialog', () => {
   const grid = gridSlice(mainCode)
-  assert.match(grid, /Coming soon/, 'the badge is the state signal')
+  assert.match(grid, /tileActionLabel\(t, tileStatusInputs\)/, 'the badge carries the one-click interest state')
+  assert.ok(!grid.includes("'Coming soon'"),
+    'the badge is an interest state (Show interest / Interest recorded), not the dialog title')
   // ⛔ THE HANDLER IS READ OFF THE TILE'S OWN ATTRIBUTE (#14960 cycle 14 P2):
   // `gridSlice()` is a text window over the grid and therefore contains the tile's
   // CHILDREN, so grading the handler there let `onClick` move onto
@@ -1191,23 +1193,28 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // transition MOVES focus, and the runtime property (document.activeElement
   // while the POST is in flight) is asserted in the browser lane
   // (tests/e2e/test_dashboard_onboarding.py).
-  assert.match(mainCode, /comingSoonStatus === DEMAND_RECORDED\) comingSoonDismissRef\.current\?\.focus\(\)/,
-    'the recorded transition moves focus to Dismiss')
-  assert.match(mainCode, /comingSoonStatus === DEMAND_FAILED\) comingSoonRetryRef\.current\?\.focus\(\)/,
-    'the failed transition moves focus to Retry')
-  assert.match(mainCode, /requestAnimationFrame\(\(\) => restoreFocus\(comingSoonRestoreRef\)\)/,
+  assert.match(mainCode, /requestAnimationFrame\(\(\) => \{/,
+    'closing defers focus restoration one frame (dialogFocus.js)')
+  assert.match(mainCode, /restoreFocus\(comingSoonRestoreRef\)/,
     'closing returns focus to the invoking tile (dialogFocus.js)')
+  assert.match(mainCode, /catalogSearchRef\.current\?\.focus\(\)/,
+    'a vanished invoker falls back to the catalog search')
+  assert.doesNotMatch(mainCode, /comingSoonRetryRef|comingSoonDismissRef/,
+    'Close is the only dialog action — no retry/dismiss state controls')
 })
 
-test('#3513: the bound is enforced and the expansion resets per open', () => {
+test('#3513: the bound is enforced and closing preserves catalog context', () => {
   // #14918 review cycle 4: the call also carries the per-mount `exclude` now,
   // because THIS group (not `orderedTiles`, whose coming-soon arm the page
   // discards) is what the grid renders — the exclusion has to reach it here.
   assert.match(mainCode, /visibleComingSoon\(\{ expanded: comingSoonExpanded, exclude: gridExclude \}\)/,
     'the group is bounded, and carries the same per-mount exclusion as the shipped arm')
-  assert.match(mainCode, /comingSoon\.overBound && \(/, 'Show more renders only when it reveals something')
-  assert.match(mainCode, /const closeComingSoon = \(\) => \{\s*setComingSoonKey\(null\)\s*setComingSoonExpanded\(false\)/,
-    'the expanded state resets on close (per-open, never persisted)')
+  assert.match(mainCode, /comingSoon\.overBound && !catalogFilterActive && \(/,
+    'Show more renders only when it reveals something and no filter is active')
+  assert.match(mainCode, /const closeComingSoon = \(\) => \{\s*if \(comingSoonClosingRef\.current\) return\s*comingSoonClosingRef\.current = true\s*setComingSoonKey\(null\)\s*setComingSoonOrg\(null\)/,
+    'closing clears the notice once and keeps the catalog filter/expansion context')
+  assert.doesNotMatch(mainCode, /setComingSoonExpanded\(false\)/,
+    'closing must not throw away the catalog expansion context')
 })
 
 test('#3513: the grid order is a prop, never the array literal', () => {

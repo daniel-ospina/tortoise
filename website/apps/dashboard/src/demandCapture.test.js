@@ -1,217 +1,262 @@
-// demandCapture.test.js — #3514 (epic #1714 J4): the coming-soon click's client
-// half, asserted against the PINNED server contract.
-//
-// WHY THESE ASSERTIONS. The whole feature is a funnel event: a click that is not
-// recorded is a demand signal lost with no diagnostic (the epic's silent-drop
-// class). So the body's field names, the action vocabulary, the idempotency
-// header and the post-action states are pinned here rather than left to the
-// dialog's markup — a prop renamed in one place and not the other would still
-// render a plausible-looking dialog while the record silently never landed.
-// The server side of the same contract is asserted from Python
-// (`tests/test_integrations_grid_inventory.py`), which also pins DEMAND_PATH
-// against the real route table.
+// demandCapture.test.js — #3514 / #15900: the client interest contract and
+// session reconciliation rules.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  DEMAND_ACTION_CLICK, DEMAND_DISMISS_LABEL, DEMAND_FAILED, DEMAND_FAILED_COPY,
-  DEMAND_IDLE, DEMAND_PATH, DEMAND_PRIMARY_LABEL, DEMAND_RECORDED,
-  DEMAND_RECORDED_COPY, DEMAND_RETRY_LABEL, DEMAND_SENDING, DEMAND_SENDING_COPY,
-  DEMAND_SURFACE_SETTINGS, DEMAND_SURFACE_WIZARD,
-  demandBusy, demandFailed, demandInitialState, demandKeyFor, demandPayload,
-  demandRecorded, demandRecordedDetail, demandSending, newDemandKey, recordDemand,
+  DEMAND_ACTION_CLICK, DEMAND_PATH, DEMAND_SURFACE_SETTINGS, DEMAND_SURFACE_WIZARD,
+  createDemandSession, demandAccessCopy, demandConfirmed, demandInterestState,
+  demandKeyFor, demandPath, demandPayload, demandUnconfirmedCopy,
+  newDemandKey, parseDemandRead, readDemand, readDemandWrite, recordDemand,
+  refreshDemandHistory, runDemandInterest,
 } from './demandCapture.js'
 
-// ── The pinned request body ────────────────────────────────────────────
-test('#3514: the body is exactly {integration_key, action, surface}', () => {
+test('#3514/#15900: payload keeps the pinned body and pins the route to one Organization', async () => {
   const body = demandPayload('slack', { surface: DEMAND_SURFACE_WIZARD })
   assert.deepEqual(Object.keys(body).sort(), ['action', 'integration_key', 'surface'])
   assert.equal(body.integration_key, 'slack')
   assert.equal(body.action, DEMAND_ACTION_CLICK)
   assert.equal(body.surface, DEMAND_SURFACE_WIZARD)
-})
-
-test('#3514: the client NEVER sends org_key — it is server-derived', () => {
-  // A client-supplied org key would corrupt the cross-org demand ranking the
-  // operator acts on. The server ignores the field; this pin stops it being
-  // added "for convenience" and then trusted.
-  const body = demandPayload('slack', { surface: DEMAND_SURFACE_SETTINGS })
   assert.equal('org_key' in body, false)
-})
+  assert.equal(demandPath(' org/1 '), `${DEMAND_PATH}?org_id=org%2F1`)
+  assert.equal(demandPath('   '), '')
 
-test('#3514: the client sends clicks only — never go_back', () => {
-  // `go_back` is a valid SERVER value, but a dismissal is not demand: the read
-  // half counts clicks, so a client that recorded dismissals as rows would
-  // inflate the cross-org count that triggers #3541.
-  assert.equal(DEMAND_ACTION_CLICK, 'click')
-  assert.deepEqual(demandPayload('slack', { action: 'go_back' }).action, 'go_back',
-    'the payload builder forwards whatever it is given — the CLIENT decides, and it decides click')
-  assert.equal(demandPayload('  slack  ', {}).integration_key, 'slack', 'the key is trimmed')
-})
-
-test('#3514: an absent or blank key yields no body at all', () => {
-  assert.equal(demandPayload('', {}), null)
-  assert.equal(demandPayload(undefined, {}), null)
-  assert.equal(demandPayload(null, {}), null)
-})
-
-test('#3514: the route path is the server\'s own', () => {
-  assert.equal(DEMAND_PATH, '/v1/data-sources/demand')
-})
-
-// ── Idempotency: one key per (mount, tile) ─────────────────────────────
-test('#3514: the idempotency key is stable per tile and distinct across tiles', () => {
-  const store = new Map()
-  const a = demandKeyFor(store, 'slack', { random: () => 'r1' })
-  const again = demandKeyFor(store, 'slack', { random: () => 'r2' })
-  const other = demandKeyFor(store, 'linear', { random: () => 'r3' })
-  assert.equal(a, again, 'a second click on the same tile must REPLAY, not record twice')
-  assert.notEqual(a, other)
-  assert.equal(demandKeyFor(new Map(), 'slack', { random: () => 'r4' }), 'demand-slack-r4')
-})
-
-test('#3514: a minted key is header-safe and names its integration', () => {
-  const key = newDemandKey('github_documents', { random: () => 'abc123' })
-  assert.match(key, /^[A-Za-z0-9._-]+$/, 'an illegal header byte would 400 at the proxy')
-  assert.ok(key.includes('github_documents'))
-  // The default (no seam) is unique enough not to collide two mounts.
-  assert.notEqual(newDemandKey('slack'), newDemandKey('slack'))
-})
-
-// ── The post-action states ─────────────────────────────────────────────
-test('#3514: idle -> sending disables the primary', () => {
-  const idle = demandInitialState()
-  assert.equal(idle.status, DEMAND_IDLE)
-  assert.equal(demandBusy(idle), false)
-  const sending = demandSending(idle)
-  assert.equal(sending.status, DEMAND_SENDING)
-  assert.equal(demandBusy(sending), true, 'the primary must be disabled while the POST is in flight')
-  assert.equal(demandBusy(null), false)
-})
-
-test('#3514: recorded shows the server count; failed must NOT read as recorded', () => {
-  const recorded = demandRecorded(demandInitialState(), { clickCount: 3, replayed: false })
-  assert.equal(recorded.status, DEMAND_RECORDED)
-  assert.equal(recorded.clickCount, 3)
-  assert.equal(demandRecordedDetail(recorded), '3 clicks from your team.')
-  assert.equal(demandRecordedDetail(demandRecorded(demandInitialState(), { clickCount: 1 })),
-    '1 click from your team.')
-
-  const failed = demandFailed(demandSending(demandInitialState()), { status: 503 })
-  assert.equal(failed.status, DEMAND_FAILED)
-  assert.equal(failed.status_http, 503)
-  assert.equal(failed.clickCount, null, 'a failed write must never show a count — it reads as recorded')
-  assert.equal(demandRecordedDetail(failed), '')
-})
-
-test('#3514: an unreadable store count renders NO number, never a zero', () => {
-  // The server answers click_count: null when it could not read its own store.
-  // Rendering 0 would tell the user their click was not counted when it was.
-  const state = demandRecorded(demandInitialState(), { clickCount: null })
-  assert.equal(state.clickCount, null)
-  assert.equal(demandRecordedDetail(state), '')
-  assert.equal(demandRecordedDetail(demandRecorded(demandInitialState(), {})), '')
-})
-
-test('#3514: retry goes back to a disabled-primary sending state with the SAME key', () => {
-  // The retry reuses the key, so a write that DID land (a lost response) replays
-  // instead of recording twice. This is why the key lives per (mount, tile).
-  const store = new Map()
-  const key = demandKeyFor(store, 'slack', { random: () => 'k' })
-  const failed = demandFailed(demandSending(demandInitialState()), {})
-  const retry = demandSending(failed)
-  assert.equal(retry.status, DEMAND_SENDING)
-  assert.equal(demandBusy(retry), true)
-  assert.equal(demandKeyFor(store, 'slack', { random: () => 'different' }), key)
-})
-
-// ── The copy: no delivery promise, no claim the client cannot support ──
-test('#3514: the copy names the failure and promises no delivery', () => {
-  assert.match(DEMAND_FAILED_COPY, /not confirmed/)
-  assert.match(DEMAND_FAILED_COPY, /Retry/)
-  assert.match(DEMAND_RECORDED_COPY, /interest is saved/)
-  // R4 deleted the notify machinery: no label or copy may promise a send.
-  const copy = [DEMAND_PRIMARY_LABEL, DEMAND_SENDING_COPY, DEMAND_RECORDED_COPY,
-    DEMAND_FAILED_COPY, DEMAND_RETRY_LABEL, DEMAND_DISMISS_LABEL].join(' ')
-  assert.doesNotMatch(copy, /we('| wi)ll (email|notify|let you know)/i)
-  assert.doesNotMatch(copy, /email you/i)
-})
-
-test('#3514: the failure copy does NOT claim nothing was saved', () => {
-  // The client cannot know this. The in-flight claim arm answers 503 ("this
-  // click is still being recorded") precisely because a peer's write may be
-  // landing right now, so an absolute "nothing was saved" renders that arm as
-  // "not recorded" — the same truthfulness defect this copy replaced, mirrored.
-  // Retry is safe in every arm (the same key replays), so state the retry.
-  assert.doesNotMatch(DEMAND_FAILED_COPY, /nothing was saved/i)
-  assert.doesNotMatch(DEMAND_FAILED_COPY, /was not recorded/i)
-})
-
-// ── recordDemand: never throws, never fakes a record ───────────────────
-const SEAM_OK = (responses) => async (path, opts) => {
-  responses.calls.push({ path, opts })
-  return responses.body
-}
-
-test('#3514: a 2xx maps the server count and REPLAYS the idempotency header', async () => {
   const calls = []
+  const request = async (path, opts) => {
+    calls.push({ path, opts })
+    return { ok: true, integration_key: 'slack', org_key: 'r'.repeat(32), replayed: false, click_count: null }
+  }
   const outcome = await recordDemand({
-    integrationKey: 'slack',
-    surface: DEMAND_SURFACE_WIZARD,
-    idempotencyKey: 'demand-slack-x1',
-    request: SEAM_OK({ calls, body: { ok: true, click_count: 2, replayed: true } }),
+    integrationKey: 'slack', surface: DEMAND_SURFACE_SETTINGS,
+    idempotencyKey: 'demand-slack-x', orgId: 'org-a', request,
   })
   assert.equal(outcome.ok, true)
-  assert.equal(outcome.clickCount, 2)
-  assert.equal(outcome.replayed, true)
-  const [{ path, opts }] = calls
-  assert.equal(path, DEMAND_PATH)
-  assert.equal(opts.method, 'POST')
-  assert.equal(opts.headers['X-Idempotency-Key'], 'demand-slack-x1')
-  assert.deepEqual(JSON.parse(opts.body), {
-    integration_key: 'slack', action: 'click', surface: DEMAND_SURFACE_WIZARD,
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].path, '/v1/data-sources/demand?org_id=org-a')
+  assert.equal(calls[0].opts.method, 'POST')
+  assert.equal(calls[0].opts.headers['X-Idempotency-Key'], 'demand-slack-x')
+  assert.deepEqual(JSON.parse(calls[0].opts.body), {
+    integration_key: 'slack', action: 'click', surface: DEMAND_SURFACE_SETTINGS,
   })
+
+  const none = await recordDemand({ integrationKey: 'slack', surface: '', idempotencyKey: 'k', orgId: '', request })
+  assert.equal(none.ok, false)
+  assert.equal(calls.length, 1, 'no Organization means no request at all')
 })
 
-test('#3514: a rejected write is reported as a failure, with its status', async () => {
-  // The seam throws on non-2xx (the App's `api` attaches `.status`) — a 503 here
-  // means THIS request did not record. The dialog surfaces it as not-confirmed,
-  // never as "nothing was saved": the in-flight claim arm answers 503 while a
-  // peer's write may be landing, so absence is not something the client knows.
-  const err = new Error('the click was not recorded — please retry')
-  err.status = 503
-  const outcome = await recordDemand({
-    integrationKey: 'slack', surface: DEMAND_SURFACE_WIZARD,
-    idempotencyKey: 'k', request: async () => { throw err },
-  })
-  assert.equal(outcome.ok, false)
-  assert.equal(outcome.status, 503)
-  const state = demandFailed(demandSending(demandInitialState()), outcome)
-  assert.equal(state.status, DEMAND_FAILED)
+test('#3514/#15900: an idempotency key is stable per Organization/tile and safe as a header', () => {
+  const store = new Map()
+  const first = demandKeyFor(store, 'slack', { random: () => 'r1' })
+  assert.equal(demandKeyFor(store, 'slack', { random: () => 'r2' }), first)
+  assert.notEqual(demandKeyFor(store, 'linear', { random: () => 'r3' }), first)
+  assert.match(newDemandKey('github_documents', { random: () => 'abc' }), /^[A-Za-z0-9._-]+$/)
 })
 
-test('#3514: a transport failure (no status) is not mistaken for success', async () => {
-  const outcome = await recordDemand({
-    integrationKey: 'slack', surface: '', idempotencyKey: 'k',
-    request: async () => { throw new TypeError('Failed to fetch') },
-  })
-  assert.equal(outcome.ok, false)
-  assert.equal(outcome.status, null)
+test('#15900: write responses require a valid matching receipt before claiming a save', () => {
+  const base = { ok: true, integration_key: 'slack', org_key: 'r'.repeat(32), replayed: false, click_count: null }
+  assert.equal(readDemandWrite(base, 'slack').ok, true)
+  assert.equal(readDemandWrite({ ...base, click_count: 2 }, 'slack').ok, true)
+  assert.equal(readDemandWrite({ ...base, click_count: 2 }, 'linear').ok, false)
+  assert.equal(readDemandWrite({ ...base, ok: false }, 'slack').ok, false)
+  assert.equal(readDemandWrite({ ...base, org_key: '' }, 'slack').ok, false)
+  assert.equal(readDemandWrite({ ...base, replayed: 'no' }, 'slack').ok, false)
+  assert.equal(readDemandWrite({ ...base, click_count: 0 }, 'slack').ok, false)
+  assert.equal(readDemandWrite({ ...base, click_count: -1 }, 'slack').ok, false)
+  assert.equal(readDemandWrite(base, 'slack', { expectedOrgKey: 'x'.repeat(32) }).ok, false)
+
+  const replayNull = readDemandWrite(
+    { ...base, replayed: true, click_count: null }, 'slack',
+  )
+  assert.equal(replayNull.ok, true)
+  assert.equal(demandConfirmed(replayNull, { integrationKey: 'slack', clicks: new Map() }), false)
+  assert.equal(demandConfirmed(replayNull, {
+    integrationKey: 'slack', clicks: new Map([['slack', 1]]),
+  }), true)
+  assert.equal(demandConfirmed(
+    readDemandWrite({ ...base, replayed: true, click_count: 1 }, 'slack'),
+    { integrationKey: 'slack' },
+  ), true)
+  assert.equal(demandConfirmed(
+    readDemandWrite(base, 'slack', { expectedOrgKey: 'r'.repeat(32) }),
+    { integrationKey: 'slack', orgKey: 'r'.repeat(32) },
+  ), true)
 })
 
-test('#3514: a missing seam or a blank key records nothing and does not throw', async () => {
-  const noSeam = await recordDemand({ integrationKey: 'slack', idempotencyKey: 'k', request: null })
-  assert.equal(noSeam.ok, false)
-  const noKey = await recordDemand({
-    integrationKey: '', idempotencyKey: 'k', request: async () => ({ click_count: 1 }),
+test('#15900: GET parsing distinguishes valid, partial and unreadable history', async () => {
+  const parsed = parseDemandRead({
+    ok: true, org_key: 'r'.repeat(32), truncated: false,
+    demand: [
+      { integration_key: 'slack', click_count: 2 },
+      { integration_key: 'linear', click_count: 0 },
+      { integration_key: 'unknown_key', click_count: 3 },
+    ],
   })
-  assert.equal(noKey.ok, false)
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.clicks.get('slack'), 2)
+  assert.equal(parsed.clicks.has('linear'), false, 'non-positive rows are not evidence')
+  assert.equal(parsed.partial, true, 'malformed rows make the read partial')
+
+  const invalid = parseDemandRead({ ok: true, demand: [] })
+  assert.equal(invalid.ok, false)
+  assert.equal(parseDemandRead({ ok: true, org_key: 'r'.repeat(32), demand: {}, truncated: false }).ok, false)
+
+  const calls = []
+  const request = async (path, opts) => {
+    calls.push({ path, opts })
+    return { ok: true, org_key: 'r'.repeat(32), truncated: true, demand: [{ integration_key: 'slack', click_count: 1 }] }
+  }
+  const read = await readDemand({ orgId: 'org-a', request })
+  assert.equal(read.ok, true)
+  assert.equal(read.partial, true)
+  assert.equal(read.clicks.get('slack'), 1)
+  assert.equal(calls[0].path, '/v1/data-sources/demand?org_id=org-a')
+  const missing = await readDemand({ orgId: '', request })
+  assert.equal(missing.ok, false)
+  assert.equal(calls.length, 1, 'unselected Organization sends no read')
 })
 
-test('#3514: a response without a count yields null, not a fabricated zero', async () => {
-  const outcome = await recordDemand({
-    integrationKey: 'slack', surface: '', idempotencyKey: 'k',
-    request: async () => ({ ok: true, click_count: null }),
+test('#15900: stalled requests are bounded and never reported as saved', async () => {
+  const never = () => new Promise(() => {})
+  const write = await recordDemand({
+    integrationKey: 'slack', surface: '', idempotencyKey: 'k', orgId: 'org-a',
+    request: never, timeoutMs: 15,
   })
-  assert.equal(outcome.ok, true)
-  assert.equal(outcome.clickCount, null)
+  assert.equal(write.ok, false)
+  assert.match(write.reason, /timed out/)
+  const read = await readDemand({ orgId: 'org-a', request: never, timeoutMs: 15 })
+  assert.equal(read.ok, false)
+  assert.equal(read.unreadable, true)
+})
+
+test('#15900: one click sends once per Organization and combines overlapping attempts', async () => {
+  const session = createDemandSession()
+  let resolveWrite
+  const calls = []
+  const recordDemandClick = (args) => {
+    calls.push(args)
+    return new Promise((resolve) => { resolveWrite = resolve })
+  }
+  const first = runDemandInterest({
+    session, orgId: 'org-a', integrationKey: 'slack', surface: 'settings', recordDemandClick,
+    loadDemandHistory: async () => ({ ok: true, status: 200, clicks: new Map(), partial: false, unreadable: false, orgKey: 'r'.repeat(32) }),
+  })
+  const second = runDemandInterest({
+    session, orgId: 'org-a', integrationKey: 'slack', surface: 'wizard', recordDemandClick,
+    loadDemandHistory: async () => ({ ok: true, status: 200, clicks: new Map(), partial: false, unreadable: false, orgKey: 'r'.repeat(32) }),
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].orgId, 'org-a')
+  assert.equal(calls[0].surface, 'settings')
+  assert.equal(demandInterestState(session, 'org-a', 'slack'), 'unconfirmed')
+  resolveWrite({ ok: true, status: 200, integrationKey: 'slack', replayed: false, clickCount: 1, orgKey: 'r'.repeat(32) })
+  await Promise.all([first, second])
+  assert.equal(demandInterestState(session, 'org-a', 'slack'), 'recorded')
+  assert.equal((await runDemandInterest({
+    session, orgId: 'org-a', integrationKey: 'slack', surface: 'settings', recordDemandClick,
+  })).sent, false)
+  assert.equal(calls.length, 1)
+})
+
+test('#15900: a lost reply reconciles by reading history without a second write', async () => {
+  const session = createDemandSession()
+  let calls = 0
+  let loads = 0
+  const recordDemandClick = async () => {
+    calls += 1
+    return { ok: false, status: null, reason: 'request timed out' }
+  }
+  const loadDemandHistory = async ({ orgId }) => {
+    loads += 1
+    return {
+      ok: true, status: 200,
+      clicks: loads > 1 ? new Map([['slack', 1]]) : new Map(),
+      partial: false, unreadable: false, orgKey: `${orgId}-receipt`,
+    }
+  }
+  await refreshDemandHistory({ session, orgId: 'org-a', loadDemandHistory })
+  const first = await runDemandInterest({
+    session, orgId: 'org-a', integrationKey: 'slack', surface: 'settings',
+    recordDemandClick, loadDemandHistory,
+  })
+  assert.equal(first.sent, true)
+  assert.equal(calls, 1)
+  assert.equal(demandInterestState(session, 'org-a', 'slack'), 'recorded', 'history corroborated the row')
+  assert.equal(loads, 2, 'the initial read and the reconciliation read')
+
+  // An uncertain result with no positive evidence stays unconfirmed and a
+  // repeat action is read-only.
+  const session2 = createDemandSession()
+  let calls2 = 0
+  const record2 = async () => { calls2 += 1; return { ok: false, status: 503, reason: 'unavailable' } }
+  const load2 = async () => ({ ok: true, status: 200, clicks: new Map(), partial: true, unreadable: false, orgKey: 'r'.repeat(32) })
+  await runDemandInterest({
+    session: session2, orgId: 'org-a', integrationKey: 'linear', surface: 'settings',
+    recordDemandClick: record2, loadDemandHistory: load2,
+  })
+  assert.equal(demandInterestState(session2, 'org-a', 'linear'), 'unconfirmed')
+  await runDemandInterest({
+    session: session2, orgId: 'org-a', integrationKey: 'linear', surface: 'settings',
+    recordDemandClick: record2, loadDemandHistory: load2,
+  })
+  assert.equal(calls2, 1, 'never a blind second POST')
+  assert.equal(demandInterestState(session2, 'org-a', 'linear'), 'unconfirmed')
+})
+
+test('#15900: Organizations stay isolated and a late denial clears confirmation and blocks writes', async () => {
+  const session = createDemandSession()
+  const calls = []
+  const recordDemandClick = async (args) => {
+    calls.push(args)
+    return { ok: true, status: 200, integrationKey: args.integrationKey, replayed: false, clickCount: 1, orgKey: `${args.orgId}-receipt` }
+  }
+  const loadDemandHistory = async ({ orgId }) => ({
+    ok: true, status: 200, clicks: orgId === 'org-a' ? new Map([['slack', 1]]) : new Map(),
+    partial: false, unreadable: false, orgKey: `${orgId}-receipt`,
+  })
+  await refreshDemandHistory({ session, orgId: 'org-a', loadDemandHistory })
+  assert.equal(demandInterestState(session, 'org-a', 'slack'), 'recorded')
+  assert.equal(demandInterestState(session, 'org-b', 'slack'), 'default', 'no cross-Organization leakage')
+
+  await runDemandInterest({
+    session, orgId: 'org-a', integrationKey: 'linear', surface: 'settings',
+    recordDemandClick, loadDemandHistory,
+  })
+  assert.equal(demandInterestState(session, 'org-a', 'linear'), 'recorded')
+
+  // A late 403 from a newer read hides earlier confirmations and blocks writes.
+  await refreshDemandHistory({
+    session, orgId: 'org-a',
+    loadDemandHistory: async () => ({ ok: false, status: 403, clicks: new Map(), partial: false, unreadable: true }),
+  })
+  assert.equal(demandInterestState(session, 'org-a', 'slack'), 'forbidden')
+  assert.equal(demandInterestState(session, 'org-a', 'linear'), 'forbidden')
+  const blocked = await runDemandInterest({
+    session, orgId: 'org-a', integrationKey: 'notion', surface: 'settings',
+    recordDemandClick, loadDemandHistory,
+  })
+  assert.equal(blocked.sent, false)
+  assert.match(demandAccessCopy(session, 'org-a', 'Acorn Studio'), /You need access to Acorn Studio/)
+  assert.equal(demandAccessCopy(session, '', ''), 'Choose an Organization to show interest.')
+  assert.match(demandUnconfirmedCopy('Slack', 'Acorn Studio'), /couldn.t confirm interest in Slack for Acorn Studio/)
+})
+
+test('#15900: history reads dedupe while in flight and never erase a newer confirmed receipt', async () => {
+  const session = createDemandSession()
+  let loads = 0
+  let release
+  const loadDemandHistory = () => {
+    loads += 1
+    return new Promise((resolve) => { release = resolve })
+  }
+  const first = refreshDemandHistory({ session, orgId: 'org-a', loadDemandHistory })
+  const second = refreshDemandHistory({ session, orgId: 'org-a', loadDemandHistory })
+  assert.equal(loads, 1, 'one read per active Organization')
+  release({ ok: true, status: 200, clicks: new Map([['slack', 1]]), partial: false, unreadable: false, orgKey: 'r'.repeat(32) })
+  await Promise.all([first, second])
+  assert.equal(demandInterestState(session, 'org-a', 'slack'), 'recorded')
+
+  await refreshDemandHistory({
+    session, orgId: 'org-a',
+    loadDemandHistory: async () => ({ ok: true, status: 200, clicks: new Map(), partial: true, unreadable: false, orgKey: 'r'.repeat(32) }),
+  })
+  assert.equal(demandInterestState(session, 'org-a', 'slack'), 'recorded')
 })

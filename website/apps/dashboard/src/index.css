@@ -9,6 +9,7 @@
      theme (~1.4:1 text contrast). Dark values now match the surface system. */
   --bg-soft: #0d1a2d;
   --border: rgba(255, 255, 255, 0.12);
+  --control-border: rgba(255, 255, 255, 0.36);
   --text: #cbd5e1;
   /* #2331: --text-dim raised #64748b → #94a3b8 (slate-400) — the old token
      measured 3.67:1 on --surface and 4.14:1 on --bg, below the WCAG AA 4.5:1
@@ -1148,6 +1149,56 @@ input::placeholder, textarea::placeholder {
 /* full contrast — deliberately NO opacity rule for .coming-soon. The badge,
    not a dim, is what communicates the state. */
 .integration-tile.coming-soon { border-style: dashed; }
+/* #15900: catalog discovery controls ride inside the same grid list as a
+   full-width marker row, so they cannot be clipped by the tile column sizing. */
+.integration-catalog-head {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.integration-catalog-heading { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
+.integration-catalog-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.integration-catalog-search {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  color-scheme: dark;
+}
+.integration-catalog-search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.integration-catalog-search::placeholder { color: var(--text-dim); }
+.integration-catalog-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Active chip is distinguished by border + weight as well as colour. */
+button.ghost.integration-catalog-chip-active {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+.integration-catalog-status { margin: 0; }
+.integration-catalog-status:empty { position: absolute; }
+.integration-catalog-filters button.ghost { min-height: 32px; }
+.integration-catalog-head > button { align-self: flex-start; }
+.integration-tile.interest-recorded { border-style: solid; border-color: var(--accent); }
+.integration-tile.interest-recorded .integration-badge {
+  color: var(--accent);
+  border-color: var(--accent);
+}
 .integration-mark {
   flex: 0 0 40px;
   width: 40px;
@@ -1250,7 +1301,9 @@ input::placeholder, textarea::placeholder {
   font-weight: 600;
   color: var(--text-dim);
 }
-.integration-tile.coming-soon .integration-badge { color: #facc15; border-color: rgba(196, 167, 60, 0.5); }
+/* #15900: the coming-soon badge names the action, so it carries the accent
+   (not a warning amber) and the confirmed state reuses the same accent. */
+.integration-tile.coming-soon .integration-badge { color: var(--accent); border-color: var(--accent); }
 .integration-panel { margin-top: 4px; }
 /* #3513 (review P1): `hidden={openTile !== …}` on a `.toggle-row` panel is
    INERT without this — `.toggle-row` sets `display: flex` at author origin,
@@ -1280,6 +1333,12 @@ input::placeholder, textarea::placeholder {
   border-radius: 12px;
   padding: 20px;
 }
+.integration-modal {
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
 .integration-source-modal {
   max-width: 560px;
   max-height: calc(100vh - 40px);
@@ -1306,6 +1365,10 @@ input::placeholder, textarea::placeholder {
    the moment a control moves under the pointer. */
 .integration-demand-status { margin: 0 0 10px; min-height: 1.5em; }
 .integration-demand-status p { margin: 0 0 4px; }
+@media (max-width: 600px), (pointer: coarse) {
+  .integration-catalog-search, .integration-catalog-filters button.ghost { min-height: 44px; }
+  .integration-catalog-search { font-size: 16px; }
+}
 .data-sources { display: flex; flex-direction: column; gap: 12px; }
 .harness-statuses { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 /* ⛔ THIS RULE IS THE PER-HARNESS CARD ROW (harnessStatusCard.jsx), NOT the

@@ -45,6 +45,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from pathlib import Path
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
@@ -53,6 +54,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests._verdict import verdict_async_client, verdict_client
+from tests.fake_control_plane import FakeControlPlane
 from tortoise import demand, hosted_api
 from tortoise.hosted_api import app
 from tortoise.telegram_push import TelegramPushError
@@ -1205,3 +1207,120 @@ def test_the_e2e_poll_pumps_the_dispatcher_and_never_sleeps() -> None:
         "the exactly-once pin must survive as an ASSERT, with the observed count "
         "in its message (the pre-fix message read `False`, which named neither "
         "0 nor 2)")
+
+# ── #15900: real session membership resolution + Organization isolation ──
+
+def _signup_org(client) -> str:
+    response = client.post("/v1/agent/signup", json={})
+    assert response.status_code == 200, response.text
+    return response.json()["org_id"]
+
+
+@pytest.fixture
+def session_orgs(tmp_path, monkeypatch, telegram):
+    """Real get_current_org_session_ungated + _session_pinned_org over an
+    isolated control plane. Only the session identity, backing data and
+    Telegram transport are fixtures; the demand routes and membership gate are
+    the real ones."""
+    import tortoise.notify as notify_mod
+    import tortoise.supabase_control as sc
+    import tortoise.session_auth as sa
+
+    monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "supabase")
+    monkeypatch.setenv("RATE_LIMIT_DISABLED", "1")
+    monkeypatch.setenv("TORTOISE_SIGNUP_IP_LIMIT", "10")
+    for name in (*_ENV_KEYS, "FASTAPI_INTERNAL_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(hosted_api, "_ANALYTICS_FALLBACK_PATH",
+                        str(tmp_path / "analytics_fallback.jsonl"))
+    fake = FakeControlPlane()
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: fake)
+    monkeypatch.setattr(hosted_api, "_org_node_sync_limits", lambda oid: {})
+    async def _noop(*args, **kwargs):
+        return None
+    monkeypatch.setattr(hosted_api, "_abuse_post_auth", _noop)
+    monkeypatch.setattr(notify_mod, "notify_abuse", lambda *args, **kwargs: None)
+    hosted_api._SIGNUP_BUCKETS.clear()
+    demand.DEMAND_MARKERS.reset()
+    user_id = str(uuid.uuid4())
+
+    async def _fake_session(request):
+        return {"user_id": user_id, "email": "owner@example.com", "sub": user_id}
+    monkeypatch.setattr(sa, "verify_session_jwt", _fake_session)
+
+    with verdict_client(app) as client:
+        org_a = _signup_org(client)
+        org_b = _signup_org(client)
+        for org_id in (org_a, org_b):
+            fake.tables.setdefault("org_memberships", []).append({
+                "id": str(uuid.uuid4()), "org_id": org_id, "user_id": user_id,
+                "role": "owner", "status": "active",
+                "created_at": "2026-01-01T00:00:00Z",
+                "identity": None, "lookup_hash": None,
+            })
+        client._jsonl = tmp_path / "analytics_fallback.jsonl"
+        yield client, org_a, org_b, telegram
+    hosted_api._SIGNUP_BUCKETS.clear()
+    demand.DEMAND_MARKERS.reset()
+
+
+def test_session_membership_pins_both_verbs_and_isolates_organizations(session_orgs):
+    client, org_a, org_b, (tg_calls, _tg_state) = session_orgs
+    org_c = "zz-nonmember-org"
+    headers = {"Authorization": "Bearer eyJ.sess"}
+    body = {"integration_key": KEY_A, "action": "click", "surface": "settings"}
+
+    # Both real verbs resolve memberships[?org_id=] for A and B.
+    assert client.get(f"/v1/data-sources/demand?org_id={org_a}", headers=headers).json()["demand"] == []
+    assert client.get(f"/v1/data-sources/demand?org_id={org_b}", headers=headers).json()["demand"] == []
+
+    posted = client.post(
+        f"/v1/data-sources/demand?org_id={org_b}", headers=headers, json=body)
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["ok"] is True
+
+    # Only B has the interest; A and a nonmember C see none.
+    b_rows = client.get(f"/v1/data-sources/demand?org_id={org_b}", headers=headers).json()["demand"]
+    a_rows = client.get(f"/v1/data-sources/demand?org_id={org_a}", headers=headers).json()["demand"]
+    assert [row["integration_key"] for row in b_rows] == [KEY_A]
+    assert b_rows[0]["click_count"] == 1
+    assert a_rows == []
+
+    # A's own write stays in A and does not leak to B.
+    posted_a = client.post(
+        f"/v1/data-sources/demand?org_id={org_a}", headers=headers,
+        json={**body, "integration_key": KEY_B})
+    assert posted_a.status_code == 200, posted_a.text
+    a_rows = client.get(f"/v1/data-sources/demand?org_id={org_a}", headers=headers).json()["demand"]
+    b_rows = client.get(f"/v1/data-sources/demand?org_id={org_b}", headers=headers).json()["demand"]
+    assert [row["integration_key"] for row in a_rows] == [KEY_B]
+    assert [row["integration_key"] for row in b_rows] == [KEY_A]
+
+    # A confirmed replay for B records once for that Organization.
+    replay_body = {**body, "integration_key": KEY_B}
+    replay = client.post(
+        f"/v1/data-sources/demand?org_id={org_b}", headers={**headers, "X-Idempotency-Key": "idem-b"},
+        json=replay_body)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["replayed"] is False
+    replay2 = client.post(
+        f"/v1/data-sources/demand?org_id={org_b}", headers={**headers, "X-Idempotency-Key": "idem-b"},
+        json=replay_body)
+    assert replay2.status_code == 200, replay2.text
+    assert replay2.json()["replayed"] is True
+    b_rows = client.get(f"/v1/data-sources/demand?org_id={org_b}", headers=headers).json()["demand"]
+    assert {row["integration_key"]: row["click_count"] for row in b_rows} == {KEY_A: 1, KEY_B: 1}
+
+    # Nonmember C is refused by the REAL membership gate on both verbs, with
+    # no record row and no notification.
+    rows_before = len(_demand_events(client))
+    calls_before = len(tg_calls)
+    denied_get = client.get(f"/v1/data-sources/demand?org_id={org_c}", headers=headers)
+    denied_post = client.post(
+        f"/v1/data-sources/demand?org_id={org_c}", headers=headers, json=body)
+    assert denied_get.status_code == 403, denied_get.text
+    assert denied_post.status_code == 403, denied_post.text
+    time.sleep(0.05)
+    assert len(_demand_events(client)) == rows_before
+    assert len(tg_calls) == calls_before

@@ -32,6 +32,54 @@ export const INTEGRATION_STATE = Object.freeze({
   COMING_SOON: 'coming-soon',
 })
 
+//: #15900: discovery categories. Membership is a discovery aid only and never
+//: grants Connect or changes a tile's status.
+export const INTEGRATION_CATEGORY = Object.freeze({
+  WORK_DOCS: 'work-docs',
+  ANALYTICS_BI: 'analytics-bi',
+})
+
+export const CATALOG_ALL = 'all'
+export const CATALOG_CATEGORIES = Object.freeze([
+  Object.freeze({ id: CATALOG_ALL, label: 'All' }),
+  Object.freeze({ id: INTEGRATION_CATEGORY.WORK_DOCS, label: 'Work & Docs' }),
+  Object.freeze({ id: INTEGRATION_CATEGORY.ANALYTICS_BI, label: 'Analytics & BI' }),
+])
+
+export const CATALOG_SEARCH_LABEL = 'Search integrations'
+export const CATALOG_HEADING = 'Explore integrations'
+export const CATALOG_NO_MATCHES = 'No matching integrations'
+export const CATALOG_CLEAR_FILTERS_LABEL = 'Clear filters'
+
+//: #15900: one-click tile states. The click is the interest signal; a tile
+//: shows a settled word only when the server confirmed it for this Organization.
+export const INTEREST_STATE = Object.freeze({
+  DEFAULT: 'default',
+  RECORDED: 'recorded',
+  UNCONFIRMED: 'unconfirmed',
+  NO_ORG: 'no-org',
+  SIGNED_OUT: 'signed-out',
+  FORBIDDEN: 'forbidden',
+})
+
+export const INTEREST_ACTION = Object.freeze({
+  [INTEREST_STATE.DEFAULT]: 'Show interest',
+  [INTEREST_STATE.RECORDED]: 'Interest recorded',
+  [INTEREST_STATE.UNCONFIRMED]: 'Interest unconfirmed',
+  [INTEREST_STATE.NO_ORG]: 'View details',
+  [INTEREST_STATE.SIGNED_OUT]: 'View details',
+  [INTEREST_STATE.FORBIDDEN]: 'View details',
+})
+
+export function interestLabelForState(state) {
+  return INTEREST_ACTION[state] || INTEREST_ACTION[INTEREST_STATE.DEFAULT]
+}
+
+function interestStateOf(inputs, key) {
+  const states = inputs && inputs.interestStates
+  return (states && states[key]) || INTEREST_STATE.DEFAULT
+}
+
 // The pinned ship order (epic R1): agent session recording → GitHub issues →
 // GitHub documents. The wizard passes this order to the component EXPLICITLY
 // (the `order` prop) so the render never relies on this array literal's
@@ -114,6 +162,7 @@ export const INTEGRATION_TILES = Object.freeze([
     key: 'supabase_org',
     name: 'Supabase',
     state: INTEGRATION_STATE.COMING_SOON,
+    category: INTEGRATION_CATEGORY.ANALYTICS_BI,
     logo: '/marks/supabase.svg',
     mark: 'S',
   },
@@ -121,6 +170,7 @@ export const INTEGRATION_TILES = Object.freeze([
     key: 'slack',
     name: 'Slack',
     state: INTEGRATION_STATE.COMING_SOON,
+    category: INTEGRATION_CATEGORY.WORK_DOCS,
     logo: '/marks/slack.svg',
     mark: 'Sl',
   },
@@ -128,18 +178,20 @@ export const INTEGRATION_TILES = Object.freeze([
     key: 'linear',
     name: 'Linear',
     state: INTEGRATION_STATE.COMING_SOON,
+    category: INTEGRATION_CATEGORY.WORK_DOCS,
     logo: '/marks/linear.svg',
     mark: 'Li',
   },
   // #14907: three keys the grid was missing. Each is registered in
   // config/connector_manifest.yaml as an INACTIVE connector, which is what makes
-  // "Register interest" record instead of being silently dropped
+  // "Show interest" record instead of being silently dropped
   // (tortoise/demand.py's inventory) — the manifest entry is the declaration,
   // the tile is the presentation.
   {
     key: 'asana',
     name: 'Asana',
     state: INTEGRATION_STATE.COMING_SOON,
+    category: INTEGRATION_CATEGORY.WORK_DOCS,
     logo: '/marks/asana.svg',
     mark: 'A',
   },
@@ -147,6 +199,7 @@ export const INTEGRATION_TILES = Object.freeze([
     key: 'google_drive',
     name: 'Google Drive',
     state: INTEGRATION_STATE.COMING_SOON,
+    category: INTEGRATION_CATEGORY.WORK_DOCS,
     logo: '/marks/googledrive.svg',
     mark: 'Gd',
   },
@@ -154,6 +207,7 @@ export const INTEGRATION_TILES = Object.freeze([
     key: 'notion',
     name: 'Notion',
     state: INTEGRATION_STATE.COMING_SOON,
+    category: INTEGRATION_CATEGORY.WORK_DOCS,
     logo: '/marks/notion.svg',
     mark: 'N',
   },
@@ -253,7 +307,7 @@ const STATUS_ACTION = Object.freeze({
   on: 'Manage',
   off: 'Manage',
   setup: 'Set up',
-  'coming-soon': 'Register interest',
+  'coming-soon': 'Show interest',
 })
 
 const STATUS_WORD = Object.freeze({
@@ -267,19 +321,30 @@ const STATUS_WORD = Object.freeze({
 // interest"). The researched pattern varies the tile's LABEL by state; the
 // label is what makes an unbuilt tile read as an invitation rather than as a
 // disabled control.
-export function tileActionLabel(tile, inputs) {
-  return STATUS_ACTION[tileStatus(tile, inputs)] || 'Manage'
+export function tileActionLabel(tile, inputs = {}) {
+  const status = tileStatus(tile, inputs)
+  if (status === 'coming-soon') {
+    return interestLabelForState(interestStateOf(inputs, tile && tile.key))
+  }
+  return STATUS_ACTION[status] || 'Manage'
 }
 
-export function tileStatusWord(tile, inputs) {
-  return STATUS_WORD[tileStatus(tile, inputs)] || ''
+export function tileStatusWord(tile, inputs = {}) {
+  const status = tileStatus(tile, inputs)
+  if (status === 'coming-soon') {
+    return interestLabelForState(interestStateOf(inputs, tile && tile.key)).toLowerCase()
+  }
+  return STATUS_WORD[status] || ''
 }
 
-// The state-bearing aria-label: the integration AND its state, so a screen
-// reader user hears "GitHub documents — coming soon" rather than an
+// The state-bearing aria-label: the integration AND its state. For a
+// coming-soon tile it names what the click did (or can do), never an
 // unlabelled name. Never icon-only.
-export function tileAriaLabel(tile, inputs) {
+export function tileAriaLabel(tile, inputs = {}) {
   if (!tile) return ''
+  if (tileStatus(tile, inputs) === 'coming-soon') {
+    return `${tile.name} — ${tileActionLabel(tile, inputs)}`
+  }
   return `${tile.name} — ${tileStatusWord(tile, inputs)}`
 }
 
@@ -305,7 +370,52 @@ export function tileMark(tile) {
 // state says the interest is saved; the failure state says this request was not
 // CONFIRMED and never that nothing was saved (#8975) — the in-flight claim arm
 // answers 503 while a peer's write may be landing.
-export const COMING_SOON_DIALOG_TITLE = 'Not available yet'
-export const COMING_SOON_DIALOG_BODY =
-  "This integration isn't built yet. Interest from tiles like this is how we prioritise what to build next — we can't name a date for it."
+// ⛔ #15900 owner decision: clicking an unavailable tile immediately shows
+// "Coming soon". Close is the only dialog action; no delivery date or promise.
+export const COMING_SOON_DIALOG_TITLE = 'Coming soon'
+export const COMING_SOON_DIALOG_BODY = 'This integration isn\u2019t available yet.'
 export const COMING_SOON_DIALOG_FOOTNOTE = 'Nothing is installed or connected.'
+
+// ── #15900: catalog discovery (pure) ──────────────────────────────────
+export function normalizeCatalogQuery(query) {
+  return String(query == null ? '' : query).trim().toLowerCase()
+}
+
+export function catalogTileMatches(tile, query) {
+  if (!tile) return false
+  const wanted = normalizeCatalogQuery(query)
+  if (!wanted) return true
+  return normalizeCatalogQuery(tile.name).includes(wanted)
+    || normalizeCatalogQuery(tile.key).includes(wanted)
+}
+
+export function filterCatalogTiles(tiles, { query = '', category = CATALOG_ALL } = {}) {
+  const list = Array.isArray(tiles) ? tiles : []
+  return list.filter((tile) => (category === CATALOG_ALL || tile.category === category)
+    && catalogTileMatches(tile, query))
+}
+
+export function catalogCategoriesFor(tiles, { categories = CATALOG_CATEGORIES } = {}) {
+  const present = new Set((Array.isArray(tiles) ? tiles : [])
+    .map((tile) => tile && tile.category)
+    .filter(Boolean))
+  return categories.filter((entry) => entry.id === CATALOG_ALL || present.has(entry.id))
+}
+
+export function catalogAnnouncement({ query = '', category = CATALOG_ALL, shown = 0 } = {}) {
+  const active = normalizeCatalogQuery(query) !== '' || category !== CATALOG_ALL
+  if (!active) return ''
+  if (shown < 1) return CATALOG_NO_MATCHES
+  return shown === 1 ? '1 integration matches.' : `${shown} integrations match.`
+}
+
+export const CATALOG_HEAD_STATE = 'catalog-head'
+export const CATALOG_HEAD_ROW = Object.freeze({
+  key: '__catalog_head__',
+  state: CATALOG_HEAD_STATE,
+  name: '',
+})
+
+export function isCatalogHead(entry) {
+  return !!entry && entry.state === CATALOG_HEAD_STATE
+}

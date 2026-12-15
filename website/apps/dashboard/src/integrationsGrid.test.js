@@ -11,12 +11,19 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
+  CATALOG_ALL, CATALOG_CATEGORIES, CATALOG_HEAD_ROW, CATALOG_NO_MATCHES,
+  CATALOG_SEARCH_LABEL, COMING_SOON_DIALOG_TITLE,
   COMING_SOON_VISIBLE_LIMIT,
   DATA_SOURCES_ORDER,
   INTEGRATION_STATE,
   INTEGRATION_TILES,
+  catalogAnnouncement,
+  catalogCategoriesFor,
+  catalogTileMatches,
   comingSoonShowMoreLabel,
   comingSoonTiles,
+  filterCatalogTiles,
+  isCatalogHead,
   orderedTiles,
   shippedTiles,
   tileActionLabel,
@@ -122,16 +129,21 @@ test('#3513: GitHub issues and documents are independent tiles with independent 
   assert.equal(tileStatus(tileByKey('github_documents'), inputs), 'off')
 })
 
-test('#3513: an unbuilt tile is "coming-soon" and invites interest — never disabled', () => {
+test('#3513/#15900: an unbuilt tile is "coming-soon" with one-click interest labels — never disabled', () => {
   const slack = tileByKey('slack')
   assert.equal(tileStatus(slack, {}), 'coming-soon')
-  assert.equal(tileActionLabel(slack, {}), 'Register interest')
+  assert.equal(tileActionLabel(slack, {}), 'Show interest')
   assert.equal(slack.state, INTEGRATION_STATE.COMING_SOON)
+  assert.equal(tileActionLabel(slack, { interestStates: { slack: 'recorded' } }), 'Interest recorded')
+  assert.equal(tileActionLabel(slack, { interestStates: { slack: 'unconfirmed' } }), 'Interest unconfirmed')
+  assert.equal(tileActionLabel(slack, { interestStates: { slack: 'forbidden' } }), 'View details')
+  assert.equal(COMING_SOON_DIALOG_TITLE, 'Coming soon')
 })
 
-test('#3513: the aria-label names the integration AND its state', () => {
+test('#3513/#15900: the aria-label names the integration AND its one-click state', () => {
   assert.equal(tileAriaLabel(tileByKey('github_documents'), { githubConnected: false }), 'GitHub Docs — not connected')
-  assert.equal(tileAriaLabel(tileByKey('slack'), {}), 'Slack — coming soon')
+  assert.equal(tileAriaLabel(tileByKey('slack'), {}), 'Slack — Show interest')
+  assert.equal(tileAriaLabel(tileByKey('slack'), { interestStates: { slack: 'recorded' } }), 'Slack — Interest recorded')
   assert.equal(tileAriaLabel(tileByKey('agent_sessions'), { sessionsOn: true }), 'Agent session recording — on')
 })
 
@@ -189,7 +201,7 @@ test('#14907: the three added integrations are present as coming-soon tiles', ()
     const tile = tileByKey(key)
     assert.ok(tile, `${key} must be a declared tile`)
     assert.equal(tile.state, INTEGRATION_STATE.COMING_SOON)
-    assert.equal(tileActionLabel(tile, {}), 'Register interest')
+    assert.equal(tileActionLabel(tile, {}), 'Show interest')
     assert.ok(tile.logo, `${key} must carry a vendored brand mark`)
   }
 })
@@ -276,4 +288,23 @@ test('#14918 c11: no tile carries a dead `description` — the field has no read
   const gridSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'integrationsGrid.js'), 'utf8')
   assert.doesNotMatch(gridSrc, /^\s+description:\s/m,
     'no tile may re-add a description field: its only reader would be a comment')
+})
+
+
+test('#15900: catalog search and categories filter the coming-soon group only', () => {
+  const pool = visibleComingSoon({ expanded: true }).shown
+  assert.ok(filterCatalogTiles(pool, { query: '  SLACK ' }).some((t) => t.key === 'slack'))
+  assert.ok(filterCatalogTiles(pool, { query: 'google' }).some((t) => t.key === 'google_drive'))
+  assert.deepEqual(
+    filterCatalogTiles(pool, { category: 'analytics-bi' }).map((t) => t.key),
+    ['supabase_org'],
+  )
+  const categories = catalogCategoriesFor(pool)
+  assert.deepEqual(categories.map((c) => c.id), CATALOG_CATEGORIES.map((c) => c.id))
+  assert.equal(catalogAnnouncement({ query: '', category: CATALOG_ALL, shown: pool.length }), '')
+  assert.equal(catalogAnnouncement({ query: 'zzz', category: CATALOG_ALL, shown: 0 }), CATALOG_NO_MATCHES)
+  assert.equal(catalogAnnouncement({ query: 'slack', category: CATALOG_ALL, shown: 1 }), '1 integration matches.')
+  assert.equal(catalogTileMatches(tileByKey('slack'), CATALOG_SEARCH_LABEL.slice(0, 0)), true)
+  assert.equal(isCatalogHead(CATALOG_HEAD_ROW), true)
+  assert.equal(isCatalogHead(tileByKey('slack')), false)
 })
