@@ -2085,6 +2085,12 @@ def test_slice1_over_cap_doors_commit_to_record_and_skip_falkordb(
         assert "error" not in ann_res, ann_res
         assert ann_res["annotator_precision"] == 0.8
         assert sdk._get_point(op_id) == {}
+        assert any(
+            r.get("type") == "OperatorAnnotated"
+            and r.get("id") == op_id
+            and r.get("annotator_precision") == 0.8
+            for r in _journal(events)
+        )
         assert cache_fold_denial() is None
 
         # 7. tortoise_write_question (multi-step: WorkItems + Event + consideredIn +
@@ -2164,155 +2170,6 @@ def test_slice1_over_cap_doors_commit_to_record_and_skip_falkordb(
         if rec.get("type") == "OperatorAdded":
             pt = rec.get("point") or {}
             assert "warnings" not in pt and "relation_declaration" not in pt, pt
-
-
-def test_slice1_over_cap_record_only_writes_still_enforce_cross_write_guards(
-        journal_sdk):
-    """#16385 review findings 1 & 2: over-cap record-only writes are still seen
-    by the cross-write invariants (#12067 closed mechanism set; #390 ownedBy
-    cycle guard) even though FalkorDB holds none of them.
-    """
-    sdk, _events_path = journal_sdk
-    armed = _limits(max_graph_storage_mb=77)
-
-    def _arm():
-        enforce_allowances(armed, resource="points", meters=OVER_CAP,
-                           truth_carried=True)
-
-    _arm()
-    p1 = sdk._create_point("statement", "Guard claim A")["id"]
-    _arm()
-    p2 = sdk._create_point("statement", "Guard claim B")["id"]
-    _arm()
-    op_id = sdk._create_operator("NAND", p1, [p2])["id"]
-    assert sdk._get_point(op_id) == {}
-
-    # Mechanism conflict against a record-only operator: both execution doors
-    # must refuse a competing mechanism on the same pair.
-    _arm()
-    with pytest.raises(ValueError, match="CLOSED"):
-        sdk._create_operator("IMPL", p1, [p2])
-    assert cache_fold_denial() is None
-    _arm()
-    with pytest.raises(ValueError, match="already carries"):
-        sdk.link_entities("IMPL", p1, p2)
-    assert cache_fold_denial() is None
-
-    # Mechanism conflict against a record-only bare edge: the operator door and
-    # the direct-edge door must both see the IMPL direct edge in the record.
-    _arm()
-    p3 = sdk._create_point("statement", "Guard claim C")["id"]
-    _arm()
-    sdk.link_entities("IMPL", p2, p3)
-    _arm()
-    with pytest.raises(ValueError, match="CLOSED"):
-        sdk._create_operator("NAND", p2, [p3])
-    assert cache_fold_denial() is None
-
-    # ownedBy cycle: the first edge is record-only, and the reverse must be
-    # refused as a cycle against the truth store.
-    _arm()
-    owner_a = sdk._create_point("statement", "Guard owner A")["id"]
-    _arm()
-    owner_b = sdk._create_point("statement", "Guard owner B")["id"]
-    _arm()
-    assert sdk.link_entities("ownedBy", owner_b, owner_a)["created"] is True
-    assert cache_fold_denial() is None
-    _arm()
-    with pytest.raises(ValueError, match="Circular ownership"):
-        sdk.link_entities("ownedBy", owner_a, owner_b)
-    assert cache_fold_denial() is None
-
-
-def test_slice1_record_guards_read_the_postgres_record_path(monkeypatch):
-    """#16385 review findings 1 & 2, Postgres arm: the record-side mechanism
-    population and ownedBy edges are read from ``public.relation`` when a
-    record tenant + DSN are armed (the journal arm is pinned separately above).
-    """
-    from tortoise import record_projection, record_serve, record_writer
-    from tortoise.sdk import TortoiseSDK
-
-    class _FakeCursor:
-        def __init__(self, conn):
-            self._conn = conn
-            self._rows = []
-
-        def execute(self, sql, params=None):
-            self._conn.queries.append(sql)
-            if "SELECT rel_type, src_label" in sql:
-                self._rows = list(self._conn.mechanism_rows)
-            elif "SELECT src_key, tgt_key, idx" in sql:
-                self._rows = list(self._conn.operator_rows)
-            elif "SELECT rel_type, src_key, tgt_key" in sql:
-                self._rows = list(self._conn.edge_rows)
-            else:
-                self._rows = []
-
-        def fetchall(self):
-            return list(self._rows)
-
-    class _FakeConn:
-        def __init__(self):
-            self.queries = []
-            self.mechanism_rows = []
-            self.operator_rows = []
-            self.edge_rows = []
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def cursor(self):
-            return _FakeCursor(self)
-
-    conn = _FakeConn()
-    op_id, p1, p2, p3, owner_a, owner_b = "op1", "p1", "p2", "p3", "a", "b"
-    conn.mechanism_rows = [
-        ("NAND", "Point", op_id, "Point", p1, 0),
-        ("NAND", "Point", op_id, "Point", p2, 1),
-        ("IMPL", "Point", p2, "Point", p3, 0),
-    ]
-    conn.operator_rows = [
-        (op_id, p1, 0),
-        (op_id, p2, 1),
-    ]
-    conn.edge_rows = [("ownedBy", owner_b, owner_a)]
-
-    props = {
-        op_id: {"id": op_id, "is_operator": True, "op_type": "NAND",
-                "direction": "unidirectional", "status": "live"},
-        p1: {"id": p1, "status": "live"},
-        p2: {"id": p2, "status": "live"},
-        p3: {"id": p3, "status": "live"},
-        owner_a: {"id": owner_a, "status": "live"},
-        owner_b: {"id": owner_b, "status": "live"},
-    }
-    monkeypatch.setattr(record_writer, "record_dsn", lambda: "postgresql://fake")
-    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: conn)
-    monkeypatch.setattr(record_projection, "scope_connection",
-                        lambda _c, _org: _c.cursor())
-    monkeypatch.setattr(
-        record_serve, "read_node",
-        lambda _conn, *, label, key, **_kw: (
-            dict(props[key]) if label == "Point" and key in props else None),
-    )
-
-    sdk = TortoiseSDK.__new__(TortoiseSDK)
-    sdk._record_tenant = ("org", "graph")
-    sdk._event_log_path = None
-
-    operators, bare = sdk._record_mechanism_population({p1, p2, p3})
-    assert operators[op_id][0] == "NAND"
-    assert frozenset((p1, p2)) in operators[op_id][1]
-    assert (p2, p3, "IMPL") in bare
-    assert op_id not in {src for src, _t, _rel in bare}
-
-    assert sdk._owned_by_cycle_in_record(
-        [{"value": owner_a}], [{"value": owner_b}]) is True
-    assert sdk._owned_by_cycle_in_record(
-        [{"value": owner_b}], [{"value": owner_a}]) is False
 
 
 def test_slice1_journal_less_doors_fail_closed_with_quota_exceeded(tmp_path):
@@ -2520,3 +2377,210 @@ def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
         ).result_set[0][0] == 1
     finally:
         rebuilt.close()
+
+
+def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
+        journal_sdk, monkeypatch):
+    """#16385/#16390 review fix:
+    - Under-cap normal writes pay ZERO O(journal) scans when no cache-skipped
+      write exists on the SDK or journal.
+    - Closed-mechanism (#12067) and ownedBy cycle guards hold over a stale cache
+      under CacheFoldDenial AND across over-cap/under-cap transitions, without
+      false-positive blocking on star targets.
+    - Re-mitigating a record-only Postgres Point without credibility preserves
+      its author-set baseline instead of resetting to system-default.
+    - Armed Postgres truth-store readers never fall back to local JSONL on
+      transient Postgres errors.
+    """
+    import contextlib
+
+    from tortoise import record_serve, record_writer
+
+    sdk, events_path = journal_sdk
+    armed = _limits(max_graph_storage_mb=77)
+
+    def _arm():
+        enforce_allowances(armed, resource="points", meters=OVER_CAP,
+                           truth_carried=True)
+
+    # 0. P2 zero-scan check: BEFORE any over-cap write, normal under-cap writes
+    #    must perform 0 JSONL scans via `_iter_journal_lines`.
+    up1 = sdk._create_point("statement", "Under-cap Claim 1")["id"]
+    up2 = sdk._create_point("statement", "Under-cap Claim 2")["id"]
+    us1 = sdk._create_subject("Under-cap Owner 1", subjectKind="core:person")["id"]
+    us2 = sdk._create_subject("Under-cap Owner 2", subjectKind="core:person")["id"]
+    scan_count = 0
+    _orig_iter = sdk._iter_journal_lines
+
+    def _counted_iter():
+        nonlocal scan_count
+        scan_count += 1
+        return _orig_iter()
+
+    monkeypatch.setattr(sdk, "_iter_journal_lines", _counted_iter)
+    uc_op = sdk._create_operator("IMPL", up1, [up2])["id"]
+    sdk.link_entities("IMPL", up2, up1)
+    sdk.link_entities("ownedBy", us1, us2)
+    sdk._mitigate_operator(uc_op, "Normal hot mitigation", charge="decrease", magnitude="moderate")
+    assert scan_count == 0
+    monkeypatch.setattr(sdk, "_iter_journal_lines", _orig_iter)
+
+    # Seed Claims under cap/over cap for over-cap invariant tests
+    _arm()
+    p1 = sdk._create_point("statement", "Claim A")["id"]
+    _arm()
+    p2 = sdk._create_point("statement", "Claim B")["id"]
+    _arm()
+    p3 = sdk._create_point("statement", "Claim C")["id"]
+    _arm()
+    p4 = sdk._create_point("statement", "Claim D")["id"]
+    _arm()
+    p5 = sdk._create_point("statement", "Claim E")["id"]
+    _arm()
+    p6 = sdk._create_point("statement", "Claim F")["id"]
+
+    # 1. Over-cap NAND operator on (p1, p2) -> refuses over-cap AND under-cap IMPL direct edge on (p1, p2)
+    _arm()
+    sdk._create_operator("NAND", p1, [p2])
+    assert cache_fold_denial() is None
+    before = len(_journal(events_path))
+    _arm()
+    with pytest.raises(ValueError, match="CLOSED"):
+        sdk.link_entities("IMPL", p1, p2)
+    clear_cache_fold_denial()
+    assert len(_journal(events_path)) == before
+
+    # Cross-regime: now under-cap (cache dropped prior NAND operator), still refuses
+    with pytest.raises(ValueError, match="CLOSED"):
+        sdk.link_entities("IMPL", p1, p2)
+    assert len(_journal(events_path)) == before
+
+    # 2. Over-cap bare IMPL direct edge on (p3, p4) -> refuses over-cap NAND operator on (p3, p4)
+    _arm()
+    sdk.link_entities("IMPL", p3, p4)
+    assert cache_fold_denial() is None
+    before = len(_journal(events_path))
+    _arm()
+    with pytest.raises(ValueError, match="CLOSED"):
+        sdk._create_operator("NAND", p3, [p4])
+    clear_cache_fold_denial()
+    assert len(_journal(events_path)) == before
+
+    # 3. Over-cap unidirectional IMPL star p1 -> [p5, p6] does NOT block NAND on target pair (p5, p6)
+    _arm()
+    sdk._create_operator("IMPL", p1, [p5, p6], direction="->")
+    assert cache_fold_denial() is None
+    _arm()
+    sdk.link_entities("NAND", p5, p6)
+    assert cache_fold_denial() is None
+
+    # 4. Over-cap ownedBy chain s1 -> s2 -> s3 refuses 1-hop (s2->s1), 2-hop (s3->s1),
+    #    and under-cap cross-regime (s3->s1) circular ownership
+    s1 = sdk._create_subject("Owner-1", subjectKind="core:person")["id"]
+    s2 = sdk._create_subject("Owner-2", subjectKind="core:person")["id"]
+    s3 = sdk._create_subject("Owner-3", subjectKind="core:person")["id"]
+    _arm()
+    sdk.link_entities("ownedBy", s1, s2)
+    _arm()
+    sdk.link_entities("ownedBy", s2, s3)
+    assert cache_fold_denial() is None
+
+    before = len(_journal(events_path))
+    _arm()
+    with pytest.raises(ValueError, match="Circular ownership"):
+        sdk.link_entities("ownedBy", s2, s1)
+    clear_cache_fold_denial()
+    _arm()
+    with pytest.raises(ValueError, match="Circular ownership"):
+        sdk.link_entities("ownedBy", s3, s1)
+    clear_cache_fold_denial()
+    with pytest.raises(ValueError, match="Circular ownership"):
+        sdk.link_entities("ownedBy", s3, s1)
+    assert len(_journal(events_path)) == before
+
+    # 5. P1 Postgres record-only re-mitigation without credibility preserves author prior
+    pg_op_id = sdk._create_operator("IMPL", up1, [us1])["id"]
+    pg_mit_id = "pg-mit-only-16390"
+
+    class _PgCur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            return None
+
+        def fetchall(self):
+            return [(pg_mit_id,)]
+
+        def fetchone(self):
+            return None
+
+    class _PgConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _PgCur()
+
+    @contextlib.contextmanager
+    def _open_pg_stub():
+        yield _PgConn()
+
+    def _read_pg_node(conn, *, org_id, graph_id, label, key):
+        if label == "Point" and key == pg_mit_id:
+            return {
+                "id": pg_mit_id,
+                "content": "[MITIGATION] Original author prior",
+                "status": "live",
+                "baseline_source": "set-by-author",
+                "baseline_alpha": 4.0,
+                "baseline_beta": 2.0,
+            }
+        return None
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sdk, "_record_tenant", ("org-pg", "graph-pg"))
+        mp.setattr(record_writer, "record_dsn", lambda: "postgresql://fake")
+        mp.setattr(record_writer, "write_live_record", lambda *a, **kw: None)
+        mp.setattr(record_serve, "open_record", _open_pg_stub)
+        mp.setattr(record_serve, "read_node", _read_pg_node)
+        before_pg = len(_journal(events_path))
+        _arm()
+        pg_remit = sdk._mitigate_operator(
+            pg_op_id, "Updated note", charge="decrease", magnitude="strong")
+        assert cache_fold_denial() is None
+        assert pg_remit["id"] == pg_mit_id
+        assert pg_remit["baseline_source"] == "set-by-author"
+        assert pg_remit["baseline_alpha"] == 4.0
+        assert pg_remit["baseline_beta"] == 2.0
+        new_recs = _journal(events_path)[before_pg:]
+        rev_evs = [r for r in new_recs if r.get("type") == "PointRevised" and r.get("id") == pg_mit_id]
+        assert len(rev_evs) == 1
+        assert all(
+            k not in rev_evs[0]
+            for k in ("baseline_source", "baseline_alpha", "baseline_beta", "credibility")
+        ), rev_evs[0]
+        assert not any(
+            r.get("type") == "ConfidenceChanged" and r.get("id") == pg_mit_id
+            for r in new_recs
+        ), new_recs
+
+        # 6. P3 Armed-Postgres non-fallthrough on transient outage (never consults JSONL)
+        @contextlib.contextmanager
+        def _broken_pg():
+            raise RuntimeError("transient pg outage")
+            yield
+
+        mp.setattr(record_serve, "open_record", _broken_pg)
+        assert sdk._lookup_nodes_in_record([p1]) == {}
+        assert sdk._has_edge_in_record(s1, s2, "ownedBy") is False
+        assert sdk._lookup_active_mitigation_in_record(uc_op) == []
+        assert sdk._mechanism_population_in_record({p1, p2}) == ({}, [])
+        assert sdk._has_owned_by_path_in_record([s1], [s3]) is False
+

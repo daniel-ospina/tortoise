@@ -2085,6 +2085,11 @@ def cache_fold_denial() -> CacheFoldDenial | None:
     return denial
 
 
+def has_cache_fold_denial() -> bool:
+    """Return True if a ``CacheFoldDenial`` is active or pending, without consuming it (#16385)."""
+    return _ACTIVE_DENIAL_SCOPE.get() is not None or _CACHE_FOLD_DENIED.get() is not None
+
+
 @contextlib.contextmanager
 def cache_fold_denial_scope():
     """Bind the current write's :class:`CacheFoldDenial` across a multi-step door (#16385).
