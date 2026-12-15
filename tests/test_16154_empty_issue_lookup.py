@@ -31,6 +31,34 @@ TITLE = "Login crashes after refresh"
 REPO = "acme/widget"
 
 
+@pytest.fixture(autouse=True)
+def _isolated_inherited_streams(tmp_path, monkeypatch):
+    """Isolate both inherited streams for the ENTIRE module (#16154 R2).
+
+    An inherited environment may point the read ledger and usage signal at
+    sentinel files, force a tenant override and set one-byte caps. Every test
+    here redirects both paths to fresh temporary files and clears the flag,
+    tenant override and caps so the SDK's real carried Organization reaches
+    the ledger and inherited state is never written.
+    """
+    stream_dir = tmp_path / "_streams_16154"
+    stream_dir.mkdir()
+    for key in (
+        "TORTOISE_READ_LEDGER",
+        "TORTOISE_USAGE_SIGNAL",
+        "TORTOISE_READ_LEDGER_TENANT",
+        "TORTOISE_READ_LEDGER_MAX_BYTES",
+        "TORTOISE_USAGE_SIGNAL_MAX_BYTES",
+        "TORTOISE_USAGE_SIGNAL_WINDOW_DAYS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH",
+                       str(stream_dir / "ledger.jsonl"))
+    monkeypatch.setenv("TORTOISE_USAGE_SIGNAL_PATH",
+                       str(stream_dir / "usage.jsonl"))
+    return stream_dir
+
+
 def _sdk(tmp_path) -> TortoiseSDK:
     return TortoiseSDK(os.path.join(str(tmp_path), "t.db"),
                        namespace=f"test_16154_{os.urandom(4).hex()}")
@@ -73,7 +101,7 @@ def _seed_imported_issues(sdk: TortoiseSDK, repo: str, total: int = 126,
 
 
 @pytest.fixture()
-def imported(tmp_path):
+def imported(tmp_path, _isolated_inherited_streams):
     """Real imported issue Objects, zero Points (small fixture for speed)."""
     sdk = _sdk(tmp_path)
     issues = [
@@ -267,8 +295,12 @@ class _FakeConn:
         return _FakeCursor(self._db)
 
     def rollback(self):
-        self._db.rolled_back.set()
-        self._db.on_cleanup("rollback")
+        db = self._db
+        if db.stuck_rollback:
+            db.rollback_started.set()
+            db.rollback_release.wait(timeout=15)
+        db.rolled_back.set()
+        db.on_cleanup("rollback")
 
     def close(self):
         self._db.closed.set()
@@ -286,6 +318,9 @@ class _FakeRecordDB:
         self._next_row = None
         self.guc = None
         self.rolled_back = threading.Event()
+        self.rollback_started = threading.Event()
+        self.rollback_release = threading.Event()
+        self.stuck_rollback = False
         self.closed = threading.Event()
         self.cleaned = threading.Event()
         self.cleanup_order: list[str] = []
@@ -298,24 +333,22 @@ class _FakeRecordDB:
 
     def on_cleanup(self, which):
         self.cleanup_order.append(which)
-        if self.on_cleanup_cb is not None:
-            self.on_cleanup_cb(which)
-        if which == "close":
-            self.cleaned.set()
+        try:
+            if self.on_cleanup_cb is not None:
+                self.on_cleanup_cb(which)
+        finally:
+            if which == "close":
+                self.cleaned.set()
 
 
 def _assert_cleanup_ordered(db):
-    """Every open handle is rolled back before it is closed (plan step 6)."""
+    """Release closes through the pooled read path; no rollback on release."""
     assert db.cleaned.wait(timeout=5), "probe cleanup never finished"
-    assert db.rolled_back.is_set(), "the probe connection was never rolled back"
+    assert not db.rolled_back.is_set(), (
+        "an extra rollback on release is forbidden: the pool resets at the next "
+        "borrow (#9558)")
     assert db.cleanup_order, "no cleanup was recorded"
-    rolled = False
-    for event in db.cleanup_order:
-        if event == "rollback":
-            rolled = True
-        elif event == "close":
-            assert rolled, f"close without rollback: {db.cleanup_order!r}"
-            rolled = False
+    assert set(db.cleanup_order) == {"close"}, db.cleanup_order
 
 
 def _assert_scope_ran(db, org_id):
@@ -386,7 +419,7 @@ def fake_record(monkeypatch):
     yield _make
     for db in created:
         # Never leave a boundary fake blocked at test teardown.
-        for attr in ("open_release", "cleanup_release"):
+        for attr in ("open_release", "cleanup_release", "rollback_release"):
             ev = getattr(db, attr, None)
             if ev is not None:
                 ev.set()
@@ -526,6 +559,19 @@ def test_scoped_primary_negative_skips_withheld_encoder(
     [_row(present=False), _row(present=True)],
     [(True, "read committed")],
     [None],
+    [(*_row(), "extra")],
+    [_row(snapshot="15:10:")],
+    [_row(snapshot="10:15:10,,13")],
+    [_row(snapshot="10:15:15")],
+    [_row(snapshot="10:10:\n")],
+    [_row(snapshot="10:20:14,10")],
+    [_row(snapshot="10:20:10,10")],
+    [_row(snapshot="010:10:")],
+    [_row(snapshot="10:10: 10")],
+    [_row(iso="read committed ")],
+    [(True, "read committed", "org-1", 123, False)],
+    [(True, "read committed", "org-1", None, False)],
+    [(True, "read committed", "org-1", "10:10:", None)],
 ])
 def test_uncertain_record_proof_keeps_ordinary_search(
         imported, fake_record, encoder_gate, rows):
@@ -533,6 +579,20 @@ def test_uncertain_record_proof_keeps_ordinary_search(
     control = sdk._issue_insight(title=TITLE, repo=REPO)
     db = fake_record(rows)
     _assert_ordinary_search(sdk, encoder_gate, control=control)
+    _assert_cleanup_ordered(db)
+
+
+@pytest.mark.parametrize("snapshot", [
+    "10:10:",
+    "10:11:10",
+    "10:20:10,14,15",
+])
+def test_valid_snapshot_shapes_prove_absence(
+        imported, fake_record, encoder_gate, snapshot):
+    sdk = _scoped_sdk(imported)
+    control = _ordinary_empty_control(sdk)
+    db = fake_record([_row(snapshot=snapshot), _row(snapshot=snapshot)])
+    _assert_shortcut(sdk, encoder_gate, control=control)
     _assert_cleanup_ordered(db)
 
 
@@ -611,6 +671,7 @@ def test_probe_holds_permit_until_cleanup_and_recovers(
 
     db1.on_cleanup_cb = _slow_cleanup
     sdk = _scoped_sdk(imported)
+    control = _ordinary_empty_control(sdk)
 
     encoder_gate.arm()
     worker = None
@@ -620,6 +681,7 @@ def test_probe_holds_permit_until_cleanup_and_recovers(
         worker.join(timeout=5.0)
         assert not worker.is_alive(), "shortcut did not complete while cleanup ran"
         assert "error" not in box, box.get("error")
+        assert box["result"] == control
         assert not encoder_gate.calls
         assert not db1.cleaned.is_set(), "cleanup was expected to still be running"
     finally:
@@ -675,6 +737,133 @@ def test_probe_holds_permit_until_cleanup_and_recovers(
     _assert_cleanup_ordered(db2)
     # Both slots recovered: holding one still leaves the other usable.
     _prove_two_slots(sdk, fake_record, encoder_gate)
+
+
+def test_probe_close_error_preserves_answer_and_releases_slot(
+        imported, fake_record, encoder_gate):
+    sdk = _scoped_sdk(imported)
+    control = _ordinary_empty_control(sdk)
+
+    def _close_boom(which):
+        if which == "close":
+            raise RuntimeError("close failed")
+
+    db = fake_record([_row(), _row()], on_cleanup=_close_boom)
+    _assert_shortcut(sdk, encoder_gate, control=control)
+    _assert_cleanup_ordered(db)
+    _prove_two_slots(sdk, fake_record, encoder_gate)
+
+
+def test_probe_never_calls_rollback_on_release_even_if_it_would_block(
+        imported, fake_record, encoder_gate):
+    sdk = _scoped_sdk(imported)
+    control = _ordinary_empty_control(sdk)
+    db = fake_record([_row(), _row()])
+    db.stuck_rollback = True
+    try:
+        result = _assert_shortcut(sdk, encoder_gate, control=control)
+        assert result == control
+        _assert_cleanup_ordered(db)
+        assert not db.rollback_started.is_set(), (
+            "probe called rollback on release; only the pooled close is allowed")
+    finally:
+        db.rollback_release.set()
+    _prove_two_slots(sdk, fake_record, encoder_gate)
+
+
+def test_probe_holds_both_slots_at_close_after_proven_and_inconclusive(
+        imported, fake_record, encoder_gate):
+    import time
+
+    sdk = _scoped_sdk(imported)
+    control = _ordinary_empty_control(sdk)
+
+    # Two proven proofs whose close is held occupy both admission slots; both
+    # callers already have their warm answer.
+    release_proven = threading.Event()
+    proven_dbs = []
+
+    def _slow_proven(which):
+        assert release_proven.wait(timeout=15)
+
+    for _ in range(2):
+        db = fake_record([_row(), _row()])
+        db.on_cleanup_cb = _slow_proven
+        proven_dbs.append(db)
+        encoder_gate.arm()
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        encoder_gate.release_gate()
+        assert "error" not in box, box.get("error")
+        assert box["result"] == control
+        assert not encoder_gate.calls
+    assert all(db.opened and not db.cleaned.is_set() for db in proven_dbs)
+
+    # Third caller has no free permit: ordinary search without waiting.
+    third_control = sdk._issue_insight(title=TITLE, repo=REPO)
+    encoder_gate.arm()
+    start3 = time.monotonic()
+    worker3, box3 = _start_bounded(
+        lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+    assert encoder_gate.entered.wait(timeout=0.5), (
+        "third caller queued behind two held permits instead of ordinary search")
+    assert time.monotonic() - start3 < 0.5
+    encoder_gate.release_gate()
+    worker3.join(timeout=15)
+    assert not worker3.is_alive()
+    assert "error" not in box3, box3.get("error")
+    assert box3["result"] == third_control
+    release_proven.set()
+    for db in proven_dbs:
+        _assert_cleanup_ordered(db)
+    time.sleep(0.1)
+
+    # Inconclusive proofs (second read sees a row) also keep their slots until
+    # close finishes while their callers proceed to ordinary search.
+    release_inconclusive = threading.Event()
+    inconclusive_dbs = []
+
+    def _slow_inconclusive(which):
+        assert release_inconclusive.wait(timeout=15)
+
+    for _ in range(2):
+        db = fake_record([_row(), _row(present=True)])
+        db.on_cleanup_cb = _slow_inconclusive
+        inconclusive_dbs.append(db)
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert "error" not in box, box.get("error")
+        assert box["result"] == control
+    assert all(db.opened and not db.cleaned.is_set()
+               for db in inconclusive_dbs)
+
+    valid_db = fake_record([_row(), _row()])
+    encoder_gate.arm()
+    start4 = time.monotonic()
+    worker4, box4 = _start_bounded(
+        lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+    assert encoder_gate.entered.wait(timeout=0.5), (
+        "third caller skipped ordinary search; a permit was returned before close")
+    assert time.monotonic() - start4 < 0.5
+    encoder_gate.release_gate()
+    worker4.join(timeout=15)
+    assert not worker4.is_alive()
+    assert "error" not in box4, box4.get("error")
+    assert box4["result"] == control
+    assert not valid_db.opened, (
+        "third caller opened a probe while both permits were held at close")
+    release_inconclusive.set()
+    for db in inconclusive_dbs:
+        _assert_cleanup_ordered(db)
+    time.sleep(0.1)
+    # Both slots are usable again after the held cleanups finish.
+    final_db = fake_record([_row(), _row()])
+    _assert_shortcut(sdk, encoder_gate, control=control)
+    _assert_cleanup_ordered(final_db)
 
 
 def test_graph_error_notifies_probe_and_recovers_slot(
@@ -915,21 +1104,23 @@ def test_fallback_states_block_shortcut_nonblocking(
 
 
 def test_ledger_and_metering_contract_on_shortcut(
-        imported, fake_record, encoder_gate, tmp_path, monkeypatch):
+        imported, fake_record, encoder_gate, _isolated_inherited_streams,
+        monkeypatch):
     import json
 
     import tortoise.retrieval_metering as rm
 
-    ledger = tmp_path / "ledger.jsonl"
-    usage = tmp_path / "usage.jsonl"
+    ledger = _isolated_inherited_streams / "ledger.jsonl"
+    usage = _isolated_inherited_streams / "usage.jsonl"
+    for key in (
+        "TORTOISE_READ_LEDGER_TENANT",
+        "TORTOISE_READ_LEDGER_MAX_BYTES",
+        "TORTOISE_USAGE_SIGNAL_MAX_BYTES",
+        "TORTOISE_USAGE_SIGNAL_WINDOW_DAYS",
+    ):
+        assert key not in os.environ
     monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
-    monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(ledger))
-    monkeypatch.setenv("TORTOISE_READ_LEDGER_TENANT", "org-ledger")
-    monkeypatch.delenv("TORTOISE_READ_LEDGER_MAX_BYTES", raising=False)
     monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
-    monkeypatch.setenv("TORTOISE_USAGE_SIGNAL_PATH", str(usage))
-    monkeypatch.delenv("TORTOISE_USAGE_SIGNAL_MAX_BYTES", raising=False)
-    monkeypatch.delenv("TORTOISE_USAGE_SIGNAL_WINDOW_DAYS", raising=False)
     sdk = _scoped_sdk(imported)
     control = sdk._issue_insight(title=TITLE, repo=REPO)
     db = fake_record([_row(tenant="org-1"), _row(tenant="org-1")])
@@ -955,7 +1146,7 @@ def test_ledger_and_metering_contract_on_shortcut(
     assert queries[0]["kind"] == "vector"
     assert queries[0]["label"] == "Point"
     assert queries[0]["returned"] == 0
-    assert queries[0]["tenant"] == "org-ledger"
+    assert queries[0]["tenant"] == "org-1"  # real carried Organization, no override
     assert tally is not None
     assert tally.queries == 0 and tally.wall_ms == 0.0
     assert tally.leg_runs == 0
@@ -978,12 +1169,12 @@ def test_ledger_and_metering_contract_on_shortcut(
     assert len(q2) == 1, new2
     assert q2[0]["kind"] == "vector" and q2[0]["label"] == "Point"
     assert q2[0]["returned"] == 0
-    assert q2[0]["tenant"] == "org-ledger"
+    assert q2[0]["tenant"] == "org-1"
     assert tally2 is not None and tally2.queries == 1
     assert tally2.leg_runs > 0
 
     # Ledger off stays off.
-    off = tmp_path / "ledger-off.jsonl"
+    off = _isolated_inherited_streams / "ledger-off.jsonl"
     monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(off))
     monkeypatch.delenv("TORTOISE_READ_LEDGER", raising=False)
     _assert_shortcut(sdk, encoder_gate, control=control)
@@ -1203,7 +1394,7 @@ def test_probe_deadline_is_cumulative_across_open_scope_and_statement(
     absmod._run_probe(signals, result, "dsn", "org", "graph", deadline, permits)
     assert result == {"first_ok": False, "second_ok": False}, result
     assert permits.released == 1
-    assert cleanup == ["rollback", "close"], cleanup
+    assert cleanup == ["close"], cleanup
 
 
 def test_probe_wait_does_not_reset_budget_between_checks(monkeypatch):
@@ -1236,6 +1427,46 @@ def test_probe_wait_does_not_reset_budget_between_checks(monkeypatch):
     elapsed = clock.t - 2000.0
     assert elapsed <= 0.31, (
         f"second wait got a fresh budget; elapsed {elapsed:.3f}s instead of <= 0.31s")
+
+
+def test_probe_rechecks_original_deadline_on_wakeup(monkeypatch):
+    """A caller that wakes after the deadline must decline even if the worker
+    published a successful result before it."""
+    from types import SimpleNamespace
+
+    import tortoise.issue_insight_absence as absmod
+
+    clock = SimpleNamespace(t=3000.0)
+    clock.monotonic = lambda: clock.t
+    monkeypatch.setattr(absmod, "time", clock)
+
+    class _LateEvent:
+        def __init__(self, wake_at):
+            self.wake_at = wake_at
+
+        def wait(self, timeout=None):
+            clock.t = self.wake_at
+            return True
+
+    # First wait wakes past the deadline: reject the published first proof.
+    signals = absmod._Signals()
+    signals.first_done = _LateEvent(3000.310)
+    signals.second_done = _LateEvent(3000.310)
+    result = {"first_ok": True, "second_ok": True}
+    probe = absmod._Probe(3000.300, signals, result)
+    assert probe.wait_first() is False
+    assert signals.abort.is_set()
+
+    # First wait on time, second wait wakes at 434.5 ms: reject at handoff.
+    clock.t = 3000.0
+    signals2 = absmod._Signals()
+    signals2.first_done = _LateEvent(3000.010)
+    signals2.second_done = _LateEvent(3000.4345)
+    result2 = {"first_ok": True, "second_ok": True}
+    probe2 = absmod._Probe(3000.300, signals2, result2)
+    assert probe2.wait_first() is True
+    assert probe2.wait_second() is False
+    assert signals2.abort.is_set()
 
 
 def test_probe_joins_active_fallback_build_then_declines_when_invalidated(
@@ -1749,3 +1980,126 @@ def test_ill_typed_or_missing_resolved_scope_keeps_ordinary_search(
     monkeypatch.setattr(rv, "_resolve_scope",
                         lambda carried=None: bad_scope_factory())
     _assert_ordinary_search(sdk, encoder_gate, control=control)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TEST_RECORD_DB_URI"),
+    reason="TEST_RECORD_DB_URI not set — no PostgreSQL for the record proof")
+def test_real_postgres_pool_reset_at_borrow_and_probe_reuse():
+    """R4 on real PG16: one physical connection, alternating Organizations,
+    reset before reuse (including after an aborted statement), clean initial
+    scope/bound each borrow, and both probe permits reusable after close."""
+    import time
+    import uuid
+    from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
+
+    import psycopg2
+
+    import tortoise.issue_insight_absence as absmod
+    import tortoise.record_projection as rp
+    import tortoise.record_serve as rs
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _seed_tenant,
+    )
+    from tortoise.record_writer import _release_pooled_connections
+
+    dsn = os.environ["TEST_RECORD_DB_URI"]
+    admin = psycopg2.connect(dsn)
+    admin.autocommit = True
+    tag = uuid.uuid4().hex[:10]
+    org = f"org-16154-reuse-{tag}"
+    graph = f"graph-16154-reuse-{tag}"
+    org2 = f"org-16154-reuse-b-{tag}"
+    graph2 = f"graph-16154-reuse-b-{tag}"
+    parts = urlsplit(_app_role_dsn(dsn))
+    query = parse_qs(parts.query)
+    query["application_name"] = [f"t16154-{tag}"]
+    unique_dsn = urlunsplit(parts._replace(
+        query=urlencode(query, doseq=True, quote_via=quote)))
+    pids: list[int] = []
+    try:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, (org, graph))
+        _seed_tenant(admin, (org2, graph2))
+
+        def _borrow(org_id, bound_ms):
+            conn = rs.open_record(unique_dsn, statement_timeout_ms=bound_ms)
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT pg_backend_pid(), "
+                "current_setting('transaction_isolation'), "
+                "current_setting(%s, true), "
+                "current_setting('statement_timeout')",
+                (rp.TENANT_GUC,))
+            pid, isolation, inherited_tenant, timeout = cur.fetchone()
+            assert isolation == "read committed"
+            assert inherited_tenant in (None, ""), inherited_tenant
+            assert timeout == f"{bound_ms}ms", timeout
+            pids.append(pid)
+            scoped = rp.scope_connection(conn, org_id)
+            scoped.execute(
+                "SELECT current_setting(%s, true), "
+                "current_setting('statement_timeout'), "
+                "(SELECT count(*) FROM public.point)",
+                (rp.TENANT_GUC,))
+            tenant, bounded, count = scoped.fetchone()
+            assert tenant == org_id
+            assert bounded == f"{bound_ms}ms"
+            assert count == 0
+            return conn, scoped
+
+        conn, _cur = _borrow(org, 250)
+        conn.close()
+        conn, _cur = _borrow(org2, 275)
+        with pytest.raises(psycopg2.Error):
+            _cur.execute("SELECT 1/0")
+        conn.close()
+        conn, _cur = _borrow(org, 300)
+        conn.close()
+        conn, _cur = _borrow(org2, 325)
+        conn.close()
+        assert len(pids) == 4 and len(set(pids)) == 1, pids
+
+        def _start_probe(org_id, graph_id):
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                probe = absmod.start_record_absence_probe(
+                    unique_dsn, org_id, graph_id)
+                if probe is not None:
+                    return probe
+                time.sleep(0.01)
+            raise AssertionError("a probe permit was not recovered")
+
+        for org_id, graph_id in (
+                (org, graph), (org2, graph2),
+                (org, graph), (org2, graph2)):
+            probe = _start_probe(org_id, graph_id)
+            assert probe.wait_first() is True
+            probe.signal_count_done()
+            assert probe.wait_second() is True
+        # Both permits are simultaneously available once the workers close.
+        first = _start_probe(org, graph)
+        assert first.wait_first() is True
+        second = _start_probe(org2, graph2)
+        assert second.wait_first() is True
+        first.signal_count_done()
+        second.signal_count_done()
+        assert first.wait_second() is True
+        assert second.wait_second() is True
+        time.sleep(0.05)
+        _release_pooled_connections()
+    finally:
+        _release_pooled_connections()
+        with admin.cursor() as cur:
+            for o, g in ((org, graph), (org2, graph2)):
+                for table in ("node_identity", "point"):
+                    cur.execute(
+                        f"DELETE FROM public.{table} "
+                        "WHERE org_id=%s AND graph_id=%s", (o, g))
+            for g in (graph, graph2):
+                cur.execute("DELETE FROM public.graphs WHERE id=%s", (g,))
+            for o in (org, org2):
+                cur.execute("DELETE FROM public.organizations WHERE id=%s", (o,))
+        admin.close()

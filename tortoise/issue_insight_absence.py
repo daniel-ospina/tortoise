@@ -11,20 +11,62 @@ monotonic budget. Anything uncertain declines to ordinary search.
 from __future__ import annotations
 
 import contextlib
-import re
 import threading
 import time
 
 #: Below the existing 500 ms retrieval-leg budget; one elapsed limit from
-#: before starting through cleanup (the caller stops waiting at expiry).
+#: before starting through receiving the complete proof (cleanup may lag).
 PROBE_BUDGET_S = 0.300
 PROBE_STATEMENT_TIMEOUT_MS = int(PROBE_BUDGET_S * 1000)
 PROBE_MAX_CONCURRENCY = 2
 
-#: ``pg_current_snapshot()::text`` shape: xmin:xmax:comma-separated xips.
-_SNAPSHOT_RE = re.compile(r"^[0-9]+:[0-9]+:[0-9,]*$")
-
 _PERMITS = threading.BoundedSemaphore(PROBE_MAX_CONCURRENCY)
+
+
+def _canonical_uint(text: object) -> int | None:
+    """Parse one canonical unsigned decimal 64-bit value from snapshot text."""
+    if (not isinstance(text, str) or not text or not text.isascii()
+            or not text.isdigit()):
+        return None
+    if len(text) > 1 and text[0] == "0":
+        return None
+    return int(text)
+
+
+def _valid_snapshot(value: object) -> bool:
+    """True only for the complete output grammar of PostgreSQL 16 ``pg_snapshot``.
+
+    ``pg_snapshot_out`` emits ``xmin:xmax:xip1,xip2,...`` (empty ``xip_list`` is
+    ``xmin:xmax:``). ``parse_snapshot`` requires valid (non-zero) xmin/xmax with
+    ``xmax >= xmin``, and the stored xip list is sorted, unique, and every entry
+    satisfies ``xmin <= xip < xmax``. Anything else is malformed and stays on
+    ordinary search.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    if "\n" in value or "\r" in value or value.strip() != value:
+        return False
+    parts = value.split(":")
+    if len(parts) != 3:
+        return False
+    xmin = _canonical_uint(parts[0])
+    xmax = _canonical_uint(parts[1])
+    if xmin is None or xmax is None or xmin == 0 or xmax == 0:
+        return False
+    if xmax < xmin:
+        return False
+    xips = parts[2]
+    if xips == "":
+        return True
+    last: int | None = None
+    for item in xips.split(","):
+        val = _canonical_uint(item)
+        if val is None or val < xmin or val >= xmax:
+            return False
+        if last is not None and val <= last:
+            return False
+        last = val
+    return True
 
 
 class _Signals:
@@ -54,10 +96,18 @@ class _Probe:
         remaining = self._deadline - time.monotonic()
         if remaining <= 0:
             return False
-        return event.wait(remaining)
+        if not event.wait(remaining):
+            return False
+        # A caller descheduled between the worker's publication and its own
+        # wakeup must still observe the original deadline, not take a late
+        # proof because the event was already set.
+        return time.monotonic() < self._deadline
 
     def wait_first(self) -> bool:
         if not self._wait(self._signals.first_done):
+            self.abort()
+            return False
+        if time.monotonic() >= self._deadline:
             self.abort()
             return False
         ok = self._result.get("first_ok") is True
@@ -73,6 +123,9 @@ class _Probe:
 
     def wait_second(self) -> bool:
         if not self._wait(self._signals.second_done):
+            self.abort()
+            return False
+        if time.monotonic() >= self._deadline:
             self.abort()
             return False
         ok = self._result.get("second_ok") is True
@@ -99,17 +152,16 @@ def _scoped_negative(cur, org_id: str, graph_id: str) -> str | None:
         (org_id, graph_id),
     )
     row = cur.fetchone()
-    if row is None or len(row) < 5:
+    if not isinstance(row, (tuple, list)) or len(row) != 5:
         return None
-    is_primary, isolation, tenant, snapshot, present = row[:5]
+    is_primary, isolation, tenant, snapshot, present = row
     if is_primary is not True:
         return None
-    if (not isinstance(isolation, str)
-            or isolation.strip().lower() != "read committed"):
+    if not isinstance(isolation, str) or isolation != "read committed":
         return None
     if not isinstance(tenant, str) or tenant != org_id:
         return None
-    if not isinstance(snapshot, str) or not _SNAPSHOT_RE.match(snapshot):
+    if not _valid_snapshot(snapshot):
         return None
     if present is not False:
         return None
@@ -155,8 +207,9 @@ def _run_probe(signals: _Signals, result: dict, dsn: str, org_id: str,
         signals.first_done.set()
         signals.second_done.set()
         if conn is not None:
-            with contextlib.suppress(Exception):
-                conn.rollback()
+            # Existing pooled read path: close() returns the handle to the
+            # pool, which resets a parked transaction at the next BORROW
+            # (#9558). No commit and no extra rollback round trip on release.
             with contextlib.suppress(Exception):
                 conn.close()
         permits.release()
