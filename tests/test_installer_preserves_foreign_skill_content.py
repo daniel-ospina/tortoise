@@ -512,8 +512,8 @@ def _install_journey(tmp_path: Path) -> dict:
         "  case \"$1\" in\n"
         "    -o) out=\"$2\"; shift 2 ;;\n"
         "    --max-time) shift 2 ;;\n"
-        "    --proto) shift 2 ;;\n"
-        "    --proto-redir) shift 2 ;;\n"
+        "    --proto) [ \"$2\" = \"=https\" ] || { echo \"curl --proto must be =https, got $2\" >&2; exit 2; }; shift 2 ;;\n"
+        "    --proto-redir) [ \"$2\" = \"=https\" ] || { echo \"curl --proto-redir must be =https, got $2\" >&2; exit 2; }; shift 2 ;;\n"
         "    -fsSL) shift ;;\n"
         "    *) if [ -z \"$url\" ]; then url=\"$1\"; shift; else echo \"unexpected curl arg: $1\" >&2; exit 2; fi ;;\n"
         "  esac\n"
@@ -730,7 +730,8 @@ def _leftovers(skills: Path) -> list[str]:
         if p.name == ".tortoise-skills.pending":
             continue
         if (".stage-" in p.name or ".restore." in p.name or ".new." in p.name
-                or ".bak." in p.name or ".res." in p.name or ".stale." in p.name):
+                or ".bak." in p.name or ".res." in p.name or ".stale." in p.name
+                or ".tortoise-stamp." in p.name):
             out.append(p.name)
     return out
 
@@ -1157,28 +1158,29 @@ def test_failed_preparation_and_malformed_payloads_leave_set_unchanged(tmp_path)
         assert not _leftovers(skills)
 
     # Ceiling rejection before write for a fresh set and for a missing sibling.
-    bad_tools = {
-        "tortoise-file-finding": (
-            "mcp__tortoise__tortoise_create_entity, "
-            "mcp__tortoise__tortoise_register_source, "
-            "mcp__tortoise__tortoise_link_entities, "
-            "mcp__tortoise__tortoise_search_knowledge, "
-            "mcp__tortoise__tortoise_graph_overview, fictional_tool")}
+    # `fictional_tool` is injected on the sibling that is UNLINKED below, so the
+    # ceiling is proven to hold for a fresh re-install of a missing sibling — not
+    # just for a file that already exists.
+    bad_tools = {"tortoise-decide": "read write bash grep fictional_tool"}
     fresh = _install_journey(tmp_path / "ceiling-fresh")
     _serve_version(fresh["served"], "", tools=bad_tools)
     res = _run_piped(fresh, "codex")
-    _serve_version(j["served"], "", tools=bad_tools)
     assert res.returncode == 1
     assert "outside the reviewed public release tools" in res.stderr
     assert "fictional_tool" in res.stderr
-    assert not list((fresh["project"] / ".agents" / "skills").glob("*/SKILL.md"))
+    assert not list((fresh["project"] / ".agents" / "skills").iterdir())
     assert not (fresh["project"] / "AGENTS.md").exists()
 
+    # The ceiling is also enforced when the offending sibling is MISSING from the
+    # destination (a fresh re-install of it): the served payload is still vetted
+    # before anything is written.
+    _serve_version(j["served"], "", tools=bad_tools)
     (skills / "tortoise-decide" / "SKILL.md").unlink()
     snap = _snap(skills)
     res = _run_piped(j, "pi")
     assert res.returncode == 1
     assert "outside the reviewed public release tools" in res.stderr
+    assert "fictional_tool" in res.stderr
     assert _snap(skills) == snap
 
 
@@ -1264,8 +1266,9 @@ def test_trailer_and_edited_previous_copy_survive_later_updates(tmp_path):
     assert recovery.read_bytes() == edited_b_bytes
     rec_files = [p for p in (j["home"] / ".tortoise" / "skill-recovery").rglob("*")
                  if p.is_file()]
-    assert len(rec_files) <= 4, rec_files
-    assert all("edits" in p.parts for p in rec_files), rec_files
+    # The edited-B copy is saved once and deduped by hash across later updates:
+    # exactly one recovery file holds those bytes.
+    assert sum(p.read_bytes() == edited_b_bytes for p in rec_files) == 1, rec_files
     newer = live.read_text(encoding="utf-8") + "\nNEWER-EDIT\n"
     live.write_text(newer, encoding="utf-8")
     failed = _run_piped(j, "pi", extra={"STUB_FAIL_ALL": "1"})
@@ -1373,6 +1376,7 @@ def test_interrupted_update_recovery_conflict_and_no_sha(tmp_path):
     log_c.unlink(missing_ok=True)
     corrupt = _run_piped(jc, "pi", extra={"STUB_FAIL_ALL": "1"}, log=log_c)
     assert corrupt.returncode == 1
+    assert "missing or damaged" in corrupt.stderr
     assert log_c.read_text(encoding="utf-8") == "" if log_c.exists() else True
     assert target.exists()
 
@@ -1397,6 +1401,38 @@ def test_interrupted_update_recovery_conflict_and_no_sha(tmp_path):
     receipt2 = (skills2 / ".tortoise-skills-version").read_text(encoding="utf-8")
     assert "sha256." not in receipt2
     assert "no SHA-256 utility" in (ok2.stdout + ok2.stderr)
+
+
+# 8b) A one-byte corruption of a saved recovery copy is a SINGLE fault — the
+#     live files are untouched — so recovery must fail closed with "missing or
+#     damaged" and make no requests, under SHA (integrity digest) and without
+#     SHA (paired copy).
+def test_corrupt_saved_copy_fails_closed_with_and_without_sha(tmp_path):
+    for label, mk_extra in (("sha", None), ("no-sha", _no_sha_extra)):
+        case = tmp_path / label
+        case.mkdir()
+        j = _install_journey(case)
+        skills = _skills_dir(j, "pi")
+        extra = mk_extra(j) if mk_extra is not None else {}
+        assert _run_piped(j, "pi", extra=extra).returncode == 0
+        _serve_version(j["served"], "B")
+        paused = _spawn_paused(j, "pi", "skill", extra=extra)
+        _kill_group(paused["proc"])
+        changed = next(n for n in SKILLS
+                       if "FIXTURE-B-BODY-" in (skills / n / "SKILL.md").read_text())
+        target = _pending_dir(j) / f"prior-{changed}.copy1"
+        data = bytearray(target.read_bytes())
+        data[len(data) // 2] = (data[len(data) // 2] + 1) % 256
+        target.write_bytes(bytes(data))
+        log = case / "requests.log"
+        corrupt = _run_piped(j, "pi", extra={**extra, "STUB_FAIL_ALL": "1"}, log=log)
+        assert corrupt.returncode == 1, corrupt.stderr
+        assert "missing or damaged" in corrupt.stderr
+        assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+        assert target.exists()
+        # The live file the interrupted update touched is left as-is (B), never
+        # silently "restored" from a damaged record.
+        assert "FIXTURE-B-BODY-" in (skills / changed / "SKILL.md").read_text()
 
 
 # 9) Interrupted undo resumes; completed update survives retry.
@@ -1472,6 +1508,10 @@ def test_help_and_bad_cli_args(tmp_path):
     missing_value = _run_raw(["--harness"], home)
     assert missing_value.returncode == 2, missing_value.stdout + missing_value.stderr
 
+    no_args = _run_raw([], home)
+    assert no_args.returncode == 2, no_args.stdout + no_args.stderr
+    assert "Usage:" in no_args.stderr
+
 
 # 11) A project-scoped harness re-run from $HOME itself must not reject its own
 #     directory: DEST=".claude/skills" resolves to "$HOME/.claude/skills", so the
@@ -1513,7 +1553,9 @@ def test_interrupted_legacy_migration_recovers_before_competing_check(tmp_path):
     assert recovered.returncode == 1, recovered.stdout + recovered.stderr
     assert "competing skill locations" not in recovered.stderr
     assert _snap(legacy_root) == legacy_snapshot, "legacy original was disturbed"
-    assert not list(skills.glob("*/SKILL.md")), "migrated files were not rolled back"
+    assert not list(skills.iterdir()), "migrated files and their dirs were not rolled back"
+    assert not (skills / ".tortoise-skills.pending").exists()
+    assert not (j["project"] / "AGENTS.md").exists()
 
     ok = _run_piped(j, "codex")
     assert ok.returncode == 0, ok.stdout + ok.stderr
@@ -1521,3 +1563,195 @@ def test_interrupted_legacy_migration_recovers_before_competing_check(tmp_path):
     for name in SKILLS:
         assert (skills / name / "SKILL.md").exists()
     _assert_receipt_matches(skills)
+
+
+# 12b) A POST-migration interrupted upgrade (A -> B) parks the receipt, so on
+#      recovery `read_ownership` must be re-read from the restored stamp —
+#      otherwise the retry aborts at `competing skill locations` because
+#      TARGET_OWNED reads 0 while both roots still hold skills.
+@pytest.mark.parametrize("harness,legacy", [("codex", ".codex/skills"),
+                                            ("antigravity", ".agent/skills")])
+def test_interrupted_post_migration_upgrade_re_reads_ownership(tmp_path, harness, legacy):
+    j = _install_journey(tmp_path)
+    legacy_root = j["project"] / legacy
+    for name in SKILLS:
+        d = legacy_root / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(ACTUAL_PAYLOADS[name], encoding="utf-8")
+    legacy_snapshot = _snap(legacy_root)
+    skills = j["project"] / ".agents" / "skills"
+
+    # First run: migrate legacy -> .agents/skills (version A, receipt published).
+    first = _run_piped(j, harness)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "migrated from legacy copy" in first.stdout
+    _assert_receipt_matches(skills)
+
+    # Interrupt the B upgrade (receipt parked, files mixed).
+    _serve_version(j["served"], "B")
+    paused = _spawn_paused(j, harness, "skill")
+    _kill_group(paused["proc"])
+    assert (skills / ".tortoise-skills.pending").exists()
+
+    # Offline retry restores A + the receipt (recovery re-reads ownership).
+    recovered = _run_piped(j, harness, extra={"STUB_FAIL_ALL": "1"})
+    assert recovered.returncode == 1
+    assert "competing skill locations" not in recovered.stderr
+    assert not (skills / ".tortoise-skills.pending").exists()
+    _assert_receipt_matches(skills)
+    assert _snap(legacy_root) == legacy_snapshot
+
+    # Successful retry: recovery + the SAME run applies B without the
+    # competing-location abort that a stale TARGET_OWNED=0 would trigger.
+    ok = _run_piped(j, harness)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert "competing skill locations" not in ok.stdout + ok.stderr
+    for name in SKILLS:
+        assert "FIXTURE-B-BODY-" in (skills / name / "SKILL.md").read_text()
+    _assert_receipt_matches(skills)
+    assert _snap(legacy_root) == legacy_snapshot
+
+
+# 13) codex PWD==$HOME migration and re-run must not self-reject: the
+#     competing-root check compares PHYSICAL paths and exempts $LEGACY_DEST.
+def test_codex_migration_and_rerun_from_home_does_not_reject_itself(tmp_path):
+    j = _install_journey(tmp_path)
+    home = j["home"]
+    legacy_root = home / ".codex" / "skills"
+    for name in SKILLS:
+        d = legacy_root / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(ACTUAL_PAYLOADS[name], encoding="utf-8")
+    skills = home / ".agents" / "skills"
+
+    first = _run_piped(j, "codex", cwd=home)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "competing skill locations" not in first.stdout + first.stderr
+    for name in SKILLS:
+        assert (skills / name / "SKILL.md").exists()
+    _assert_receipt_matches(skills)
+
+    second = _run_piped(j, "codex", cwd=home)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "competing skill locations" not in second.stdout + second.stderr
+    assert (skills / "how-to-use-tortoise" / "SKILL.md").exists()
+
+
+# 14) HERMES_HOME resolution: default ~/.hermes, an absolute value, a relative
+#     value anchored at $HOME, and ~/ expansion.
+@pytest.mark.parametrize("hh,expected", [
+    (None, None),
+    ("relcustom", "relcustom"),
+    ("~/custom", "custom"),
+])
+def test_hermes_home_resolution(tmp_path, hh, expected):
+    j = _install_journey(tmp_path)
+    home = j["home"]
+    extra = {"HERMES_HOME": hh} if hh is not None else None
+    res = _run_piped(j, "hermes", extra=extra)
+    assert res.returncode == 0, res.stdout + res.stderr
+    skills = (home / ".hermes" / "skills" if expected is None
+              else home / expected / "skills")
+    assert (skills / "how-to-use-tortoise" / "SKILL.md").exists()
+
+
+def test_hermes_home_resolves_absolute(tmp_path):
+    j = _install_journey(tmp_path)
+    abs_root = tmp_path / "abs-custom"
+    res = _run_piped(j, "hermes", extra={"HERMES_HOME": str(abs_root)})
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (abs_root / "skills" / "how-to-use-tortoise" / "SKILL.md").exists()
+
+
+# 15) A closed stderr (2>&-) must not abort the rollback under set -e before the
+#     previous set is restored.
+def test_closed_stderr_does_not_abort_recovery(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    assert _run_piped(j, "pi").returncode == 0
+    a_snapshot = _snap(skills)
+    _serve_version(j["served"], "B")
+    paused = _spawn_paused(j, "pi", "skill")
+    _kill_group(paused["proc"])
+
+    def _close_stderr() -> None:
+        with contextlib.suppress(OSError):
+            os.close(2)
+
+    res = subprocess.run(
+        ["bash", "-s", "--", "--harness", "pi"],
+        input=SCRIPT_BYTES.decode("utf-8"),
+        cwd=str(j["project"]),
+        env=_base_env(j, extra={"STUB_FAIL_ALL": "1"}),
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, timeout=60, start_new_session=True,
+        preexec_fn=_close_stderr)
+    assert res.returncode == 1
+    assert _snap(skills) == a_snapshot, "closed stderr aborted the rollback"
+    assert not (skills / ".tortoise-skills.pending").exists()
+
+
+# 16) A foreign `source=` receipt is refused (managed by another source).
+def test_foreign_source_receipt_is_rejected(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    assert _run_piped(j, "pi").returncode == 0
+    receipt = skills / ".tortoise-skills-version"
+    receipt.write_text(
+        receipt.read_text(encoding="utf-8").replace(
+            "source=https://app.premiselabs.co/skills",
+            "source=https://other.example/skills"),
+        encoding="utf-8")
+    before = _snap(skills)
+    log = tmp_path / "requests.log"
+    res = _run_piped(j, "pi", log=log)
+    assert res.returncode == 1
+    assert "managed by another source" in res.stderr
+    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    assert _snap(skills) == before
+
+
+# 17) A hardlinked destination SKILL.md is refused.
+def test_hardlinked_destination_is_rejected(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    assert _run_piped(j, "pi").returncode == 0
+    live = skills / "tortoise-decide" / "SKILL.md"
+    alias = skills / "tortoise-decide" / "alias-SKILL.md"
+    alias.hardlink_to(live)
+    log = tmp_path / "requests.log"
+    res = _run_piped(j, "pi", log=log)
+    assert res.returncode == 1
+    assert "hardlinked destination file" in res.stderr
+    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+
+
+# 18) A multiline `allowed-tools:` is ambiguous and must be refused, not read as
+#     a partial declaration.
+def test_multiline_allowed_tools_is_rejected(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    bad = ACTUAL_PAYLOADS["tortoise-decide"].replace(
+        "allowed-tools: read write bash grep",
+        "allowed-tools: read write\n  bash\n  grep", 1)
+    (j["served"] / "tortoise-decide" / "SKILL.md").write_text(bad, encoding="utf-8")
+    res = _run_piped(j, "pi")
+    assert res.returncode == 1
+    assert "ambiguous or malformed allowed-tools" in res.stderr
+    assert not list(skills.glob("*/SKILL.md"))
+
+
+# 19) A legacy copy that cannot be identified as its skill is refused.
+def test_unidentifiable_legacy_copy_is_rejected(tmp_path):
+    j = _install_journey(tmp_path)
+    legacy_root = j["project"] / ".codex" / "skills"
+    for name in SKILLS:
+        d = legacy_root / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\nname: some-other-skill\n---\nbody\n", encoding="utf-8")
+    log = tmp_path / "requests.log"
+    res = _run_piped(j, "codex", log=log)
+    assert res.returncode == 1
+    assert "not identifiable" in res.stderr
+    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
