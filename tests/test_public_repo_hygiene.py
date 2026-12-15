@@ -567,6 +567,21 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
         # A TAB in the leading whitespace is invalid YAML indentation, and skipping the
         # line published a declaration that `origin/main` read and refused (#16309 review).
         _write(repo, "docs/notes/tab-indented-key.md", "---\n\tconfidential: true\n---\n"),
+        # A node-property anchor whose node is on its OWN line owns same-indent
+        # continuation lines (`x:` then `  &a confidential` then `  extra`); the alias key
+        # is `confidential extra`, so `*a: false` does not overwrite the declaration.
+        _write(
+            repo,
+            "docs/notes/own-line-anchor-continued-scalar.md",
+            "---\nconfidential: true\nx:\n  &a confidential\n  extra\n*a: false\n---\n",
+        ),
+        # A SPACE before a flow mapping colon does not make the quoted key a plain scalar:
+        # the quoted VALUE opens as a flow scalar and its `}` must not close the collection.
+        _write(
+            repo,
+            "docs/notes/flow-space-before-colon-quoted-value.md",
+            '---\n{"x" :"a } b",\n "confidential": true}\n---\n',
+        ),
         _write(
             repo,
             "docs/notes/flow-hash-after-brace.md",

@@ -832,11 +832,20 @@ def _flow_scalar_start_seq(seq: Sequence[str] | _FlowChars, end: int | None = No
         return True
     if cursor <= 1:
         return False
-    before_last = seq[cursor - 2]
+    # A SPACE before the separator colon (`"x" :"a } b"`) does not change what the key
+    # before it is: strip the whitespace back to the key's last character, or the space
+    # was read as the key and the quoted value never opened as a flow scalar (#16309
+    # review).
+    before_cursor = cursor - 2
+    while before_cursor >= 0 and seq[before_cursor] in " \t\n\r":
+        before_cursor -= 1
+    if before_cursor < 0:
+        return False
+    before_last = seq[before_cursor]
     if before_last in "}]":
         return True
     if before_last in "\"'":
-        return _quote_closes_token(seq, cursor - 2)
+        return _quote_closes_token(seq, before_cursor)
     return False
 
 
@@ -1286,7 +1295,7 @@ def _flow_separator_at(text: str, index: int) -> bool:
     (#15936 review)."""
     if index + 1 >= len(text) or text[index + 1] in " \t\n\r[{,}]":
         return True
-    before = text[:index]
+    before = text[:index].rstrip(" \t\n\r")
     if not before:
         return False
     if before[-1] in "}]":
@@ -1902,7 +1911,12 @@ def _anchor_node(
         for look in block[index + 1 :]:
             if not look.strip() or look.lstrip().startswith("#"):
                 continue
-            continued = _yaml_indent(look) > line_indent
+            look_indent = _yaml_indent(look)
+            # A node-property line owns its node at the SAME indent (`x:` then
+            # `  &a confidential` then `  extra`), so the continuation is level with the
+            # anchor line; a mapping line (`key: &a v`) owns only DEEPER lines — a sibling
+            # key at its own indent is the next entry, not a continuation (#16309 review).
+            continued = look_indent >= line_indent if own_line else look_indent > line_indent
             break
         if continued:
             return ("block_scalar", rest)
@@ -2023,9 +2037,7 @@ def _anchor_index(
                         anchor_name,
                         (
                             index,
-                            _anchor_node(
-                                block, index, line_indent, node_rest, own_line=not node_rest
-                            ),
+                            _anchor_node(block, index, line_indent, node_rest, own_line=True),
                         ),
                     )
             if anchor_name is not None or entry_body[:1] in "!&":
@@ -2302,12 +2314,54 @@ def _merge_alias_into(
     root_before: int | None = None,
     tag_handles: dict[str, str] | None = None,
 ) -> None:
-    """Resolve `<<: *alias` against the anchor's node; unknown targets fail closed."""
+    """Resolve `<<: *alias` and fold its guard keys into `fields`.
+
+    Memoised per (alias, anchor environment, depth): a block sequence of pure alias items
+    expanded `width ** levels` branches (a 1 KB frontmatter stalled the hook for >5 s), and
+    repeated merges of one large block anchor re-walked every item group per merge (65 KB
+    took 27 s) (#16309 review). The result is computed into a fresh Frontmatter and applied
+    with the same `_apply_merged_fields` rule (an explicit key in the document still wins).
+    """
     if depth > 8:
         # A cyclic merge/alias graph is not a mapping this parser can reduce — fail
         # closed instead of recursing forever (#16309 review).
         fields.unreadable_flow = True
         return
+    root_cut = root_before if root_before is not None else before
+    key = (
+        "alias",
+        alias,
+        id(block),
+        _anchor_environment(block, before),
+        _anchor_environment(root, root_cut),
+        depth,
+    )
+    cached = memo.get(key)
+    if cached is not None:
+        copy = Frontmatter(cached)
+        copy.unreadable_flow = cached.unreadable_flow
+        copy.explicit = cached.explicit
+        copy.block_unreadable = cached.block_unreadable
+        _apply_merged_fields(fields, copy)
+        return
+    resolved = Frontmatter()
+    _resolve_alias_into(resolved, block, alias, depth, memo, root, before, root_before, tag_handles)
+    memo[key] = resolved
+    _apply_merged_fields(fields, resolved)
+
+
+def _resolve_alias_into(
+    fields: Frontmatter,
+    block: Sequence[str],
+    alias: str,
+    depth: int,
+    memo: dict[object, Frontmatter],
+    root: Sequence[str] | None = None,
+    before: int | None = None,
+    root_before: int | None = None,
+    tag_handles: dict[str, str] | None = None,
+) -> None:
+    """The body of `_merge_alias_into`: resolve one alias into a fresh Frontmatter."""
     root_cut = root_before if root_before is not None else before
     found = _anchor_definition(block, alias, before)
     if found is None and root is not None and root is not block:
