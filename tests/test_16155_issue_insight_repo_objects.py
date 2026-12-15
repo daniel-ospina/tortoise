@@ -1789,9 +1789,20 @@ class TestRecordOnlySelectedHit:
         monkeypatch.setattr(sdk, "_tortoise_fts_query", _source)
 
     @staticmethod
-    def _set_read_flags(monkeypatch, tmp_path):
-        ledger = tmp_path / "read-ledger.jsonl"
-        usage = tmp_path / "usage-signal.jsonl"
+    def _isolate_read_streams(monkeypatch, tmp_path, *, stream_dir=None):
+        target = tmp_path if stream_dir is None else tmp_path / stream_dir
+        target.mkdir(parents=True, exist_ok=True)
+        ledger = target / "read-ledger.jsonl"
+        usage = target / "usage-signal.jsonl"
+        # Inherited ambient wiring must not outrank or cap this test's own
+        # streams: the tenant override wins over the current-organization
+        # context var, and a byte bound would stop these per-test files early.
+        for name in (
+            "TORTOISE_READ_LEDGER_TENANT",
+            "TORTOISE_READ_LEDGER_MAX_BYTES",
+            "TORTOISE_USAGE_SIGNAL_MAX_BYTES",
+        ):
+            monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
         monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(ledger))
         monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
@@ -1803,7 +1814,7 @@ class TestRecordOnlySelectedHit:
         from tortoise.mcp_auth import _current_org_id
         from tortoise.truncation import TOTAL_AVAILABLE_FIELD, TRUNCATED_FIELD
 
-        ledger, usage = self._set_read_flags(monkeypatch, tmp_path)
+        ledger, usage = self._isolate_read_streams(monkeypatch, tmp_path)
         q = self.QUERY
         p1 = sdk._create_point(
             kind="decision",
@@ -1900,6 +1911,7 @@ class TestRecordOnlySelectedHit:
                                                                    monkeypatch):
         from tortoise.truncation import TRUNCATED_FIELD
 
+        self._isolate_read_streams(monkeypatch, tmp_path)
         q = self.QUERY
         hit = sdk._create_point(kind="decision",
                                 content="decision: login crashes are refresh tokens",
@@ -1930,7 +1942,8 @@ class TestRecordOnlySelectedHit:
         fault_dir = tmp_path / "fault"
         fault_dir.mkdir()
         fault_sdk = _sdk(fault_dir)
-        ledger, usage = self._set_read_flags(monkeypatch, tmp_path)
+        ledger, usage = self._isolate_read_streams(
+            monkeypatch, tmp_path, stream_dir="fault-streams")
         self._install_candidates(monkeypatch, fault_sdk, selected)
         proj = fault_sdk._get_proj()
         real_ro_query = proj._ro_query
@@ -1970,6 +1983,8 @@ class TestRecordOnlySelectedHit:
 
         from tortoise.mcp_auth import _current_org_id
 
+        ledger, usage = self._isolate_read_streams(monkeypatch, tmp_path)
+
         # History-shaped query: without the explicit current scope the ended
         # route returns the retracted point, which also clears relevance.
         q = "has anything we relied on been withdrawn"
@@ -2000,7 +2015,6 @@ class TestRecordOnlySelectedHit:
             return [*real_hits, dict(live_hit)]
 
         monkeypatch.setattr(sdk, "_tortoise_fts_query", _candidate_boundary)
-        ledger, usage = self._set_read_flags(monkeypatch, tmp_path)
 
         import tortoise.mcp_server as ms
         target = {"sdk": sdk}
