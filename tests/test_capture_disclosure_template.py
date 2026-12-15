@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._child_imports import _exportable_roots
+from tests._child_imports import _exportable_roots, _interpreter_library_env
 from tortoise import capture_disclosure as cd
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -68,6 +68,8 @@ def _child_env(**overrides: str) -> dict[str, str]:
     it caused.
     """
     env = dict(overrides)
+    for key, value in _interpreter_library_env().items():
+        env.setdefault(key, value)
     env.setdefault("PYTHONPATH", os.pathsep.join(_exportable_roots()))
     return env
 
@@ -477,7 +479,8 @@ class TestCliRender:
         home.mkdir()
         moved = subprocess.run(
             [sys.executable, "-c", "import site; print(site.getusersitepackages())"],
-            env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+            env={**_interpreter_library_env(), "HOME": str(home),
+                 "PATH": "/usr/bin:/bin"},
             capture_output=True, text=True)
         assert moved.returncode == 0, moved.stderr
         assert moved.stdout.strip() != site.getusersitepackages(), (

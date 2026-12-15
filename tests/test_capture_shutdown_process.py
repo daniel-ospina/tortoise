@@ -16,7 +16,11 @@ import httpx
 import pytest
 
 from tests import _live_utils
-from tests._child_imports import _exportable_roots
+from tests._child_imports import (
+    _exportable_roots,
+    _interpreter_library_env,
+    _loader_library_vars,
+)
 from tortoise.session_confirm import expected_turns, turn_points
 
 if not os.environ.get("TORTOISE_DB_URI") or not _live_utils.docker_reachable():
@@ -71,7 +75,34 @@ def _base_env(home: Path) -> dict[str, str]:
         p for p in dict.fromkeys(roots)
         if p and os.path.isabs(p) and os.pathsep not in p
     )
+    env.update(_interpreter_library_env())
     return env
+
+
+def test_scrubbed_child_env_keeps_interpreter_library_path_and_version(tmp_path, monkeypatch):
+    """A scrubbed child env still resolves the interpreter's own libpython (#16379).
+
+    These tests spawn `sys.executable` children from a filtered environment, so a
+    shared-library CPython on a self-hosted runner otherwise binds the system
+    libpython while loading its own lib-dynload extensions (3.12.3 vs 3.12.16 ->
+    SIGSEGV / ImportError). Caller overrides still win.
+    """
+    from tests.test_capture_disclosure_template import _child_env
+
+    loader_var = _loader_library_vars()[0]
+    custom = str(tmp_path / "custom-libs")
+    Path(custom).mkdir()
+    monkeypatch.setenv(loader_var, custom)
+    preserved = _interpreter_library_env()
+    assert custom in preserved[loader_var].split(os.pathsep)
+    assert _child_env(**{loader_var: custom})[loader_var] == custom
+
+    home = _private_home(tmp_path, "lib-env")
+    child = subprocess.run(
+        [sys.executable, "-c", "import sys; print(sys.version)"],
+        env=_base_env(home), capture_output=True, text=True, timeout=30)
+    assert child.returncode == 0, child.stderr
+    assert child.stdout.strip() == sys.version
 
 
 def _seed_database(tmp_path: Path, org: str) -> str:
