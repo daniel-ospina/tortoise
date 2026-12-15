@@ -23,6 +23,10 @@ PROBE_MAX_CONCURRENCY = 2
 _PERMITS = threading.BoundedSemaphore(PROBE_MAX_CONCURRENCY)
 
 
+MAX_UINT64 = (1 << 64) - 1
+FIRST_NORMAL_XID = 3  # PostgreSQL FirstNormalTransactionId
+
+
 def _canonical_uint(text: object) -> int | None:
     """Parse one canonical unsigned decimal 64-bit value from snapshot text."""
     if (not isinstance(text, str) or not text or not text.isascii()
@@ -30,7 +34,16 @@ def _canonical_uint(text: object) -> int | None:
         return None
     if len(text) > 1 and text[0] == "0":
         return None
-    return int(text)
+    value = int(text)
+    if value > MAX_UINT64:
+        return None
+    return value
+
+
+def _valid_xid_bound(value: int | None) -> bool:
+    """A PostgreSQL full xid is valid when its low 32 bits are a normal xid."""
+    return (value is not None
+            and (value & 0xFFFFFFFF) >= FIRST_NORMAL_XID)
 
 
 def _valid_snapshot(value: object) -> bool:
@@ -51,9 +64,8 @@ def _valid_snapshot(value: object) -> bool:
         return False
     xmin = _canonical_uint(parts[0])
     xmax = _canonical_uint(parts[1])
-    if xmin is None or xmax is None or xmin == 0 or xmax == 0:
-        return False
-    if xmax < xmin:
+    if (not _valid_xid_bound(xmin) or not _valid_xid_bound(xmax)
+            or xmax < xmin):
         return False
     xips = parts[2]
     if xips == "":
@@ -61,7 +73,7 @@ def _valid_snapshot(value: object) -> bool:
     last: int | None = None
     for item in xips.split(","):
         val = _canonical_uint(item)
-        if val is None or val < xmin or val >= xmax:
+        if (not _valid_xid_bound(val) or val < xmin or val >= xmax):
             return False
         if last is not None and val <= last:
             return False

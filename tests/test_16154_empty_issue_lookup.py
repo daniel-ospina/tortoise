@@ -568,6 +568,10 @@ def test_scoped_primary_negative_skips_withheld_encoder(
     [_row(snapshot="10:20:10,10")],
     [_row(snapshot="010:10:")],
     [_row(snapshot="10:10: 10")],
+    [_row(snapshot="10:18446744073709551616:")],
+    [_row(snapshot="10:184467440737095516161:")],
+    [_row(snapshot="4294967296:4294967301:")],
+    [_row(snapshot="4294967295:4294967296:")],
     [_row(iso="read committed ")],
     [(True, "read committed", "org-1", 123, False)],
     [(True, "read committed", "org-1", None, False)],
@@ -586,6 +590,7 @@ def test_uncertain_record_proof_keeps_ordinary_search(
     "10:10:",
     "10:11:10",
     "10:20:10,14,15",
+    "4294967299:4294967306:4294967301",
 ])
 def test_valid_snapshot_shapes_prove_absence(
         imported, fake_record, encoder_gate, snapshot):
@@ -1218,6 +1223,7 @@ def test_required_embedding_error_is_preserved(
 
 @pytest.mark.parametrize("count_rows", [
     [[0]], [[False, 0]], [[0, False]], [[0, 1]], [], [[]],
+    [[0, 0, 99]], [[0, 0], [1, 0]], [[0, 0], [0, 0]], [{0: 0, 1: 0}],
 ])
 def test_malformed_counts_never_prove_absence(
         imported, encoder_gate, monkeypatch, count_rows):

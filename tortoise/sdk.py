@@ -51493,11 +51493,16 @@ class TortoiseSDK:
         if _absence_use_combined:
             _absence_ok = False
             try:
-                if count_rows and len(count_rows[0]) >= 2:
-                    _non_op, _all_points = count_rows[0][0], count_rows[0][1]
-                    _absence_ok = (
-                        type(_non_op) is int and type(_all_points) is int
-                        and _non_op == 0 and _all_points == 0)
+                if (isinstance(count_rows, (list, tuple))
+                        and len(count_rows) == 1):
+                    _row = count_rows[0]
+                    if (isinstance(_row, (tuple, list))
+                            and len(_row) == 2):
+                        _non_op, _all_points = _row
+                        _absence_ok = (
+                            type(_non_op) is int
+                            and type(_all_points) is int
+                            and _non_op == 0 and _all_points == 0)
             except Exception:
                 _absence_ok = False
             if _absence_ok:
