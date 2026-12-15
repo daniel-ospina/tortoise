@@ -1740,3 +1740,344 @@ class TestCurrentIssueIdentity:
             "closed from the matching display name or the upstream event")
         assert any(row[0] == manual["id"] and row[1] == f"{repo}#7"
                    for row in rows), "the manual Object must be preserved"
+
+
+# ── #16155 — a selected hit survives the graph copy leaving memory ───────────
+
+
+def _jsonl_events(path, event_name: str) -> list[dict]:
+    import json
+    if not path.exists():
+        return []
+    return [
+        event for event in map(json.loads, path.read_text().splitlines())
+        if event.get("event") == event_name
+    ]
+
+
+class TestRecordOnlySelectedHit:
+    """The read-side response boundary: a selected hit is retained.
+
+    The record-only hit is modelled at the candidate boundary (a deterministic
+    source returning a real hit shape) while a disposable graph holds the
+    visible control; the real record/PG path is exercised by the isolated
+    PostgreSQL 16 + pgvector probe recorded with the PR.  Every assertion is
+    about the caller-visible reply, preview and delivery credit -- not the
+    query text or internal call counts.
+    """
+
+    QUERY = "login crashes after refresh"
+    REPO = "acme/widget"
+
+    @staticmethod
+    def _hit(point_id: str, content: str, *, kind: str = "decision") -> dict:
+        return {"id": point_id, "content": content, "point_kind": kind}
+
+    @staticmethod
+    def _install_candidates(monkeypatch, sdk, hits, *,
+                            incomplete: bool = False, exact: bool = True) -> None:
+        from tortoise.truncation import EXACT_KEY
+
+        def _source(query, **kwargs):
+            sink = kwargs.get("_truncation_out")
+            if sink is not None:
+                sink.clear()
+                sink["truncated"] = bool(incomplete)
+                sink[EXACT_KEY] = bool(exact)
+            return [dict(hit) for hit in hits]
+
+        monkeypatch.setattr(sdk, "_tortoise_fts_query", _source)
+
+    @staticmethod
+    def _isolate_read_streams(monkeypatch, tmp_path, *, stream_dir=None):
+        target = tmp_path if stream_dir is None else tmp_path / stream_dir
+        target.mkdir(parents=True, exist_ok=True)
+        ledger = target / "read-ledger.jsonl"
+        usage = target / "usage-signal.jsonl"
+        # Inherited ambient wiring must not outrank or cap this test's own
+        # streams: the tenant override wins over the current-organization
+        # context var, and a byte bound would stop these per-test files early.
+        for name in (
+            "TORTOISE_READ_LEDGER_TENANT",
+            "TORTOISE_READ_LEDGER_MAX_BYTES",
+            "TORTOISE_USAGE_SIGNAL_MAX_BYTES",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
+        monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(ledger))
+        monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
+        monkeypatch.setenv("TORTOISE_USAGE_SIGNAL_PATH", str(usage))
+        return ledger, usage
+
+    def test_record_only_hit_preserves_selection_truncation_and_repo_status(
+            self, sdk, tmp_path, monkeypatch):
+        from tortoise.mcp_auth import _current_org_id
+        from tortoise.truncation import TOTAL_AVAILABLE_FIELD, TRUNCATED_FIELD
+
+        ledger, usage = self._isolate_read_streams(monkeypatch, tmp_path)
+        q = self.QUERY
+        p1 = sdk._create_point(
+            kind="decision",
+            content="decision: login crashes come from stale refresh tokens",
+            dedup=False)
+        p2 = sdk._create_point(
+            kind="decision",
+            content="decision: login crashes are fixed by refresh patch",
+            dedup=False)
+        hits = [
+            self._hit(p1["id"], p1["content"]),
+            self._hit(p2["id"], p2["content"]),
+            self._hit("rejected-candidate",
+                      "decision: xylophone quokka unrelated candidate"),
+        ]
+        org = "org-16155-r1"
+        org_token = _current_org_id.set(org)
+        try:
+            self._install_candidates(monkeypatch, sdk, hits)
+            visible = sdk._issue_insight(title=q, limit=1)
+            visible_named = sdk._issue_insight(title=q, repo=self.REPO, limit=1)
+
+            # The existing populated-graph/unindexed-repo behavior is preserved.
+            assert visible_named["repo_not_indexed"] is True
+            assert "tortoise_manage_sources" in visible_named["insight"]
+            assert [dp["content"] for dp in visible_named["data_points"]] == [
+                p1["content"]]
+
+            self._install_candidates(
+                monkeypatch, sdk, hits, incomplete=True, exact=False)
+            visible_incomplete = sdk._issue_insight(title=q, limit=1)
+
+            # Remove ONLY the graph copies, leaving the selection model intact.
+            for point_id in (p1["id"], p2["id"]):
+                assert sdk.delete_knowledge(point_id) is True
+            counts = sdk._get_proj().g.ro_query(
+                "MATCH (p:Point) RETURN count(p)").result_set[0][0]
+            assert counts == 0, "precondition: both graph copies removed"
+
+            before_reads = _jsonl_events(ledger, "read")
+            before_serves = _jsonl_events(usage, "serve")
+
+            self._install_candidates(monkeypatch, sdk, hits)
+            cold = sdk._issue_insight(title=q, limit=1)
+            cold_named = sdk._issue_insight(title=q, repo=self.REPO, limit=1)
+            self._install_candidates(
+                monkeypatch, sdk, hits, incomplete=True, exact=False)
+            cold_incomplete = sdk._issue_insight(title=q, limit=1)
+
+            compare = ("data_points", "insight", "more_in_graph",
+                       TRUNCATED_FIELD, TOTAL_AVAILABLE_FIELD)
+            for key in compare:
+                assert cold.get(key) == visible.get(key), (
+                    f"record-only hit changed {key}: {cold.get(key)!r} != "
+                    f"{visible.get(key)!r}")
+                assert cold_named.get(key) == visible.get(key), (
+                    f"named record-only hit changed {key}: "
+                    f"{cold_named.get(key)!r} != {visible.get(key)!r}")
+                assert cold_incomplete.get(key) == visible_incomplete.get(key), (
+                    f"incomplete record-only hit changed {key}: "
+                    f"{cold_incomplete.get(key)!r} != "
+                    f"{visible_incomplete.get(key)!r}")
+
+            assert cold["has_prior"] is True
+            assert cold["no_prior_knowledge"] is False
+            assert cold_named["has_prior"] is True
+            assert cold_named["no_prior_knowledge"] is False
+            assert cold_named["repo_not_indexed"] is False
+            assert cold_named["repo_stats"] is None
+            assert "tortoise_manage_sources" not in cold_named["insight"]
+            assert "no indexed issues" not in cold_named["insight"]
+            assert visible[TRUNCATED_FIELD] is True
+            assert visible[TOTAL_AVAILABLE_FIELD] == 2
+            assert len(visible["data_points"]) == 1
+            assert "xylophone" not in str(visible["data_points"])
+            assert "xylophone" not in (visible["more_in_graph"] or "")
+            assert "2 graph hit(s)" in visible["insight"]
+
+            new_reads = _jsonl_events(ledger, "read")[len(before_reads):]
+            new_serves = _jsonl_events(usage, "serve")[len(before_serves):]
+            expected = [(p1["id"], org)] * 3
+            assert [(e["key"], e["tenant"]) for e in new_reads] == expected, (
+                "only the returned Point must be credited once per rescued "
+                f"read: {new_reads!r}")
+            assert [(e["key"], e["tenant"]) for e in new_serves] == expected, (
+                "only the returned Point must be served once per rescued "
+                f"read: {new_serves!r}")
+        finally:
+            _current_org_id.reset(org_token)
+
+    def test_record_only_rescue_preserves_object_controls_and_fault(self,
+                                                                   sdk,
+                                                                   tmp_path,
+                                                                   monkeypatch):
+        from tortoise.truncation import TRUNCATED_FIELD
+
+        self._isolate_read_streams(monkeypatch, tmp_path)
+        q = self.QUERY
+        hit = sdk._create_point(kind="decision",
+                                content="decision: login crashes are refresh tokens",
+                                dedup=False)
+        selected = [self._hit(hit["id"], hit["content"])]
+        # Delete the graph copy so only the candidate boundary supplies it.
+        assert sdk.delete_knowledge(hit["id"]) is True
+        sdk.create_entity("object", name="unrelated local object")
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (o:Object) RETURN count(o)").result_set[0][0] == 1
+
+        self._install_candidates(monkeypatch, sdk, selected)
+        reply = sdk._issue_insight(title=q, repo=self.REPO, limit=1)
+
+        assert reply["repo_not_indexed"] is True, (
+            "an unrelated local Object preserves the existing missing-repository "
+            "reply; the record-only rescue is only for the old empty branch")
+        assert reply["repo_stats"] is None
+        assert reply["has_prior"] is True
+        assert reply["no_prior_knowledge"] is False
+        assert [dp["content"] for dp in reply["data_points"]] == [
+            hit["content"]]
+        assert "tortoise_manage_sources" in reply["insight"]
+        assert reply[TRUNCATED_FIELD] is False
+
+        # A second graph: Object count fault AFTER selection must propagate
+        # and must credit nothing.
+        fault_dir = tmp_path / "fault"
+        fault_dir.mkdir()
+        fault_sdk = _sdk(fault_dir)
+        ledger, usage = self._isolate_read_streams(
+            monkeypatch, tmp_path, stream_dir="fault-streams")
+        self._install_candidates(monkeypatch, fault_sdk, selected)
+        proj = fault_sdk._get_proj()
+        real_ro_query = proj._ro_query
+
+        def _failing_object_count(cypher, params=None):
+            # No repo is supplied on this call, so the Object count is the
+            # only `_ro_query` after selection; fault it without pinning the
+            # Cypher text or counting internal calls.
+            raise RuntimeError("object count unavailable")
+
+        monkeypatch.setattr(proj, "_ro_query", _failing_object_count)
+
+        with pytest.raises(RuntimeError, match="object count unavailable"):
+            fault_sdk._issue_insight(title=q, limit=1)
+
+        import tortoise.mcp_server as ms
+        monkeypatch.setattr(ms, "_get_org_sdk", lambda: fault_sdk)
+        failed = ms.tortoise_issue_insight(title=q, limit=1)
+        assert isinstance(failed, dict) and failed.get("error"), failed
+        assert "repo_not_indexed" not in failed
+        assert "no_prior_knowledge" not in failed
+        assert _jsonl_events(ledger, "read") == []
+        assert _jsonl_events(usage, "serve") == []
+
+        # Restoring the read: a genuinely empty complete read keeps its reply.
+        monkeypatch.setattr(proj, "_ro_query", real_ro_query)
+        self._install_candidates(monkeypatch, fault_sdk, [])
+        empty = fault_sdk._issue_insight(title=q, repo=self.REPO, limit=1)
+        assert empty["no_prior_knowledge"] is True
+        assert empty["data_points"] == []
+        assert "no prior knowledge" in empty["insight"]
+        assert _jsonl_events(ledger, "read") == []
+
+    def test_record_only_hit_scope_current_excludes_retracted_and_credits_once(
+            self, sdk, tmp_path, monkeypatch, force_sparse_tfidf):
+        import json
+
+        from tortoise.mcp_auth import _current_org_id
+
+        ledger, usage = self._isolate_read_streams(monkeypatch, tmp_path)
+
+        # History-shaped query: without the explicit current scope the ended
+        # route returns the retracted point, which also clears relevance.
+        q = "has anything we relied on been withdrawn"
+        live = sdk._create_point(
+            kind="decision",
+            content="decision: has anything we relied on been withdrawn live refresh",
+            dedup=False)
+        retracted = sdk._create_point(
+            kind="decision",
+            content="decision: has anything we relied on been withdrawn retracted refresh",
+            dedup=False)
+        sdk._retract_point(retracted["id"])
+        # The live point is record-only: its graph copy leaves memory.
+        assert sdk.delete_knowledge(live["id"]) is True
+        remaining = sdk._get_proj().g.ro_query(
+            "MATCH (p:Point) RETURN p.id, p.status, p.content").result_set
+        assert [list(row) for row in remaining] == [
+            [retracted["id"], "retracted", retracted["content"]]], (
+            f"precondition: only the retracted graph copy remains, got {remaining!r}")
+
+        real_fts = sdk._tortoise_fts_query
+        live_hit = self._hit(live["id"], live["content"])
+
+        def _candidate_boundary(*args, **kwargs):
+            real_hits = real_fts(*args, **kwargs)
+            # Appended AFTER the real candidates so a leaked retracted point
+            # would take the top slot (payload, preview and credit).
+            return [*real_hits, dict(live_hit)]
+
+        monkeypatch.setattr(sdk, "_tortoise_fts_query", _candidate_boundary)
+
+        import tortoise.mcp_server as ms
+        target = {"sdk": sdk}
+        monkeypatch.setattr(ms, "_get_org_sdk", lambda: target["sdk"])
+
+        org_a = "org-16155-r3a"
+        org_token = _current_org_id.set(org_a)
+        try:
+            before_reads = _jsonl_events(ledger, "read")
+            before_serves = _jsonl_events(usage, "serve")
+            mcp_reply = ms.tortoise_search_knowledge(
+                query=q, mode="issue_insight", scope="current", limit=1)
+
+            assert [dp["content"] for dp in mcp_reply["data_points"]] == [
+                live["content"][:200]]
+            assert mcp_reply["more_in_graph"] == live["content"][:80]
+            assert retracted["id"] not in json.dumps(mcp_reply)
+            assert "retracted" not in json.dumps(mcp_reply)
+            reads = _jsonl_events(ledger, "read")[len(before_reads):]
+            serves = _jsonl_events(usage, "serve")[len(before_serves):]
+            assert [(e["key"], e["tenant"]) for e in reads] == [
+                (live["id"], org_a)]
+            assert [(e["key"], e["tenant"]) for e in serves] == [
+                (live["id"], org_a)]
+
+            # SDK path with explicit current scope returns the same selection.
+            before_sdk_reads = _jsonl_events(ledger, "read")
+            sdk_reply = sdk.search_knowledge(
+                q, mode="issue_insight", scope="current", limit=1)
+            assert [dp["content"] for dp in sdk_reply["data_points"]] == [
+                live["content"][:200]]
+            assert retracted["id"] not in json.dumps(sdk_reply)
+            assert len(_jsonl_events(ledger, "read")) == len(before_sdk_reads) + 1
+
+            # Another isolated Organization cannot see this Organization's hit.
+            org_b = "org-16155-r3b"
+            org_b_dir = tmp_path / "org_b"
+            org_b_dir.mkdir()
+            sdk_b = _sdk(org_b_dir)
+            target["sdk"] = sdk_b
+            _current_org_id.set(org_b)
+            before_b_reads = _jsonl_events(ledger, "read")
+            other = ms.tortoise_search_knowledge(
+                query=q, mode="issue_insight", scope="current", limit=1)
+            assert other["data_points"] == []
+            assert live["id"] not in json.dumps(other)
+            assert retracted["id"] not in json.dumps(other)
+            new_b_reads = _jsonl_events(ledger, "read")[len(before_b_reads):]
+            assert all(e["key"] not in (live["id"], retracted["id"])
+                       for e in new_b_reads)
+
+            # A complete no-match control on the first Organization.
+            target["sdk"] = sdk
+            _current_org_id.set(org_a)
+            before_nomatch_reads = _jsonl_events(ledger, "read")
+            no_match = ms.tortoise_search_knowledge(
+                query="xylophone quokka", mode="issue_insight",
+                scope="current", limit=1)
+            assert no_match["data_points"] == []
+            assert live["id"] not in json.dumps(no_match)
+            assert retracted["id"] not in json.dumps(no_match)
+            assert len(_jsonl_events(ledger, "read")) == len(
+                before_nomatch_reads), (
+                "a complete no-match read must credit no delivered Point")
+        finally:
+            _current_org_id.reset(org_token)
