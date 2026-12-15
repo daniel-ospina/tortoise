@@ -154,7 +154,7 @@ def _stdlib_shadowing_paths(tests_root: Path) -> list[str]:
 
     ⚠️ This is a SECOND, independent implementation of "does this directory carry
     a stdlib top-level name", and it deliberately disagrees with the first:
-    `tests/test_capture_disclosure_template.py::_shadows_the_stdlib` returns True
+    `tests/_child_imports.py::_shadows_the_stdlib` returns True
     for a bare directory whose name is a stdlib name, `__init__.py` or not. Both
     were left as they are in #10060, and the divergence is recorded here rather
     than silently resolved, because the two have different jobs and different
