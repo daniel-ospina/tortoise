@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -124,6 +125,21 @@ def _is_scorable_positive(row):
     return True
 
 
+def _case_cost(result):
+    """Return (finite_usd_contribution, is_incomplete) for one saved result."""
+    stats = result.get("stats")
+    llm = stats.get("llm") if isinstance(stats, dict) else None
+    if not isinstance(llm, dict):
+        return 0.0, True
+    raw = llm.get("cost_usd")
+    valid = (
+        isinstance(raw, (int, float))
+        and not isinstance(raw, bool)
+        and math.isfinite(raw)
+    )
+    return (float(raw) if valid else 0.0), (llm.get("cost_complete") is False or not valid)
+
+
 def evaluate(case, extract):
     """Use only the source words for extraction. Retain evidence for offline grading."""
     fields = (
@@ -233,12 +249,9 @@ def main():
     if args.replay:
         for row in rows:
             print(row["id"], row["verdict"], row["want"], row["observed"])
-    usage = [((r["result"].get("stats") or {}).get("llm") or {}) for r in rows]
-    total_usd = round(sum(u.get("cost_usd") or 0 for u in usage), 6)
-    incomplete_cost = sum(
-        u.get("cost_complete") is False or u.get("cost_usd") is None
-        for u in usage
-    )
+    costs = [_case_cost(r["result"]) for r in rows]
+    total_usd = round(sum((cost for cost, _ in costs), 0.0), 6)
+    incomplete_cost = sum(incomplete for _, incomplete in costs)
     if incomplete_cost:
         print(
             "metered USD",
