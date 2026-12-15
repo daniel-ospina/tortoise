@@ -506,17 +506,22 @@ def _curl_double(tmp_path: Path, served: Path, *, pause_mv: bool = False) -> Pat
         mv = bindir / "mv"
         mv.write_text(
             "#!/bin/sh\n"
-            f"'{real_mv}' \"$@\"\n"
-            "rc=$?\n"
-            "last=''\n"
-            "for a in \"$@\"; do last=\"$a\"; done\n"
+            "last=''; src=''\n"
+            "for a in \"$@\"; do\n"
+            "  case \"$a\" in -*) ;; *) if [ -n \"$last\" ]; then src=\"$last\"; fi; last=\"$a\" ;; esac\n"
+            "done\n"
+            "pause_skill=0; pause_done=0\n"
             "case \"$last\" in\n"
             "  */SKILL.md)\n"
-            "    if [ -n \"${STUB_MV_PAUSED:-}\" ] && [ ! -e \"$STUB_MV_PAUSED\" ]; then\n"
-            "      : > \"$STUB_MV_PAUSED\"\n"
-            "      sleep 300\n"
-            "    fi ;;\n"
+            "    if [ -n \"${STUB_MV_PAUSED:-}\" ] && [ ! -e \"$STUB_MV_PAUSED\" ]; then pause_skill=1; fi ;;\n"
+            "  */meta)\n"
+            "    if [ -n \"${STUB_MV_DONE_MARKER:-}\" ] && [ ! -e \"$STUB_MV_DONE_MARKER\" ] \\\n"
+            "       && grep -q '^phase=completed$' \"$src\" 2>/dev/null; then pause_done=1; fi ;;\n"
             "esac\n"
+            f"'{real_mv}' \"$@\"\n"
+            "rc=$?\n"
+            "if [ \"$pause_skill\" = 1 ]; then : > \"$STUB_MV_PAUSED\"; sleep 300; fi\n"
+            "if [ \"$pause_done\" = 1 ]; then : > \"$STUB_MV_DONE_MARKER\"; sleep 300; fi\n"
             "exit $rc\n",
             encoding="utf-8",
         )
@@ -1175,3 +1180,197 @@ def test_antigravity_after_interrupted_codex_does_not_resume_codex_or_download_i
     res = _run_double(installer, home, fresh, bindir, served, harness="antigravity")
     assert res.returncode == 0, res.stdout + res.stderr
     assert not (fresh / "AGENTS.md").exists()
+
+
+def test_reservation_distinguishes_live_owner_unknown_and_abandoned(tmp_path):
+    installer, bindir, served, home, project = _fixture_with_double(tmp_path)
+    skills = home / ".pi" / "agent" / "skills"
+    assert _run_double(installer, home, project, bindir, served).returncode == 0
+    marker = skills / ".tortoise-skills.pending"
+    host = subprocess.check_output(["hostname"], text=True).strip()
+    dead = subprocess.Popen(["sleep", "0"])
+    dead.wait()
+    dead_pid = dead.pid
+
+    # A live owner blocks without changing anything.
+    marker.write_text(
+        f"id=liveowner\nhost={host}\npid={os.getpid()}\nstate=active\n",
+        encoding="utf-8")
+    before = _snapshot(skills)
+    res = _run_double(installer, home, project, bindir, served)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert _snapshot(skills) == before
+    assert "another skills update holds the reservation" in res.stderr
+
+    # Unknown ownership is not taken over by age.
+    marker.write_text(
+        "id=foreignowner\nhost=elsewhere.invalid\npid=424242\nstate=active\n",
+        encoding="utf-8")
+    before = _snapshot(skills)
+    res = _run_double(installer, home, project, bindir, served)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert _snapshot(skills) == before
+
+    # A confirmed abandoned same-host active reservation is taken over.
+    marker.write_text(
+        f"id=abandoned\nhost={host}\npid={dead_pid}\nstate=active\n",
+        encoding="utf-8")
+    res = _run_double(installer, home, project, bindir, served)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not marker.exists()
+
+
+def test_interruption_after_completion_keeps_the_new_set_and_receipt(tmp_path):
+    installer, bindir, served, home, project = _fixture_with_double(tmp_path, pause_mv=True)
+    skills = home / ".pi" / "agent" / "skills"
+    _rewrite_served(served, "A")
+    assert _run_double(installer, home, project, bindir, served).returncode == 0
+    _rewrite_served(served, "B")
+    done_marker = tmp_path / "mv-done"
+    log = tmp_path / "requests.log"
+    env = dict(os.environ)
+    env.update({
+        "HOME": str(home),
+        "PATH": f"{bindir}{os.pathsep}{env['PATH']}",
+        "STUB_SERVED": str(served),
+        "STUB_MV_DONE_MARKER": str(done_marker),
+        "STUB_REQUEST_LOG": str(log),
+    })
+    proc = subprocess.Popen(["bash", str(installer), "--harness", "pi"],
+                            cwd=str(project), env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if done_marker.exists() or proc.poll() is not None:
+            break
+        time.sleep(0.01)
+    assert done_marker.exists(), proc.communicate(timeout=5)
+    for name in SKILLS:
+        assert "B-BODY-" in (skills / name / "SKILL.md").read_text(encoding="utf-8")
+    assert (skills / ".tortoise-skills-version").exists()
+    assert (skills / ".tortoise-skills.pending").exists()
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait(timeout=10)
+
+    # Offline retry sees the verified completed change and closes pending cleanly.
+    res = _run_double(installer, home, project, bindir, served,
+                      extra_env={"STUB_FAIL_ALL": "1", "STUB_REQUEST_LOG": str(log)})
+    assert res.returncode == 1
+    assert not (skills / ".tortoise-skills.pending").exists()
+    for name in SKILLS:
+        assert "B-BODY-" in (skills / name / "SKILL.md").read_text(encoding="utf-8")
+    assert (skills / ".tortoise-skills-version").exists()
+
+
+def test_injected_backup_and_receipt_failures_restore_the_previous_complete_set(tmp_path):
+    installer, bindir, served, home, project = _fixture_with_double(tmp_path)
+    skills = home / ".pi" / "agent" / "skills"
+    _rewrite_served(served, "A")
+    assert _run_double(installer, home, project, bindir, served).returncode == 0
+    base = _snapshot(skills)
+    _rewrite_served(served, "B")
+
+    # Failure while preparing the first backup leaves the prior set and receipt.
+    real_cp = shutil.which("cp")
+    cp = bindir / "cp"
+    cp.write_text(
+        "#!/bin/sh\n"
+        "for a in \"$@\"; do\n"
+        "  case \"$a\" in */.SKILL.md.bak.*) exit 1 ;; esac\n"
+        "done\n"
+        f"exec '{real_cp}' \"$@\"\n", encoding="utf-8")
+    cp.chmod(0o755)
+    res = _run_double(installer, home, project, bindir, served)
+    assert res.returncode == 1
+    assert _snapshot(skills) == base
+    cp.unlink()
+
+    # Failure publishing the receipt once (with a valid prior receipt) undoes both
+    # the skill replacements and the receipt update.
+    real_mv = shutil.which("mv")
+    once = tmp_path / "mv-once"
+    mv = bindir / "mv"
+    mv.write_text(
+        "#!/bin/sh\n"
+        "last=''; for a in \"$@\"; do last=\"$a\"; done\n"
+        "if [ \"$last\" = \"$STUB_FAIL_STAMP_MV\" ] && [ ! -e \"$STUB_FAIL_ONCE\" ]; then\n"
+        "  : > \"$STUB_FAIL_ONCE\"; exit 1\n"
+        "fi\n"
+        f"exec '{real_mv}' \"$@\"\n", encoding="utf-8")
+    mv.chmod(0o755)
+    res = _run_double(
+        installer, home, project, bindir, served,
+        extra_env={"STUB_FAIL_STAMP_MV": str(skills / ".tortoise-skills-version"),
+                   "STUB_FAIL_ONCE": str(once)})
+    assert res.returncode == 1
+    assert _snapshot(skills) == base
+    assert not (skills / ".tortoise-skills.pending").exists()
+    mv.unlink()
+
+    res = _run_double(installer, home, project, bindir, served)
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_failed_undo_keeps_pending_conflict_and_next_retry_finishes(tmp_path):
+    st = _setup_interrupted_update(tmp_path)
+    skills = st["skills"]
+    mix = {k: v for k, v in _snapshot(skills).items()
+           if k != ".tortoise-skills.pending"}
+    # Fail the first restore mv (the shim sees a `.SKILL.md.restore.` source).
+    real_mv = shutil.which("mv")
+    bad_mv = st["bindir"] / "mv.bad"
+    bad_mv.write_text(
+        "#!/bin/sh\n"
+        "for a in \"$@\"; do\n"
+        "  case \"$a\" in *SKILL.md.restore.*) exit 1 ;; esac\n"
+        "done\n"
+        f"exec '{real_mv}' \"$@\"\n", encoding="utf-8")
+    bad_mv.chmod(0o755)
+    # Replace the pausing shim with the failing one for this retry.
+    pausing = st["bindir"] / "mv"
+    pausing.rename(st["bindir"] / "mv.pausing")
+    bad_mv.rename(pausing)
+    st["log"].write_text("", encoding="utf-8")
+    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
+                      st["served"], extra_env=_retry_env(st))
+    assert res.returncode != 0
+    assert st["log"].read_text(encoding="utf-8") == ""
+    assert {k: v for k, v in _snapshot(skills).items()
+            if k != ".tortoise-skills.pending"} == mix
+    assert (skills / ".tortoise-skills.pending").exists()
+
+    pausing.unlink()
+    (st["bindir"] / "mv.pausing").unlink()
+    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
+                      st["served"], extra_env=_retry_env(st))
+    assert res.returncode == 1
+    assert _snapshot(skills) == st["a_snapshot"]
+    assert not (skills / ".tortoise-skills.pending").exists()
+
+
+def test_interrupted_update_conflicts_on_inconsistent_saved_mode_or_receipt(tmp_path):
+    for kind in ("mode", "receipt"):
+        case = tmp_path / kind
+        case.mkdir()
+        st = _setup_interrupted_update(case)
+        skills = st["skills"]
+        pdir = _pending_dir_for(st)
+        changed = next(n for n in SKILLS
+                       if "B-BODY-" in (skills / n / "SKILL.md").read_text(encoding="utf-8"))
+        if kind == "mode":
+            other = next(n for n in SKILLS if n != changed)
+            (pdir / f"prior-{other}.mode").write_text("600\n", encoding="utf-8")
+        else:
+            target = pdir / "receipt-prior.copy1"
+            data = bytearray(target.read_bytes())
+            data[0] = (data[0] + 1) % 256
+            target.write_bytes(bytes(data))
+        mix = {k: v for k, v in _snapshot(skills).items()
+               if k != ".tortoise-skills.pending"}
+        st["log"].write_text("", encoding="utf-8")
+        res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
+                          st["served"], extra_env=_retry_env(st))
+        assert res.returncode != 0, (kind, res.stdout, res.stderr)
+        assert st["log"].read_text(encoding="utf-8") == "", kind
+        assert {k: v for k, v in _snapshot(skills).items()
+                if k != ".tortoise-skills.pending"} == mix, kind
