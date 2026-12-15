@@ -513,7 +513,13 @@ def _scalar(value: str) -> str:
 _NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
 
 
-def _flow_depth(line: str) -> int:
+#: Where a flow SCALAR can start: after a delimiter/colon, optionally preceded by node
+#: properties (`?`, `&anchor`, `!!tag`). Shared by both flow scanners so a quoted key
+#: `{? "x}": 1}` opens its span in each of them.
+_FLOW_SCALAR_START = re.compile(r"(?:^|[{,\[]|:)\s*(?:(?:[?&!]\S*)\s*)*$")
+
+
+def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int, str, bool]:
     """How many flow collections this line OPENS (negative when it closes more).
 
     Quotes, ESCAPES and a `#` comment are respected, because `{"a: b"}` opens one
@@ -525,10 +531,14 @@ def _flow_depth(line: str) -> int:
     collection's close, so the rest of the collection fell into the "indented line,
     therefore not a key" branch and its declarations were INVISIBLE: measured at #15929
     review (P0), `---\n{"title": "a \\" } b",\n "confidential": true}\n---` was accepted
-    while the same mapping written without the quoted value was refused."""
+    while the same mapping written without the quoted value was refused.
+
+    Returns `(depth_delta, open_quote, escaped)`; the caller CARRIES the quote state to
+    the next physical line. A double-quoted scalar may span lines, so resetting it made a
+    `}` inside the continuation look like the collection's close and hid the next key
+    (#15936 review). A trailing backslash escapes the newline itself, so `escaped` is
+    cleared at the line boundary."""
     depth = 0
-    quote = ""
-    escaped = False
     previous = ""
     for index, char in enumerate(line):
         if escaped:
@@ -541,12 +551,12 @@ def _flow_depth(line: str) -> int:
                 escaped = True
             elif char == quote:
                 quote = ""
-        elif char in {'"', "'"} and (previous == "" or previous in "{[,:"):
+        elif char in {'"', "'"} and _FLOW_SCALAR_START.search(line[:index]):
             # A quote opens a span only where a SCALAR can start, as in
             # `_flow_names_guard_key`: an apostrophe in plain prose (`{note: it's fine}`)
             # otherwise opened one that never closed, the braces after it stopped counting,
             # and the collection read as UNTERMINATED — refused over text it does not read
-            # (#15929 review).
+            # (#15929 review). Node properties (`?`, `&a`, `!!str`) keep scalar position.
             quote = char
         elif char == "#" and (
             previous == "" or previous in "{[,]" or (index > 0 and line[index - 1] in " \t")
@@ -562,7 +572,7 @@ def _flow_depth(line: str) -> int:
             depth -= 1
         if not char.isspace():
             previous = char
-    return depth
+    return depth, quote, False
 
 
 def _unescape(body: str) -> str:
@@ -996,16 +1006,19 @@ def frontmatter(
     #: Lines of an open flow collection; a `{…}` may span several lines (JSON frontmatter).
     flow: list[str] = []
     flow_depth = 0
+    flow_quote = ""
+    flow_escaped = False
     for index, line in enumerate(block):
         if line.strip() in {"---", "..."} and not line[:1].isspace():
             break
         if flow_depth > 0:
             flow.append(line)
-            flow_depth += _flow_depth(line)
+            delta, flow_quote, flow_escaped = _flow_depth(line, flow_quote, flow_escaped)
+            flow_depth += delta
             if flow_depth <= 0:
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
-                flow, flow_depth = [], 0
+                flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
         if not line.strip() or line[:1] in {" ", "\t", "#", "-"}:
             continue
@@ -1016,12 +1029,12 @@ def frontmatter(
         # leading tag/anchor names the node's type, not its content, so `!!map {…}` is the
         # same collection (#15929 review).
         if _NODE_PREFIX.sub("", line)[:1] in {"{", "["}:
-            flow_depth = _flow_depth(line)
+            flow_depth, flow_quote, flow_escaped = _flow_depth(line)
             flow = [line]
             if flow_depth <= 0:
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
-                flow, flow_depth = [], 0
+                flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
         if line[:1] == "?":
             # An EXPLICIT KEY (`? confidential` then `: true`) is a mapping this parser does

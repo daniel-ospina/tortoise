@@ -577,6 +577,30 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/flow-hash-after-value.md",
             "---\n{a: 1 # }\n, confidential: true\n}\n---\n",
         ),
+        # A multi-line quoted flow VALUE: the quote state must carry across lines, or the
+        # `}` in the continuation closes the collection and hides the key (#15936 review).
+        _write(
+            repo,
+            "docs/notes/flow-multiline-quoted-value.md",
+            '---\n{note: "x\n  }",\n  confidential: true}\n---\n',
+        ),
+        # A quoted flow KEY under an explicit/node-property context: the quote still opens.
+        _write(
+            repo,
+            "docs/notes/flow-quoted-key-explicit.md",
+            '---\n{? "x}": 1,\nconfidential: true}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-quoted-key-tagged.md",
+            '---\n{!!str "x}": 1,\nconfidential: true}\n---\n',
+        ),
+        # A quoted flow key joined by a YAML escaped line break is still `confidential`.
+        _write(
+            repo,
+            "docs/notes/flow-quoted-key-escaped-linebreak.md",
+            '---\n{? "conf\\\n  idential": true}\n---\n',
+        ),
         _write(repo, "docs/notes/flow-explicit-nospace.md", "---\n{?confidential: true}\n---\n"),
         _write(
             repo, "docs/notes/block-indent-indicator.md", "---\nconfidential: |2\n   true\n---\n"
