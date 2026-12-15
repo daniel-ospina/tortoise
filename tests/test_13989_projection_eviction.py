@@ -174,7 +174,15 @@ def test_select_honours_a_caller_protected_predicate_and_never_repeats():
 # ── 4. make_room: evicts the coldest, re-measures, converges ────────────────
 
 
-class FakeGraph:
+class _ResidencyMetadata:
+    def _metadata(self, statement, params):
+        if "MERGE" in statement:
+            self.marker = params["props"]
+            return []
+        return [[self.marker.get("coverage"), self.marker.get("hot_keys")]]
+
+
+class FakeGraph(_ResidencyMetadata):
     """A graph that records deletes, with ids keyed by record key."""
 
     name = "org_test_g_live"
@@ -184,11 +192,14 @@ class FakeGraph:
         self.mb_per_node = mb_per_node
         self.deleted: list[str] = []
 
-    # The two statements `_resolver` and `_delete_nodes` issue, nothing else.
+    # Resolution, declaration, verification and deletion.
     def query(self, statement: str, params: dict) -> object:
         class _R:
             result_set = []  # noqa: RUF012 — a throwaway fake, not a real class
 
+        if ":Meta" in statement and "DETACH DELETE" not in statement:
+            _R.result_set = self._metadata(statement, params)
+            return _R()
         if "DETACH DELETE" in statement:
             removed = 0
             for row in params["rows"]:
@@ -442,7 +453,7 @@ def test_a_write_at_the_hard_stop_evicts_to_postgres_then_succeeds():
 # property, so a statement that can never match on a real graph read as GREEN.
 
 
-class _StrictGraph:
+class _StrictGraph(_ResidencyMetadata):
     """Models the REAL graph: case-sensitive labels, per-label key properties.
 
     A key resolves ONLY when the statement names the node's real label AND the
@@ -466,6 +477,9 @@ class _StrictGraph:
             result_set = []  # noqa: RUF012 — a throwaway fake, not a real class
 
         self.statements.append(statement)
+        if ":Meta" in statement and "DETACH DELETE" not in statement:
+            _R.result_set = self._metadata(statement, params)
+            return _R()
         if "DETACH DELETE" in statement:
             # The statement's key property is whatever `make_room` grouped by.
             prop = "url" if "n.url" in statement else (

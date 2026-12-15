@@ -290,12 +290,13 @@ def test_a_snapshot_that_is_still_valid_keeps_serving(lane):
     first = fs.get_or_build(proj, key)
     assert first is not None
 
-    # (a) a CLEAN pass: the cache is already within its budget, so nothing is deleted.
+    # (a) The budget counts the whole graph, including Meta nodes outside the snapshot.
+    assert len(served) == 10
     clean = evict(
         _plan_assessment(client, graph, graph_name), client, graph,
         population=POPULATION, selector=_selector,
         record_probe=lambda c: c.key is not None,
-        dry_run=False, policy=EvictionPolicy(max_nodes=len(served) + 1, batch_size=10),
+        dry_run=False, policy=EvictionPolicy(max_nodes=node_total(graph) + 1, batch_size=10),
     )
     assert clean.verdict == "CLEAN", clean.reason
     assert clean.metric()["degraded_snapshot_invalidated"] is None, (

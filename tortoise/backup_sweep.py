@@ -1777,7 +1777,8 @@ def _delete_uploaded(storage, org_id: str, backup_id: str) -> None:
     _delete_backup_objects(storage, backup_id)
 
 
-def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
+def _sweep_graph_list(source, org_id: str, *,
+                      active_rows: list[dict] | None = None) -> list[dict[str, Any]]:
     """Per-org ACTIVE sweep target list — default graph always first (#2313).
 
     The default graph is synthesized from the authoritative graph-name seam
@@ -1796,7 +1797,9 @@ def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
     RuntimeError (the caller's resolution-failure isolation).
     """
     default_name = org_graph_name(source, org_id)  # raises → per-org resolution failure
-    rows = enumerate_org_graphs(source, org_id)  # raises RuntimeError fail-closed
+    # A quota read supplies the complete, counted active set. Use the same
+    # legacy default resolution and custom locator checks for both callers.
+    rows = enumerate_org_graphs(source, org_id) if active_rows is None else active_rows
     graphs: list[dict[str, Any]] = [{
         "graph_id": "default", "kind": "default",
         "namespace": default_name, "graph_name": default_name,
