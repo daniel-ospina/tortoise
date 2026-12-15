@@ -13878,17 +13878,23 @@ def _session_fields(s: dict, fields: tuple[str, ...] | None = None) -> dict[str,
 
 
 def _session_extraction_display(val) -> str:
-    """#3520: the CLI rendering of one session's extraction status object.
+    """#3520/#16346: the CLI rendering of one session's extraction status object.
 
     Absent (a pre-#3520 payload) → `-`, never the string `None`. The
-    `outcome_known` qualifier is SPOKEN, not implied: an unknown outcome reads
-    `stored (outcome not recorded)`, so the CLI cannot present a session as
-    merely stored when nothing recorded what happened to its memory.
+    `outcome_known` qualifier is SPOKEN, not implied: for any recognized
+    status the server explicitly marks as unknown, reuse the neutral
+    `stored (outcome not recorded)` display so a previous attempt's failure or
+    success is not presented as the current result (#16346). Unrecognized
+    statuses keep their raw word with the same qualifier suffix.
     """
+    from tortoise.session_projection import SESSION_EXTRACTION_STATES
+
     if not isinstance(val, dict):
         return "-"
     status = str(val.get("status") or "") or "-"
     if val.get("outcome_known") is False:
+        if status in SESSION_EXTRACTION_STATES:
+            return "stored (outcome not recorded)"
         return f"{status} (outcome not recorded)"
     return status
 
