@@ -628,6 +628,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/merge-key-block-sequence-multikey.md",
             "---\nbase: &b\n  - tags: [docs]\n    confidential: true\n<<: *b\n---\n",
         ),
+        # Duplicate `<<:` merge keys are last-wins in YAML; first-wins published this.
+        _write(
+            repo,
+            "docs/notes/merge-duplicate-last-wins.md",
+            "---\na: &a\n  confidential: false\nb: &b\n  confidential: true\n<<: *a\n<<: *b\n---\n",
+        ),
         _write(repo, "docs/notes/alias-key.md", "---\nx: &a confidential\n*a: true\n---\n"),
         # The escape-decoded twin of the alias key, and of a quoted block VALUE.
         _write(
@@ -736,6 +742,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/merge-nested-anchor-public.md",
             "---\nbase: &b\n  tags: [docs]\nother: &c\n  <<: *b\n<<: *c\n---\n",
+        ),
+        # Duplicate merge keys where the LAST one says false: an honest document publishes.
+        _write(
+            repo,
+            "docs/notes/merge-duplicate-last-false.md",
+            "---\na: &a\n  confidential: true\nb: &b\n  confidential: false\n<<: *a\n<<: *b\n---\n",
         ),
     ]
 

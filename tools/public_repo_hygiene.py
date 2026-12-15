@@ -428,6 +428,11 @@ class Frontmatter(dict[str, str]):
     """
 
     unreadable_flow: bool = False
+    #: Keys the document wrote as its OWN top-level keys. A merge key cannot override them
+    #: (explicit keys win over merged ones), but a LATER merge key overrides an EARLIER
+    #: one — YAML's precedence, and first-wins published `<<: *a(false)` + `<<: *b(true)`
+    #: (#15936 review).
+    explicit: frozenset[str] = frozenset()
 
 
 def _key_name(raw_key: str) -> str:
@@ -774,11 +779,16 @@ def _anchor_definition(block: Sequence[str], name: str) -> tuple[str, object] | 
 
 
 def _apply_merged_fields(fields: Frontmatter, merged: Frontmatter) -> None:
-    """Fold a merged mapping's guard keys into the document's own."""
+    """Fold a merged mapping's guard keys into the document's own.
+
+    A merge value overrides an EARLIER merge value (YAML applies merge keys in order and a
+    duplicate `<<:` key is last-wins), but never a key the document itself wrote: an
+    explicit `confidential: false` stays `false` even when a merge brings `true`. That
+    matches `yaml.safe_load` in both directions (#15936 review)."""
     if merged.unreadable_flow:
         fields.unreadable_flow = True
     for key in GUARD_KEYS:
-        if key in merged and key not in fields:
+        if key in merged and key not in fields.explicit:
             fields[key] = merged[key]
 
 
@@ -798,6 +808,7 @@ def _cached_frontmatter(
     if cached is not None:
         copy = Frontmatter(cached)
         copy.unreadable_flow = cached.unreadable_flow
+        copy.explicit = cached.explicit
         return copy
     result = frontmatter(text, _depth=depth, _memo=memo, _root=root)
     if depth <= 8:
@@ -1110,6 +1121,7 @@ def frontmatter(
                     fields.unreadable_flow = True
                     continue
         fields[name] = scalar
+        fields.explicit = fields.explicit | {name}
     if flow and flow_depth > 0:
         # Unterminated inside the frontmatter block: a collection this parser cannot close
         # is one it cannot read, so it is refused rather than dropped on the floor.
