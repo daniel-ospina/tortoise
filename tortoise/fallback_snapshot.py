@@ -243,8 +243,8 @@ class FallbackSnapshotStore:
 
     def get(self, key: tuple) -> dict | None:
         """Fresh snapshot or None (missing / dirty / TTL-expired)."""
-        now = time.monotonic()
         with self._lock:
+            now = time.monotonic()
             snap = self._store.get(key)
             if snap is None:
                 return None

@@ -1148,6 +1148,38 @@ def test_fallback_states_block_shortcut_nonblocking(
         fs._store.clear()
 
 
+def test_fallback_get_samples_clock_under_lock(imported, monkeypatch):
+    """A snapshot published while a reader waits for the lock must not look
+    future-dated and be evicted: the clock is sampled after acquiring it."""
+    import tortoise.fallback_snapshot as fs
+
+    fs._store.clear()
+    try:
+        sdk = _scoped_sdk(imported)
+        proj = sdk._get_proj()
+        key = fs.snapshot_key(proj, sdk._namespace)
+        clock = {"t": 100.0}
+        monkeypatch.setattr(fs.time, "monotonic", lambda: clock["t"])
+
+        class _PublishingLock:
+            def __enter__(self):
+                clock["t"] = 100.1
+                fs._store._store[key] = {
+                    "built_at": 100.1, "dirty": False, "points": []}
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        monkeypatch.setattr(fs._store, "_lock", _PublishingLock())
+        snap = fs._store.get(key)
+        assert snap is not None
+        assert snap["points"] == []
+        assert key in fs._store._store
+    finally:
+        fs._store.clear()
+
+
 def test_fallback_malformed_or_changed_during_count_blocks_shortcut(
         imported, fake_record, encoder_gate, monkeypatch):
     import time as _time
