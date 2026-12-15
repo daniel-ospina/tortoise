@@ -1225,8 +1225,8 @@ def session_orgs(tmp_path, monkeypatch, telegram):
     Telegram transport are fixtures; the demand routes and membership gate are
     the real ones."""
     import tortoise.notify as notify_mod
-    import tortoise.supabase_control as sc
     import tortoise.session_auth as sa
+    import tortoise.supabase_control as sc
 
     monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "supabase")
     monkeypatch.setenv("RATE_LIMIT_DISABLED", "1")

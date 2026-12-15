@@ -55,7 +55,7 @@ import json
 import os
 import re
 import time
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -77,6 +77,11 @@ from tests.e2e.test_session_login_flow import (
     _proxy_body,
     _seed_local_session_cookie,
 )
+
+
+def _query_org_id(url: str) -> str:
+    """Return the first ``org_id`` query parameter from a request URL."""
+    return (parse_qs(url.partition("?")[2].partition("#")[0]).get("org_id") or [""])[0]
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -268,8 +273,7 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
                               body=json.dumps({"detail": "#2167 zero-mint tripwire"}))
                 return
             if path.endswith("/v1/team") or path.endswith("/v1/team/"):
-                qs = parse_qs(urlparse(url).query)
-                req_org_id = (qs.get("org_id") or [""])[0]
+                req_org_id = _query_org_id(url)
                 active_org = org_by_id.get(req_org_id) or (org_rows[0] if org_rows else org_row)
                 route.fulfill(status=200, content_type="application/json",
                               body=json.dumps({**active_org, "tier": "free", "graph_ready": True,
@@ -317,8 +321,7 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
             # from what the browser actually sent — never from the client
             # module's own constants.
             if path.endswith("/v1/data-sources/demand") and method == "GET":
-                qs = parse_qs(urlparse(url).query)
-                org_id = (qs.get("org_id") or [""])[0]
+                org_id = _query_org_id(url)
                 if demand_get_remaining:
                     spec = demand_get_remaining.pop(0)
                     st, payload = spec if isinstance(spec, tuple) else (spec, {"detail": "demand history refused"})
@@ -345,8 +348,7 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
                 return
             if path.endswith("/v1/data-sources/demand") and method == "POST":
                 body = json.loads(route.request.post_data or "{}")
-                qs = parse_qs(urlparse(url).query)
-                org_id = (qs.get("org_id") or [""])[0]
+                org_id = _query_org_id(url)
                 ikey = route.request.headers.get("x-idempotency-key")
                 entry = {
                     "body": body,
@@ -402,8 +404,7 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
                 # for the Connected screen. The app reads `st.onboarding`, so
                 # the projection must be WRAPPED — a bare projection would be
                 # silently ignored and the branch would stay unreachable.
-                qs = parse_qs(urlparse(url).query)
-                req_org_id = (qs.get("org_id") or [""])[0]
+                req_org_id = _query_org_id(url)
                 if onboarding_projection is None:
                     route.fulfill(status=401, content_type="application/json", body="{}")
                     return
