@@ -26514,6 +26514,7 @@ class TortoiseSDK:
         return self._delete(id)
 
     @_declares_apply_first_write_lane("update_point")
+    @derived_embedding.one_encode_scope
     def _update_point(self, id: str, *, is_episodic: bool | None = None, **props) -> dict:
         """Update properties on an existing Point. Returns updated point dict.
 
@@ -27114,9 +27115,19 @@ class TortoiseSDK:
             # — a `None` new_content is "no content edit" there, so it must not
             # derive (or wipe) a vector either.
             try:
-                from .embeddings import encode_for_row
+                # ⛔ THROUGH THE ONE SEAM (`derived_embedding.encode`), not a
+                # bare `encode_for_row` (#15975 review P2): only the seam
+                # consults the per-write memo that `one_encode_scope` binds, so
+                # a direct call here left the record derivation's encode of the
+                # SAME text paying a second model call.
+                # ⛔ THROUGH THE ONE SEAM (`derived_embedding.encode`), not a
+                # bare `encode_for_row` (#15975 review P2): only the seam
+                # consults the per-write memo that `one_encode_scope` binds, so
+                # a direct call here left the record derivation's encode of the
+                # SAME text paying a second model call.
                 props["embedding"] = (
-                    encode_for_row(_new_content, proj.required_embedding_dim)
+                    derived_embedding.encode(
+                        _new_content, proj.required_embedding_dim)
                     if _new_content else None)
             except Exception:
                 props["embedding"] = None
