@@ -647,6 +647,76 @@ test('semantics, live announcements, POST 401/403/429 notifications, partial not
   )
   fireEvent.click(dialog(announceView.container).querySelector('button'))
   await flushFrame()
+  assert.equal(
+    announceView.container.querySelector('.memory-sources > p.sr-only[role="status"]').textContent,
+    '',
+    'closing an already-settled dialog must not re-announce in the outer live region',
+  )
+
+  // Retrying an unconfirmed (uncertain) tile waits for reconciliation GET before announcing.
+  const recSession = newSession()
+  const recView = render(<MemorySources {...props({
+    demandSession: recSession,
+    recordDemandClick: async () => ({ ok: false, status: 503, reason: 'down' }),
+    loadDemandHistory: async ({ orgId }) => history({ org: orgId }),
+  })} />)
+  await settle()
+  fireEvent.click(tile(recView.container, 'slack'))
+  await settle()
+  assert.equal(badge(recView.container, 'slack'), 'Interest unconfirmed')
+  fireEvent.click(dialog(recView.container).querySelector('button'))
+  await flushFrame()
+
+  const reconcileGate = deferred()
+  recView.rerender(<MemorySources {...props({
+    demandSession: recSession,
+    recordDemandClick: async () => { throw new Error('retry on uncertain must reconcile via GET only') },
+    loadDemandHistory: () => reconcileGate.promise,
+  })} />)
+  fireEvent.click(tile(recView.container, 'slack'))
+  await settle()
+  assert.equal(dialog(recView.container).getAttribute('aria-busy'), 'true')
+  assert.equal(recView.container.querySelector('#integration-access-status .sr-only'), null,
+    'reconciliation GET in flight must not announce premature failure')
+  await act(async () => { reconcileGate.resolve(history({ org: ORG_A, positive: [['slack', 1]] })) })
+  await settle()
+  assert.equal(dialog(recView.container).getAttribute('aria-busy'), 'false')
+  assert.match(
+    recView.container.querySelector('#integration-access-status .sr-only').textContent,
+    /Interest recorded for Slack \(Acorn Studio\)\./,
+  )
+  fireEvent.click(dialog(recView.container).querySelector('button'))
+  await flushFrame()
+
+  // Uncorroborated retry announces failure ONLY once reconciliation GET finishes.
+  await act(async () => { recSession.notify() })
+  recView.rerender(<MemorySources {...props({
+    demandSession: recSession,
+    recordDemandClick: async () => ({ ok: false, status: 503, reason: 'down' }),
+    loadDemandHistory: async ({ orgId }) => history({ org: orgId }),
+  })} />)
+  fireEvent.click(tile(recView.container, 'linear'))
+  await settle()
+  fireEvent.click(dialog(recView.container).querySelector('button'))
+  await flushFrame()
+
+  const missGate = deferred()
+  recView.rerender(<MemorySources {...props({
+    demandSession: recSession,
+    loadDemandHistory: () => missGate.promise,
+  })} />)
+  fireEvent.click(tile(recView.container, 'linear'))
+  await settle()
+  assert.equal(dialog(recView.container).getAttribute('aria-busy'), 'true')
+  assert.equal(recView.container.querySelector('#integration-access-status .sr-only'), null)
+  await act(async () => { missGate.resolve(history({ org: ORG_A })) })
+  await settle()
+  assert.match(
+    recView.container.querySelector('#integration-access-status .sr-only').textContent,
+    /couldn.t confirm interest in Linear for Acorn Studio/i,
+  )
+  fireEvent.click(dialog(recView.container).querySelector('button'))
+  await flushFrame()
 
   // Background unconfirmed settlement after closing dialog updates non-inert .memory-sources live region.
   const failGate = deferred()

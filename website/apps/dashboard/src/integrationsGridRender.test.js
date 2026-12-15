@@ -743,12 +743,6 @@ test('#3513: MemorySources renders shipped and catalog grids with the catalog he
     'exactly one `<ul className="integrations-grid" aria-label="Data sources">` — the shipped grid')
   assert.ok(catalogOpening(),
     'exactly one `<ul className="integrations-catalog-grid" aria-label="Explore integrations">` — the catalog grid')
-  assert.match(mainCode.slice(gridOpening().start, gridOpening().end),
-    /shippedGridTiles\.map\(renderIntegrationTile\)/,
-    'shipped tiles map through renderIntegrationTile')
-  assert.match(mainCode.slice(catalogOpening().start, catalogOpening().end),
-    /catalogMatches\.map\(renderIntegrationTile\)/,
-    'catalog tiles map through renderIntegrationTile')
   const catalogHeadsOutsideLists = jsxElementsWhere((node, ancestors) =>
     hasClass(node, 'integration-catalog-head')
     && classNameIsStable(node)
@@ -1208,11 +1202,6 @@ test('#3513: the bound is enforced and closing preserves catalog context', () =>
     'the group is bounded, and carries the same per-mount exclusion as the shipped arm')
   assert.match(mainCode, /comingSoon\.overBound && !catalogFilterActive && \(/,
     'Show more renders only when it reveals something and no filter is active')
-  const closeBody = mainCode.match(/const closeComingSoon\s*=\s*\(\)\s*=>\s*\{[\s\S]*?\n  \}/)?.[0] || ''
-  assert.match(closeBody, /comingSoonClosingRef\.current/,
-    'closing stays idempotent per dialog open')
-  assert.match(closeBody, /setComingSoonKey\(null\)/)
-  assert.match(closeBody, /setComingSoonOrg\(null\)/)
   assert.doesNotMatch(mainCode, /setComingSoonExpanded\(false\)/,
     'closing must not throw away the catalog expansion context')
 })

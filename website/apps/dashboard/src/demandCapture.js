@@ -371,15 +371,28 @@ async function withAttemptLock(session, name, fn) {
   return withLocalLock(session, name, fn)
 }
 
+const ATTEMPT_RANK = { retryable: 1, pending: 2, uncertain: 3, settled: 4, confirmed: 5 }
+
+function attemptRank(state) {
+  return ATTEMPT_RANK[state] || 0
+}
+
 function ensureAttemptLoaded(session, bucket, identity, integrationKey) {
   const existing = bucket.attempts.get(identity.attemptKey)
   if (existing) {
     if (!existing.inflight && existing.state !== 'confirmed') {
       const stored = readStoredAttempt(session, identity.storageKey)
       if (stored) {
-        existing.id = stored.id
-        existing.state = stored.state
-        existing.persisted = true
+        const storedRank = attemptRank(stored.state)
+        const existingRank = attemptRank(existing.state)
+        // Cross-tab updates may advance state (or adopt a sibling attempt when
+        // still unstarted/retryable), but stale storage must never downgrade
+        // an in-memory uncertain/settled attempt back to retryable if setItem failed.
+        if (storedRank > existingRank || (stored.id !== existing.id && existing.state === 'retryable')) {
+          existing.id = stored.id
+          existing.state = stored.state
+          existing.persisted = true
+        }
       }
     }
     return existing
@@ -450,6 +463,7 @@ function ensureOrg(session, orgId) {
       lastAuthOkSeq: 0,
       orgKey: null,
       attempts: new Map(),
+      activeAttempts: new Map(),
       history: {
         status: 'idle',
         partial: false,
@@ -479,7 +493,7 @@ export function demandInterestState(session, orgId, integrationKey, memberId = '
   const bucketForAttempt = bucket || null
   const attempt = bucketForAttempt
     ? (ensureAttemptLoaded(session, bucketForAttempt, identity, integrationKey) || bucketForAttempt.attempts.get(identity.attemptKey))
-    : null
+    : readStoredAttempt(session, identity.storageKey)
   if (attempt) {
     if (attempt.state === 'confirmed') return 'recorded'
     if (attempt.state === 'pending') return attempt.inflight ? 'default' : 'unconfirmed'
@@ -520,6 +534,7 @@ export function demandInterestPending(session, orgId, integrationKey, memberId =
   const bucket = session.orgs.get(id)
   if (!bucket) return false
   const identity = attemptIdentity(session, memberId, id, integrationKey)
+  if ((bucket.activeAttempts.get(identity.attemptKey) || 0) > 0) return true
   const attempt = bucket.attempts.get(identity.attemptKey)
     || ensureAttemptLoaded(session, bucket, identity, integrationKey)
   return !!attempt && attempt.state === 'pending' && !!attempt.inflight
@@ -535,6 +550,46 @@ export function demandHistoryStatus(session, orgId) {
   }
 }
 
+function settledHistoryStatus(session, bucket) {
+  if (session.signedOut || bucket.denied) return 'unreadable'
+  const h = bucket.history
+  if (h.partial) return 'partial'
+  if (bucket.orgKey || h.clicks.size > 0) return 'ok'
+  return 'idle'
+}
+
+function recordAuthoritySuccess(session, bucket, requestId) {
+  session.authoritySeq = Math.max(session.authoritySeq, requestId)
+  session.lastAuthOkSeq = Math.max(session.lastAuthOkSeq, requestId)
+  bucket.lastAuthOkSeq = Math.max(bucket.lastAuthOkSeq, requestId)
+  if (!bucket.denied || requestId > bucket.deniedRequestId) {
+    bucket.authoritySeq = Math.max(bucket.authoritySeq, requestId)
+    bucket.denied = null
+  }
+  if (session.signedOut && requestId > session.signedOutRequestId) {
+    session.signedOut = false
+    for (const other of session.orgs.values()) {
+      if (other.denied === 401 && requestId >= other.deniedRequestId) {
+        other.authoritySeq = Math.max(other.authoritySeq, requestId)
+        other.lastAuthOkSeq = Math.max(other.lastAuthOkSeq, requestId)
+        other.denied = null
+      }
+    }
+  }
+}
+
+function confirmCorroboratedAttempt(session, bucket, identity, attempt, key, fresh, afterRequestId) {
+  const corroborated = !!fresh && fresh.valid && fresh.requestId > afterRequestId
+    && fresh.result && fresh.result.ok
+    && fresh.result.clicks instanceof Map
+    && positiveCount(fresh.result.clicks.get(key))
+  if (!corroborated || session.signedOut || bucket.denied) return false
+  attempt.state = 'confirmed'
+  writeStoredAttempt(session, identity.storageKey, attempt.id, 'settled')
+  session.notify()
+  return true
+}
+
 /**
  * Apply a denial unless a NEWER authority decision already won. A denial hides
  * earlier confirmations (state precedence) but preserves already admitted
@@ -546,12 +601,6 @@ function applyDenial(session, orgId, status, requestId) {
     session.authoritySeq = Math.max(session.authoritySeq, requestId)
     session.signedOut = true
     session.signedOutRequestId = requestId
-    for (const bucket of session.orgs.values()) {
-      if (requestId < Math.max(bucket.deniedRequestId, bucket.lastAuthOkSeq)) continue
-      bucket.authoritySeq = Math.max(bucket.authoritySeq, requestId)
-      bucket.denied = 401
-      bucket.deniedRequestId = Math.max(bucket.deniedRequestId, requestId)
-    }
     return true
   }
   const bucket = ensureOrg(session, orgId)
@@ -567,7 +616,10 @@ function applyHistoryResult(session, orgId, bucket, result, requestId, apply) {
   if (!apply) return { applied: false, valid: false }
   if (result && (result.status === 401 || result.status === 403)) {
     const applied = applyDenial(session, orgId, result.status, requestId)
-    if (!applied) return { applied: false, valid: false }
+    if (!applied) {
+      if (h.status === 'loading') h.status = settledHistoryStatus(session, bucket)
+      return { applied: false, valid: false }
+    }
     h.status = 'unreadable'
     h.partial = true
     return { applied: true, valid: false }
@@ -575,6 +627,7 @@ function applyHistoryResult(session, orgId, bucket, result, requestId, apply) {
   if ((bucket.denied && requestId <= bucket.deniedRequestId)
     || (session.signedOut && requestId <= session.signedOutRequestId)) {
     // A stale read never restores authority over a newer 401/403 denial.
+    if (h.status === 'loading') h.status = settledHistoryStatus(session, bucket)
     return { applied: false, valid: false }
   }
   if (result && result.ok) {
@@ -585,31 +638,7 @@ function applyHistoryResult(session, orgId, bucket, result, requestId, apply) {
       h.partial = true
       return { applied: true, valid: false }
     }
-    session.authoritySeq = Math.max(session.authoritySeq, requestId)
-    session.lastAuthOkSeq = Math.max(session.lastAuthOkSeq, requestId)
-    bucket.authoritySeq = Math.max(bucket.authoritySeq, requestId)
-    bucket.lastAuthOkSeq = Math.max(bucket.lastAuthOkSeq, requestId)
-    bucket.denied = null
-    if (session.signedOut && requestId > session.signedOutRequestId) {
-      session.signedOut = false
-      for (const other of session.orgs.values()) {
-        if (other.denied === 401 && requestId >= other.deniedRequestId) {
-          other.authoritySeq = Math.max(other.authoritySeq, requestId)
-          other.lastAuthOkSeq = Math.max(other.lastAuthOkSeq, requestId)
-          other.denied = null
-        }
-      }
-    }
-    bucket.denied = null
-    if (session.signedOut && requestId > session.signedOutRequestId) {
-      session.signedOut = false
-      for (const other of session.orgs.values()) {
-        if (other.denied === 401 && requestId >= other.authoritySeq) {
-          other.authoritySeq = requestId
-          other.denied = null
-        }
-      }
-    }
+    recordAuthoritySuccess(session, bucket, requestId)
     if (!bucket.orgKey) bucket.orgKey = orgKey
     const clicks = result.clicks instanceof Map ? result.clicks : new Map()
     for (const [key, count] of clicks) {
@@ -722,208 +751,189 @@ export async function runDemandInterest({
     return { sent: false, reason: 'already recorded', confirmed: true }
   }
 
-  if (session.signedOut || bucket.denied) {
-    // A denied click may open the information dialog, never write without
-    // authorization. Re-read to see whether current valid authority returns;
-    // only a valid read restores, and this invocation writes nothing on the
-    // denial path itself.
-    if (typeof loadDemandHistory === 'function') {
-      await refreshDemandHistoryInternal({
-        session, orgId: id, loadDemandHistory, timeoutMs, force: true,
-      })
-    }
+  bucket.activeAttempts.set(identity.attemptKey, (bucket.activeAttempts.get(identity.attemptKey) || 0) + 1)
+  try {
     if (session.signedOut || bucket.denied) {
-      return { sent: false, reason: 'access denied', confirmed: false }
-    }
-    // Authority was restored by that valid read. This click only observed the
-    // recovery; the next intentional click claim/sends normally.
-    return { sent: false, reason: 'authority restored', confirmed: false }
-  }
-
-  let result = { sent: false, reason: 'not started', confirmed: false }
-  await withAttemptLock(session, identity.lockName, async () => {
-    if (session.signedOut || bucket.denied) {
-      result = { sent: false, reason: 'access denied', confirmed: false }
-      return
-    }
-    let attempt = ensureAttemptLoaded(session, bucket, identity, key)
-    if (attempt && attempt.state === 'confirmed') {
-      result = { sent: false, reason: 'already recorded', confirmed: true }
-      return
-    }
-    if (attempt && ['pending', 'uncertain', 'settled'].includes(attempt.state)) {
-      // Existing claim from another tab, an earlier reload or a prior uncertain
-      // outcome: recheck by reading ONLY, ordered after the attempt. Never POST.
-      let fresh = null
+      // A denied click may open the information dialog, never write without
+      // authorization. Re-read to see whether current valid authority returns;
+      // only a valid read restores, and this invocation writes nothing on the
+      // denial path itself.
       if (typeof loadDemandHistory === 'function') {
-        fresh = await refreshDemandHistoryInternal({
+        await refreshDemandHistoryInternal({
           session, orgId: id, loadDemandHistory, timeoutMs, force: true,
-          afterRequestId: attempt.requestId || 0,
         })
       }
-      const corroborated = !!fresh && fresh.valid && fresh.requestId > (attempt.requestId || 0)
-        && fresh.result && fresh.result.ok
-        && fresh.result.clicks instanceof Map
-        && positiveCount(fresh.result.clicks.get(key))
-      if (corroborated) {
-        attempt.state = 'confirmed'
-        session.notify()
+      if (session.signedOut || bucket.denied) {
+        return { sent: false, reason: 'access denied', confirmed: false }
       }
-      result = { sent: false, reason: corroborated ? 'reconciled' : 'combined', confirmed: corroborated }
-      return
+      // Authority was restored by that valid read. This click only observed the
+      // recovery; the next intentional click claim/sends normally.
+      return { sent: false, reason: 'authority restored', confirmed: false }
     }
 
-    if (typeof recordDemandClick !== 'function') {
-      result = { sent: false, reason: 'no request seam', confirmed: false }
-      return
-    }
-
-    // No claim yet, or an explicit retryable refusal (429 / other 4xx / denial)
-    // whose request was never written: claim BEFORE sending, preserving the
-    // same idempotency key across retries of that attempt.
-    let finishInflight
-    const inflight = new Promise((resolve) => { finishInflight = resolve })
-    if (!attempt) {
-      attempt = {
-        id: newDemandKey(key),
-        state: 'pending',
-        integrationKey: key,
-        requestId: 0,
-        persisted: false,
-        inflight,
+    let result = { sent: false, reason: 'not started', confirmed: false }
+    await withAttemptLock(session, identity.lockName, async () => {
+      if (session.signedOut || bucket.denied) {
+        result = { sent: false, reason: 'access denied', confirmed: false }
+        return
       }
-      bucket.attempts.set(identity.attemptKey, attempt)
-    } else {
-      attempt.state = 'pending'
-      attempt.inflight = inflight
-    }
-    const requestId = session.nextRequestId()
-    attempt.requestId = requestId
-
-    try {
-      attempt.persisted = writeStoredAttempt(session, identity.storageKey, attempt.id, 'pending')
-        || attempt.persisted
-      // (writeStoredAttempt returns false when storage is unavailable; the memory
-      // attempt still coordinates this live page and the claim id is retained.)
-      session.notify()
-
-      let outcome
-      try {
-        outcome = await recordDemandClick({
-          integrationKey: key,
-          surface,
-          idempotencyKey: attempt.id,
-          orgId: id,
-          expectedOrgKey: bucket.orgKey,
-          timeoutMs,
-        })
-      } catch (err) {
-        outcome = {
-          ok: false,
-          status: Number.isInteger(err?.status) ? err.status : null,
-          upstreamStatus: Number.isInteger(err?.upstreamStatus) ? err.upstreamStatus : null,
-          reason: String((err && err.message) || 'request failed'),
+      let attempt = ensureAttemptLoaded(session, bucket, identity, key)
+      if (attempt && attempt.state === 'confirmed') {
+        result = { sent: false, reason: 'already recorded', confirmed: true }
+        return
+      }
+      if (attempt && ['pending', 'uncertain', 'settled'].includes(attempt.state)) {
+        // Existing claim from another tab, an earlier reload or a prior uncertain
+        // outcome: recheck by reading ONLY, ordered after the attempt. Never POST.
+        let fresh = null
+        if (typeof loadDemandHistory === 'function') {
+          fresh = await refreshDemandHistoryInternal({
+            session, orgId: id, loadDemandHistory, timeoutMs, force: true,
+            afterRequestId: attempt.requestId || 0,
+          })
         }
-      }
-
-      if (outcome && (outcome.status === 401 || outcome.status === 403)) {
-        applyDenial(session, id, outcome.status, requestId)
-        attempt.state = 'retryable'
-        writeStoredAttempt(session, identity.storageKey, attempt.id, 'retryable')
-        session.notify()
-        result = { sent: true, outcome, confirmed: false }
+        const corroborated = confirmCorroboratedAttempt(
+          session, bucket, identity, attempt, key, fresh, attempt.requestId || 0,
+        )
+        result = { sent: false, reason: corroborated ? 'reconciled' : 'combined', confirmed: corroborated }
         return
       }
 
-      const expected = bucket.orgKey
-      let confirmed = false
-      let uncertain = false
-      if (outcome && outcome.ok) {
-        if (expected && outcome.orgKey && outcome.orgKey !== expected) {
-          uncertain = true
-        } else if (!expected && validOrgKey(outcome.orgKey)) {
-          bucket.orgKey = outcome.orgKey
+      if (typeof recordDemandClick !== 'function') {
+        result = { sent: false, reason: 'no request seam', confirmed: false }
+        return
+      }
+
+      // No claim yet, or an explicit retryable refusal (429 / other 4xx / denial)
+      // whose request was never written: claim BEFORE sending, preserving the
+      // same idempotency key across retries of that attempt.
+      let finishInflight
+      const inflight = new Promise((resolve) => { finishInflight = resolve })
+      if (!attempt) {
+        attempt = {
+          id: newDemandKey(key),
+          state: 'pending',
+          integrationKey: key,
+          requestId: 0,
+          persisted: false,
+          inflight,
         }
-        if (!uncertain && outcome.replayed === false) {
-          confirmed = demandConfirmed(outcome, { integrationKey: key, orgKey: expected || null })
-          if (confirmed) {
-            if (!bucket.orgKey && validOrgKey(outcome.orgKey)) bucket.orgKey = outcome.orgKey
-          } else {
+        bucket.attempts.set(identity.attemptKey, attempt)
+      } else {
+        attempt.state = 'pending'
+        attempt.inflight = inflight
+      }
+      const requestId = session.nextRequestId()
+      attempt.requestId = requestId
+
+      try {
+        attempt.persisted = writeStoredAttempt(session, identity.storageKey, attempt.id, 'pending')
+          || attempt.persisted
+        // (writeStoredAttempt returns false when storage is unavailable; the memory
+        // attempt still coordinates this live page and the claim id is retained.)
+        session.notify()
+
+        let outcome
+        try {
+          outcome = await recordDemandClick({
+            integrationKey: key,
+            surface,
+            idempotencyKey: attempt.id,
+            orgId: id,
+            expectedOrgKey: bucket.orgKey,
+            timeoutMs,
+          })
+        } catch (err) {
+          outcome = {
+            ok: false,
+            status: Number.isInteger(err?.status) ? err.status : null,
+            upstreamStatus: Number.isInteger(err?.upstreamStatus) ? err.upstreamStatus : null,
+            reason: String((err && err.message) || 'request failed'),
+          }
+        }
+
+        if (outcome && (outcome.status === 401 || outcome.status === 403)) {
+          applyDenial(session, id, outcome.status, requestId)
+          attempt.state = 'retryable'
+          writeStoredAttempt(session, identity.storageKey, attempt.id, 'retryable')
+          session.notify()
+          result = { sent: true, outcome, confirmed: false }
+          return
+        }
+
+        const expected = bucket.orgKey
+        let confirmed = false
+        let uncertain = false
+        if (outcome && outcome.ok) {
+          if (expected && outcome.orgKey && outcome.orgKey !== expected) {
+            uncertain = true
+          } else if (!expected && validOrgKey(outcome.orgKey)) {
+            bucket.orgKey = outcome.orgKey
+          }
+          if (!uncertain && outcome.replayed === false) {
+            confirmed = demandConfirmed(outcome, { integrationKey: key, orgKey: expected || null })
+            if (confirmed) {
+              if (!bucket.orgKey && validOrgKey(outcome.orgKey)) bucket.orgKey = outcome.orgKey
+            } else {
+              uncertain = true
+            }
+          } else if (!uncertain && outcome.replayed === true && positiveCount(outcome.clickCount)) {
+            confirmed = true
+          } else if (!uncertain) {
+            // A replay with no count (or an unverifiable receipt) needs a FRESH
+            // read ordered after this attempt — never a pre-attempt empty read.
             uncertain = true
           }
-        } else if (!uncertain && outcome.replayed === true && positiveCount(outcome.clickCount)) {
-          confirmed = true
-        } else if (!uncertain) {
-          // A replay with no count (or an unverifiable receipt) needs a FRESH
-          // read ordered after this attempt — never a pre-attempt empty read.
+        } else if (outcomeIsRetryable(outcome)) {
+          // Definite refusal before any write (rate/cardinality caps, 4xx):
+          // preserve the attempt identity so the next intentional click retries
+          // safely instead of minting a second key.
+          attempt.state = 'retryable'
+          writeStoredAttempt(session, identity.storageKey, attempt.id, 'retryable')
+          session.notify()
+          result = { sent: true, outcome, confirmed: false }
+          return
+        } else {
+          // 5xx, timeout, transport error or a malformed 2xx receipt: the write
+          // may have committed. Reconcile by reading only.
           uncertain = true
         }
-      } else if (outcomeIsRetryable(outcome)) {
-        // Definite refusal before any write (rate/cardinality caps, 4xx):
-        // preserve the attempt identity so the next intentional click retries
-        // safely instead of minting a second key.
-        attempt.state = 'retryable'
-        writeStoredAttempt(session, identity.storageKey, attempt.id, 'retryable')
-        session.notify()
-        result = { sent: true, outcome, confirmed: false }
-        return
-      } else {
-        // 5xx, timeout, transport error or a malformed 2xx receipt: the write
-        // may have committed. Reconcile by reading only.
-        uncertain = true
-      }
 
-      if (confirmed) {
-        session.authoritySeq = Math.max(session.authoritySeq, requestId)
-        session.lastAuthOkSeq = Math.max(session.lastAuthOkSeq, requestId)
-        bucket.lastAuthOkSeq = Math.max(bucket.lastAuthOkSeq, requestId)
-        if (!bucket.denied || requestId > bucket.deniedRequestId) {
-          bucket.authoritySeq = Math.max(bucket.authoritySeq, requestId)
-          bucket.denied = null
+        if (confirmed) {
+          recordAuthoritySuccess(session, bucket, requestId)
+          attempt.state = 'confirmed'
+          writeStoredAttempt(session, identity.storageKey, attempt.id, 'settled')
+          session.notify()
+          result = { sent: true, outcome, confirmed: true }
+          return
         }
-        if (session.signedOut && requestId > session.signedOutRequestId) {
-          session.signedOut = false
-          for (const other of session.orgs.values()) {
-            if (other.denied === 401 && requestId >= other.deniedRequestId) {
-              other.authoritySeq = Math.max(other.authoritySeq, requestId)
-              other.lastAuthOkSeq = Math.max(other.lastAuthOkSeq, requestId)
-              other.denied = null
+        if (uncertain) {
+          attempt.state = 'uncertain'
+          writeStoredAttempt(session, identity.storageKey, attempt.id, 'uncertain')
+          session.notify()
+          if (typeof loadDemandHistory === 'function') {
+            const fresh = await refreshDemandHistoryInternal({
+              session, orgId: id, loadDemandHistory, timeoutMs, force: true,
+              afterRequestId: requestId,
+            })
+            if (confirmCorroboratedAttempt(session, bucket, identity, attempt, key, fresh, requestId)) {
+              confirmed = true
             }
           }
+          result = { sent: true, outcome, confirmed }
+          return
         }
-        attempt.state = 'confirmed'
-        writeStoredAttempt(session, identity.storageKey, attempt.id, 'settled')
-        session.notify()
-        result = { sent: true, outcome, confirmed: true }
-        return
+        result = { sent: true, outcome, confirmed: false }
+      } finally {
+        attempt.inflight = null
+        finishInflight()
       }
-      if (uncertain) {
-        attempt.state = 'uncertain'
-        writeStoredAttempt(session, identity.storageKey, attempt.id, 'uncertain')
-        session.notify()
-        if (typeof loadDemandHistory === 'function') {
-          const fresh = await refreshDemandHistoryInternal({
-            session, orgId: id, loadDemandHistory, timeoutMs, force: true,
-            afterRequestId: requestId,
-          })
-          const corroborated = !!fresh && fresh.valid && fresh.requestId > requestId
-            && fresh.result && fresh.result.ok
-            && fresh.result.clicks instanceof Map
-            && positiveCount(fresh.result.clicks.get(key))
-          if (corroborated && !session.signedOut && !bucket.denied) {
-            attempt.state = 'confirmed'
-            session.notify()
-            confirmed = true
-          }
-        }
-        result = { sent: true, outcome, confirmed }
-        return
-      }
-      result = { sent: true, outcome, confirmed: false }
-    } finally {
-      attempt.inflight = null
-      finishInflight()
-    }
-  })
-  return result
+    })
+    return result
+  } finally {
+    const next = (bucket.activeAttempts.get(identity.attemptKey) || 1) - 1
+    if (next <= 0) bucket.activeAttempts.delete(identity.attemptKey)
+    else bucket.activeAttempts.set(identity.attemptKey, next)
+    session.notify()
+  }
 }

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import {
   DEMAND_ACTION_CLICK, DEMAND_ATTEMPT_STORAGE_PREFIX, DEMAND_PATH,
   DEMAND_SURFACE_SETTINGS, DEMAND_SURFACE_WIZARD,
-  createDemandSession, demandAccessCopy, demandConfirmed, demandInterestState,
+  createDemandSession, demandAccessCopy, demandConfirmed, demandHistoryStatus, demandInterestState,
   demandInterestPending, demandPath, demandPayload, demandRecordedCopy, demandUnconfirmedCopy,
   newDemandKey, parseDemandRead, readDemand, readDemandWrite, recordDemand,
   refreshDemandHistory, runDemandInterest,
@@ -691,4 +691,143 @@ test('#15900: absent write seam, unconfirmed 2xx, null-count replay, rejecting l
   assert.equal(secondProxy.confirmed, true)
   assert.equal(proxyKeys.length, 2)
   assert.equal(proxyKeys[1].idempotencyKey, proxyKeys[0].idempotencyKey)
+
+  // Cross-org 401 GET & cross-verb 401/403 races bypass h.latestSeq and exercise lastAuthOkSeq / deniedRequestId / h.status.
+  const crossAuthSession = freshSession()
+  let resolveOrgA401
+  const staleCrossOrg401 = refreshDemandHistory({
+    session: crossAuthSession, orgId: 'org-a',
+    loadDemandHistory: () => new Promise((resolve) => { resolveOrgA401 = resolve }),
+  })
+  await refreshDemandHistory({
+    session: crossAuthSession, orgId: 'org-b',
+    loadDemandHistory: async () => historyOk([], { orgKey: 'b'.repeat(32) }),
+  })
+  resolveOrgA401({ ok: false, status: 401, clicks: new Map(), partial: false, unreadable: true })
+  await staleCrossOrg401
+  assert.equal(crossAuthSession.signedOut, false, 'stale cross-org 401 GET must not sign out newer 200')
+  assert.equal(demandInterestState(crossAuthSession, 'org-a', 'slack'), 'default')
+  assert.notEqual(demandHistoryStatus(crossAuthSession, 'org-a').status, 'loading')
+
+  let resolvePost403
+  const stalePost403 = runDemandInterest({
+    session: crossAuthSession, orgId: 'org-a', integrationKey: 'linear', surface: 'settings',
+    recordDemandClick: () => new Promise((resolve) => { resolvePost403 = resolve }),
+    loadDemandHistory: async () => historyOk([['slack', 1]]),
+  })
+  for (let i = 0; i < 4; i += 1) await Promise.resolve()
+  await refreshDemandHistory({
+    session: crossAuthSession, orgId: 'org-a',
+    loadDemandHistory: async () => historyOk([['slack', 1]]),
+    force: true,
+  })
+  resolvePost403({ ok: false, status: 403, reason: 'stale forbidden' })
+  await stalePost403
+  assert.equal(demandInterestState(crossAuthSession, 'org-a', 'slack'), 'recorded',
+    'stale POST 403 must not deny after newer valid GET 200')
+
+  let resolveSlow200
+  const slow200Get = refreshDemandHistory({
+    session: crossAuthSession, orgId: 'org-b',
+    loadDemandHistory: () => new Promise((resolve) => { resolveSlow200 = resolve }),
+    force: true,
+  })
+  await runDemandInterest({
+    session: crossAuthSession, orgId: 'org-b', integrationKey: 'asana', surface: 'settings',
+    recordDemandClick: async () => ({ ok: false, status: 403, reason: 'forbidden' }),
+  })
+  assert.equal(demandInterestState(crossAuthSession, 'org-b', 'asana'), 'forbidden')
+  resolveSlow200(historyOk([['asana', 1]], { orgKey: 'b'.repeat(32) }))
+  await slow200Get
+  assert.equal(demandInterestState(crossAuthSession, 'org-b', 'asana'), 'forbidden',
+    'stale GET 200 started before newer POST 403 must not restore access')
+  assert.equal(demandHistoryStatus(crossAuthSession, 'org-b').status, 'unreadable')
+
+  // Per-org 403 survives global 401 sign-out and recovery on another org.
+  const isoAuthSession = freshSession()
+  await refreshDemandHistory({
+    session: isoAuthSession, orgId: 'org-a',
+    loadDemandHistory: async () => ({ ok: false, status: 403, clicks: new Map(), partial: false, unreadable: true }),
+  })
+  await refreshDemandHistory({
+    session: isoAuthSession, orgId: 'org-b',
+    loadDemandHistory: async () => ({ ok: false, status: 401, clicks: new Map(), partial: false, unreadable: true }),
+  })
+  assert.equal(demandInterestState(isoAuthSession, 'org-a', 'slack'), 'signed-out')
+  await refreshDemandHistory({
+    session: isoAuthSession, orgId: 'org-b',
+    loadDemandHistory: async () => historyOk([], { orgKey: 'b'.repeat(32) }),
+  })
+  assert.equal(demandInterestState(isoAuthSession, 'org-b', 'slack'), 'default')
+  assert.equal(demandInterestState(isoAuthSession, 'org-a', 'slack'), 'forbidden',
+    're-authenticating org-b must not erase per-org 403 on org-a')
+
+  // Cross-tab ensureAttemptLoaded sync + non-downgrade + cold-start storage read + pending reconciliation.
+  const sharedStore = memoryStorage()
+  const sessionA = freshSession({ storage: sharedStore, locks: sharedLocks() })
+  const sessionB = freshSession({ storage: sharedStore, locks: sharedLocks() })
+  await runDemandInterest({
+    session: sessionB, memberId: 'm-sync', orgId: 'org-a', integrationKey: 'notion', surface: 'settings',
+    recordDemandClick: async () => ({ ok: false, status: 429 }),
+    loadDemandHistory: async () => historyOk(),
+  })
+  assert.equal(demandInterestState(sessionB, 'org-a', 'notion', 'm-sync'), 'unconfirmed')
+  await runDemandInterest({
+    session: sessionA, memberId: 'm-sync', orgId: 'org-a', integrationKey: 'notion', surface: 'settings',
+    recordDemandClick: async (args) => writeOk(args.integrationKey),
+    loadDemandHistory: async () => historyOk(),
+  })
+  let reReadCalls = 0
+  let finishReconcile
+  const pendingReconcile = runDemandInterest({
+    session: sessionB, memberId: 'm-sync', orgId: 'org-a', integrationKey: 'notion', surface: 'settings',
+    recordDemandClick: async () => { throw new Error('must not re-POST after sibling settled') },
+    loadDemandHistory: () => {
+      reReadCalls += 1
+      return new Promise((resolve) => { finishReconcile = resolve })
+    },
+  })
+  assert.equal(demandInterestPending(sessionB, 'org-a', 'notion', 'm-sync'), true,
+    'reconciliation GET marks attempt pending while in flight')
+  await Promise.resolve()
+  finishReconcile(historyOk([['notion', 1]]))
+  const recResult = await pendingReconcile
+  assert.equal(recResult.confirmed, true)
+  assert.equal(reReadCalls, 1)
+  assert.equal(demandInterestPending(sessionB, 'org-a', 'notion', 'm-sync'), false)
+  // Cold-start session (no org bucket yet) sees persisted attempt before any GET.
+  const coldSession = freshSession({ storage: sharedStore, locks: sharedLocks() })
+  assert.equal(demandInterestState(coldSession, 'org-a', 'notion', 'm-sync'), 'unconfirmed')
+
+  // If storage.setItem fails after a prior retryable write, an in-memory uncertain attempt never downgrades back.
+  let blockWrites = false
+  const flakyBacking = new Map()
+  const flakyStorage = {
+    getItem: (k) => (flakyBacking.has(k) ? flakyBacking.get(k) : null),
+    setItem: (k, v) => {
+      if (blockWrites) throw new Error('QuotaExceededError')
+      flakyBacking.set(k, String(v))
+    },
+    removeItem: (k) => { flakyBacking.delete(k) },
+  }
+  const flakySession = freshSession({ storage: flakyStorage, locks: sharedLocks() })
+  await runDemandInterest({
+    session: flakySession, memberId: 'm-flaky', orgId: 'org-a', integrationKey: 'linear', surface: 'settings',
+    recordDemandClick: async () => ({ ok: false, status: 429 }),
+    loadDemandHistory: async () => historyOk(),
+  })
+  blockWrites = true
+  let flakyPosts = 1
+  await runDemandInterest({
+    session: flakySession, memberId: 'm-flaky', orgId: 'org-a', integrationKey: 'linear', surface: 'settings',
+    recordDemandClick: async () => { flakyPosts += 1; return { ok: false, status: 503 } },
+    loadDemandHistory: async () => historyOk(),
+  })
+  assert.equal(demandInterestState(flakySession, 'org-a', 'linear', 'm-flaky'), 'unconfirmed')
+  await runDemandInterest({
+    session: flakySession, memberId: 'm-flaky', orgId: 'org-a', integrationKey: 'linear', surface: 'settings',
+    recordDemandClick: async () => { flakyPosts += 1; return writeOk('linear') },
+    loadDemandHistory: async () => historyOk(),
+  })
+  assert.equal(flakyPosts, 2, 'unpersisted uncertain attempt must not downgrade to retryable for a third POST')
 })

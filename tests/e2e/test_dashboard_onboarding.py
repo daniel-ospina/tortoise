@@ -3201,6 +3201,8 @@ def test_demand_delayed_org_switch_wizard_and_settings(page: Page) -> None:
     expect(page.locator('.integration-tile[data-integration-key="slack"] .integration-badge')).to_have_text(
         "Interest recorded", timeout=10_000)
     assert any(d["org_id"] == "org-b" and d["body"]["integration_key"] == "slack" for d in cap["demand"]), cap["demand"]
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog")).to_have_count(0, timeout=5_000)
 
     # Switch back to org-a: org-a kept its delayed Slack write and never inherited org-b Linear.
     page.locator(".account-blob-btn").click()
@@ -3211,11 +3213,16 @@ def test_demand_delayed_org_switch_wizard_and_settings(page: Page) -> None:
         "Interest recorded", timeout=10_000)
 
     # Wizard mount (<h2> heading) reflects org-a state independently without re-POSTing.
+    before_wizard_demand = len(cap["demand"])
     _walk_to_connect(page)
     _advance_connect_to_data_sources(page)
     expect(page.locator("h2.integration-catalog-heading")).to_be_visible(timeout=5_000)
     expect(page.locator('.integration-tile[data-integration-key="slack"] .integration-badge')).to_have_text(
         "Interest recorded", timeout=10_000)
+    _open_coming_soon(page, key="slack")
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog")).to_have_count(0, timeout=5_000)
+    assert len(cap["demand"]) == before_wizard_demand == 2, cap["demand"]
 
 
 def test_demand_no_organization_sends_no_requests(page: Page) -> None:
@@ -3366,9 +3373,17 @@ def test_demand_catalog_structure_live_announcements_and_mobile_layout(page: Pag
           overflowing.push({ tag: el.tagName, cls: el.className, right: Math.round(r.right), vw, sw: el.scrollWidth, cw: el.clientWidth });
         }
       }
-      const tooSmall = [...document.querySelectorAll('.integration-catalog-search, .integration-catalog-filters button.ghost')]
-        .filter(el => el.getBoundingClientRect().height < 44).length;
-      return { missing: false, vw, overflowing: overflowing.slice(0, 8), tooSmall };
+      const chipTooSmall = [...document.querySelectorAll('.integration-catalog-filters button.ghost')]
+        .filter(el => {
+          const r = el.getBoundingClientRect();
+          return r.height < 44 || r.width < 44;
+        }).length;
+      const controlTooSmall = [...document.querySelectorAll('.integration-catalog-search, .integration-catalog-head > button, .memory-sources > button.ghost.small')]
+        .filter(el => {
+          const r = el.getBoundingClientRect();
+          return (r.width > 0 || r.height > 0) && r.height < 44;
+        }).length;
+      return { missing: false, vw, overflowing: overflowing.slice(0, 8), tooSmall: chipTooSmall + controlTooSmall };
     }""")
     assert not mobile_metrics["missing"] and not mobile_metrics["overflowing"], (
         f"catalog horizontal overflow at {width}px: {mobile_metrics}")

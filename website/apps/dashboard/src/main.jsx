@@ -14670,6 +14670,7 @@ function MemorySources(props) {
   // (fail-closed: absent means no request is sent).
   const demandOrg = typeof demandOrgId === 'string' ? demandOrgId.trim() : ''
   const demandOrgLabel = typeof demandOrgName === 'string' ? demandOrgName.trim() : ''
+  const demandMember = typeof demandMemberId === 'string' ? demandMemberId.trim() : ''
   const demandLoaded = !loading && !!state
   const [localDemandSession] = React.useState(createDemandSession)
   const demandSession = sharedDemandSession || localDemandSession
@@ -14727,7 +14728,12 @@ function MemorySources(props) {
       return
     }
     let nextMsg = ''
+    const nextPrevStates = { ...snap.states }
     for (const key of [...clickedKeysRef.current]) {
+      if (demandInterestPending(demandSession, snap.org, key, snap.memberId)) {
+        nextPrevStates[key] = prev.states[key]
+        continue
+      }
       const nowState = snap.states[key]
       const prevState = prev.states[key]
       if (nowState === prevState) continue
@@ -14739,11 +14745,13 @@ function MemorySources(props) {
         const tile = tileByKey(key)
         nextMsg = demandUnconfirmedCopy(tile ? tile.name : key, snap.orgName)
         clickedKeysRef.current.delete(key)
+      } else if (nowState === INTEREST_STATE.FORBIDDEN || nowState === INTEREST_STATE.SIGNED_OUT) {
+        clickedKeysRef.current.delete(key)
       }
     }
-    prevInterestRef.current = { org: snap.org, initialized: true, states: { ...snap.states } }
+    prevInterestRef.current = { org: snap.org, initialized: true, states: nextPrevStates }
     if (nextMsg) setInterestAnnouncement(nextMsg)
-  }, [demandOrg, demandOrgLabel, demandLoaded, demandVersion])
+  }, [demandOrg, demandOrgLabel, demandMember, demandLoaded, demandVersion])
   React.useEffect(() => {
     if (!dialogArmed || typeof document === 'undefined') return undefined
     const el = comingSoonDialogRef.current
@@ -14757,6 +14765,7 @@ function MemorySources(props) {
   const closeComingSoon = () => {
     if (comingSoonClosingRef.current) return
     comingSoonClosingRef.current = true
+    setInterestAnnouncement('')
     setComingSoonKey(null)
     setComingSoonOrg(null)
     // #8670: release the inert background BEFORE the restore lands.
@@ -14784,7 +14793,7 @@ function MemorySources(props) {
     void runDemandInterest({
       session: demandSession,
       orgId: demandOrg,
-      memberId: demandMemberId,
+      memberId: demandMember,
       integrationKey: key,
       surface,
       recordDemandClick: recordInterestRef.current,
@@ -14859,9 +14868,9 @@ function MemorySources(props) {
   // disagree.
   const interestStates = {}
   for (const tile of comingSoonTiles()) {
-    interestStates[tile.key] = demandInterestState(demandSession, demandOrg, tile.key, demandMemberId)
+    interestStates[tile.key] = demandInterestState(demandSession, demandOrg, tile.key, demandMember)
   }
-  latestInterestSnapshotRef.current = { org: demandOrg, orgName: demandOrgLabel, states: interestStates }
+  latestInterestSnapshotRef.current = { org: demandOrg, orgName: demandOrgLabel, memberId: demandMember, states: interestStates }
   const interestAccess = demandAccessCopy(demandSession, demandOrg, demandOrgName)
   const historyInfo = demandHistoryStatus(demandSession, demandOrg)
   const tileStatusInputs = { sessionsOn, issuesOn, docsOn, githubConnected, interestStates }
@@ -15541,7 +15550,7 @@ function MemorySources(props) {
             aria-modal="true"
             aria-labelledby="integration-modal-title"
             aria-describedby="integration-modal-body integration-access-status"
-            aria-busy={demandInterestPending(demandSession, demandOrg, comingSoonTile.key, demandMemberId)}
+            aria-busy={demandInterestPending(demandSession, demandOrg, comingSoonTile.key, demandMember)}
             ref={comingSoonDialogRef}
             tabIndex={-1}
             onKeyDown={(e) => {
