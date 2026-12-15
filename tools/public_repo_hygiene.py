@@ -412,6 +412,15 @@ def _node_property_only(raw: str) -> bool:
     return bool(stripped) and bool(_NODE_PROPERTY_LINE.match(stripped))
 
 
+def _yaml_indent(line: str) -> int:
+    """YAML block indentation in SPACES.
+
+    Python's `lstrip()` also strips Unicode whitespace (NBSP, U+3000) that YAML reads as
+    content, which corrupted the indent floor so a guard-key line was skipped (#15936
+    review)."""
+    return len(line) - len(line.lstrip(" "))
+
+
 #: A YAML block-scalar header: `|`/`>` with an optional chomping indicator (`+`/`-`) and an
 #: optional 1-9 indentation indicator, in either order (`|2`, `>2-`, `|-2`).
 _BLOCK_SCALAR_HEADER = re.compile(r"^[|>](?:[1-9][+-]?|[+-][1-9]?)?$")
@@ -1361,13 +1370,14 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
     flow_quote = ""
     flow_escaped = False
     block_indent: int | None = None
+    plain_indent: int | None = None
     for index, line in enumerate(lines):
         stripped = line.strip()
         if block_indent is not None:
             if not stripped or line.lstrip().startswith("#"):
                 masked.add(index)
                 continue
-            if len(line) - len(line.lstrip()) > block_indent:
+            if _yaml_indent(line) > block_indent:
                 masked.add(index)
                 continue
             block_indent = None
@@ -1403,6 +1413,14 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
             continue
         if not stripped or line.lstrip().startswith("#"):
             continue
+        if plain_indent is not None:
+            # A PLAIN multi-line scalar's continuation is text too: a `&a public` line
+            # indented under `notes: some text` is prose, not an anchor definition
+            # (#15936 review).
+            if _yaml_indent(line) > plain_indent:
+                masked.add(index)
+                continue
+            plain_indent = None
         split = _split_mapping_line(line)
         if split is not None:
             candidate = split[1]
@@ -1412,11 +1430,13 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
             item = re.match(r"^[-?](?:\s+(.*))?$", stripped)
             candidate = (item.group(1) or "") if item else stripped
         if _block_scalar_header(candidate):
-            block_indent = len(line) - len(line.lstrip())
+            block_indent = _yaml_indent(line)
             continue
         value = re.sub(r"^(?:[!&]\S*\s+)*", "", candidate.strip())
         if not value:
             continue
+        if split is not None and value[0] not in "{#[\"'|>":
+            plain_indent = _yaml_indent(line)
         if value[0] in "{[":
             delta, flow_quote, flow_escaped = _flow_depth(value)
             if delta > 0:
@@ -1490,10 +1510,10 @@ def _anchor_node(
         if not look.strip() or look.lstrip().startswith("#"):
             nested.append(look)
             continue
-        look_indent = len(look) - len(look.lstrip())
+        look_indent = _yaml_indent(look)
         # An INDENTLESS block sequence (`base: &b` then `- confidential: true` at the key's
         # own column) is this anchor's node, not the next key.
-        same_indent_ok = own_line or bool(re.match(r"-(?:\s|$)", look.lstrip()))
+        same_indent_ok = own_line or bool(re.match(r"-(?:\s|$)", look[look_indent:]))
         if look_indent < line_indent or (look_indent == line_indent and not same_indent_ok):
             break
         nested.append(look)
@@ -1544,7 +1564,7 @@ def _anchor_definition(
         stripped = line.strip()
         if not stripped:
             continue
-        line_indent = len(line) - len(line.lstrip())
+        line_indent = _yaml_indent(line)
         if skip_indent is not None:
             if stripped.startswith("#") or line_indent > skip_indent:
                 continue
@@ -1814,8 +1834,8 @@ def _merge_block_groups(lines: Sequence[str]) -> list[list[str]] | None:
     ]
     if not content:
         return None
-    floor = min(len(ln) - len(ln.lstrip()) for ln in content)
-    first = next(ln for ln in content if len(ln) - len(ln.lstrip()) == floor)
+    floor = min(_yaml_indent(ln) for ln in content)
+    first = next(ln for ln in content if _yaml_indent(ln) == floor)
     if not re.match(r"^-(?:\s|$)", first[floor:]):
         return None
     groups: list[list[str]] = []
@@ -1827,7 +1847,7 @@ def _merge_block_groups(lines: Sequence[str]) -> list[list[str]] | None:
         is_item = bool(
             ln.strip()
             and not ln.lstrip().startswith("#")
-            and len(ln) - len(ln.lstrip()) == floor
+            and _yaml_indent(ln) == floor
             and re.match(r"^-(?:\s|$)", ln[floor:])
         )
         if is_item or not groups:
@@ -2016,12 +2036,12 @@ def _apply_merge_groups(
 
 def _indented_block(lines: Sequence[str], index: int) -> list[str]:
     """The indented block written below `index` (a value on following lines)."""
-    base_indent = len(lines[index]) - len(lines[index].lstrip())
+    base_indent = _yaml_indent(lines[index])
     block: list[str] = []
     for look in lines[index + 1 :]:
         if not look.strip() or look.lstrip().startswith("#"):
             continue
-        if len(look) - len(look.lstrip()) <= base_indent:
+        if _yaml_indent(look) <= base_indent:
             break
         block.append(look)
     return block
@@ -2114,7 +2134,10 @@ def frontmatter(
         if _DOC_MARKER.match(lines[probe]):
             end = probe
             break
-    block = list(lines[start + 1 : end])
+    # A leading U+FEFF on a block line is an encoding artifact of the reader, not part of
+    # the key: strip it so `\ufeffconfidential: true` is read as the declaration it is
+    # (#15936 review).
+    block = [raw.lstrip("\ufeff") for raw in lines[start + 1 : end]]
     # ⛔ A block indented AS A WHOLE (`---\n  audience: private\n---`) is valid YAML — yaml
     # reads it as the same top-level mapping — but every line was skipped as "indented", so
     # the declaration vanished and the document published (#15929 review). The COMMON indent
@@ -2129,15 +2152,17 @@ def frontmatter(
     # whole block stayed indented under a fence rest that is not a mapping line (#15936
     # review). Normalise the content FIRST, then prepend the fence rest.
     indents = [
-        len(raw) - len(raw.lstrip())
+        _yaml_indent(raw)
         for raw in block
         if raw.strip() and not raw.lstrip().startswith("#") and not _node_property_only(raw)
     ]
-    if indents and min(indents) > 0:
-        floor = min(indents)
+    # ⛔ The floor is the FIRST content line's indent — YAML fixes the root mapping's
+    # indentation there, and a later column-0 continuation (`}` closing an indented flow
+    # collection) must not pull it to 0 and make the whole block unreadable (#15936 review).
+    if indents and indents[0] > 0:
+        floor = indents[0]
         block = [
-            raw[floor:] if raw.strip() and (len(raw) - len(raw.lstrip())) >= floor else raw
-            for raw in block
+            raw[floor:] if raw.strip() and _yaml_indent(raw) >= floor else raw for raw in block
         ]
     if fence_rest and not fence_rest.startswith("#"):
         block = [fence_rest, *block]
@@ -2223,9 +2248,13 @@ def frontmatter(
         # so it is stripped BEFORE the separator is located — partitioning first split the
         # key inside the tag URI and published (#15936 review). The tag itself is still
         # inspected for the YAML merge tag below.
-        key, sep, value = _NODE_PREFIX.sub("", line).partition(":")
-        if not sep:
+        split = _split_mapping_line(_NODE_PREFIX.sub("", line))
+        if split is None:
+            # A colon NOT followed by whitespace is plain-scalar text (`a:"b: c`), not a
+            # mapping separator — partitioning at it put the parser into a quoted-value
+            # state and masked every later key (#15936 review).
             continue
+        key, value = split
         key_token = key.strip()
         # An ALIAS used as the KEY (`x: &a confidential` then `*a: true`) names whatever
         # its anchor holds. Resolve a scalar anchor; an unresolvable/non-scalar alias key is

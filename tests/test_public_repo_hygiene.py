@@ -1072,6 +1072,38 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/anchor-on-key.md",
             "---\n&k confidential: false\n*k: true\n---\n",
         ),
+        # A colon without whitespace is plain-scalar text, not a mapping separator — the
+        # quoted-value continuation state must not swallow the keys below it (#15936
+        # review).
+        _write(
+            repo,
+            "docs/notes/plain-colon-quote-key.md",
+            '---\na:"b: c\nconfidential: true\n---\n',
+        ),
+        # A plain multi-line scalar is text: a fake anchor inside it shadows nothing.
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-plain-scalar.md",
+            "---\nx: &a confidential\nnotes: some text\n  &a public\n*a: true\n---\n",
+        ),
+        # A leading BOM on the block body, a Unicode-whitespace "indent", and an indented
+        # root flow collection at column 0 all still say the same declaration (#15936
+        # review).
+        _write(
+            repo,
+            "docs/notes/bom-in-block-body.md",
+            "---\n\ufeffconfidential: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/nbsp-fake-indent.md",
+            "---\nb: &b\n  confidential: true\n\xa0l: true\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/indented-root-flow-col0.md",
+            "---\n {confidential: true\n}\n---\n",
+        ),
         _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
         _write(
             repo,
