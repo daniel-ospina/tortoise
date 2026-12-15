@@ -476,7 +476,9 @@ def test_e0_cases_and_l2_routing_scripted_and_fail_closed_pi_gate():
     # Fail-closed `--transport pi`: stripped PATH (no `pi` binary) MUST exit non-zero with complete=False
     pi_fail = subprocess.run(
         [sys.executable, str(EVAL_DIR / "l2_routing.py"), "--transport", "pi", "--json"],
-        env={"PATH": "", "PYTHONPATH": str(REPO_ROOT)},
+        # Actions Python needs its shared library even when pi is absent.
+        env={"PATH": "", "PYTHONPATH": str(REPO_ROOT),
+             **{k: os.environ[k] for k in ("LD_LIBRARY_PATH",) if k in os.environ}},
         capture_output=True, text=True, timeout=30,
     )
     assert pi_fail.returncode != 0

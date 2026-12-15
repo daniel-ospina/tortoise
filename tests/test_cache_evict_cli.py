@@ -65,6 +65,8 @@ class _Graph:
 
     def _answer(self, statement, params=None):
         low = statement.lower()
+        if "collect(n) as pins" in low:
+            return _Result([[[]]])  # one aggregate row, no declared pins
         if "detach delete" in low:
             if self.fail_delete:
                 raise RuntimeError("RUNTIME reset on the delete")

@@ -25888,6 +25888,19 @@ class FalkorProjection(
                     journal_first_materialized, journal_seq, label, rid):
                 return 0
             prop = _ENTITY_ID_PROP[label]
+            # The trust door records a resolved ID. Never reinterpret it as
+            # another Source's URL. During rebuild this patch can precede the
+            # pass that mints extractedFrom stubs. Live edits supply no seed
+            # so an intervening eviction cannot recreate a partial node.
+            seed = ev.get("source_trust") if label == "Source" and op == "revise" else None
+            match_props = (prop,) if seed is not None else (prop, *secondary_entity_id_props(label))
+            if seed:
+                from tortoise.source_identity import _trust_source_stub
+
+                self.g.query(
+                    "MERGE (s:Source {id:$id}) ON CREATE SET s += $stub",
+                    params={"id": rid, "stub": _trust_source_stub(seed)},
+                )
             # #10389 review P2 — the #3860 ONE-TABLE rule, applied to the
             # server-managed sets. ONE table names them per label and BOTH arms
             # consume it: this replay fold and the live tenant route
@@ -25963,7 +25976,9 @@ class FalkorProjection(
                 else (state.get(_lk_snake) if (_lk_snake and _lk_snake in state) else None)
             )
             _existing_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
-            if isinstance(_rk, str) and not (isinstance(_existing_kcid, str) and _existing_kcid.strip()):
+            # A credibility edit is not an assignment of a new Concept.
+            if (seed is None and isinstance(_rk, str)
+                    and not (isinstance(_existing_kcid, str) and _existing_kcid.strip())):
                 _rk_cid = self._resolve_live_kind_concept_id(
                     _rk, entity_label=label, fallback_to_other=False,
                 )
@@ -26002,7 +26017,7 @@ class FalkorProjection(
                 # report a false fold-miss for a record that DID match —
                 # and #3998's filter arm is reachable by exactly that shape.
                 matched = 0
-                for match_prop in (prop, *secondary_entity_id_props(label)):
+                for match_prop in match_props:
                     r = self.g.query(
                         f"MATCH (n:{label} {{{match_prop}:$id}}) "
                         "RETURN count(n)",
@@ -26021,7 +26036,7 @@ class FalkorProjection(
             # SAME loop — the two fixes are orthogonal, not alternatives.
             matched = 0
             matched_prop = prop
-            for match_prop in (prop, *secondary_entity_id_props(label)):
+            for match_prop in match_props:
                 r = self.g.query(
                     f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $s "
                     "RETURN count(n)",

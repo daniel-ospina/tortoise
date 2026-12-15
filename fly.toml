@@ -649,34 +649,22 @@ kill_timeout = 30
   #    sweep and eviction trust a name"). That blocker is OPEN as of this
   #    commit; it was recorded beside #15914 in #13989 comment `7638562439`
   #    and is listed here because this comment is what an operator reads.
-  #  * the fault-in has no consumer on the KEYWORD LEG unless
-  #    `TORTOISE_RECORD_TEXT_LEG` is armed (`record_lexical.ARMING_ENV`,
-  #    `.env.example` DEFAULT OFF, and NOT set here). The traversal door and the
-  #    dense vector leg fault in without it; the keyword leg cannot, so the
-  #    keyword arm of a query never returns an evicted node and emits no
-  #    `residency: faulted-in` marker for it (#15546 owns that root). ⚠️ Do NOT
-  #    read that as "a text search misses it": any non-blank query is FUSED
-  #    (`search_engine.classify_query` — `fts + vector + structural`), the
-  #    fault-in runs over the fused result set, so the dense leg still recovers
-  #    the node for a plain text search — subject to the lever named below.
-  #    Order that flag with the resident-window arming.
+  #  * #15546: Keep both text indexes during rollout. With a record DSN and
+  #    tenant, the keyword leg asks Postgres first on a partial graph or
+  #    absent declaration. A complete graph answers locally. Empty or failed
+  #    record searches fall through to graph FTS, which can only find resident
+  #    points. The SDK fetches missing content without restoring graph nodes.
+  #    To roll back, disable the record text reader and keep the graph pin.
+  #    Evicted points then lose keyword coverage until the reader returns.
   #
-  # ⛔ WHAT ARMING `TORTOISE_RESIDENCY` COSTS, because the off flag is what buys
-  # it back. It is NOT free on reads that ask for no read-status: the
-  # read-status guard (`if read_status_out is not None and _residency_enabled()`,
-  # `sdk.py:52362-52364`) covers only the SEARCH door, while two other doors pay
-  # a declaration read with no read-status request at all — `_fault_in_seed`
-  # (gated on `residency_enabled()` alone, `sdk.py:1695`) and a point-by-id miss
-  # in `record_serve.point_residency` (gated on `residency_armed()` alone,
-  # `record_serve.py:1634`). On the reads that do consult it, the path reads the
-  # `:Meta` residency declaration once (`residency.read_declaration`: a keyed
-  # `MATCH` bounded at 500 ms — `read_declaration`'s default, `residency.py:295`,
-  # and what the search door passes as `VECTOR_LEG_BUDGET_MS`, which is 500,
-  # `search_engine.py:2580`; ⚠️ on an elevated-timeout read the door passes
-  # `int(_elevated_timeout_ms or VECTOR_LEG_BUDGET_MS)` instead, so that private
-  # benchmark-only path is bounded higher). Those are ONE extra graph statement
-  # each, not the two an earlier revision of this comment estimated: the second
-  # trip belongs to the text leg, which is not armed here.
+  # Read cost: the text router reads the graph's residency declaration
+  # independently of the read-status check. A search requesting status can
+  # therefore pay two :Meta lookups. The record gets two thirds of the text
+  # deadline before graph fallback. A late query may still finish in the
+  # background. Point keyword candidates carry display and lifecycle fields
+  # so evicted matches need no second connection. Other hits may still need
+  # a separate record read. Traversal seeds
+  # and point-by-id misses also check residency independently of read status.
   #
   # ⛔ AND WHAT A *SUCCESSFUL* SWEEP LEAVES BEHIND, because it outlives the pass:
   # `_declare_partial_residency` writes `coverage=partial, hot_keys=None`, so
@@ -693,39 +681,21 @@ kill_timeout = 30
   # (`hosted_api.py:18226`) and NESTED under `detail` on the point-by-id 404
   # (`:16703`/`:16711`), whenever a verdict was reached.
   #
-  # ⛔ THE DOOR THAT ROUTES A SET-READ TO THE RECORD IS THE TEXT LEG, not armed
-  # here: `record_lexical.set_read_route` is reached only under
-  # `record_lexical.armed()` (`TORTOISE_RECORD_TEXT_LEG`, above). So on THIS
-  # deployment a swept graph's zero-hit set-reads are MARKED `not-hot` rather
-  # than faulted in. Two doors fault in regardless of the TEXT LEG and are
-  # unaffected by its absence: the traversal seed (`_fault_in_seed`, which does
-  # read this declaration) and the dense leg (`_fault_in_missing`, which does not
-  # — it keys on ids the graph could not describe). ⚠️ The dense door's recovery
-  # is conditional on a lever THIS FILE CANNOT SEE: the repair only works on a
-  # candidate generator that READS THE RECORD, i.e. while
-  # `TORTOISE_RECORD_VECTOR_LEG` is armed (`record_vector.ARMING_ENV`, DEFAULT ON
-  # since #13610, a `fly-only:#7879` operator lever). Roll that lever back to `0`
-  # and the dense door reads the graph's own index, which cannot mint an id for a
-  # node it no longer holds — so a swept node is unrecoverable there too and only
-  # the traversal seed reaches it (`docs/architecture/SEARCH-ARCHITECTURE.md`,
-  # §9 "Measurement plan": "The repair is sound only for a candidate generator
-  # that reads the record").
-  #
   # Rolling back these flags or running rebuild_all leaves a partial residency
   # declaration in place. After a full refill, stop all writers and evictors
   # and follow docs/infra-runbook.md#9a-verify-node-residency-after-a-full-refill
   # (#16070). The offline record-reconcile check can mark verified node coverage
   # complete. It does not refill the graph. Never run record-restore on production.
   #
-  # All five are non-secret versioned config declared `fly-toml-env` in
-  # `.github/scripts/fly-managed-secrets.txt` so (a) a Fly secret of any of
-  # these names fails the drift gate as a shadow, and (b) `check-fly-machine-env.py`
-  # asserts the running machine carries these exact values.
+  # These non-secret settings are declared as fly-toml-env so deployment
+  # checks reject shadowing secrets and verify running machine values.
   TORTOISE_USAGE_SIGNAL = "1"
   TORTOISE_USAGE_SIGNAL_PATH = "/data/usage/usage-signal.jsonl"
   TORTOISE_USAGE_SIGNAL_MAX_BYTES = "67108864"
   TORTOISE_PROJECTION_EVICTION_ARMED = "1"
   TORTOISE_RESIDENCY = "1"
+  TORTOISE_RECORD_TEXT_LEG = "1"
+  TORTOISE_GRAPH_FULLTEXT_INDEX = "1"
   # ── #13094 / #15857 — `:GraphEvent` cutover to Postgres `public.graph_event` ─
   # All production graphs with `:GraphEvent` rows were backfilled and verified
   # 100% covered in `public.graph_event` (`org_3326a01ea34ae595d84de5d8f9`

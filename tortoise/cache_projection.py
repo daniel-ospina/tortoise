@@ -2895,6 +2895,13 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
         }
         out.update({k: v for k, v in dict(tail).items()
                     if k not in tail_denied})
+        if table == "point":
+            # Invalidation patches carry snake case, but the graph reads
+            # camel case. A present null also supersedes the old marker.
+            for name in ("validFromPrecision", "validToPrecision"):
+                alias = _rp.snake(name)
+                if alias in out:
+                    out[name] = out.pop(alias)
         # ⛔ THE TAIL'S DECLINED NAMES ARE POPPED **BEFORE** THE COLUMN LOOP.
         # Popping them AFTER it removed the coordinate the COLUMN had just
         # legitimately written (#10962 review, P2): a post-#10000 row whose
@@ -2962,7 +2969,12 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
             continue
         if column in projected:
             if value is not None:
-                out[canonical_property(table, column)] = _scalar(value)
+                prop = canonical_property(table, column)
+                if table == "point" and column in _rp._POINT_BOUNDS:
+                    value = _rp._point_bound(value, tail.get(prop))
+                elif table == "point" and column in _rp._POINT_ADDRESSES:
+                    value = _rp._point_address(value)
+                out[prop] = _scalar(value)
             continue
         if column in placed:
             # A placed column the schema does NOT authorise: DERIVED/VOLATILE.
