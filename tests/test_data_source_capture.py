@@ -43,6 +43,8 @@ import ast
 import asyncio
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -1365,8 +1367,8 @@ def test_isolated_store_reader_measures_marker_expiry_restart_and_distinct_inten
       * past the 300 s marker window the same identity records again (the
         process-local marker's documented limit);
       * a distinct intentional request (new identity) records a separate row;
-      * a process restart (marker set reset, store retained) loses the marker
-        too, so the same identity records again
+      * a REAL child-process restart against the same store loses the
+        process-local marker too, so the same identity records again
     All measured by the real GET reader over a synthetic local JSONL store.
     """
     monkeypatch.setattr(hosted_api, "_ANALYTICS_FALLBACK_PATH",
@@ -1403,13 +1405,42 @@ def test_isolated_store_reader_measures_marker_expiry_restart_and_distinct_inten
             assert distinct.status_code == 200, distinct.text
             assert distinct.json()["click_count"] == 3
 
-            # Process restart: markers are gone, the store is retained.
-            demand.DEMAND_MARKERS.reset()
-            restarted = _post(c, headers={"X-Idempotency-Key": "isolated-click-2"})
-            assert restarted.status_code == 200, restarted.text
-            assert restarted.json()["replayed"] is False
-            assert restarted.json()["click_count"] == 4
+            # Real process restart: a child Python process with a fresh
+            # process-local marker set and the SAME isolated store posts the
+            # same identity, so the marker loss records a fourth row.
+            store = tmp_path / "analytics_fallback.jsonl"
+            out_path = tmp_path / "restart-result.json"
+            script = (
+                "import json, sys\n"
+                "from fastapi.testclient import TestClient\n"
+                "from tortoise import hosted_api\n"
+                "from tortoise.hosted_api import app\n"
+                "hosted_api._ANALYTICS_FALLBACK_PATH = sys.argv[1]\n"
+                "team = {'org_id': 'test-team-3514', 'tier': 'free', 'key_id': 'k1'}\n"
+                "app.dependency_overrides[hosted_api.get_current_org_session_ungated] = lambda: team\n"
+                "with TestClient(app) as c:\n"
+                "    post = c.post('/v1/data-sources/demand',\n"
+                "        json={'integration_key': 'slack', 'action': 'click', 'surface': 'grid'},\n"
+                "        headers={'X-Idempotency-Key': 'isolated-click-2'})\n"
+                "    read = c.get('/v1/data-sources/demand')\n"
+                "    json.dump({'post': post.json(), 'read': read.json()}, open(sys.argv[2], 'w'))\n"
+            )
+            child_env = os.environ.copy()
+            child_env.pop("TORTOISE_API_KEY", None)
+            child_env["TORTOISE_SECRET_PEPPER"] = "test-static-pepper"
+            subprocess.run(
+                [sys.executable, "-c", script, str(store), str(out_path)],
+                cwd=str(Path(__file__).resolve().parents[1]),
+                env=child_env, check=True, capture_output=True, text=True,
+                timeout=60,
+            )
+            child = json.loads(out_path.read_text())
+            assert child["post"]["replayed"] is False, child["post"]
+            assert child["post"]["click_count"] == 4, child["post"]
+            assert {row["integration_key"]: row["click_count"]
+                    for row in child["read"]["demand"]} == {KEY_A: 4}
 
+            # The parent process's reader over the same isolated store agrees.
             rows = c.get("/v1/data-sources/demand").json()["demand"]
             assert {row["integration_key"]: row["click_count"] for row in rows} == {KEY_A: 4}
             assert rows[0]["org_count"] == 1
