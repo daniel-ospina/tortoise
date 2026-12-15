@@ -830,4 +830,41 @@ test('#15900: absent write seam, unconfirmed 2xx, null-count replay, rejecting l
     loadDemandHistory: async () => historyOk(),
   })
   assert.equal(flakyPosts, 2, 'unpersisted uncertain attempt must not downgrade to retryable for a third POST')
+
+  // Cross-tab pending -> retryable resolution: Tab B caches idle `pending` while
+  // Tab A's POST is in flight; when Tab A writes `retryable` (429), Tab B adopts
+  // `retryable` and retries POST with the same idempotencyKey.
+  const crossRetryStore = memoryStorage()
+  const crossRetryLocks = sharedLocks()
+  const tabOne = freshSession({ storage: crossRetryStore, locks: crossRetryLocks })
+  const tabTwo = freshSession({ storage: crossRetryStore, locks: crossRetryLocks })
+  const tabPosts = []
+  let holdTabOne
+  const tabOneRun = runDemandInterest({
+    session: tabOne, memberId: 'm-cross-429', orgId: 'org-a', integrationKey: 'asana', surface: 'settings',
+    recordDemandClick: (args) => {
+      tabPosts.push(args.idempotencyKey)
+      return new Promise((resolve) => { holdTabOne = resolve })
+    },
+    loadDemandHistory: async () => historyOk(),
+  })
+  for (let i = 0; i < 4; i += 1) await Promise.resolve()
+  // Tab B caches `pending` (`!inflight`) from storage via state read.
+  assert.equal(demandInterestState(tabTwo, 'org-a', 'asana', 'm-cross-429'), 'unconfirmed')
+  holdTabOne({ ok: false, status: 429, reason: 'rate limited' })
+  await tabOneRun
+  // Tab B's next click adopts `retryable` from storage and retries POST instead of reconciling read-only.
+  const tabTwoRetry = await runDemandInterest({
+    session: tabTwo, memberId: 'm-cross-429', orgId: 'org-a', integrationKey: 'asana', surface: 'settings',
+    recordDemandClick: async (args) => {
+      tabPosts.push(args.idempotencyKey)
+      return writeOk(args.integrationKey)
+    },
+    loadDemandHistory: async () => historyOk(),
+  })
+  assert.equal(tabTwoRetry.sent, true)
+  assert.equal(tabTwoRetry.confirmed, true)
+  assert.equal(tabPosts.length, 2)
+  assert.equal(tabPosts[1], tabPosts[0])
+  assert.equal(demandInterestState(tabTwo, 'org-a', 'asana', 'm-cross-429'), 'recorded')
 })

@@ -6,7 +6,10 @@ import assert from 'node:assert/strict'
 import React from 'react'
 import { render, cleanup, act, createEvent, fireEvent } from '@testing-library/react'
 import { MemorySources } from './main.jsx'
-import { DEMAND_ATTEMPT_STORAGE_PREFIX, DEMAND_HISTORY_PARTIAL_COPY, createDemandSession, refreshDemandHistory } from './demandCapture.js'
+import {
+  DEMAND_ATTEMPT_STORAGE_PREFIX, DEMAND_HISTORY_PARTIAL_COPY,
+  createDemandSession, refreshDemandHistory, runDemandInterest,
+} from './demandCapture.js'
 import { DATA_SOURCES_ORDER } from './integrationsGrid.js'
 
 // Deterministic animation frame: no fixed sleeps for focus restoration.
@@ -807,4 +810,43 @@ test('semantics, live announcements, POST 401/403/429 notifications, partial not
   await settle()
   assert.equal(crossReads, 2)
   assert.equal(badge(crossView.container, 'slack'), 'Interest recorded')
+
+  // Switching demandMemberId within the same Organization clears announcements and resets baseline.
+  const memberStorage = memoryStorage()
+  const memberSession = newSession({ storage: memberStorage, locks: sharedLocks() })
+  await runDemandInterest({
+    session: memberSession,
+    orgId: ORG_A,
+    memberId: 'member-2',
+    integrationKey: 'linear',
+    surface: 'settings',
+    recordDemandClick: async () => ({ ok: false, status: 503, reason: 'down' }),
+    loadDemandHistory: async ({ orgId }) => history({ org: orgId }),
+  })
+  const m1Gate = deferred()
+  const memberView = render(<MemorySources {...props({
+    demandSession: memberSession,
+    demandMemberId: 'member-1',
+    recordDemandClick: () => m1Gate.promise,
+    loadDemandHistory: async ({ orgId }) => history({ org: orgId }),
+  })} />)
+  await settle()
+  fireEvent.click(tile(memberView.container, 'linear'))
+  await settle()
+  fireEvent.click(dialog(memberView.container).querySelector('button'))
+  await flushFrame()
+  memberView.rerender(<MemorySources {...props({
+    demandSession: memberSession,
+    demandMemberId: 'member-2',
+    recordDemandClick: async () => ({ ok: false, status: 503, reason: 'down' }),
+    loadDemandHistory: async ({ orgId }) => history({ org: orgId }),
+  })} />)
+  await settle()
+  await act(async () => { m1Gate.resolve({ ok: false, status: 503, reason: 'down' }) })
+  await settle()
+  assert.equal(
+    memberView.container.querySelector('.memory-sources > p.sr-only[role="status"]').textContent,
+    '',
+    'switching demandMemberId must drop prior member tracking and never announce stored member-2 state',
+  )
 })

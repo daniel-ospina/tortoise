@@ -385,10 +385,11 @@ function ensureAttemptLoaded(session, bucket, identity, integrationKey) {
       if (stored) {
         const storedRank = attemptRank(stored.state)
         const existingRank = attemptRank(existing.state)
-        // Cross-tab updates may advance state (or adopt a sibling attempt when
-        // still unstarted/retryable), but stale storage must never downgrade
-        // an in-memory uncertain/settled attempt back to retryable if setItem failed.
-        if (storedRank > existingRank || (stored.id !== existing.id && existing.state === 'retryable')) {
+        // Cross-tab updates may advance state, resolve a sibling's idle `pending`
+        // claim to `retryable` after a 429/401/403 refusal, or adopt a sibling
+        // attempt while still `retryable`, without ever downgrading `uncertain`/`settled`.
+        const resolvedPending = existing.state === 'pending' && stored.state === 'retryable'
+        if (storedRank > existingRank || resolvedPending || (stored.id !== existing.id && existing.state === 'retryable')) {
           existing.id = stored.id
           existing.state = stored.state
           existing.persisted = true

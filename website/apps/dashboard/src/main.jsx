@@ -14681,7 +14681,7 @@ function MemorySources(props) {
   const recordInterestRef = React.useRef(recordDemandClick)
   recordInterestRef.current = recordDemandClick
   const clickedKeysRef = React.useRef(new Set())
-  const prevInterestRef = React.useRef({ org: demandOrg, initialized: false, states: {} })
+  const prevInterestRef = React.useRef({ org: demandOrg, memberId: demandMember, initialized: false, states: {} })
   const latestInterestSnapshotRef = React.useRef(null)
   const [interestAnnouncement, setInterestAnnouncement] = React.useState('')
 
@@ -14721,9 +14721,9 @@ function MemorySources(props) {
     const snap = latestInterestSnapshotRef.current
     if (!snap) return
     const prev = prevInterestRef.current
-    if (!prev.initialized || prev.org !== snap.org) {
+    if (!prev.initialized || prev.org !== snap.org || prev.memberId !== snap.memberId) {
       clickedKeysRef.current.clear()
-      prevInterestRef.current = { org: snap.org, initialized: true, states: { ...snap.states } }
+      prevInterestRef.current = { org: snap.org, memberId: snap.memberId, initialized: true, states: { ...snap.states } }
       setInterestAnnouncement('')
       return
     }
@@ -14749,7 +14749,7 @@ function MemorySources(props) {
         clickedKeysRef.current.delete(key)
       }
     }
-    prevInterestRef.current = { org: snap.org, initialized: true, states: nextPrevStates }
+    prevInterestRef.current = { org: snap.org, memberId: snap.memberId, initialized: true, states: nextPrevStates }
     if (nextMsg) setInterestAnnouncement(nextMsg)
   }, [demandOrg, demandOrgLabel, demandMember, demandLoaded, demandVersion])
   React.useEffect(() => {
