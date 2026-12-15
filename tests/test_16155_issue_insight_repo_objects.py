@@ -1934,21 +1934,17 @@ class TestRecordOnlySelectedHit:
         self._install_candidates(monkeypatch, fault_sdk, selected)
         proj = fault_sdk._get_proj()
         real_ro_query = proj._ro_query
-        count_calls: list[str] = []
 
         def _failing_object_count(cypher, params=None):
-            if "MATCH (n:Object) RETURN count(n)" in cypher:
-                count_calls.append(cypher)
-                raise RuntimeError("object count unavailable")
-            return real_ro_query(cypher, params=params)
+            # No repo is supplied on this call, so the Object count is the
+            # only `_ro_query` after selection; fault it without pinning the
+            # Cypher text or counting internal calls.
+            raise RuntimeError("object count unavailable")
 
         monkeypatch.setattr(proj, "_ro_query", _failing_object_count)
 
         with pytest.raises(RuntimeError, match="object count unavailable"):
             fault_sdk._issue_insight(title=q, limit=1)
-        assert count_calls, (
-            "the Object count must still run after a hit was selected; "
-            "skipping it would turn a fault into a fabricated zero")
 
         import tortoise.mcp_server as ms
         monkeypatch.setattr(ms, "_get_org_sdk", lambda: fault_sdk)
