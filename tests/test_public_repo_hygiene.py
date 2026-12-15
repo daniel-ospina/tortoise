@@ -1544,6 +1544,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/plain-scalar-gt-bang-dense.md",
             "---\n{" + "x>!" * 2000 + ", confidential: true}\n---\n",
         ),
+        # Repeated node-property tokens must not turn the scan quadratic or hide the key.
+        _write(
+            repo,
+            "docs/notes/flow-node-property-dense.md",
+            "---\n{" + "!x " * 2000 + "confidential: true}\n---\n",
+        ),
     ]
     allowed = [
         _write(
@@ -1593,6 +1599,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/flow-plain-bang-public.md",
             '---\n{note: a!b, "title": hello}\n---\n',
+        ),
+        # Repeated merges against one anchor are indexed once per block, not rescanned.
+        _write(
+            repo,
+            "docs/notes/merge-repeated-anchor-public.md",
+            "---\na: &a\n  tags: [docs]\n" + "<<: *a\n" * 1000 + "---\n",
         ),
         # A `!`/`&` inside a quoted scalar is text, not a node property.
         _write(
