@@ -2448,7 +2448,10 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
     import ast as _ast
     import pathlib as _pl
 
+    from tests import _hosted_search_read as _hosted_reads
+
     root = _pl.Path(__file__).resolve().parent.parent
+    hosted_api_path = (root / "tortoise" / "hosted_api.py").resolve()
 
     #: Sites that INTENTIONALLY run the lever. Everything else must opt out.
     runs_the_lever = {
@@ -2480,6 +2483,11 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
     def _sites(path: _pl.Path) -> list[tuple[str, bool]]:
         """(enclosing function, opted-out?) for every mention of the read."""
         tree = _ast.parse(path.read_text())
+        hosted_route_read = None
+        if path.resolve() == hosted_api_path:
+            # Count the `/v1/search` route's reads (including nested local
+            # helpers) before granting it; missing/extra reads refuse here.
+            hosted_route_read = _hosted_reads.single_search_route_read(tree)
         # ⛔ THE DEEPEST enclosing function, not the first one the walk reaches.
         # ``window_quality_m2.query`` is NESTED inside ``run``, and the walk
         # reaches the outer def first — so every nested site reported its OUTER
@@ -2538,6 +2546,13 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
                     owner = parent.name
                     break
                 parent = parents.get(id(parent))
+            if hosted_route_read is not None:
+                # Only the route's counted single read is the user-search
+                # grant; a bare function name on another endpoint is not.
+                if call is hosted_route_read:
+                    owner = "search"
+                elif owner == "search":
+                    owner = "search (outside the /v1/search route)"
             out.append((owner, opted_out))
         return out
 
