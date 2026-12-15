@@ -1606,6 +1606,17 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/merge-repeated-anchor-public.md",
             "---\na: &a\n  tags: [docs]\n" + "<<: *a\n" * 1000 + "---\n",
         ),
+        # Many DISTINCT anchors each merged: the anchor index is built in one pass per
+        # block, so this is linear in the block, not O(distinct anchors x lines) (#16309
+        # review). No anchor carries a guard key, so the document still publishes.
+        _write(
+            repo,
+            "docs/notes/merge-many-distinct-anchors-public.md",
+            "---\n"
+            + "".join(f"a{i}: &a{i}\n  tags: [docs]\n" for i in range(200))
+            + "".join(f"<<: *a{i}\n" for i in range(200))
+            + "---\n",
+        ),
         # A `!`/`&` inside a quoted scalar is text, not a node property.
         _write(
             repo,

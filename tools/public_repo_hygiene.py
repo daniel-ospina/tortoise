@@ -641,6 +641,7 @@ _NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
 #: plain scalar (`{a"#b, ...}`) is NOT a comment boundary; a `:` is a boundary only when
 #: it is a real mapping separator (`{"a":# }`), not inside a plain scalar (`{a:#x}`).
 _FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?")
+_FLOW_ENTRY_END = re.compile(r"[,}\]]")
 _FLOW_TAG_WORD = re.compile(r"![^\s]*")
 _FLOW_ANCHOR_WORD = re.compile(r"[&*][^\s,\[\]{}:]+")
 _FLOW_ANCHOR_NAME = re.compile(r"&([^\s,\[\]{}:]+)\s*")
@@ -766,9 +767,7 @@ def _quote_closes_token(seq: Sequence[str], end: int) -> bool:
     return False
 
 
-def _flow_scalar_start_seq(
-    seq: Sequence[str] | _FlowChars, end: int | None = None
-) -> bool:
+def _flow_scalar_start_seq(seq: Sequence[str] | _FlowChars, end: int | None = None) -> bool:
     """Does `seq[:end]` end where a flow SCALAR (a quoted span) can START?
 
     After an opening delimiter, a comma, or a REAL mapping-separator colon. A colon is a
@@ -810,9 +809,7 @@ def _flow_scalar_start_seq(
                 delim_idx = bisect_left(seq.delims, token_start + 1)
                 delimited = not (delim_idx < len(seq.delims) and seq.delims[delim_idx] < cursor)
             else:
-                delimited = not any(
-                    seq.find(ch, token_start + 1, cursor) >= 0 for ch in ",[]{}"
-                )
+                delimited = not any(seq.find(ch, token_start + 1, cursor) >= 0 for ch in ",[]{}")
             if boundary and delimited:
                 stripped += 1
                 if stripped > 4:
@@ -1375,9 +1372,7 @@ def _flow_entry_merge_value(entry: str, handles: dict[str, str]) -> str | None:
     return None
 
 
-def _aliases_in_flow_merge_value(
-    value: str, handles: dict[str, str], _depth: int = 0
-) -> list[str]:
+def _aliases_in_flow_merge_value(value: str, handles: dict[str, str], _depth: int = 0) -> list[str]:
     """Bare alias targets in a merge key's value (not comments or nested non-merge keys)."""
     if _depth > 8:
         return []
@@ -1772,15 +1767,18 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
     return masked
 
 
-def _flow_anchor_value(text: str, name: str) -> str | None:
-    """The scalar node most recently anchored `&name` INSIDE a flow collection, or None.
+def _flow_anchor_values(text: str) -> dict[str, str]:
+    """Every scalar node anchored `&name` INSIDE a flow collection, by name (the MOST
+    RECENTLY defined `&name` wins, as in YAML), or empty when none is anchored there.
 
     Quote- and comment-aware: an `&name` inside a quoted scalar (`"prefix: &a public"`) is
     TEXT, never an anchor definition (#15936 review). Comments are blanked from a separate
     `visible` buffer and a `#` after a closed quote is recognised by `last_quote_end`, so
-    comment text and skipped spans never become YAML again (#16309 review)."""
-    found: str | None = None
-    found_node_start: int | None = None
+    comment text and skipped spans never become YAML again (#16309 review).
+
+    ALL names in one pass: resolving one name at a time rescanned the collection per name,
+    making a frontmatter of N distinct flow anchors O(N x L) (#16309 review)."""
+    found_starts: dict[str, int] = {}
     visible = _FlowChars()
     index = 0
     quote = ""
@@ -1827,24 +1825,24 @@ def _flow_anchor_value(text: str, name: str) -> str | None:
         if char == "&":
             match = _FLOW_ANCHOR_NAME.match(text, index)
             if match:
-                if _flow_scalar_start_chars(visible) and match.group(1) == name:
-                    # Only the LAST matching anchor matters, so remember its node start
-                    # and parse the node once after the scan (keeps this linear).
-                    found_node_start = match.end()
+                if _flow_scalar_start_chars(visible):
+                    # Only the LAST definition of a name matters, so remember its node
+                    # start and parse the node once after the scan (keeps this linear).
+                    found_starts[match.group(1)] = match.end()
                 visible.extend(text[index : match.end()])
                 index = match.end()
                 continue
         visible.append(char)
         index += 1
-    if found_node_start is not None:
-        node_start = found_node_start
+    values: dict[str, str] = {}
+    for name, node_start in found_starts.items():
         while node_start < len(text) and text[node_start] in " \t\n\r":
             node_start += 1
         if text[node_start : node_start + 1] in {'"', "'"}:
             end = _quoted_span_end(text, node_start)
-            found = text[node_start : end + 1] if end >= 0 else text[node_start:]
+            values[name] = text[node_start : end + 1] if end >= 0 else text[node_start:]
         else:
-            entry_end_match = re.compile(r"[,}\]]").search(text, node_start)
+            entry_end_match = _FLOW_ENTRY_END.search(text, node_start)
             entry_end = entry_end_match.start() if entry_end_match else len(text)
             entry = text[node_start:entry_end].strip()
             # An anchor before a flow MAPPING KEY binds the KEY scalar
@@ -1853,8 +1851,8 @@ def _flow_anchor_value(text: str, name: str) -> str | None:
             entry_split = _split_flow_entry_kv(entry)
             if entry_split is not None:
                 entry = entry_split[0].strip()
-            found = re.sub(r"^(?:[!&]\S*\s+)*", "", entry).strip()
-    return found
+            values[name] = re.sub(r"^(?:[!&]\S*\s+)*", "", entry).strip()
+    return values
 
 
 def _anchor_node(
@@ -1922,8 +1920,8 @@ def _anchor_in_properties(value: str) -> tuple[str | None, str]:
     return anchor, rest
 
 
-_ANCHOR_OCCURRENCE_CACHE: dict[
-    tuple[int, str], tuple[Sequence[str], list[tuple[int, tuple[str, object]]]]
+_ANCHOR_INDEX_CACHE: dict[
+    int, tuple[Sequence[str], dict[str, list[tuple[int, tuple[str, object]]]]]
 ] = {}
 _MASKED_LINES_CACHE: dict[int, tuple[Sequence[str], set[int]]] = {}
 
@@ -1941,15 +1939,25 @@ def _masked_scalar_lines(lines: Sequence[str]) -> set[int]:
     return masked
 
 
-def _anchor_occurrences(
-    block: Sequence[str], name: str
-) -> list[tuple[int, tuple[str, object]]]:
-    """Every `&name` node definition in `block`, in line order (one scan per block/name)."""
-    cache_key = (id(block), name)
-    cached = _ANCHOR_OCCURRENCE_CACHE.get(cache_key)
+def _anchor_index(
+    block: Sequence[str],
+) -> dict[str, list[tuple[int, tuple[str, object]]]]:
+    """Every anchor node definition in `block`, indexed by name, in ONE pass per block.
+
+    One scan builds every name's occurrences, so N distinct anchors cost O(L). The
+    per-(block, name) cache this replaces rescanned the whole block for EACH distinct
+    name, so a frontmatter of N `&a{i}` + `<<: *a{i}` pairs was O(N x L): 800 pairs (17 KB)
+    took 6.5 s against the 64 KiB `HEAD_BYTES` cap (#16309 review)."""
+    cache_key = id(block)
+    cached = _ANCHOR_INDEX_CACHE.get(cache_key)
     if cached is not None and cached[0] is block:
         return cached[1]
-    occurrences: list[tuple[int, tuple[str, object]]] = []
+    index_map: dict[str, list[tuple[int, tuple[str, object]]]] = {}
+
+    def record(name: str | None, occurrence: tuple[int, tuple[str, object]]) -> None:
+        if name:
+            index_map.setdefault(name, []).append(occurrence)
+
     skip_indent: int | None = None
     masked = _masked_scalar_lines(block)
     for index, line in enumerate(block):
@@ -1979,7 +1987,7 @@ def _anchor_occurrences(
                 break
         if entry_body[:1] in "!&" or _node_property_only(line):
             anchor_name, node_rest = _anchor_in_properties(entry_body)
-            if anchor_name == name:
+            if anchor_name is not None:
                 # An anchor before a MAPPING ENTRY binds the KEY scalar (`&k confidential:
                 # false`, `!!str &k confidential: false`, `- &k confidential: false`) — then
                 # `*k: true` writes `confidential: true` (#15936 review).
@@ -1989,15 +1997,16 @@ def _anchor_occurrences(
                     else None
                 )
                 if key_split is not None:
-                    occurrences.append((index, ("scalar", key_split[0])))
+                    record(anchor_name, (index, ("scalar", key_split[0])))
                 else:
-                    occurrences.append(
+                    record(
+                        anchor_name,
                         (
                             index,
                             _anchor_node(
                                 block, index, line_indent, node_rest, own_line=not node_rest
                             ),
-                        )
+                        ),
                     )
             if anchor_name is not None or entry_body[:1] in "!&":
                 continue
@@ -2020,16 +2029,16 @@ def _anchor_occurrences(
                     break
             if stripped_items:
                 item_anchor, item_rest = _anchor_in_properties(item_body)
-                if item_anchor == name:
-                    occurrences.append(
+                if item_anchor is not None:
+                    record(
+                        item_anchor,
                         (
                             index,
                             _anchor_node(
                                 block, index, line_indent, item_rest, own_line=not item_rest
                             ),
-                        )
+                        ),
                     )
-                    continue
                 stripped_flow_text = re.sub(r"^(?:[!&]\S*\s+)*", "", item_body).strip()
                 if stripped_flow_text[:1] in "{[":
                     gathered = [item_body]
@@ -2041,17 +2050,14 @@ def _anchor_occurrences(
                             depth += delta
                             if depth <= 0:
                                 break
-                    flow_value = _flow_anchor_value("\n".join(gathered), name)
-                    if flow_value is not None:
-                        occurrences.append(
+                    for flow_name, flow_value in _flow_anchor_values("\n".join(gathered)).items():
+                        record(
+                            flow_name,
                             (
                                 index,
-                                ("scalar", flow_value)
-                                if flow_value
-                                else ("block_scalar", ""),
-                            )
+                                ("scalar", flow_value) if flow_value else ("block_scalar", ""),
+                            ),
                         )
-                        continue
             flow_props = re.sub(r"^(?:[!&]\S*\s+)*", "", stripped).strip()
             if flow_props[:1] in "{[":
                 gathered = [stripped]
@@ -2063,18 +2069,23 @@ def _anchor_occurrences(
                         depth += delta
                         if depth <= 0:
                             break
-                flow_value = _flow_anchor_value("\n".join(gathered), name)
-                if flow_value is not None:
-                    occurrences.append(
+                for flow_name, flow_value in _flow_anchor_values("\n".join(gathered)).items():
+                    record(
+                        flow_name,
                         (
                             index,
                             ("scalar", flow_value) if flow_value else ("block_scalar", ""),
-                        )
+                        ),
                     )
             continue
         _, value = split
         is_block_header = _block_scalar_header(value)
         anchor_name, node_rest = _anchor_in_properties(value)
+        if anchor_name is not None:
+            record(
+                anchor_name,
+                (index, _anchor_node(block, index, line_indent, node_rest, own_line=False)),
+            )
         if node_rest[:1] in "{[":
             # An anchor defined INSIDE a flow collection (`notes: {secret: &a x}`,
             # `notes: !!map {secret: &a x}`, `notes: &b {secret: &a x}`) is a node
@@ -2090,33 +2101,25 @@ def _anchor_occurrences(
                     if depth <= 0:
                         break
                 flow_text = "\n".join(gathered)
-            flow_value = _flow_anchor_value(flow_text, name)
-            if flow_value is not None:
-                occurrences.append(
-                    (
-                        index,
-                        ("scalar", flow_value) if flow_value else ("block_scalar", ""),
-                    )
+            for flow_name, flow_value in _flow_anchor_values(flow_text).items():
+                record(
+                    flow_name,
+                    (index, ("scalar", flow_value) if flow_value else ("block_scalar", "")),
                 )
-                if is_block_header:
-                    skip_indent = _key_column(line)
-                continue
-        if anchor_name == name:
-            occurrences.append(
-                (index, _anchor_node(block, index, line_indent, node_rest, own_line=False))
-            )
-            if is_block_header:
-                skip_indent = _key_column(line)
-            continue
         if is_block_header:
             # Its content (indented deeper) is scalar text — no anchors live in it.
             skip_indent = _key_column(line)
         # Keep scanning so a later duplicate anchor replaces an earlier one before the
         # alias/merge position (most recent definition before use).
-    if len(_ANCHOR_OCCURRENCE_CACHE) > 256:
-        _ANCHOR_OCCURRENCE_CACHE.clear()
-    _ANCHOR_OCCURRENCE_CACHE[cache_key] = (block, occurrences)
-    return occurrences
+    if len(_ANCHOR_INDEX_CACHE) > 256:
+        _ANCHOR_INDEX_CACHE.clear()
+    _ANCHOR_INDEX_CACHE[cache_key] = (block, index_map)
+    return index_map
+
+
+def _anchor_occurrences(block: Sequence[str], name: str) -> list[tuple[int, tuple[str, object]]]:
+    """Every `&name` node definition in `block`, in line order (one scan per block)."""
+    return _anchor_index(block).get(name, [])
 
 
 def _anchor_definition(
