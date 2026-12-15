@@ -19,6 +19,7 @@ from tortoise.live import epistemic_disjunction
 # their docstrings for why the polarity is ``is False`` and why presence of the
 # strength is not enough.
 from tortoise.projection.entities import (
+    _resolve_source_stub,
     has_usable_mitigation_strength,
     is_non_operator_payload,
 )
@@ -537,7 +538,7 @@ def _mint_source_stub(
     # id is the DETERMINISTIC `src_<sha256(canonical_url)[:16]>`, so a mint here
     # and the same mint on replay derive ONE key (#3590 D9 — a fold must never
     # mint a random ULID).
-    resolved = resolve_source(g, url)
+    resolved, pinned_kind, pinned_genre = _resolve_source_stub(g, url)
     key, sid = resolved.url, resolved.id
     # #7369: `sid` is the Source MERGE key (`MERGE (s:Source {id:$id})`); `key`
     # is the `url` property written beside it.
@@ -549,9 +550,9 @@ def _mint_source_stub(
     # `raw_url` is the ALIAS to record: the caller's spelling, or the node's own
     # url when the caller named it by its identity (never the id — an identity
     # is not a spelling; see `source_identity.SourceKey.alias`).
-    _sk_cid = _resolve_source_kind_concept_id(g, source_kind)
+    _sk_cid = pinned_kind or _resolve_source_kind_concept_id(g, source_kind)
     params = {"id": sid, "url": key, "raw_url": resolved.alias, "cu": canonical,
-              "sk": source_kind, "kcid": _sk_cid, "now": now or _now_iso()}
+              "sk": source_kind, "kcid": _sk_cid, "gcid": pinned_genre, "now": now or _now_iso()}
     ep_clause = ""
     if str(key).startswith("session:"):
         params["ep"] = True
@@ -559,6 +560,7 @@ def _mint_source_stub(
     _stub_res = g.query(
         "MERGE (s:Source {id:$id}) "
         "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "
+        "    s.genreConceptId=$gcid, "
         "    s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
         f"    s.contentHash='', s.ingestedAt=$now{ep_clause} "
         # The `url` is the LOOKUP property, so it is healed rather than
@@ -577,18 +579,20 @@ def _mint_source_stub(
         params=params,
     ).result_set
     _eff_stub_kcid = (_stub_res[0][0] if _stub_res else None) or _sk_cid
-    if isinstance(_eff_stub_kcid, str) and _eff_stub_kcid.strip():
+    for rel, cid in (("HAS_KIND", _eff_stub_kcid), ("HAS_GENRE", pinned_genre)):
+        if not isinstance(cid, str) or not cid.strip():
+            continue
         methodcaller(
             "query",
-            "MATCH (s:Source {id:$id})-[r:HAS_KIND]->(c:Concept) "
+            f"MATCH (s:Source {{id:$id}})-[r:{rel}]->(c:Concept) "
             "WHERE c.id <> $cid DELETE r",
-            params={"id": sid, "cid": _eff_stub_kcid},
+            params={"id": sid, "cid": cid},
         )(g)
         methodcaller(
             "query",
             "MATCH (s:Source {id:$id}), (c:Concept {id:$cid}) "
-            "MERGE (s)-[:HAS_KIND]->(c)",
-            params={"id": sid, "cid": _eff_stub_kcid},
+            f"MERGE (s)-[:{rel}]->(c)",
+            params={"id": sid, "cid": cid},
         )(g)
     return key
 
@@ -3467,7 +3471,7 @@ class _EdgeHandlers:
         # #15702 slice 2: keyed on the IMMUTABLE canonical id; `key` (the mutable
         # `url` lookup property) is what the edge's MATCHes and the self-loop
         # guard below still compare.
-        _src = resolve_source(self.g, source_url)
+        _src, pinned_kind, pinned_genre = _resolve_source_stub(self.g, source_url)
         key, sid = _src.url, _src.id
         # #7369: `sid` is the Source MERGE key, and `source_url` is a
         # first-class JOURNALED field of `DocumentCreated` (sdk.py), forwarded
@@ -3479,8 +3483,8 @@ class _EdgeHandlers:
             _log_identity_skip("Source link", key or sid, "id/url (MERGE key)")
             return
         canonical = normalize_source_url(key)
-        _sk_cid: str | None = None
-        if isinstance(source_kind, str) and source_kind.strip():
+        _sk_cid = pinned_kind
+        if not _sk_cid and isinstance(source_kind, str) and source_kind.strip():
             _resolver = getattr(self, "_resolve_live_kind_concept_id", None)
             if callable(_resolver):
                 _sk_cid = _resolver(
@@ -3491,7 +3495,7 @@ class _EdgeHandlers:
         _lnk_res = self.g.query(
             "MERGE (s:Source {id:$id}) "
             "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "
-            "    s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
+            "    s.genreConceptId=$gcid, s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
             "    s.contentHash='', s.ingestedAt=$now "
             "ON MATCH SET s.url = coalesce(s.url, $url), "
             "    s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
@@ -3501,14 +3505,13 @@ class _EdgeHandlers:
             "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
             "RETURN s.kindConceptId",
             params={"id": sid, "url": key, "raw_url": _src.alias,
-                    "cu": canonical, "sk": source_kind, "kcid": _sk_cid, "now": _now_iso()},
+                    "cu": canonical, "sk": source_kind, "kcid": _sk_cid, "gcid": pinned_genre, "now": _now_iso()},
         )
         _lnk_rows = getattr(_lnk_res, "result_set", None) or ()
         _eff_lnk_kcid = _lnk_rows[0][0] if _lnk_rows and _lnk_rows[0] else _sk_cid
-        if isinstance(_eff_lnk_kcid, str) and _eff_lnk_kcid.strip():
-            _sync_fn = getattr(self, "_sync_entity_kind_concept_edges", None)
-            if callable(_sync_fn):
-                _sync_fn("Source", "id", sid, kind_concept_id=_eff_lnk_kcid)
+        _sync_fn = getattr(self, "_sync_entity_kind_concept_edges", None)
+        if callable(_sync_fn):
+            _sync_fn("Source", "id", sid, kind_concept_id=_eff_lnk_kcid, genre_concept_id=pinned_genre)
         # D10/#15702 slice 2: a document is a :Source, and a Source is now
         # addressed by its canonical ``id`` — like every other label. ⛔ But
         # ``entity_id`` here is the caller's/journalled document id, which is

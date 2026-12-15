@@ -4308,6 +4308,8 @@ surfaces:
   - test_16154_empty_issue_lookup.py
   - test_15444_list_points_wire_shape.py
   - test_16155_issue_insight_repo_objects.py
+  - test_business_mapping_extractor.py
+  - test_fix_python_runpath.py
   # #16025: the hosted provider credit-balance monitor. `core` because EVERY
   # subject it pins is `core`-selecting — `tortoise/provider_balance.py` (the tier
   # ratchet, the balance parser, the stdlib R2/SigV4 driver), plus the two
@@ -17589,6 +17591,7 @@ durations:
   test_document_source_ingested_at_5140.py: 8.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 3.5
   test_e2e_live_reconcile_scope_parity.py: 0.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.1
   test_epic903_scale.py: 2.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
+  test_fix_python_runpath.py: 2.0  # new in #16382 (this PR), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it — a file a PR ADDS cannot carry a CI reading yet (#3400/#4348). The row must EXIST, not merely default: the `core` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green over an absent row, so only this row records the weight; it is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. Hermetic — synthetic ELF64 bytes driven through the shipped `main()` plus two repo-file reads, no DB, no graph, no network, no model call. `tools/ci_timing.py --refresh-durations` replaces it from the first sweep that includes the file.
   test_fleet_state.py: 4.5  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.6
   test_fusion_formula_ab.py: 0.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.1
   test_graph_census_8882.py: 0.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.6
