@@ -1101,6 +1101,29 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/flow-quoted-key-comment-before-colon.md",
             '---\n{? "confidential" # c\n: true}\n---\n',
         ),
+        # A decorated document-start marker with INLINE root content, a single-quoted `''`
+        # inside a flow comment scan, a flow separator followed by a flow indicator, and an
+        # anchored merge-tagged key (#15936 review).
+        _write(
+            repo,
+            "docs/notes/decorated-marker-inline-root.md",
+            "---\n--- {audience: private}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-single-quote-doubling-comment.md",
+            "---\nc: &c\n  confidential: true\nb: &b {note: 'it''s #x', <<: *c}\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-colon-flow-indicator.md",
+            "---\nc: &c\n  confidential: true\nb: &b {<<:[*c]}\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-anchored-key.md",
+            "---\nc: &c\n  confidential: true\n!!merge &x: *c\n---\n",
+        ),
         # A colon without whitespace is plain-scalar text, not a mapping separator — the
         # quoted-value continuation state must not swallow the keys below it (#15936
         # review).
@@ -1381,6 +1404,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/flow-tag-str-merge-looking-key.md",
             "---\n{!!str <<: hello}\n---\n",
+        ),
+        # A decorated document-start marker with honest inline root content publishes.
+        _write(
+            repo,
+            "docs/notes/decorated-marker-inline-public.md",
+            "---\n--- {tags: [docs]}\n---\n",
         ),
     ]
 

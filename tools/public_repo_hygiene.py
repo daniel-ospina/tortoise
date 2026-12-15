@@ -400,7 +400,7 @@ _QUOTED_SPAN = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
 _ESCAPED_CHAR = re.compile(r"\\U([0-9a-fA-F]{8})|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
 #: A leading tag or anchor on a node (`!!map {…}`, `&anchor {…}`, and the bare local tag
 #: `!`) names its type, not its content — the collection still starts after it.
-_NODE_PREFIX = re.compile(r"^(?:[!&]\S*\s+)+")
+_NODE_PREFIX = re.compile(r"^(?:(?:!<[^>]*>|![^\s]*|&[^\s:]+)\s+)+")
 #: A line that is ONLY node properties (`!!map`, `!!seq`, `&r`, `!`): it names the type of
 #: the node on the lines that follow and is neither a mapping entry nor a structural line.
 _NODE_PROPERTY_LINE = re.compile(r"^(?:[!&]\S*\s*)+$")
@@ -975,6 +975,12 @@ def _strip_flow_comments(text: str) -> str:
                 escaped = False
             elif quote == '"' and char == "\\":
                 escaped = True
+            elif quote == "'" and char == "'" and index + 1 < len(text) and text[index + 1] == "'":
+                # YAML single-quoted `''` is a literal quote, not the span's end (#15936
+                # review).
+                out.append(text[index + 1])
+                index += 2
+                continue
             elif char == quote:
                 quote = ""
                 last_quote_end = index
@@ -1088,7 +1094,7 @@ def _flow_separator_at(text: str, index: int) -> bool:
     CLOSED quoted scalar or flow collection (JSON compatibility). Inside a plain scalar a
     colon with no space is text — `{<<:b}` is the plain key `<<:b`, not a merge key
     (#15936 review)."""
-    if index + 1 >= len(text) or text[index + 1] in " \t\n\r":
+    if index + 1 >= len(text) or text[index + 1] in " \t\n\r[{,}]":
         return True
     before = text[:index]
     if not before:
@@ -2263,7 +2269,19 @@ def frontmatter(
                 )
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
-        if not line.strip() or line[:1] in {" ", "\t", "#", "-"}:
+        doc_start = re.match(r"^---(?:[ \t]+(.*))?$", line)
+        if doc_start:
+            # A document-start marker inside the block is framing; its INLINE root content
+            # (`--- {audience: private}`) is the document's own declaration (#15936 review).
+            rest = (doc_start.group(1) or "").strip()
+            if not rest or rest.startswith("#"):
+                continue
+            if rest.startswith(("{", "[")) or _split_mapping_line(rest) is not None:
+                line = rest
+            else:
+                fields.unreadable_flow = True
+                continue
+        elif not line.strip() or line[:1] in {" ", "\t", "#", "-"}:
             continue
         # A FLOW collection (`{confidential: true}`, `{"confidential": true}`) has no
         # `key:` line at all, so every declaration inside it is invisible to this parser.
