@@ -716,6 +716,18 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/tag-uri-key.md",
             "---\n!<tag:yaml.org,2002:str> confidential: true\n---\n",
         ),
+        # A quote character inside a PLAIN flow scalar is not a comment boundary.
+        _write(
+            repo,
+            "docs/notes/flow-quote-in-plain-scalar.md",
+            '---\n{a"#b, confidential: true\n}\n---\n',
+        ),
+        # A merge key inside an anchored FLOW mapping (`&b {<<: *c}`) still merges.
+        _write(
+            repo,
+            "docs/notes/flow-merge-anchor.md",
+            "---\nc: &c\n  confidential: true\nb: &b {<<: *c}\n!!merge confidential: *b\n---\n",
+        ),
         _write(repo, "docs/notes/alias-key.md", "---\nx: &a confidential\n*a: true\n---\n"),
         # The escape-decoded twin of the alias key, and of a quoted block VALUE.
         _write(
@@ -860,6 +872,11 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
         ),
         _write(
             repo, "docs/notes/block-scalar-honest.md", "---\nnotes: |\n  fake: &a public\n---\n"
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-merge-public.md",
+            "---\nbase: &b\n  tags: [docs]\n{<<: *b}\n---\n",
         ),
     ]
 

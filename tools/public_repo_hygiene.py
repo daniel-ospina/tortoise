@@ -565,7 +565,7 @@ _NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
 _FLOW_SCALAR_START = re.compile(r"(?:^|[{,\[]|:)\s*(?:(?:[?&!]\S*)\s*)*$")
 #: Characters after which PyYAML treats `#` as a flow comment at a token boundary
 #: (opening/closing delimiters and a closed quote) — not only after whitespace.
-_FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?\"'")
+_FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?")
 
 
 def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int, str, bool]:
@@ -741,6 +741,27 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     # names whatever its anchor holds — the same UNKNOWN the block alias-key arm fails
     # closed on, and this scanner cannot resolve an anchor at all (#15936 review).
     return bool(re.search(r"(?:^|[{,\[])\s*(?:\?\s*)?\*[^\s,\[\]{}:]+\s*:", joined))
+
+
+#: A merge key inside a FLOW mapping — `{<<: *c}` or a merge-tagged key.
+_FLOW_MERGE_KEY = re.compile(
+    r"(?:^|[{,\[])\s*(?:<{2}|(?:!!merge|![^!\s]*!merge|!<[^>]*:merge>)\s+[^\s:]+)\s*:"
+)
+
+
+def _flow_merge_aliases(flow: Sequence[str]) -> list[str]:
+    """The alias targets a `<<:` (or merge-tagged) key inside a flow mapping merges.
+
+    The flow scanner cannot see a merge key, so an anchored flow mapping
+    (`b: &b {<<: *c}`) merged its payload in silence and published (#15936 review). The
+    aliases are collected here so the caller resolves them through the anchor machinery."""
+    text = "\n".join(flow)
+    aliases: list[str] = []
+    for match in _FLOW_MERGE_KEY.finditer(text):
+        rest = text[match.end() :]
+        value = re.split(r"[}\]]", rest, maxsplit=1)[0]
+        aliases.extend(re.findall(r"\*([^\s,\[\]{}]+)", value))
+    return aliases
 
 
 def _block_is_alias(lines: Sequence[str], index: int) -> bool:
@@ -1138,6 +1159,8 @@ def frontmatter(
             if flow_depth <= 0:
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
+                for merge_alias in _flow_merge_aliases(flow):
+                    _merge_alias_into(fields, block, merge_alias, _depth, _memo, root)
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
         if not line.strip() or line[:1] in {" ", "\t", "#", "-"}:
@@ -1154,6 +1177,8 @@ def frontmatter(
             if flow_depth <= 0:
                 if _flow_names_guard_key(flow):
                     fields.unreadable_flow = True
+                for merge_alias in _flow_merge_aliases(flow):
+                    _merge_alias_into(fields, block, merge_alias, _depth, _memo, root)
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
         if line[:1] == "?":
