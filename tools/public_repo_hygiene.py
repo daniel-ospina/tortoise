@@ -642,30 +642,22 @@ _NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
 #: it is a real mapping separator (`{"a":# }`), not inside a plain scalar (`{a:#x}`).
 _FLOW_COMMENT_PRECEDERS = frozenset("{[,]}?")
 _FLOW_ENTRY_END = re.compile(r"[,}\]]")
-#: Text that can actually REFERENCE an anchor: a merge key (`<<:` or the YAML merge tag) or
-#: an alias token (`*name` at a token boundary). A literal `*` inside a plain or quoted
-#: scalar (`note: a * b`) is text, not an alias — treating every `*` as a reference made
-#: the merge memo miss on every interleaved anchor definition (#16309 review).
-_ANCHOR_REFERENCE = re.compile(
-    # A merge key sits at a MAPPING KEY position: line start (optionally a sequence dash and
-    # node properties) or after a flow delimiter. A `<<:` inside a plain scalar value
-    # (`line0: a <<: b`) is text, not a key.
-    r"(?:^[ \t]*(?:-(?:[ \t])+)?(?:[!&][^\s]*[ \t]+)*|[{,][ \t]*)(?:<<|'<<'|\"<<\")\s*:"
-    # An alias token anywhere it can appear (`<<: *b`, `[*a]`, `- *a`).
-    r"|(?:^|[\s,\[\]{}:])\*[^\s,\[\]{}:]",
-    re.M,
-)
-_ANCHOR_REFERENCE_CACHE: dict[str, bool] = {}
+#: An ALIAS token (`*name`) in text that has had quoted spans and comments removed.
+_ALIAS_TOKEN = re.compile(r"(?:^|[\s,\[\]{}:])\*([^\s,\[\]{}:]+)")
+_REFERENCED_NAMES_CACHE: dict[str, frozenset[str]] = {}
 
 
-def _references_anchors(text: str) -> bool:
-    """Whether `text` can reference an anchor (merge key or alias token), memoised.
+def _referenced_names(text: str) -> frozenset[str]:
+    """Every alias NAME `*name` the text mentions, quote- and comment-aware, memoised.
 
-    Quote- and comment-aware: a literal `<<:`/`!!merge`/`*name` inside a quoted or
-    commented scalar (`note: "literal <<: text"`) is TEXT, not a reference — counting it
-    keyed the merge memo on the anchor environment, so every interleaved anchor definition
-    invalidated it and a 64 KiB block was re-parsed per merge (10.9 s, #16309 review)."""
-    cached = _ANCHOR_REFERENCE_CACHE.get(text)
+    This is the memo key's anchor-environment scope: a block's verdict can only depend on
+    the definitions of the names IT names. A whole-block environment counter was
+    invalidated by every interleaved anchor definition, so `<<: *big` re-parsed the same
+    block for each of 2100 interleaved `n{i}: &n{i}` definitions (64 KiB took 29 s,
+    #16309 review). Counting every `*name` occurrence is an OVER-approximation (a literal
+    `a *y b` plain scalar names `y`), which is safe: an extra name can only make the key
+    more specific, never reuse a verdict from a different environment."""
+    cached = _REFERENCED_NAMES_CACHE.get(text)
     if cached is not None:
         return cached
     visible: list[str] = []
@@ -702,10 +694,10 @@ def _references_anchors(text: str) -> bool:
             continue
         visible.append(char)
         index += 1
-    result = bool(_ANCHOR_REFERENCE.search("".join(visible)))
-    if len(_ANCHOR_REFERENCE_CACHE) > 512:
-        _ANCHOR_REFERENCE_CACHE.clear()
-    _ANCHOR_REFERENCE_CACHE[text] = result
+    result = frozenset(_ALIAS_TOKEN.findall("".join(visible)))
+    if len(_REFERENCED_NAMES_CACHE) > 512:
+        _REFERENCED_NAMES_CACHE.clear()
+    _REFERENCED_NAMES_CACHE[text] = result
     return result
 
 
@@ -2224,22 +2216,38 @@ def _anchor_occurrences(block: Sequence[str], name: str) -> list[tuple[int, tupl
 _ANCHOR_LINES_CACHE: dict[int, tuple[Sequence[str], list[int]]] = {}
 
 
-def _anchor_environment(block: Sequence[str] | None, position: int | None) -> int:
-    """Which anchor definitions are VISIBLE at `position` in `block` — as ONE integer.
+def _anchor_environment(
+    block: Sequence[str] | None, position: int | None, names: frozenset[str] | None = None
+) -> object:
+    """Which anchor definitions are VISIBLE at `position` in `block` — as ONE key.
 
-    `_cached_frontmatter` memoises a re-parsed block's verdict on the anchor environment it
+    `_cached_frontmatter` memoises a re-parsed block's verdict on the anchor definitions it
     resolves against, not on the raw line index: `root_before` differs for every `<<: *a`
     line, so keying on it re-parsed the same anchor tree once per merge line and a 17 KB
-    document of 150 merges took 8.8 s (#16309 review). Two merge lines with no anchor
-    definition between them see the SAME environment, so the count of anchor-defining
-    lines at or before `position` names it (`-1` when the block or the position is absent)."""
+    document of 150 merges took 8.8 s (#16309 review).
+
+    With `names`, the key is the LAST DEFINITION LINE of each of those names only — so an
+    anchor definition of an UNRELATED name interleaved between merges cannot invalidate the
+    memo (a 64 KiB block with 2100 interleaved anchors took 29 s when it did) (#16309
+    review). Without `names` it is the count of anchor-defining lines at or before
+    `position` (`-1` when the block or the position is absent)."""
     if block is None or position is None:
-        return -1
+        return -1 if not names else tuple((name, -1) for name in sorted(names))
+    index_map = _anchor_index(block)
+    if names is not None:
+        resolved: list[tuple[str, int]] = []
+        for name in sorted(names):
+            occurrences = index_map.get(name)
+            last = -1
+            if occurrences:
+                spot = bisect_left(occurrences, min(position, len(block)), key=lambda i: i[0]) - 1
+                if spot >= 0:
+                    last = occurrences[spot][0]
+            resolved.append((name, last))
+        return tuple(resolved)
     cached = _ANCHOR_LINES_CACHE.get(id(block))
     if cached is None or cached[0] is not block:
-        lines = sorted(
-            {item[0] for occurrences in _anchor_index(block).values() for item in occurrences}
-        )
+        lines = sorted({item[0] for occurrences in index_map.values() for item in occurrences})
         if len(_ANCHOR_LINES_CACHE) > 256:
             _ANCHOR_LINES_CACHE.clear()
         _ANCHOR_LINES_CACHE[id(block)] = (block, lines)
@@ -2311,8 +2319,8 @@ def _cached_frontmatter(
     block otherwise changed the environment on every definition and re-parsed the block
     each time (63 KB took 28 s) (#16309 review).
     """
-    references_anchors = _references_anchors(text)
-    key = (text, _anchor_environment(root, root_before) if references_anchors else -1)
+    references_anchors = _referenced_names(text)
+    key = (text, _anchor_environment(root, root_before, references_anchors))
     cached = memo.get(key)
     if cached is not None:
         copy = Frontmatter(cached)
@@ -2404,8 +2412,8 @@ def _merge_alias_into(
         "alias",
         alias,
         id(block),
-        _anchor_environment(block, before),
-        _anchor_environment(root, root_cut),
+        _anchor_environment(block, before, frozenset({alias})),
+        _anchor_environment(root, root_cut, frozenset({alias})),
         depth,
     )
     cached = memo.get(key)
