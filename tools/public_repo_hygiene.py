@@ -344,14 +344,17 @@ _TEXT_BOMS: tuple[tuple[bytes, str], ...] = (
 
 
 def _decode(raw: bytes) -> str | None:
-    """A file head as text, or None when it is not text.
+    """A file head as text (lenient), or None when there is nothing to decode.
 
-    A NUL in the first 8 KiB (git's own heuristic) is what makes an image, a wheel
-    or a database binary — and a binary has no frontmatter and no override marker,
-    so there is nothing to read and nothing to decode.
+    A NUL in the first 8 KiB is git's binary heuristic, but a document can contain a
+    stray NUL and the head reader can truncate in the middle of a multi-byte character —
+    treating that as unreadable skipped EVERY content arm, so a private declaration
+    published (#15936). Every head is decoded with `errors="replace"` and forbidden
+    NULs dropped, which is also what the override-marker scan already did, so the
+    binary heuristic bought nothing and could only fail open.
 
-    ⛔ A BOM NAMING A TEXT ENCODING WINS OVER THAT HEURISTIC. UTF-16/32 is mostly NUL
-    bytes, so the binary test classified it as unreadable and EVERY content arm was
+    ⛔ A BOM NAMING A TEXT ENCODING WINS OVER THE DECODE. UTF-16/32 is mostly NUL
+    bytes, so a binary test classified it as unreadable and EVERY content arm was
     skipped — the path rules were the only layer left, and the overrides the refusal
     prints did not work either. Measured at #15921 review: `\ufeff---\nconfidential:
     true\n---` encoded UTF-16LE and UTF-16BE both returned None from the then-file-head
@@ -361,17 +364,7 @@ def _decode(raw: bytes) -> str | None:
     `utf-8-sig` comment below names."""
     for bom, codec in _TEXT_BOMS:
         if raw.startswith(bom):
-            return raw.decode(codec, errors="replace")
-    if b"\x00" in raw[:8192]:
-        # ⛔ A NUL byte is git's binary heuristic, but valid UTF-8 text that merely
-        # CONTAINS one is still a document — treating it as unreadable skipped every
-        # content arm, so `---\nconfidential: true\n---\n\x00` published. Decode strict
-        # UTF-8 and drop the forbidden NUL so it cannot blank the checks; only a genuine
-        # non-UTF-8 binary returns None here.
-        try:
-            return raw.decode("utf-8-sig").replace("\x00", "")
-        except UnicodeDecodeError:
-            return None
+            return raw.decode(codec, errors="replace").replace("\x00", "")
     # ⛔ "utf-8-sig", NOT "utf-8": a leading BOM decodes to U+FEFF under plain utf-8,
     # so `frontmatter()`'s `lines[0].strip() == "---"` test fails on a file that
     # visibly starts with `---` and the override-marker scan never matches either.
@@ -380,7 +373,7 @@ def _decode(raw: bytes) -> str | None:
     # Windows editor or a generator had touched, and the two escapes the refusal
     # block prints did not work on it either. A BOM is an encoding artifact, not an
     # evasion, which is exactly why it must not be able to disarm a security check.
-    return raw.decode("utf-8-sig", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace").replace("\x00", "")
 
 
 #: Frontmatter keys this guard reads. A value this parser cannot reduce to a flat scalar
@@ -733,7 +726,32 @@ def _apply_merged_fields(fields: Frontmatter, merged: Frontmatter) -> None:
             fields[key] = merged[key]
 
 
-def _merge_alias_into(fields: Frontmatter, block: Sequence[str], alias: str, depth: int) -> None:
+def _cached_frontmatter(text: str, depth: int, memo: dict[str, Frontmatter]) -> Frontmatter:
+    """Parse synthetic frontmatter once per distinct block, not once per alias.
+
+    Anchor merge graphs branch (`<<: [*a, *a, …]` at each nesting level), so re-parsing
+    the same anchor block for every reference is exponential in the input size (#15936
+    review). Memoising the per-block verdict keeps it linear; the depth cap still
+    fails closed on cycles.
+    """
+    cached = memo.get(text)
+    if cached is not None:
+        copy = Frontmatter(cached)
+        copy.unreadable_flow = cached.unreadable_flow
+        return copy
+    result = frontmatter(text, _depth=depth, _memo=memo)
+    if depth <= 8:
+        memo[text] = result
+    return result
+
+
+def _merge_alias_into(
+    fields: Frontmatter,
+    block: Sequence[str],
+    alias: str,
+    depth: int,
+    memo: dict[str, Frontmatter],
+) -> None:
     """Resolve `<<: *alias` against the anchor's node; unknown targets fail closed."""
     found = _anchor_definition(block, alias)
     if found is None:
@@ -743,7 +761,9 @@ def _merge_alias_into(fields: Frontmatter, block: Sequence[str], alias: str, dep
     if kind == "scalar":
         inline = str(content).strip()
         if inline.startswith(("{", "[")):
-            _apply_merged_fields(fields, frontmatter(f"---\n{inline}\n---\n", _depth=depth + 1))
+            _apply_merged_fields(
+                fields, _cached_frontmatter(f"---\n{inline}\n---\n", depth + 1, memo)
+            )
             return
         # A scalar is not a mapping, so this merge cannot be reduced to guard keys.
         fields.unreadable_flow = True
@@ -751,7 +771,7 @@ def _merge_alias_into(fields: Frontmatter, block: Sequence[str], alias: str, dep
     lines = list(content)  # type: ignore[arg-type]
     if not lines:
         return
-    sub = frontmatter("---\n" + "\n".join(lines) + "\n---\n", _depth=depth + 1)
+    sub = _cached_frontmatter("---\n" + "\n".join(lines) + "\n---\n", depth + 1, memo)
     _apply_merged_fields(fields, sub)
 
 
@@ -761,20 +781,25 @@ def _merge_value_into(
     index: int,
     value: str,
     depth: int,
+    memo: dict[str, Frontmatter],
 ) -> None:
     """Resolve a top-level `<<:` merge key (alias, flow collection, or block value)."""
     stripped = value.strip()
     # The RAW value decides an alias: a quoted `"*b"` is a plain string, not one.
     if stripped.startswith("*"):
-        _merge_alias_into(fields, block, _scalar(value)[1:].strip(), depth)
+        _merge_alias_into(fields, block, _scalar(value)[1:].strip(), depth, memo)
         return
     if stripped.startswith(("[", "{")):
-        aliases = re.findall(r"\*([^\s,\[\]{}]+)", stripped) if stripped.startswith("[") else []
-        if aliases:
+        if stripped.startswith("["):
+            aliases = dict.fromkeys(re.findall(r"\*([^\s,\[\]{}]+)", stripped))
             for alias in aliases:
-                _merge_alias_into(fields, block, alias, depth)
-            return
-        _apply_merged_fields(fields, frontmatter(f"---\n{stripped}\n---\n", _depth=depth + 1))
+                _merge_alias_into(fields, block, alias, depth, memo)
+        # A merge sequence may mix aliases with inline mappings (`[*a, {confidential:
+        # true}]`); YAML merges EVERY mapping node, so the flow scan must also reduce
+        # the non-alias entries instead of returning after the aliases (#15936 review).
+        _apply_merged_fields(
+            fields, _cached_frontmatter(f"---\n{stripped}\n---\n", depth + 1, memo)
+        )
         return
     block_value = _block_value(block, index)
     if not block_value:
@@ -782,7 +807,9 @@ def _merge_value_into(
     fields.unreadable_flow = True
 
 
-def frontmatter(text: str, *, _depth: int = 0) -> Frontmatter:
+def frontmatter(
+    text: str, *, _depth: int = 0, _memo: dict[str, Frontmatter] | None = None
+) -> Frontmatter:
     """Top-level `key: value` pairs from a leading YAML frontmatter block.
 
     A deliberately small subset — no lists, no nesting — because the
@@ -806,17 +833,26 @@ def frontmatter(text: str, *, _depth: int = 0) -> Frontmatter:
         unreadable = Frontmatter()
         unreadable.unreadable_flow = True
         return unreadable
+    if _memo is None:
+        _memo = {}
     lines = text.splitlines()
     start = 0
     while start < len(lines) and not lines[start].strip():
         start += 1
     # A YAML directive (`%YAML 1.1`, `%TAG …`) may precede the opening fence and is not
-    # itself frontmatter content. Skipping it reads the declaration the document carries
-    # instead of dropping the whole block (#15936).
-    while start < len(lines) and _YAML_DIRECTIVE.match(lines[start].strip()):
-        start += 1
-        while start < len(lines) and not lines[start].strip():
-            start += 1
+    # itself frontmatter content. Comments and blank lines between directives and the
+    # fence are permitted YAML too, and must be skipped with them (#15936).
+    if start < len(lines) and _YAML_DIRECTIVE.match(lines[start].strip()):
+        while start < len(lines):
+            stripped_directive = lines[start].strip()
+            if (
+                not stripped_directive
+                or stripped_directive.startswith("#")
+                or _YAML_DIRECTIVE.match(stripped_directive)
+            ):
+                start += 1
+                continue
+            break
     if start >= len(lines) or lines[start].strip() != "---":
         return Frontmatter()
     # The block itself, up to the closing fence (or the end of the head we read).
@@ -906,7 +942,7 @@ def frontmatter(text: str, *, _depth: int = 0) -> Frontmatter:
         if name == "<<":
             # A YAML merge key merges another mapping into this one; resolve its guard
             # keys from the anchor (or fail closed when the source cannot be reduced).
-            _merge_value_into(fields, block, index, value, _depth)
+            _merge_value_into(fields, block, index, value, _depth, _memo)
             continue
         # ⛔ The ALIAS test reads the RAW value, before `_scalar` strips quotes: a quoted
         # `confidential: "*v"` is the plain string `*v`, not an alias, and was refused as an

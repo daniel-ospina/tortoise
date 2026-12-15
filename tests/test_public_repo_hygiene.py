@@ -564,6 +564,13 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/flow-hash-after-bracket.md",
             "---\n[# comment\n  confidential: true\n]\n---\n",
         ),
+        # The `}` inside a comment must not close the flow collection — this is the case
+        # that discriminates `_flow_depth`'s comment arm (without it line 2 is skipped).
+        _write(
+            repo,
+            "docs/notes/flow-hash-closing-brace-in-comment.md",
+            "---\n{tags: x,# comment }\n  confidential: true}\n---\n",
+        ),
         _write(repo, "docs/notes/flow-explicit-nospace.md", "---\n{?confidential: true}\n---\n"),
         _write(
             repo, "docs/notes/block-indent-indicator.md", "---\nconfidential: |2\n   true\n---\n"
@@ -573,11 +580,32 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/merge-key.md",
             "---\nbase: &b\n  confidential: true\n<<: *b\n---\n",
         ),
+        # A merge SEQUENCE may mix an alias with an inline mapping; every entry merges.
+        _write(
+            repo,
+            "docs/notes/merge-key-sequence-mixed.md",
+            "---\nbase: &b\n  tags: [docs]\n<<: [*b, {confidential: true}]\n---\n",
+        ),
         _write(repo, "docs/notes/alias-key.md", "---\nx: &a confidential\n*a: true\n---\n"),
         _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
+        _write(
+            repo,
+            "docs/notes/yaml-directive-comment.md",
+            "%YAML 1.1\n# internal notes\n---\nconfidential: true\n---\n",
+        ),
         _write(repo, "docs/notes/bare-tag-key.md", "---\n! confidential: true\n---\n"),
         _write(repo, "docs/notes/y-boolean.md", "---\nconfidential: y\n---\n"),
         _write_bytes(repo, "docs/notes/nul-in-head.md", b"---\nconfidential: true\n---\n\x00"),
+        # A head truncated mid-UTF-8 character, or carrying an invalid byte, still decodes
+        # leniently — neither may turn the content arms off (#15936 review).
+        _write_bytes(
+            repo,
+            "docs/notes/nul-truncated-utf8.md",
+            b"---\nconfidential: true\n---\n\x00" + b"x" * 70 + b"\xe2\x82",
+        ),
+        _write_bytes(
+            repo, "docs/notes/nul-before-bad-byte.md", b"---\nconfidential: true\n---\n\x00\xff"
+        ),
     ]
     allowed = _write(
         repo,
