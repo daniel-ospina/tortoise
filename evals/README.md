@@ -61,10 +61,11 @@ tenant transport, over the same seed the capstone suite uses, and
 `mcp-selection/` reads the same `TOOL_REGISTRY` descriptions but asks a different
 question: not "does each door answer" but "does an agent CHOOSE it" — with ~30
 foreign tools loaded, since that is the condition a real user's agent is in.
-`business-mapping/` now exercises the shipped document extractor alongside its prototype
-(`evals/business-mapping/run_extractor.py` runs `extract_session_v2(..., extract_mode="document")`
-against the 98-item suite; `evals/business-mapping/run_constraints.py` remains the standalone
-prototype leg).
+`business-mapping/` now exercises the shipped document extractor alongside its standalone
+prototype runners (`evals/business-mapping/run_extractor.py` runs
+`extract_session_v2(..., extract_mode="document")` against the 98-item suite;
+`run_entities.py`, `run_relations.py`, `run_constraints.py`, and `run_weaken.py` remain
+standalone prototype legs).
 
 ## Running
 
