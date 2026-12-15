@@ -15621,6 +15621,12 @@ ROWED_BY_THIS_FOLD = (
     # `DEFAULT_FAST_WEIGHT` — a file a PR adds cannot carry a junit reading yet
     # (`#3400/#4348`).
     "test_mcp_surface_eval.py",
+    # #16382 — the fix-python-runpath.py DT_RUNPATH healer. A file this PR ADDS,
+    # registered on `core` with its `durations:` row in the same commit. Listed
+    # here because the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file
+    # nobody lists is invisible to it and a dropped `durations:` row would be
+    # silent.
+    "test_fix_python_runpath.py",
 )
 
 
