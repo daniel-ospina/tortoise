@@ -814,7 +814,11 @@ def _containment_orientation(
     orientation leg existed.
     """
     try:
-        from .connection_dispatch import CONTAINER_FIRST, CONTAINMENT_DIRECTION
+        from .connection_dispatch import (
+            CONTAINER_FIRST,
+            CONTAINMENT_DIRECTION,
+            PART_FIRST,
+        )
         from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         return None
@@ -869,8 +873,14 @@ def _containment_orientation(
             "evidence": ("declared-containment"
                          if not reversed_vs_decl
                          else "declared-containment-reversed"),
-            "declaredFor": [{"fromKind": match.container_kind,
-                             "toKind": match.part_kind}],
+            # `declaredFor` carries the declaration in its own WRITTEN order —
+            # a `partOf` row is (part, container) exactly as the pack row spells
+            # it, never re-ordered to container-first.
+            "declaredFor": (
+                [{"fromKind": match.part_kind, "toKind": match.container_kind}]
+                if match.written_as == PART_FIRST
+                else [{"fromKind": match.container_kind,
+                       "toKind": match.part_kind}]),
             "message": (
                 f"containment '{predicate}' ({src_kind} -> {dst_kind}) is "
                 f"re-oriented to the declared containment "

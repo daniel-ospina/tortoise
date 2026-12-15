@@ -1241,14 +1241,20 @@ class TestCoMentionIsNotContainment:
                 "events": [], "operators": [], "relations": [],
             }
 
-        # A bare co-mention, and ordinary prose whose containment-sounding
-        # words do NOT anchor to the candidate container, all hold with the
-        # truthful no-evidence reason.
+        # A bare co-mention, ordinary prose whose containment-sounding words do
+        # NOT anchor to the candidate container, a demonstrative ("this
+        # roadmap"), and the INVERSE statement all hold with the truthful
+        # no-evidence reason.
         for part_text in (
             "Quickstart was also mentioned.",
             "Quickstart includes search and export.",
             "Quickstart is a key part of the roadmap.",
             "Quickstart belongs to everyone.",
+            "Quickstart is a key part of this roadmap.",
+            "Quickstart belongs to this team.",
+            "Quickstart contains Harbor.",
+            "Quickstart includes Harbor.",
+            "Quickstart includes search and export, unlike Harbor.",
         ):
             out = dispatch_connections(_batch(part_text))
             assert out["relations"] == [], (part_text, out["relations"])
@@ -1257,13 +1263,36 @@ class TestCoMentionIsNotContainment:
             assert part_of and {d["band"] for d in part_of} == {"held"}, part_of
             assert "no document-context evidence" in part_of[0]["evidence"], part_of
 
-        # The contrast: an anchored containment STATEMENT still binds (the
-        # tier's own wording, "inside it", with 0 shared items).
-        found = dispatch_connections(_batch(
-            "The newest capability inside it is Quickstart."))
-        assert _edges(found) == {("Harbor", "Quickstart")}, found["relations"]
-        part_of = [d for d in found["decisions"] if d["family"] == "part_of"]
+        # The contrast: an anchored, correctly-directed containment STATEMENT
+        # still binds (the tier's own wording, "inside it", with 0 shared
+        # items), in either stated direction.
+        for part_text in (
+            "The newest capability inside it is Quickstart.",
+            "Quickstart is part of Harbor.",
+            "Harbor contains Quickstart.",
+        ):
+            found = dispatch_connections(_batch(part_text))
+            assert _edges(found) == {("Harbor", "Quickstart")}, (
+                part_text, found["relations"])
+        part_of = [d for d in dispatch_connections(_batch(
+            "The newest capability inside it is Quickstart."))["decisions"]
+            if d["family"] == "part_of"]
         assert "containment cue 'inside'" in part_of[0]["evidence"], part_of
+
+        # A containment statement on a CONTAINER-only item still counts: the
+        # document states it even though the part's own item does not.
+        container_only = dispatch_connections({
+            "entities": entities,
+            "points": [
+                {"content": "Harbor contains Quickstart.",
+                 "about_entities": ["Harbor"]},
+                {"content": "Quickstart is a feature.",
+                 "about_entities": ["Quickstart"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        })
+        assert _edges(container_only) == {("Harbor", "Quickstart")}, (
+            container_only["relations"])
 
         # The single candidate still reaches the closed choice over
         # `[candidate, none]` — answered NONE holds truthfully, answered
@@ -1352,6 +1381,24 @@ class TestCoMentionIsNotContainment:
             idx)
         assert len(both) == 1, both
         assert drops and "partOfSprint" in drops[0].reason and "DISAGREEMENT" in drops[0].reason, drops
+
+        # A `part_first` declaration's AX `declaredFor` carries the pack's own
+        # written order (part, container) — not re-ordered container-first.
+        from types import SimpleNamespace
+
+        from tortoise.connection_dispatch import PART_FIRST
+        from tortoise.relation_write import _containment_orientation
+
+        decl = SimpleNamespace(
+            container_kind="venture:investment", part_kind="venture:program",
+            predicate="partOf", written_as=PART_FIRST, source="test")
+        payload, written_predicate = _containment_orientation(
+            "hasPart", "venture:investment", "venture:program", [decl])
+        assert written_predicate == "partOf", written_predicate
+        assert payload is not None, payload
+        assert payload["declaredFor"] == [
+            {"fromKind": "venture:program", "toKind": "venture:investment"},
+        ], payload
 
     def test_repredicated_containment_keeps_the_declared_cardinality_guard(self) -> None:
         """The direct arm's declared-relation lookup reads the RE-PREDICATED
