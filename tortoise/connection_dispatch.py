@@ -1384,6 +1384,24 @@ def _part_claim_tokens(embed_list: Mapping, part: Mapping) -> frozenset[str]:
     return _content_set(text)
 
 
+def _states_containment(embed_list: Mapping, part: Mapping) -> bool:
+    """Does the part's own batch text state a containment relationship?
+
+    The single-candidate band's second evidence arm, read from the part's OWN
+    items rather than the candidate's name: a cross-sentence statement ("the
+    newest capability inside it is X") names no container beside the part, so
+    ``shared_items`` is 0, but the text still says containment. A bare
+    co-mention list carries no cue from :data:`CONTAINMENT_CUES`.
+    """
+    items = set(part.get("items") or ())
+    if not items:
+        return False
+    text = " ".join(str(item.get("content") or "")
+                    for index, item in _batch_items(embed_list)
+                    if index in items)
+    return bool(set(_raw_token_seq(text)) & CONTAINMENT_CUES)
+
+
 def _dispatch_part_of(
     embed_list: Mapping,
     entities: Sequence[Mapping],
@@ -1401,10 +1419,13 @@ def _dispatch_part_of(
 
     * **0 candidates** → nothing to connect (not a failure; the pack declares no
       container for this kind, or the document names none).
-    * **1 candidate** → ``band`` binds it. There is exactly one declared
-      container kind in the document for this part kind, so the answer is not a
-      choice; offering it to a model would let the model answer ``none`` for a
-      relation the declarations and the document both state.
+    * **1 candidate** → ``band`` binds it ONLY when the batch carries
+      document-context evidence (at least one shared item, or a containment
+      statement in the part's own text). A single candidate that merely
+      co-occurs in the document asserts no containment (measured `#14910`
+      2026-12-14: "Harbor and Quickstart were both mentioned" wrote an
+      unsupported ``Harbor contains Quickstart``), so it goes to the closed
+      choice over ``[candidate, none]`` and is ``held`` when no rung answers.
     * **>1 candidate, one strictly leads on document context** (more shared items
       than every other) → ``band`` binds the leader. "Strictly leads" is
       required: a tie means the document does not distinguish them.
@@ -1480,6 +1501,14 @@ def _dispatch_part_of(
         store_backed = any(c.get("source") == SOURCE_STORE for c in candidates)
         shared_items = set(part.get("items") or ())
         reuse = bool(shared_items & reuse_items)
+        single_candidate = len(candidates) == 1
+        strictly_leads = (
+            not single_candidate
+            and int(candidates[0]["shared_items"])
+            > int(candidates[1]["shared_items"]))
+        has_document_evidence = (
+            int(candidates[0]["shared_items"]) > 0
+            or _states_containment(embed_list, part))
         choice: dict = {}
         if store_backed:
             offered = [str(c["name"])
@@ -1541,11 +1570,13 @@ def _dispatch_part_of(
                     [c for c in candidates
                      if _fold(c["name"]) in reused_names][:MAX_CHOICE_CANDIDATES],
                     "band_reuse", "band")
-            # ONE candidate, or one that STRICTLY leads on document context: the
-            # band binds it. "Strictly" is required — a tie means the document does
-            # not distinguish them, which is the closed choice's question.
-            elif len(candidates) == 1 or (
-                    int(top["shared_items"]) > int(candidates[1]["shared_items"])):
+            # ONE candidate WITH document-context evidence, or one that STRICTLY
+            # leads on it: the band binds it. "Strictly" is required — a tie means
+            # the document does not distinguish them, which is the closed choice's
+            # question. A sole candidate with NO evidence is not a choice either,
+            # but it is a question the text has not answered (`#14910` 2026-12-14)
+            # — it goes to the closed choice over `[candidate, none]`.
+            elif (single_candidate and has_document_evidence) or strictly_leads:
                 chosen, band, rung = [top], "band", "band"
             else:
                 offered = [str(c["name"])
@@ -1559,12 +1590,19 @@ def _dispatch_part_of(
                     offered, decider=decider, escalate=escalate)
                 if answer is None or answer == NONE:
                     stats["held"] += 1
+                    if answer is None and single_candidate and not has_document_evidence:
+                        why = ("no document-context evidence: the document only "
+                               "mentions this part beside its one declared "
+                               "container candidate and states no containment")
+                    elif answer is None:
+                        why = ("ambiguous parent: the document names more than "
+                               "one declared container and none leads on context")
+                    else:
+                        why = "the closed choice returned none"
                     out.append(Connection(
                         family=FAMILY_PART_OF, src=str(part["name"]), dst="",
                         predicate="", band="held", rung=rung,
-                        evidence="ambiguous parent: the document names more than "
-                                 "one declared container and none leads on context"
-                                 if answer is None else "the decision returned none",
+                        evidence=why,
                         candidates=candidates[:MAX_CHOICE_CANDIDATES],
                         choice=choice))
                     continue
@@ -1624,6 +1662,19 @@ def _dispatch_part_of(
 REUSE_CUES: frozenset[str] = frozenset({
     "both", "same", "shared", "share", "shares", "common", "reuse", "reused",
     "consumed", "once",
+})
+
+#: Words that STATE a containment relationship. Used ONLY when a single
+#: declared container candidate shares NO batch item with the part — the
+#: co-mention case a bare candidate count cannot tell from a cross-sentence
+#: containment. Closed set: conservative enough that a mere "X and Y were
+#: mentioned" control carries none of them, while the cross-sentence and
+#: cross-paragraph tiers ("... inside it ...") state it.
+CONTAINMENT_CUES: frozenset[str] = frozenset({
+    "inside", "within", "contains", "contain", "contained", "includes",
+    "include", "included", "comprise", "comprises", "comprised", "consists",
+    "consisting", "composed", "comprising", "belongs", "belong", "hasp",
+    "part",
 })
 
 

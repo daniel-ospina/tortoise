@@ -1209,3 +1209,81 @@ class TestTheClosedChoiceReuse:
         answer, stats = closed_choice("x", "text", ["a", "b", "c"], decider)
         assert answer is None
         assert stats["votes"] == {"a": 1, "b": 1, "c": 1}
+
+
+class TestCoMentionIsNotContainment:
+    """`#14910` 2026-12-14 — a sole candidate is not evidence on its own.
+
+    Measured: "Harbor and Quickstart were both mentioned" produced an
+    unsupported `Harbor contains Quickstart` from connection selection (cited
+    as 0 shared items), and the extractor's reversed `Quickstart hasPart
+    Harbor` survived beside it. Two safeguards, pinned here: the band needs
+    document-context evidence, and containment statements are oriented by the
+    pack's declaration so one fact becomes one edge (Graphiti's ingest spec
+    treats opposite-direction edges with the same fact as duplicates).
+    """
+
+    def test_co_mention_without_a_containment_statement_does_not_bind(self) -> None:
+        entities = [
+            {"name": "Harbor", "kind": "product-strategy:product"},
+            {"name": "Quickstart", "kind": "product-strategy:feature"},
+        ]
+        co_mention = {
+            "entities": entities,
+            "points": [
+                {"content": "Existing catalog entries include Harbor.",
+                 "about_entities": ["Harbor"]},
+                {"content": "Quickstart was also mentioned.",
+                 "about_entities": ["Quickstart"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(co_mention)
+        assert out["relations"] == [], out["relations"]
+        part_of = [d for d in out["decisions"] if d["family"] == "part_of"]
+        assert part_of and {d["band"] for d in part_of} == {"held"}, part_of
+        # The contrast: a cross-sentence containment STATEMENT still binds (the
+        # tier's own wording, "inside it", with 0 shared items).
+        stated = {
+            **co_mention,
+            "points": [
+                {"content": "Harbor is the catalog product.",
+                 "about_entities": ["Harbor"]},
+                {"content": "The newest capability inside it is Quickstart.",
+                 "about_entities": ["Quickstart"]},
+            ],
+        }
+        found = dispatch_connections(stated)
+        assert _edges(found) == {("Harbor", "Quickstart")}, found["relations"]
+
+    def test_reversed_containment_spellings_collapse_to_one_edge(self) -> None:
+        from tortoise.relation_write import plan_relation_edges
+
+        idx = {
+            "Harbor": [("id-h", "product-strategy:product")],
+            "Quickstart": [("id-q", "product-strategy:feature")],
+            "Sprint 14": [("id-s", "pm:sprint")],
+            "card": [("id-c", "pm:card")],
+        }
+        # The extractor's reversed spelling beside the dispatch's declared one —
+        # in BOTH input orders, the planned edge is the declared container first.
+        for rels in (
+            [{"src": "Quickstart", "dst": "Harbor", "predicate": "hasPart"},
+             {"src": "Harbor", "dst": "Quickstart", "predicate": "contains"}],
+            [{"src": "Harbor", "dst": "Quickstart", "predicate": "contains"},
+             {"src": "Quickstart", "dst": "Harbor", "predicate": "hasPart"}],
+        ):
+            edges, drops = plan_relation_edges(rels, idx)
+            assert not drops, [d.reason for d in drops]
+            assert [(e.src_id, e.dst_id) for e in edges] == [("id-h", "id-q")], edges
+        # The relations-only containment declaration (pm:sprint ⊃ pm:card) is
+        # re-predicated to its declared spelling too, not left as `contains`.
+        for rels in (
+            [{"src": "card", "dst": "Sprint 14", "predicate": "contains"},
+             {"src": "Sprint 14", "dst": "card", "predicate": "partOfSprint"}],
+            [{"src": "Sprint 14", "dst": "card", "predicate": "partOfSprint"},
+             {"src": "card", "dst": "Sprint 14", "predicate": "contains"}],
+        ):
+            edges, drops = plan_relation_edges(rels, idx)
+            assert not drops, [d.reason for d in drops]
+            assert [(e.src_id, e.dst_id) for e in edges] == [("id-s", "id-c")], edges
