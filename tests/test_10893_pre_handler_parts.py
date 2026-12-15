@@ -1177,25 +1177,28 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
             _real_hold(task)
 
         async def _ordered_wait(task, timeout, *, reference, owner=None,
-                                on_starved=None, budget_state=None):
+                                on_starved=None, budget_state=None,
+                                _probe_lock=probe_lock, _probe=probe,
+                                _backing=backing, _blocker_done=blocker_done,
+                                _hold=hold):
             # The outer HTTP wait gets a finite guard with room for the setup
             # guard plus the short inner wait and reply, all shorter than the
             # backing's fail-safe. The inner wait starts its short measurement
             # only after this request's own input is held in the intended state.
             if on_starved is not None or budget_state is not None:
-                with probe_lock:
-                    probe["outer_waits"] += 1
+                with _probe_lock:
+                    _probe["outer_waits"] += 1
                 try:
                     return await real_await(
                         task, outer_guard_s, reference=reference, owner=owner,
                         on_starved=on_starved, budget_state=budget_state)
                 except TimeoutError:
-                    with probe_lock:
-                        probe["outer_timed_out"] = True
+                    with _probe_lock:
+                        _probe["outer_timed_out"] = True
                     raise
 
-            with probe_lock:
-                probe["inner_waits"] += 1
+            with _probe_lock:
+                _probe["inner_waits"] += 1
             loop = asyncio.get_running_loop()
             deadline = loop.time() + setup_guard_s
             failure = None
@@ -1205,16 +1208,16 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
                     failure = (
                         "the dispatch completed before its input was observed")
                     break
-                if backing.release_first.is_set():
+                if _backing.release_first.is_set():
                     failure = (
                         "the held backing was released before its input was "
                         "observed")
                     break
-                if blocker_done.is_set():
+                if _blocker_done.is_set():
                     failure = (
                         "the held blocker ended before the input was observed")
                     break
-                if hold == "queued":
+                if _hold == "queued":
                     collector = es._collector
                     if collector is not None:
                         # Brief synchronized queue observation; never held
@@ -1226,11 +1229,11 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
                     if witnessed:
                         break
                 else:
-                    if backing.first_entered.is_set():
-                        with backing._lock:
+                    if _backing.first_entered.is_set():
+                        with _backing._lock:
                             first_batch = (
-                                list(backing.calls[0])
-                                if backing.calls else [])
+                                list(_backing.calls[0])
+                                if _backing.calls else [])
                         if any(sentinel in text for text in first_batch):
                             witnessed = True
                             break
@@ -1247,27 +1250,27 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
                 failure = (
                     "the dispatch had already finished when its inner wait "
                     "began")
-            with probe_lock:
+            with _probe_lock:
                 if witnessed and failure is None:
-                    probe["observed"] = True
-                elif failure is not None and probe["setup_error"] is None:
-                    probe["setup_error"] = failure
+                    _probe["observed"] = True
+                elif failure is not None and _probe["setup_error"] is None:
+                    _probe["setup_error"] = failure
             try:
                 result = await real_await(
                     task, inner_wait_s, reference=reference, owner=owner,
                     on_starved=on_starved, budget_state=budget_state)
             except TimeoutError:
-                with probe_lock:
-                    probe["inner_expired"] = True
-                    probe["inner_live_at_timeout"] = not task.done()
+                with _probe_lock:
+                    _probe["inner_expired"] = True
+                    _probe["inner_live_at_timeout"] = not task.done()
                 raise
             except BaseException as exc:
-                with probe_lock:
-                    probe["inner_error"] = repr(exc)
+                with _probe_lock:
+                    _probe["inner_error"] = repr(exc)
                 raise
             else:
-                with probe_lock:
-                    probe["inner_returned"] = True
+                with _probe_lock:
+                    _probe["inner_returned"] = True
                 return result
 
         request_thread = None
@@ -1410,21 +1413,34 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
                 assert all("sentinel" not in " ".join(batch)
                            for batch in backing.calls), backing.calls
         finally:
+            teardown_errors: list[str] = []
             ms._hold_mcp_dispatch_after_request = real_hold
             ha_mcp_auth.await_under_wait_bound = real_await
-            backing.release_first.set()
-            if request_thread is not None:
-                request_thread.join(timeout=10.0)
-                assert not request_thread.is_alive(), (
-                    "the request thread did not finish during teardown")
-            if blocker is not None:
-                blocker.join(timeout=10.0)
-                assert not blocker.is_alive(), (
-                    "the blocker thread did not finish during teardown")
-            if late["tasks"] and not late["done"].is_set():
-                late["done"].wait(timeout=10.0)
-            _drain_mcp_dispatch(ms, timeout=10.0)
-            es.install_backing(None)
+            try:
+                backing.release_first.set()
+                for thread, label in ((request_thread, "request"),
+                                      (blocker, "blocker")):
+                    if thread is None:
+                        continue
+                    try:
+                        if thread.is_alive():
+                            thread.join(timeout=10.0)
+                    except BaseException as exc:
+                        teardown_errors.append(
+                            f"the {label} thread join failed: {exc}")
+                        continue
+                    if thread.is_alive():
+                        teardown_errors.append(
+                            f"the {label} thread did not finish during teardown")
+                if late["tasks"] and not late["done"].is_set():
+                    late["done"].wait(timeout=10.0)
+                try:
+                    _drain_mcp_dispatch(ms, timeout=10.0)
+                except BaseException as exc:
+                    teardown_errors.append(f"dispatch drain failed: {exc}")
+            finally:
+                es.install_backing(None)
+            assert not teardown_errors, teardown_errors
 
     q_queue, q_call = observed["queued"]
     r_queue, r_call = observed["running"]
@@ -1445,6 +1461,7 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
     assert not [r for r in caplog.records
                 if "transport wait bound" in r.getMessage()]
     assert not [ev for ev, _ in seen if ev == ha._TRANSPORT_WAIT_BOUND_EVENT]
+
 
 def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
         authenticated_mcp, force_embedder_on, monkeypatch):
