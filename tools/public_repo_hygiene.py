@@ -2341,7 +2341,7 @@ def _merge_alias_into(
         # `block_scalar` (or any kind this reader does not know) cannot be reduced.
         fields.unreadable_flow = True
         return
-    lines = list(content)  # type: ignore[arg-type]
+    lines = content  # type: ignore[arg-type]
     if not lines:
         # An anchor whose node this parser cannot see is an UNKNOWN, not "nothing merged".
         fields.unreadable_flow = True
@@ -2409,6 +2409,9 @@ def _merge_alias_into(
             )
 
 
+_MERGE_GROUPS_CACHE: dict[int, tuple[Sequence[str], list[list[str]] | None]] = {}
+
+
 def _merge_block_groups(lines: Sequence[str]) -> list[list[str]] | None:
     """A merged anchor's block SEQUENCE as item groups, each item indicator blanked so its
     keys land at the column the dash's content had — None when the block is a mapping.
@@ -2417,7 +2420,22 @@ def _merge_block_groups(lines: Sequence[str]) -> list[list[str]] | None:
     block sequence), so the items' keys become THIS mapping's keys — `base: &b` with
     `- confidential: true` published while `- ` lines were skipped as non-keys (#15936
     review). Blanking a one-character `-` keeps the column of the item content intact, so
-    a multi-key item (`- tags: [x]` + `  confidential: true`) still reduces as one mapping."""
+    a multi-key item (`- tags: [x]` + `  confidential: true`) still reduces as one mapping.
+
+    Memoised per block identity: this ran `_multiline_scalar_lines` over the whole anchor
+    block on EVERY merge, so `<<: *b` x M over an L-line anchor was O(L x M) — 23 KB took
+    22.7 s (#16309 review)."""
+    cached = _MERGE_GROUPS_CACHE.get(id(lines))
+    if cached is not None and cached[0] is lines:
+        return cached[1]
+    groups = _merge_block_groups_scan(lines)
+    if len(_MERGE_GROUPS_CACHE) > 256:
+        _MERGE_GROUPS_CACHE.clear()
+    _MERGE_GROUPS_CACHE[id(lines)] = (lines, groups)
+    return groups
+
+
+def _merge_block_groups_scan(lines: Sequence[str]) -> list[list[str]] | None:
     masked = _masked_scalar_lines(lines)
     content = [
         ln
@@ -2826,6 +2844,12 @@ def frontmatter(
                 fields.unreadable_flow = True
                 continue
         elif not line.strip() or line[:1] in {" ", "\t", "#", "-"}:
+            # A TAB in the leading whitespace is not valid YAML indentation (a real
+            # parser raises ScannerError). Skipping the line published a tab-indented
+            # declaration that `origin/main` read and refused (#16309 review).
+            leading = line[: len(line) - len(line.lstrip(" \t"))]
+            if "\t" in leading:
+                fields.unreadable_flow = True
             continue
         # A FLOW collection (`{confidential: true}`, `{"confidential": true}`) has no
         # `key:` line at all, so every declaration inside it is invisible to this parser.

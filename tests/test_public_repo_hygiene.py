@@ -564,6 +564,9 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
     rather than every YAML feature it does not fully parse."""
     refused = [
         _write(repo, "docs/notes/block-escaped-key.md", '---\n"\\u0063onfidential": true\n---\n'),
+        # A TAB in the leading whitespace is invalid YAML indentation, and skipping the
+        # line published a declaration that `origin/main` read and refused (#16309 review).
+        _write(repo, "docs/notes/tab-indented-key.md", "---\n\tconfidential: true\n---\n"),
         _write(
             repo,
             "docs/notes/flow-hash-after-brace.md",
