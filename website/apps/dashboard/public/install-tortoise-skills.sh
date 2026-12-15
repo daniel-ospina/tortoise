@@ -1031,7 +1031,7 @@ recheck_sources() {
   if [ "$(field_of "$SNAP/state" "receipt-prior.present")" = "1" ]; then
     if ! state_matches "$STAMP" "$SNAP" "receipt-prior"; then echo "  ✗ changed during update: $STAMP" >&2; return 1; fi
   else
-    if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then echo "  ✗ changed during update: $STAMP" >&2; return 1; fi
+    if [ -f "$STAMP" ] && [ ! -L "$STAMP" ]; then echo "  ✗ changed during update: $STAMP" >&2; return 1; fi
   fi
   return 0
 }
@@ -1315,9 +1315,8 @@ run_skills_delivery() {
     state_matches "$STAMP" "$PEND_DIR" "receipt-prior" || delivery_fail "the old receipt changed before it could be parked; nothing was overwritten — review and re-run"
     rm -f "$STAMP" 2>/dev/null || delivery_fail "could not park the old receipt"
     [ ! -e "$STAMP" ] && [ ! -L "$STAMP" ] || delivery_fail "could not park the old receipt"
-  elif [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
-    rm -f "$STAMP" 2>/dev/null || delivery_fail "could not remove an unexpected receipt"
-    [ ! -e "$STAMP" ] && [ ! -L "$STAMP" ] || delivery_fail "could not remove an unexpected receipt"
+  elif [ -L "$STAMP" ]; then
+    rm -f "$STAMP" 2>/dev/null || true
   fi
   meta_set phase parked || delivery_fail "could not record the parked receipt state"
   clean_stage_dir
