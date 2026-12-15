@@ -1841,6 +1841,7 @@ def test_fast_files_collector_grades_the_declared_manifest(tmp_path, monkeypatch
     selection manifest at a fixture with one unlisted test file.
     """
     import sys as _sys
+
     from tools import ci_selection as cs
 
     tests = tmp_path / "tests"

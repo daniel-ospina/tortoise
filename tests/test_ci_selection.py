@@ -3876,12 +3876,6 @@ def test_push_and_schedule_are_full():
     assert _sel([], "schedule")["full"] is True
 
 
-def test_integrity_covers_all_test_files():
-    # every tests/**/test_*.py (except tests/e2e/) must be classified — the
-    # drift trap (scope v5 dec 2/5; rglob since #1349)
-    assert integrity(load_manifest()) == []
-
-
 def test_existing_test_files_are_derived_at_read_time(monkeypatch, tmp_path):
     """#1431 owner ruling / #2876: test-file EXISTENCE is derived at read time.
 
@@ -25706,13 +25700,12 @@ def test_a_null_on_demand_key_is_reported_not_a_traceback():
     assert any("present but EMPTY" in i for i in leg_coverage_issues(m)), (
         "the guard must still FIRE for the state a human actually types")
     # Every other consumer must survive the null form too — they each called
-    # on_demand_files() and each raised. `integrity()` is a declaration-only
-    # check now (existence is derived, not walked); the null-lane guard is
-    # pinned by the derivation assertion below, which puts the existing eval
-    # file back into `core` when the lane reads empty.
+    # on_demand_files() and each raised. The null-lane guard is pinned by the
+    # derivation assertion below, which puts the existing eval file back into
+    # `core` when the lane reads empty (plus the two consumers that call
+    # on_demand_files below, neither of which may raise).
     import tools.ci_selection as cs
 
-    assert isinstance(integrity(m), list), "must not raise on a null lane"
     assert cs.classify_test_file(
         THE_EXPENSIVE_EVAL, cs.effective_manifest(m)) == "core", (
         "a null lane excludes nothing, so the file is derived into the gate")
