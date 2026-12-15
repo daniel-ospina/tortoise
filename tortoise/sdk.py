@@ -51604,8 +51604,10 @@ class TortoiseSDK:
             # Complete proof: no Point can match, so the repository evidence
             # already obtained is reused and the assembly below runs unchanged
             # with no Point hits. The sink is already seeded with the normal
-            # COMPLETE marker; no hit was dropped and no total is invented.
-            _exact = True
+            # COMPLETE marker; no hit was dropped and no total is invented, so
+            # this branch is a no-op and `_exact` (read only by the `elif text`
+            # arm below) needs no assignment here.
+            pass
         elif text:
             # Fetch a wider candidate pool than `limit` (review P3): the gate
             # below filters post-retrieval, so a relevant hit ranked just past
