@@ -5139,7 +5139,7 @@ def derived_unlisted_tests(manifest: dict, tests_dir: Path | None = None) -> lis
     listed: set[str] = set()
     if isinstance(surfaces, dict):
         for members in surfaces.values():
-            listed.update(_surface_members(members))
+            listed |= set(_surface_members(members))
     lane = set(manifest.get("on_demand") or [])
     prefixes = on_demand_subtree_prefixes(manifest)
     out: list[str] = []
