@@ -1240,6 +1240,24 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/anchor-duplicate-in-outer-anchored-flow-collection.md",
             "---\nx: &a public\nnotes: &b {secret: &a confidential}\n*a: true\n---\n",
         ),
+        # A quoted scalar's `&a` text is not an anchor; a next-line flow collection's anchor
+        # resolves to the exact scalar; a sequence-item node anchor is collected (#15936
+        # review).
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-quoted-flow-scalar.md",
+            '---\nnotes: {x: &a confidential, "y": "prefix: &a public"}\n*a: true\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-next-line-flow-collection.md",
+            "---\nnotes:\n  {secret: &a confidential}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-seq-item-node.md",
+            "---\nx: &a public\nitems:\n  - &a confidential\n*a: true\n---\n",
+        ),
         # A colon without whitespace is plain-scalar text, not a mapping separator — the
         # quoted-value continuation state must not swallow the keys below it (#15936
         # review).

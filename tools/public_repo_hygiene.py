@@ -1394,6 +1394,7 @@ def _split_mapping_line(line: str) -> tuple[str, str] | None:
     """
     quote = ""
     escaped = False
+    flow_depth = 0
     index = 0
     length = len(line)
     while index < length:
@@ -1425,8 +1426,13 @@ def _split_mapping_line(line: str) -> tuple[str, str] | None:
                 or re.fullmatch(r"\s*(?:(?:[!&]\S*|[-?])\s+)+", prefix)
             ):
                 quote = char
-        elif char == ":" and (index + 1 == length or line[index + 1] in " \t"):
-            return line[:index], line[index + 1 :]
+        elif char in "{[":
+            flow_depth += 1
+        elif char in "}]" and flow_depth > 0:
+            flow_depth -= 1
+        elif char == ":" and flow_depth == 0:
+            if index + 1 == length or line[index + 1] in " \t":
+                return line[:index], line[index + 1 :]
         index += 1
     return None
 
@@ -1588,11 +1594,30 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
 
 
 def _flow_anchor_value(text: str, name: str) -> str | None:
-    """The scalar node most recently anchored `&name` INSIDE a flow collection, or None."""
+    """The scalar node most recently anchored `&name` INSIDE a flow collection, or None.
+
+    Quote- and comment-aware: an `&name` inside a quoted scalar (`"prefix: &a public"`) is
+    TEXT, never an anchor definition (#15936 review)."""
     found: str | None = None
     index = 0
+    quote = ""
     while index < len(text):
         char = text[index]
+        if quote:
+            if quote == '"' and char == "\\":
+                index += 2
+                continue
+            if quote == "'" and char == "'" and index + 1 < len(text) and text[index + 1] == "'":
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in {'"', "'"} and _flow_scalar_start(text[:index]):
+            quote = char
+            index += 1
+            continue
         if char == "#":
             newline = text.find("\n", index)
             index = len(text) if newline < 0 else newline + 1
@@ -1600,14 +1625,7 @@ def _flow_anchor_value(text: str, name: str) -> str | None:
         if char == "&":
             match = re.match(r"&([^\s,\[\]{}:]+)\s*", text[index:])
             if match:
-                prefix = text[:index]
-                stripped_prefix = prefix.rstrip()
-                at_node_start = (
-                    not stripped_prefix
-                    or stripped_prefix[-1] in "{[,:?"
-                    or bool(re.fullmatch(r"(?:[?&!]\S*\s*)+", prefix))
-                )
-                if at_node_start and match.group(1) == name:
+                if _flow_scalar_start(text[:index]) and match.group(1) == name:
                     node = text[index + match.end() :].lstrip()
                     if node[:1] in {'"', "'"}:
                         end = _quoted_span_end(node, 0)
@@ -1739,6 +1757,55 @@ def _anchor_definition(
                 continue
         split = _split_mapping_line(line)
         if split is None:
+            # A sequence item's node anchor (`- &a confidential`, `- &a` then the node), or
+            # a flow collection written on its own line (`notes:` then
+            # `  {secret: &a confidential}`) — both are node definitions too.
+            item_body = stripped
+            stripped_items = False
+            while stripped_items or item_body[:1] in "-?":
+                stripped_items = True
+                item_match = re.match(r"^[-?](?:\s+(.*))?$", item_body)
+                if not item_match:
+                    break
+                item_body = (item_match.group(1) or "").strip()
+                if not item_body:
+                    break
+            if stripped_items:
+                item_anchor, item_rest = _anchor_in_properties(item_body)
+                if item_anchor == name:
+                    found = _anchor_node(
+                        block, index, line_indent, item_rest, own_line=not item_rest
+                    )
+                    continue
+                stripped_flow_text = re.sub(r"^(?:[!&]\S*\s+)*", "", item_body).strip()
+                if stripped_flow_text[:1] in "{[":
+                    gathered = [item_body]
+                    depth, fquote, fescaped = _flow_depth(stripped_flow_text)
+                    if depth > 0:
+                        for look in block[index + 1 :]:
+                            gathered.append(look)
+                            delta, fquote, fescaped = _flow_depth(look, fquote, fescaped)
+                            depth += delta
+                            if depth <= 0:
+                                break
+                    flow_value = _flow_anchor_value("\n".join(gathered), name)
+                    if flow_value is not None:
+                        found = ("scalar", flow_value) if flow_value else ("block_scalar", "")
+                        continue
+            flow_props = re.sub(r"^(?:[!&]\S*\s+)*", "", stripped).strip()
+            if flow_props[:1] in "{[":
+                gathered = [stripped]
+                depth, fquote, fescaped = _flow_depth(flow_props)
+                if depth > 0:
+                    for look in block[index + 1 :]:
+                        gathered.append(look)
+                        delta, fquote, fescaped = _flow_depth(look, fquote, fescaped)
+                        depth += delta
+                        if depth <= 0:
+                            break
+                flow_value = _flow_anchor_value("\n".join(gathered), name)
+                if flow_value is not None:
+                    found = ("scalar", flow_value) if flow_value else ("block_scalar", "")
             continue
         _, value = split
         is_block_header = _block_scalar_header(value)
