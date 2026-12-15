@@ -932,6 +932,8 @@ def test_ownership_guards_stop_before_download_or_change(tmp_path):
     assert res.returncode != 0
     assert log.read_text(encoding="utf-8") == "" if log.exists() else True
     assert not list(elsewhere.rglob("SKILL.md"))
+    assert list(elsewhere.iterdir()) == [], (
+        "a symlinked parent must fail BEFORE mkdir: nothing may be created inside it")
     assert "remedy:" in res.stderr and ".agents" in res.stderr
 
     # Linked individual destination file: clean failure, not an unbound variable.
@@ -1067,7 +1069,7 @@ def test_access_consent_binds_to_unchanged_update_and_fresh_after_restriction(tm
     assert _snap(skills) == baseline
 
     rc, out = _run_pty_piped(j, "pi", "n\n")
-    assert rc != 0, out
+    assert rc == 1, out
     assert "declined" in out and "editing files" in out
     assert _snap(skills) == baseline
 
@@ -1094,8 +1096,10 @@ def test_access_consent_binds_to_unchanged_update_and_fresh_after_restriction(tm
     assert _snap(skills) == restricted_snap
 
     # A terminal that never answers times out and changes nothing.
-    rc, out = _run_pty_piped(j, "pi", None, deadline_s=18)
-    assert rc != 0, out
+    # deadline_s must exceed the 10s read -t window by a wide margin: a tight
+    # bound SIGKILLed the pty before the read timed out, flaking the rc==1.
+    rc, out = _run_pty_piped(j, "pi", None, deadline_s=30)
+    assert rc == 1, out
     assert "timed out" in out
     assert _snap(skills) == restricted_snap
 
@@ -1176,6 +1180,8 @@ def test_failed_preparation_and_malformed_payloads_leave_set_unchanged(tmp_path)
     res = _run_piped(fresh, "codex")
     _serve_version(j["served"], "", tools=bad_tools)
     assert res.returncode == 1
+    assert "outside the reviewed public release tools" in res.stderr
+    assert "fictional_tool" in res.stderr
     assert not list((fresh["project"] / ".agents" / "skills").glob("*/SKILL.md"))
     assert not (fresh["project"] / "AGENTS.md").exists()
 
@@ -1183,6 +1189,7 @@ def test_failed_preparation_and_malformed_payloads_leave_set_unchanged(tmp_path)
     snap = _snap(skills)
     res = _run_piped(j, "pi")
     assert res.returncode == 1
+    assert "outside the reviewed public release tools" in res.stderr
     assert _snap(skills) == snap
 
 
@@ -1205,7 +1212,11 @@ def test_trailer_and_edited_previous_copy_survive_later_updates(tmp_path):
         else:
             text = text.rstrip("\n") + "\n\n> ordinary old body quotation\n"
         (d / "SKILL.md").write_text(text, encoding="utf-8")
-    original_guide = (skills / "how-to-use-tortoise" / "SKILL.md").read_bytes()
+    # An unrelated file in a skill directory must survive the update untouched.
+    unrelated = skills / "tortoise-decide" / "NOTES.txt"
+    unrelated.write_text("unrelated note\n", encoding="utf-8")
+    originals = {name: (skills / name / "SKILL.md").read_bytes()
+                 for name in SKILLS}
 
     _serve_version(j["served"], "B")
     for attempt in range(2):
@@ -1225,6 +1236,14 @@ def test_trailer_and_edited_previous_copy_survive_later_updates(tmp_path):
             first = _snap(skills)
         else:
             assert _snap(skills) == first
+
+    # The first backup is the ORIGINAL pre-B bytes (including the foreign
+    # trailer), not the merged B output, and the unrelated skill-dir file lives.
+    for name in SKILLS:
+        assert (skills / name / "SKILL.md.bak").read_bytes() == originals[name], (
+            f"the first backup of {name} must be the original pre-B bytes")
+    assert unrelated.read_text(encoding="utf-8") == "unrelated note\n", (
+        "an unrelated file in a skill directory must survive the update")
 
     live = skills / "tortoise-decide" / "SKILL.md"
     edited_b = live.read_text(encoding="utf-8") + "\nLOCAL-EDIT-B-TO-KEEP\n"
@@ -1436,3 +1455,46 @@ def test_interrupted_undo_resumes_and_completed_update_survives(tmp_path):
     for name in SKILLS:
         assert "FIXTURE-C-BODY-" in (skills / name / "SKILL.md").read_text()
     _assert_receipt_matches(skills)
+
+
+# 10) CLI surface: --help exits 0; a bad/absent --harness exits 2.
+def _run_raw(args: list[str], home: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", "-s", "--", *args],
+        input=SCRIPT_BYTES.decode("utf-8"),
+        cwd=str(home),
+        env={**{k: v for k, v in os.environ.items() if not k.startswith("STUB_")},
+             "HOME": str(home)},
+        capture_output=True, text=True, timeout=60)
+
+
+def test_help_and_bad_cli_args(tmp_path):
+    j = _install_journey(tmp_path)
+    home = j["home"]
+
+    help_res = _run_raw(["--help"], home)
+    assert help_res.returncode == 0, help_res.stdout + help_res.stderr
+    assert "Usage:" in help_res.stdout
+
+    unknown_harness = _run_raw(["--harness", "bogus"], home)
+    assert unknown_harness.returncode == 2, unknown_harness.stdout + unknown_harness.stderr
+    assert "Unknown harness" in unknown_harness.stderr
+
+    missing_value = _run_raw(["--harness"], home)
+    assert missing_value.returncode == 2, missing_value.stdout + missing_value.stderr
+
+
+# 11) A project-scoped harness re-run from $HOME itself must not reject its own
+#     directory: DEST=".claude/skills" resolves to "$HOME/.claude/skills", so the
+#     competing-root check compares PHYSICAL paths, not raw strings (#16312).
+def test_project_re_run_from_home_does_not_reject_itself(tmp_path):
+    j = _install_journey(tmp_path)
+    home = j["home"]
+    first = _run_piped(j, "claude", cwd=home)
+    assert first.returncode == 0, first.stdout + first.stderr
+    skills = home / ".claude" / "skills"
+    assert (skills / "how-to-use-tortoise" / "SKILL.md").exists()
+
+    second = _run_piped(j, "claude", cwd=home)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert (skills / "how-to-use-tortoise" / "SKILL.md").exists()
