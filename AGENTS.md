@@ -798,20 +798,26 @@ it was always the production one.
 **The sanctioned destination — use it instead:**
 
 ```bash
-export SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"        # FIRST — one mint per BOX, not per checkout
-uv run python tools/scratch_tenant.py init            # once per BOX (see the budget below)
-uv run python tools/scratch_tenant.py run -- <cmd>    # exercise the write path against it
-uv run python tools/scratch_tenant.py status          # ambient credential vs the target in force
-uv run python tools/scratch_tenant.py down            # remove the credential THIS tool planted
+# ⛔ EVERY bash tool call is a FRESH shell — an `export` in one call is gone in the next, so put the
+# override on EACH command (or add the line to the box's `~/keys.env` once, so every shell has it):
+SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py init   # once per BOX (see the budget below)
+SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py run -- <cmd>    # exercise the write path against it
+SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py status          # ambient credential vs the target in force
+SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py down            # remove the credential THIS tool planted
 ```
 
 ⛔ **The signup budget is 2 teams per IP per 24 h, and the DEFAULT store is per CHECKOUT** —
 `_repo_root()` is `git rev-parse --show-toplevel`, which in a linked worktree is that worktree. A box
 with more than two fresh worktrees in a day therefore exhausts the budget and the destination goes
 away, which is what sends a lane back to the ambient credential. Mint **once** and share:
-`export SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"` before `init`; every verb then resolves that
-absolute path from any cwd, and `run` still puts the disposable key in the child's environment. (A
-store copied from another checkout also works — the `minted_by` marker travels with it.)
+`SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"` on every verb resolves that absolute path from any
+cwd, and `run` still puts the disposable key in the child's environment. (A store copied from another
+checkout also works — the `minted_by` marker travels with it.) **Measured 2026-12-15 on the `cmux`
+box: `~/keys.env` exports no `SCRATCH_TENANT_STORE` and no profile sets one**, so the shared store is
+NOT in force unless the command carries it — an `export` from an earlier tool call does not survive.
+The tool makes that visible: when the default target is absent and a box-shared store is planted at
+`$HOME/.tortoise-scratch`, `status`/`run` name it with the exact command, and `init` refuses before
+spending a mint unless `--force` is given.
 
 `init` mints through the product's own `tortoise signup` verb (isolated `HOME`, scrubbed
 environment — a shared `HOME` would overwrite the box's credential with the throwaway one) and plants

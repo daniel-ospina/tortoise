@@ -198,8 +198,10 @@ thing this record exists to close.
 The ceiling is spent by MINTING, not by running, so the fix is to mint once and share:
 
 ```bash
-export SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"   # one absolute path for every checkout
-tools/scratch_tenant.py init                            # once per 24 h, for the whole box
+# ⛔ a PER-SHELL override: every pi bash tool call is a fresh shell, so put it on EACH command
+# (or add the line to the box's `~/keys.env` once, so every shell inherits it)
+SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" tools/scratch_tenant.py init   # once per 24 h, for the whole box
+SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" tools/scratch_tenant.py run -- <cmd>
 ```
 
 With the override set, every verb resolves that absolute path from any cwd, and `run` still puts the
@@ -207,6 +209,15 @@ disposable key and both endpoint names in the child's environment — so the gua
 the per-worktree mint disappears. The default stays project-local because that is what bounds
 `down`'s blast radius to one checkout. A store planted by one checkout is also accepted by another
 (the `minted_by` marker travels with it), so copying `./.tortoise` works too, without the override.
+
+**Measured 2026-12-15 on the `cmux` box: `~/keys.env` exports no `SCRATCH_TENANT_STORE` and no
+profile sets one**, so no box has the shared store in force by default and a lane's `export` dies
+with the bash tool call that made it. The tool therefore names the gap rather than leaving a lane to
+re-mint: when the default target is absent and a minted, disposable box-shared store is planted at
+`$HOME/.tortoise-scratch`, `status` and `run`'s refusal name that store and the exact command that
+uses it, `init` refuses BEFORE spending a mint unless `--force` is passed, and `init`'s success line
+carries the override when it was set. (The default resolution is unchanged — this is a diagnostic,
+never a fallback target.)
 
 When the producer writes nothing because the budget is spent, `init` says so and names both remedies
 rather than reporting it as a producer fault — the tool cannot see the producer's stderr, so it names
