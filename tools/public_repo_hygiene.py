@@ -461,18 +461,23 @@ def _merge_tagged_key(line: str, handles: dict[str, str]) -> bool:
     return False
 
 
+def _tag_is_explicit_non_merge(token: str, handles: dict[str, str]) -> bool:
+    """Is this tag token an EXPLICIT non-merge tag (a URI that is not the merge tag)?
+
+    The bare non-specific `!` has no URI and is NOT an explicit tag — YAML resolves a plain
+    `<<` key carrying it to the merge key (#15936 review)."""
+    if not token.startswith("!"):
+        return False
+    uri = _tag_uri(token, handles)
+    return uri is not None and _unquote_tag(uri) != _YAML_MERGE_TAG
+
+
 def _key_has_non_merge_tag(line: str, handles: dict[str, str]) -> bool:
     """Does this line's KEY carry an EXPLICIT tag that is not the merge tag (`!!str <<:`)?"""
     prefix = _NODE_PREFIX.match(line)
     if not prefix:
         return False
-    for token in prefix.group(0).split():
-        if not token.startswith("!"):
-            continue
-        uri = _tag_uri(token, handles)
-        if uri is not None and _unquote_tag(uri) != _YAML_MERGE_TAG:
-            return True
-    return False
+    return any(_tag_is_explicit_non_merge(token, handles) for token in prefix.group(0).split())
 
 
 def _tag_uri(token: str, handles: dict[str, str]) -> str | None:
@@ -480,7 +485,10 @@ def _tag_uri(token: str, handles: dict[str, str]) -> str | None:
 
     A DECLARED handle wins over the built-in `!!` prefix: `%TAG !! tag:yaml.org,2002:merg`
     remaps the secondary handle, and ignoring it left `!!e x: *b` unresolved (#15936
-    review)."""
+    review). The bare `!` is the NON-SPECIFIC tag — not the primary handle with an empty
+    suffix, and `%TAG !` does not remap it (#15936 review)."""
+    if token == "!":
+        return None
     if token.startswith("!<") and token.endswith(">"):
         return token[2:-1]
     handle = _HANDLE_TAG.match(token)
@@ -1125,6 +1133,7 @@ def _flow_entry_merge_value(entry: str, handles: dict[str, str]) -> str | None:
     rest = entry.lstrip()
     tagged_merge = False
     non_merge_tag = False
+    non_specific = False
     while True:
         if rest.startswith("?"):
             rest = rest[1:].lstrip()
@@ -1133,7 +1142,9 @@ def _flow_entry_merge_value(entry: str, handles: dict[str, str]) -> str | None:
         if prop:
             if _tag_is_merge(prop.group(1), handles):
                 tagged_merge = True
-            elif prop.group(1).startswith("!"):
+            elif prop.group(1) == "!":
+                non_specific = True
+            elif _tag_is_explicit_non_merge(prop.group(1), handles):
                 non_merge_tag = True
             rest = rest[prop.end() :]
             continue
@@ -1145,10 +1156,13 @@ def _flow_entry_merge_value(entry: str, handles: dict[str, str]) -> str | None:
     for token in key.split():
         if _tag_is_merge(token, handles):
             tagged_merge = True
-        elif token.startswith("!"):
+        elif token == "!":
+            non_specific = True
+        elif _tag_is_explicit_non_merge(token, handles):
             non_merge_tag = True
     key = re.sub(r"(?:[!&]\S*\s*)*", "", key).strip()
-    if tagged_merge or (key == "<<" and not non_merge_tag):
+    is_merge_key = key == "<<" or (non_specific and _key_name(key) == "<<")
+    if tagged_merge or (is_merge_key and not non_merge_tag):
         return value
     return None
 
@@ -2303,10 +2317,16 @@ def frontmatter(
             name = _key_name(scalar_key)
         else:
             name = _key_name(key_token)
-        # A quoted `"<"` / `"<<"` key is the plain STRING `<<`, NOT the YAML merge key:
-        # match the RAW key token, before `_key_name` strips the quotes, and an explicit
-        # non-merge tag (`!!str <<:`) keeps it a plain string too (#15936 review).
-        merge_key = key_token == "<<" and not _key_has_non_merge_tag(line, tag_handles)
+        # A quoted `"<<"` key is the plain STRING `<<`, NOT the YAML merge key — unless it
+        # carries the bare non-specific `!` tag, which YAML resolves to the merge key
+        # (`! "<<": *c`). An explicit non-merge tag (`!!str <<:`) keeps it a string
+        # (#15936 review).
+        prefix = _NODE_PREFIX.match(line)
+        prefix_tokens = prefix.group(0).split() if prefix else []
+        non_specific_tag = "!" in prefix_tokens
+        merge_key = (
+            key_token == "<<" or (non_specific_tag and _key_name(key_token) == "<<")
+        ) and not _key_has_non_merge_tag(line, tag_handles)
         if merge_key or _merge_tagged_key(line, tag_handles):
             # A YAML merge key merges another mapping into this one; resolve its guard
             # keys from the anchor (or fail closed when the source cannot be reduced).

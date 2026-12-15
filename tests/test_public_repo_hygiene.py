@@ -1072,6 +1072,23 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/anchor-on-key.md",
             "---\n&k confidential: false\n*k: true\n---\n",
         ),
+        # The bare non-specific `!` tag on a `<<` key (quoted or not) still resolves to the
+        # YAML merge key, and `%TAG !` does not remap the bare `!` (#15936 review).
+        _write(
+            repo,
+            "docs/notes/merge-nonspecific-tag-flow.md",
+            "---\nc: &c\n  confidential: true\n<<: {! <<: *c}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-nonspecific-tag-quoted-key.md",
+            '---\nc: &c\n  confidential: true\n! "<<": *c\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-primary-tag-override.md",
+            "%TAG ! tag:yaml.org,2002:str\n---\nc: &c\n  confidential: true\n! <<: *c\n---\n",
+        ),
         # A colon without whitespace is plain-scalar text, not a mapping separator — the
         # quoted-value continuation state must not swallow the keys below it (#15936
         # review).
