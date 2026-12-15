@@ -4,9 +4,9 @@
 import { test, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import React from 'react'
-import { render, cleanup, act, fireEvent } from '@testing-library/react'
+import { render, cleanup, act, createEvent, fireEvent } from '@testing-library/react'
 import { MemorySources } from './main.jsx'
-import { createDemandSession } from './demandCapture.js'
+import { DEMAND_ATTEMPT_STORAGE_PREFIX, DEMAND_HISTORY_PARTIAL_COPY, createDemandSession, refreshDemandHistory } from './demandCapture.js'
 import { DATA_SOURCES_ORDER } from './integrationsGrid.js'
 
 // Deterministic animation frame: no fixed sleeps for focus restoration.
@@ -219,7 +219,8 @@ test('both pickers share one pending click; rapid clicks combine and working con
   await settle()
   assert.equal(calls.length, 1, 'overlapping clicks across both pickers make one write')
   assert.equal(calls[0].orgId, ORG_A)
-  assert.equal(badge(settings.container, 'slack'), 'Interest unconfirmed')
+  assert.equal(badge(settings.container, 'slack'), 'Show interest', 'active in-flight stays default on tile')
+  assert.equal(dialog(wizard.container).getAttribute('aria-busy'), 'true')
 
   await act(async () => { pending.resolve(writeOk('slack')) })
   await settle()
@@ -272,22 +273,25 @@ test('search, focus, filtering and shipped controls never send a request; no sel
   assert.equal(calls.length, 0)
   assert.deepEqual(loads, [ORG_A])
 
-  // No selected Organization: no read and no write; the dialog names the action.
+  // No selected Organization: no read and no write on Settings OR Wizard; the dialog names the action.
   fireEvent.click(container.querySelector('.integration-source-modal .ghost'))
-  const noOrg = render(<MemorySources {...props({
-    demandSession: newSession(), recordDemandClick, loadDemandHistory,
-    demandOrgId: '', demandOrgName: '',
-  })} />)
-  await settle()
-  assert.deepEqual(loads, [ORG_A], 'no selection sends no GET')
-  assert.equal(badge(noOrg.container, 'slack'), 'View details')
-  fireEvent.click(tile(noOrg.container, 'slack'))
-  await settle()
-  const noOrgDialog = dialog(noOrg.container)
-  assert.ok(noOrgDialog)
-  assert.match(noOrgDialog.textContent, /Choose an Organization to show interest/)
-  assert.equal(noOrgDialog.querySelectorAll('button').length, 1)
-  assert.equal(calls.length, 0, 'no selection sends no POST')
+  for (const surface of ['settings', 'wizard']) {
+    const noOrg = render(<MemorySources {...props({
+      surface,
+      demandSession: newSession(), recordDemandClick, loadDemandHistory,
+      demandOrgId: '', demandOrgName: '',
+    })} />)
+    await settle()
+    assert.deepEqual(loads, [ORG_A], `no selection (${surface}) sends no GET`)
+    assert.equal(badge(noOrg.container, 'slack'), 'View details')
+    fireEvent.click(tile(noOrg.container, 'slack'))
+    await settle()
+    const noOrgDialog = dialog(noOrg.container)
+    assert.ok(noOrgDialog)
+    assert.match(noOrgDialog.textContent, /Choose an Organization to show interest/)
+    assert.equal(noOrgDialog.querySelectorAll('button').length, 1)
+    assert.equal(calls.length, 0, `no selection (${surface}) sends no POST`)
+  }
 })
 
 test('both mounts with a second membership target GET and POST to the selected Organization; delayed A never leaks into B', async () => {
@@ -348,13 +352,14 @@ test('both mounts with a second membership target GET and POST to the selected O
   assert.equal(calls[1].surface, 'settings')
   assert.equal(badge(wizard.container, 'slack'), 'Interest recorded')
 
-  // Resolve A's held write/history while B is on screen: B stays untouched.
-  await act(async () => {
-    pendingAWrite.resolve(writeOk('slack', ORG_A))
-    pendingAHistory.resolve(history({ org: ORG_A, positive: [['notion', 1]] }))
-  })
+  // Resolve A's held write first, then A's held history independently while B is on screen: B stays untouched.
+  await act(async () => { pendingAWrite.resolve(writeOk('slack', ORG_A)) })
   await settle()
-  assert.equal(badge(settings.container, 'notion'), 'Show interest', 'A delayed state never leaks to B')
+  assert.equal(badge(settings.container, 'slack'), 'Interest recorded', 'B remains settled after delayed A write')
+  assert.equal(badge(settings.container, 'notion'), 'Show interest')
+  await act(async () => { pendingAHistory.resolve(history({ org: ORG_A, positive: [['notion', 1]] })) })
+  await settle()
+  assert.equal(badge(settings.container, 'notion'), 'Show interest', 'A delayed history never leaks to B')
 
   settings.rerender(<MemorySources {...props({
     ...shared, surface: 'settings', demandOrgId: ORG_A, demandOrgName: 'Acorn Studio',
@@ -469,30 +474,53 @@ test('429 recovery preserves request identity; malformed receipt reconciles by r
   await settle()
   assert.equal(calls.length, afterMalformed)
 
-  // Late denial hides earlier confirmation and blocks further writes.
+  // Late 403 -> 503 sticky denial -> valid recovery on ONE shared live session.
+  const sharedDenialSession = newSession()
+  const deniedArgs = {
+    demandSession: sharedDenialSession, recordDemandClick, loadDemandHistory,
+  }
+  await refreshDemandHistory({
+    session: sharedDenialSession, orgId: ORG_A,
+    loadDemandHistory: async () => history({ org: ORG_A, positive: [['slack', 1]] }),
+    force: true,
+  })
   denyHistory = true
   writeStatus = 200
-  // Denial on A arrives through a fresh read (fresh mount), hiding confirmations.
-  const aView = render(<MemorySources {...props({ recordDemandClick, loadDemandHistory })} />)
+  const denialView = render(<MemorySources {...props(deniedArgs)} />)
   await settle()
-  assert.equal(badge(aView.container, 'slack'), 'View details')
+  assert.equal(badge(denialView.container, 'slack'), 'View details', '403 hides prior confirmation')
   const beforeDeniedClick = calls.length
-  fireEvent.click(tile(aView.container, 'linear'))
+  fireEvent.click(tile(denialView.container, 'linear'))
   await settle()
   assert.equal(calls.length, beforeDeniedClick, 'a denied Organization never receives a write')
-  const deniedDialog = dialog(aView.container)
+  const deniedDialog = dialog(denialView.container)
   assert.match(deniedDialog.textContent, /You need access to Acorn Studio to show interest/)
   assert.equal(deniedDialog.querySelectorAll('button').length, 1)
+  fireEvent.click(deniedDialog.querySelector('button'))
+  await flushFrame()
 
-  // Current valid authority restores; the next intentional click records.
+  // 503 read while denied stays forbidden (sticky denial).
+  await refreshDemandHistory({
+    session: sharedDenialSession, orgId: ORG_A,
+    loadDemandHistory: async () => history({ org: ORG_A, status: 503, unreadable: true }),
+    force: true,
+  })
+  await settle()
+  assert.equal(badge(denialView.container, 'slack'), 'View details', '503 never restores authority over 403')
+
+  // Current valid authority on the SAME session restores; the next intentional click records.
   denyHistory = false
   historyMode = 'empty'
-  const restored = render(<MemorySources {...props({ recordDemandClick, loadDemandHistory })} />)
+  await refreshDemandHistory({
+    session: sharedDenialSession, orgId: ORG_A,
+    loadDemandHistory: async () => history({ org: ORG_A }),
+    force: true,
+  })
   await settle()
-  fireEvent.click(tile(restored.container, 'linear'))
+  fireEvent.click(tile(denialView.container, 'linear'))
   await settle()
   assert.equal(calls.length, beforeDeniedClick + 1)
-  assert.equal(badge(restored.container, 'linear'), 'Interest recorded')
+  assert.equal(badge(denialView.container, 'linear'), 'Interest recorded')
 })
 
 test('independent pages sharing member/Organization/tile coordinate one write through storage and locks', async () => {
@@ -549,10 +577,14 @@ test('keyboard focus containment both directions, Escape/Close restore and retur
   const close = dialogEl.querySelector('button')
   assert.equal(document.activeElement, close, 'initial focus is Close inside the dialog')
 
-  // Both Tab directions stay inside the single-control dialog.
-  fireEvent.keyDown(dialogEl, { key: 'Tab', shiftKey: false })
+  // Both Tab directions stay inside the single-control dialog and call preventDefault().
+  const tabForward = createEvent.keyDown(dialogEl, { key: 'Tab', shiftKey: false })
+  fireEvent(dialogEl, tabForward)
+  assert.equal(tabForward.defaultPrevented, true, 'single-button modal traps Tab')
   assert.equal(dialogEl.contains(document.activeElement), true)
-  fireEvent.keyDown(dialogEl, { key: 'Tab', shiftKey: true })
+  const tabBack = createEvent.keyDown(dialogEl, { key: 'Tab', shiftKey: true })
+  fireEvent(dialogEl, tabBack)
+  assert.equal(tabBack.defaultPrevented, true, 'single-button modal traps Shift+Tab')
   assert.equal(dialogEl.contains(document.activeElement), true)
 
   // Escape closes and returns focus to the filtered invoking tile (no sleep).
@@ -562,10 +594,147 @@ test('keyboard focus containment both directions, Escape/Close restore and retur
   assert.equal(document.activeElement, slack, 'focus returns to the filtered tile')
   assert.equal(search.value, 'slack', 'closing keeps the catalog filter context')
 
-  // Close button path restores focus to the tile too.
+  // Vanished invoker falls back to catalog search input cleanly.
   fireEvent.click(slack)
+  await flushFrame()
+  fireEvent.change(search, { target: { value: 'linear' } })
+  fireEvent.click(dialog(container).querySelector('button'))
+  await flushFrame()
+  assert.equal(document.activeElement, search, 'vanished invoker falls back to search input')
+  fireEvent.change(search, { target: { value: 'slack' } })
+
+  // Close button path restores focus to the tile too.
+  const restorable = tile(container, 'slack')
+  restorable.focus()
+  fireEvent.click(restorable)
   await flushFrame()
   fireEvent.click(dialog(container).querySelector('button'))
   await flushFrame()
-  assert.equal(document.activeElement, slack)
+  assert.equal(document.activeElement, restorable)
+})
+
+test('semantics, live announcements, POST 401/403/429 notifications, partial notice and cross-tab storage sync', async () => {
+  // List & heading hierarchy across Wizard (<h2>) and Settings (<h4>), with empty search omitting catalog <ul>.
+  const wizView = render(<MemorySources {...props({ surface: 'wizard' })} />)
+  await settle()
+  assert.ok(wizView.container.querySelector('h2.integration-catalog-heading'), 'Wizard uses <h2> after stage <h1>')
+  assert.equal(wizView.container.querySelectorAll('ul').length, 2, 'Data sources + Explore integrations')
+  assert.equal(wizView.container.querySelector('ul .integration-catalog-head'), null, 'catalog controls sit outside <ul>')
+  fireEvent.change(wizView.container.querySelector('input[type="search"]'), { target: { value: 'no-match-xyz' } })
+  assert.equal(wizView.container.querySelectorAll('ul').length, 1, 'empty filter omits empty catalog <ul>')
+
+  const setView = render(<MemorySources {...props({ surface: 'settings' })} />)
+  await settle()
+  assert.ok(setView.container.querySelector('h4.integration-catalog-heading'), 'Settings uses <h4> after <h3>')
+
+  // Non-inert live announcements while dialog is open AND after closing mid-flight, clearing on org switch.
+  const writeGate = deferred()
+  const announceSession = newSession()
+  const announceView = render(<MemorySources {...props({
+    demandSession: announceSession,
+    recordDemandClick: () => writeGate.promise,
+  })} />)
+  await settle()
+  fireEvent.click(tile(announceView.container, 'slack'))
+  await settle()
+  assert.equal(announceView.container.querySelector('#integration-access-status .sr-only'), null)
+  assert.equal(announceView.container.querySelector('.memory-sources > p.sr-only[role="status"]').textContent, '')
+  await act(async () => { writeGate.resolve(writeOk('slack')) })
+  await settle()
+  assert.match(
+    announceView.container.querySelector('#integration-access-status .sr-only').textContent,
+    /Interest recorded for Slack \(Acorn Studio\)\./,
+  )
+  fireEvent.click(dialog(announceView.container).querySelector('button'))
+  await flushFrame()
+
+  // Background unconfirmed settlement after closing dialog updates non-inert .memory-sources live region.
+  const failGate = deferred()
+  announceView.rerender(<MemorySources {...props({
+    demandSession: announceSession,
+    recordDemandClick: () => failGate.promise,
+    loadDemandHistory: async ({ orgId }) => history({ org: orgId }),
+  })} />)
+  fireEvent.click(tile(announceView.container, 'linear'))
+  await settle()
+  fireEvent.click(dialog(announceView.container).querySelector('button'))
+  await flushFrame()
+  await act(async () => { failGate.resolve({ ok: false, status: 503, reason: 'down' }) })
+  await settle()
+  assert.match(
+    announceView.container.querySelector('.memory-sources > p.sr-only[role="status"]').textContent,
+    /couldn.t confirm interest in Linear for Acorn Studio/i,
+  )
+  announceView.rerender(<MemorySources {...props({
+    demandSession: announceSession, demandOrgId: ORG_B, demandOrgName: 'Elm Studio',
+  })} />)
+  await settle()
+  assert.equal(announceView.container.querySelector('.memory-sources > p.sr-only[role="status"]').textContent, '')
+
+  // Partial history notice renders cleanly in #integration-access-status when tile is not recorded.
+  const partialView = render(<MemorySources {...props({
+    recordDemandClick: async () => ({ ok: false, status: 503, reason: 'down' }),
+    loadDemandHistory: async ({ orgId }) => ({ ...history({ org: orgId }), partial: true }),
+  })} />)
+  await settle()
+  fireEvent.click(tile(partialView.container, 'slack'))
+  await settle()
+  assert.match(
+    partialView.container.querySelector('#integration-access-status').textContent,
+    new RegExp(DEMAND_HISTORY_PARTIAL_COPY),
+  )
+
+  // POST 401 sign-out, POST 403 forbidden, POST 429 retryable notify() updates UI immediately.
+  let postStatus = 429
+  const postSession = newSession()
+  const postView = render(<MemorySources {...props({
+    demandSession: postSession,
+    recordDemandClick: async ({ integrationKey }) => ({ ok: false, status: postStatus, integrationKey }),
+  })} />)
+  await settle()
+  fireEvent.click(tile(postView.container, 'slack'))
+  await settle()
+  assert.equal(badge(postView.container, 'slack'), 'Interest unconfirmed')
+  fireEvent.click(dialog(postView.container).querySelector('button'))
+  await flushFrame()
+
+  postStatus = 403
+  fireEvent.click(tile(postView.container, 'linear'))
+  await settle()
+  assert.match(postView.container.querySelector('#integration-access-status').textContent, /You need access to Acorn Studio/)
+  fireEvent.click(dialog(postView.container).querySelector('button'))
+  await flushFrame()
+
+  postStatus = 401
+  const signoutSession = newSession()
+  const signoutView = render(<MemorySources {...props({
+    demandSession: signoutSession,
+    recordDemandClick: async () => ({ ok: false, status: 401 }),
+  })} />)
+  await settle()
+  fireEvent.click(tile(signoutView.container, 'slack'))
+  await settle()
+  assert.match(signoutView.container.querySelector('#integration-access-status').textContent, /Sign in again to show interest/)
+
+  // Cross-tab storage event refreshes history & updates UI.
+  const crossStorage = memoryStorage()
+  let serverRecorded = false
+  let crossReads = 0
+  const crossSession = newSession({ storage: crossStorage, locks: sharedLocks() })
+  const crossView = render(<MemorySources {...props({
+    demandSession: crossSession,
+    loadDemandHistory: async ({ orgId }) => {
+      crossReads += 1
+      return history({ org: orgId, positive: serverRecorded ? [['slack', 1]] : [] })
+    },
+  })} />)
+  await settle()
+  assert.equal(crossReads, 1)
+  serverRecorded = true
+  window.dispatchEvent(new window.StorageEvent('storage', {
+    key: `${DEMAND_ATTEMPT_STORAGE_PREFIX}remote-tab`,
+  }))
+  await settle()
+  assert.equal(crossReads, 2)
+  assert.equal(badge(crossView.container, 'slack'), 'Interest recorded')
 })

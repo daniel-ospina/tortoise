@@ -6,7 +6,7 @@ import {
   DEMAND_ACTION_CLICK, DEMAND_ATTEMPT_STORAGE_PREFIX, DEMAND_PATH,
   DEMAND_SURFACE_SETTINGS, DEMAND_SURFACE_WIZARD,
   createDemandSession, demandAccessCopy, demandConfirmed, demandInterestState,
-  demandInterestPending, demandKeyFor, demandPath, demandPayload, demandUnconfirmedCopy,
+  demandInterestPending, demandPath, demandPayload, demandRecordedCopy, demandUnconfirmedCopy,
   newDemandKey, parseDemandRead, readDemand, readDemandWrite, recordDemand,
   refreshDemandHistory, runDemandInterest,
 } from './demandCapture.js'
@@ -94,11 +94,7 @@ test('#3514/#15900: payload keeps the pinned body and pins the route to one Orga
   assert.equal(calls.length, 1, 'no Organization means no request at all')
 })
 
-test('#3514/#15900: an idempotency key is stable per Organization/tile and safe as a header', () => {
-  const store = new Map()
-  const first = demandKeyFor(store, 'slack', { random: () => 'r1' })
-  assert.equal(demandKeyFor(store, 'slack', { random: () => 'r2' }), first)
-  assert.notEqual(demandKeyFor(store, 'linear', { random: () => 'r3' }), first)
+test('#3514/#15900: an idempotency key is header-safe and unique per attempt mint', () => {
   assert.match(newDemandKey('github_documents', { random: () => 'abc' }), /^[A-Za-z0-9._-]+$/)
 })
 
@@ -197,7 +193,7 @@ test('#15900: one click sends once per Organization and combines overlapping att
   assert.equal(calls.length, 1)
   assert.equal(calls[0].orgId, 'org-a')
   assert.equal(calls[0].surface, 'settings')
-  assert.equal(demandInterestState(session, 'org-a', 'slack'), 'unconfirmed')
+  assert.equal(demandInterestState(session, 'org-a', 'slack'), 'default')
   assert.equal(demandInterestPending(session, 'org-a', 'slack'), true)
   resolveWrite(writeOk('slack'))
   await Promise.all([first, second])
@@ -577,4 +573,122 @@ test('#15900: history reads dedupe while in flight and never erase a newer confi
     loadDemandHistory: async () => historyOk([], { partial: true }),
   })
   assert.equal(demandInterestState(session, 'org-a', 'slack'), 'recorded')
+})
+
+test('#15900: stale 401 reads are ignored after newer authority and interrupted pending degrades cleanly after reload', async () => {
+  const storage = memoryStorage()
+  const session = freshSession({ storage })
+  const pending = []
+  const staleUnauthorized = refreshDemandHistory({
+    session, orgId: 'org-a',
+    loadDemandHistory: () => new Promise((resolve) => { pending.push(resolve) }),
+    force: true,
+  })
+  await refreshDemandHistory({
+    session, orgId: 'org-a',
+    loadDemandHistory: async () => historyOk([['slack', 1]]),
+    force: true,
+  })
+  pending[0]({ ok: false, status: 401, clicks: new Map(), partial: false, unreadable: true })
+  await staleUnauthorized
+  assert.equal(session.signedOut, false, 'a pre-200 401 arriving late must not sign the session out')
+  assert.equal(demandInterestState(session, 'org-a', 'slack'), 'recorded')
+
+  // An interrupted pending attempt stored across reload reads as unconfirmed (not in-flight pending).
+  const writeSession = freshSession({ storage, locks: sharedLocks() })
+  let holdResolve
+  const inFlight = runDemandInterest({
+    session: writeSession, memberId: 'member-1', orgId: 'org-a', integrationKey: 'linear',
+    surface: 'settings',
+    recordDemandClick: () => new Promise((resolve) => { holdResolve = resolve }),
+  })
+  for (let i = 0; i < 4; i += 1) await Promise.resolve()
+  const reloaded = freshSession({ storage, locks: sharedLocks() })
+  await refreshDemandHistory({ session: reloaded, orgId: 'org-a', loadDemandHistory: async () => historyOk() })
+  assert.equal(demandInterestPending(reloaded, 'org-a', 'linear', 'member-1'), false)
+  assert.equal(demandInterestState(reloaded, 'org-a', 'linear', 'member-1'), 'unconfirmed')
+  holdResolve(writeOk('linear'))
+  await inFlight
+  assert.match(demandRecordedCopy('Slack', 'Acorn Studio'), /^Interest recorded for Slack \(Acorn Studio\)\.$/)
+  assert.equal(demandRecordedCopy('Slack', ''), 'Interest recorded for Slack.')
+})
+
+test('#15900: absent write seam, unconfirmed 2xx, null-count replay, rejecting lock and proxy 429 are safe', async () => {
+  const storage = memoryStorage()
+  const session = freshSession({ storage })
+  const noSeam = await runDemandInterest({
+    session, memberId: 'member-1', orgId: 'org-a', integrationKey: 'slack', surface: 'settings',
+  })
+  assert.equal(noSeam.sent, false)
+  assert.equal(storage.entries().length, 0, 'missing write seam must not persist an orphan claim')
+  assert.equal(demandInterestState(session, 'org-a', 'slack', 'member-1'), 'default')
+
+  // replayed:false with an unconfirmed/mismatched integration must settle via read (not stay pending).
+  let badHistoryReads = 0
+  const unconfirmedNonReplay = await runDemandInterest({
+    session, memberId: 'member-1', orgId: 'org-a', integrationKey: 'slack', surface: 'settings',
+    recordDemandClick: async () => ({
+      ok: true, status: 200, integrationKey: 'linear', replayed: false, clickCount: 1, orgKey: RECEIPT,
+    }),
+    loadDemandHistory: async () => { badHistoryReads += 1; return historyOk() },
+  })
+  assert.equal(unconfirmedNonReplay.confirmed, false)
+  assert.equal(badHistoryReads, 1)
+  assert.equal(demandInterestState(session, 'org-a', 'slack', 'member-1'), 'unconfirmed')
+
+  // replayed:true with clickCount:null reconciles via fresh ordered GET.
+  const replayNullResult = await runDemandInterest({
+    session, memberId: 'member-1', orgId: 'org-a', integrationKey: 'notion', surface: 'settings',
+    recordDemandClick: async () => ({
+      ok: true, status: 200, integrationKey: 'notion', replayed: true, clickCount: null, orgKey: RECEIPT,
+    }),
+    loadDemandHistory: async () => historyOk([['notion', 1]]),
+  })
+  assert.equal(replayNullResult.confirmed, true)
+  assert.equal(demandInterestState(session, 'org-a', 'notion', 'member-1'), 'recorded')
+
+  // Rejecting Web Locks implementation degrades cleanly to the in-page local lock.
+  const failingLocksSession = freshSession({
+    locks: { request: async () => { throw new Error('LockManager unavailable') } },
+  })
+  let lockCalls = 0
+  const lockRecovered = await runDemandInterest({
+    session: failingLocksSession, orgId: 'org-a', integrationKey: 'asana', surface: 'settings',
+    recordDemandClick: async () => { lockCalls += 1; return writeOk('asana') },
+  })
+  assert.equal(lockCalls, 1)
+  assert.equal(lockRecovered.confirmed, true)
+
+  // Proxy 5xx wrapping upstream_status:429 preserves retry identity through recordDemand + runDemandInterest.
+  const proxySession = freshSession()
+  const proxyKeys = []
+  let failProxy = true
+  const proxyWrite = (args) => {
+    proxyKeys.push(args)
+    return recordDemand({
+      ...args,
+      request: async () => {
+        if (failProxy) {
+          const err = new Error('upstream rate limit')
+          err.status = 502
+          err.upstreamStatus = 429
+          throw err
+        }
+        return { ok: true, integration_key: args.integrationKey, org_key: RECEIPT, replayed: false, click_count: 1 }
+      },
+    })
+  }
+  const firstProxy = await runDemandInterest({
+    session: proxySession, orgId: 'org-a', integrationKey: 'slack', surface: 'settings',
+    recordDemandClick: proxyWrite, loadDemandHistory: async () => historyOk(),
+  })
+  assert.equal(firstProxy.confirmed, false)
+  failProxy = false
+  const secondProxy = await runDemandInterest({
+    session: proxySession, orgId: 'org-a', integrationKey: 'slack', surface: 'settings',
+    recordDemandClick: proxyWrite, loadDemandHistory: async () => historyOk(),
+  })
+  assert.equal(secondProxy.confirmed, true)
+  assert.equal(proxyKeys.length, 2)
+  assert.equal(proxyKeys[1].idempotencyKey, proxyKeys[0].idempotencyKey)
 })

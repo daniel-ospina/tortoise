@@ -76,12 +76,12 @@ import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, d
 // presentation rules (order, the coming-soon bound, state-bearing aria-labels,
 // the monogram fallback). node --test unit-tested (integrationsGrid.test.js).
 import {
-  CATALOG_ALL, CATALOG_CLEAR_FILTERS_LABEL, CATALOG_HEAD_ROW, CATALOG_HEADING,
+  CATALOG_ALL, CATALOG_CLEAR_FILTERS_LABEL, CATALOG_HEADING,
   CATALOG_SEARCH_LABEL,
   COMING_SOON_DIALOG_BODY, COMING_SOON_DIALOG_TITLE,
   DATA_SOURCES_ORDER, INTEGRATION_STATE, INTEREST_STATE,
   catalogAnnouncement, catalogCategoriesFor, comingSoonShowMoreLabel, comingSoonTiles,
-  filterCatalogTiles, isCatalogHead, orderedTiles, tileActionLabel, tileAriaLabel, tileByKey,
+  filterCatalogTiles, orderedTiles, tileActionLabel, tileAriaLabel, tileByKey,
   tileMark, tileStatus, visibleComingSoon,
 } from './integrationsGrid.js'
 // #3514 / #15900: the one-click interest client — Organization-pinned POST/GET,
@@ -89,8 +89,8 @@ import {
 import {
   DEMAND_ATTEMPT_STORAGE_PREFIX, DEMAND_HISTORY_PARTIAL_COPY, DEMAND_SURFACE_SETTINGS,
   DEMAND_SURFACE_WIZARD, createDemandSession, demandAccessCopy, demandHistoryStatus,
-  demandInterestPending, demandInterestState, demandUnconfirmedCopy, readDemand,
-  recordDemand, refreshDemandHistory, runDemandInterest,
+  demandInterestPending, demandInterestState, demandRecordedCopy, demandUnconfirmedCopy,
+  readDemand, recordDemand, refreshDemandHistory, runDemandInterest,
 } from './demandCapture.js'
 // #1894: indexed-state + job-progress derivations — pure, node --test
 // unit-tested (memorySourcesStatus.test.js).
@@ -10867,7 +10867,7 @@ function claimIntentInFlight() {
     // #3514 / #15900: the coming-soon click's request seam + selected Organization.
     recordDemandClick,
     demandOrgId: currentOrgId,
-    demandOrgName: teams.find((t) => t.org_id === currentOrgId)?.org_name || '',
+    demandOrgName: currentOrgName,
     demandMemberId: sessionMetaRef.current?.id || '',
     demandSession,
     loadDemandHistory,
@@ -14669,14 +14669,20 @@ function MemorySources(props) {
   // and is keyed by Organization. The selected Organization comes from the App
   // (fail-closed: absent means no request is sent).
   const demandOrg = typeof demandOrgId === 'string' ? demandOrgId.trim() : ''
+  const demandOrgLabel = typeof demandOrgName === 'string' ? demandOrgName.trim() : ''
+  const demandLoaded = !loading && !!state
   const [localDemandSession] = React.useState(createDemandSession)
   const demandSession = sharedDemandSession || localDemandSession
-  const [, bumpDemandSession] = React.useReducer((n) => n + 1, 0)
+  const [demandVersion, bumpDemandSession] = React.useReducer((n) => n + 1, 0)
   React.useEffect(() => demandSession.subscribe(() => bumpDemandSession()), [demandSession])
   const historyLoaderRef = React.useRef(loadDemandHistory)
   historyLoaderRef.current = loadDemandHistory
   const recordInterestRef = React.useRef(recordDemandClick)
   recordInterestRef.current = recordDemandClick
+  const clickedKeysRef = React.useRef(new Set())
+  const prevInterestRef = React.useRef({ org: demandOrg, initialized: false, states: {} })
+  const latestInterestSnapshotRef = React.useRef(null)
+  const [interestAnnouncement, setInterestAnnouncement] = React.useState('')
 
   // ONE history read per active mount and Organization. A switch clears the
   // dialog immediately and lets the new Organization's state stand alone.
@@ -14711,6 +14717,34 @@ function MemorySources(props) {
 
   const dialogArmed = !!comingSoonKey && comingSoonOrg === demandOrg
   React.useEffect(() => {
+    const snap = latestInterestSnapshotRef.current
+    if (!snap) return
+    const prev = prevInterestRef.current
+    if (!prev.initialized || prev.org !== snap.org) {
+      clickedKeysRef.current.clear()
+      prevInterestRef.current = { org: snap.org, initialized: true, states: { ...snap.states } }
+      setInterestAnnouncement('')
+      return
+    }
+    let nextMsg = ''
+    for (const key of [...clickedKeysRef.current]) {
+      const nowState = snap.states[key]
+      const prevState = prev.states[key]
+      if (nowState === prevState) continue
+      if (nowState === INTEREST_STATE.RECORDED) {
+        const tile = tileByKey(key)
+        nextMsg = demandRecordedCopy(tile ? tile.name : key, snap.orgName)
+        clickedKeysRef.current.delete(key)
+      } else if (nowState === INTEREST_STATE.UNCONFIRMED) {
+        const tile = tileByKey(key)
+        nextMsg = demandUnconfirmedCopy(tile ? tile.name : key, snap.orgName)
+        clickedKeysRef.current.delete(key)
+      }
+    }
+    prevInterestRef.current = { org: snap.org, initialized: true, states: { ...snap.states } }
+    if (nextMsg) setInterestAnnouncement(nextMsg)
+  }, [demandOrg, demandOrgLabel, demandLoaded, demandVersion])
+  React.useEffect(() => {
     if (!dialogArmed || typeof document === 'undefined') return undefined
     const el = comingSoonDialogRef.current
     if (!el) return undefined
@@ -14734,6 +14768,14 @@ function MemorySources(props) {
   }
   const openComingSoon = (key, trigger) => {
     comingSoonClosingRef.current = false
+    if (prevInterestRef.current.states[key] !== INTEREST_STATE.RECORDED) {
+      clickedKeysRef.current.add(key)
+      prevInterestRef.current = {
+        ...prevInterestRef.current,
+        states: { ...prevInterestRef.current.states, [key]: null },
+      }
+    }
+    setInterestAnnouncement('')
     rememberFocusedTrigger(comingSoonRestoreRef, undefined)
     if (trigger) rememberRestoreTarget(comingSoonRestoreRef, trigger)
     setComingSoonKey(key)
@@ -14819,6 +14861,7 @@ function MemorySources(props) {
   for (const tile of comingSoonTiles()) {
     interestStates[tile.key] = demandInterestState(demandSession, demandOrg, tile.key, demandMemberId)
   }
+  latestInterestSnapshotRef.current = { org: demandOrg, orgName: demandOrgLabel, states: interestStates }
   const interestAccess = demandAccessCopy(demandSession, demandOrg, demandOrgName)
   const historyInfo = demandHistoryStatus(demandSession, demandOrg)
   const tileStatusInputs = { sessionsOn, issuesOn, docsOn, githubConnected, interestStates }
@@ -14849,16 +14892,115 @@ function MemorySources(props) {
   })
   const catalogHeadVisible = catalogPool.shown.length > 0
   const catalogEmpty = catalogFilterActive && catalogMatches.length === 0
-  const gridTiles = [
-    ...shippedGridTiles,
-    ...(catalogHeadVisible ? [CATALOG_HEAD_ROW] : []),
-    ...catalogMatches,
-  ]
+  const CatalogHeading = surface === DEMAND_SURFACE_WIZARD ? 'h2' : 'h4'
   const comingSoonTile = comingSoonKey ? tileByKey(comingSoonKey) : null
   const clearCatalogFilters = () => {
     setCatalogQuery('')
     setCatalogCategory(CATALOG_ALL)
     catalogSearchRef.current?.focus()
+  }
+
+  const renderIntegrationTile = (t) => {
+    const isComingSoon = t.state === INTEGRATION_STATE.COMING_SOON
+    const isSourceModal = !isComingSoon && (t.source === 'issues' || t.source === 'docs')
+    const mark = tileMark(t)
+    const open = isSourceModal ? sourceModal === t.source : (!isComingSoon && openTile === t.source)
+    const tooltipId = t.tooltip ? `integration-tooltip-${t.key}` : undefined
+    return (
+      <li
+        key={t.key}
+        className="integration-tile-cell"
+        data-tooltip-dismissed={t.tooltip && tooltipDismissed === t.key ? 'true' : undefined}
+        onMouseEnter={() => { if (t.tooltip) setTooltipHovered(t.key) }}
+        onMouseLeave={() => {
+          // Re-arm on leave: a tooltip is dismissed for THIS hover/focus
+          // episode, not forever — WCAG 2.1's "persistent" requirement is
+          // that it stays until dismissed or the trigger is no longer
+          // hovered/focused.
+          setTooltipHovered((cur) => (cur === t.key ? null : cur))
+          setTooltipDismissed((cur) => (cur === t.key ? null : cur))
+        }}
+      >
+        <button
+          type="button"
+          className={'integration-tile'
+            + (isComingSoon ? ' coming-soon' : '')
+            + (isComingSoon && interestStates[t.key] === INTEREST_STATE.RECORDED ? ' interest-recorded' : '')
+            + (open ? ' active' : '')}
+          data-integration-key={t.key}
+          data-state={tileStatus(t, tileStatusInputs)}
+          aria-label={tileAriaLabel(t, tileStatusInputs)}
+          aria-describedby={tooltipId}
+          aria-haspopup={isComingSoon || isSourceModal ? 'dialog' : undefined}
+          aria-expanded={isComingSoon || isSourceModal ? undefined : open}
+          aria-controls={isComingSoon || isSourceModal ? undefined : `integration-panel-${t.source}`}
+          onClick={(e) => (isComingSoon
+            ? openComingSoon(t.key, e.currentTarget)
+            : (isSourceModal ? openSourceModal(t.source, e.currentTarget) : setOpenTile(t.source)))}
+          onKeyDown={(e) => {
+            // SC 1.4.13 dismissible: Escape hides the tooltip while focus
+            // stays on the tile. No `stopPropagation` — the document-level
+            // Escape listener belongs to the source modal, and the tile is
+            // never focused while that modal is open.
+            if (t.tooltip && e.key === 'Escape') setTooltipDismissed(t.key)
+          }}
+          onFocus={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
+          onBlur={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
+        >
+          {/* the fixed-size logo slot: a REAL logo when the tile
+              declares one (a vendored mark under `public/marks/`, per
+              `integrationsGrid.js`), the monogram otherwise — never a broken
+              <img>, and never the literal '?' the logo branch used to
+              print while discarding the descriptor (review P2). */}
+          {mark.kind === 'logo'
+            ? <img className="integration-mark" src={mark.src} alt="" aria-hidden="true" />
+            : <span className="integration-mark" aria-hidden="true">{mark.text}</span>}
+          <span className="integration-tile-body">
+            <span className="integration-name-row">
+              <span className="integration-name">{t.name}</span>
+              {t.tooltip && (
+                <span className="integration-info-dot" aria-hidden="true">i</span>
+              )}
+            </span>
+            {/* #14907: the tile SUBTITLE (one-line description) is removed.
+                It restated the name in a sentence, made every tile two
+                lines tall, and the state badge below carries the only
+                thing the user acts on — so the field it rendered is gone
+                from `INTEGRATION_TILES` too. ⛔ #14918 review cycle 11:
+                that field used to stay on the tile, kept alive by a
+                comment claiming "the coming-soon dialog and the demand
+                record read it". Neither ever did: the dialog renders
+                `comingSoonTile.name` + `COMING_SOON_DIALOG_BODY`, and
+                `demandPayload` sends `{integration_key, action,
+                surface}`. A field whose only reader was a comment is
+                dead weight that reads as live, so it is deleted rather
+                than re-justified. */}
+            {/* the state badge: "Coming soon" on an unbuilt tile, the
+                state-derived action label on a shipped one. NEVER an
+                opacity-muted or disabled tile — a faded tile reads as
+                disabled and would suppress the click that IS the signal. */}
+            <span className="integration-badge">
+              {tileActionLabel(t, tileStatusInputs)}
+            </span>
+          </span>
+        </button>
+        {/* #16013 review: the tooltip is a SIBLING of the tile button, not a
+            descendant. `<button>` has `Children Presentational: true`
+            (WAI-ARIA 1.2), so a `role="tooltip"` element nested inside it
+            never reaches the accessibility tree; as a sibling the role is
+            real, while `aria-describedby` (above) still binds its text to
+            the tile. There is deliberately NO `title` attribute: `title`
+            is consulted only when no `aria-describedby` exists, so it
+            could never be the fallback the first version claimed — it just
+            produced a second, native browser tooltip saying the same
+            thing. */}
+        {t.tooltip && (
+          <span id={tooltipId} role="tooltip" className="integration-tooltip">
+            {t.tooltip}
+          </span>
+        )}
+      </li>
+    )
   }
 
   return (
@@ -14871,163 +15013,57 @@ function MemorySources(props) {
           real <button> in the tab order — not a roving-tabindex composite —
           because these are independent actions, not a data grid. */}
       <ul className="integrations-grid" aria-label="Data sources">
-        {gridTiles.map((t) => {
-          if (isCatalogHead(t)) {
-            return (
-              <li key={t.key} role="presentation" className="integration-catalog-head">
-                <h4 className="integration-catalog-heading">{CATALOG_HEADING}</h4>
-                <div className="integration-catalog-controls">
-                  <input
-                    type="search"
-                    className="integration-catalog-search"
-                    ref={catalogSearchRef}
-                    value={catalogQuery}
-                    placeholder={CATALOG_SEARCH_LABEL}
-                    aria-label={CATALOG_SEARCH_LABEL}
-                    onChange={(e) => setCatalogQuery(e.target.value)}
-                  />
-                  <div className="integration-catalog-filters" role="group" aria-label="Filter integrations">
-                    {catalogCategories.map((entry) => (
-                      <button
-                        key={entry.id}
-                        type="button"
-                        data-filter={entry.id}
-                        className={'ghost small'
-                          + (catalogCategory === entry.id ? ' integration-catalog-chip-active' : '')}
-                        aria-pressed={catalogCategory === entry.id}
-                        onClick={() => setCatalogCategory(entry.id)}
-                      >
-                        {entry.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <p className="dim small integration-catalog-status" role="status">
-                  {catalogAnnouncement({
-                    query: catalogQuery, category: catalogCategory, shown: catalogMatches.length,
-                  })}
-                </p>
-                {catalogEmpty && (
-                  <button type="button" className="ghost small" onClick={clearCatalogFilters}>
-                    {CATALOG_CLEAR_FILTERS_LABEL}
-                  </button>
-                )}
-              </li>
-            )
-          }
-          const isComingSoon = t.state === INTEGRATION_STATE.COMING_SOON
-          const isSourceModal = !isComingSoon && (t.source === 'issues' || t.source === 'docs')
-          const mark = tileMark(t)
-          const open = isSourceModal ? sourceModal === t.source : (!isComingSoon && openTile === t.source)
-          const tooltipId = t.tooltip ? `integration-tooltip-${t.key}` : undefined
-          return (
-            <li
-              key={t.key}
-              className="integration-tile-cell"
-              data-tooltip-dismissed={t.tooltip && tooltipDismissed === t.key ? 'true' : undefined}
-              onMouseEnter={() => { if (t.tooltip) setTooltipHovered(t.key) }}
-              onMouseLeave={() => {
-                // Re-arm on leave: a tooltip is dismissed for THIS hover/focus
-                // episode, not forever — WCAG 2.1's "persistent" requirement is
-                // that it stays until dismissed or the trigger is no longer
-                // hovered/focused.
-                setTooltipHovered((cur) => (cur === t.key ? null : cur))
-                setTooltipDismissed((cur) => (cur === t.key ? null : cur))
-              }}
-            >
-              <button
-                type="button"
-                className={'integration-tile'
-                  + (isComingSoon ? ' coming-soon' : '')
-                  + (isComingSoon && interestStates[t.key] === INTEREST_STATE.RECORDED ? ' interest-recorded' : '')
-                  + (open ? ' active' : '')}
-                data-integration-key={t.key}
-                data-state={tileStatus(t, tileStatusInputs)}
-                aria-label={tileAriaLabel(t, tileStatusInputs)}
-                aria-describedby={tooltipId}
-                aria-haspopup={isComingSoon || isSourceModal ? 'dialog' : undefined}
-                aria-expanded={isComingSoon || isSourceModal ? undefined : open}
-                aria-controls={isComingSoon || isSourceModal ? undefined : `integration-panel-${t.source}`}
-                onClick={(e) => (isComingSoon
-                  ? openComingSoon(t.key, e.currentTarget)
-                  : (isSourceModal ? openSourceModal(t.source, e.currentTarget) : setOpenTile(t.source)))}
-                onKeyDown={(e) => {
-                  // SC 1.4.13 dismissible: Escape hides the tooltip while focus
-                  // stays on the tile. No `stopPropagation` — the document-level
-                  // Escape listener belongs to the source modal, and the tile is
-                  // never focused while that modal is open.
-                  if (t.tooltip && e.key === 'Escape') setTooltipDismissed(t.key)
-                }}
-                onFocus={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
-                onBlur={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
-              >
-                {/* the fixed-size logo slot: a REAL logo when the tile
-                    declares one (a vendored mark under `public/marks/`, per
-                    `integrationsGrid.js`), the monogram otherwise — never a broken
-                    <img>, and never the literal '?' the logo branch used to
-                    print while discarding the descriptor (review P2). */}
-                {mark.kind === 'logo'
-                  ? <img className="integration-mark" src={mark.src} alt="" aria-hidden="true" />
-                  : <span className="integration-mark" aria-hidden="true">{mark.text}</span>}
-                <span className="integration-tile-body">
-                  <span className="integration-name-row">
-                    <span className="integration-name">{t.name}</span>
-                    {t.tooltip && (
-                      <span className="integration-info-dot" aria-hidden="true">i</span>
-                    )}
-                  </span>
-                  {/* #14907: the tile SUBTITLE (one-line description) is removed.
-                      It restated the name in a sentence, made every tile two
-                      lines tall, and the state badge below carries the only
-                      thing the user acts on — so the field it rendered is gone
-                      from `INTEGRATION_TILES` too. ⛔ #14918 review cycle 11:
-                      that field used to stay on the tile, kept alive by a
-                      comment claiming "the coming-soon dialog and the demand
-                      record read it". Neither ever did: the dialog renders
-                      `comingSoonTile.name` + `COMING_SOON_DIALOG_BODY`, and
-                      `demandPayload` sends `{integration_key, action,
-                      surface}`. A field whose only reader was a comment is
-                      dead weight that reads as live, so it is deleted rather
-                      than re-justified. */}
-                  {/* the state badge: "Coming soon" on an unbuilt tile, the
-                      state-derived action label on a shipped one. NEVER an
-                      opacity-muted or disabled tile — a faded tile reads as
-                      disabled and would suppress the click that IS the signal. */}
-                  <span className="integration-badge">
-                    {tileActionLabel(t, tileStatusInputs)}
-                  </span>
-                </span>
-              </button>
-              {/* #16013 review: the tooltip is a SIBLING of the tile button, not a
-                  descendant. `<button>` has `Children Presentational: true`
-                  (WAI-ARIA 1.2), so a `role="tooltip"` element nested inside it
-                  never reaches the accessibility tree; as a sibling the role is
-                  real, while `aria-describedby` (above) still binds its text to
-                  the tile. There is deliberately NO `title` attribute: `title`
-                  is consulted only when no `aria-describedby` exists, so it
-                  could never be the fallback the first version claimed — it just
-                  produced a second, native browser tooltip saying the same
-                  thing. */}
-              {t.tooltip && (
-                <span id={tooltipId} role="tooltip" className="integration-tooltip">
-                  {t.tooltip}
-                </span>
-              )}
-              {isComingSoon && (
-                <span
-                  id={`integration-interest-${t.key}`}
-                  className="sr-only"
-                  role="status"
-                >
-                  {interestStates[t.key] === INTEREST_STATE.UNCONFIRMED
-                    ? demandUnconfirmedCopy(t.name, demandOrgName)
-                    : ''}
-                </span>
-              )}
-            </li>
-          )
-        })}
+        {shippedGridTiles.map(renderIntegrationTile)}
       </ul>
+      {catalogHeadVisible && (
+        <div className="integration-catalog-head">
+          <CatalogHeading className="integration-catalog-heading">{CATALOG_HEADING}</CatalogHeading>
+          <div className="integration-catalog-controls">
+            <input
+              type="search"
+              className="integration-catalog-search"
+              ref={catalogSearchRef}
+              value={catalogQuery}
+              placeholder={CATALOG_SEARCH_LABEL}
+              aria-label={CATALOG_SEARCH_LABEL}
+              onChange={(e) => setCatalogQuery(e.target.value)}
+            />
+            <div className="integration-catalog-filters" role="group" aria-label="Filter integrations">
+              {catalogCategories.map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  data-filter={entry.id}
+                  className={'ghost small'
+                    + (catalogCategory === entry.id ? ' integration-catalog-chip-active' : '')}
+                  aria-pressed={catalogCategory === entry.id}
+                  onClick={() => setCatalogCategory(entry.id)}
+                >
+                  {entry.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="dim small integration-catalog-status" role="status">
+            {catalogAnnouncement({
+              query: catalogQuery, category: catalogCategory, shown: catalogMatches.length,
+            })}
+          </p>
+          {catalogEmpty && (
+            <button type="button" className="ghost small" onClick={clearCatalogFilters}>
+              {CATALOG_CLEAR_FILTERS_LABEL}
+            </button>
+          )}
+        </div>
+      )}
+      {catalogMatches.length > 0 && (
+        <ul className="integrations-catalog-grid" aria-label="Explore integrations">
+          {catalogMatches.map(renderIntegrationTile)}
+        </ul>
+      )}
+      <p className="sr-only" role="status" aria-live="polite">
+        {!dialogArmed ? interestAnnouncement : ''}
+      </p>
       {/* The bound must not hide the demand signal: tiles revealed here are the
           same buttons as the first paint, so their click is identical. The
           control renders ONLY when it reveals something — an inert control is
@@ -15525,6 +15561,7 @@ function MemorySources(props) {
                 && interestStates[comingSoonTile.key] !== INTEREST_STATE.RECORDED && (
                   <p className="dim small">{DEMAND_HISTORY_PARTIAL_COPY}</p>
               )}
+              {interestAnnouncement && <span className="sr-only">{interestAnnouncement}</span>}
             </div>
             <div className="wizard-actions">
               <button

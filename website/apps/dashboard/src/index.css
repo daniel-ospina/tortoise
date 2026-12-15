@@ -1120,7 +1120,7 @@ input::placeholder, textarea::placeholder {
    `.harness-surface`'s button-tile interaction. A coming-soon tile is at FULL
    CONTRAST with a badge and NEVER opacity-muted or disabled: a faded tile
    reads as disabled and would suppress the click that IS the demand signal. */
-.integrations-grid {
+.integrations-grid, .integrations-catalog-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 12px;
@@ -1149,14 +1149,14 @@ input::placeholder, textarea::placeholder {
 /* full contrast — deliberately NO opacity rule for .coming-soon. The badge,
    not a dim, is what communicates the state. */
 .integration-tile.coming-soon { border-style: dashed; }
-/* #15900: catalog discovery controls ride inside the same grid list as a
-   full-width marker row, so they cannot be clipped by the tile column sizing. */
+/* #15900: catalog discovery controls live between the active sources list
+   and the coming-soon catalog list for clean ARIA heading/list structure. */
 .integration-catalog-head {
-  grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-top: 6px;
+  margin: 8px 0 4px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
 }
 .integration-catalog-heading { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
@@ -1366,7 +1366,11 @@ button.ghost.integration-catalog-chip-active {
 .integration-demand-status { margin: 0 0 10px; min-height: 1.5em; }
 .integration-demand-status p { margin: 0 0 4px; }
 @media (max-width: 600px), (pointer: coarse) {
-  .integration-catalog-search, .integration-catalog-filters button.ghost { min-height: 44px; }
+  .integration-catalog-search,
+  .integration-catalog-filters button.ghost,
+  .integration-catalog-head > button,
+  .memory-sources > button.ghost.small,
+  .integration-modal .wizard-actions button { min-height: 44px; }
   .integration-catalog-search { font-size: 16px; }
 }
 .data-sources { display: flex; flex-direction: column; gap: 12px; }

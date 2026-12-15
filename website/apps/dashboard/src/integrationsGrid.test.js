@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
-  CATALOG_ALL, CATALOG_CATEGORIES, CATALOG_HEAD_ROW, CATALOG_NO_MATCHES,
+  CATALOG_ALL, CATALOG_CATEGORIES, CATALOG_NO_MATCHES,
   CATALOG_SEARCH_LABEL, COMING_SOON_DIALOG_TITLE,
   COMING_SOON_VISIBLE_LIMIT,
   DATA_SOURCES_ORDER,
@@ -23,7 +23,6 @@ import {
   comingSoonShowMoreLabel,
   comingSoonTiles,
   filterCatalogTiles,
-  isCatalogHead,
   orderedTiles,
   shippedTiles,
   tileActionLabel,
@@ -305,6 +304,4 @@ test('#15900: catalog search and categories filter the coming-soon group only', 
   assert.equal(catalogAnnouncement({ query: 'zzz', category: CATALOG_ALL, shown: 0 }), CATALOG_NO_MATCHES)
   assert.equal(catalogAnnouncement({ query: 'slack', category: CATALOG_ALL, shown: 1 }), '1 integration matches.')
   assert.equal(catalogTileMatches(tileByKey('slack'), CATALOG_SEARCH_LABEL.slice(0, 0)), true)
-  assert.equal(isCatalogHead(CATALOG_HEAD_ROW), true)
-  assert.equal(isCatalogHead(tileByKey('slack')), false)
 })

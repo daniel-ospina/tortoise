@@ -374,7 +374,6 @@ export function tileMark(tile) {
 // "Coming soon". Close is the only dialog action; no delivery date or promise.
 export const COMING_SOON_DIALOG_TITLE = 'Coming soon'
 export const COMING_SOON_DIALOG_BODY = 'This integration isn\u2019t available yet.'
-export const COMING_SOON_DIALOG_FOOTNOTE = 'Nothing is installed or connected.'
 
 // ── #15900: catalog discovery (pure) ──────────────────────────────────
 export function normalizeCatalogQuery(query) {
@@ -407,15 +406,4 @@ export function catalogAnnouncement({ query = '', category = CATALOG_ALL, shown 
   if (!active) return ''
   if (shown < 1) return CATALOG_NO_MATCHES
   return shown === 1 ? '1 integration matches.' : `${shown} integrations match.`
-}
-
-export const CATALOG_HEAD_STATE = 'catalog-head'
-export const CATALOG_HEAD_ROW = Object.freeze({
-  key: '__catalog_head__',
-  state: CATALOG_HEAD_STATE,
-  name: '',
-})
-
-export function isCatalogHead(entry) {
-  return !!entry && entry.state === CATALOG_HEAD_STATE
 }

@@ -148,7 +148,13 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
           minted_key: str = MINTED_KEY, mint_status: int = 200,
           mint_error_detail: str = "API key cap reached",
           onboarding_projection: dict | None = None,
-          demand_failures: list | None = None) -> dict:
+          demand_failures: list | None = None,
+          orgs: list[dict] | None = None,
+          org_keys: dict[str, str] | None = None,
+          demand_get_statuses: list | None = None,
+          demand_partial: bool = False,
+          demand_seed: dict[str, list[tuple[str, int]]] | None = None,
+          target=None) -> dict:
     """Route harness: the API mocks for the wizard journey. Returns the
     capture dict ({objects, points, state_patches, org_create, checkpoint,
     mint}).
@@ -162,10 +168,11 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
     reachable non-transport mint failure).
     `onboarding_projection` serves `GET /v1/onboarding/state` (default: none —
     the pre-existing 401 fall-through, so `serverHarnessConnected` stays false).
-    `demand_failures` (#3514) is a QUEUE of statuses returned by
-    `POST /v1/data-sources/demand` before the surface starts succeeding — the
-    only way to drive the popup's error->Retry->recorded path, since a static
-    failure could never be recovered from inside one test.
+    `demand_failures` (#3514/#15900) is a QUEUE of failure specs returned by
+    `POST /v1/data-sources/demand` (`int` status or `(status, body[, committed])`).
+    `orgs`, `org_keys`, `demand_get_statuses`, `demand_partial`, and `demand_seed`
+    parameterize multi-org switching, no-org empty state, partial history, and
+    access denial / recovery journeys.
 
     The popup's TRANSIENT loading state cannot be sampled through a SYNC ROUTE
     HANDLER (what this harness builds): the handler runs on the test thread, so
@@ -191,12 +198,36 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
            # Organization, outcome) and every history GET (pinned Organization).
            "demand": [], "demand_gets": []}
     demand_remaining = list(demand_failures or [])
+    demand_get_remaining = list(demand_get_statuses or [])
     seed_objects = seed_objects or [{"id": "obj-1", "name": "Onboarding Test", "objectKind": "project", "status": "in_progress"}]
     rows = key_rows if key_rows is not None else []
 
-    org_row = {"org_id": (onboarding_projection or {}).get("org_id", "team_o"), "name": "Onboarding Test"}
+    default_org_id = (
+        onboarding_projection.get("org_id", "team_o")
+        if isinstance(onboarding_projection, dict) and "org_id" in onboarding_projection
+        else "team_o"
+    )
+    org_row = {"org_id": default_org_id, "name": "Onboarding Test"}
     if role is not None:
         org_row["role"] = role
+    if orgs is not None:
+        org_rows = [{**row, **({"role": role} if role is not None and "role" not in row else {})} for row in orgs]
+    else:
+        org_rows = [{**org_row, "org_name": "Onboarding Test"}]
+    org_by_id = {row["org_id"]: row for row in org_rows if row.get("org_id")}
+    key_map = dict(org_keys or {})
+    seeded_clicks = {
+        oid: {k: v for k, v in items}
+        for oid, items in (demand_seed or {}).items()
+    }
+
+    def _org_key(oid: str) -> str:
+        if oid in key_map:
+            return key_map[oid]
+        if oid == default_org_id:
+            return "a" * 32
+        slug = re.sub(r"[^A-Za-z0-9]", "", oid or "org") or "org"
+        return (slug * ((32 // len(slug)) + 1))[:32]
 
     def handle(route):
         url = route.request.url
@@ -210,7 +241,7 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
                 # dashboard reads (`org_name`) — otherwise the account menu's
                 # organization row renders "No organization".
                 route.fulfill(status=200, content_type="application/json",
-                              body=json.dumps([{**org_row, "org_name": "Onboarding Test"}]))
+                              body=json.dumps(org_rows))
                 return
             if path.endswith("/v1/team/keys") and method == "POST":
                 # #2710: the wizard's mint CTA rides this endpoint. The body is
@@ -237,8 +268,11 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
                               body=json.dumps({"detail": "#2167 zero-mint tripwire"}))
                 return
             if path.endswith("/v1/team") or path.endswith("/v1/team/"):
+                qs = parse_qs(urlparse(url).query)
+                req_org_id = (qs.get("org_id") or [""])[0]
+                active_org = org_by_id.get(req_org_id) or (org_rows[0] if org_rows else org_row)
                 route.fulfill(status=200, content_type="application/json",
-                              body=json.dumps({**org_row, "tier": "free", "graph_ready": True,
+                              body=json.dumps({**active_org, "tier": "free", "graph_ready": True,
                                                **({"max_api_keys": max_api_keys} if max_api_keys is not None else {}),
                                                "point_count": 0,
                                                "subscription_status": "active",
@@ -285,17 +319,26 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
             if path.endswith("/v1/data-sources/demand") and method == "GET":
                 qs = parse_qs(urlparse(url).query)
                 org_id = (qs.get("org_id") or [""])[0]
-                cap["demand_gets"].append({"org_id": org_id})
-                totals: dict[str, int] = {}
+                if demand_get_remaining:
+                    spec = demand_get_remaining.pop(0)
+                    st, payload = spec if isinstance(spec, tuple) else (spec, {"detail": "demand history refused"})
+                    cap["demand_gets"].append({"org_id": org_id, "status": st})
+                    route.fulfill(status=st, content_type="application/json", body=json.dumps(payload))
+                    return
+                cap["demand_gets"].append({"org_id": org_id, "status": 200})
+                totals: dict[str, int] = dict(seeded_clicks.get(org_id, {}))
+                seen_keys: set[tuple[str, str]] = set()
                 for d in cap["demand"]:
-                    if (d.get("status") == 200 and not d.get("replayed")
-                            and d.get("org_id") == org_id):
+                    if d.get("committed") and d.get("org_id") == org_id:
                         k = d["body"].get("integration_key")
-                        totals[k] = totals.get(k, 0) + 1
+                        ikey = d.get("idempotency_key") or ""
+                        if (k, ikey) not in seen_keys:
+                            seen_keys.add((k, ikey))
+                            totals[k] = totals.get(k, 0) + 1
                 route.fulfill(status=200, content_type="application/json",
                               body=json.dumps({
                                   "ok": True, "source": "local_jsonl",
-                                  "truncated": False, "org_key": "a" * 32,
+                                  "truncated": bool(demand_partial), "org_key": _org_key(org_id),
                                   "demand": [{"integration_key": k, "click_count": v,
                                               "org_count": 1} for k, v in totals.items()],
                               }))
@@ -304,33 +347,53 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
                 body = json.loads(route.request.post_data or "{}")
                 qs = parse_qs(urlparse(url).query)
                 org_id = (qs.get("org_id") or [""])[0]
+                ikey = route.request.headers.get("x-idempotency-key")
                 entry = {
                     "body": body,
-                    "idempotency_key": route.request.headers.get("x-idempotency-key"),
+                    "idempotency_key": ikey,
                     "org_id": org_id,
                 }
                 cap["demand"].append(entry)
                 if demand_remaining:
-                    status = demand_remaining.pop(0)
+                    spec = demand_remaining.pop(0)
+                    if isinstance(spec, tuple) and len(spec) == 3:
+                        status, payload, committed = spec
+                    elif isinstance(spec, tuple):
+                        status, payload = spec
+                        committed = False
+                    else:
+                        status = spec
+                        payload = {"detail": {
+                            "recorded": False,
+                            "message": "the click was not recorded — please retry",
+                        }}
+                        committed = False
                     entry["status"] = status
+                    entry["committed"] = bool(committed)
                     route.fulfill(status=status, content_type="application/json",
-                                  body=json.dumps({"detail": {
-                                      "recorded": False,
-                                      "message": "the click was not recorded — please retry"}}))
+                                  body=json.dumps(payload))
                     return
                 key = body.get("integration_key")
-                writes_before = sum(
-                    1 for d in cap["demand"][:-1]
-                    if d.get("status") == 200 and not d.get("replayed")
-                    and d.get("org_id") == org_id
-                    and d["body"].get("integration_key") == key)
-                replayed = writes_before > 0
+                matching_prior = any(
+                    d.get("committed") and d.get("org_id") == org_id
+                    and d["body"].get("integration_key") == key
+                    and d.get("idempotency_key") == ikey
+                    for d in cap["demand"][:-1]
+                )
+                writes_before = len({
+                    d.get("idempotency_key")
+                    for d in cap["demand"][:-1]
+                    if d.get("committed") and d.get("org_id") == org_id
+                    and d["body"].get("integration_key") == key
+                }) + int(seeded_clicks.get(org_id, {}).get(key, 0))
+                replayed = matching_prior
                 entry["status"] = 200
                 entry["replayed"] = replayed
+                entry["committed"] = True
                 route.fulfill(status=200, content_type="application/json",
                               body=json.dumps({
                                   "ok": True, "integration_key": key,
-                                  "org_key": "a" * 32,
+                                  "org_key": _org_key(org_id),
                                   "replayed": replayed,
                                   "click_count": writes_before + (0 if replayed else 1)}))
                 return
@@ -339,11 +402,20 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
                 # for the Connected screen. The app reads `st.onboarding`, so
                 # the projection must be WRAPPED — a bare projection would be
                 # silently ignored and the branch would stay unreachable.
+                qs = parse_qs(urlparse(url).query)
+                req_org_id = (qs.get("org_id") or [""])[0]
                 if onboarding_projection is None:
                     route.fulfill(status=401, content_type="application/json", body="{}")
                     return
+                proj = onboarding_projection(req_org_id) if callable(onboarding_projection) else (
+                    onboarding_projection[req_org_id]
+                    if isinstance(onboarding_projection, dict)
+                    and req_org_id in onboarding_projection
+                    and isinstance(onboarding_projection[req_org_id], dict)
+                    else onboarding_projection
+                )
                 route.fulfill(status=200, content_type="application/json",
-                              body=json.dumps({"onboarding": onboarding_projection}))
+                              body=json.dumps({"onboarding": proj}))
                 return
             if path.endswith("/v1/onboarding/state") and method == "PATCH":
                 cap["state"].append(json.loads(route.request.post_data or "{}"))
@@ -395,7 +467,7 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
             return
         route.continue_()
 
-    page.route("**/*", handle)
+    (target or page).route("**/*", handle)
     return cap
 
 
@@ -1134,32 +1206,67 @@ def test_the_dialog_tile_key_alias_delegates_to_the_shared_mapping() -> None:
     assert _tile_key_for_dialog_name("Slack.", rendered) == "slack"
 
 
-def _hold_demand_response(page: Page, delay_ms: int = 900) -> None:
-    """Delay the demand POST *inside the page*, so `sending` can be sampled.
+def _hold_demand_response(page: Page, *, method: str = "POST") -> None:
+    """Deterministically gate /v1/data-sources/demand fetch calls inside the page.
 
-    `_wire` records why a route handler cannot serve this: a sync Playwright
-    handler runs on the test thread, so holding the response open blocks the very
-    thread that would have to read the DOM (measured: 10/10 polls read the
-    settled state). Patching the page's own `fetch` moves the delay into the
-    BROWSER — the request is still really made, React is really in `sending` for
-    the whole hold, and the test thread stays free to sample
-    `document.activeElement` while it is true.
-
-    Must be called BEFORE the navigation (`_open_grid` walks and navigates), so
-    the script is installed ahead of the app's module code.
+    Holding requests on the page side keeps the Playwright test thread free to
+    sample `aria-busy="true"` and `document.activeElement`, or drive an org switch,
+    without any brittle clock sleep. Call `_release_demand_hold(page)` when ready.
     """
     page.add_init_script("""
     (() => {
+      const targetMethod = __TARGET_METHOD__
       const realFetch = window.fetch.bind(window)
+      let holdDone = false
+      try { holdDone = sessionStorage.getItem('__ttHoldDone') === '1' } catch {}
+      window.__ttDemandHoldActive = !holdDone
+      window.__ttDemandGates = []
       window.fetch = (input, init) => {
         const url = (typeof input === 'string') ? input : ((input && input.url) || '')
-        if (!url.includes('/v1/data-sources/demand')) return realFetch(input, init)
+        const m = ((init && init.method) || (typeof input === 'object' && input && input.method) || 'GET').toUpperCase()
+        if (!url.includes('/v1/data-sources/demand') || !window.__ttDemandHoldActive
+            || (targetMethod !== 'ALL' && m !== targetMethod)) {
+          return realFetch(input, init)
+        }
         return new Promise((resolve, reject) => {
-          setTimeout(() => realFetch(input, init).then(resolve, reject), __DELAY_MS__)
+          window.__ttDemandGates.push({
+            url,
+            method: m,
+            run: () => realFetch(input, init).then(resolve, reject),
+          })
         })
       }
     })()
-    """.replace("__DELAY_MS__", str(int(delay_ms))))
+    """.replace("__TARGET_METHOD__", json.dumps(method.upper())))
+
+
+def _release_demand_hold(page: Page, *, count: int | None = None, match: str | None = None) -> None:
+    """Release held demand fetch calls deterministically (all, matching `match`, or first `count`)."""
+    page.evaluate("""({ count, match }) => {
+      const gates = window.__ttDemandGates || []
+      if (match) {
+        const keep = []
+        let released = 0
+        for (const gate of gates) {
+          if (gate.url.includes(match) && (count == null || released < count)) {
+            released += 1
+            gate.run()
+          } else {
+            keep.push(gate)
+          }
+        }
+        gates.length = 0
+        gates.push(...keep)
+        return
+      }
+      if (count == null) {
+        window.__ttDemandHoldActive = false
+        try { sessionStorage.setItem('__ttHoldDone', '1') } catch {}
+        while (gates.length) gates.shift().run()
+      } else {
+        for (let i = 0; i < count && gates.length; i += 1) gates.shift().run()
+      }
+    }""", {"count": count, "match": match})
 
 
 def test_coming_soon_click_is_recorded_with_its_success_state(page: Page) -> None:
@@ -1350,11 +1457,15 @@ def test_focus_stays_in_the_dialog_while_the_post_is_in_flight(page: Page) -> No
     _hold_demand_response(page)  # BEFORE the navigation _open_grid performs
     _open_grid(page)
     dialog, _key = _open_coming_soon(page)
+    _wait_until(
+        lambda: page.evaluate("() => (window.__ttDemandGates || []).length >= 1"),
+        page=page, timeout_ms=5_000,
+        message="demand POST entered the deterministic hold gate",
+    )
 
-    # Sample the REAL focus, in the browser, while the POST is in flight.
+    # Sample the REAL focus, in the browser, while the POST is held in flight.
     samples = []
-    deadline = time.time() + 5
-    while time.time() < deadline and len(samples) < 3:
+    for _ in range(3):
         sample = page.evaluate(
             "() => {"
             "  const status = document.querySelector('.integration-modal');"
@@ -1368,8 +1479,6 @@ def test_focus_stays_in_the_dialog_while_the_post_is_in_flight(page: Page) -> No
             "}")
         if sample["busy"]:
             samples.append(sample)
-        elif samples:
-            break
 
     assert samples, (
         "the in-flight state was never observed, so this probe proves nothing — "
@@ -1382,6 +1491,7 @@ def test_focus_stays_in_the_dialog_while_the_post_is_in_flight(page: Page) -> No
     # ... and Escape still closes it, mid-request (the document-level handler).
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0, timeout=3_000)
+    _release_demand_hold(page)
 
 
 def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None:
@@ -3027,3 +3137,247 @@ def test_several_harnesses_in_one_pass_with_a_checkmark_each(page: Page) -> None
     page.get_by_role("button", name="Cursor", exact=True).click()
     expect(page.locator(".harness-connect-group")).to_have_count(1, timeout=10_000)
     expect(page.locator(".harness-group-title")).to_have_count(0)
+
+
+def test_demand_delayed_org_switch_wizard_and_settings(page: Page) -> None:
+    """#15900: delayed GET/POST responses for Organization A never leak into B on Settings or Wizard."""
+    _seed_cookie(page, "u-multi-org")
+    orgs = [
+        {"org_id": "org-a", "name": "Acorn Studio", "org_name": "Acorn Studio", "role": "owner"},
+        {"org_id": "org-b", "name": "Elm Studio", "org_name": "Elm Studio", "role": "owner"},
+    ]
+    projections = {
+        "org-a": {"org_id": "org-a", "status": "active", "onboarding_complete": False,
+                  "completed_steps": ["team-named"], "session_recording": False, "github_connected": False},
+        "org-b": {"org_id": "org-b", "status": "active", "onboarding_complete": False,
+                  "completed_steps": ["team-named"], "session_recording": False, "github_connected": False},
+    }
+    _hold_demand_response(page, method="ALL")
+    cap = _wire(
+        page, role="owner", key_rows=[DURABLE_ROW], orgs=orgs,
+        org_keys={"org-a": "a" * 32, "org-b": "b" * 32},
+        onboarding_projection=projections,
+        demand_seed={"org-b": [("linear", 1)]},
+    )
+    page.goto(DASHBOARD_URL + "#settings-memory-heading", wait_until="domcontentloaded")
+    expect(page.locator(".integrations-grid")).to_be_visible(timeout=10_000)
+    _wait_until(
+        lambda: page.evaluate("() => (window.__ttDemandGates || []).some(g => g.url.includes('org_id=org-a'))"),
+        page=page, message="initial org-a demand GET held in flight",
+    )
+
+    # Click Slack on org-a (POST queued behind hold), close modal, switch to org-b while BOTH org-a requests are held.
+    _open_coming_soon(page, key="slack")
+    _wait_until(
+        lambda: page.evaluate("() => (window.__ttDemandGates || []).filter(g => g.url.includes('org_id=org-a')).length >= 2"),
+        page=page, message="org-a POST queued behind held GET",
+    )
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+
+    page.locator(".account-blob-btn").click()
+    page.locator(".account-menu button", has_text="Elm Studio").click()
+    _wait_until(
+        lambda: page.evaluate("() => (window.__ttDemandGates || []).some(g => g.url.includes('org_id=org-b'))"),
+        page=page, message="org-b demand GET arrived",
+    )
+    # Release ONLY org-b GET while org-a GET + POST remain held.
+    _release_demand_hold(page, match="org_id=org-b")
+    expect(page.locator('.integration-tile[data-integration-key="linear"] .integration-badge')).to_have_text(
+        "Interest recorded", timeout=10_000)
+    expect(page.locator('.integration-tile[data-integration-key="slack"] .integration-badge')).to_have_text(
+        "Show interest", timeout=5_000)
+
+    # Now release org-a held GET + POST while Elm Studio (org-b) is still on screen: org-b stays clean.
+    _release_demand_hold(page, match="org_id=org-a")
+    _wait_until(lambda: any(d["org_id"] == "org-a" and d.get("status") == 200 for d in cap["demand"]),
+                page=page, message="delayed org-a POST completed in background")
+    expect(page.locator('.integration-tile[data-integration-key="slack"] .integration-badge')).to_have_text(
+        "Show interest", timeout=5_000)
+
+    # Release gate globally and click Slack on org-b -> targets org-b only.
+    _release_demand_hold(page)
+    _open_coming_soon(page, key="slack")
+    expect(page.locator('.integration-tile[data-integration-key="slack"] .integration-badge')).to_have_text(
+        "Interest recorded", timeout=10_000)
+    assert any(d["org_id"] == "org-b" and d["body"]["integration_key"] == "slack" for d in cap["demand"]), cap["demand"]
+
+    # Switch back to org-a: org-a kept its delayed Slack write and never inherited org-b Linear.
+    page.locator(".account-blob-btn").click()
+    page.locator(".account-menu button", has_text="Acorn Studio").click()
+    expect(page.locator('.integration-tile[data-integration-key="linear"] .integration-badge')).to_have_text(
+        "Show interest", timeout=10_000)
+    expect(page.locator('.integration-tile[data-integration-key="slack"] .integration-badge')).to_have_text(
+        "Interest recorded", timeout=10_000)
+
+    # Wizard mount (<h2> heading) reflects org-a state independently without re-POSTing.
+    _walk_to_connect(page)
+    _advance_connect_to_data_sources(page)
+    expect(page.locator("h2.integration-catalog-heading")).to_be_visible(timeout=5_000)
+    expect(page.locator('.integration-tile[data-integration-key="slack"] .integration-badge')).to_have_text(
+        "Interest recorded", timeout=10_000)
+
+
+def test_demand_no_organization_sends_no_requests(page: Page) -> None:
+    """#15900: an account with empty /v1/organizations never emits demand GET/POST calls."""
+    _seed_cookie(page, "u-no-org")
+    cap = _wire(page, orgs=[])
+    page.goto(DASHBOARD_URL + "#settings-memory-heading", wait_until="domcontentloaded")
+    expect(page.locator(".welcome-title")).to_have_text("Create your Organization", timeout=10_000)
+    assert cap["demand_gets"] == [], cap["demand_gets"]
+    assert cap["demand"] == [], cap["demand"]
+
+
+def test_demand_upstream_429_retry_preserves_idempotency_key(page: Page) -> None:
+    """#15900: upstream_status=429 retryable refusal preserves X-Idempotency-Key across retry."""
+    cap = _open_grid(
+        page,
+        demand_failures=[(502, {"detail": "rate limited", "upstream_status": 429})],
+    )
+    slack = page.locator('.integration-tile[data-integration-key="slack"]')
+    dialog, _ = _open_coming_soon(page, key="slack")
+    expect(slack.locator(".integration-badge")).to_have_text("Interest unconfirmed", timeout=10_000)
+    page.get_by_role("button", name="Close").click()
+    expect(dialog).to_have_count(0)
+
+    first_key = cap["demand"][0]["idempotency_key"]
+    assert cap["demand"][0]["status"] == 502
+
+    dialog, _ = _open_coming_soon(page, key="slack")
+    expect(slack.locator(".integration-badge")).to_have_text("Interest recorded", timeout=10_000)
+    assert len(cap["demand"]) == 2 and cap["demand"][1]["idempotency_key"] == first_key, cap["demand"]
+
+
+def test_demand_malformed_2xx_reconciles_with_fresh_get_and_reload(page: Page) -> None:
+    """#15900: a malformed committed 2xx receipt reconciles by fresh GET and survives reload without resending."""
+    cap = _open_grid(page, demand_failures=[(200, {"weird": True}, True)])
+    linear = page.locator('.integration-tile[data-integration-key="linear"]')
+    dialog, _ = _open_coming_soon(page, key="linear")
+    expect(linear.locator(".integration-badge")).to_have_text("Interest recorded", timeout=10_000)
+    assert len(cap["demand"]) == 1 and len(cap["demand_gets"]) >= 2, cap
+    page.get_by_role("button", name="Close").click()
+    expect(dialog).to_have_count(0)
+
+    page.reload(wait_until="domcontentloaded")
+    page.goto(DASHBOARD_URL + "#settings-memory-heading", wait_until="domcontentloaded")
+    expect(page.locator('.integration-tile[data-integration-key="linear"] .integration-badge')).to_have_text(
+        "Interest recorded", timeout=10_000)
+    assert len(cap["demand"]) == 1, "reloading must reconcile without resending POST"
+
+
+def test_demand_access_denial_403_sticky_503_and_recovery(page: Page) -> None:
+    """#15900: in-session 403 -> sticky 503 -> valid 200 restores authority cleanly."""
+    _seed_cookie(page, "u-denial")
+    cap = _wire(page, role="owner", key_rows=[DURABLE_ROW], onboarding_projection=GRID_PROJECTION,
+                demand_get_statuses=[403, 503])
+    page.goto(DASHBOARD_URL + "#settings-memory-heading", wait_until="domcontentloaded")
+    slack = page.locator('.integration-tile[data-integration-key="slack"]')
+    expect(slack.locator(".integration-badge")).to_have_text("View details", timeout=10_000)
+
+    # Click #1 triggers recovery GET -> pops 503 (sticky denial remains).
+    dialog, _ = _open_coming_soon(page, key="slack")
+    expect(dialog.locator("#integration-access-status")).to_contain_text("You need access to")
+    _wait_until(lambda: len(cap["demand_gets"]) >= 2, page=page, message="503 sticky check completed")
+    expect(slack.locator(".integration-badge")).to_have_text("View details")
+    assert cap["demand"] == [], "denied state never sends POST"
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+
+    # Click #2 triggers recovery GET -> gets 200 (restores authority; observes recovery before next POST).
+    dialog, _ = _open_coming_soon(page, key="slack")
+    expect(slack.locator(".integration-badge")).to_have_text("Show interest", timeout=10_000)
+    assert cap["demand"] == [], "authority-recovery click must not auto-POST"
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+
+    # Click #3 sends POST normally now that authority is restored.
+    dialog, _ = _open_coming_soon(page, key="slack")
+    expect(slack.locator(".integration-badge")).to_have_text("Interest recorded", timeout=10_000)
+    assert len(cap["demand"]) == 1, cap["demand"]
+
+
+def test_demand_401_post_shows_sign_in_prompt(page: Page) -> None:
+    """#15900: a 401 POST signs out the demand session and surfaces sign-in copy immediately."""
+    cap = _open_grid(page, demand_failures=[401])
+    dialog, _ = _open_coming_soon(page, key="slack")
+    expect(dialog.locator("#integration-access-status")).to_contain_text(
+        "Sign in again to show interest.", timeout=5_000)
+    assert len(cap["demand"]) == 1
+
+
+def test_demand_two_tabs_coordinate_one_write(page: Page) -> None:
+    """#15900: two tabs sharing BrowserContext coordinate one write via storage + Web Locks."""
+    _seed_cookie(page, "u-two-tabs")
+    cap = _wire(
+        page, role="owner", key_rows=[DURABLE_ROW], onboarding_projection=GRID_PROJECTION,
+        target=page.context,
+    )
+    _hold_demand_response(page, method="POST")
+    page.goto(DASHBOARD_URL + "#settings-memory-heading", wait_until="domcontentloaded")
+    expect(page.locator(".integrations-grid")).to_be_visible(timeout=10_000)
+
+    tab2 = page.context.new_page()
+    try:
+        _hold_demand_response(tab2, method="POST")
+        tab2.goto(DASHBOARD_URL + "#settings-memory-heading", wait_until="domcontentloaded")
+        expect(tab2.locator(".integrations-grid")).to_be_visible(timeout=10_000)
+
+        page.locator('.integration-tile[data-integration-key="slack"]').click()
+        _wait_until(lambda: page.evaluate("() => (window.__ttDemandGates || []).length >= 1"),
+                    page=page, message="tab1 POST held at gate")
+        tab2.locator('.integration-tile[data-integration-key="slack"]').click()
+        _release_demand_hold(page)
+        _release_demand_hold(tab2)
+
+        expect(page.locator('.integration-tile[data-integration-key="slack"] .integration-badge')).to_have_text(
+            "Interest recorded", timeout=10_000)
+        expect(tab2.locator('.integration-tile[data-integration-key="slack"] .integration-badge')).to_have_text(
+            "Interest recorded", timeout=10_000)
+        assert len(cap["demand"]) == 1, f"two coordinated tabs must emit one POST: {cap['demand']}"
+    finally:
+        tab2.close()
+
+
+@pytest.mark.parametrize("width", [320, 390])
+def test_demand_catalog_structure_live_announcements_and_mobile_layout(page: Page, width: int) -> None:
+    """#15900: valid heading/list separation, live announcements, category filtering, and clean phone layout."""
+    _seed_cookie(page, f"u-cat-{width}")
+    _wire(page, role="owner", key_rows=[DURABLE_ROW], onboarding_projection=GRID_PROJECTION)
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(DASHBOARD_URL + "#settings-memory-heading", wait_until="domcontentloaded")
+    expect(page.locator(".integrations-grid")).to_be_visible(timeout=10_000)
+
+    assert page.locator("h4.integration-catalog-heading").is_visible()
+    assert page.locator('ul .integration-catalog-head').count() == 0, "controls live outside <ul>"
+    assert page.locator('ul[aria-label="Explore integrations"]').count() == 1
+    page.locator('.integration-catalog-filters button[data-filter="analytics-bi"]').click()
+    expect(page.locator(".integration-catalog-status")).to_contain_text("1 integration matches.")
+
+    mobile_metrics = page.evaluate("""() => {
+      const root = document.querySelector('.memory-sources');
+      if (!root) return { missing: true };
+      const vw = window.innerWidth;
+      const overflowing = [];
+      for (const el of [root, ...root.querySelectorAll('*')]) {
+        if (el.classList && el.classList.contains('sr-only')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        if (r.right > vw + 1 || el.scrollWidth > el.clientWidth + 1) {
+          overflowing.push({ tag: el.tagName, cls: el.className, right: Math.round(r.right), vw, sw: el.scrollWidth, cw: el.clientWidth });
+        }
+      }
+      const tooSmall = [...document.querySelectorAll('.integration-catalog-search, .integration-catalog-filters button.ghost')]
+        .filter(el => el.getBoundingClientRect().height < 44).length;
+      return { missing: false, vw, overflowing: overflowing.slice(0, 8), tooSmall };
+    }""")
+    assert not mobile_metrics["missing"] and not mobile_metrics["overflowing"], (
+        f"catalog horizontal overflow at {width}px: {mobile_metrics}")
+    assert mobile_metrics["tooSmall"] == 0, f"touch target smaller than 44px at {width}px: {mobile_metrics}"
+
+    dialog, _ = _open_coming_soon(page, key="supabase_org")
+    assert page.locator(".integration-modal .wizard-actions button").evaluate(
+        "el => el.getBoundingClientRect().height >= 44"), f"modal Close button < 44px at {width}px"
+    expect(dialog.locator("#integration-access-status .sr-only")).to_contain_text(
+        "Interest recorded for Supabase", timeout=10_000)
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)

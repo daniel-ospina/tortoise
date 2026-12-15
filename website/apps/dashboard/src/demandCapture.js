@@ -43,14 +43,6 @@ export const DEMAND_ACTION_CLICK = 'click'
 export const DEMAND_SURFACE_WIZARD = 'wizard'
 export const DEMAND_SURFACE_SETTINGS = 'settings'
 
-//: Post-action state names (kept for the pure state helpers/tests).
-export const DEMAND_IDLE = 'idle'
-export const DEMAND_SENDING = 'sending'
-export const DEMAND_RECORDED = 'recorded'
-export const DEMAND_FAILED = 'failed'
-
-export const DEMAND_RECORDED_LABEL = 'Interest recorded'
-export const DEMAND_RECORDED_COPY = "We saved your Organization's interest."
 export const DEMAND_HISTORY_PARTIAL_COPY = 'Some earlier requests may be missing.'
 export const DEMAND_ACCESS_NO_ORG_COPY = 'Choose an Organization to show interest.'
 export const DEMAND_ACCESS_SIGN_IN_COPY = 'Sign in again to show interest.'
@@ -90,41 +82,6 @@ export function newDemandKey(integrationKey, { random } = {}) {
     ? String(random())
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   return `demand-${integrationKey}-${tail}`
-}
-
-/** Reuse the key minted for this Organization/tile within the session. */
-export function demandKeyFor(store, integrationKey, { random } = {}) {
-  if (store.has(integrationKey)) return store.get(integrationKey)
-  const key = newDemandKey(integrationKey, { random })
-  store.set(integrationKey, key)
-  return key
-}
-
-export function demandInitialState() {
-  return { status: DEMAND_IDLE, clickCount: null, replayed: false, status_http: null }
-}
-
-export function demandSending(state = demandInitialState()) {
-  return { ...state, status: DEMAND_SENDING }
-}
-
-export function demandRecorded(state = demandInitialState(), outcome = {}) {
-  const count = Number.isInteger(outcome.clickCount) ? outcome.clickCount : null
-  return { ...state, status: DEMAND_RECORDED, clickCount: count, replayed: !!outcome.replayed, status_http: null }
-}
-
-export function demandFailed(state = demandInitialState(), outcome = {}) {
-  return {
-    ...state,
-    status: DEMAND_FAILED,
-    clickCount: null,
-    replayed: false,
-    status_http: Number.isInteger(outcome?.status) ? outcome.status : null,
-  }
-}
-
-export function demandBusy(state) {
-  return !!state && state.status === DEMAND_SENDING
 }
 
 /** Validate a write response before it can be called a save. */
@@ -416,7 +373,17 @@ async function withAttemptLock(session, name, fn) {
 
 function ensureAttemptLoaded(session, bucket, identity, integrationKey) {
   const existing = bucket.attempts.get(identity.attemptKey)
-  if (existing) return existing
+  if (existing) {
+    if (!existing.inflight && existing.state !== 'confirmed') {
+      const stored = readStoredAttempt(session, identity.storageKey)
+      if (stored) {
+        existing.id = stored.id
+        existing.state = stored.state
+        existing.persisted = true
+      }
+    }
+    return existing
+  }
   const stored = readStoredAttempt(session, identity.storageKey)
   if (!stored) return null
   const attempt = {
@@ -445,6 +412,8 @@ export function createDemandSession({ storage, locks } = {}) {
   const session = {
     version: 0,
     seq: 0,
+    authoritySeq: 0,
+    lastAuthOkSeq: 0,
     signedOut: false,
     signedOutRequestId: 0,
     orgs: new Map(),
@@ -478,6 +447,7 @@ function ensureOrg(session, orgId) {
       denied: null,
       deniedRequestId: 0,
       authoritySeq: 0,
+      lastAuthOkSeq: 0,
       orgKey: null,
       attempts: new Map(),
       history: {
@@ -512,8 +482,10 @@ export function demandInterestState(session, orgId, integrationKey, memberId = '
     : null
   if (attempt) {
     if (attempt.state === 'confirmed') return 'recorded'
-    if (attempt.state === 'pending' || attempt.state === 'uncertain'
-      || attempt.state === 'settled' || attempt.state === 'retryable') return 'unconfirmed'
+    if (attempt.state === 'pending') return attempt.inflight ? 'default' : 'unconfirmed'
+    if (attempt.state === 'uncertain' || attempt.state === 'settled' || attempt.state === 'retryable') {
+      return 'unconfirmed'
+    }
   }
   return 'default'
 }
@@ -526,6 +498,14 @@ export function demandAccessCopy(session, orgId, orgName = '') {
   if (!bucket || !bucket.denied) return ''
   if (bucket.denied === 401) return DEMAND_ACCESS_SIGN_IN_COPY
   return `${DEMAND_ACCESS_FORBIDDEN_PREFIX} ${orgName || 'this Organization'} to show interest.`
+}
+
+export function demandRecordedCopy(integrationName, orgName = '') {
+  const integration = typeof integrationName === 'string' && integrationName.trim()
+    ? integrationName.trim()
+    : 'this integration'
+  const org = typeof orgName === 'string' ? orgName.trim() : ''
+  return org ? `Interest recorded for ${integration} (${org}).` : `Interest recorded for ${integration}.`
 }
 
 export function demandUnconfirmedCopy(integrationName, orgName) {
@@ -542,7 +522,7 @@ export function demandInterestPending(session, orgId, integrationKey, memberId =
   const identity = attemptIdentity(session, memberId, id, integrationKey)
   const attempt = bucket.attempts.get(identity.attemptKey)
     || ensureAttemptLoaded(session, bucket, identity, integrationKey)
-  return !!attempt && attempt.state === 'pending'
+  return !!attempt && attempt.state === 'pending' && !!attempt.inflight
 }
 
 export function demandHistoryStatus(session, orgId) {
@@ -562,36 +542,39 @@ export function demandHistoryStatus(session, orgId) {
  */
 function applyDenial(session, orgId, status, requestId) {
   if (status === 401) {
-    if (requestId < session.signedOutRequestId) return
+    if (requestId < Math.max(session.signedOutRequestId, session.lastAuthOkSeq)) return false
+    session.authoritySeq = Math.max(session.authoritySeq, requestId)
     session.signedOut = true
     session.signedOutRequestId = requestId
     for (const bucket of session.orgs.values()) {
-      if (requestId < bucket.authoritySeq) continue
-      bucket.authoritySeq = requestId
+      if (requestId < Math.max(bucket.deniedRequestId, bucket.lastAuthOkSeq)) continue
+      bucket.authoritySeq = Math.max(bucket.authoritySeq, requestId)
       bucket.denied = 401
       bucket.deniedRequestId = Math.max(bucket.deniedRequestId, requestId)
     }
-    return
+    return true
   }
   const bucket = ensureOrg(session, orgId)
-  if (requestId < bucket.authoritySeq) return
-  bucket.authoritySeq = requestId
+  if (requestId < Math.max(bucket.deniedRequestId, bucket.lastAuthOkSeq)) return false
+  bucket.authoritySeq = Math.max(bucket.authoritySeq, requestId)
   bucket.denied = status
   bucket.deniedRequestId = Math.max(bucket.deniedRequestId, requestId)
+  return true
 }
 
 function applyHistoryResult(session, orgId, bucket, result, requestId, apply) {
   const h = bucket.history
   if (!apply) return { applied: false, valid: false }
   if (result && (result.status === 401 || result.status === 403)) {
-    applyDenial(session, orgId, result.status, requestId)
+    const applied = applyDenial(session, orgId, result.status, requestId)
+    if (!applied) return { applied: false, valid: false }
     h.status = 'unreadable'
     h.partial = true
     return { applied: true, valid: false }
   }
-  if (requestId < bucket.authoritySeq
+  if ((bucket.denied && requestId <= bucket.deniedRequestId)
     || (session.signedOut && requestId <= session.signedOutRequestId)) {
-    // A stale read never restores authority or overwrites newer state.
+    // A stale read never restores authority over a newer 401/403 denial.
     return { applied: false, valid: false }
   }
   if (result && result.ok) {
@@ -602,7 +585,21 @@ function applyHistoryResult(session, orgId, bucket, result, requestId, apply) {
       h.partial = true
       return { applied: true, valid: false }
     }
-    bucket.authoritySeq = requestId
+    session.authoritySeq = Math.max(session.authoritySeq, requestId)
+    session.lastAuthOkSeq = Math.max(session.lastAuthOkSeq, requestId)
+    bucket.authoritySeq = Math.max(bucket.authoritySeq, requestId)
+    bucket.lastAuthOkSeq = Math.max(bucket.lastAuthOkSeq, requestId)
+    bucket.denied = null
+    if (session.signedOut && requestId > session.signedOutRequestId) {
+      session.signedOut = false
+      for (const other of session.orgs.values()) {
+        if (other.denied === 401 && requestId >= other.deniedRequestId) {
+          other.authoritySeq = Math.max(other.authoritySeq, requestId)
+          other.lastAuthOkSeq = Math.max(other.lastAuthOkSeq, requestId)
+          other.denied = null
+        }
+      }
+    }
     bucket.denied = null
     if (session.signedOut && requestId > session.signedOutRequestId) {
       session.signedOut = false
@@ -776,9 +773,16 @@ export async function runDemandInterest({
       return
     }
 
+    if (typeof recordDemandClick !== 'function') {
+      result = { sent: false, reason: 'no request seam', confirmed: false }
+      return
+    }
+
     // No claim yet, or an explicit retryable refusal (429 / other 4xx / denial)
     // whose request was never written: claim BEFORE sending, preserving the
     // same idempotency key across retries of that attempt.
+    let finishInflight
+    const inflight = new Promise((resolve) => { finishInflight = resolve })
     if (!attempt) {
       attempt = {
         id: newDemandKey(key),
@@ -786,28 +790,23 @@ export async function runDemandInterest({
         integrationKey: key,
         requestId: 0,
         persisted: false,
-        inflight: null,
+        inflight,
       }
       bucket.attempts.set(identity.attemptKey, attempt)
     } else {
       attempt.state = 'pending'
+      attempt.inflight = inflight
     }
-    attempt.persisted = writeStoredAttempt(session, identity.storageKey, attempt.id, 'pending')
-      || attempt.persisted
-    // (writeStoredAttempt returns false when storage is unavailable; the memory
-    // attempt still coordinates this live page and the claim id is retained.)
-
-    if (typeof recordDemandClick !== 'function') {
-      result = { sent: false, reason: 'no request seam', confirmed: false }
-      return
-    }
-    let finishInflight
-    attempt.inflight = new Promise((resolve) => { finishInflight = resolve })
     const requestId = session.nextRequestId()
     attempt.requestId = requestId
-    session.notify()
 
     try {
+      attempt.persisted = writeStoredAttempt(session, identity.storageKey, attempt.id, 'pending')
+        || attempt.persisted
+      // (writeStoredAttempt returns false when storage is unavailable; the memory
+      // attempt still coordinates this live page and the claim id is retained.)
+      session.notify()
+
       let outcome
       try {
         outcome = await recordDemandClick({
@@ -822,6 +821,7 @@ export async function runDemandInterest({
         outcome = {
           ok: false,
           status: Number.isInteger(err?.status) ? err.status : null,
+          upstreamStatus: Number.isInteger(err?.upstreamStatus) ? err.upstreamStatus : null,
           reason: String((err && err.message) || 'request failed'),
         }
       }
@@ -830,6 +830,7 @@ export async function runDemandInterest({
         applyDenial(session, id, outcome.status, requestId)
         attempt.state = 'retryable'
         writeStoredAttempt(session, identity.storageKey, attempt.id, 'retryable')
+        session.notify()
         result = { sent: true, outcome, confirmed: false }
         return
       }
@@ -847,6 +848,8 @@ export async function runDemandInterest({
           confirmed = demandConfirmed(outcome, { integrationKey: key, orgKey: expected || null })
           if (confirmed) {
             if (!bucket.orgKey && validOrgKey(outcome.orgKey)) bucket.orgKey = outcome.orgKey
+          } else {
+            uncertain = true
           }
         } else if (!uncertain && outcome.replayed === true && positiveCount(outcome.clickCount)) {
           confirmed = true
@@ -861,6 +864,7 @@ export async function runDemandInterest({
         // safely instead of minting a second key.
         attempt.state = 'retryable'
         writeStoredAttempt(session, identity.storageKey, attempt.id, 'retryable')
+        session.notify()
         result = { sent: true, outcome, confirmed: false }
         return
       } else {
@@ -870,6 +874,23 @@ export async function runDemandInterest({
       }
 
       if (confirmed) {
+        session.authoritySeq = Math.max(session.authoritySeq, requestId)
+        session.lastAuthOkSeq = Math.max(session.lastAuthOkSeq, requestId)
+        bucket.lastAuthOkSeq = Math.max(bucket.lastAuthOkSeq, requestId)
+        if (!bucket.denied || requestId > bucket.deniedRequestId) {
+          bucket.authoritySeq = Math.max(bucket.authoritySeq, requestId)
+          bucket.denied = null
+        }
+        if (session.signedOut && requestId > session.signedOutRequestId) {
+          session.signedOut = false
+          for (const other of session.orgs.values()) {
+            if (other.denied === 401 && requestId >= other.deniedRequestId) {
+              other.authoritySeq = Math.max(other.authoritySeq, requestId)
+              other.lastAuthOkSeq = Math.max(other.lastAuthOkSeq, requestId)
+              other.denied = null
+            }
+          }
+        }
         attempt.state = 'confirmed'
         writeStoredAttempt(session, identity.storageKey, attempt.id, 'settled')
         session.notify()
