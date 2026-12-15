@@ -1167,6 +1167,10 @@ def test_fallback_malformed_or_changed_during_count_blocks_shortcut(
             {"built_at": _time.monotonic(), "dirty": False,
              "points": "not-a-list"},
             {"built_at": _time.monotonic(), "dirty": False, "points": {}},
+            {"built_at": "not-a-number", "dirty": False, "points": []},
+            {"dirty": False, "points": []},
+            {"built_at": _time.monotonic() - fs.SNAPSHOT_TTL_SECONDS - 1,
+             "dirty": False, "points": []},
         ):
             fs._store.clear()
             fs._store.put(key, bad)

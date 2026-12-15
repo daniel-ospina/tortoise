@@ -474,6 +474,11 @@ def _absence_proof_token(proj, namespace: str | None, *,
                 points = snap.get("points")
                 if not isinstance(points, list) or points:
                     return None
+                built_at = snap.get("built_at")
+                if (not isinstance(built_at, (int, float))
+                        or isinstance(built_at, bool)
+                        or time.monotonic() - built_at > SNAPSHOT_TTL_SECONDS):
+                    return None
             if _flight_slot(store, key, generation) in _FLIGHTS:
                 return None
             return (key, generation)
