@@ -110,6 +110,16 @@ from .percent import (
     refuse_malformed_percent,
     refuse_shared_evidence,
 )
+# #15910: the QUANTITY value's write gate — the same one-intake rule money and
+# percent use.
+from .quantity import (
+    QUANTITY_EXPONENT,
+    QUANTITY_MINOR,
+    QUANTITY_UNIT,
+    QUANTITY_VALUE_FIELDS,
+    quantity_view_after_update,
+    refuse_malformed_quantity,
+)
 # #2817: the S5 money derivation (prose → typed value). Module scope because the
 # capture seam's `warn_on` narrowing below is derived from the CLOSED
 # `DROP_REASONS` vocabulary at import time, so a renamed reason fails here
@@ -135,6 +145,7 @@ from .validity import (  # #2350: the ONE home for the precision PROP NAMES
     FROM_PRECISION_PROP,
     TO_PRECISION_PROP,
 )
+from .live import READING_VALUE_FIELDS, refuse_reading_value_change
 from .live import lifecycle_props_by_rendering, keys_rendering_as  # #9649 review 13: shape-independent presence
 from .live import TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
 from .live import ending_axes  # #13450: the ONE currency rule — both axes, named
@@ -9774,6 +9785,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
                     reject_belief_props: bool = False,
                     reject_claim_class: bool = False,
                     money_views: list[dict] | None = None,
+                    quantity_views: list[dict] | None = None,
                     value_shapes: frozenset[str] | None = None,
                     goal_ending=None,
                     status_lands: bool | None = None) -> dict:
@@ -9984,6 +9996,16 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # `targetPct(percent, required)` and nothing in the tree could hold it
     # (#11915).
     refuse_malformed_percent(props, door="props")
+    # #15910: the QUANTITY shape at the same one intake. Like money (and unlike
+    # percent's single scalar) the scale triple is a GROUP, so an UPDATE is
+    # graded on the state it LEAVES — the update doors pass the merge built by
+    # `_quantity_views_for_update` (`stored` union `props`, a `None` deleting).
+    # On a CREATE no views are passed and the bag IS the state.
+    if not quantity_views:
+        refuse_malformed_quantity(props, door="props")
+    else:
+        for _view in quantity_views:
+            refuse_malformed_quantity(_view, door="props")
     # #11827 review P1: `verbatim` is ONE property on the carrier, so it can be
     # ONE value's evidence — `percent.refuse_shared_evidence` refuses a bag that
     # would give it to two values. `value_shapes` is the shapes the TARGET node
@@ -14385,6 +14407,105 @@ def _entity_identity_probes() -> tuple[tuple[str, str], ...]:
     )
 
 
+#: Literal, parameterized identity probes for the supported `(label, prop)`
+#: pairs declared by :func:`_entity_identity_probes`. A dynamic template filled
+#: with `.format(...)` was unresolvable to the #9124 audit (counted as a write
+#: and parked in `_UNRESOLVED`); literal branches are provably reads and an
+#: unknown pair is refused rather than interpolated into a query.
+_VALUE_PROBE_COLUMNS: tuple[str, ...] = (
+    "eventKind", "value", "unit", "amountMinor", "currency",
+    "minorUnitExponent", "verbatim", "basisPoints",
+    "quantityMinor", "quantityExponent",
+)
+_POINT_ID_VALUE_PROBE = (
+    "MATCH (n:Point {id:$id}) RETURN n.eventKind, n.value, n.unit, "
+    "n.amountMinor, n.currency, n.minorUnitExponent, n.verbatim, "
+    "n.basisPoints, n.quantityMinor, n.quantityExponent"
+)
+_SUBJECT_ID_VALUE_PROBE = (
+    "MATCH (n:Subject {id:$id}) RETURN n.eventKind, n.value, n.unit, "
+    "n.amountMinor, n.currency, n.minorUnitExponent, n.verbatim, "
+    "n.basisPoints, n.quantityMinor, n.quantityExponent"
+)
+_OBJECT_ID_VALUE_PROBE = (
+    "MATCH (n:Object {id:$id}) RETURN n.eventKind, n.value, n.unit, "
+    "n.amountMinor, n.currency, n.minorUnitExponent, n.verbatim, "
+    "n.basisPoints, n.quantityMinor, n.quantityExponent"
+)
+_SOURCE_ID_VALUE_PROBE = (
+    "MATCH (n:Source {id:$id}) RETURN n.eventKind, n.value, n.unit, "
+    "n.amountMinor, n.currency, n.minorUnitExponent, n.verbatim, "
+    "n.basisPoints, n.quantityMinor, n.quantityExponent"
+)
+_SOURCE_URL_VALUE_PROBE = (
+    "MATCH (n:Source {url:$id}) RETURN n.eventKind, n.value, n.unit, "
+    "n.amountMinor, n.currency, n.minorUnitExponent, n.verbatim, "
+    "n.basisPoints, n.quantityMinor, n.quantityExponent"
+)
+_EVENT_ID_VALUE_PROBE = (
+    "MATCH (n:Event {id:$id}) RETURN n.eventKind, n.value, n.unit, "
+    "n.amountMinor, n.currency, n.minorUnitExponent, n.verbatim, "
+    "n.basisPoints, n.quantityMinor, n.quantityExponent"
+)
+_EVENT_EVENTID_VALUE_PROBE = (
+    "MATCH (n:Event {eventId:$id}) RETURN n.eventKind, n.value, n.unit, "
+    "n.amountMinor, n.currency, n.minorUnitExponent, n.verbatim, "
+    "n.basisPoints, n.quantityMinor, n.quantityExponent"
+)
+
+
+def _probe_entity_value_rows(g, key: tuple[str, str], node_id: str,
+                             ) -> list[dict]:
+    """Read one node's value-relevant fields by a supported identity pair.
+
+    Every pair is a literal, parameterized read; ``_entity_identity_probes``
+    remains the authority for which pairs a write may use. A pair it does not
+    declare, or one no literal branch exists for, is refused (fail closed) —
+    never formatted into a query.
+    """
+    if key not in _entity_identity_probes():
+        raise ValueError(
+            f"unsupported identity probe pair {key!r} — the write may only address "
+            "the pairs `_entity_identity_probes()` declares")
+    if key == (":Point", "id"):
+        rows = g.ro_query(_POINT_ID_VALUE_PROBE,
+                          params={"id": node_id}).result_set
+    elif key == (":Subject", "id"):
+        rows = g.ro_query(_SUBJECT_ID_VALUE_PROBE,
+                          params={"id": node_id}).result_set
+    elif key == (":Object", "id"):
+        rows = g.ro_query(_OBJECT_ID_VALUE_PROBE,
+                          params={"id": node_id}).result_set
+    elif key == (":Source", "id"):
+        rows = g.ro_query(_SOURCE_ID_VALUE_PROBE,
+                          params={"id": node_id}).result_set
+    elif key == (":Source", "url"):
+        rows = g.ro_query(_SOURCE_URL_VALUE_PROBE,
+                          params={"id": node_id}).result_set
+    elif key == (":Event", "id"):
+        rows = g.ro_query(_EVENT_ID_VALUE_PROBE,
+                          params={"id": node_id}).result_set
+    elif key == (":Event", "eventId"):
+        rows = g.ro_query(_EVENT_EVENTID_VALUE_PROBE,
+                          params={"id": node_id}).result_set
+    else:
+        raise ValueError(
+            f"unsupported identity probe pair {key!r} — no literal read branch "
+            "exists for it")
+    out: list[dict] = []
+    for row in rows:
+        if len(row) != len(_VALUE_PROBE_COLUMNS):
+            raise ValueError(
+                f"identity probe returned {len(row)} columns, expected "
+                f"{len(_VALUE_PROBE_COLUMNS)} — the literal RETURN drifted")
+        out.append({
+            name: value for name, value in zip(
+                _VALUE_PROBE_COLUMNS, row, strict=True)
+            if value is not None
+        })
+    return out
+
+
 def _money_views_for_update(g, props: dict, *, node_id: str,
                            label: str = "",
                            keys: tuple[tuple[str, str], ...] | None = None,
@@ -14466,21 +14587,6 @@ def _money_views_for_update(g, props: dict, *, node_id: str,
     """
     if not any(key in props for key in MONEY_VALUE_FIELDS):
         return None
-    # ⛔ Project the money members, never `properties(n)`: the whole-node form
-    # drags `content` and the embedding across the wire for four keys (measured
-    # 3.80 ms vs 0.51 ms on a 1024-dim :Point).
-    #
-    # `n.verbatim` is DEAD for this view: `money_view_after_update` carries the
-    # optional member from the caller only, so a STORED value is dropped. It
-    # stays in the projection because the view is built by zipping this RETURN
-    # list against `MONEY_VALUE_FIELDS` with `strict=True` — dropping it would
-    # make the zip raise on every money-naming update, and narrowing the tuple
-    # instead would give up the drift guard that makes a drifted RETURN fail
-    # closed. (`n.asOf` was here for the same reason until #11827 retired it;
-    # a legacy node may still hold the prop, and nothing reads it.)
-    probe = ("MATCH (n{label} {{{match_prop}:$id}}) "
-             "RETURN n.amountMinor, n.currency, n.minorUnitExponent, "
-             "       n.verbatim")
     # ⛔ EVERY pair is probed, and the views are UNIONED — never "the first pair
     # that matched". `_update_entity` fans out: its label loop writes EVERY label
     # whose identity key equals `$id`, so one call can stamp a `:Point` and an
@@ -14492,42 +14598,58 @@ def _money_views_for_update(g, props: dict, *, node_id: str,
     # refuse the whole set — a hole the pre-change unlabelled `MATCH` did NOT
     # have, because it returned every row it matched.
     views: list[dict] = []
-    for probe_label, match_prop in (keys or ((label, "id"),)):
-        rows = g.query(
-            probe.format(label=probe_label, match_prop=match_prop),
-            params={"id": node_id},
-        ).result_set
-        for row in rows:
-            # `strict=True`: the projection above lists exactly
-            # `MONEY_VALUE_FIELDS` in order, so a length mismatch can only mean
-            # the two drifted apart — and a silently mis-mapped row would grade
-            # `currency` as `amountMinor`. Fail closed on the drift rather than
-            # shift the value into the wrong member.
+    for probe_key in (keys or ((label, "id"),)):
+        for stored in _probe_entity_value_rows(g, probe_key, node_id):
             views.append(money_view_after_update(
-                {key: value for key, value in zip(MONEY_VALUE_FIELDS, row,
-                                                 strict=True)
-                 if value is not None},
+                {key: stored[key] for key in MONEY_VALUE_FIELDS
+                 if key in stored},
                 props))
     if not views:
         return [money_view_after_update({}, props)]
     return views
 
 
-#: The union of the VALUE shapes' declared field names (#11827/#11915). Used by
-#: the capture seam to tell "this point carries a value" from "this point is
-#: prose" — the question §4.7's absent-start REPORT turns on. A union, not one
-#: shape's tuple: the report is about the CARRIER, and a new value shape must not
-#: silently fall out of it.
-_VALUE_FIELDS: frozenset[str] = frozenset(MONEY_VALUE_FIELDS) | frozenset(
-    PERCENT_VALUE_FIELDS)
+def _quantity_views_for_update(g, props: dict, *, node_id: str,
+                               label: str = "",
+                               keys: tuple[tuple[str, str], ...] | None = None,
+                               ) -> list[dict] | None:
+    """#15910: the quantity views an UPDATE leaves behind, for ``_sanitize_props``.
 
-#: Which VALUE SHAPES a node carries — the projection of the one probe below.
-#: Only the members that identify a shape (money's three GROUP fields, percent's
-#: one), never `verbatim`: the question is "is a value here", and `verbatim`
-#: alone is ordinary quoting metadata.
-_STORED_VALUE_SHAPES_PROBE = (
-    "MATCH (n{label} {{{match_prop}:$id}}) "
-    "RETURN n.amountMinor, n.currency, n.minorUnitExponent, n.basisPoints"
+    The exact twin of :func:`_money_views_for_update`, one shape over: returns
+    ``None`` when the caller's bag names no quantity member (no read is spent),
+    and otherwise one merged view per matching node (``stored`` union ``props``,
+    a ``None`` value DELETING, the ``SET n += $props`` contract) so the door
+    grades what the node will actually hold.
+
+    ENGAGEMENT INCLUDES ``unit``: a bag that names only ``unit`` still triggers
+    the probe, because on a node that carries a quantity it is one third of the
+    value. The false-positive direction is closed by the PREDICATE, not here:
+    ``quantity.read_quantity_value`` engages on the mantissa or the scale, so a
+    ``unit`` beside a legacy ``value`` reading merges to ``{unit}``, reads as
+    "no quantity", and is admitted — the backward-compatible answer.
+    """
+    if not any(key in props for key in QUANTITY_VALUE_FIELDS):
+        return None
+    group = (QUANTITY_MINOR, QUANTITY_EXPONENT, QUANTITY_UNIT)
+    views: list[dict] = []
+    for probe_key in (keys or ((label, "id"),)):
+        for stored in _probe_entity_value_rows(g, probe_key, node_id):
+            views.append(quantity_view_after_update(
+                {key: stored[key] for key in group if key in stored}, props))
+    if not views:
+        return [quantity_view_after_update({}, props)]
+    return views
+
+
+#: The union of the VALUE shapes' declared field names (#11827/#11915/#15910).
+#: Used by the capture seam to tell "this point carries a value" from "this
+#: point is prose" — the question §4.7's absent-start REPORT turns on. A union,
+#: not one shape's tuple: the report is about the CARRIER, and a new value shape
+#: must not silently fall out of it.
+_VALUE_FIELDS: frozenset[str] = (
+    frozenset(MONEY_VALUE_FIELDS)
+    | frozenset(PERCENT_VALUE_FIELDS)
+    | frozenset(QUANTITY_VALUE_FIELDS)
 )
 
 
@@ -14551,22 +14673,38 @@ def _stored_value_shapes(g, props: dict, *, node_id: str, label: str = "",
     if props.get(VERBATIM) is None:
         return None
     shapes: set[str] = set()
-    for probe_label, match_prop in (keys or ((label, "id"),)):
-        rows = g.query(
-            _STORED_VALUE_SHAPES_PROBE.format(
-                label=probe_label, match_prop=match_prop),
-            params={"id": node_id},
-        ).result_set
-        for amount, currency, exponent, basis_points in rows:
-            if any(value is not None
-                   for value in (amount, currency, exponent)):
+    for probe_key in (keys or ((label, "id"),)):
+        for stored in _probe_entity_value_rows(g, probe_key, node_id):
+            if any(stored.get(name) is not None
+                   for name in ("amountMinor", "currency",
+                                "minorUnitExponent")):
                 shapes.add("money")
-            if basis_points is not None:
+            if stored.get("basisPoints") is not None:
                 shapes.add("percent")
+            if any(stored.get(name) is not None
+                   for name in ("quantityMinor", "quantityExponent")):
+                shapes.add("quantity")
     return frozenset(shapes)
 
 
-def _refuse_inconsistent_validity_precision(g, props: dict, *,
+def _refuse_reading_value_update(g, props: dict, *, node_id: str, door: str,
+                                 label: str = "",
+                                 keys: tuple[tuple[str, str], ...] | None = None,
+                                 ) -> None:
+    """Refuse an in-place value edit on any targeted reading Event.
+
+    Uses the same literal identity probes as the value-shape gates and grades
+    EVERY targeted row; an unknown/failed probe raises before the write (withhold
+    the edit rather than risk overwriting an unseen reading).
+    """
+    if not any(key in props for key in READING_VALUE_FIELDS):
+        return
+    for probe_key in (keys or ((label, "id"),)):
+        for stored in _probe_entity_value_rows(g, probe_key, node_id):
+            refuse_reading_value_change(stored, props, door=door)
+
+
+def _refuse_inconsistent_validity_precision(g, props: dict, *, 
                                             point_id: str | None = None) -> None:
     """#2350: refuse a validity-precision declaration that contradicts its bound.
 
@@ -20340,6 +20478,14 @@ class TortoiseSDK:
                 for _money_field in MONEY_VALUE_FIELDS:
                     if _money_field in props and props[_money_field] is None:
                         props.pop(_money_field, None)
+                # #15910: the same "a CREATE never DELETES" rule for the
+                # quantity members — `quantity_view_after_update` reads a null as
+                # a delete, so forwarding one would make the retry of an
+                # idempotent create drop a member the first run installed.
+                for _quantity_field in QUANTITY_VALUE_FIELDS:
+                    if (_quantity_field in props
+                            and props[_quantity_field] is None):
+                        props.pop(_quantity_field, None)
                 # ── #7704 (OWNER RULING 2026-10-25): a dedup hit KEEPS the new
                 # evidence. The owner ruled the W4-b "twin" case a DUPLICATION
                 # defect — "The dedup is the key here to solve the problem you
@@ -26554,10 +26700,15 @@ class TortoiseSDK:
         # `update_point(id, currency=None)` would otherwise strip the currency
         # from a well-formed value and make `total_minor` refuse the whole set
         # while passing a "carries no money" gate.
+        _refuse_reading_value_update(
+            proj.g, props, node_id=id, door="update_point", label=":Point")
         props = _sanitize_props(props, reject_id=True,
                                 reject_belief_props=True,
                                 reject_claim_class=True,
                                 money_views=_money_views_for_update(
+                                    proj.g, props, node_id=id,
+                                    label=":Point"),
+                                quantity_views=_quantity_views_for_update(
                                     proj.g, props, node_id=id,
                                     label=":Point"),
                                 value_shapes=_stored_value_shapes(
@@ -61074,6 +61225,15 @@ class TortoiseSDK:
         # that reads `record_ts` (`record_ts=event.get("ts")`); the Object /
         # Subject / Document / Source folds keep their pre-#9419 input dicts
         # byte-identical.
+        if label == "Event" and hasattr(proj.g, "ro_query"):
+            # #16297 R1: `create_event` MERGEs on `id`, so it can address an
+            # EXISTING reading Event. An in-place value edit is refused here too
+            # (before the fold or any journal append); a fresh id has no stored
+            # row and is unaffected. (`hasattr` keeps query-only test doubles
+            # used by read-counter tests working; production has `ro_query`.)
+            _refuse_reading_value_update(
+                proj.g, props, node_id=id_val, door="create_event",
+                label=":Event")
         _record_ts = None
         if label == "Event":
             from .ids import now_iso
@@ -62390,10 +62550,17 @@ class TortoiseSDK:
         # `id` alone was inert on an `:Event` keyed by `eventId` (measured,
         # #11836 review Finding 1), in both directions. See
         # `_money_views_for_update`.
+        _refuse_reading_value_update(
+            self._get_proj().g, props, node_id=id_val,
+            door="update_knowledge", keys=_entity_identity_probes())
         props = _sanitize_props(props, reject_id=True,
                                 reject_belief_props=True,
                                 reject_claim_class=True,
                                 money_views=_money_views_for_update(
+                                    self._get_proj().g, props,
+                                    node_id=id_val,
+                                    keys=_entity_identity_probes()),
+                                quantity_views=_quantity_views_for_update(
                                     self._get_proj().g, props,
                                     node_id=id_val,
                                     keys=_entity_identity_probes()),
@@ -62844,6 +63011,13 @@ class TortoiseSDK:
         journaled_updates = dict(annotator_updates)
         if "mentions" in props:
             journaled_updates["mentions"] = props["mentions"]
+        # #15910: quantity value fields written through this generic Point arm
+        # must be journalled on the SAME `PointRevised` record (the one record
+        # that door emits for a property revise) so a rebuild does not revert
+        # the valid edit — never a second `EntityMutated` for the same write.
+        for _quantity_field in QUANTITY_VALUE_FIELDS:
+            if _quantity_field in props:
+                journaled_updates[_quantity_field] = props[_quantity_field]
         # #3860 one-table rule: consume the SAME label→id-property table the
         # replay fold and `_delete_entity` use, so the MUTATION/DELETE producer
         # and the fold cannot drift. (Byte-equivalent to the tuple this

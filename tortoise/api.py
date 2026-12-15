@@ -29,7 +29,13 @@ from .kind_fallbacks import named_kind
 # door — the THIRD one onto an Event node, after `create_entity` and
 # `_update_entity` — runs the same guard, so the table holds here too. `live` is
 # the leaf status module and imports nothing from here, so this adds no cycle.
-from .live import label_names_an_event, refuse_event_lifecycle_state
+from .live import (
+    READING_VALUE_FIELDS,
+    ReadingValueImmutableError,
+    label_names_an_event,
+    refuse_event_lifecycle_state,
+    refuse_reading_value_change,
+)
 
 # #2782: the money value's WRITE gate, at the one seam that bypasses
 # `_sanitize_props`. `money` imports only `numeric_domain` (no cycle).
@@ -52,11 +58,29 @@ from .projection import (
     fold,
 )
 
+# #15910: the quantity shape's gate at the same seam, same walk.
+from .quantity import refuse_malformed_quantity_in_payload
+
 # #5140: the `documents` METER KEY's defender for THIS producer. `quota` is a
 # leaf module (stdlib-only at import time), so this adds no cycle.
 from .quota import refuse_document_writer_demotion
 
 logger = logging.getLogger(__name__)
+
+#: The reading-immutability probe's literal RETURN order (the stored Event's
+#: value/evidence fields plus its kind). One home so the row-to-dict zip cannot
+#: drift from the query below it.
+_READING_VALUE_PROBE_COLUMNS: tuple[str, ...] = (
+    "eventKind", "value", "unit", "amountMinor", "currency",
+    "minorUnitExponent", "verbatim", "basisPoints",
+    "quantityMinor", "quantityExponent",
+)
+_READING_VALUE_PROBE = (
+    "MATCH (e:Event) WHERE e.id = $id OR e.eventId = $id "
+    "RETURN e.eventKind, e.value, e.unit, e.amountMinor, e.currency, "
+    "e.minorUnitExponent, e.verbatim, e.basisPoints, e.quantityMinor, "
+    "e.quantityExponent"
+)
 
 #: The journal's SERVER-MANAGED embedding fields, in ONE spelling.
 #: #11835 review finding 1 (P2): `_emit` is a journal door in its own right, and
@@ -1595,6 +1619,50 @@ class EventAPI:
             props, door=door, event_kind=record_map.get("eventKind"),
             stored=_stored, selected_count=_selected)
 
+    def _refuse_reading_value_write(self, props: dict, record_map: dict, *,
+                                    door: str,
+                                    degrade_read: bool = False) -> None:
+        """Refuse an in-place value edit on an existing reading Event.
+
+        The event-value half of the append-only reading contract (#7860 D3,
+        measurement design §4). Runs before the journal append / fold at both
+        the ``EventRecorded`` and ``EntityMutated`` arms; every matching stored
+        row is graded. A create (no row yet) is untouched, and a lifecycle /
+        metadata write names no reading-value field so it pays no read.
+        """
+        if not isinstance(props, dict) or not any(
+                key in props for key in READING_VALUE_FIELDS):
+            return
+        g = getattr(getattr(self, "projection", None), "g", None)
+        if g is None:
+            return
+        _id = record_map.get("id") if isinstance(record_map, dict) else None
+        if _id is None and isinstance(record_map, dict):
+            _id = record_map.get("eventId")
+        if not isinstance(_id, str):
+            return
+        try:
+            rows = g.ro_query(_READING_VALUE_PROBE,
+                              params={"id": _id}).result_set
+        except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
+            if not degrade_read:
+                raise
+            logger.warning(
+                "stored reading value unreadable at %s (%s); withholding the "
+                "affected edit", door, exc)
+            return
+        for row in rows:
+            if len(row) != len(_READING_VALUE_PROBE_COLUMNS):
+                raise ValueError(
+                    "reading value probe returned an unexpected column count — "
+                    "refusing the edit rather than grading a mis-mapped row")
+            stored = {
+                name: value for name, value in zip(
+                    _READING_VALUE_PROBE_COLUMNS, row, strict=True)
+                if value is not None
+            }
+            refuse_reading_value_change(stored, props, door=door)
+
     def _refuse_unapproved_kinds(self, payload: dict, *,
                                 graph_reads: bool = True) -> None:
         """#5475 (residual): a journal-first write may not install a pack.
@@ -1794,6 +1862,9 @@ class EventAPI:
                 # the state-op arms stored).
                 self._refuse_event_state(_record_map, _record_map,
                                          door=f"the `{type_}` envelope")
+                self._refuse_reading_value_write(
+                    _record_map, _record_map,
+                    door=f"the `{type_}` envelope")
         # ── #11825 (review cycle 3, P1; moved to this chokepoint in cycle 6) ──
         # The FIFTH shape — a STATE OP on an `:Event`. Gating on
         # `type_ == "EventRecorded"` left the seam open one record type over. A
@@ -1884,6 +1955,9 @@ class EventAPI:
                 # `names_a_decision(None)` was False, ARM 2 never ran, and only
                 # the four-word arm applied. See `_refuse_event_state`.
                 self._refuse_event_state(
+                    _state if isinstance(_state, dict) else {}, _map,
+                    door=f"the `{type_}` envelope")
+                self._refuse_reading_value_write(
                     _state if isinstance(_state, dict) else {}, _map,
                     door=f"the `{type_}` envelope")
         if record:
@@ -2295,6 +2369,8 @@ class EventAPI:
         # basisPoints=20000)` must not land a 200% ratio on a node, for the same
         # reason `amountMinor` without a currency must not land.
         refuse_malformed_percent_in_payload(event, door=f"EventAPI.{type_}")
+        # #15910: …and the quantity family, same walk, same seam.
+        refuse_malformed_quantity_in_payload(event, door=f"EventAPI.{type_}")
         # #9190: the append REPORTS the record's journal position, and that
         # number is the record's `journal_event.seq`.
         #
@@ -2395,6 +2471,12 @@ class EventAPI:
         # same shape as the money one, so it belongs on this side of the arm.
         refuse_malformed_percent_in_payload(
             payload, door="EventAPI.emit_belief")
+        # …and the QUANTITY family, the fourth time this divergence class was
+        # found one family over (#15910): `emit_belief(..., quantityMinor=10)`
+        # must not be swallowed while `add_point` raises on the identical
+        # payload.
+        refuse_malformed_quantity_in_payload(
+            payload, door="EventAPI.emit_belief")
         # …and the KIND family, the last gate `_emit` runs before its commit
         # point. Found by the review of the money fix one family over AGAIN,
         # with the same measurement: at that head
@@ -2432,6 +2514,9 @@ class EventAPI:
             self._refuse_event_state(_record_map, _record_map,
                                      door="EventAPI.emit_belief",
                                      degrade_read=True)
+            self._refuse_reading_value_write(
+                _record_map, _record_map, door="EventAPI.emit_belief",
+                degrade_read=True)
         # ── #11825 (review cycle 3, P1): the FIFTH shape — a STATE OP on an `:Event` ──
         # Gating on `type_ == "EventRecorded"` left the seam open one record type
         # over. A caller can hand this door the canonical state-op record for ANY
@@ -2494,6 +2579,10 @@ class EventAPI:
                 payload.get("state") if isinstance(payload.get("state"), dict)
                 else {}, payload, door="EventAPI.emit_belief",
                 degrade_read=True)
+            self._refuse_reading_value_write(
+                payload.get("state") if isinstance(payload.get("state"), dict)
+                else {}, payload, door="EventAPI.emit_belief",
+                degrade_read=True)
         try:
             self._emit(type_, **payload)
         except Exception as exc:  # noqa: BLE001, RUF100
@@ -2512,7 +2601,8 @@ class EventAPI:
             # raises OSError, not this, so an outage keeps its best-effort
             # posture and the graph is still read once, inside `_emit`.
             from .sdk import UnapprovedKindNamespace
-            if isinstance(exc, UnapprovedKindNamespace):
+            if isinstance(exc, (UnapprovedKindNamespace,
+                                ReadingValueImmutableError)):
                 raise
             logger.warning(
                 "failed to append %s event to ingest log: %s", type_, exc)

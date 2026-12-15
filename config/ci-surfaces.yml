@@ -5204,6 +5204,10 @@ surfaces:
   # — an UNREGISTERED test file is a case no shard is told to run. A merge-damage
   # repair, not a new registration: the entry and its placement are main's.
   - test_percent_value_11915.py
+  # #16297 R1: the QUANTITY value shape (#15910 port) and reading immutability
+  # across the SDK doors, the Event API and journal replay. Embedded-engine per
+  # test (TortoiseSDK on tmp_path); no docker, network or model call.
+  - test_quantity_value.py
   # #11978 (instance 2, 2026-11-12): `tests/test_pricing_storage_dimensions.py`
   # landed in #11981 (`a3d20763ab`) with NO manifest row, so
   # `tools/ci_selection.py --integrity` refused every tree carrying it with
@@ -15180,6 +15184,7 @@ durations_floors:
   # for an absent one, so a stale row would be a weight for a file no run can collect — and
   # `ci_timing.py --refresh-durations` would never notice, because it only ADDS from junit.
 durations:
+  test_quantity_value.py: 2.0  # new in #16297 R1; flat DEFAULT_FAST_WEIGHT is not a local reading (weight is a shard-layout input). The row must EXIST because the core registration puts the file in fast_pool(); ci_timing --refresh-durations replaces it from the first push-to-main sweep. Covers the quantity shape bounds/engagement/shared-evidence, SDK/Event API refusals, and replay survival of an ordinary edit plus reading immutability.
   test_11935_capstone_prereg_contract.py: 1.3  # new in #11935 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core` + `tier1` registrations above put the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is hermetic: the pre-registration bundle read + sha256, the ordering gate over three temp git repos and one `--depth=1` clone, the verdict renderer/parser/checker rules and the entry-point guard — `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
   test_11935_reasoning_loop_capstone.py: 16.3  # new in #11935 (this PR) — flat `DEFAULT_FAST_WEIGHT` for the same reason as the row above (a file this PR ADDS cannot carry a CI reading). The row must EXIST because the `core` registration puts the file in `fast_pool()`. What it covers: ONE end-to-end L1-L7 run on throwaway embedded graphs with per-criterion JSONL journals (L2's 576 pure cells, five read legs, the 4- and 6-level cascades, target revision, four `rebuild_all` parity replays, four explain phases) plus the rendered verdict log's round trip through the offline `--require-green` checker — no docker, no network key, no model call. `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep. ⛔ No local seconds figure and no case count are quoted on purpose. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
   test_15597_index_placement.py: 0.1  # new in #15597 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep. No local seconds figure is quoted on purpose. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.2

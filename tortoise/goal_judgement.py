@@ -995,6 +995,58 @@ def _newest_first_key(reading: Reading) -> tuple[int, Any, str]:
     return (1 if bucket == 0 else 0, measure, str(reading.reading_id or ""))
 
 
+def _decode_reading_row(row: Sequence[Any]) -> tuple[float | None, str | None]:
+    """Decode one ``latest_readings`` row into ``(value, unit)``.
+
+    A scalar ``e.value`` is decoded exactly as before. When it is absent, the
+    canonical STRUCTURAL value shapes are decoded in the order they were
+    introduced (#2782 money, #11915 percent, #15910 quantity):
+
+      * ``money``    -> ``amountMinor / 10 ** minorUnitExponent``, unit = currency;
+      * ``percent``  -> ``basisPoints / 100``, unit = ``"percent"``;
+      * ``quantity`` -> ``quantityMinor / 10 ** quantityExponent``, unit = the
+                       reading's own ``unit`` token.
+    """
+
+    def _cell(index: int) -> Any:
+        return row[index] if len(row) > index else None
+
+    scalar = _cell(2)
+    unit = _cell(3)
+    if scalar is not None:
+        return _num(scalar), unit
+
+    def _scaled(minor_index: int, exponent_index: int) -> float | None:
+        minor = _cell(minor_index)
+        exponent = _cell(exponent_index)
+        if minor is None or exponent is None:
+            return None
+        if isinstance(minor, bool) or isinstance(exponent, bool):
+            return None
+        try:
+            return float(minor) / (10 ** int(exponent))
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    amount = _scaled(6, 7)
+    if amount is not None:
+        currency = _cell(8)
+        return amount, currency if currency is not None else unit
+
+    basis_points = _cell(9)
+    if basis_points is not None and not isinstance(basis_points, bool):
+        try:
+            return float(basis_points) / 100.0, "percent"
+        except (TypeError, ValueError):
+            pass
+
+    quantity = _scaled(10, 11)
+    if quantity is not None:
+        return quantity, unit
+
+    return None, unit
+
+
 def latest_readings(
     sdk: Any,
     indicator_id: str,
@@ -1137,7 +1189,13 @@ def latest_readings(
         incident is that it used to be silent.
     """
     where = "MATCH (e:Event)-[:aboutObject]->(o) WHERE o.id = $indicator"
-    params: dict[str, Any] = {"indicator": indicator_id}
+    params: dict[str, Any] = {
+        "indicator": indicator_id,
+        # #15910: a superseded (or otherwise terminal) reading must not be
+        # served as the current one — the shared terminal vocabulary.
+        "terminal": sorted(_TERMINAL_EXCLUDED_STATUSES),
+    }
+    where += " AND (e.status IS NULL OR NOT (e.status IN $terminal))"
     if event_kind:
         where += " AND coalesce(e.eventKind, '') = $kind"
         params["kind"] = event_kind
@@ -1212,7 +1270,9 @@ def latest_readings(
     # `e.id`.
     cypher = (
         f"{where} AND id(e) >= $cursor "
-        "RETURN id(e), e.id, e.value, e.unit, e.startedAt, e.createdAt "
+        "RETURN id(e), e.id, e.value, e.unit, e.startedAt, e.createdAt, "
+        "       e.amountMinor, e.minorUnitExponent, e.currency, e.basisPoints, "
+        "       e.quantityMinor, e.quantityExponent "
         "ORDER BY id(e) LIMIT $batch"
     )
     if limit < 0:
@@ -1302,13 +1362,14 @@ def latest_readings(
     out: list[Reading] = []
     for row in rows:
         reading_id = row[1] if len(row) > 1 else None
+        value, unit = _decode_reading_row(row)
         raw = row[2] if len(row) > 2 else None
         out.append(
             Reading(
-                value=_num(raw),
+                value=value,
                 raw_value=raw,
                 reading_id=reading_id,
-                unit=row[3] if len(row) > 3 else None,
+                unit=unit,
                 started_at=(row[4] if len(row) > 4 else None)
                 or (row[5] if len(row) > 5 else None),
             )

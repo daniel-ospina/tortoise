@@ -45,6 +45,10 @@ from __future__ import annotations
 import contextlib
 import json
 
+from .money import MONEY_VALUE_FIELDS
+from .percent import PERCENT_VALUE_FIELDS
+from .quantity import QUANTITY_VALUE_FIELDS
+
 # ══════════════════════════════════════════════════════════════════════════
 # #2901 — THE canonical Point-status partition. ONE declaration, imported by
 # every reader that must skip non-current Points.
@@ -894,6 +898,67 @@ _EVENT_LIFECYCLE_STATE_REFUSAL = (
     ":Event. A hybrid's non-terminal `status` is that Point's own currency "
     "(`update_point(id, status='live')`), never an Event state."
 )
+
+
+#: Every property that carries a reading's measured value (or its evidence).
+#: A reading is an append-only ``:Event``: its value is never mutated in place
+#: (#7860 D3, measurement design §4) — a correction is a NEW reading Event plus
+#: a separate status retirement of the old one. Scalar ``value`` and bare
+#: ``unit`` are the legacy reading shape; the three structural shapes contribute
+#: their own declared fields (``verbatim`` is shared).
+READING_VALUE_FIELDS: frozenset[str] = (
+    frozenset(MONEY_VALUE_FIELDS)
+    | frozenset(PERCENT_VALUE_FIELDS)
+    | frozenset(QUANTITY_VALUE_FIELDS)
+    | frozenset({"value", "unit"})
+)
+
+
+class ReadingValueImmutableError(ValueError):
+    """An in-place edit would change an existing reading Event's value."""
+
+
+def refuse_reading_value_change(stored: dict | None, props: dict, *,
+                                door: str) -> None:
+    """Refuse an in-place edit that would change a reading Event's value.
+
+    ``stored`` is the existing ``:Event`` row (or ``None`` when no node exists /
+    the door is a CREATE); ``props`` is the delta the write would apply. Only a
+    measurement Event (``eventKind == "measurement"``) is a reading here, so an
+    ordinary entity or Event keeps its normal editable behaviour. The merge
+    mirrors ``SET n += $props`` (a ``None`` value DELETES), and an identical
+    re-assertion is not a change.
+
+    One home (the #2901 rule): the SDK update doors and the Event API's
+    ``EventRecorded``/``EntityMutated`` arms all call this predicate, so no two
+    doors can disagree about what a reading value is.
+    """
+    if not isinstance(stored, dict) or stored.get("eventKind") != "measurement":
+        return
+    if not any(key in props for key in READING_VALUE_FIELDS):
+        return
+    before = {key: stored.get(key) for key in READING_VALUE_FIELDS
+              if stored.get(key) is not None}
+    after = dict(before)
+    for key in READING_VALUE_FIELDS:
+        if key in props:
+            if props[key] is None:
+                after.pop(key, None)
+            else:
+                after[key] = props[key]
+    changed = set(before) != set(after)
+    if not changed:
+        for key in before:
+            if type(after[key]) is not type(before[key]) or after[key] != before[key]:
+                changed = True
+                break
+    if changed:
+        raise ReadingValueImmutableError(
+            f"refused at `{door}`: a reading Event's value is immutable in place "
+            "(#7860 D3; measurement design §4). Append a new reading Event with "
+            "the corrected value and retire this one with a separate "
+            "`status='superseded'` mutation; both versions remain verifiable."
+        )
 
 
 def _status_is_discarded_by_every_writer(value: object) -> bool:

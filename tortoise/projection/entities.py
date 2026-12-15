@@ -61,6 +61,7 @@ from tortoise.projection.nonfolded import (
     classify_terminalizer_miss,
     record_non_folded,
 )
+from tortoise.quantity import QUANTITY_VALUE_FIELDS
 from tortoise.source_identity import (
     normalize_source_url,
     resolve_source,
@@ -3172,7 +3173,8 @@ class _EntityHandlers:
         # to the derived `mitigation_strength` projection, so a rebuilt boost
         # would silently become a moderate dampening (the #5048 class).
         "mitigation_charge", "mitigation_magnitude",
-    }) | frozenset(MONEY_VALUE_FIELDS) | frozenset(PERCENT_VALUE_FIELDS)
+    }) | frozenset(MONEY_VALUE_FIELDS) | frozenset(PERCENT_VALUE_FIELDS) \
+        | frozenset(QUANTITY_VALUE_FIELDS)
     # #2782 / WS-C design (`docs/plans/2026-09-10-ws-c-numeric-normalization.md`)
     # §7.1, §7.2 step 2: a money value is a FLAT structural field
     # (`money_props` in `tortoise/money.py`: amountMinor, currency,

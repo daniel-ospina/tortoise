@@ -68,6 +68,7 @@ from tortoise.index_catalogue import (  # #3154/#522/#3441: the ONE presence che
 from tortoise.sparse import (  # #11682: the ONE Point lexical field-set seam
     POINT_INDEX_TEXT_FIELDS,
 )
+from tortoise.quantity import QUANTITY_VALUE_FIELDS
 from tortoise.vector_write import (  # #4520: the ONE clear-then-set vector seam
     clear_then_set_prefix,
     set_embedding_clause,
@@ -11007,6 +11008,17 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # conditional — never clobber a sibling dim the revision did not
             # carry.
             p.update(_annotator_dims(ev))
+            # #15910: fold the quantity value fields the PointRevised payload
+            # carries (an ordinary edit of a quantity-bearing entity). Presence-
+            # conditional with the writer's `None`-deletes contract, so a live
+            # clear folds as absence too.
+            for _qk in QUANTITY_VALUE_FIELDS:
+                if _qk not in ev:
+                    continue
+                if ev[_qk] is None or not _store_holds_prop_value(ev[_qk]):
+                    p.pop(_qk, None)
+                else:
+                    p[_qk] = ev[_qk]
             # #2884 FIX-4: fold the four belief props when the revision
             # carries them. `update_point(confidence=...)` writes them LIVE
             # (`SET n += $props`) and emits them in the PointRevised payload,
@@ -25372,6 +25384,18 @@ class FalkorProjection(
             if _mk in ev and _annotator_value_ok(ev[_mk]):
                 set_clauses.append(f"n.{_mk} = ${_mk}")
                 params[_mk] = ev[_mk]
+        # #15910: fold the quantity value fields a valid PointUpdated edit
+        # carries so `update_point`/`update_knowledge` on a quantity-bearing
+        # Point is not reverted by replay (#4042/#4094 class). Presence-
+        # conditional and mirroring `SET n += $props` (None deletes).
+        for _qk in QUANTITY_VALUE_FIELDS:
+            if _qk not in ev:
+                continue
+            if ev[_qk] is None or not _store_holds_prop_value(ev[_qk]):
+                set_clauses.append(f"n.{_qk} = NULL")
+            else:
+                set_clauses.append(f"n.{_qk} = ${_qk}")
+                params[_qk] = ev[_qk]
         # #2897 (OD-4 disposition #3856 — ADOPT): fold a `tags` EDIT. The
         # PointRevised payload carries the NEW list (`update_point(tags=…)`,
         # whose live write is `SET n += $props`), and pass 1a has already
