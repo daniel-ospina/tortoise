@@ -734,6 +734,26 @@ def _hash_after_separator_colon(text: str, index: int) -> bool:
     return False
 
 
+def _flow_node_token_end(text: str, index: int, prefix: str) -> int:
+    """End index of a tag/anchor token at `index` when it sits at a scalar-start position.
+
+    Verbatim tags end at `>`, shorthand tags run to whitespace, anchors/aliases stop at a
+    flow delimiter (`&x,` keeps the comma). Returns -1 when this is not a node-property
+    position (#15936 review)."""
+    if not _flow_scalar_start(prefix):
+        return -1
+    if text[index : index + 2] == "!<":
+        close = text.find(">", index + 2)
+        if close > index and not any(ch.isspace() for ch in text[index + 2 : close]):
+            return close + 1
+        return -1
+    if text[index] == "!":
+        match = re.match(r"![^\s]*", text[index:])
+        return index + match.end() if match else -1
+    match = re.match(r"[&*][^\s,\[\]{}:]+", text[index:])
+    return index + match.end() if match else -1
+
+
 def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int, str, bool]:
     """How many flow collections this line OPENS (negative when it closes more).
 
@@ -760,24 +780,16 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
     for index, char in enumerate(line):
         if index < skip_until:
             continue
-        if char == "!" and line[index : index + 2] == "!<":
-            close = line.find(">", index + 2)
-            prefix = line[:index].rstrip()
-            at_node_start = (
-                not prefix
-                or prefix[-1] in "{[,:?"
-                or bool(re.fullmatch(r"(?:[?&!]\S*\s*)+", line[:index]))
-            )
-            if close > index and at_node_start:
-                tag = line[index + 2 : close]
-                if tag and not any(ch.isspace() for ch in tag):
-                    # A verbatim tag URI at a NODE-PROPERTY position may contain flow
-                    # indicators (`!<tag:x]y>`): they are part of the tag, not the
-                    # collection. A `!<` inside a plain scalar (`x!<y`) is text and must
-                    # not swallow the brackets after it (#15936 review).
-                    skip_until = close + 1
-                    previous = ">"
-                    continue
+        if char in "!&":
+            end = _flow_node_token_end(line, index, line[:index])
+            if end > index:
+                # A tag/anchor token at a node-property position may contain flow
+                # indicators (`!<tag:x]y>`, `!x]y`): they are part of the token, not the
+                # collection. A `!<` inside a plain scalar (`x!<y`) is text and must not
+                # swallow the brackets after it (#15936 review).
+                previous = line[end - 1]
+                skip_until = end
+                continue
         if escaped:
             escaped = False
             closed_quote = False
@@ -896,21 +908,15 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
         char = text[index]
         if char in "!&":
             prefix_text = "".join(visible)
-            stripped_prefix = prefix_text.rstrip()
-            at_node_start = (
-                not stripped_prefix
-                or stripped_prefix[-1] in "{[,:?"
-                or bool(re.fullmatch(r"(?:[?&!]\S*\s*)+", prefix_text))
-            )
-            if at_node_start:
-                match = re.match(r"!<[^>]*>|[!&]\S*", text[index:])
-                if match:
-                    # A tag/anchor token is a node property, not a quoted scalar: a quote
-                    # inside a tag URI (`!<tag:x'y>`) must not open a span that blanks the
-                    # guard key that follows (#15936 review).
-                    visible.append(" ")
-                    index += match.end()
-                    continue
+            end = _flow_node_token_end(text, index, prefix_text)
+            if end > index:
+                # A tag/anchor token is a node property, not a quoted scalar: a quote
+                # inside a tag URI (`!<tag:x'y>`) must not open a span that blanks the
+                # guard key that follows, and the token must not swallow a delimiter
+                # (`&x,` keeps the comma) (#15936 review).
+                visible.append(" ")
+                index = end
+                continue
         if char in {'"', "'"}:
             # A quote opens a span only where a SCALAR CAN START — after `{`, `[`, `,`, `:`
             # or at the very beginning — and only if it CLOSES. Otherwise an apostrophe in
@@ -1737,13 +1743,14 @@ def _anchor_definition(
         _, value = split
         is_block_header = _block_scalar_header(value)
         anchor_name, node_rest = _anchor_in_properties(value)
-        if anchor_name is None and value.strip()[:1] in "{[":
-            # An anchor defined INSIDE a flow collection (`notes: {secret: &a x}`) is a
-            # node definition too; a later duplicate must win (#15936 review).
-            flow_text = value
-            depth, fquote, fescaped = _flow_depth(value.strip())
+        if node_rest[:1] in "{[":
+            # An anchor defined INSIDE a flow collection (`notes: {secret: &a x}`,
+            # `notes: !!map {secret: &a x}`, `notes: &b {secret: &a x}`) is a node
+            # definition too; a later duplicate must win (#15936 review).
+            flow_text = node_rest
+            depth, fquote, fescaped = _flow_depth(node_rest)
             if depth > 0:
-                gathered = [value]
+                gathered = [node_rest]
                 for look in block[index + 1 :]:
                     gathered.append(look)
                     delta, fquote, fescaped = _flow_depth(look, fquote, fescaped)

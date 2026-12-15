@@ -1212,6 +1212,34 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/anchor-fake-after-standalone-property.md",
             "---\nreal: &b\n  confidential: true\nnotes:\n  &x\n  |2\n  fake: &b {}\n<<: *b\n---\n",
         ),
+        # An anchor token must not swallow the entry delimiter, a shorthand tag URI may hold
+        # a flow indicator, and an inner flow anchor behind a node property or outer anchor
+        # still counts as a later duplicate (#15936 review).
+        _write(
+            repo,
+            "docs/notes/flow-anchor-empty-value.md",
+            "---\n{k: &x, confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-shorthand-tag-bracket.md",
+            "---\n{!x]y b: 1,\n confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-anchored-verbatim-tag-bracket.md",
+            "---\n{&a !<tag:x]y> b: 1,\n confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-in-tagged-flow-collection.md",
+            "---\nx: &a public\nnotes: !!map {secret: &a confidential}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-in-outer-anchored-flow-collection.md",
+            "---\nx: &a public\nnotes: &b {secret: &a confidential}\n*a: true\n---\n",
+        ),
         # A colon without whitespace is plain-scalar text, not a mapping separator — the
         # quoted-value continuation state must not swallow the keys below it (#15936
         # review).
