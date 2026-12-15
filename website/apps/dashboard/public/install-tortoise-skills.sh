@@ -200,6 +200,297 @@ sha256_of() {
   esac
 }
 
+# ── Recoverable delivery (#16312) ─────────────────────────────────────────
+# Prepare the complete set before replacing anything, keep the real previous
+# files and the latest locally edited copies under the user's HOME, and finish
+# or undo an interrupted change before downloading again. The reservation and
+# pending identifier live by the destination as one opaque file (the shared
+# .agents/skills root is coordinated by its physical path, not by harness name).
+RECOVERY_ROOT="$HOME/.tortoise/skill-recovery"
+PENDING_MARKER="$DEST/.tortoise-skills.pending"
+HOST_NAME="$(hostname 2>/dev/null || uname -n 2>/dev/null || echo unknown)"
+PENDING_ACTIVE=0
+LOCK_ACQUIRED=0
+LOCK_TOKEN=""
+REC_DIR=""
+STAGE_DIR=""
+stamp_ok=0
+
+new_token() {
+  _t="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
+  case "$_t" in
+    ''|*[!0-9a-f]*) _t="t$(date +%s)$$" ;;
+  esac
+  printf '%s' "$_t"
+}
+
+hash_string() {
+  if [ -n "$SHA_TOOL" ]; then
+    if [ "$SHA_TOOL" = "sha256sum" ]; then
+      printf '%s' "$1" | sha256sum | cut -d' ' -f1
+    else
+      printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1
+    fi
+  else
+    printf '%s' "$1" | cksum | awk '{print $1}'
+  fi
+}
+
+mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null || true; }
+cmp_state() { _rc=0; cmp -s "$1" "$2" 2>/dev/null || _rc=$?; return $_rc; }
+nlink_of() { stat -c '%h' "$1" 2>/dev/null || stat -f '%l' "$1" 2>/dev/null || echo 1; }
+inode_of() { stat -c '%i' "$1" 2>/dev/null || stat -f '%i' "$1" 2>/dev/null || true; }
+uid_of() { stat -c '%u' "$1" 2>/dev/null || stat -f '%u' "$1" 2>/dev/null || true; }
+
+is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+valid_mode() { case "$1" in [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) return 0 ;; *) return 1 ;; esac; }
+field_of() { awk -F= -v k="$2" '$1 == k {print substr($0, index($0, "=") + 1); exit}' "$1" 2>/dev/null; }
+
+private_dir_ok() {
+  [ -d "$1" ] && [ ! -L "$1" ] || return 1
+  _m="$(mode_of "$1")"
+  valid_mode "$_m" || return 1
+  [ $((0$_m & 63)) -eq 0 ] || return 1
+  [ $((0$_m & 448)) -eq 448 ] || return 1
+  _u="$(uid_of "$1")"
+  [ -z "$_u" ] || [ "$_u" = "$(id -u)" ] || return 1
+  return 0
+}
+
+ensure_recovery_dirs() {
+  # Reject linked, shared or unsafe storage BEFORE any live change.
+  if [ -e "$HOME/.tortoise" ] || [ -L "$HOME/.tortoise" ]; then
+    [ -L "$HOME/.tortoise" ] && return 1
+    [ -d "$HOME/.tortoise" ] || return 1
+  else
+    _ou="$(umask)"; umask 077
+    mkdir -p "$HOME/.tortoise" || { umask "$_ou"; return 1; }
+    umask "$_ou"
+  fi
+  if [ -e "$RECOVERY_ROOT" ] || [ -L "$RECOVERY_ROOT" ]; then
+    private_dir_ok "$RECOVERY_ROOT" || return 1
+  else
+    _ou="$(umask)"; umask 077
+    mkdir -p "$RECOVERY_ROOT" || { umask "$_ou"; return 1; }
+    umask "$_ou"
+    chmod 700 "$RECOVERY_ROOT" 2>/dev/null || return 1
+    private_dir_ok "$RECOVERY_ROOT" || return 1
+  fi
+  _phys="$(cd -P "$DEST" 2>/dev/null && pwd -P)" || return 1
+  _key="$(hash_string "$_phys")"
+  case "$_key" in ''|*[!0-9A-Za-z]*) return 1 ;; esac
+  REC_DIR="$RECOVERY_ROOT/$_key"
+  if [ -e "$REC_DIR" ] || [ -L "$REC_DIR" ]; then
+    private_dir_ok "$REC_DIR" || return 1
+  else
+    _ou="$(umask)"; umask 077
+    mkdir -p "$REC_DIR" || { umask "$_ou"; return 1; }
+    umask "$_ou"
+    chmod 700 "$REC_DIR" 2>/dev/null || return 1
+    private_dir_ok "$REC_DIR" || return 1
+  fi
+  return 0
+}
+
+# Reservation / opaque pending identifier ---------------------------------
+write_marker_tmp() { # $1 path, $2 id, $3 state
+  printf 'id=%s\nhost=%s\npid=%s\nstate=%s\n' "$2" "$HOST_NAME" "$$" "$3" > "$1"
+  chmod 600 "$1" 2>/dev/null || true
+}
+
+acquire_reservation() {
+  LOCK_TOKEN="$(new_token)"
+  _tmp="$(mktemp "$DEST/.tortoise-skills.res.XXXXXX" 2>/dev/null || true)"
+  [ -n "$_tmp" ] || return 1
+  write_marker_tmp "$_tmp" "$LOCK_TOKEN" active
+  _tries=0
+  while [ "$_tries" -lt 6 ]; do
+    _tries=$((_tries + 1))
+    if ln "$_tmp" "$PENDING_MARKER" 2>/dev/null; then
+      rm -f "$_tmp"
+      LOCK_ACQUIRED=1
+      return 0
+    fi
+    if [ -L "$PENDING_MARKER" ] || [ ! -f "$PENDING_MARKER" ]; then
+      rm -f "$_tmp"; return 1
+    fi
+    _oh="$(field_of "$PENDING_MARKER" host)"
+    _op="$(field_of "$PENDING_MARKER" pid)"
+    _oi="$(field_of "$PENDING_MARKER" id)"
+    _os="$(field_of "$PENDING_MARKER" state)"
+    case "$_oi" in ''|*[!0-9A-Za-z_-]*) rm -f "$_tmp"; return 2 ;; esac
+    if [ "$_oh" = "$HOST_NAME" ] && is_uint "$_op" && [ "$_op" != "$$" ] \
+       && ! kill -0 "$_op" 2>/dev/null; then
+      _stale="$DEST/.tortoise-skills.stale.$$"
+      if mv "$PENDING_MARKER" "$_stale" 2>/dev/null; then
+        if [ "$(field_of "$_stale" id)" = "$_oi" ]; then
+          if [ "${_os:-active}" = "pending" ] && [ ! -d "$REC_DIR/pending-$_oi" ]; then
+            ln "$_stale" "$PENDING_MARKER" 2>/dev/null || cp "$_stale" "$PENDING_MARKER" 2>/dev/null || true
+            rm -f "$_stale" "$_tmp"
+            LOCK_MISSING_PENDING_ID="$_oi"
+            return 3
+          fi
+          rm -f "$_stale"
+        else
+          ln "$_stale" "$PENDING_MARKER" 2>/dev/null || true
+          rm -f "$_stale"
+          rm -f "$_tmp"; return 2
+        fi
+      fi
+      # Keep the pending id (if this was an interrupted pending change) so the
+      # recovery record stays findable; active reservations may keep their id.
+      printf 'id=%s\nhost=%s\npid=%s\nstate=%s\n' "$_oi" "$HOST_NAME" "$$" "${_os:-active}" > "$_tmp"
+      chmod 600 "$_tmp" 2>/dev/null || true
+      LOCK_TOKEN="$_oi"
+      LOCK_OLD_STATE="${_os:-active}"
+      continue
+    fi
+    LOCK_OWNER_HOST="$_oh"; LOCK_OWNER_PID="$_op"
+    rm -f "$_tmp"
+    return 2
+  done
+  rm -f "$_tmp"
+  return 1
+}
+
+set_marker_state() { # $1 state
+  _tmp="$DEST/.tortoise-skills.res.XXXXXX"
+  _t2="$(mktemp "$_tmp" 2>/dev/null || true)"
+  [ -n "$_t2" ] || return 1
+  write_marker_tmp "$_t2" "$LOCK_TOKEN" "$1"
+  if mv -f "$_t2" "$PENDING_MARKER" 2>/dev/null; then return 0; fi
+  rm -f "$_t2"; return 1
+}
+
+release_reservation() {
+  if [ "$LOCK_ACQUIRED" = "1" ] && [ -f "$PENDING_MARKER" ] && [ ! -L "$PENDING_MARKER" ]; then
+    if [ "$(field_of "$PENDING_MARKER" id)" = "$LOCK_TOKEN" ]; then
+      rm -f "$PENDING_MARKER"
+    fi
+  fi
+  LOCK_ACQUIRED=0
+}
+
+clean_stage_dir() {
+  if [ -n "$STAGE_DIR" ]; then
+    case "$STAGE_DIR" in
+      "$DEST"/.tortoise-skills.stage-*) rm -rf "$STAGE_DIR" 2>/dev/null || true ;;
+    esac
+  fi
+  STAGE_DIR=""
+}
+
+cleanup_on_abort() {
+  rc="$1"
+  if [ "$PENDING_ACTIVE" = "0" ]; then
+    clean_stage_dir
+    release_reservation
+  fi
+  exit "$rc"
+}
+
+# Tool declarations -------------------------------------------------------
+approved_tools_for() {
+  case "$1" in
+    how-to-use-tortoise) printf '%s' "read write edit bash grep find" ;;
+    tortoise-decide) printf '%s' "read write bash grep" ;;
+    tortoise-file-finding) printf '%s' "mcp__tortoise__tortoise_create_entity mcp__tortoise__tortoise_register_source mcp__tortoise__tortoise_link_entities mcp__tortoise__tortoise_search_knowledge mcp__tortoise__tortoise_graph_overview" ;;
+    *) return 1 ;;
+  esac
+}
+
+frontmatter_of() {
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  _first="$(head -n 1 "$1" 2>/dev/null | tr -d '\r')"
+  [ "$_first" = "---" ] || return 1
+  _close="$(awk 'NR > 1 && $0 ~ /^---[ \t]*\r?$/ {print NR; exit}' "$1")"
+  [ -n "$_close" ] || return 1
+  awk -v c="$_close" 'NR > 1 && NR < c {print}' "$1"
+}
+
+validate_payload_file() { # file skill
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  _fm="$(frontmatter_of "$1")" || return 1
+  _name_lines="$(printf '%s\n' "$_fm" | grep -c '^name:' || true)"
+  [ "$_name_lines" = "1" ] || return 1
+  printf '%s\n' "$_fm" | grep -qx "name: $2" || return 1
+  printf '%s\n' "$_fm" | grep -q '^description: .*[^[:space:]]' || return 1
+  _close="$(awk 'NR > 1 && $0 ~ /^---[ \t]*\r?$/ {print NR; exit}' "$1")"
+  _body="$(awk -v c="$_close" 'NR > c && $0 !~ /^[ \t]*\r?$/ {print "yes"; exit}' "$1")"
+  [ "$_body" = "yes" ] || return 1
+  return 0
+}
+
+# Prints canonical sorted tool tokens; rc 0 found, 1 none, 2 ambiguous/malformed.
+declaration_of() {
+  _fm="$(frontmatter_of "$1")" || return 2
+  _cnt=0; _val=""
+  while IFS= read -r _line; do
+    case "$_line" in
+      allowed-tools:*)
+        _cnt=$((_cnt + 1))
+        _val="${_line#allowed-tools:}" ;;
+    esac
+  done <<EOF
+$_fm
+EOF
+  [ "$_cnt" -eq 0 ] && return 1
+  [ "$_cnt" -eq 1 ] || return 2
+  case "$_val" in
+    *[!A-Za-z0-9_,./:\ -]*) return 2 ;;
+  esac
+  _norm="$(printf '%s' "$_val" | tr ',' ' ' | tr '\t' ' ' | awk '{
+    for (i = 1; i <= NF; i++) print $i
+  }')"
+  [ -n "$_norm" ] || return 2
+  _sorted="$(printf '%s\n' "$_norm" | sed '/^$/d' | LC_ALL=C sort)"
+  _dups="$(printf '%s\n' "$_sorted" | uniq -d)"
+  [ -z "$_dups" ] || return 2
+  printf '%s' "$_sorted" | tr '\n' ' ' | sed 's/ $//'
+  return 0
+}
+
+tools_subset() { # new existing
+  for _tok in $1; do
+    case " $2 " in
+      *" $_tok "*) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 0
+}
+
+tools_difference() { # new old
+  for _tok in $1; do
+    case " $2 " in
+      *" $_tok "*) ;;
+      *) printf '%s ' "$_tok" ;;
+    esac
+  done
+}
+
+describe_tools() {
+  _desc=""
+  for _tok in $1; do
+    case "$_tok" in
+      edit) _part="editing files" ;;
+      find) _part="finding files" ;;
+      read) _part="reading files" ;;
+      write) _part="writing files" ;;
+      bash) _part="running shell commands" ;;
+      grep) _part="searching file contents" ;;
+      mcp__tortoise__tortoise_create_entity) _part="creating graph points" ;;
+      mcp__tortoise__tortoise_register_source) _part="registering sources" ;;
+      mcp__tortoise__tortoise_link_entities) _part="linking graph entities" ;;
+      mcp__tortoise__tortoise_search_knowledge) _part="searching the graph" ;;
+      mcp__tortoise__tortoise_graph_overview) _part="reading the graph overview" ;;
+      *) _part="the tool '$_tok'" ;;
+    esac
+    if [ -n "$_desc" ]; then _desc="$_desc, $_part"; else _desc="$_part"; fi
+  done
+  printf '%s' "$_desc"
+}
+
 # ── Foreign-content preservation (#4327) ──────────────────────────────────
 # $DEST is a SHARED, flat namespace. On the measured machine a different
 # owner's tool (agent-infra) had already written three of these basenames,
@@ -313,18 +604,31 @@ merge_skill_file() {
       for (i = pbs; i <= pn; i++) print p[i]
 
       # ── foreign trailer: trailing blockquote run after a `---` rule ──
+      # Keep the whole quoted block after the rule, including blank lines
+      # BETWEEN its quoted paragraphs (not a trailing blank, and not a blank
+      # outside a quoted block). A plain body quotation without a preceding
+      # `---` rule is not a trailer.
       k = en
       while (k >= ebs && e[k] ~ /^[ \t]*$/) k--
       if (k >= ebs && e[k] ~ /^[ \t]*>/) {
-        r2 = 0
-        while (k >= ebs && e[k] ~ /^[ \t]*>/) { r2++; tmp[r2] = e[k]; k-- }
-        kk = k
-        while (kk >= ebs && e[kk] ~ /^[ \t]*$/) kk--
-        if (kk >= ebs && e[kk] ~ /^---[ \t]*$/)
-          for (i = r2; i >= 1; i--)
-            if (!(tmp[i] in pbody)) {
-              fepi++; fepiline[fepi] = tmp[i]
+        bstart = k
+        j = k
+        while (j >= ebs && (e[j] ~ /^[ \t]*>/ || e[j] ~ /^[ \t]*$/)) {
+          if (e[j] ~ /^[ \t]*>/) bstart = j
+          j--
+        }
+        if (j >= ebs && e[j] ~ /^---[ \t]*$/) {
+          lastkept = 0
+          for (i = bstart; i <= k; i++) {
+            if (e[i] ~ /^[ \t]*>/ && !(e[i] in pbody)) {
+              if (lastkept > 0)
+                for (jj = lastkept + 1; jj < i; jj++)
+                  if (e[jj] ~ /^[ \t]*$/) { fepi++; fepiline[fepi] = "" }
+              fepi++; fepiline[fepi] = e[i]
+              lastkept = i
             }
+          }
+        }
       }
       if (fepi > 0) {
         print "---"
@@ -335,103 +639,831 @@ merge_skill_file() {
   ' "$1" "$2"
 }
 
-for s in "${SKILLS[@]}"; do
-  mkdir -p "$DEST/$s"
-  # mktemp (unpredictable name) so a planted `SKILL.md.tmp` symlink/hardlink in
-  # an untrusted project clone cannot make curl clobber an arbitrary file.
-  tmp="$(mktemp "$DEST/$s/SKILL.md.XXXXXX" 2>/dev/null || true)"
-  if [ -n "$tmp" ] && curl -fsSL --max-time 20 "$SKILLS_BASE/$s/SKILL.md" -o "$tmp" \
-      && [ ! -L "$tmp" ] && grep -q "^name: $s$" "$tmp"; then
-    # mktemp creates 0600; keep the payload readable like the pre-mktemp
-    # `curl -o` temp was (same reason the stamp temp gets chmod 0644 below).
-    # Hoisted above BOTH write paths below: a fresh destination is `mv`d from
-    # this file, so a first install would otherwise land 0600.
-    chmod 0644 "$tmp" 2>/dev/null || true
-    dest="$DEST/$s/SKILL.md"
-    if [ ! -f "$dest" ]; then
-      mv "$tmp" "$dest"
-      echo "  ✓ $s"
-      continue
-    fi
+# Pending records and recovery ---------------------------------------------
+copy_pair() { # src prefix
+  _src="$1"; _pre="$2"
+  _m="$(mode_of "$_src")"
+  valid_mode "$_m" || return 1
+  printf '1\n' > "${_pre}.present"
+  printf '%s\n' "$_m" > "${_pre}.mode"
+  cp "$_src" "${_pre}.copy1" || return 1
+  cp "$_src" "${_pre}.copy2" || return 1
+  chmod 600 "${_pre}.copy1" "${_pre}.copy2" 2>/dev/null || true
+  cmp_state "$_src" "${_pre}.copy1" || return 1
+  cmp_state "$_src" "${_pre}.copy2" || return 1
+  cmp_state "${_pre}.copy1" "${_pre}.copy2" || return 1
+  [ "$(inode_of "${_pre}.copy1")" != "$(inode_of "${_pre}.copy2")" ] || return 1
+  return 0
+}
 
-    # Drift detection (#3): compare the on-disk copy against the digest the
-    # last install recorded — content, not version, so a local edit is caught
-    # even across a version bump. With no recorded digest (an older or manual
-    # install) fall back to comparing against the incoming file.
-    if [ -f "$DEST/$s/SKILL.md" ]; then
-      cmp_rc=0
-      cmp -s "$DEST/$s/SKILL.md" "$tmp" 2>/dev/null || cmp_rc=$?
-      if [ "$cmp_rc" -eq 0 ]; then
-        : # already identical to the incoming file — nothing can be lost
-      else
-        recorded=""
-        if [ -f "$STAMP" ]; then
-          recorded="$(awk -F= -v k="sha256.$s" '$1 == k {print $2; exit}' "$STAMP" 2>/dev/null || true)"
-        fi
-        disk_hash="$(sha256_of "$DEST/$s/SKILL.md" 2>/dev/null || true)"
-        if [ -n "$recorded" ] && [ -n "$disk_hash" ] && [ "$disk_hash" != "$recorded" ]; then
-          # `merging over it`, not `overwriting`: the write path below MERGES
-          # preserving foreign content and keeps a first-backup-wins `.bak`.
-          echo "  ⚠ $s — installed copy was edited locally; merging over it" >&2
-        elif [ -z "$recorded" ]; then
-          echo "  ⚠ $s — merging over a differing on-disk copy from an older/manual install" >&2
-        fi
-      fi
-    fi
+write_absent_pair() { # prefix
+  printf '0\n' > "$1.present"
+  printf '\n' > "$1.mode"
+  : > "$1.copy1"
+  : > "$1.copy2"
+}
 
-    # Destination exists. Merge our payload with whatever is there, keeping
-    # foreign content (above), and back the pre-existing copy up ONCE —
-    # first-backup-wins leaves the pre-Tortoise revision recoverable across
-    # re-runs instead of letting a re-run overwrite the only copy of it.
-    merged="$DEST/$s/SKILL.md.merged.$$"
-    report="$DEST/$s/SKILL.md.preserved.$$"
-    if ! merge_skill_file "$tmp" "$dest" "$report" > "$merged"; then
-      rm -f "$tmp" "$merged" "$report"
-      echo "  ✗ $s — could not merge into the existing $dest" >&2
-      exit 1
-    fi
+meta_get() { field_of "$1/meta" "$2"; }
+meta_set() { # dir key value
+  _d="$1"; _k="$2"; _v="$3"
+  _t="$_d/meta.tmp.$$"
+  awk -F= -v k="$_k" '$1 != k' "$_d/meta" 2>/dev/null > "$_t" || return 1
+  printf '%s=%s\n' "$_k" "$_v" >> "$_t" || return 1
+  chmod 600 "$_t" 2>/dev/null || true
+  mv -f "$_t" "$_d/meta"
+}
 
-    if cmp -s "$dest" "$merged"; then
-      # Already current — our content plus the preserved foreign content.
-      rm -f "$tmp" "$merged" "$report"
-      echo "  ✓ $s (already current)"
-      continue
-    fi
-
-    backed_up=""
-    if [ ! -e "$dest.bak" ]; then
-      if ! cp -p "$dest" "$dest.bak"; then
-        rm -f "$tmp" "$merged" "$report"
-        echo "  ✗ $s — could not back up $dest to $dest.bak" >&2
-        exit 1
-      fi
-      backed_up="$dest.bak"
-    fi
-    if ! mv "$merged" "$dest"; then
-      rm -f "$tmp" "$merged" "$report"
-      echo "  ✗ $s — could not write the merged skill to $dest" >&2
-      exit 1
-    fi
-    rm -f "$tmp"
-    echo "  ✓ $s (merged)"
-    if [ -n "$backed_up" ]; then
-      echo "      · backed up existing copy → $backed_up"
+generate_integrity() { # dir
+  _d="$1"
+  _t="$_d/integrity.tmp.$$"
+  : > "$_t" || return 1
+  for _f in "$_d"/*; do
+    [ -f "$_f" ] || continue
+    _b="${_f##*/}"
+    case "$_b" in integrity|integrity.tmp.*|meta|meta.tmp.*|setaside-receipt|*.new) continue ;; esac
+    if [ -n "$SHA_TOOL" ]; then
+      _h="$(sha256_of "$_f" 2>/dev/null || true)"
+      [ -n "$_h" ] || { rm -f "$_t"; return 1; }
+      printf '%s=%s\n' "$_b" "$_h" >> "$_t"
     else
-      echo "      · existing backup kept → $dest.bak"
+      printf '%s=\n' "$_b" >> "$_t"
     fi
-    # Report the foreign content explicitly surfaced by the merge (the same
-    # logic that preserved it), so a destructive-looking install is visibly
-    # not destructive.
-    if [ -s "$report" ]; then
-      while IFS= read -r line; do echo "      · $line"; done < "$report"
+  done
+  chmod 600 "$_t" 2>/dev/null || true
+  mv -f "$_t" "$_d/integrity"
+}
+
+verify_pending_integrity() { # dir
+  _d="$1"
+  [ -d "$_d" ] && [ ! -L "$_d" ] || return 1
+  private_dir_ok "$_d" || return 1
+  [ -f "$_d/meta" ] && [ ! -L "$_d/meta" ] || return 1
+  [ -f "$_d/integrity" ] && [ ! -L "$_d/integrity" ] || return 1
+  while IFS= read -r _ln; do
+    case "$_ln" in *=*) _n="${_ln%%=*}"; _w="${_ln#*=}" ;; *) return 1 ;; esac
+    case "$_n" in ''|*/*|.*|*..*) return 1 ;; esac
+    _f="$_d/$_n"
+    [ -f "$_f" ] && [ ! -L "$_f" ] || return 1
+    if [ -n "$SHA_TOOL" ]; then
+      _g="$(sha256_of "$_f" 2>/dev/null || true)"
+      [ -n "$_g" ] && [ "$_g" = "$_w" ] || return 1
     fi
-    rm -f "$report"
+  done < "$_d/integrity"
+  for _s in "${SKILLS[@]}"; do
+    for _pre in prior proposed; do
+      for _suf in present mode copy1 copy2; do
+        _n="$_pre-$_s.$_suf"
+        [ -f "$_d/$_n" ] && [ ! -L "$_d/$_n" ] || return 1
+        grep -q "^$_n=" "$_d/integrity" 2>/dev/null || return 1
+      done
+      cmp -s "$_d/$_pre-$_s.copy1" "$_d/$_pre-$_s.copy2" || return 1
+      [ "$(inode_of "$_d/$_pre-$_s.copy1")" != "$(inode_of "$_d/$_pre-$_s.copy2")" ] || return 1
+      _pv="$(cat "$_d/$_pre-$_s.present" 2>/dev/null || true)"
+      case "$_pv" in 0|1) ;; *) return 1 ;; esac
+      _pm="$(cat "$_d/$_pre-$_s.mode" 2>/dev/null || true)"
+      if [ "$_pv" = "1" ]; then valid_mode "$_pm" || return 1; fi
+    done
+  done
+  for _pre in receipt-prior receipt-proposed; do
+    for _suf in present mode copy1 copy2; do
+      _n="$_pre.$_suf"
+      [ -f "$_d/$_n" ] && [ ! -L "$_d/$_n" ] || return 1
+      grep -q "^$_n=" "$_d/integrity" 2>/dev/null || return 1
+    done
+    cmp -s "$_d/$_pre.copy1" "$_d/$_pre.copy2" || return 1
+    [ "$(inode_of "$_d/$_pre.copy1")" != "$(inode_of "$_d/$_pre.copy2")" ] || return 1
+    _pv="$(cat "$_d/$_pre.present" 2>/dev/null || true)"
+    case "$_pv" in 0|1) ;; *) return 1 ;; esac
+    _pm="$(cat "$_d/$_pre.mode" 2>/dev/null || true)"
+    if [ "$_pv" = "1" ]; then valid_mode "$_pm" || return 1; fi
+  done
+  return 0
+}
+
+matches_prefix() { # file prefix
+  _f="$1"; _pre="$2"
+  _pv="$(cat "$_pre.present" 2>/dev/null || echo 2)"
+  _pm="$(cat "$_pre.mode" 2>/dev/null || true)"
+  if [ "$_pv" = "0" ]; then
+    if [ ! -e "$_f" ] && [ ! -L "$_f" ]; then return 0; fi
+    return 1
+  fi
+  [ "$_pv" = "1" ] || return 1
+  [ -f "$_f" ] && [ ! -L "$_f" ] || return 1
+  [ "$(nlink_of "$_f")" = "1" ] || return 1
+  [ "$(mode_of "$_f")" = "$_pm" ] || return 1
+  cmp -s "$_f" "$_pre.copy1" || return 1
+  return 0
+}
+
+classify_skill_state() { # file penddir skill
+  _f="$1"; _d="$2"; _s="$3"
+  if matches_prefix "$_f" "$_d/prior-$_s"; then
+    printf 'prior'
+  elif matches_prefix "$_f" "$_d/proposed-$_s"; then
+    printf 'proposed'
   else
-    [ -n "$tmp" ] && rm -f "$tmp"
-    echo "  ✗ $s — download failed or payload was not the skill file ($SKILLS_BASE/$s/SKILL.md)" >&2
+    printf 'conflict'
+  fi
+}
+
+classify_receipt_state() { # penddir
+  _d="$1"
+  if matches_prefix "$STAMP" "$_d/receipt-prior"; then
+    printf 'prior'
+    return 0
+  fi
+  if matches_prefix "$STAMP" "$_d/receipt-proposed"; then
+    printf 'proposed'
+    return 0
+  fi
+  _pp="$(cat "$_d/receipt-prior.present" 2>/dev/null || true)"
+  if [ "$_pp" = "1" ] && [ ! -e "$STAMP" ] && [ ! -L "$STAMP" ]; then
+    printf 'parked'
+    return 0
+  fi
+  printf 'conflict'
+}
+
+# Recover or undo a pending change. Leaves the reservation active (state=active)
+# so the caller can continue with the same exclusive lock or release it on exit.
+recover_pending() { # token
+  _tok="$1"
+  case "$_tok" in ''|*[!0-9A-Za-z_-]*) return 3 ;; esac
+  PEND_DIR="$REC_DIR/pending-$_tok"
+  if ! verify_pending_integrity "$PEND_DIR"; then
+    echo "  ✗ pending update record is missing or damaged — no downloads and no live changes" >&2
+    echo "      recovery location: $REC_DIR (pending id $_tok has no verified record)" >&2
+    return 3
+  fi
+  _phase="$(meta_get "$PEND_DIR" phase)"
+  _sd="$DEST/.tortoise-skills.stage-$_tok"
+  if [ "$_phase" = "completed" ] || [ "$_phase" = "completed_advisory" ]; then
+    case "$_sd" in "$DEST"/.tortoise-skills.stage-*) rm -rf "$_sd" 2>/dev/null || true ;; esac
+    set_marker_state active >/dev/null 2>&1 || true
+    PENDING_ACTIVE=0
+    echo "  ✓ the previous skills update had completed; pending record closed" >&2
+    return 0
+  fi
+  _conflict=0
+  _any_change=0
+  for _s in "${SKILLS[@]}"; do
+    _st="$(classify_skill_state "$DEST/$_s/SKILL.md" "$PEND_DIR" "$_s")"
+    case "$_st" in
+      proposed) _any_change=1 ;;
+      conflict) _conflict=1 ;;
+    esac
+  done
+  _rst="$(classify_receipt_state "$PEND_DIR")"
+  case "$_rst" in
+    proposed|parked) _any_change=1 ;;
+    conflict) _conflict=1 ;;
+  esac
+  if [ "$_conflict" = "1" ]; then
+    meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+    echo "  ✗ unresolved interrupted update — a live file or receipt matches neither saved state" >&2
+    echo "      your newer edits and the recovery copies were left untouched at: $PEND_DIR" >&2
+    echo "      inspect and copy from that private folder before retrying; nothing was downloaded" >&2
+    return 3
+  fi
+  if [ "$_any_change" = "0" ]; then
+    # Stopped before any live replacement: discard only the verified staging files.
+    case "$_sd" in "$DEST"/.tortoise-skills.stage-*) rm -rf "$_sd" 2>/dev/null || true ;; esac
+    meta_set "$PEND_DIR" phase clean
+    set_marker_state active >/dev/null 2>&1 || true
+    PENDING_ACTIVE=0
+    echo "  ✓ interrupted run stopped before changing any installed file; previous set intact" >&2
+    return 0
+  fi
+  # An incomplete change: set aside a newly published receipt matching this attempt.
+  if [ "$_rst" = "proposed" ]; then
+    if [ -f "$STAMP" ] && [ ! -L "$STAMP" ]; then
+      if ! mv "$STAMP" "$PEND_DIR/setaside-receipt" 2>/dev/null; then
+        meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+        echo "  ✗ could not set aside the uncommitted receipt; recovered state left at: $PEND_DIR" >&2
+        return 3
+      fi
+    fi
+  fi
+  # Revert only files still equal to this attempt's proposed outputs.
+  for _s in "${SKILLS[@]}"; do
+    _st="$(classify_skill_state "$DEST/$_s/SKILL.md" "$PEND_DIR" "$_s")"
+    [ "$_st" = "proposed" ] || continue
+    _pre="$PEND_DIR/prior-$_s"
+    _pv="$(cat "$_pre.present")"
+    _dest="$DEST/$_s/SKILL.md"
+    if [ "$_pv" = "1" ]; then
+      _pm="$(cat "$_pre.mode")"
+      mkdir -p "$DEST/$_s" 2>/dev/null || return 3
+      _sib="$(mktemp "$DEST/$_s/.SKILL.md.restore.XXXXXX" 2>/dev/null || true)"
+      if [ -z "$_sib" ]; then
+        meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+        echo "  ✗ could not prepare a restore file for $_s; live files and recovery copies kept at: $PEND_DIR" >&2
+        return 3
+      fi
+      if ! cp "$_pre.copy1" "$_sib" || ! chmod "$_pm" "$_sib" 2>/dev/null || ! cmp -s "$_sib" "$_pre.copy1"; then
+        rm -f "$_sib"
+        meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+        echo "  ✗ could not verify the restored copy for $_s; recovery kept at: $PEND_DIR" >&2
+        return 3
+      fi
+      if [ "$(classify_skill_state "$_dest" "$PEND_DIR" "$_s")" != "proposed" ]; then
+        rm -f "$_sib"
+        meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+        echo "  ✗ $_s changed while recovering; later bytes kept, recovery at: $PEND_DIR" >&2
+        return 3
+      fi
+      if ! mv -f "$_sib" "$_dest" 2>/dev/null; then
+        rm -f "$_sib"
+        meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+        echo "  ✗ could not restore $_s; recovery kept at: $PEND_DIR" >&2
+        return 3
+      fi
+    else
+      if [ "$(classify_skill_state "$_dest" "$PEND_DIR" "$_s")" != "proposed" ]; then
+        meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+        echo "  ✗ $_s changed while recovering; later bytes kept, recovery at: $PEND_DIR" >&2
+        return 3
+      fi
+      if ! rm -f "$_dest" 2>/dev/null; then
+        meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+        echo "  ✗ could not remove newly installed $_s; recovery kept at: $PEND_DIR" >&2
+        return 3
+      fi
+      if [ "$(cat "$PEND_DIR/prior-$_s.dirpresent" 2>/dev/null || echo 1)" = "0" ]; then
+        rmdir "$DEST/$_s" 2>/dev/null || true
+      fi
+    fi
+  done
+  # Remove a first backup THIS attempt created (restoring the exact prior state;
+  # a pre-existing backup was never touched and is not removed).
+  for _s in "${SKILLS[@]}"; do
+    if [ -f "$PEND_DIR/backup-created-$_s" ] && [ -f "$DEST/$_s/SKILL.md.bak" ] \
+       && [ ! -L "$DEST/$_s/SKILL.md.bak" ] \
+       && cmp_state "$DEST/$_s/SKILL.md.bak" "$PEND_DIR/prior-$_s.copy1"; then
+      rm -f "$DEST/$_s/SKILL.md.bak" 2>/dev/null || true
+    fi
+  done
+  # Restore the exact prior receipt LAST.
+  _rpv="$(cat "$PEND_DIR/receipt-prior.present")"
+  if [ "$_rst" != "prior" ]; then
+    if [ "$_rpv" = "1" ]; then
+      _rpm="$(cat "$PEND_DIR/receipt-prior.mode")"
+      _rtmp="$(mktemp "$DEST/.tortoise-stamp.restore.XXXXXX" 2>/dev/null || true)"
+      if [ -z "$_rtmp" ]; then
+        meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+        echo "  ✗ could not prepare the prior receipt; recovery kept at: $PEND_DIR" >&2
+        return 3
+      fi
+      if ! cp "$PEND_DIR/receipt-prior.copy1" "$_rtmp" || ! chmod "$_rpm" "$_rtmp" 2>/dev/null \
+         || ! cmp -s "$_rtmp" "$PEND_DIR/receipt-prior.copy1" || ! mv -f "$_rtmp" "$STAMP" 2>/dev/null; then
+        rm -f "$_rtmp"
+        meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+        echo "  ✗ could not restore the prior receipt; recovery kept at: $PEND_DIR" >&2
+        return 3
+      fi
+    else
+      if [ -e "$STAMP" ] || [ -L "$STAMP" ]; then
+        if ! matches_prefix "$STAMP" "$PEND_DIR/receipt-prior"; then
+          meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+          echo "  ✗ a receipt not written by this attempt appeared; left untouched, recovery at: $PEND_DIR" >&2
+          return 3
+        fi
+      fi
+    fi
+  fi
+  # Verify the ENTIRE prior state before clearing pending work.
+  for _s in "${SKILLS[@]}"; do
+    if ! matches_prefix "$DEST/$_s/SKILL.md" "$PEND_DIR/prior-$_s"; then
+      meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+      echo "  ✗ prior state of $_s could not be verified; recovery kept at: $PEND_DIR" >&2
+      return 3
+    fi
+  done
+  if ! matches_prefix "$STAMP" "$PEND_DIR/receipt-prior"; then
+    meta_set "$PEND_DIR" phase unresolved 2>/dev/null || true
+    echo "  ✗ prior receipt could not be verified; recovery kept at: $PEND_DIR" >&2
+    return 3
+  fi
+  case "$_sd" in "$DEST"/.tortoise-skills.stage-*) rm -rf "$_sd" 2>/dev/null || true ;; esac
+  meta_set "$PEND_DIR" phase restored
+  set_marker_state active >/dev/null 2>&1 || true
+  PENDING_ACTIVE=0
+  echo "  ✓ restored the previous complete skills set and receipt after an interrupted update" >&2
+  echo "      previous files kept at: $PEND_DIR" >&2
+  return 0
+}
+
+file_digest() {
+  if [ -n "$SHA_TOOL" ]; then
+    sha256_of "$1" 2>/dev/null || return 1
+  else
+    cksum < "$1" | awk '{print $1}'
+  fi
+}
+
+build_receipt_file() { # output file
+  {
+    echo "# Tortoise skills install manifest — written by install-tortoise-skills.sh."
+    echo "# Do not edit by hand; re-run the installer to refresh this stamp."
+    echo "skills_version=$SKILLS_VERSION"
+    echo "harness=$HARNESS"
+    echo "source=$SKILLS_BASE"
+    echo "skills=${SKILLS[*]}"
+    case "$HARNESS" in
+      codex|antigravity)
+        echo "compatible_harnesses=antigravity codex" ;;
+    esac
+    if [ -n "$SHA_TOOL" ]; then
+      for _s in "${SKILLS[@]}"; do
+        printf 'sha256.%s=%s\n' "$_s" "$(sha256_of "$STAGE_DIR/$_s.proposed")"
+      done
+    fi
+  } > "$1"
+}
+
+delivery_fail() { # message
+  echo "  ✗ $1" >&2
+  if [ "$PENDING_ACTIVE" = "1" ]; then
+    if recover_pending "$LOCK_TOKEN"; then
+      echo "      the previous complete set was restored; nothing was left half-updated" >&2
+    else
+      echo "      recovery conflict left for inspection at: $PEND_DIR" >&2
+      trap - INT TERM HUP
+      exit 1
+    fi
+  fi
+  clean_stage_dir
+  release_reservation
+  trap - INT TERM HUP
+  exit 1
+}
+
+run_skills_delivery() {
+  trap 'cleanup_on_abort 130' INT
+  trap 'cleanup_on_abort 143' TERM
+  trap 'cleanup_on_abort 129' HUP
+
+  if ! ensure_recovery_dirs; then
+    delivery_fail "unsafe, linked or shared recovery storage at $RECOVERY_ROOT — nothing was changed"
+  fi
+
+  if acquire_reservation; then
+    :
+  else
+    _arc=$?
+    if [ "$_arc" = "2" ]; then
+      echo "  ✗ another skills update holds the reservation for $DEST — nothing was changed" >&2
+      echo "      live owner host=${LOCK_OWNER_HOST:-unknown} pid=${LOCK_OWNER_PID:-unknown}" >&2
+    elif [ "$_arc" = "3" ]; then
+      echo "  ✗ a pending update for this destination has no recovery record in this HOME — nothing was changed or downloaded" >&2
+      echo "      pending id ${LOCK_MISSING_PENDING_ID:-unknown}; run from the HOME that started the update with its verified recovery record" >&2
+    else
+      echo "  ✗ could not reserve the destination $DEST — nothing was changed" >&2
+    fi
+    trap - INT TERM HUP
     exit 1
   fi
-done
+
+  _mstate="$(field_of "$PENDING_MARKER" state)"
+  PENDING_ACTIVE=1
+  if [ "$_mstate" = "pending" ]; then
+    if ! recover_pending "$LOCK_TOKEN"; then
+      trap - INT TERM HUP
+      exit 1
+    fi
+  else
+    # An abandoned active reservation is safe to take over; no pending change
+    # was recorded, so no live file was replaced by that run.
+    PENDING_ACTIVE=0
+    rm -rf "$DEST/.tortoise-skills.stage-$LOCK_TOKEN" 2>/dev/null || true
+  fi
+
+  STAGE_DIR="$DEST/.tortoise-skills.stage-$LOCK_TOKEN"
+  _ou="$(umask)"; umask 077
+  if ! mkdir "$STAGE_DIR" 2>/dev/null; then
+    umask "$_ou"
+    delivery_fail "could not create a private staging directory beside $DEST"
+  fi
+  umask "$_ou"
+  chmod 700 "$STAGE_DIR" 2>/dev/null || true
+
+  # 1) Download and validate ALL three payloads before touching the destination.
+  for s in "${SKILLS[@]}"; do
+    _tmp="$(mktemp "$STAGE_DIR/$s.raw.XXXXXX" 2>/dev/null || true)"
+    if [ -z "$_tmp" ] || ! curl -fsSL --max-time 20 "$SKILLS_BASE/$s/SKILL.md" -o "$_tmp" \
+        || [ -L "$_tmp" ]; then
+      [ -n "$_tmp" ] && rm -f "$_tmp"
+      delivery_fail "$s — download failed ($SKILLS_BASE/$s/SKILL.md); no installed files were changed"
+    fi
+    if ! grep -q "^name: $s$" "$_tmp" 2>/dev/null; then
+      rm -f "$_tmp"
+      delivery_fail "$s — download failed or payload was not the skill file ($SKILLS_BASE/$s/SKILL.md)"
+    fi
+    if ! validate_payload_file "$_tmp" "$s"; then
+      rm -f "$_tmp"
+      delivery_fail "$s — payload was incomplete or empty ($SKILLS_BASE/$s/SKILL.md); no installed files were changed"
+    fi
+    mv "$_tmp" "$STAGE_DIR/$s.raw" || delivery_fail "$s — could not stage downloaded payload"
+
+    _dest="$DEST/$s/SKILL.md"
+    if [ -L "$_dest" ]; then
+      delivery_fail "$s — destination $dest is a link; refusing to follow or replace it"
+    fi
+    if [ -e "$_dest" ] && [ ! -f "$_dest" ]; then
+      delivery_fail "$s — destination $dest is not a regular file"
+    fi
+    if [ -f "$_dest" ] && [ "$(nlink_of "$_dest")" != "1" ]; then
+      delivery_fail "$s — destination $dest is hardlinked; refusing to split or replace it"
+    fi
+  done
+
+  # 2) Build proposed outputs (merge against existing, never live-write yet).
+  for s in "${SKILLS[@]}"; do
+    _dest="$DEST/$s/SKILL.md"
+    _raw="$STAGE_DIR/$s.raw"
+    _prop="$STAGE_DIR/$s.proposed"
+    _rep="$STAGE_DIR/$s.report"
+    if [ -f "$_dest" ]; then
+      printf '1\n' > "$STAGE_DIR/$s.existed"
+      if ! merge_skill_file "$_raw" "$_dest" "$_rep" > "$_prop"; then
+        delivery_fail "$s — could not merge into the existing $dest"
+      fi
+    else
+      printf '0\n' > "$STAGE_DIR/$s.existed"
+      cp "$_raw" "$_prop" || delivery_fail "$s — could not prepare the payload"
+      : > "$_rep"
+    fi
+    if ! validate_payload_file "$_prop" "$s"; then
+      delivery_fail "$s — prepared merged payload is incomplete or empty"
+    fi
+  done
+
+  # 3) Compare tool declarations against the reviewed public ceiling and the
+  # existing destination (an additional limit on an update).
+  _needs_consent=0
+  _had_tty=0
+  _consent_key_src=""
+  _summary_file="$STAGE_DIR/consent.txt"
+  : > "$_summary_file"
+  for s in "${SKILLS[@]}"; do
+    _dest="$DEST/$s/SKILL.md"
+    _prop="$STAGE_DIR/$s.proposed"
+    _approved="$(approved_tools_for "$s")" || delivery_fail "$s — no reviewed tool ceiling is defined"
+    if _new="$(declaration_of "$_prop")"; then
+      _nrc=0
+    else
+      _nrc=$?
+      _new=""
+    fi
+    if [ "$_nrc" = "2" ]; then
+      delivery_fail "$s — ambiguous or malformed allowed-tools declaration in the prepared payload"
+    fi
+    if ! tools_subset "$_new" "$_approved"; then
+      delivery_fail "$s — requested tools are outside the reviewed public release tools: $(_added=$(tools_difference "$_new" "$_approved"); echo "$_added")"
+    fi
+    _old=""
+    _existed="$(cat "$STAGE_DIR/$s.existed")"
+    if [ "$_existed" = "1" ]; then
+      if _old="$(declaration_of "$_dest")"; then
+        _orc=0
+      else
+        _orc=$?
+        _old=""
+      fi
+      if [ "$_orc" = "2" ]; then
+        delivery_fail "$s — existing $dest has an ambiguous or malformed allowed-tools declaration"
+      fi
+    fi
+    if [ "$_existed" = "1" ]; then
+      _crc=0
+      cmp_state "$_dest" "$_prop" || _crc=$?
+      if [ "$_crc" = "2" ]; then
+        delivery_fail "$s — could not compare the existing destination with the prepared payload"
+      elif [ "$_crc" = "1" ]; then
+        printf 'write\n' > "$STAGE_DIR/$s.action"
+      else
+        printf 'keep\n' > "$STAGE_DIR/$s.action"
+      fi
+    else
+      printf 'write\n' > "$STAGE_DIR/$s.action"
+    fi
+    _added="$(tools_difference "$_new" "$_old")"
+    printf '%s' "$_added" > "$STAGE_DIR/$s.added"
+    if [ "$_existed" = "1" ] && [ "$(cat "$STAGE_DIR/$s.action")" = "write" ] && [ -n "$_added" ]; then
+      _needs_consent=1
+      _plain="$(describe_tools "$_added")"
+      {
+        echo "  $s: adds $_added"
+        echo "    This lets the skill use $_plain."
+      } >> "$_summary_file"
+      _consent_key_src="${_consent_key_src}$s|$_old|$_new|$(file_digest "$_prop")"$'\n'
+    fi
+    if [ "$_existed" = "1" ]; then
+      _pm="$(mode_of "$_dest")"
+      valid_mode "$_pm" || delivery_fail "$s — could not read the mode of $dest"
+    else
+      _pm="644"
+    fi
+    printf '%s\n' "$_pm" > "$STAGE_DIR/$s.mode"
+    # Drift warnings (kept for the report after the complete update succeeds).
+    : > "$STAGE_DIR/$s.warn"
+    if [ "$_existed" = "1" ] && [ "$(cat "$STAGE_DIR/$s.action")" = "write" ]; then
+      _recorded=""
+      if [ -f "$STAMP" ] && [ ! -L "$STAMP" ]; then
+        _recorded="$(awk -F= -v k="sha256.$s" '$1 == k {print $2; exit}' "$STAMP" 2>/dev/null || true)"
+      fi
+      _diskh="$(sha256_of "$_dest" 2>/dev/null || true)"
+      if [ -n "$_recorded" ] && [ -n "$_diskh" ] && [ "$_diskh" != "$_recorded" ]; then
+        printf '%s\n' "  ⚠ $s — installed copy was edited locally; merging over it" > "$STAGE_DIR/$s.warn"
+      elif [ -z "$_recorded" ]; then
+        printf '%s\n' "  ⚠ $s — merging over a differing on-disk copy from an older/manual install" > "$STAGE_DIR/$s.warn"
+      fi
+    fi
+  done
+
+  # 4) One plain-language choice ONLY for newly requested access on an existing
+  # installation. Ordinary compatible updates never prompt.
+  build_receipt_file "$STAGE_DIR/receipt.proposed"
+  if [ "$_needs_consent" = "1" ]; then
+    _ckey="$(hash_string "$_consent_key_src")"
+    _cfile="$REC_DIR/consent-$_ckey"
+    _accepted=0
+    if [ -f "$_cfile" ] && [ ! -L "$_cfile" ]; then
+      _accepted=1
+    else
+      if exec 9<>/dev/tty 2>/dev/null; then
+        _had_tty=1
+        {
+          echo ""
+          echo "Tortoise skills update requests new access:"
+          cat "$_summary_file"
+          printf 'Keep your current files and accept this access change? [y/N] '
+        } >&9
+        IFS= read -r _ans <&9 || _ans=""
+        exec 9>&- 9<&-
+        case "$_ans" in
+          [Yy]|[Yy][Ee][Ss]) _accepted=1 ;;
+        esac
+      fi
+      if [ "$_accepted" = "1" ]; then
+        printf 'accepted\n' > "$_cfile" 2>/dev/null || true
+        chmod 600 "$_cfile" 2>/dev/null || true
+      fi
+    fi
+    if [ "$_accepted" != "1" ]; then
+      if [ "$_had_tty" = "1" ]; then
+        echo "  ✗ new tool access was declined — the previous working set is unchanged" >&2
+      else
+        echo "Tortoise skills update requests new access:" >&2
+        cat "$_summary_file" >&2
+        echo "  ✗ new tool access needs an interactive decision, but no terminal is available — the previous working set is unchanged" >&2
+        echo "      review the requested tools above and re-run interactively to accept or decline" >&2
+      fi
+      clean_stage_dir
+      release_reservation
+      trap - INT TERM HUP
+      exit 1
+    fi
+  fi
+
+  # 5) Decide whether there is any live or receipt change at all.
+  _any_update=0
+  for s in "${SKILLS[@]}"; do
+    [ "$(cat "$STAGE_DIR/$s.action")" = "write" ] && _any_update=1
+  done
+  _receipt_changed=0
+  if [ -f "$STAMP" ] && [ ! -L "$STAMP" ] && cmp -s "$STAMP" "$STAGE_DIR/receipt.proposed"; then
+    _receipt_changed=0
+  else
+    _receipt_changed=1
+  fi
+  if [ "$_any_update" = "0" ] && [ "$_receipt_changed" = "0" ]; then
+    for s in "${SKILLS[@]}"; do
+      echo "  ✓ $s (already current)"
+    done
+    stamp_ok=1
+    clean_stage_dir
+    release_reservation
+    trap - INT TERM HUP
+    return 0
+  fi
+
+  # 6) Snapshot the verified prior state, proposed outputs and pending change
+  # before any live change or first backup.
+  _newtok="$(new_token)"
+  _guard=0
+  while [ -e "$REC_DIR/pending-$_newtok" ] && [ "$_guard" -lt 5 ]; do
+    _newtok="$(new_token)"; _guard=$((_guard + 1))
+  done
+  LOCK_TOKEN="$_newtok"
+  _mtmp="$(mktemp "$DEST/.tortoise-skills.res.XXXXXX" 2>/dev/null || true)"
+  if [ -z "$_mtmp" ]; then delivery_fail "could not update the destination reservation"; fi
+  write_marker_tmp "$_mtmp" "$LOCK_TOKEN" active
+  if ! mv -f "$_mtmp" "$PENDING_MARKER" 2>/dev/null; then
+    rm -f "$_mtmp"
+    delivery_fail "could not update the destination reservation"
+  fi
+  PEND_DIR="$REC_DIR/pending-$LOCK_TOKEN"
+  _ou="$(umask)"; umask 077
+  if ! mkdir "$PEND_DIR" 2>/dev/null; then
+    umask "$_ou"
+    delivery_fail "could not create the private recovery record"
+  fi
+  umask "$_ou"
+  chmod 700 "$PEND_DIR" 2>/dev/null || delivery_fail "could not protect the private recovery record"
+
+  for s in "${SKILLS[@]}"; do
+    _dest="$DEST/$s/SKILL.md"
+    if [ -f "$_dest" ]; then
+      copy_pair "$_dest" "$PEND_DIR/prior-$s" || delivery_fail "could not verify the saved previous copy of $s"
+    else
+      write_absent_pair "$PEND_DIR/prior-$s"
+    fi
+    if [ -d "$DEST/$s" ]; then printf '1\n' > "$PEND_DIR/prior-$s.dirpresent"; else printf '0\n' > "$PEND_DIR/prior-$s.dirpresent"; fi
+    copy_pair "$STAGE_DIR/$s.proposed" "$PEND_DIR/proposed-$s" || delivery_fail "could not verify the prepared copy of $s"
+    printf '%s\n' "$(cat "$STAGE_DIR/$s.mode")" > "$PEND_DIR/proposed-$s.mode"
+  done
+  _prior_stamp=0
+  if [ -f "$STAMP" ] && [ ! -L "$STAMP" ]; then
+    copy_pair "$STAMP" "$PEND_DIR/receipt-prior" || delivery_fail "could not verify the saved previous receipt"
+    _prior_stamp=1
+  else
+    write_absent_pair "$PEND_DIR/receipt-prior"
+  fi
+  copy_pair "$STAGE_DIR/receipt.proposed" "$PEND_DIR/receipt-proposed" || delivery_fail "could not verify the prepared receipt"
+  printf '644\n' > "$PEND_DIR/receipt-proposed.mode"
+  {
+    printf 'id=%s\n' "$LOCK_TOKEN"
+    printf 'phase=prepared\n'
+    printf 'prior_receipt_present=%s\n' "$_prior_stamp"
+    printf 'final_receipt_present=1\n'
+  } > "$PEND_DIR/meta"
+  chmod 600 "$PEND_DIR/meta" 2>/dev/null || true
+  chmod 600 "$PEND_DIR"/* 2>/dev/null || true
+  generate_integrity "$PEND_DIR" || delivery_fail "could not record the recovery integrity data"
+  verify_pending_integrity "$PEND_DIR" || delivery_fail "the saved recovery record did not verify"
+  if ! set_marker_state pending; then
+    delivery_fail "could not mark the pending update by the destination"
+  fi
+  PENDING_ACTIVE=1
+
+  # Park the old regular receipt so it cannot advertise a partial set.
+  if [ -f "$STAMP" ] && [ ! -L "$STAMP" ]; then
+    rm -f "$STAMP" 2>/dev/null || delivery_fail "could not park the old receipt"
+    [ ! -e "$STAMP" ] && [ ! -L "$STAMP" ] || delivery_fail "could not park the old receipt"
+  elif [ -L "$STAMP" ]; then
+    # A planted stamp link is replaced without following it.
+    rm -f "$STAMP" 2>/dev/null || true
+  fi
+  meta_set "$PEND_DIR" phase parked || delivery_fail "could not record the parked receipt state"
+  verify_pending_integrity "$PEND_DIR" || delivery_fail "the saved recovery record changed before replacement"
+  for s in "${SKILLS[@]}"; do
+    cp "$STAGE_DIR/$s.action" "$PEND_DIR/$s.action" || delivery_fail "could not keep the prepared action for $s"
+    cp "$STAGE_DIR/$s.report" "$PEND_DIR/$s.report" || delivery_fail "could not keep the merge report for $s"
+    cp "$STAGE_DIR/$s.warn" "$PEND_DIR/$s.warn" || delivery_fail "could not keep the drift report for $s"
+  done
+  chmod 600 "$PEND_DIR"/* 2>/dev/null || true
+  clean_stage_dir
+
+  # 7) Recheck each destination and replace with a prepared sibling on the same
+  # filesystem. First backup is created once, without clobbering a racing file.
+  : > "$PEND_DIR/messages"
+  for s in "${SKILLS[@]}"; do
+    _dest="$DEST/$s/SKILL.md"
+    _act="$(cat "$PEND_DIR/$s.action")"
+    if [ "$_act" = "keep" ]; then
+      printf '  ✓ %s (already current)\n' "$s" >> "$PEND_DIR/messages"
+      continue
+    fi
+    if ! matches_prefix "$_dest" "$PEND_DIR/prior-$s"; then
+      delivery_fail "$s — destination changed before replacement; later changes preserved"
+    fi
+    _prior_present="$(cat "$PEND_DIR/prior-$s.present")"
+    _new_backup=0
+    if [ "$_prior_present" = "1" ]; then
+      if [ ! -e "$_dest.bak" ] && [ ! -L "$_dest.bak" ]; then
+        _btmp="$(mktemp "$DEST/$s/.SKILL.md.bak.XXXXXX" 2>/dev/null || true)"
+        if [ -z "$_btmp" ] || ! cp -p "$_dest" "$_btmp" || ! cmp -s "$_btmp" "$_dest"; then
+          [ -n "$_btmp" ] && rm -f "$_btmp"
+          delivery_fail "$s — could not prepare the first backup"
+        fi
+        if ln "$_btmp" "$_dest.bak" 2>/dev/null; then
+          _new_backup=1
+        elif [ -e "$_dest.bak" ] || [ -L "$_dest.bak" ]; then
+          _new_backup=0
+        else
+          rm -f "$_btmp"
+          delivery_fail "$s — could not create the first backup without clobbering"
+        fi
+        rm -f "$_btmp"
+        if [ "$_new_backup" = "1" ] && ! cmp -s "$_dest.bak" "$PEND_DIR/prior-$s.copy1"; then
+          delivery_fail "$s — the first backup did not verify"
+        fi
+        if [ "$_new_backup" = "1" ]; then
+          printf '1\n' > "$PEND_DIR/backup-created-$s"
+          chmod 600 "$PEND_DIR/backup-created-$s" 2>/dev/null || true
+        fi
+      fi
+    fi
+    mkdir -p "$DEST/$s" || delivery_fail "$s — could not create its skill directory"
+    _prop_mode="$(cat "$PEND_DIR/proposed-$s.mode")"
+    _sib="$(mktemp "$DEST/$s/.SKILL.md.new.XXXXXX" 2>/dev/null || true)"
+    if [ -z "$_sib" ] || ! cp "$PEND_DIR/proposed-$s.copy1" "$_sib" \
+        || ! chmod "$_prop_mode" "$_sib" 2>/dev/null || ! cmp -s "$_sib" "$PEND_DIR/proposed-$s.copy1"; then
+      [ -n "$_sib" ] && rm -f "$_sib"
+      delivery_fail "$s — could not prepare its replacement file"
+    fi
+    if ! matches_prefix "$_dest" "$PEND_DIR/prior-$s"; then
+      rm -f "$_sib"
+      delivery_fail "$s — destination changed before replacement; later changes preserved"
+    fi
+    if ! mv -f "$_sib" "$_dest" 2>/dev/null; then
+      rm -f "$_sib"
+      delivery_fail "$s — could not replace $dest"
+    fi
+    if [ "$_prior_present" = "1" ]; then
+      printf '  ✓ %s (merged)\n' "$s" >> "$PEND_DIR/messages"
+      if [ "$_new_backup" = "1" ]; then
+        printf '      · backed up existing copy → %s\n' "$_dest.bak" >> "$PEND_DIR/messages"
+      else
+        printf '      · existing backup kept → %s\n' "$_dest.bak" >> "$PEND_DIR/messages"
+      fi
+    else
+      printf '  ✓ %s\n' "$s" >> "$PEND_DIR/messages"
+    fi
+    if [ -s "$PEND_DIR/$s.report" ]; then
+      while IFS= read -r _line; do
+        printf '      · %s\n' "$_line" >> "$PEND_DIR/messages"
+      done < "$PEND_DIR/$s.report"
+    fi
+    if [ -n "$(cat "$PEND_DIR/$s.warn" 2>/dev/null || true)" ]; then
+      # Keep the exact edited previous copy + mode recoverable offline.
+      _rec_copy="$PEND_DIR/prior-$s.copy1"
+      printf '%s\n' "      · previous copy saved at $_rec_copy (mode $_prop_mode)" >> "$PEND_DIR/messages"
+      printf '%s\n' "      · recover offline with: cp \"$_rec_copy\" /path/to/new-empty-folder/SKILL.md && cmp -s \"$_rec_copy\" /path/to/new-empty-folder/SKILL.md" >> "$PEND_DIR/messages"
+    fi
+  done
+
+  # 8) Read back ALL installed bytes and modes before publishing the receipt.
+  for s in "${SKILLS[@]}"; do
+    if ! matches_prefix "$DEST/$s/SKILL.md" "$PEND_DIR/proposed-$s"; then
+      delivery_fail "$s — installed file did not read back as prepared"
+    fi
+  done
+
+  # 9) Publish the checked receipt LAST. A previously valid receipt that cannot
+  # be refreshed undoes the update; a fresh advisory stamp failure only warns.
+  _published=0
+  if [ ! -d "$STAMP" ]; then
+    _stmp="$(mktemp "$DEST/.tortoise-stamp.XXXXXX" 2>/dev/null || true)"
+    if [ -n "$_stmp" ] && cp "$PEND_DIR/receipt-proposed.copy1" "$_stmp" \
+        && chmod 0644 "$_stmp" 2>/dev/null && cmp -s "$_stmp" "$PEND_DIR/receipt-proposed.copy1" \
+        && mv -f "$_stmp" "$STAMP" 2>/dev/null \
+        && [ -f "$STAMP" ] && [ ! -L "$STAMP" ] \
+        && cmp -s "$STAMP" "$PEND_DIR/receipt-proposed.copy1"; then
+      _published=1
+    fi
+    [ -n "$_stmp" ] && rm -f "$_stmp" 2>/dev/null || true
+  fi
+  if [ "$_published" = "1" ]; then
+    stamp_ok=1
+    meta_set "$PEND_DIR" final_receipt_present 1 || delivery_fail "could not record receipt publication"
+    meta_set "$PEND_DIR" phase completed || delivery_fail "could not record completion"
+  else
+    if [ "$_prior_stamp" = "1" ]; then
+      delivery_fail "could not refresh the existing valid receipt — restoring the previous set"
+    else
+      stamp_ok=0
+      meta_set "$PEND_DIR" final_receipt_present 0 || delivery_fail "could not record receipt outcome"
+      meta_set "$PEND_DIR" phase completed_advisory || delivery_fail "could not record completion"
+    fi
+  fi
+
+  # 10) Report only after the whole committed set verified. Clear pending only
+  # now; the recovery archive stays under the private HOME folder.
+  for s in "${SKILLS[@]}"; do
+    if [ -s "$PEND_DIR/$s.warn" ]; then
+      cat "$PEND_DIR/$s.warn" >&2
+    fi
+  done
+  if [ -s "$PEND_DIR/messages" ]; then
+    cat "$PEND_DIR/messages"
+  fi
+  if [ -z "$SHA_TOOL" ]; then
+    echo "   ⚠ no SHA-256 utility found; the receipt records version names only (missing per-file digests), and byte comparisons used the independent recovery copies" >&2
+  fi
+  if [ "$LOCK_ACQUIRED" = "1" ] && [ -f "$PENDING_MARKER" ] && [ "$(field_of "$PENDING_MARKER" id)" = "$LOCK_TOKEN" ]; then
+    rm -f "$PENDING_MARKER"
+  fi
+  PENDING_ACTIVE=0
+  LOCK_ACQUIRED=0
+  clean_stage_dir
+  trap - INT TERM HUP
+  return 0
+}
+
+run_skills_delivery
 
 # #2329/#2330 (codex): Codex reads repo-root AGENTS.md as its standing
 # instructions (it auto-loads per session; there is NO skills-declaration
@@ -1067,41 +2099,10 @@ for s in "${SKILLS[@]}"; do
 done
 
 if [ ${#missing[@]} -eq 0 ]; then
-  # Version stamp (#3): sidecar manifest, written only after every skill
-  # verified — a failed install never claims a version it did not place.
-  # Written to a mktemp-created temp file then `mv`d into place: `mv` REPLACES
-  # a symlink instead of writing through it, the write is atomic (an
-  # interrupted run cannot leave a truncated stamp), and the unpredictable
-  # mktemp name also defeats a pre-planted `$STAMP.tmp` symlink/hardlink.
-  stamp_tmp=""
-  stamp_ok=0
-  if [ ! -d "$STAMP" ]; then
-    stamp_tmp="$(mktemp "${STAMP}.XXXXXX" 2>/dev/null || true)"
-  fi
-  if [ -n "$stamp_tmp" ] && {
-    printf '%s\n' \
-      "# Tortoise skills install manifest — written by install-tortoise-skills.sh." \
-      "# Do not edit by hand; re-run the installer to refresh this stamp." \
-      "skills_version=$SKILLS_VERSION" \
-      "harness=$HARNESS" \
-      "source=$SKILLS_BASE" \
-      "skills=${SKILLS[*]}"
-    if [ -n "$SHA_TOOL" ]; then
-      for s in "${SKILLS[@]}"; do
-        printf 'sha256.%s=%s\n' "$s" "$(sha256_of "$DEST/$s/SKILL.md")"
-      done
-    fi
-  } > "$stamp_tmp" 2>/dev/null; then
-    # mktemp creates 0600; keep the stamp world-readable like a normal
-    # redirection would, so a shared/CI checkout can still read it.
-    chmod 0644 "$stamp_tmp" 2>/dev/null || true
-    if mv -f "$stamp_tmp" "$STAMP" 2>/dev/null \
-        && [ -f "$STAMP" ] && [ ! -L "$STAMP" ]; then
-      stamp_tmp=""
-      stamp_ok=1
-    fi
-  fi
-  [ -n "$stamp_tmp" ] && rm -f "$stamp_tmp" || true
+  # The version stamp was published by run_skills_delivery only AFTER every
+  # installed byte and mode read back correctly; a failed install never claims
+  # a version it did not place. `stamp_ok` (0 = advisory-only/lock warning) is
+  # set there.
   echo ""
   echo "✅ Tortoise skills installed to $DEST"
   echo "   ${SKILLS[*]} (${SKILLS_VERSION})"

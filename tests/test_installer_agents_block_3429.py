@@ -182,6 +182,18 @@ LEGACY_BLOCK = f"""{START}
 """
 
 
+ALLOWED_TOOLS = {
+    "how-to-use-tortoise": "read write edit bash grep find",
+    "tortoise-decide": "read write bash grep",
+    "tortoise-file-finding": (
+        "mcp__tortoise__tortoise_create_entity, "
+        "mcp__tortoise__tortoise_register_source, "
+        "mcp__tortoise__tortoise_link_entities, "
+        "mcp__tortoise__tortoise_search_knowledge, "
+        "mcp__tortoise__tortoise_graph_overview"),
+}
+
+
 def _payload(name: str) -> str:
     return (
         "---\n"
@@ -191,7 +203,7 @@ def _payload(name: str) -> str:
         "type: Workflow\n"
         "status: live\n"
         "updated: 2026-10-18\n"
-        "allowed-tools: read write bash grep\n"
+        f"allowed-tools: {ALLOWED_TOOLS[name]}\n"
         "---\n"
         f"\n# {name}\n\nFixture body for {name}.\n"
     )
@@ -1198,7 +1210,13 @@ def test_a_file_that_changes_mid_rewrite_is_not_half_written(tmp_path):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "cmp").write_text(
-        "#!/bin/sh\nperl -pi -e 's/tortoise:end/tortoise:ENDED/' AGENTS.md\nexit 1\n", encoding="utf-8")
+        "#!/bin/sh\n"
+        "# Narrow to the AGENTS.md phase: skill delivery also verifies copies.\n"
+        "if [ -f .agents/skills/.tortoise-skills-version ] && [ ! -f .agents/skills/.tortoise-skills.pending ]; then\n"
+        "  perl -pi -e 's/tortoise:end/tortoise:ENDED/' AGENTS.md\n"
+        "  exit 1\n"
+        "fi\n"
+        f"exec {shutil.which('cmp')} \"$@\"\n", encoding="utf-8")
     (bindir / "cmp").chmod(0o755)
     env = dict(os.environ)
     env["HOME"] = str(home)
@@ -1499,11 +1517,15 @@ def test_an_unreadable_mode_refuses_rather_than_loosening_permissions(
                 else "# House\n")
     target.write_text(original, encoding="utf-8")
     target.chmod(0o444)
-    # A `stat` that always fails: both the GNU and the BSD form must be defeated.
+    # A `stat` that fails for AGENTS.md: both the GNU and BSD form are defeated
+    # in the AGENTS.md phase; skill delivery still needs stat for its own files.
     shim = tmp_path / "shim"
     shim.mkdir()
     fake = shim / "stat"
-    fake.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fake.write_text(
+        "#!/bin/sh\n"
+        "case \"$*\" in *AGENTS.md*) exit 1 ;; esac\n"
+        f"exec {shutil.which('stat')} \"$@\"\n", encoding="utf-8")
     fake.chmod(0o755)
 
     env_path = f"{shim}:{os.environ.get('PATH', '')}"
