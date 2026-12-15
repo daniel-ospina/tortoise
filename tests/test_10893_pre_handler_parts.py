@@ -1286,9 +1286,14 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
     tc, _org, key, ha, ms = authenticated_mcp
     inner_wait_s = 1.5
     setup_guard_s = 8.0
-    request_join_s = 12.0
+    outer_guard_s = 11.0
+    request_join_s = 12.5
+    warmup_wait_s = 26.0
     warmup_join_s = 30.0
-    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", inner_wait_s)
+    # The warmup is bounded separately with room for a cold preparation;
+    # only the measured cases get the short inner bound.
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S",
+                        warmup_wait_s)
 
     # Warm the recall path with a distinct unblocked request in the same
     # mounted fixture. It must actually encode and succeed; then the backing
@@ -1326,9 +1331,12 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
         warmup_backing.release_first.set()
         if warmup_thread is not None and warmup_thread.is_alive():
             warmup_thread.join(timeout=10.0)
+        with contextlib.suppress(AssertionError):
+            _drain_mcp_dispatch(ms, timeout=10.0)
         es.install_backing(None)
     warmup_backing = None
     warmup_response = None
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", inner_wait_s)
 
     cases = [
         ("tortoise_search_knowledge",
@@ -1351,18 +1359,26 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
         lambda org_id, ev, props: seen.append((ev, dict(props))))
     probe_lock = threading.Lock()
     probe: dict = {"sentinel": None, "blocker_done": None,
-                   "pending_seen": False, "error": None}
+                   "pending_seen": False, "error": None,
+                   "outer_timed_out": False}
     ha_mcp_auth = ha._mcp_auth
     real_await = ha_mcp_auth.await_under_wait_bound
 
     async def _ordered_wait(task, timeout, *, reference, owner=None,
                             on_starved=None, budget_state=None):
-        # The outer HTTP middleware passes on_starved/budget_state; keep its
-        # call unchanged. Only the inner MCP seam is ordered for this test.
+        # The outer HTTP middleware passes on_starved/budget_state. Give it a
+        # finite guard with room for the setup guard plus inner wait and reply
+        # (all shorter than the blocker's fail-safe) so it cannot pre-empt the
+        # inner refusal this test is checking; delegate every other argument.
         if on_starved is not None or budget_state is not None:
-            return await real_await(
-                task, timeout, reference=reference, owner=owner,
-                on_starved=on_starved, budget_state=budget_state)
+            try:
+                return await real_await(
+                    task, outer_guard_s, reference=reference, owner=owner,
+                    on_starved=on_starved, budget_state=budget_state)
+            except TimeoutError:
+                with probe_lock:
+                    probe["outer_timed_out"] = True
+                raise
         with probe_lock:
             sentinel = probe["sentinel"]
             blocker_done = probe["blocker_done"]
@@ -1451,6 +1467,7 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
                 probe["blocker_done"] = blocker_done
                 probe["pending_seen"] = False
                 probe["error"] = None
+                probe["outer_timed_out"] = False
             response: dict = {}
             request_thread = None
             seen.clear()
@@ -1483,6 +1500,10 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
                 with probe_lock:
                     pending_seen = probe["pending_seen"]
                     probe_error = probe["error"]
+                    outer_timed_out = probe["outer_timed_out"]
+                assert outer_timed_out is False, (
+                    f"the outer HTTP wait expired before the inner refusal "
+                    f"for {tool} {arguments}")
                 assert probe_error is None, (
                     f"{tool} {arguments} ordering failed: {probe_error}")
                 assert pending_seen, (
@@ -1542,6 +1563,10 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
                     request_thread.join(timeout=10.0)
                 if blocker_started and blocker.is_alive():
                     blocker.join(timeout=10.0)
+                if late["tasks"] and not late["done"].is_set():
+                    late["done"].wait(timeout=10.0)
+                with contextlib.suppress(AssertionError):
+                    _drain_mcp_dispatch(ms, timeout=10.0)
                 with probe_lock:
                     probe["sentinel"] = None
                     probe["blocker_done"] = None
