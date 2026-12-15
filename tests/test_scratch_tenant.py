@@ -904,6 +904,47 @@ def test_an_explicit_store_serves_every_checkout_on_the_box(clean_env, monkeypat
         "down resolved a DIFFERENT path than status/run — the four verbs disagree on the target")
 
 
+def test_a_box_shared_store_is_named_and_reused_instead_of_minted_again(
+        clean_env, monkeypatch, capsys):
+    """`SCRATCH_TENANT_STORE` is a PER-SHELL setting and every bash tool call is a fresh shell.
+
+    Measured 2026-12-15 on the `cmux` box (#15492): `~/keys.env` exports no such name and no profile
+    sets one, so a lane that minted ONCE into `$HOME/.tortoise-scratch` and then runs `status`/`run`
+    in its next tool call resolves the project-local `./.tortoise`, is told "absent — run `init`",
+    and spends a SECOND of the 2-teams-per-IP-per-24h signups (or hits 429) — the state that sends
+    it back to the ambient production credential (`#15446`). The tool must name the planted box
+    store and the exact command that uses it, and `init` must not spend a mint without `--force`.
+    """
+    shared = clean_env / "home" / scratch_tenant.BOX_STORE
+    _store(shared, org_id="org-throwaway", api_key="tt_box_shared")
+
+    # status: names the planted box store instead of only "absent — run `init`".
+    assert scratch_tenant.main(["status"]) == 0
+    err = capsys.readouterr().err
+    assert str(shared) in err, err
+    assert f"{scratch_tenant.STORE_ENV}={shared}" in err, err
+
+    # run: the default target IS absent, so it still refuses — naming the store to reuse.
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", "print('MUST NOT RUN'"]) == 1
+    captured = capsys.readouterr()
+    assert "MUST NOT RUN" not in captured.out, captured
+    assert str(shared) in captured.err, captured.err
+
+    # init: refuses BEFORE minting when the box store exists and --force was not given.
+    monkeypatch.setattr(scratch_tenant, "_mint",
+                        lambda *a, **k: pytest.fail("init spent a mint while a box store existed"))
+    assert scratch_tenant.main(["init"]) == 1
+    err = capsys.readouterr().err
+    assert str(shared) in err, err
+    assert not (clean_env / ".tortoise").exists()
+
+    # the command the notice names is one `run` accepts (fresh shell, override on the command).
+    monkeypatch.setenv(scratch_tenant.STORE_ENV, str(shared))
+    child = ("import os,sys;sys.exit(0 if os.environ.get('TORTOISE_API_KEY') == 'tt_box_shared' "
+             "else 3)")
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", child]) == 0
+
+
 def test_an_override_must_be_absolute_and_not_committable(clean_env, monkeypatch, tmp_path, capsys):
     """The override is a capability, so its two ways of quietly losing the guarantee are refused.
 
