@@ -834,3 +834,13 @@ def test_the_point_patch_plan_binds_the_derived_vector():
     assert isinstance(bound, str), (
         f"the {type(bound).__name__} vector was bound directly to a jsonb column")
     assert bound.startswith("[0.75, 0.75,"), bound[:40]
+
+
+def test_a_store_UNWRITABLE_new_content_derives_nothing(encoder):
+    """A `new_content` the replay fold refuses (`_annotator_value_ok`) is a
+    dropped content edit there — the graph keeps its content AND vector, so the
+    record must derive nothing rather than clearing/encoding over it."""
+    out = rw.derived_embedding_columns(
+        {"type": "PointRevised", "id": "p1", "new_content": "bad\x00text"})
+    assert out.columns == {}
+    assert encoder.calls == []

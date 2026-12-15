@@ -46,18 +46,27 @@ wrong store. Measured `[[True]]` after re-mitigation at `cc7c960aa1`.
 
 | Surface | Consumer | Test layer |
 |---|---|---|
-| `derived_embedding_columns({"type": "PointRevised", ...})` | `RecordWriter.write` (live), `tools/record_vector_backfill.py` | unit (DB-free, `test_13220_record_label_embeddings.py`) |
+| `derived_embedding_columns({"type": "PointRevised", ...})` | `RecordWriter.write` (live) | unit (DB-free, `test_13220_record_label_embeddings.py`) |
 | `record_projection.mutations_for` NodePatch + `derived` | `record_projection.replay_plan`, `record_writer.RecordWriter.write` | unit plan assertion (DB-free) |
-| `_update_point` live write + journal | `mitigate_operator` re-mitigation branch, MCP `tortoise_update_point` | integration on embedded FalkorDB (`test_5048_mitigated_by_replay.py` or a new registered file) |
+| `_update_point` live write + journal | `mitigate_operator` re-mitigation branch, MCP `tortoise_update_point` | integration on embedded FalkorDB (`test_5048_mitigated_by_replay.py`) |
+
+⚠️ **Not covered by this change:** the existing NULL `public.point.embedding`
+population. `tools/record_vector_backfill.py` declares surfaces for
+`object`/`subject`/`event`/`source` only — there is no `point` surface and
+`_derive` never builds a `PointRevised` payload — so it does NOT consume this
+rule. For points the graph already holds a vector,
+`tools/entity_vector_backfill.py` copies it into the record; mitigation points
+created vectorless in both stores stay vectorless until a later content revise
+derives one.
 
 ## Wiring
 
 | Thing touched | Call sites / importers | What it does there |
 |---|---|---|
-| `derived_embedding.TEXT_PARTS_BY_RECORD_TYPE["PointRevised"]` | `derived_embedding.compose`, `record_writer._RECORD_EMBEDDING_TEXT` (alias), `tools/record_vector_backfill.py` | composes `new_content` — the same raw text `_revise_point` / `_update_point` encode |
-| `record_writer.derived_embedding_columns` `PointRevised` arm | `RecordWriter.write` (live write seam), `tools/record_vector_backfill.py::_derive` | skips carried vectors and non-content revisions; returns `{embedding: None}` where the graph wipes |
+| `derived_embedding.TEXT_PARTS_BY_RECORD_TYPE["PointRevised"]` | `derived_embedding.compose`, `record_writer._RECORD_EMBEDDING_TEXT` (alias), `derived_embedding_columns` | composes `new_content` — the same raw text `_revise_point` / `_update_point` encode |
+| `record_writer.derived_embedding_columns` `PointRevised` arm | `RecordWriter.write` (live write seam) | skips carried vectors, non-content revisions and store-unwritable `new_content`; returns `{embedding: None}` where the graph wipes |
 | `record_projection._declared_mutations` NodePatch derived binding | `record_projection.mutations_for`, `replay_plan`, `RecordWriter.write` | binds a derived column into a point patch's `col_values` |
-| `sdk.TortoiseSDK._update_point` `@derived_embedding.one_encode_scope` | `mitigate_operator`, `update_point`, `set_point_baseline`, `_stamp_authored_word` callers | lets the record's encode and the graph's encode for the same text share one model call |
+| `sdk.TortoiseSDK._update_point` `@derived_embedding.one_encode_scope` + `derived_embedding.encode` | `mitigate_operator`, `update_point`, `set_point_baseline`, `_stamp_authored_word` callers | the graph encode and the record derive share one model call through the memo |
 
 ## Implementation steps
 

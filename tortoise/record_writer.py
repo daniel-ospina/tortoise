@@ -2098,6 +2098,20 @@ def derived_embedding_columns(
         if "new_content" not in payload or payload.get("new_content") is None:
             return _DerivedEmbedding(
                 skipped="the revision states no content edit")
+        # ⛔ THE SAME WRITABILITY GATE THE REPLAY FOLD APPLIES
+        # (`projection/__init__.py::_revise_point`: a `new_content` that fails
+        # `_annotator_value_ok` — a NUL/lone-surrogate str, a map, a non-finite
+        # float — is dropped to `None`, so the graph keeps the stored content
+        # and its vector untouched). Deriving or clearing here for a value the
+        # fold refused would diverge the record from the node in the opposite
+        # direction of #15975, from a malformed/hand-edited journal line.
+        try:
+            from .projection import _annotator_value_ok
+        except Exception:  # noqa: BLE001, RUF100 — keep the conservative shape gate
+            _annotator_value_ok = lambda v: isinstance(v, str)  # noqa: E731
+        if not _annotator_value_ok(payload.get("new_content")):
+            return _DerivedEmbedding(
+                skipped="the revision's new_content is not a store-writable value")
         point_content_edit = True
 
     # ⛔ THE TEXT RULE IS THE SEAM'S, NOT THIS FUNCTION'S (#13447). One copy of the

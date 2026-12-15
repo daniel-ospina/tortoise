@@ -911,3 +911,40 @@ def test_a_re_mitigated_point_carries_the_graph_vector_in_the_record(tmp_path):
         assert len(updates) == 1 and "embedding" in updates[0].param_columns
     finally:
         sdk.close()
+
+
+def test_a_re_mitigation_encodes_its_new_content_ONCE(tmp_path, monkeypatch):
+    """#15975 review P2 — the graph encode and the record derivation of the
+    same revised text share ONE model call (the memo). Without the graph door
+    going through `derived_embedding.encode`, the record derivation paid a
+    second call for the same text."""
+    from tortoise import embeddings
+    from tortoise import record_writer as rw
+    from tortoise.record_writer import derived_embedding_columns
+
+    seen: list[str] = []
+    real = embeddings.encode_for_row
+
+    def counting(content, expected_dim=None, **kw):
+        seen.append(content)
+        return real(content, expected_dim, **kw)
+
+    # Stand in for an armed record write by running the record's OWN derivation
+    # on the record the SDK hands it (no Postgres in this lane).
+    def record_stub(record, **kwargs):
+        derived_embedding_columns(record)
+        return None
+
+    sdk, _events = _fresh_sdk(tmp_path)
+    try:
+        _src, _claim, op_id = _impl_chain(sdk)
+        sdk._mitigate_operator(op_id, "before the count", 0.50)
+        monkeypatch.setattr(embeddings, "encode_for_row", counting)
+        monkeypatch.setattr(rw, "write_live_record", record_stub)
+        text = "[MITIGATION] exactly once please"
+        sdk._mitigate_operator(op_id, "exactly once please", 0.50)
+        assert seen.count(text) == 1, (
+            f"the revised text was encoded {seen.count(text)} times — the graph "
+            f"encode and the record derive did not share the one-encode memo")
+    finally:
+        sdk.close()
