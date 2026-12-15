@@ -791,16 +791,6 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
     for index, char in enumerate(line):
         if index < skip_until:
             continue
-        if char in "!&":
-            end = _flow_node_token_end(line, index, line[:index])
-            if end > index:
-                # A tag/anchor token at a node-property position may contain flow
-                # indicators (`!<tag:x]y>`, `!x]y`): they are part of the token, not the
-                # collection. A `!<` inside a plain scalar (`x!<y`) is text and must not
-                # swallow the brackets after it (#15936 review).
-                previous = line[end - 1]
-                skip_until = end
-                continue
         if escaped:
             escaped = False
             closed_quote = False
@@ -819,6 +809,18 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
             if not char.isspace():
                 previous = char
             continue
+        if char in "!&":
+            end = _flow_node_token_end(line, index, line[:index])
+            if end > index:
+                # A tag/anchor token at a node-property position may contain flow
+                # indicators (`!<tag:x]y>`, `!x]y`): they are part of the token, not the
+                # collection. A `!<` inside a plain scalar (`x!<y`) is text and must not
+                # swallow the brackets after it (#15936 review). Node-token detection
+                # runs only OUTSIDE quotes (#16309 review): a `!`/`&` inside a quoted
+                # scalar (`"a, !tag"`) is text and must not skip the closing quote.
+                previous = line[end - 1]
+                skip_until = end
+                continue
         if char in {'"', "'"} and _flow_scalar_start(line[:index]):
             # A quote opens a span only where a SCALAR can start, as in
             # `_flow_names_guard_key`: an apostrophe in plain prose (`{note: it's fine}`)
@@ -1548,7 +1550,14 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
                 candidate = item.group(1) or ""
                 if not candidate:
                     break
-            owner_indent = line_indent if candidate != stripped else owning_indent
+            if candidate != stripped:
+                # A sequence-item line sets the owning column for a header on the line
+                # below (`-` then `|`); persisting it keeps sibling items at the same
+                # indent OUTSIDE the block scalar (#16309 review).
+                owning_indent = line_indent
+                owner_indent = line_indent
+            else:
+                owner_indent = owning_indent
         if _block_scalar_header(candidate):
             # The content threshold is the OWNING KEY's column (a sequence item's mapping
             # key, not the dash column) so sibling keys at the key column are not masked
@@ -1633,9 +1642,23 @@ def _flow_anchor_value(text: str, name: str) -> str | None:
             index += 1
             continue
         if char == "#":
-            newline = text.find("\n", index)
-            index = len(text) if newline < 0 else newline + 1
-            continue
+            # `#` is a comment only at a token boundary (start, whitespace, a flow
+            # delimiter, a closed quoted scalar, or a real separator colon): a `#`
+            # inside a plain scalar (`http://x#y`) is text and must not hide the
+            # anchors that follow it on the line (#16309 review).
+            before = text[:index]
+            prev = before.rstrip(" \t\n\r")
+            at_boundary = (
+                index == 0
+                or text[index - 1] in " \t\n\r"
+                or (prev != "" and prev[-1] in _FLOW_COMMENT_PRECEDERS)
+                or _hash_after_separator_colon(text, index)
+                or (prev != "" and prev[-1] in "\"'" and _quote_closes_token(prev, len(prev) - 1))
+            )
+            if at_boundary:
+                newline = text.find("\n", index)
+                index = len(text) if newline < 0 else newline + 1
+                continue
         if char == "&":
             match = re.match(r"&([^\s,\[\]{}:]+)\s*", text[index:])
             if match:

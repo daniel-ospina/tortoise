@@ -1477,6 +1477,22 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/cyclic-block-merge-anchor.md",
             "---\na: &a\n  - *a\n<<: *a\n---\n",
         ),
+        # A `#` inside a plain scalar (`http://x#y`) is text, not a comment: the anchor
+        # after it is still collected, so the later duplicate `&d confidential` wins.
+        _write(
+            repo,
+            "docs/notes/flow-hash-in-plain-scalar-anchor.md",
+            "---\nx: &d public\nxref: {url: http://x#y, secret: &d confidential}\n"
+            "*d: true\n---\n",
+        ),
+        # A sequence-item dash on its own line sets the owning column for the next-line
+        # block-scalar header, so a sibling item's real anchor at that indent is read.
+        _write(
+            repo,
+            "docs/notes/anchor-after-bare-dash-block-scalar.md",
+            "---\nx: &a public\nroot:\n  notes:\n    -\n      |\n      fake text\n"
+            "    - key: &a confidential\n*a: true\n---\n",
+        ),
     ]
     allowed = [
         _write(
@@ -1526,6 +1542,23 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/flow-plain-bang-public.md",
             '---\n{note: a!b, "title": hello}\n---\n',
+        ),
+        # A `!`/`&` inside a quoted scalar is text, not a node property.
+        _write(
+            repo,
+            "docs/notes/flow-quoted-bang-public.md",
+            '---\n{note: "a, !tag"}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-quoted-anchor-public.md",
+            '---\n{note: "a: &b"}\n---\n',
+        ),
+        # A next-line block scalar under a bare sequence dash masks only its own content.
+        _write(
+            repo,
+            "docs/notes/anchor-after-bare-dash-block-scalar-public.md",
+            "---\nitems:\n  -\n    |\n    text\n  - base: &a\n      tags: [docs]\n<<: *a\n---\n",
         ),
         _write(
             repo,
