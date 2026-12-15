@@ -1124,6 +1124,52 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/merge-tag-anchored-key.md",
             "---\nc: &c\n  confidential: true\n!!merge &x: *c\n---\n",
         ),
+        # Duplicate anchor on a sequence-item sibling key; a verbatim tag URI with flow
+        # indicators; multi-line flow scalar masking; block-scalar indicator-then-chomping
+        # order; a block alias on the next line; explicit key over merge; anchored flow
+        # sequence merge precedence; flow bare `!` on a quoted merge key (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-in-seq-item.md",
+            "---\nx: &a public\nitems:\n  - key: value\n    secret: &a confidential\n"
+            "*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-tag-uri-bracket.md",
+            "---\n{!<tag:x]y> a: 1,\n confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-multiline-flow-scalar.md",
+            "---\nx: &a confidential\nnotes: {k: text\n  &a public}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/block-scalar-indicator-then-chomping.md",
+            "---\nx: &a |2-\n  confidential\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/block-alias-next-line.md",
+            "---\nx: &v true\nconfidential:\n  *v\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/explicit-key-beats-merge.md",
+            "---\nconfidential: true\nbase: &b\n  confidential: false\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-sequence-anchor-precedence.md",
+            "---\na: &a\n  confidential: true\nb: &b\n  confidential: false\n"
+            "c: &c [*a, *b]\n<<: *c\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-bang-quoted-merge-key.md",
+            '---\nc: &c\n  confidential: true\nb: &b {! "<<": *c}\n<<: *b\n---\n',
+        ),
         # A colon without whitespace is plain-scalar text, not a mapping separator — the
         # quoted-value continuation state must not swallow the keys below it (#15936
         # review).

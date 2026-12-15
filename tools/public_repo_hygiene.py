@@ -756,7 +756,20 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
     depth = 0
     previous = ""
     closed_quote = False
+    skip_until = -1
     for index, char in enumerate(line):
+        if index < skip_until:
+            continue
+        if char == "!" and line[index : index + 2] == "!<":
+            close = line.find(">", index + 2)
+            if close > index:
+                tag = line[index + 2 : close]
+                if tag and not any(ch.isspace() for ch in tag):
+                    # A verbatim tag URI may contain flow indicators (`!<tag:x]y>`): they
+                    # are part of the tag, not the collection (#15936 review).
+                    skip_until = close + 1
+                    previous = ">"
+                    continue
         if escaped:
             escaped = False
             closed_quote = False
@@ -1387,6 +1400,20 @@ def _split_mapping_line(line: str) -> tuple[str, str] | None:
     return None
 
 
+def _key_column(line: str) -> int:
+    """Column where the mapping key on this line starts, after any sequence indicators."""
+    offset = 0
+    rest = line
+    while True:
+        match = re.match(r"^[ \t]*[-?](?:[ \t]+|$)", rest)
+        if not match:
+            return offset if offset else _yaml_indent(line)
+        offset += match.end()
+        rest = rest[match.end() :]
+        if not rest.strip():
+            return offset
+
+
 def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
     """Indexes of lines that CONTINUE a span opened earlier (quoted scalar, flow collection,
     plain multi-line scalar) or that sit inside a BLOCK SCALAR's content.
@@ -1448,18 +1475,19 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
             continue
         if not stripped or line.lstrip().startswith("#"):
             continue
+        split = _split_mapping_line(line)
         if plain_indent is not None:
             # A PLAIN multi-line scalar's continuation is text too: a `&a public` line
             # indented under `notes: some text` is prose, not an anchor definition (#15936
-            # review).
-            if line_indent > plain_indent:
+            # review). A line that parses as a MAPPING entry is a sibling key, not prose
+            # (`  - key: value` followed by `    secret: &a confidential`) (#15936 review).
+            if line_indent > plain_indent and split is None:
                 masked.add(index)
                 continue
             plain_indent = None
-        split = _split_mapping_line(line)
         if split is not None:
             candidate = split[1]
-            owner_indent = line_indent
+            owner_indent = _key_column(line)
         else:
             # A sequence item (`- |`, `- - "text`, `- {…}`) or a next-line scalar opens its
             # span without a mapping colon: strip EVERY leading sequence indicator.
