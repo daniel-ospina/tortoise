@@ -746,6 +746,18 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
         ),
         _write(
             repo,
+            "docs/notes/merge-tag-handle-split-prefix.md",
+            "%TAG !m! tag:yaml.org,2002:merg\n---\nbase: &b\n  confidential: true\n"
+            "!m!e x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-handle-inside-anchor.md",
+            "%TAG !m! tag:yaml.org,2002:\n---\nbase: &b\n  confidential: true\n"
+            "outer: &o\n  !m!merge x: *b\n<<: *o\n---\n",
+        ),
+        _write(
+            repo,
             "docs/notes/tag-uri-key.md",
             "---\n!<tag:yaml.org,2002:str> confidential: true\n---\n",
         ),
@@ -846,6 +858,11 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/quoted-value-continued.md",
             '---\naudience: "priv\\\n  ate"\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/quoted-block-value-column0-continued.md",
+            '---\naudience:\n  "priv\\\nate"\n---\n',
         ),
         # A SINGLE-quoted scalar continued on the next line folds to one scalar too.
         _write(

@@ -789,7 +789,8 @@ def _tag_is_merge(token: str, handles: dict[str, str]) -> bool:
     if handle and handle.group(1) in handles:
         uri = handles[handle.group(1)] + handle.group(2)
         return _unquote_tag(uri) == _YAML_MERGE_TAG
-    return handle is not None and handle.group(2) == "merge"
+    # An UNDECLARED local tag (`!merge`) is not `tag:yaml.org,2002:merge`.
+    return False
 
 
 def _flow_top_entries(text: str) -> list[str]:
@@ -974,6 +975,10 @@ def _block_value(lines: Sequence[str], index: int) -> str:
     if not content:
         return ""
     if len(content) == 1 and not _NESTED_VALUE.match(content[0]):
+        # An unterminated quoted scalar (its continuation may start at column 0) is an
+        # UNKNOWN this parser cannot reduce, not a scalar cut at the line end (#15936 review).
+        if _unterminated_quote(content[0]):
+            return ">"
         return _scalar(content[0])
     return ">"
 
@@ -1110,6 +1115,7 @@ def _cached_frontmatter(
     memo: dict[object, Frontmatter],
     root: Sequence[str] | None = None,
     root_before: int | None = None,
+    tag_handles: dict[str, str] | None = None,
 ) -> Frontmatter:
     """Parse synthetic frontmatter once per distinct block, not once per alias.
 
@@ -1128,7 +1134,14 @@ def _cached_frontmatter(
         copy.unreadable_flow = cached.unreadable_flow
         copy.explicit = cached.explicit
         return copy
-    result = frontmatter(text, _depth=depth, _memo=memo, _root=root, _root_before=root_before)
+    result = frontmatter(
+        text,
+        _depth=depth,
+        _memo=memo,
+        _root=root,
+        _root_before=root_before,
+        _tag_handles=tag_handles,
+    )
     if depth <= 8:
         memo[key] = result
     return result
@@ -1143,6 +1156,7 @@ def _merge_alias_into(
     root: Sequence[str] | None = None,
     before: int | None = None,
     root_before: int | None = None,
+    tag_handles: dict[str, str] | None = None,
 ) -> None:
     """Resolve `<<: *alias` against the anchor's node; unknown targets fail closed."""
     root_cut = root_before if root_before is not None else before
@@ -1164,13 +1178,26 @@ def _merge_alias_into(
                     item = item.strip()
                     if re.match(r"^\*[^\s:]+$", item):
                         _merge_alias_into(
-                            fields, block, item[1:].strip(), depth + 1, memo, root, before, root_cut
+                            fields,
+                            block,
+                            item[1:].strip(),
+                            depth + 1,
+                            memo,
+                            root,
+                            before,
+                            root_cut,
+                            tag_handles,
                         )
                     elif item.startswith("{"):
                         _apply_merged_fields(
                             fields,
                             _cached_frontmatter(
-                                f"---\n{item}\n---\n", depth + 1, memo, root, root_cut
+                                f"---\n{item}\n---\n",
+                                depth + 1,
+                                memo,
+                                root,
+                                root_cut,
+                                tag_handles,
                             ),
                         )
                     elif item:
@@ -1178,7 +1205,9 @@ def _merge_alias_into(
                 return
             _apply_merged_fields(
                 fields,
-                _cached_frontmatter(f"---\n{inline}\n---\n", depth + 1, memo, root, root_cut),
+                _cached_frontmatter(
+                    f"---\n{inline}\n---\n", depth + 1, memo, root, root_cut, tag_handles
+                ),
             )
             return
         # A scalar is not a mapping, so this merge cannot be reduced to guard keys.
@@ -1196,7 +1225,12 @@ def _merge_alias_into(
     groups = _merge_block_groups(lines)
     if groups is None:
         sub = _cached_frontmatter(
-            "---\n" + "\n".join(lines) + "\n---\n", depth + 1, memo, root, root_cut
+            "---\n" + "\n".join(lines) + "\n---\n",
+            depth + 1,
+            memo,
+            root,
+            root_cut,
+            tag_handles,
         )
         _apply_merged_fields(fields, sub)
         return
@@ -1217,12 +1251,18 @@ def _merge_alias_into(
                 root,
                 before,
                 root_before,
+                tag_handles,
             )
         else:
             _apply_merged_fields(
                 fields,
                 _cached_frontmatter(
-                    "---\n" + "\n".join(group) + "\n---\n", depth + 1, memo, root, root_cut
+                    "---\n" + "\n".join(group) + "\n---\n",
+                    depth + 1,
+                    memo,
+                    root,
+                    root_cut,
+                    tag_handles,
                 ),
             )
 
@@ -1267,6 +1307,7 @@ def _merge_value_into(
     memo: dict[object, Frontmatter],
     root: Sequence[str] | None = None,
     root_before: int | None = None,
+    tag_handles: dict[str, str] | None = None,
 ) -> None:
     """Resolve a top-level `<<:` merge key (alias, flow collection, or block value)."""
     stripped = value.strip()
@@ -1278,23 +1319,37 @@ def _merge_value_into(
     # The RAW value decides an alias: a quoted `"*b"` is a plain string, not one.
     if node_value.startswith("*"):
         _merge_alias_into(
-            fields, block, _scalar(node_value)[1:].strip(), depth, memo, root, index, root_cut
+            fields,
+            block,
+            _scalar(node_value)[1:].strip(),
+            depth,
+            memo,
+            root,
+            index,
+            root_cut,
+            tag_handles,
         )
         return
     if node_value.startswith(("[", "{")):
         if node_value.startswith("["):
-            aliases = list(dict.fromkeys(_aliases_in_flow_merge_value(node_value, {})))
+            aliases = list(
+                dict.fromkeys(_aliases_in_flow_merge_value(node_value, tag_handles or {}))
+            )
             # YAML merges sequence entries in ORDER with the EARLIER entry overriding a
             # later one (yaml.org/type/merge.html), while `_apply_merged_fields` lets the
             # last call win — so the aliases are applied in reverse (#15936 review).
             for alias in reversed(aliases):
-                _merge_alias_into(fields, block, alias, depth, memo, root, index, root_cut)
+                _merge_alias_into(
+                    fields, block, alias, depth, memo, root, index, root_cut, tag_handles
+                )
         # A merge sequence may mix aliases with inline mappings (`[*a, {confidential:
         # true}]`); YAML merges EVERY mapping node, so the flow scan must also reduce
         # the non-alias entries instead of returning after the aliases (#15936 review).
         _apply_merged_fields(
             fields,
-            _cached_frontmatter(f"---\n{node_value}\n---\n", depth + 1, memo, root, root_cut),
+            _cached_frontmatter(
+                f"---\n{node_value}\n---\n", depth + 1, memo, root, root_cut, tag_handles
+            ),
         )
         return
     block_value = _block_value(block, index)
@@ -1314,6 +1369,7 @@ def frontmatter(
     _memo: dict[object, Frontmatter] | None = None,
     _root: Sequence[str] | None = None,
     _root_before: int | None = None,
+    _tag_handles: dict[str, str] | None = None,
 ) -> Frontmatter:
     """Top-level `key: value` pairs from a leading YAML frontmatter block.
 
@@ -1346,7 +1402,7 @@ def frontmatter(
     # all precede the opening fence (`# header\n---\n…`, `%YAML 1.1\n# c\n---\n…`). Skipping
     # only blanks/directives dropped the whole block when a comment stood in front of it, so
     # the declaration inside published (#15936 review).
-    tag_handles: dict[str, str] = {}
+    tag_handles: dict[str, str] = dict(_tag_handles or {})
     while start < len(lines):
         stripped_preamble = lines[start].strip()
         if (
@@ -1435,6 +1491,7 @@ def frontmatter(
                             root,
                             flow_start,
                             root_before,
+                            tag_handles,
                         )
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
@@ -1466,6 +1523,7 @@ def frontmatter(
                             root,
                             flow_start,
                             root_before,
+                            tag_handles,
                         )
                 flow, flow_depth, flow_quote, flow_escaped = [], 0, "", False
             continue
@@ -1511,7 +1569,9 @@ def frontmatter(
         if name == "<<" or _merge_tagged_key(line, tag_handles):
             # A YAML merge key merges another mapping into this one; resolve its guard
             # keys from the anchor (or fail closed when the source cannot be reduced).
-            _merge_value_into(fields, block, index, value, _depth, _memo, root, root_before)
+            _merge_value_into(
+                fields, block, index, value, _depth, _memo, root, root_before, tag_handles
+            )
             continue
         # ⛔ The ALIAS test reads the RAW value, before `_scalar` strips quotes: a quoted
         # `confidential: "*v"` is the plain string `*v`, not an alias, and was refused as an
