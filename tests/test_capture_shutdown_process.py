@@ -180,9 +180,9 @@ def _settled_embedder_outcome(payload: object) -> str | None:
     failure_kind = embedder["failure_kind"]
     if state == "ready":
         return "ready" if available is True and failure_kind is None else None
-    if state == "cooldown":
-        if available is False and failure_kind in _OPTIONAL_MODEL_FAILURES:
-            return failure_kind
+    if (state == "cooldown" and available is False
+            and failure_kind in _OPTIONAL_MODEL_FAILURES):
+        return failure_kind
     return None
 
 
