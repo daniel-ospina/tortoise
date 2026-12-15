@@ -29,6 +29,7 @@ protection) and the legacy path runs unchanged.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -248,11 +249,14 @@ class FallbackSnapshotStore:
             if snap is None:
                 return None
             if (not isinstance(snap, dict) or snap.get("dirty")
-                    or not isinstance(snap.get("points"), list)
-                    or not isinstance(snap.get("built_at"), (int, float))):
+                    or not isinstance(snap.get("points"), list)):
                 self._store.pop(key, None)
                 return None
-            if now - snap["built_at"] > SNAPSHOT_TTL_SECONDS:
+            age = _built_at_age(snap.get("built_at"), now)
+            if age is None:
+                self._store.pop(key, None)
+                return None
+            if age > SNAPSHOT_TTL_SECONDS:
                 logger.warning(
                     "Fallback snapshot %r TTL-fired while clean — a write may "
                     "have bypassed the normal write surfaces", key,
@@ -446,6 +450,19 @@ def _flight_end(store, key: tuple, generation: tuple[int, int, int], flight: _Fl
             del _FLIGHTS[slot]
 
 
+def _built_at_age(value: object, now: float) -> float | None:
+    """Age of a snapshot stamp, or None for non-numeric/non-finite/future."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        if not math.isfinite(value):
+            return None
+    except (OverflowError, TypeError):
+        return None
+    age = now - value
+    return age if age >= 0 else None
+
+
 def _absence_proof_token(proj, namespace: str | None, *,
                          store: FallbackSnapshotStore | None = None):
     """Read-only nonblocking proof that no fallback can serve a Point here (#16154).
@@ -474,10 +491,8 @@ def _absence_proof_token(proj, namespace: str | None, *,
                 points = snap.get("points")
                 if not isinstance(points, list) or points:
                     return None
-                built_at = snap.get("built_at")
-                if (not isinstance(built_at, (int, float))
-                        or isinstance(built_at, bool)
-                        or time.monotonic() - built_at > SNAPSHOT_TTL_SECONDS):
+                age = _built_at_age(snap.get("built_at"), time.monotonic())
+                if age is None or age > SNAPSHOT_TTL_SECONDS:
                     return None
             if _flight_slot(store, key, generation) in _FLIGHTS:
                 return None
