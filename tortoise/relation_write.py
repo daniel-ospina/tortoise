@@ -194,9 +194,10 @@ stated population of ``2``.
   identity key AFTER the ends were oriented, so it is deduped rather than
   planned as a second, opposite edge. Before #14304 the two produced two
   mutually-contradicting edges; that was the defect, not the accounting. Named
-  here because it is the one place a reader reconciling ``written + dropped +
-  folded`` against the STATED population can see ``1`` for ``2`` statements
-  without a fold or a drop to explain it, and the explanation is this bullet.
+  here because it is one of two places a reader reconciling ``written + dropped
+  + folded`` against the STATED population can see ``1`` for ``2`` statements
+  without a fold or a drop to explain it (the other is the effective-spelling
+  bullet below), and the explanation is this bullet.
   ⚠️ **THE DECLARATION IS ON THE FIRST STATEMENT OF A PAIR, so it is
   ORDER-DEPENDENT** (measured, #14790 review): the same two statements stated
   ``A owns B`` then ``B --ownedBy--> A`` and stated in the OTHER order write the
@@ -1558,12 +1559,15 @@ def apply_relation_edges(
     a stated relation that produced no edge of its own is never silent — and
     ``written + dropped + folded`` reconciles with the stated population
     (``folded`` counts MEANINGS, so one edge that absorbed two verbs counts 2).
-    ⚠️ ONE EXCEPTION, stated rather than left to be found: two statements that
+    ⚠️ TWO EXCEPTIONS, stated rather than left to be found: two statements that
     become the SAME edge after the ORIENTATION leg ran (``A owns B`` and
-    ``B --ownedBy--> A``, #14304) are one edge and are deduped — silently, and
-    only the FIRST spelling's correction reaches ``orientation``/``warnings``/
-    ``reoriented``; the module header's order-dependence bullet is the full
-    disclosure. Two statements can therefore yield ``written=1, dropped=0,
+    ``B --ownedBy--> A``, #14304), or that resolve to the SAME effective
+    spelling after a containment re-predication (``contains`` → the declared
+    ``partOfSprint`` beside a statement already spelled ``partOfSprint``),
+    are one edge and are deduped — silently, and for the orientation pair only
+    the FIRST spelling's correction reaches ``orientation``/``warnings``/
+    ``reoriented``; the module header's two order-dependence bullets are the
+    full disclosure. Two statements can therefore yield ``written=1, dropped=0,
     folded=0`` with one of them unaccounted, and that is intended, not a lost
     meaning.
     That holds on the REFUSAL arm too: a refused edge that had absorbed a
