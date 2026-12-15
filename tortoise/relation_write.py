@@ -787,6 +787,7 @@ def _containment_kind_eq(left: object, right: object) -> bool:
 
 def _containment_orientation(
     predicate: str, src_kind: str | None, dst_kind: str | None,
+    declarations: object = None,
 ) -> tuple[dict | None, str] | None:
     """Declaration-driven orientation for a CONTAINMENT statement.
 
@@ -813,11 +814,7 @@ def _containment_orientation(
     orientation leg existed.
     """
     try:
-        from .connection_dispatch import (
-            CONTAINER_FIRST,
-            CONTAINMENT_DIRECTION,
-            containment_declarations,
-        )
+        from .connection_dispatch import CONTAINER_FIRST, CONTAINMENT_DIRECTION
         from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         return None
@@ -826,10 +823,6 @@ def _containment_orientation(
         return None
     if not (isinstance(src_kind, str) and src_kind.strip()
             and isinstance(dst_kind, str) and dst_kind.strip()):
-        return None
-    try:
-        declarations = containment_declarations()
-    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         return None
     if not declarations:
         return None
@@ -858,9 +851,10 @@ def _containment_orientation(
         declared_container_is_src = not claimed_container_is_src
     else:
         declared_container_is_src = claimed_container_is_src
-    decl_direction = CONTAINMENT_DIRECTION.get(match.predicate, CONTAINER_FIRST)
-    # The declared predicate's own written order fixes which end is written first.
-    want_src_is_container = decl_direction == CONTAINER_FIRST
+    # The declaration's OWN written order fixes which end is written first —
+    # read from the declaration row (which stage 3 also reads), never re-derived
+    # from a second lookup that can disagree with a `partOf` hierarchy row.
+    want_src_is_container = match.written_as == CONTAINER_FIRST
     swap = want_src_is_container != declared_container_is_src
     if not swap and predicate == match.predicate:
         return None
@@ -1173,6 +1167,11 @@ def plan_relation_edges(
     #: row and answering differently for two rows of one capture.
     declared_pairs: dict | None = None
     declared_pairs_read = False
+    #: The containment declarations, read ONCE against the SAME catalog seams
+    #: (`declared`/`registry`) the rest of the plan reads — the leg must not
+    #: consult the process-wide catalog when the caller named another one.
+    containment_rows: list | None = None
+    containment_rows_read = False
     #: #15642 — the pairs the narrative states as `serves`, as ``(provider,
     #: consumer)``. `"Y serves X"` and `"X dependsOn Y"` are ONE fact from
     #: opposite ends, so the second spelling must not be written as well: it
@@ -1306,17 +1305,30 @@ def plan_relation_edges(
             try:
                 from .relation_guards import declared_relation_pairs
 
-                declared_pairs = declared_relation_pairs()
+                declared_pairs = (declared_relation_pairs(registry)
+                                  if registry is not None
+                                  else declared_relation_pairs())
             except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
                 declared_pairs = None
+        if not containment_rows_read:
+            containment_rows_read = True
+            try:
+                from .connection_dispatch import containment_declarations
+
+                containment_rows = containment_declarations(
+                    declared_pairs if declared_pairs is not None else {},
+                    hierarchy=declared_edges)
+            except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+                containment_rows = None
         orientation = (_declared_orientation(predicate, src_kind, dst_kind,
                                              declared_pairs)
                        if declared_pairs is not None else None)
         if orientation is not None:
             src_id, dst_id = dst_id, src_id
             src_kind, dst_kind = dst_kind, src_kind
-        elif declared_pairs is not None:
-            containment = _containment_orientation(predicate, src_kind, dst_kind)
+        elif containment_rows:
+            containment = _containment_orientation(
+                predicate, src_kind, dst_kind, containment_rows)
             if containment is not None:
                 orientation, predicate = containment
                 if orientation is not None:
@@ -1683,18 +1695,21 @@ def apply_relation_edges(
             # an edge the writer had just refused — a lost meaning described as
             # safely absorbed, and one short on the loss count (#11548 review
             # round 2, BLOCKER).
+            kept_meaning = edge.stated_predicate or edge.label or edge.predicate
+            written_detail = (f" (written as {edge.label!r})"
+                              if edge.label and edge.label != kept_meaning else "")
             collapsed.append({
                 "src": edge.src_name,
                 "dst": edge.dst_name,
                 "predicate": edge.predicate,
-                "kept": edge.label or edge.stated_predicate,
+                "kept": kept_meaning,
                 "folded": list(edge.folded),
                 "reason": (
                     f"{', '.join(repr(v) for v in edge.folded)} bound the same "
                     f"mechanism {edge.predicate!r} between this pair, and "
                     f"create_direct_edge is one edge per (src, tgt, type) — the "
                     f"meaning was folded onto "
-                    f"{edge.label or edge.stated_predicate!r} (#11237; ONTOLOGY "
+                    f"{kept_meaning!r}{written_detail} (#11237; ONTOLOGY "
                     f"§3.9 gives an Object→Object pair no carrying operator to "
                     f"hold a second one)"),
             })

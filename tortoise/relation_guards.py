@@ -301,20 +301,27 @@ def _local(kind: object) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def declared_relation_rows() -> list[dict] | None:
+def declared_relation_rows(registry: object = None) -> list[dict] | None:
     """Every loaded pack's relation rows (``registry.list_relations()``).
 
     ``None`` means the declarations could not be read — the same fail-open
     contract every reader in this module obeys (abstain, never refuse).
+
+    ``registry`` is the caller's catalog seam (the one ``plan_relation_edges``
+    documents): ``None`` reads the process-wide registry. A consumer must not
+    read a different catalog than the one it was handed.
 
     Lazy import of ``domain_loader`` for the same reason
     ``pack_registry.declared_relation_predicates`` uses one: ``domain_loader``
     imports ``pack_registry``, so a module-scope import is a cycle.
     """
     try:
-        from .domain_loader import _get_registry
+        if registry is None:
+            from .domain_loader import _get_registry
 
-        reg = _get_registry()
+            reg = _get_registry()
+        else:
+            reg = registry
         if reg is None:
             return None
         rows = reg.list_relations()
@@ -325,7 +332,9 @@ def declared_relation_rows() -> list[dict] | None:
     return [row for row in rows if isinstance(row, dict)]
 
 
-def declared_relation_pairs() -> dict[str, tuple[tuple[str, str], ...]] | None:
+def declared_relation_pairs(
+    registry: object = None,
+) -> dict[str, tuple[tuple[str, str], ...]] | None:
     """``{predicate: ((fromKind, toKind), ...)}`` over every loaded pack.
 
     ``None`` means the declarations could not be read (no registry, an
@@ -333,7 +342,7 @@ def declared_relation_pairs() -> dict[str, tuple[tuple[str, str], ...]] | None:
     refuse — because the destructive direction is judging a write against a
     vocabulary this module could not see.
     """
-    rows = declared_relation_rows()
+    rows = declared_relation_rows(registry)
     if rows is None:
         return None
     out: dict[str, list[tuple[str, str]]] = {}

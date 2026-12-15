@@ -494,6 +494,9 @@ class ContainmentDeclaration:
 
 def containment_declarations(
     declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    *,
+    registry: object = None,
+    hierarchy: Sequence[Any] | None = None,
 ) -> list[ContainmentDeclaration]:
     """Every CONTAINMENT row the loaded packs declare — and nothing else.
 
@@ -550,22 +553,31 @@ def containment_declarations(
                 else:
                     add(second, first, predicate, PART_FIRST,
                         f"relations:{predicate}")
-    try:
-        from .pack_hierarchy import declared_hierarchy
+    if hierarchy is None:
+        try:
+            from .pack_hierarchy import declared_hierarchy
 
-        for h in declared_hierarchy():
-            add(h.from_kind, h.to_kind, h.predicate or "hasPart",
-                CONTAINER_FIRST, f"hierarchy:{h.pack}:{h.path}")
-    except Exception as exc:  # noqa: BLE001, RUF100 — a dispatch must not raise
-        # ⛔ A LEG THAT VANISHES MUST SAY SO (#14978 review round 5, finding 3). This was
-        # `logger.debug`, so the `part_of` hierarchy leg could contribute ZERO
-        # candidates with nothing in the log at the default level — the same silence
-        # removed from two sibling legs in this PR. Direction is fail-safe (fewer
-        # containment links), which is why it is a warning rather than a raise.
-        logger.warning(
-            "connection_dispatch: hierarchy declarations unreadable (%s: %s) — the "
-            "part_of containment candidates are NOT being generated for this dispatch",
-            type(exc).__name__, exc)
+            hierarchy = declared_hierarchy(registry)
+        except Exception as exc:  # noqa: BLE001, RUF100 — a dispatch must not raise
+            # ⛔ A LEG THAT VANISHES MUST SAY SO (#14978 review round 5, finding 3). This was
+            # `logger.debug`, so the `part_of` hierarchy leg could contribute ZERO
+            # candidates with nothing in the log at the default level — the same silence
+            # removed from two sibling legs in this PR. Direction is fail-safe (fewer
+            # containment links), which is why it is a warning rather than a raise.
+            logger.warning(
+                "connection_dispatch: hierarchy declarations unreadable (%s: %s) — the "
+                "part_of containment candidates are NOT being generated for this dispatch",
+                type(exc).__name__, exc)
+            hierarchy = ()
+    for h in hierarchy:
+        # The edge's own written order comes from the declared predicate's
+        # direction (`partOf` writes PART first), not a blanket container-first:
+        # a hierarchy row typed `partOf` elsewhere would otherwise be written
+        # backwards by the dispatch AND by `relation_write`'s orientation leg.
+        declared_predicate = h.predicate or "hasPart"
+        add(h.from_kind, h.to_kind, declared_predicate,
+            CONTAINMENT_DIRECTION.get(declared_predicate, CONTAINER_FIRST),
+            f"hierarchy:{h.pack}:{h.path}")
     return rows
 
 
@@ -1384,22 +1396,46 @@ def _part_claim_tokens(embed_list: Mapping, part: Mapping) -> frozenset[str]:
     return _content_set(text)
 
 
-def _states_containment(embed_list: Mapping, part: Mapping) -> bool:
-    """Does the part's own batch text state a containment relationship?
+def _states_containment(embed_list: Mapping, part: Mapping,
+                        container_name: object) -> str | None:
+    """The containment cue the part's own text states, ANCHORED to the candidate.
 
     The single-candidate band's second evidence arm, read from the part's OWN
-    items rather than the candidate's name: a cross-sentence statement ("the
-    newest capability inside it is X") names no container beside the part, so
-    ``shared_items`` is 0, but the text still says containment. A bare
-    co-mention list carries no cue from :data:`CONTAINMENT_CUES`.
+    items: a cross-sentence statement ("the newest capability inside it is X")
+    names no container beside the part, so ``shared_items`` is 0, but the text
+    still says the part is inside the named container.
+
+    A cue word alone is NOT evidence (measured review of `#14910`: "Quickstart
+    includes search and export" and "Quickstart is a key part of the roadmap"
+    both bound `Harbor contains Quickstart` on a bare co-mention). A cue counts
+    only when the part's text ALSO anchors it to the candidate — the candidate's
+    own name appears in the text, or the cue sits beside an anaphor standing for
+    it ("inside it"). The direction-ambiguous prose words live in
+    :data:`CONTAINMENT_CUES_ANCHORED` and obey the same anchor rule.
     """
     items = set(part.get("items") or ())
     if not items:
-        return False
+        return None
     text = " ".join(str(item.get("content") or "")
                     for index, item in _batch_items(embed_list)
                     if index in items)
-    return bool(set(_raw_token_seq(text)) & CONTAINMENT_CUES)
+    tokens = _raw_token_seq(text)
+    if not tokens:
+        return None
+    token_set = set(tokens)
+    name_tokens = _content_set(container_name)
+    mentions_container = bool(name_tokens) and name_tokens <= token_set
+    cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
+    for index, token in enumerate(tokens):
+        if token not in cues:
+            continue
+        if mentions_container:
+            return token
+        window = (tokens[max(0, index - 2):index]
+                  + tokens[index + 1:index + 3])
+        if any(t in CONTAINMENT_ANAPHORA for t in window):
+            return token
+    return None
 
 
 def _dispatch_part_of(
@@ -1506,9 +1542,13 @@ def _dispatch_part_of(
             not single_candidate
             and int(candidates[0]["shared_items"])
             > int(candidates[1]["shared_items"]))
+        containment_cue = (
+            _states_containment(embed_list, part, candidates[0].get("name"))
+            if single_candidate and int(candidates[0]["shared_items"]) == 0
+            else None)
         has_document_evidence = (
             int(candidates[0]["shared_items"]) > 0
-            or _states_containment(embed_list, part))
+            or containment_cue is not None)
         choice: dict = {}
         if store_backed:
             offered = [str(c["name"])
@@ -1636,6 +1676,9 @@ def _dispatch_part_of(
                 scope_note = ("cross-document: the parent already exists in the "
                               f"graph ({store_id}) and this document names no "
                               "container; ")
+            elif containment_cue:
+                scope_note = (f"document context: {cand['shared_items']} shared "
+                              f"item(s); containment cue {containment_cue!r}; ")
             else:
                 scope_note = (f"document context: {cand['shared_items']} shared "
                               "item(s); ")
@@ -1664,17 +1707,33 @@ REUSE_CUES: frozenset[str] = frozenset({
     "consumed", "once",
 })
 
-#: Words that STATE a containment relationship. Used ONLY when a single
-#: declared container candidate shares NO batch item with the part — the
+#: Words that STATE a containment relationship unambiguously. Used ONLY when a
+#: single declared container candidate shares NO batch item with the part — the
 #: co-mention case a bare candidate count cannot tell from a cross-sentence
-#: containment. Closed set: conservative enough that a mere "X and Y were
-#: mentioned" control carries none of them, while the cross-sentence and
-#: cross-paragraph tiers ("... inside it ...") state it.
+#: containment — and ONLY when anchored to the candidate (its name in the text,
+#: or an anaphor beside the cue). Closed set: conservative enough that a mere
+#: "X and Y were mentioned" control carries none of them, while the
+#: cross-sentence and cross-paragraph tiers ("... inside it ...") state it.
 CONTAINMENT_CUES: frozenset[str] = frozenset({
-    "inside", "within", "contains", "contain", "contained", "includes",
-    "include", "included", "comprise", "comprises", "comprised", "consists",
-    "consisting", "composed", "comprising", "belongs", "belong", "haspart",
-    "partof", "part",
+    "inside", "within", "contains", "contain", "contained",
+})
+
+#: Direction-ambiguous / high-frequency prose words that can express containment
+#: but also ordinary unrelated claims ("Quickstart includes search and export",
+#: "Quickstart is a key part of the roadmap"). They count ONLY with the same
+#: candidate anchor — never on a bare co-mention. `haspart`/`partof` are the
+#: tokeniser's real lowercase spellings of `hasPart`/`partOf` (a bare `hasp`
+#: matched nothing).
+CONTAINMENT_CUES_ANCHORED: frozenset[str] = frozenset({
+    "includes", "include", "included", "comprise", "comprises", "comprised",
+    "consists", "consisting", "composed", "comprising", "belongs", "belong",
+    "haspart", "partof", "part",
+})
+
+#: Pronouns that stand for the candidate container in an anaphoric containment
+#: phrase ("the newest capability inside it is X").
+CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({
+    "it", "itself", "this", "that", "these", "those", "them",
 })
 
 

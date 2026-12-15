@@ -1228,41 +1228,79 @@ class TestCoMentionIsNotContainment:
             {"name": "Harbor", "kind": "product-strategy:product"},
             {"name": "Quickstart", "kind": "product-strategy:feature"},
         ]
-        co_mention = {
-            "entities": entities,
-            "points": [
-                {"content": "Existing catalog entries include Harbor.",
-                 "about_entities": ["Harbor"]},
-                {"content": "Quickstart was also mentioned.",
-                 "about_entities": ["Quickstart"]},
-            ],
-            "events": [], "operators": [], "relations": [],
-        }
-        out = dispatch_connections(co_mention)
-        assert out["relations"] == [], out["relations"]
-        part_of = [d for d in out["decisions"] if d["family"] == "part_of"]
-        assert part_of and {d["band"] for d in part_of} == {"held"}, part_of
-        # The contrast: a cross-sentence containment STATEMENT still binds (the
+
+        def _batch(part_text: str) -> dict:
+            return {
+                "entities": entities,
+                "points": [
+                    {"content": "Harbor is the catalog product.",
+                     "about_entities": ["Harbor"]},
+                    {"content": part_text,
+                     "about_entities": ["Quickstart"]},
+                ],
+                "events": [], "operators": [], "relations": [],
+            }
+
+        # A bare co-mention, and ordinary prose whose containment-sounding
+        # words do NOT anchor to the candidate container, all hold with the
+        # truthful no-evidence reason.
+        for part_text in (
+            "Quickstart was also mentioned.",
+            "Quickstart includes search and export.",
+            "Quickstart is a key part of the roadmap.",
+            "Quickstart belongs to everyone.",
+        ):
+            out = dispatch_connections(_batch(part_text))
+            assert out["relations"] == [], (part_text, out["relations"])
+            part_of = [d for d in out["decisions"]
+                       if d["family"] == "part_of"]
+            assert part_of and {d["band"] for d in part_of} == {"held"}, part_of
+            assert "no document-context evidence" in part_of[0]["evidence"], part_of
+
+        # The contrast: an anchored containment STATEMENT still binds (the
         # tier's own wording, "inside it", with 0 shared items).
-        stated = {
-            **co_mention,
-            "points": [
-                {"content": "Harbor is the catalog product.",
-                 "about_entities": ["Harbor"]},
-                {"content": "The newest capability inside it is Quickstart.",
-                 "about_entities": ["Quickstart"]},
-            ],
-        }
-        found = dispatch_connections(stated)
+        found = dispatch_connections(_batch(
+            "The newest capability inside it is Quickstart."))
         assert _edges(found) == {("Harbor", "Quickstart")}, found["relations"]
+        part_of = [d for d in found["decisions"] if d["family"] == "part_of"]
+        assert "containment cue 'inside'" in part_of[0]["evidence"], part_of
+
+        # The single candidate still reaches the closed choice over
+        # `[candidate, none]` — answered NONE holds truthfully, answered
+        # candidate binds through the choice rung, not the band.
+        held_none = dispatch_connections(
+            _batch("Quickstart was also mentioned."),
+            decider=StubDecider({("part_of:Quickstart", "any"): [NONE]}))
+        assert held_none["relations"] == [], held_none["relations"]
+        held_dec = next(d for d in held_none["decisions"]
+                        if d["family"] == "part_of")
+        assert held_dec["band"] == "held", held_dec
+        assert held_dec["evidence"] == "the closed choice returned none", held_dec
+        answered = dispatch_connections(
+            _batch("Quickstart was also mentioned."),
+            decider=StubDecider({("part_of:Quickstart", "any"): ["Harbor"]}))
+        assert _edges(answered) == {("Harbor", "Quickstart")}, answered["relations"]
+        answered_dec = next(d for d in answered["decisions"]
+                            if d["family"] == "part_of")
+        assert answered_dec["band"] == "choice", answered_dec
 
     def test_reversed_containment_spellings_collapse_to_one_edge(self) -> None:
-        from tortoise.relation_write import plan_relation_edges
+        from tortoise.relation_write import (
+            _containment_kind_eq,
+            plan_relation_edges,
+        )
+
+        # A bare spelling matches a namespaced one, but two different
+        # namespaces are different kinds (a real core:Product capture must not
+        # be re-predicated as the pack's product).
+        assert _containment_kind_eq("product", "product-strategy:product")
+        assert not _containment_kind_eq("core:Product", "product:product")
 
         idx = {
             "Harbor": [("id-h", "product-strategy:product")],
             "Quickstart": [("id-q", "product-strategy:feature")],
             "Sprint 14": [("id-s", "pm:sprint")],
+            "Sprint 15": [("id-s15", "pm:sprint")],
             "card": [("id-c", "pm:card")],
         }
         # The extractor's reversed spelling beside the dispatch's declared one —
@@ -1277,6 +1315,14 @@ class TestCoMentionIsNotContainment:
             assert not drops, [d.reason for d in drops]
             assert [(e.src_id, e.dst_id) for e in edges] == [("id-h", "id-q")], edges
             assert edges[0].predicate == "hasPart", edges[0]
+        reversed_edge, drops = plan_relation_edges(
+            [{"src": "Quickstart", "dst": "Harbor", "predicate": "hasPart"}],
+            idx)
+        assert not drops, drops
+        orientation = reversed_edge[0].orientation
+        assert orientation is not None, reversed_edge[0]
+        assert orientation["evidence"] == "declared-containment-reversed", orientation
+        assert reversed_edge[0].stated_predicate == "hasPart", reversed_edge[0]
         # The relations-only containment declaration (pm:sprint ⊃ pm:card) is
         # re-predicated to its declared spelling too, not left as `contains`.
         for rels in (
@@ -1290,6 +1336,22 @@ class TestCoMentionIsNotContainment:
             assert [(e.src_id, e.dst_id) for e in edges] == [("id-s", "id-c")], edges
             assert edges[0].label == "partOfSprint", edges[0]
             assert "partOfSprint" not in edges[0].folded, edges[0].folded
+
+        # Predicate-only re-predication keeps the statement's order (no
+        # orientation payload) AND the declared relation is what the
+        # single-valued cardinality guard keys on: a second `partOfSprint`
+        # spelling for another sprint is the same one-to-many slot.
+        pred_only, drops = plan_relation_edges(
+            [{"src": "Sprint 14", "dst": "card", "predicate": "hasPart"}], idx)
+        assert not drops, drops
+        assert pred_only[0].orientation is None, pred_only[0]
+        assert pred_only[0].label == "partOfSprint", pred_only[0]
+        both, drops = plan_relation_edges(
+            [{"src": "Sprint 14", "dst": "card", "predicate": "hasPart"},
+             {"src": "Sprint 15", "dst": "card", "predicate": "partOfSprint"}],
+            idx)
+        assert len(both) == 1, both
+        assert drops and "partOfSprint" in drops[0].reason and "DISAGREEMENT" in drops[0].reason, drops
 
     def test_repredicated_containment_keeps_the_declared_cardinality_guard(self) -> None:
         """The direct arm's declared-relation lookup reads the RE-PREDICATED
