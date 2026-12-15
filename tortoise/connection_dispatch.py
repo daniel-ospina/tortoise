@@ -1472,7 +1472,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 # contain", "no longer contains", "if Harbor contains", "may
                 # or may not contain") makes the statement non-asserted.
                 if any(t in _CONTAINMENT_BLOCK_BEFORE
-                       for t in tokens[max(0, index - 5):index]):
+                       for t in tokens[:index]):
                     continue
                 is_verb = token in _CONTAINMENT_VERB_CUES
                 # An object pronoun right after the cue (never a demonstrative),
@@ -1482,12 +1482,19 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     for t in tokens[index + 1:index + 3])
                 if is_verb:
                     container_before = any(
-                        0 <= index - j <= 8 for j in container_at)
+                        0 <= index - j <= 8
+                        and not (j > 0 and tokens[j - 1] in _CONTAINMENT_CONTRAST)
+                        for j in container_at)
                     part_after_at = [j for j in part_at
                                      if 0 < j - index <= 8
                                      and not _contrast_between(tokens, index, j)]
                     part_after = bool(part_after_at)
-                    if container_before and (part_after or anaphor):
+                    # An anaphor is not a part anchor when the part is already
+                    # named on the WRONG side (co-subject): "Harbor and
+                    # Quickstart include it" / "Harbor, like Quickstart,
+                    # includes it" are not Harbor containing Quickstart.
+                    anaphor_ok = anaphor and not (part_present and not part_after)
+                    if container_before and (part_after or anaphor_ok):
                         return token
                 else:
                     container_after = any(

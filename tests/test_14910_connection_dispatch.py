@@ -1272,6 +1272,13 @@ class TestCoMentionIsNotContainment:
             # Contrast on the after-side of a verb cue: Quickstart is NOT included.
             "Harbor includes search and export, unlike Quickstart.",
             "Harbor contains many features, unlike Quickstart.",
+            # Long-distance negation (whole-clause lookback) and pre-container
+            # contrast / co-subject anaphor.
+            "Harbor does not in any conceivable way ever contain Quickstart.",
+            "Quickstart does not in any conceivable way ever belong to Harbor.",
+            "Harbor and Quickstart include it.",
+            "Harbor, like Quickstart, includes it.",
+            "Unlike Harbor, Acme contains Quickstart.",
         ):
             out = dispatch_connections(_batch(part_text))
             assert out["relations"] == [], (part_text, out["relations"])
