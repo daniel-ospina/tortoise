@@ -795,7 +795,7 @@ state_matches() { # file dir key
   _pv="$(field_of "$_dir/state" "$_key.present")"
   case "$_pv" in
     0)
-      [ ! -f "$_file" ] && [ ! -L "$_file" ] && return 0
+      [ ! -e "$_file" ] && [ ! -L "$_file" ] && return 0
       return 1 ;;
     1)
       [ -f "$_file" ] && [ ! -L "$_file" ] || return 1
@@ -807,6 +807,15 @@ state_matches() { # file dir key
       return 0 ;;
   esac
   return 1
+}
+receipt_state_matches() { # file dir key — like state_matches, but a DIRECTORY at
+                          # the receipt path matches the "no receipt" (present=0)
+                          # state instead of reading as a conflict. Skill files
+                          # keep state_matches' strict absent check.
+  if [ -d "$1" ] && [ ! -L "$1" ] && [ "$(field_of "$2/state" "$3.present")" = "0" ]; then
+    return 0
+  fi
+  state_matches "$1" "$2" "$3"
 }
 generate_integrity() { # dir
   local _d _t _h _f _b
@@ -897,8 +906,8 @@ classify_skill() { # file skill
   else printf 'conflict'; fi
 }
 classify_receipt() {
-  if state_matches "$STAMP" "$PEND_DIR" "receipt-prior"; then printf 'prior'; return 0; fi
-  if state_matches "$STAMP" "$PEND_DIR" "receipt-proposed"; then printf 'proposed'; return 0; fi
+  if receipt_state_matches "$STAMP" "$PEND_DIR" "receipt-prior"; then printf 'prior'; return 0; fi
+  if receipt_state_matches "$STAMP" "$PEND_DIR" "receipt-proposed"; then printf 'proposed'; return 0; fi
   if [ "$(field_of "$PEND_DIR/state" "receipt-prior.present")" = "1" ] \
      && [ ! -e "$STAMP" ] && [ ! -L "$STAMP" ]; then
     printf 'parked'; return 0
@@ -1059,7 +1068,7 @@ recover_pending() { # token
       recover_conflict "prior state of $s could not be verified" "$DEST/$s/SKILL.md" "$_orig" || return 3
     fi
   done
-  if ! state_matches "$STAMP" "$PEND_DIR" "receipt-prior"; then recover_conflict "prior receipt could not be verified" "$STAMP" "$PEND_DIR/receipt-prior.copy1" || return 3; fi
+  if ! receipt_state_matches "$STAMP" "$PEND_DIR" "receipt-prior"; then recover_conflict "prior receipt could not be verified" "$STAMP" "$PEND_DIR/receipt-prior.copy1" || return 3; fi
   for s in "${SKILLS[@]}"; do
     if [ "$(field_of "$PEND_DIR/meta" "backup-$s")" = "1" ] && [ -f "$DEST/$s/SKILL.md.bak" ] && [ ! -L "$DEST/$s/SKILL.md.bak" ]; then
       _bsrc="$PEND_DIR/prior-$s.copy1"

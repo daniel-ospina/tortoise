@@ -872,6 +872,7 @@ def _run_pty_paused(j: dict, harness: str, pause_at: str, reply: str = "y\n",
     pos = 0
     sent = False
     closed_w = False
+    output = b""
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and not ready.exists():
         rlist = [master]
@@ -892,10 +893,19 @@ def _run_pty_paused(j: dict, harness: str, pause_at: str, reply: str = "y\n",
                 chunk = os.read(master, 4096)
             except OSError:
                 chunk = b""
-            if chunk and not sent and b"[y/N]" in chunk:
-                if reply is not None:
-                    os.write(master, reply.encode())
-                sent = True
+            if chunk:
+                output += chunk
+                if not sent and b"[y/N]" in output:
+                    if reply is not None:
+                        os.write(master, reply.encode())
+                    sent = True
+    # Kill the process group BEFORE closing the master: closing the master sends
+    # SIGHUP to the foreground process group, so killing first leaves a clean
+    # SIGKILL-interrupted state (and reaps it even when the pause is missed).
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pid, signal.SIGKILL)
+    with contextlib.suppress(ChildProcessError):
+        os.waitpid(pid, 0)
     if not closed_w:
         with contextlib.suppress(OSError):
             os.close(w_script)
@@ -903,10 +913,6 @@ def _run_pty_paused(j: dict, harness: str, pause_at: str, reply: str = "y\n",
         os.close(master)
     assert ready.exists(), (
         f"installer never reached pause point {pause_at} under a PTY")
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(pid, signal.SIGKILL)
-    with contextlib.suppress(ChildProcessError):
-        os.waitpid(pid, 0)
 
 
 # 1) Six-client fresh/update/repeat journey on the real public payloads.
@@ -1985,6 +1991,10 @@ def test_completed_consent_cache_cleanup_and_reprompt(tmp_path):
     bak = skills / "how-to-use-tortoise" / "SKILL.md.bak"
     assert bak.exists()
     assert "allowed-tools: read write\n" in bak.read_text(encoding="utf-8")
+    # The accepted consent was cached at the interruption point (premise of the
+    # cleanup below — a broken consent write would otherwise make this vacuous).
+    consent_before = list((j["home"] / ".tortoise" / "skill-recovery").glob("*/consent-*"))
+    assert consent_before != [], "consent was not cached before the interruption"
 
     # Recovery closes the completed record and drops the cached consent.
     closed = _run_piped(j, "pi", extra={"STUB_FAIL_ALL": "1"})
