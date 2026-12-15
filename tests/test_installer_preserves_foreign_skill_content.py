@@ -608,12 +608,25 @@ def _base_env(j: dict, *, home: Path | None = None,
     return env
 
 
+def _bash_binaries() -> list[str]:
+    """The bash binaries a core journey must pass under: the PATH ``bash``,
+    plus the system ``/bin/bash`` when it exists and is a DIFFERENT binary
+    (macOS ships Bash 3.2 at /bin/bash while PATH may resolve a newer one)."""
+    bins = ["bash"]
+    if os.path.exists("/bin/bash"):
+        path_bash = shutil.which("bash")
+        if path_bash and os.path.realpath(path_bash) != os.path.realpath("/bin/bash"):
+            bins.append("/bin/bash")
+    return bins
+
+
 def _run_piped(j: dict, harness: str, *, extra: dict[str, str] | None = None,
                home: Path | None = None, cwd: Path | None = None,
                log: Path | None = None,
-               timeout: int = 60) -> subprocess.CompletedProcess:
+               timeout: int = 60,
+               bash_bin: str = "bash") -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", "-s", "--", "--harness", harness],
+        [bash_bin, "-s", "--", "--harness", harness],
         input=SCRIPT_BYTES.decode("utf-8"),
         cwd=str(cwd or j["project"]),
         env=_base_env(j, home=home, extra=extra, log=log),
@@ -831,6 +844,71 @@ def _kill_group(proc: subprocess.Popen) -> None:
             pass
 
 
+def _run_pty_paused(j: dict, harness: str, pause_at: str, reply: str = "y\n",
+                    *, extra: dict[str, str] | None = None,
+                    cwd: Path | None = None, home: Path | None = None) -> None:
+    """Drive the installer under a PTY (so consent prompts reach a real
+    /dev/tty) until the mv-shim ``pause_at`` point is reached, then SIGKILL the
+    process group — leaving a paused/interrupted installer state to recover."""
+    ready = j["tmp_path"] / f"pause-{pause_at}-ready"
+    env_extra = {**(extra or {}), "STUB_PAUSE_AT": pause_at,
+                 "STUB_PAUSE_READY": str(ready)}
+    r_script, w_script = os.pipe()
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            os.close(w_script)
+            os.dup2(r_script, 0)
+            if r_script != 0:
+                os.close(r_script)
+            env = _base_env(j, home=home, extra=env_extra)
+            os.chdir(str(cwd or j["project"]))
+            os.execvpe("bash", ["bash", "-s", "--", "--harness", harness], env)  # noqa: S606
+        except BaseException:
+            os._exit(127)
+    os.close(r_script)
+    os.set_blocking(w_script, False)
+    os.set_blocking(master, False)
+    pos = 0
+    sent = False
+    closed_w = False
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and not ready.exists():
+        rlist = [master]
+        wlist = [] if closed_w or pos >= len(SCRIPT_BYTES) else [w_script]
+        r, w, _ = select.select(rlist, wlist, [], 0.05)
+        if w:
+            try:
+                n = os.write(w_script, SCRIPT_BYTES[pos:pos + 4096])
+                pos += n
+            except (BlockingIOError, BrokenPipeError):
+                closed_w = True
+        if pos >= len(SCRIPT_BYTES) and not closed_w:
+            with contextlib.suppress(OSError):
+                os.close(w_script)
+            closed_w = True
+        if master in r:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                chunk = b""
+            if chunk and not sent and b"[y/N]" in chunk:
+                if reply is not None:
+                    os.write(master, reply.encode())
+                sent = True
+    if not closed_w:
+        with contextlib.suppress(OSError):
+            os.close(w_script)
+    with contextlib.suppress(OSError):
+        os.close(master)
+    assert ready.exists(), (
+        f"installer never reached pause point {pause_at} under a PTY")
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pid, signal.SIGKILL)
+    with contextlib.suppress(ChildProcessError):
+        os.waitpid(pid, 0)
+
+
 # 1) Six-client fresh/update/repeat journey on the real public payloads.
 @pytest.mark.parametrize("harness", ["claude", "codex", "cursor", "pi",
                                      "hermes", "antigravity"])
@@ -1030,7 +1108,7 @@ def test_legacy_copy_is_read_for_merge_and_access_comparison(tmp_path, harness, 
     assert "new tool access" in (deferred.stdout + deferred.stderr)
     assert "edit" in (deferred.stdout + deferred.stderr)
     skills = j["project"] / ".agents" / "skills"
-    assert not list(skills.glob("*/SKILL.md"))
+    assert not list(skills.iterdir())
     assert not (j["project"] / "AGENTS.md").exists()
     assert _snap(legacy_root) == legacy_snapshot
 
@@ -1143,7 +1221,7 @@ def test_failed_preparation_and_malformed_payloads_leave_set_unchanged(tmp_path)
     skills = _skills_dir(j, "pi")
     bad = _run_piped(j, "pi", extra={"STUB_FAIL_SKILL": SKILLS[2]})
     assert bad.returncode == 1
-    assert not list(skills.glob("*/SKILL.md"))
+    assert not list(skills.iterdir())
     assert not (skills / ".tortoise-skills-version").exists()
 
     assert _run_piped(j, "pi").returncode == 0
@@ -1526,6 +1604,10 @@ def test_help_and_bad_cli_args(tmp_path):
     assert no_args.returncode == 2, no_args.stdout + no_args.stderr
     assert "Usage:" in no_args.stderr
 
+    unknown_flag = _run_raw(["--bogus"], home)
+    assert unknown_flag.returncode == 2, unknown_flag.stdout + unknown_flag.stderr
+    assert "Unknown arg" in unknown_flag.stderr
+
 
 # 11) A project-scoped harness re-run from $HOME itself must not reject its own
 #     directory: DEST=".claude/skills" resolves to "$HOME/.claude/skills", so the
@@ -1735,19 +1817,27 @@ def test_hardlinked_destination_is_rejected(tmp_path):
     _assert_no_requests(log)
 
 
-# 18) A multiline `allowed-tools:` is ambiguous and must be refused, not read as
-#     a partial declaration.
-def test_multiline_allowed_tools_is_rejected(tmp_path):
+# 18) A multiline / malformed `allowed-tools:` is ambiguous and must be refused,
+#     not read as a partial declaration.
+@pytest.mark.parametrize("tools", [
+    "read write\n  bash\n  grep",    # indented continuation
+    "read write\n\n- bash\n- grep",   # blank line + unindented `- item`
+    "read write\n- bash\n- grep",    # unindented `- item` list
+    "read read",                     # duplicate token
+    "read;write",                    # invalid character
+    "",                              # empty declaration
+])
+def test_multiline_allowed_tools_is_rejected(tmp_path, tools):
     j = _install_journey(tmp_path)
     skills = _skills_dir(j, "pi")
     bad = ACTUAL_PAYLOADS["tortoise-decide"].replace(
         "allowed-tools: read write bash grep",
-        "allowed-tools: read write\n  bash\n  grep", 1)
+        f"allowed-tools: {tools}", 1)
     (j["served"] / "tortoise-decide" / "SKILL.md").write_text(bad, encoding="utf-8")
     res = _run_piped(j, "pi")
     assert res.returncode == 1
     assert "ambiguous or malformed allowed-tools" in res.stderr
-    assert not list(skills.glob("*/SKILL.md"))
+    assert not list(skills.iterdir())
 
 
 # 19) A legacy copy that cannot be identified as its skill is refused.
@@ -1764,3 +1854,150 @@ def test_unidentifiable_legacy_copy_is_rejected(tmp_path):
     assert res.returncode == 1
     assert "not identifiable" in res.stderr
     _assert_no_requests(log)
+
+
+# 20) The core fresh/update/repeat journey must behave identically under every
+#     bash binary the box can run the installer with (PATH bash and, on macOS,
+#     the system Bash 3.2 at /bin/bash).
+@pytest.mark.parametrize("bash_bin", _bash_binaries())
+def test_core_journey_under_available_bash_binaries(tmp_path, bash_bin):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    assert _run_piped(j, "pi", bash_bin=bash_bin).returncode == 0
+    _assert_receipt_matches(skills)
+    _serve_version(j["served"], "B")
+    assert _run_piped(j, "pi", bash_bin=bash_bin).returncode == 0
+    for name in SKILLS:
+        assert "FIXTURE-B-BODY-" in (skills / name / "SKILL.md").read_text()
+    _assert_receipt_matches(skills)
+    assert _run_piped(j, "pi", bash_bin=bash_bin).returncode == 0
+
+
+# 21) A CRLF foreign SKILL.md merges exactly like an LF one: the trailing \r is
+#     stripped per line, so foreign frontmatter/banner/trailer survive and the
+#     new payload body wins.
+def test_crlf_merge_preserves_foreign_content(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    dest = skills / "tortoise-decide"
+    dest.mkdir(parents=True)
+    foreign = _foreign_skill("tortoise-decide", OLD_MARKER).replace("\n", "\r\n")
+    (dest / "SKILL.md").write_bytes(foreign.encode("utf-8"))
+    assert _run_piped(j, "pi").returncode == 0
+    merged = (dest / "SKILL.md").read_text(encoding="utf-8")
+    assert FOREIGN_KEY in merged
+    assert BANNER in merged
+    assert TRAILER in merged
+    assert OLD_MARKER not in merged
+    assert "\r" not in merged
+    _assert_receipt_matches(skills)
+
+
+# 22) A closed stderr (2>&-) on the advisory (stamp_ok=0) path must still exit 0.
+def test_closed_stderr_on_advisory_stamp_exits_zero(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    # A directory at the stamp path makes stamp_ok=0 (advisory); a closed fd 2
+    # must not abort the otherwise-successful report.
+    (skills / ".tortoise-skills-version").mkdir(parents=True)
+
+    def _close_stderr() -> None:
+        with contextlib.suppress(OSError):
+            os.close(2)
+
+    res = subprocess.run(
+        ["bash", "-s", "--", "--harness", "pi"],
+        input=SCRIPT_BYTES.decode("utf-8"),
+        cwd=str(j["project"]),
+        env=_base_env(j),
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, timeout=60, start_new_session=True,
+        preexec_fn=_close_stderr)
+    assert res.returncode == 0, res.stdout
+    assert "could not write the version stamp" not in res.stdout
+    for name in SKILLS:
+        assert (skills / name / "SKILL.md").exists()
+
+
+# 23) A Ctrl-C at the consent prompt exits 130 without caching the acceptance.
+def test_pty_sigint_exits_130_without_caching_consent(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    narrow = {"how-to-use-tortoise": "read write"}
+    _serve_version(j["served"], "", tools=narrow)
+    assert _run_piped(j, "pi").returncode == 0
+    baseline = _snap(skills)
+
+    _serve_version(j["served"], "C")  # full declaration adds tools
+    rc, out = _run_pty_piped(j, "pi", "\x03")
+    assert rc == 130, (rc, out)
+    assert _snap(skills) == baseline
+    consent = list((j["home"] / ".tortoise" / "skill-recovery").glob("*/consent-*"))
+    assert consent == [], f"SIGINT cached consent: {consent}"
+
+
+# 24) A pre-`mv` failure (the mv shim refuses before the real move) must leave
+#     zero temp leftovers: `_any=0` on a fresh install, and a clean prior
+#     restore when a later sibling's move fails.
+def test_pre_mv_failure_cleans_leftovers(tmp_path):
+    # Fresh install (`_any=0`): skill 1's pre-mv failure leaves nothing behind.
+    j1 = _install_journey(tmp_path / "fresh")
+    skills1 = _skills_dir(j1, "pi")
+    once1 = tmp_path / "fresh" / "fail-new-once"
+    res = _run_piped(j1, "pi", extra={
+        "STUB_FAIL_NEW_ONCE": str(once1),
+        "STUB_FAIL_NEW_MATCH": "how-to-use-tortoise/SKILL.md"})
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert not list(skills1.iterdir())
+    assert not _leftovers(skills1)
+
+    # Update (skill 1 applied, skill 2 pre-mv fails): the set is restored to A
+    # with skill 2 left `prior` and no temp leftovers.
+    j2 = _install_journey(tmp_path / "update")
+    skills2 = _skills_dir(j2, "pi")
+    assert _run_piped(j2, "pi").returncode == 0
+    a_snapshot = _snap(skills2)
+    _serve_version(j2["served"], "B")
+    once2 = tmp_path / "update" / "fail-new-once"
+    res = _run_piped(j2, "pi", extra={
+        "STUB_FAIL_NEW_ONCE": str(once2),
+        "STUB_FAIL_NEW_MATCH": "tortoise-decide/SKILL.md"})
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert _snap(skills2) == a_snapshot
+    assert not _leftovers(skills2)
+    _assert_receipt_matches(skills2)
+
+
+# 25) An interrupted consent-expanding upgrade at `completed` drops the cached
+#     consent on recovery, so reverting via `.bak` and re-expanding re-prompts.
+def test_completed_consent_cache_cleanup_and_reprompt(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    narrow = {"how-to-use-tortoise": "read write"}
+    _serve_version(j["served"], "", tools=narrow)
+    assert _run_piped(j, "pi").returncode == 0
+
+    _serve_version(j["served"], "C")  # full declaration adds tools
+    # Accept, then interrupt at `completed` (applied, record written, but the
+    # post-completion consent-cache drop has not run yet).
+    _run_pty_paused(j, "pi", "completed", reply="y\n")
+    assert (skills / ".tortoise-skills.pending").exists()
+    bak = skills / "how-to-use-tortoise" / "SKILL.md.bak"
+    assert bak.exists()
+    assert "allowed-tools: read write\n" in bak.read_text(encoding="utf-8")
+
+    # Recovery closes the completed record and drops the cached consent.
+    closed = _run_piped(j, "pi", extra={"STUB_FAIL_ALL": "1"})
+    assert closed.returncode == 1, closed.stdout + closed.stderr
+    assert not (skills / ".tortoise-skills.pending").exists()
+    consent = list((j["home"] / ".tortoise" / "skill-recovery").glob("*/consent-*"))
+    assert consent == [], f"completed recovery kept consent cache: {consent}"
+
+    # Revert the live file to narrowed via the first backup, then re-expand:
+    # without the cached consent the interactive prompt must re-appear.
+    live = skills / "how-to-use-tortoise" / "SKILL.md"
+    live.write_bytes(bak.read_bytes())
+    rc, out = _run_pty_piped(j, "pi", "y\n")
+    assert rc == 0, out
+    assert "[y/N]" in out, "consent did not re-prompt after cache cleanup"
+    assert "allowed-tools: read write edit bash grep find" in live.read_text(encoding="utf-8")
