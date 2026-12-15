@@ -785,6 +785,49 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/merge-block-sequence-alias-comment.md",
             "---\nc: &c\n  confidential: true\nb: &b\n  - *c # comment\n!!merge confidential: *b\n---\n",
         ),
+        # An apostrophe in a plain flow scalar does not swallow the following merge entry.
+        _write(
+            repo,
+            "docs/notes/flow-merge-plain-apostrophe.md",
+            "---\nc: &c\n  confidential: true\nb: &b {note: it's fine, <<: *c}\n<<: *b\n---\n",
+        ),
+        # Aliases in comments / nested non-merge keys must not be applied as merged nodes.
+        _write(
+            repo,
+            "docs/notes/flow-merge-alias-in-comment.md",
+            "---\na: &a\n  confidential: true\nb: &b\n  confidential: false\n"
+            "c: &c\n  {<<: *a # ref *b\n  }\n<<: *c\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-merge-alias-in-nested-key.md",
+            "---\nc: &c {confidential: false}\na: &a {confidential: true}\n"
+            "b: &b {<<: *a, <<: {z: *c}}\n<<: *b\n---\n",
+        ),
+        # A blank/comment line after a bare alias item still resolves that item.
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-alias-blank.md",
+            "---\nc: &c\n  confidential: true\nd: &d\n  - *c\n\n<<: *d\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-alias-comment-line.md",
+            "---\nc: &c\n  confidential: true\nd: &d\n  - *c\n  # note\n<<: *d\n---\n",
+        ),
+        # Duplicate merge keys in a flow mapping are LAST-key-wins (unlike sequence order).
+        _write(
+            repo,
+            "docs/notes/flow-merge-duplicate-keys.md",
+            "---\na: &a\n  confidential: false\nb: &b\n  confidential: true\n"
+            "<<: {<<: *a, <<: *b}\n---\n",
+        ),
+        # Nested merge fallback must also respect the merge's position in the root block.
+        _write(
+            repo,
+            "docs/notes/merge-nested-before-later-duplicate.md",
+            "---\nbase: &b\n  confidential: true\n<<: {<<: *b}\nother: &b\n  tags: [docs]\n---\n",
+        ),
         _write(repo, "docs/notes/alias-key.md", "---\nx: &a confidential\n*a: true\n---\n"),
         # The escape-decoded twin of the alias key, and of a quoted block VALUE.
         _write(
