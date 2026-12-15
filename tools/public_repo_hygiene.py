@@ -1534,8 +1534,9 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
             continue
         if _node_property_only(candidate):
             # A node-property-only line (`&b`, `!!seq`) is not a plain scalar — its node is
-            # on the lines below, which are NOT its prose continuation (#15936 review).
-            last_indent = line_indent
+            # on the lines below, which are NOT its prose continuation. It also does NOT move
+            # the owning key's column: a standalone header after it still belongs to the
+            # outer key (#15936 review).
             continue
         value = re.sub(r"^(?:[!&]\S*\s+)*", "", candidate.strip())
         last_indent = line_indent

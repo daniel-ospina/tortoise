@@ -1205,6 +1205,13 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             '---\n{"confidential":true}\n---\n',
         ),
         _write(repo, "docs/notes/empty-block-scalar-header.md", "---\nconfidential: |\n---\n"),
+        # A standalone node-property line before a block-scalar header still belongs to the
+        # outer key, so the scalar's content is masked (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-fake-after-standalone-property.md",
+            "---\nreal: &b\n  confidential: true\nnotes:\n  &x\n  |2\n  fake: &b {}\n<<: *b\n---\n",
+        ),
         # A colon without whitespace is plain-scalar text, not a mapping separator — the
         # quoted-value continuation state must not swallow the keys below it (#15936
         # review).
