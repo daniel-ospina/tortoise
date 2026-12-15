@@ -35,8 +35,11 @@ Selection rules (fail-closed, conservative):
   (docs-only PRs -> core set only — the always-on smoke)
 
 Also:
-- --integrity: fail if any tests/*.py is absent from the manifest
-  (unlisted test files would silently drop out of selection — the drift trap)
+- --integrity: fail if any tests/**/test_*.py is unclassified — but test-file
+  EXISTENCE is derived at read time (#1431 owner ruling, #2876): an existing
+  test file absent from every surface is included in `core` automatically.
+  Lane membership (`slow_files` / `carve_out` / `on_demand`) stays declared and
+  is never derived.
 - audit artifact: writes the selection record (pr_sha, changed_files, surfaces,
   selected tests, fn version) for the nightly recall audit (scope v5).
 """
@@ -5093,7 +5096,109 @@ def parse_manifest_text(text: str) -> dict:
 _LOAD_MANIFEST_CACHE: tuple[tuple[str, int, int], bytes, dict] | None = None
 
 
-def load_manifest() -> dict:
+def existing_test_files(tests_dir: Path | None = None) -> list[str]:
+    """Every ``tests/**/test_*.py`` on disk, minus ``tests/e2e/**``.
+
+    Read-time existence (#1431 owner ruling, #2876): the machine may derive
+    WHICH TEST FILES EXIST. ``tests/e2e/`` is deliberately excluded (#1349 —
+    covered by welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES) and its
+    subtree is not walked. Uses ``os.walk`` rather than ``Path.rglob``: on the
+    current tree rglob costs ~67 ms a call against ~3 ms here, and this runs on
+    every manifest read.
+    """
+    root = Path(tests_dir) if tests_dir is not None else TESTS_DIR
+    if not root.is_dir():
+        return []
+    root_s = os.fspath(root)
+    out: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root_s):
+        rel_dir = os.path.relpath(dirpath, root_s).replace(os.sep, "/")
+        if rel_dir == "e2e" or rel_dir.startswith("e2e/"):
+            dirnames[:] = []
+            continue
+        for fn in filenames:
+            if fn.startswith("test_") and fn.endswith(".py"):
+                out.append(fn if rel_dir == "." else f"{rel_dir}/{fn}")
+    return sorted(out)
+
+
+def derived_unlisted_tests(manifest: dict, tests_dir: Path | None = None) -> list[str]:
+    """Existing test files no surface lists — derived at read time (#1431/#2876).
+
+    The owner ruling on #1431 (2026-10-31) made read-time derivation the
+    solution to the recurring manifest-drift class: the machine may derive
+    WHICH TEST FILES EXIST (they are included in the default ``core`` surface
+    by :func:`effective_manifest`), and it may NEVER derive LANE MEMBERSHIP
+    (``carve_out`` / ``on_demand`` / slow-vs-fast). Files already covered by
+    the ``on_demand`` lane — literal entries or a ``dir/**`` subtree — are
+    therefore NOT derived into a surface: the lane is a deliberate
+    declaration that keeps them off the merge gate, and a derived surface row
+    would merely classify them without overriding the lane.
+    """
+    surfaces = manifest.get("surfaces")
+    listed: set[str] = set()
+    if isinstance(surfaces, dict):
+        for members in surfaces.values():
+            listed.update(_surface_members(members))
+    lane = set(manifest.get("on_demand") or [])
+    prefixes = on_demand_subtree_prefixes(manifest)
+    out: list[str] = []
+    for rel in existing_test_files(tests_dir):
+        base = rel.rsplit("/", 1)[-1]
+        if rel in lane or base in lane:
+            continue
+        if any(rel.startswith(p) for p in prefixes):
+            continue
+        if rel in listed or base in listed:
+            continue
+        out.append(rel)
+    return out
+
+
+def effective_manifest(manifest: dict, tests_dir: Path | None = None) -> dict:
+    """The manifest with unlisted existing test files derived into ``core``.
+
+    Returns the input unchanged when nothing is derived, so on a tree where
+    every test file is registered (the current tree) the derived selection is
+    bit-for-bit the declared one — zero selection change. The input manifest is
+    never mutated; when derivation adds members the returned dict carries a
+    fresh ``surfaces`` mapping (lane lists are shared read-only).
+    """
+    derived = derived_unlisted_tests(manifest, tests_dir)
+    if not derived:
+        return manifest
+    raw_surfaces = manifest.get("surfaces")
+    surfaces = {
+        s: list(_surface_members(v))
+        for s, v in (raw_surfaces.items() if isinstance(raw_surfaces, dict) else ())
+    }
+    core = surfaces.setdefault("core", [])
+    present = set(core)
+    for rel in derived:
+        if rel not in present:
+            core.append(rel)
+            present.add(rel)
+    out = dict(manifest)
+    out["surfaces"] = surfaces
+    return out
+
+
+def _raw_manifest() -> dict:
+    """The declared manifest as parsed — no read-time derivation."""
+    global _LOAD_MANIFEST_CACHE
+    raw = MANIFEST.read_bytes()
+    st = MANIFEST.stat()
+    key = (str(MANIFEST), st.st_mtime_ns, st.st_size)
+    cached = _LOAD_MANIFEST_CACHE
+    if cached is None or cached[0] != key or cached[1] != raw:
+        cached = (key, raw,
+                  _normalize_surfaces(
+                      parse_manifest_text(raw.decode("utf-8"))))
+        _LOAD_MANIFEST_CACHE = cached
+    return copy.deepcopy(cached[2])
+
+
+def load_manifest(*, derive: bool = True) -> dict:
     """Parse `config/ci-surfaces.yml` into the normalised manifest.
 
     CACHED on the file's identity and returned as a DEEP COPY.
@@ -5137,18 +5242,17 @@ def load_manifest() -> dict:
     the thing being compared. The expensive half — `parse_manifest_text` +
     `_normalize_surfaces`, ~0.73 s — still runs once. 1 ms of read against 730 ms
     of parse is the whole win, and it is a win with no freshness assumption in it.
+
+    READ-TIME DERIVATION (#1431 owner ruling, #2876): with ``derive=True`` (the
+    default) the result is passed through :func:`effective_manifest`, which
+    adds every existing test file no surface lists to ``core``. That is what
+    ends the manifest-drift class: a PR adding a test file no longer reds
+    ``manifest-integrity`` repo-wide or lands unselected. Pass ``derive=False``
+    to inspect the declaration exactly as written (``--register`` and tests of
+    the declared rows).
     """
-    global _LOAD_MANIFEST_CACHE
-    raw = MANIFEST.read_bytes()
-    st = MANIFEST.stat()
-    key = (str(MANIFEST), st.st_mtime_ns, st.st_size)
-    cached = _LOAD_MANIFEST_CACHE
-    if cached is None or cached[0] != key or cached[1] != raw:
-        cached = (key, raw,
-                  _normalize_surfaces(
-                      parse_manifest_text(raw.decode("utf-8"))))
-        _LOAD_MANIFEST_CACHE = cached
-    return copy.deepcopy(cached[2])
+    manifest = _raw_manifest()
+    return effective_manifest(manifest) if derive else manifest
 
 
 def classify_test_file(name: str, manifest: dict) -> str | None:
@@ -5629,28 +5733,31 @@ def select(changed_files: list[str], event: str, manifest: dict,
 
 
 def integrity(manifest: dict) -> list[str]:
-    """All tests/**/test_*.py must be in the manifest — the drift trap.
+    """Every existing test file must be classified — the drift gate (#1262).
 
-    Recursive (rglob) so subdir test files are drift-checked too; the
-    tests/e2e/ prefix is deliberately SKIPPED (#1349 — 4 direct + 13 hosted
-    files, covered by welcome-e2e-monitor + legal-e2e jobs + ENV_BROKEN_FILES).
-    Files are classified by their tests/-relative path so subdir files match
-    the manifest's subdir keys.
+    #1431 owner ruling / #2876: test-file EXISTENCE is derived at read time, so
+    an existing file no surface lists is classified into ``core`` by
+    :func:`effective_manifest` and is no longer drift. That ends the class this
+    gate used to report one merge too late: a PR that adds a test file runs it
+    (in ``core``) without a hand-maintained registration, and cannot leave
+    ``main`` red for every other PR. Lane membership (``carve_out`` /
+    ``on_demand`` / slow) stays declared and is never derived.
+
+    What remains checkable here: an existing non-lane test file classification
+    must resolve on the effective manifest. ``tests/e2e/`` is skipped (#1349 —
+    covered by welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES).
     """
+    effective = effective_manifest(manifest)
+    on_demand = on_demand_files(effective)
     missing = []
-    on_demand = on_demand_files(manifest)
-    for f in sorted(TESTS_DIR.rglob("test_*.py")):
-        rel = f.relative_to(TESTS_DIR)
-        if rel.parts[0] == "e2e":
+    for rel in existing_test_files():
+        base = rel.rsplit("/", 1)[-1]
+        # The on-demand lane is a CLASSIFICATION into a lane, not a surface;
+        # those files are deliberately outside the merge gate.
+        if rel in on_demand or base in on_demand:
             continue
-        # The on-demand lane is a CLASSIFICATION: the file is deliberately
-        # absent from every surface because it does not gate the merge, so
-        # asking "which surface owns it?" is the wrong question. Without this
-        # the lane reads as drift and `--integrity` reds on a correct manifest.
-        if str(rel) in on_demand or rel.name in on_demand:
-            continue
-        if classify_test_file(str(rel), manifest) is None:
-            missing.append(str(rel))
+        if classify_test_file(rel, effective) is None:
+            missing.append(rel)
     return missing
 
 
@@ -8851,8 +8958,13 @@ def main() -> int:
         return 0
 
     if args.register:
+        # `--register` is the OPTIONAL convenience writer, so it must see the
+        # declared manifest (not the derived one): with derivation the missing
+        # entries are already classified at read time, and a dry-run over the
+        # effective manifest would always report "nothing to register".
+        raw_manifest = _raw_manifest()
         if args.dry_run:
-            missing = unlisted_tests(TESTS_DIR, manifest)
+            missing = unlisted_tests(TESTS_DIR, raw_manifest)
             if missing:
                 print(f"ℹ️  would register under {args.surface}: {missing}")
             else:

@@ -3882,19 +3882,57 @@ def test_integrity_covers_all_test_files():
     assert integrity(load_manifest()) == []
 
 
-def test_integrity_rglob_flags_unregistered_subdir(monkeypatch, tmp_path):
-    # a subdir test file absent from the manifest is drift-flagged — the
-    # non-recursive glob used to miss subdir files entirely (#1349)
+def test_existing_test_files_are_derived_at_read_time(monkeypatch, tmp_path):
+    """#1431 owner ruling / #2876: test-file EXISTENCE is derived at read time.
+
+    A test file that exists on disk and no surface lists is included in `core`
+    automatically, so `--integrity` no longer reds repo-wide and the file runs
+    instead of landing unselected. The derivation is EQUIVALENT to declaring
+    the file under `core` (measured through the real selector), and it never
+    touches LANE membership — an on_demand file stays out of every surface and
+    tests/e2e/** is skipped.
+    """
     import tools.ci_selection as cs
-    (tmp_path / "test_top.py").write_text("")
+
+    (tmp_path / "test_known.py").write_text("")
+    (tmp_path / "test_new_guard.py").write_text("")
     (tmp_path / "bench").mkdir()
     (tmp_path / "bench" / "test_bench_x.py").write_text("")
+    (tmp_path / "eval").mkdir()
+    (tmp_path / "eval" / "test_laned.py").write_text("")
+    (tmp_path / "e2e").mkdir()
+    (tmp_path / "e2e" / "test_browser.py").write_text("")
     monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
-    manifest = load_manifest()
-    manifest["surfaces"]["core"].append("test_top.py")
-    missing = cs.integrity(manifest)
-    assert "bench/test_bench_x.py" in missing
-    assert "test_top.py" not in missing
+
+    raw = {
+        "surfaces": {"core": ["test_known.py"]},
+        "tier1": ["test_known.py"],
+        "slow_files": [],
+        "on_demand": ["eval/**"],
+    }
+    derived = cs.derived_unlisted_tests(raw)
+    assert derived == ["bench/test_bench_x.py", "test_new_guard.py"], derived
+
+    # The gate no longer flags an existing unlisted file (existence is derived),
+    # and the effective manifest puts it in `core`.
+    assert cs.integrity(raw) == []
+    effective = cs.effective_manifest(raw)
+    assert "test_new_guard.py" in effective["surfaces"]["core"]
+    assert "bench/test_bench_x.py" in effective["surfaces"]["core"]
+
+    # Guardrail: lane membership and tests/e2e/** are NEVER derived.
+    assert cs.classify_test_file("eval/test_laned.py", effective) is None
+    assert "eval/test_laned.py" not in effective["surfaces"]["core"]
+    assert cs.classify_test_file("e2e/test_browser.py", effective) is None
+    assert effective["on_demand"] == ["eval/**"]
+
+    # Equivalence: the derived selection is exactly the explicit-core one.
+    explicit = {
+        **raw,
+        "surfaces": {"core": ["test_known.py", *derived]},
+    }
+    assert cs.select(["tortoise/search_engine.py"], "pull_request", effective) \
+        == cs.select(["tortoise/search_engine.py"], "pull_request", explicit)
 
 
 def test_integrity_rglob_registered_subdir_clean(monkeypatch, tmp_path):
@@ -25537,14 +25575,26 @@ def test_the_lane_files_duration_key_is_classified_not_drift():
     # The counterfactual is the load-bearing half: with the lane removed the
     # SAME key IS drift, which proves the assertion above is testing the lane
     # and not merely an empty guard that would pass for any manifest.
+    import tools.ci_selection as cs
+
     m = load_manifest()
     assert duration_issues(m) == [], (
         "the lane's declared duration must not read as unclassified drift")
-    without = dict(m)
-    without.pop("on_demand")
-    assert any(THE_EXPENSIVE_EVAL in i for i in duration_issues(without)), (
-        "control: with the lane absent this key IS drift — if this passes too, "
-        "the guard above is vacuous")
+    effective = cs.effective_manifest(m)
+    assert THE_EXPENSIVE_EVAL not in effective["surfaces"]["core"], (
+        "the lane keeps the file OUT of every surface — that is what makes it "
+        "non-gating")
+    assert THE_EXPENSIVE_EVAL not in cs.fast_pool(effective), (
+        "the lane keeps the file out of the fast pool")
+    # Control: with the lane removed the file is no longer non-gating. Its
+    # EXISTENCE is derived into `core` (not drift), so it returns to the gate
+    # and its duration key stays classified.
+    without = {**m, "on_demand": []}
+    eff_without = cs.effective_manifest(without)
+    assert THE_EXPENSIVE_EVAL in eff_without["surfaces"]["core"], (
+        "removing the lane must put the file back on the gate via derivation")
+    assert THE_EXPENSIVE_EVAL in cs.fast_pool(eff_without)
+    assert duration_issues(eff_without) == []
 
 
 def test_the_lane_is_a_classification_for_integrity_too():
@@ -25565,11 +25615,18 @@ def test_the_lane_is_a_classification_for_integrity_too():
     # lane and asserts drift while this test asserted only the clean direction.
     # With the lane removed the file IS unregistered drift; without that half,
     # a `integrity()` that simply returned [] for everything would pass here.
-    without = dict(load_manifest())
-    without.pop("on_demand")
-    assert THE_EXPENSIVE_EVAL in integrity(without), (
-        "control: with the lane absent the file really is unregistered drift — "
-        "if this also passes, the assertion above is vacuous")
+    import tools.ci_selection as cs
+
+    # With the lane present the file is in a lane, NOT derived into a surface.
+    assert THE_EXPENSIVE_EVAL not in cs.effective_manifest(
+        load_manifest())["surfaces"]["core"], (
+        "a laned file must not be derived into a surface")
+    # Control: with the lane absent the file returns to the gate by
+    # read-time derivation into `core` rather than becoming manifest drift.
+    without = dict(load_manifest(), on_demand=[])
+    assert cs.classify_test_file(
+        THE_EXPENSIVE_EVAL, cs.effective_manifest(without)) == "core", (
+        "control: removing the lane puts the file back on the gate")
     assert THE_EXPENSIVE_EVAL not in integrity(load_manifest()), (
         "and with the lane present it is classified, which is the actual claim")
 
@@ -25591,14 +25648,17 @@ def test_a_null_on_demand_key_is_reported_not_a_traceback():
     assert any("present but EMPTY" in i for i in leg_coverage_issues(m)), (
         "the guard must still FIRE for the state a human actually types")
     # Every other consumer must survive the null form too — they each called
-    # on_demand_files() and each raised. They must RETURN (fail closed with a
-    # report), not merely not-crash: with the lane nulled the file is genuinely
-    # unclassified, so drift IS the correct answer here and asserting an empty
-    # list would pin the wrong behaviour.
-    assert isinstance(integrity(m), list), "must report drift, not raise"
-    assert any(THE_EXPENSIVE_EVAL in x for x in integrity(m)), (
-        "with the lane nulled the file really is unclassified — the guard must "
-        "say so rather than crash")
+    # on_demand_files() and each raised. They must RETURN, not merely
+    # not-crash. A null lane reads as empty, so the existing eval file is
+    # derived into `core` at read time (existence derivation, #1431/#2876)
+    # rather than reported as drift — it returns to the gate.
+    import tools.ci_selection as cs
+
+    assert isinstance(integrity(m), list), "must not raise on a null lane"
+    assert integrity(m) == [], "the existing file is derived, not drift"
+    assert cs.classify_test_file(
+        THE_EXPENSIVE_EVAL, cs.effective_manifest(m)) == "core", (
+        "a null lane excludes nothing, so the file is derived into the gate")
     assert isinstance(duration_issues(m), list)
     assert isinstance(fast_pool(m), list), "must not raise on a null lane"
 

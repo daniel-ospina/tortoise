@@ -3590,7 +3590,7 @@ def integrity_problems(manifest_text: str) -> list[str]:
     # invariant was only true on one of the two call paths.
     ci_manifest = cs._ci_manifest_module()
 
-    manifest = _manifest_of(manifest_text)
+    manifest = cs.effective_manifest(_manifest_of(manifest_text))
     # `red` PLUS the ONE UNKNOWN class the enforcing gate promotes. Parity with
     # `--integrity` is on the SERVED verdict, and `--integrity` promotes a
     # PRESENT-but-unparseable stamp to RED; gating on `check`'s `red` alone
@@ -4193,7 +4193,8 @@ def paid_vs_selected_cli(args) -> int:
     # is for is the SHAPE: feeding raw YAML straight to `fast_pool` would
     # iterate a scalar surface character-by-character and raise on a None one.
     try:
-        manifest = _manifest_of(Path(args.manifest).read_text())
+        manifest = ci_selection.effective_manifest(
+            _manifest_of(Path(args.manifest).read_text()))
     except (DurationsBridgeError, OSError) as exc:
         # `_manifest_of` refuses a document it cannot read as a YAML mapping,
         # and the read itself can fail with an OSError (a directory, a
