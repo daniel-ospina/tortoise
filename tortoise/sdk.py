@@ -51307,7 +51307,9 @@ class TortoiseSDK:
             population and are unioned in by issue identity, so a graph that
             only ever ran the old importer is prior knowledge too — never
             `repo_not_indexed`.
-        Fail-closed: a graph with NO Points and NO Objects -> no_prior_knowledge;
+        Fail-closed: a graph with NO Points and NO Objects -> no_prior_knowledge,
+        unless a semantic hit was already selected — that hit is returned with
+        the ordinary positive summary and neutral repository fields (#16155);
         a proven-empty repo (a complete `count()` of 0) -> repo_not_indexed. An
         out-of-domain `limit` (not a positive int) is REFUSED with `ValueError`
         before any work — the ONE input this method refuses ITSELF. Every other
@@ -51476,6 +51478,12 @@ class TortoiseSDK:
                       if repo_key else None)
         repo_prior = bool(repo_stats and repo_stats["prior_issues"])
 
+        # #16155: the old empty reply may not erase a hit the caller already
+        # selected. Marked ONLY for the case where that branch would have fired
+        # with selected rows: a zero count cannot prove absence, and neither
+        # zero may erase the selection. The independent unindexed-repository
+        # branch and every other input keep their existing reply.
+        rescued_record_only_hit = False
         if total_points == 0 and not repo_prior:
             # ⛔ #12378 / #8447: "an empty layer and an unread one are the same
             # bytes" — so before this read claims the graph has NO prior
@@ -51489,18 +51497,20 @@ class TortoiseSDK:
                 "MATCH (n:Object) RETURN count(n)").result_set
             total_objects = int(object_rows[0][0]) if object_rows else 0
             if total_objects == 0:
-                return _with_truncation({
-                    "has_prior": False,
-                    "no_prior_knowledge": True,
-                    "repo_not_indexed": False,
-                    "data_points": [],
-                    "insight": "The graph has no prior knowledge yet — nothing to pull. "
-                                "Run tortoise_manage_sources(action=\"enable\", "
-                                "source=\"github_issues\") to seed it — that call "
-                                "indexes EVERY connected repo, not one.",
-                    "more_in_graph": None,
-                    "repo_stats": None,
-                })
+                if not semantic_hits:
+                    return _with_truncation({
+                        "has_prior": False,
+                        "no_prior_knowledge": True,
+                        "repo_not_indexed": False,
+                        "data_points": [],
+                        "insight": "The graph has no prior knowledge yet — nothing to pull. "
+                                    "Run tortoise_manage_sources(action=\"enable\", "
+                                    "source=\"github_issues\") to seed it — that call "
+                                    "indexes EVERY connected repo, not one.",
+                        "more_in_graph": None,
+                        "repo_stats": None,
+                    })
+                rescued_record_only_hit = True
 
         # #7983: the semantic pool opted out above; the hits that SURVIVE the
         # gate are what the caller receives, so record those (this is the read).
@@ -51523,7 +51533,7 @@ class TortoiseSDK:
                             "in the graph"),
             })
 
-        if repo_key and not repo_prior:
+        if repo_key and not repo_prior and not rescued_record_only_hit:
             return _with_truncation({
                 "has_prior": True,
                 "no_prior_knowledge": False,
@@ -51601,7 +51611,7 @@ class TortoiseSDK:
                 f"{'' if _exact else 'at least '}{relevant_hits} graph hit(s) "
                 "relate to this issue — check the graph before filing."),
             "more_in_graph": ((top.get("content") or "")[:80] if top else None),
-            "repo_stats": repo_stats,
+            "repo_stats": None if rescued_record_only_hit else repo_stats,
         })
 
     #: The Object kind the GitHub indexer mints for an issue
