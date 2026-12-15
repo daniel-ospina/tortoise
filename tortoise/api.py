@@ -145,7 +145,9 @@ def _journal_event_value_state(log, event_id: str) -> dict | None:
         elif rtype == "EntityMutated":
             if rec.get("id") != event_id:
                 continue
-            if not label_names_an_event(rec.get("label")):
+            # The replay fold applies a state op only to a canonical label:
+            # anything else is a fold-miss warning, not a node write.
+            if rec.get("label") != "Event":
                 continue
             op = rec.get("op")
             if op == "delete":
