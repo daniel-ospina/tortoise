@@ -2166,6 +2166,155 @@ def test_slice1_over_cap_doors_commit_to_record_and_skip_falkordb(
             assert "warnings" not in pt and "relation_declaration" not in pt, pt
 
 
+def test_slice1_over_cap_record_only_writes_still_enforce_cross_write_guards(
+        journal_sdk):
+    """#16385 review findings 1 & 2: over-cap record-only writes are still seen
+    by the cross-write invariants (#12067 closed mechanism set; #390 ownedBy
+    cycle guard) even though FalkorDB holds none of them.
+    """
+    sdk, _events_path = journal_sdk
+    armed = _limits(max_graph_storage_mb=77)
+
+    def _arm():
+        enforce_allowances(armed, resource="points", meters=OVER_CAP,
+                           truth_carried=True)
+
+    _arm()
+    p1 = sdk._create_point("statement", "Guard claim A")["id"]
+    _arm()
+    p2 = sdk._create_point("statement", "Guard claim B")["id"]
+    _arm()
+    op_id = sdk._create_operator("NAND", p1, [p2])["id"]
+    assert sdk._get_point(op_id) == {}
+
+    # Mechanism conflict against a record-only operator: both execution doors
+    # must refuse a competing mechanism on the same pair.
+    _arm()
+    with pytest.raises(ValueError, match="CLOSED"):
+        sdk._create_operator("IMPL", p1, [p2])
+    assert cache_fold_denial() is None
+    _arm()
+    with pytest.raises(ValueError, match="already carries"):
+        sdk.link_entities("IMPL", p1, p2)
+    assert cache_fold_denial() is None
+
+    # Mechanism conflict against a record-only bare edge: the operator door and
+    # the direct-edge door must both see the IMPL direct edge in the record.
+    _arm()
+    p3 = sdk._create_point("statement", "Guard claim C")["id"]
+    _arm()
+    sdk.link_entities("IMPL", p2, p3)
+    _arm()
+    with pytest.raises(ValueError, match="CLOSED"):
+        sdk._create_operator("NAND", p2, [p3])
+    assert cache_fold_denial() is None
+
+    # ownedBy cycle: the first edge is record-only, and the reverse must be
+    # refused as a cycle against the truth store.
+    _arm()
+    owner_a = sdk._create_point("statement", "Guard owner A")["id"]
+    _arm()
+    owner_b = sdk._create_point("statement", "Guard owner B")["id"]
+    _arm()
+    assert sdk.link_entities("ownedBy", owner_b, owner_a)["created"] is True
+    assert cache_fold_denial() is None
+    _arm()
+    with pytest.raises(ValueError, match="Circular ownership"):
+        sdk.link_entities("ownedBy", owner_a, owner_b)
+    assert cache_fold_denial() is None
+
+
+def test_slice1_record_guards_read_the_postgres_record_path(monkeypatch):
+    """#16385 review findings 1 & 2, Postgres arm: the record-side mechanism
+    population and ownedBy edges are read from ``public.relation`` when a
+    record tenant + DSN are armed (the journal arm is pinned separately above).
+    """
+    from tortoise import record_projection, record_serve, record_writer
+    from tortoise.sdk import TortoiseSDK
+
+    class _FakeCursor:
+        def __init__(self, conn):
+            self._conn = conn
+            self._rows = []
+
+        def execute(self, sql, params=None):
+            self._conn.queries.append(sql)
+            if "SELECT rel_type, src_label" in sql:
+                self._rows = list(self._conn.mechanism_rows)
+            elif "SELECT src_key, tgt_key, idx" in sql:
+                self._rows = list(self._conn.operator_rows)
+            elif "SELECT rel_type, src_key, tgt_key" in sql:
+                self._rows = list(self._conn.edge_rows)
+            else:
+                self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _FakeConn:
+        def __init__(self):
+            self.queries = []
+            self.mechanism_rows = []
+            self.operator_rows = []
+            self.edge_rows = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def cursor(self):
+            return _FakeCursor(self)
+
+    conn = _FakeConn()
+    op_id, p1, p2, p3, owner_a, owner_b = "op1", "p1", "p2", "p3", "a", "b"
+    conn.mechanism_rows = [
+        ("NAND", "Point", op_id, "Point", p1, 0),
+        ("NAND", "Point", op_id, "Point", p2, 1),
+        ("IMPL", "Point", p2, "Point", p3, 0),
+    ]
+    conn.operator_rows = [
+        (op_id, p1, 0),
+        (op_id, p2, 1),
+    ]
+    conn.edge_rows = [("ownedBy", owner_b, owner_a)]
+
+    props = {
+        op_id: {"id": op_id, "is_operator": True, "op_type": "NAND",
+                "direction": "unidirectional", "status": "live"},
+        p1: {"id": p1, "status": "live"},
+        p2: {"id": p2, "status": "live"},
+        p3: {"id": p3, "status": "live"},
+        owner_a: {"id": owner_a, "status": "live"},
+        owner_b: {"id": owner_b, "status": "live"},
+    }
+    monkeypatch.setattr(record_writer, "record_dsn", lambda: "postgresql://fake")
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: conn)
+    monkeypatch.setattr(record_projection, "scope_connection",
+                        lambda _c, _org: _c.cursor())
+    monkeypatch.setattr(
+        record_serve, "read_node",
+        lambda _conn, *, label, key, **_kw: (
+            dict(props[key]) if label == "Point" and key in props else None),
+    )
+
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    sdk._record_tenant = ("org", "graph")
+    sdk._event_log_path = None
+
+    operators, bare = sdk._record_mechanism_population({p1, p2, p3})
+    assert operators[op_id][0] == "NAND"
+    assert frozenset((p1, p2)) in operators[op_id][1]
+    assert (p2, p3, "IMPL") in bare
+    assert op_id not in {src for src, _t, _rel in bare}
+
+    assert sdk._owned_by_cycle_in_record(
+        [{"value": owner_a}], [{"value": owner_b}]) is True
+    assert sdk._owned_by_cycle_in_record(
+        [{"value": owner_b}], [{"value": owner_a}]) is False
+
+
 def test_slice1_journal_less_doors_fail_closed_with_quota_exceeded(tmp_path):
     """#16385 Slice 1 protective case: on a journal-less deployment, every Slice 1
     writer fails closed with QuotaExceededError under an over-cap CacheFoldDenial

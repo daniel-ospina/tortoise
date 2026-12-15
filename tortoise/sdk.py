@@ -15441,7 +15441,7 @@ def _mechanism_population(alias: str) -> str:
     return _terminal_excluded(alias)
 
 
-def _mechanism_conflicts_for_pairs(proj, pairs):
+def _mechanism_conflicts_for_pairs(proj, pairs, record_population=None):
     """``{frozenset_of_node_ids: mechanism}`` → ``{pair: [(kind, other, shared,
     op_id)]}``. Keys are ENDPOINT IDS (plain strings), the same values the graph
     stores — never a bundle-local name or a mechanism token.
@@ -15491,12 +15491,8 @@ def _mechanism_conflicts_for_pairs(proj, pairs):
         ids |= set(_pair)
     if not ids:
         return {}
-    population = _live_operator_mechanism_pairs(proj, ids)
-    operators = [
-        (oid, otype, priced) for oid, (otype, priced) in population.items()
-        if otype is not None and otype in CORE_PREDICATES
-    ]
-    bare: list[tuple[str, str, str]] = []
+    population = dict(_live_operator_mechanism_pairs(proj, ids))
+    bare_set: set[tuple[str, str, str]] = set()
     if len(ids) >= 2:
         for _q in epistemic_label_queries(
             "MATCH (a:{label})-[r:IMPL|NAND]->(b) "
@@ -15507,7 +15503,34 @@ def _mechanism_conflicts_for_pairs(proj, pairs):
         ):
             for _a, _b, _t in proj.g.query(
                     _q, params={"ids": sorted(ids)}).result_set:
-                bare.append((_a, _b, _t))
+                bare_set.add((_a, _b, _t))
+    # #16385: the truth store is authoritative and may hold writes the derived
+    # cache fold DECLINED (over cap), so the closed-set invariant must read it
+    # too — otherwise a record-only operator/bare edge is invisible to the next
+    # write door and replay materialises a pair with two mechanisms (#12067).
+    if record_population is not None:
+        try:
+            _rec_ops, _rec_bare = record_population(ids)
+        except Exception:  # noqa: BLE001, RUF100
+            _rec_ops, _rec_bare = {}, []
+        if isinstance(_rec_ops, dict):
+            for _oid, _entry in _rec_ops.items():
+                try:
+                    _otype, _priced = _entry
+                except Exception:  # noqa: BLE001, RUF100
+                    continue
+                population[_oid] = (_otype, _priced)
+        for _item in (_rec_bare or ()):
+            try:
+                _a, _b, _t = _item
+            except Exception:  # noqa: BLE001, RUF100
+                continue
+            bare_set.add((_a, _b, _t))
+    operators = [
+        (oid, otype, priced) for oid, (otype, priced) in population.items()
+        if otype is not None and otype in CORE_PREDICATES
+    ]
+    bare = list(bare_set)
     out: dict[frozenset, list[tuple[str, str, list[str], str | None]]] = {}
     for pair, mechanism in pairs.items():
         for oid, otype, priced in operators:
@@ -15580,7 +15603,7 @@ def _priced_pairs(op_type: str, inputs, direction: str | None):
     return TortoiseEP._factor_pairs(op_type, ids, bool(_fwd and _bwd))
 
 
-def _mechanism_pair_conflicts(proj, pairs, mechanism):
+def _mechanism_pair_conflicts(proj, pairs, mechanism, record_population=None):
     """Every existing mechanism a NEW ``mechanism`` write over ``pairs`` would
     DOUBLE-COUNT — ``[(kind, other, shared_ids, operator_id)]`` (#12067).
 
@@ -15590,12 +15613,17 @@ def _mechanism_pair_conflicts(proj, pairs, mechanism):
     against each other (#12067 review round 6, P1). The judgement itself lives in
     :func:`_mechanism_conflicts_for_pairs` so a batch and a single pair can never
     disagree about what conflicts.
+
+    ``record_population`` (optional) supplies the truth-store population for
+    pairs whose writes the derived cache fold declined (#16385), in the shapes
+    ``(operators, bare_edges)`` — see ``TortoiseSDK._record_mechanism_population``.
     """
     wanted = {frozenset(p) for p in pairs}
     if not wanted:
         return []
     found = _mechanism_conflicts_for_pairs(
-        proj, {pair: mechanism for pair in wanted})
+        proj, {pair: mechanism for pair in wanted},
+        record_population=record_population)
     out: list[tuple[str, str, list[str], str | None]] = []
     for pair in wanted:
         out.extend(found.get(pair, []))
@@ -18243,8 +18271,7 @@ class TortoiseSDK:
                                 ]
                                 for _uk in _upd_keys:
                                     lbl, cur = replayed[_uk]
-                                    cur = dict(cur)
-                                    cur.update(ev["state"])
+                                    cur = {**cur, **ev["state"]}
                                     replayed[_uk] = (lbl, cur)
         except Exception:  # noqa: BLE001, RUF100
             return found
@@ -18488,6 +18515,426 @@ class TortoiseSDK:
                 return [[mid]]
         return []
 
+    def _record_live_edges(
+        self, edge_types: tuple[str, ...],
+    ) -> list[tuple[str, str, str]]:
+        """Live edges of *edge_types* from the truth store (#16385).
+
+        Consults Postgres (``public.relation``) when ``TORTOISE_RECORD_DSN`` and
+        ``self._record_tenant`` are armed, else replays the configured JSONL
+        journal. Returns ``[(src, tgt, rel_type)]``. Never raises into a write
+        path — an unreadable record store answers ``[]``.
+        """
+        wanted = tuple(dict.fromkeys(t for t in edge_types if isinstance(t, str)))
+        if not wanted:
+            return []
+        tenant = getattr(self, "_record_tenant", None)
+        if (isinstance(tenant, tuple) and len(tenant) == 2
+                and tenant[0] and tenant[1]):
+            try:
+                from . import record_serve, record_writer
+                from .record_projection import scope_connection
+
+                if record_writer.record_dsn() is not None:
+                    org_id, graph_id = tenant
+                    with record_serve.open_record() as conn:
+                        cur = scope_connection(conn, org_id)
+                        placeholders = ",".join(["%s"] * len(wanted))
+                        cur.execute(
+                            "SELECT rel_type, src_key, tgt_key "
+                            "FROM public.relation "
+                            "WHERE org_id = %s AND graph_id = %s "
+                            f"AND rel_type IN ({placeholders})",
+                            (org_id, graph_id, *wanted),
+                        )
+                        out: list[tuple[str, str, str]] = []
+                        for _row in cur.fetchall():
+                            if not _row or len(_row) < 3:
+                                continue
+                            _rel, _src, _tgt = _row[0], _row[1], _row[2]
+                            if (isinstance(_rel, str) and isinstance(_src, str)
+                                    and isinstance(_tgt, str)):
+                                out.append((_src, _tgt, _rel))
+                        return out
+            except Exception:  # noqa: BLE001, RUF100
+                pass
+        log_path = getattr(self, "_event_log_path", None)
+        if not log_path:
+            return []
+        import json as _json
+        from pathlib import Path as _Path
+
+        path = _Path(log_path)
+        if not path.exists():
+            return []
+        wanted_set = set(wanted)
+        edges: set[tuple[str, str, str]] = set()
+        try:
+            with path.open("r", encoding="utf-8") as fh:
+                for raw in fh:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        ev = _json.loads(raw)
+                    except Exception:  # noqa: BLE001, RUF100
+                        continue
+                    if not isinstance(ev, dict):
+                        continue
+                    etype = ev.get("type")
+                    if etype == "DirectEdgeCreated":
+                        _et = ev.get("edge_type")
+                        _src, _tgt = ev.get("src"), ev.get("tgt")
+                        if (_et in wanted_set and isinstance(_src, str)
+                                and isinstance(_tgt, str)):
+                            edges.add((_src, _tgt, _et))
+                    elif etype == "DirectEdgeRepoint":
+                        _et = ev.get("edge_type")
+                        if _et not in wanted_set:
+                            continue
+                        _old = (ev.get("old_src"), ev.get("old_tgt"), _et)
+                        _new = (ev.get("src"), ev.get("tgt"), _et)
+                        if ev.get("delete_only"):
+                            edges.discard(_new)
+                            edges.discard(_old)
+                        else:
+                            edges.discard(_old)
+                            if isinstance(_new[0], str) and isinstance(_new[1], str):
+                                edges.add(_new)
+                    elif (etype == "EntityMutated"
+                            and ev.get("op") == "delete"
+                            and ev.get("cache_tier") != "record_only"):
+                        _nid = ev.get("id")
+                        if isinstance(_nid, str):
+                            edges = {
+                                e for e in edges
+                                if e[0] != _nid and e[1] != _nid
+                            }
+        except Exception:  # noqa: BLE001, RUF100
+            return []
+        return list(edges)
+
+    def _record_mechanism_population(self, ids):
+        """Record-side mechanism population for *ids* (#16385).
+
+        Returns ``(operators, bare_edges)`` in the shapes
+        ``_live_operator_mechanism_pairs`` and the bare-edge census use:
+        ``{operator_id: (op_type, priced_pairs)}`` for NON-TERMINAL operators
+        whose inputs touch *ids*, and ``[(src, tgt, rel_type)]`` for
+        operator-less ``IMPL``/``NAND`` edges between *ids*. Never raises into
+        a write path — an unreadable record store answers ``({}, [])``.
+        """
+        id_set = {str(i) for i in ids if isinstance(i, str) and i}
+        if not id_set:
+            return {}, []
+        tenant = getattr(self, "_record_tenant", None)
+        if (isinstance(tenant, tuple) and len(tenant) == 2
+                and tenant[0] and tenant[1]):
+            try:
+                from . import record_serve, record_writer
+                from .record_projection import scope_connection
+
+                if record_writer.record_dsn() is not None:
+                    org_id, graph_id = tenant
+                    with record_serve.open_record() as conn:
+                        cur = scope_connection(conn, org_id)
+                        _ids = sorted(id_set)
+                        _ph = ",".join(["%s"] * len(_ids))
+                        cur.execute(
+                            "SELECT rel_type, src_label, src_key, tgt_label, "
+                            "tgt_key, idx FROM public.relation "
+                            "WHERE org_id = %s AND graph_id = %s "
+                            "AND rel_type IN ('IMPL','NAND','hasPart') "
+                            f"AND (src_key IN ({_ph}) OR tgt_key IN ({_ph}))",
+                            (org_id, graph_id, *_ids, *_ids),
+                        )
+                        rows = [r for r in cur.fetchall() if r and len(r) >= 6]
+
+                        _node_cache: dict[str, dict | None] = {}
+
+                        def _point_props(key: str, label: str):
+                            if label != "Point":
+                                return None
+                            if key not in _node_cache:
+                                try:
+                                    _node_cache[key] = record_serve.read_node(
+                                        conn, org_id=org_id, graph_id=graph_id,
+                                        label="Point", key=key)
+                                except Exception:  # noqa: BLE001, RUF100
+                                    _node_cache[key] = None
+                            return _node_cache[key]
+
+                        _operator_props: dict[str, dict] = {}
+                        for _rel_type, src_label, src_key, _tgt_label, _tgt_key, _idx in rows:
+                            if not isinstance(src_key, str):
+                                continue
+                            props = _point_props(src_key, src_label)
+                            if isinstance(props, dict) and (
+                                    props.get("is_operator") is True
+                                    or props.get("op_type") is not None):
+                                _operator_props[src_key] = props
+                        _active_ops: dict[str, dict] = {}
+                        for _oid, _props in _operator_props.items():
+                            if is_terminal_status(
+                                    _props.get("status"),
+                                    bool(_props.get("outdated")),
+                                    is_closed=_props.get("isClosed"),
+                                    stage_slot=_props.get("pipelineSlot")):
+                                continue
+                            _active_ops[_oid] = _props
+                        _op_slots: dict[str, dict[str, int | None]] = {
+                            _oid: {} for _oid in _active_ops
+                        }
+                        if _active_ops:
+                            _oph = ",".join(["%s"] * len(_active_ops))
+                            cur.execute(
+                                "SELECT src_key, tgt_key, idx "
+                                "FROM public.relation "
+                                "WHERE org_id = %s AND graph_id = %s "
+                                "AND src_label = 'Point' "
+                                f"AND src_key IN ({_oph}) "
+                                "AND rel_type IN ('IMPL','NAND','hasPart')",
+                                (org_id, graph_id, *sorted(_active_ops)),
+                            )
+                            for _row in cur.fetchall():
+                                if not _row or len(_row) < 3:
+                                    continue
+                                _oid, _qid, _idx = _row[0], _row[1], _row[2]
+                                if _oid not in _op_slots or not isinstance(_qid, str):
+                                    continue
+                                slots = _op_slots[_oid]
+                                if _qid not in slots:
+                                    slots[_qid] = _idx
+                                elif slots[_qid] is None:
+                                    continue
+                                elif _idx is None or _idx < slots[_qid]:
+                                    slots[_qid] = _idx
+                        priced_out: dict[
+                            str, tuple[str | None, set[frozenset]]
+                        ] = {}
+                        for _oid, _props in _active_ops.items():
+                            slots = _op_slots.get(_oid) or {}
+                            if not slots or not (set(slots) & id_set):
+                                continue
+                            _otype = _props.get("op_type")
+                            _odir = _props.get("direction")
+                            if any(v is None for v in slots.values()):
+                                endpoints = sorted(slots)
+                                priced = {frozenset((endpoints[a], endpoints[b]))
+                                          for a in range(len(endpoints))
+                                          for b in range(a + 1, len(endpoints))}
+                            else:
+                                ordered = [k for k, _ in sorted(
+                                    slots.items(),
+                                    key=lambda kv: (kv[1], kv[0]))]
+                                priced = {frozenset(p) for p in _priced_pairs(
+                                    _otype or "", ordered, _odir)}
+                            priced_out[_oid] = (_otype, priced)
+                        bare: list[tuple[str, str, str]] = []
+                        for rel_type, src_label, src_key, _tgt_label, tgt_key, _idx in rows:
+                            if (rel_type not in ("IMPL", "NAND")
+                                    or src_key not in id_set
+                                    or tgt_key not in id_set):
+                                continue
+                            props = _point_props(src_key, src_label)
+                            if isinstance(props, dict) and (
+                                    props.get("is_operator") is True
+                                    or props.get("op_type") is not None):
+                                continue
+                            if isinstance(src_key, str) and isinstance(tgt_key, str):
+                                bare.append((src_key, tgt_key, rel_type))
+                        return priced_out, bare
+            except Exception:  # noqa: BLE001, RUF100
+                pass
+        log_path = getattr(self, "_event_log_path", None)
+        if not log_path:
+            return {}, []
+        import json as _json
+        from pathlib import Path as _Path
+
+        path = _Path(log_path)
+        if not path.exists():
+            return {}, []
+        ops_state: dict[str, dict] = {}
+        operator_ids: set[str] = set()
+        bare_set: set[tuple[str, str, str]] = set()
+        try:
+            with path.open("r", encoding="utf-8") as fh:
+                for raw in fh:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        ev = _json.loads(raw)
+                    except Exception:  # noqa: BLE001, RUF100
+                        continue
+                    if not isinstance(ev, dict):
+                        continue
+                    etype = ev.get("type")
+                    if etype in ("PointAdded", "OperatorAdded",
+                                 "PointPromoted", "OperatorPromoted"):
+                        pt = ev.get("point")
+                        if not isinstance(pt, dict):
+                            continue
+                        pid = pt.get("id") or ev.get("id")
+                        if not isinstance(pid, str) or not pid:
+                            continue
+                        st = ops_state.setdefault(pid, {})
+                        st["status"] = pt.get("status")
+                        st["outdated"] = pt.get("outdated")
+                        st["isClosed"] = pt.get("isClosed")
+                        st["pipelineSlot"] = pt.get("pipelineSlot")
+                        st["direction"] = pt.get("direction")
+                        if pt.get("op_type") is not None:
+                            st["op_type"] = pt.get("op_type")
+                        st["is_operator"] = pt.get("is_operator")
+                        descriptor = pt.get("operator")
+                        if (etype == "OperatorPromoted" and "operator" not in pt
+                                and pt.get("is_operator") and pt.get("op_type")):
+                            descriptor = {
+                                "op_type": pt.get("op_type"),
+                                "inputs": pt.get("inputs") or [],
+                            }
+                        if isinstance(descriptor, dict):
+                            _inputs = descriptor.get("inputs")
+                            if isinstance(_inputs, (list, tuple)):
+                                st["inputs"] = list(_inputs)
+                            if st.get("op_type") is None:
+                                st["op_type"] = descriptor.get("op_type")
+                        if (st.get("is_operator") is True
+                                or st.get("op_type") is not None
+                                or isinstance(descriptor, dict)):
+                            operator_ids.add(pid)
+                        else:
+                            ops_state.pop(pid, None)
+                    elif etype in ("PointRevised", "OperatorAnnotated"):
+                        pid = ev.get("id")
+                        if isinstance(pid, str) and pid in ops_state:
+                            _st = ops_state[pid]
+                            for _k in ("status", "outdated", "isClosed",
+                                       "pipelineSlot", "direction"):
+                                if _k in ev:
+                                    _st[_k] = ev[_k]
+                    elif etype == "PointRetracted":
+                        pid = ev.get("id")
+                        if isinstance(pid, str) and pid in ops_state:
+                            ops_state[pid]["status"] = "retracted"
+                    elif etype == "PointSuperseded":
+                        pid = ev.get("id")
+                        if isinstance(pid, str) and pid in ops_state:
+                            ops_state[pid]["status"] = "superseded"
+                            ops_state[pid]["outdated"] = True
+                    elif etype == "PointInvalidated":
+                        pid = ev.get("id")
+                        if isinstance(pid, str) and pid in ops_state:
+                            ops_state[pid]["outdated"] = True
+                    elif etype == "PointsMerged":
+                        for mid in ev.get("merge_ids") or ():
+                            ops_state.pop(mid, None)
+                    elif etype == "DirectEdgeCreated":
+                        _et = ev.get("edge_type")
+                        _src, _tgt = ev.get("src"), ev.get("tgt")
+                        if (_et in ("IMPL", "NAND") and isinstance(_src, str)
+                                and isinstance(_tgt, str)):
+                            bare_set.add((_src, _tgt, _et))
+                    elif etype == "DirectEdgeRepoint":
+                        _et = ev.get("edge_type")
+                        if _et not in ("IMPL", "NAND"):
+                            continue
+                        _old = (ev.get("old_src"), ev.get("old_tgt"), _et)
+                        _new = (ev.get("src"), ev.get("tgt"), _et)
+                        if ev.get("delete_only"):
+                            bare_set.discard(_new)
+                            bare_set.discard(_old)
+                        else:
+                            bare_set.discard(_old)
+                            if isinstance(_new[0], str) and isinstance(_new[1], str):
+                                bare_set.add(_new)
+                    elif etype == "EntityMutated":
+                        nid = ev.get("id")
+                        if not isinstance(nid, str):
+                            continue
+                        if ev.get("op") == "delete":
+                            if ev.get("cache_tier") != "record_only":
+                                ops_state.pop(nid, None)
+                                bare_set = {
+                                    e for e in bare_set
+                                    if e[0] != nid and e[1] != nid
+                                }
+                        elif isinstance(ev.get("state"), dict) and nid in ops_state:
+                            for _k in ("status", "outdated", "isClosed",
+                                       "pipelineSlot"):
+                                if _k in ev["state"]:
+                                    ops_state[nid][_k] = ev["state"][_k]
+        except Exception:  # noqa: BLE001, RUF100
+            return {}, []
+        priced_out = {}
+        for _oid, _st in ops_state.items():
+            if is_terminal_status(
+                    _st.get("status"), bool(_st.get("outdated")),
+                    is_closed=_st.get("isClosed"),
+                    stage_slot=_st.get("pipelineSlot")):
+                continue
+            _inputs = _st.get("inputs")
+            if not isinstance(_inputs, (list, tuple)):
+                continue
+            slots: dict[str, int | None] = {}
+            for _idx, _inp in enumerate(_inputs):
+                if not isinstance(_inp, str):
+                    continue
+                if _inp not in slots:
+                    slots[_inp] = _idx
+                elif slots[_inp] is None:
+                    continue
+                elif _idx < slots[_inp]:
+                    slots[_inp] = _idx
+            if not slots or not (set(slots) & id_set):
+                continue
+            _otype = _st.get("op_type")
+            _odir = _st.get("direction")
+            ordered = [k for k, _ in sorted(slots.items(),
+                                            key=lambda kv: (kv[1], kv[0]))]
+            priced = {frozenset(p) for p in _priced_pairs(
+                _otype or "", ordered, _odir)}
+            priced_out[_oid] = (_otype, priced)
+        bare = [
+            (_a, _b, _t) for (_a, _b, _t) in bare_set
+            if _a in id_set and _b in id_set and _a not in operator_ids
+        ]
+        return priced_out, bare
+
+    def _owned_by_cycle_in_record(self, sources, targets) -> bool:
+        """Record-side ``ownedBy`` cycle probe (#16385)."""
+        edges = self._record_live_edges(("ownedBy",))
+        if not edges:
+            return False
+        adjacency: dict[str, set[str]] = {}
+        for src, tgt, _rel in edges:
+            adjacency.setdefault(src, set()).add(tgt)
+        for _t in targets:
+            _tv = _t.get("value") if isinstance(_t, dict) else None
+            if not isinstance(_tv, str):
+                continue
+            for _s in sources:
+                _sv = _s.get("value") if isinstance(_s, dict) else None
+                if not isinstance(_sv, str) or _tv == _sv:
+                    continue
+                frontier = {_tv}
+                seen = {_tv}
+                for _ in range(10):
+                    nxt: set[str] = set()
+                    for _node in frontier:
+                        for _nbr in adjacency.get(_node, ()):
+                            if _nbr == _sv:
+                                return True
+                            if _nbr not in seen:
+                                seen.add(_nbr)
+                                nxt.add(_nbr)
+                    if not nxt:
+                        break
+                    frontier = nxt
+        return False
+
     def _probe_operator_endpoints(self, proj, inputs: list[str]) -> tuple[set[str], set[str], dict[str, set[str]]]:
         """Read-only endpoint + claimClass lookup across ``EPISTEMIC_LABELS`` (#16385)."""
         existing_ids: set[str] = set()
@@ -18566,7 +19013,7 @@ class TortoiseSDK:
                 )
                 if cycle.result_set and cycle.result_set[0][0]:
                     return True
-        return False
+        return self._owned_by_cycle_in_record(sources, targets)
 
     def _record_structural_edge(self, descriptor: dict) -> None:
         """Journal ONE structural edge as §4.4's flat `DirectEdgeCreated` (#9553).
@@ -33947,7 +34394,8 @@ class TortoiseSDK:
             # set (#12067 review round 6, P1): `IMPL` is a star, so a mechanism
             # on a pair between two TARGETS is not a conflict.
             for _kind, _other, _shared, _oid in _mechanism_pair_conflicts(
-                    proj, _new_priced, op_type):
+                    proj, _new_priced, op_type,
+                    record_population=self._record_mechanism_population):
                 if _kind == "operator":
                     raise ValueError(
                         f"create_operator: the pair {_shared} already carries "
@@ -34539,14 +34987,14 @@ class TortoiseSDK:
                             posterior_alpha=author_prior[0],
                             posterior_beta=author_prior[1], round_to=4)
                         _clear_posteriors = True
-                        rev_props.update({
+                        rev_props = {**rev_props, **{
                             "baseline_source": BASELINE_SOURCE_SET_BY_AUTHOR,
                             "baseline_alpha": author_prior[0],
                             "baseline_beta": author_prior[1],
                             "credibility": _mit_label,
                             "baseline_system_default": True,
-                        })
-                        _reply_overlay.update({
+                        }}
+                        _reply_overlay = {**_reply_overlay, **{
                             "ep_alpha": author_prior[0],
                             "ep_beta": author_prior[1],
                             "baseline_set": True,
@@ -34558,21 +35006,21 @@ class TortoiseSDK:
                             "baseline_system_default": True,
                             "posterior_alpha": None,
                             "posterior_beta": None,
-                        })
+                        }}
                     elif not existing_pt.get("baseline_set"):
                         alpha, beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
                         _baseline_mirror = belief_value(
                             posterior_alpha=alpha,
                             posterior_beta=beta, round_to=4)
                         _clear_posteriors = True
-                        rev_props.update({
+                        rev_props = {**rev_props, **{
                             "baseline_source": BASELINE_SOURCE_SYSTEM_DEFAULT,
                             "baseline_alpha": None,
                             "baseline_beta": None,
                             "credibility": None,
                             "baseline_system_default": True,
-                        })
-                        _reply_overlay.update({
+                        }}
+                        _reply_overlay = {**_reply_overlay, **{
                             "ep_alpha": alpha,
                             "ep_beta": beta,
                             "baseline_set": True,
@@ -34584,7 +35032,7 @@ class TortoiseSDK:
                             "baseline_system_default": True,
                             "posterior_alpha": None,
                             "posterior_beta": None,
-                        })
+                        }}
                     _rc = self._emit_event(
                         "PointRevised", id=mid,
                         new_content=rev_props["content"],
@@ -40501,7 +40949,9 @@ class TortoiseSDK:
                     graph_pairs.setdefault(id_key, mechanism)
                     pair_index.setdefault(id_key, []).append(
                         (i, [name_a, name_b], mechanism))
-        for key, found in _mechanism_conflicts_for_pairs(proj, graph_pairs).items():
+        for key, found in _mechanism_conflicts_for_pairs(
+                proj, graph_pairs,
+                record_population=self._record_mechanism_population).items():
             for i, names, mechanism in pair_index.get(key, []):
                 for _kind, other, _shared, oid in found:
                     # The two arms need different words: an OPERATOR is removed by
@@ -42342,7 +42792,8 @@ class TortoiseSDK:
         # stored as `:IMPL` but it is a DIFFERENT mechanism, so an operator
         # declaring it conflicts with a bare IMPL edge.
         for _kind, _otype, _pair, _oid in _mechanism_pair_conflicts(
-                proj, [(source_id, target_id)], op_type):
+                proj, [(source_id, target_id)], op_type,
+                record_population=self._record_mechanism_population):
             if _kind != "operator":
                 continue
             raise ValueError(
@@ -43126,7 +43577,7 @@ class TortoiseSDK:
             if missing:
                 _rec_opts = self._lookup_nodes_in_record(
                     missing, labels=("Point", "Subject", "Object", "Event"))
-                found.update(_rec_opts.keys())
+                found |= set(_rec_opts.keys())
                 missing = [oid for oid in option_ids if oid not in found]
             if missing:
                 raise ValueError(
