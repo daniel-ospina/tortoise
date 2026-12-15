@@ -3964,6 +3964,11 @@ surfaces:
   # SOURCE_PATTERNS match — and a named-surface match REPLACES the `core`
   # fallback, so a hosted_api.py-only diff would select neither file otherwise.
   - test_15444_list_points_wire_shape.py
+  # #16154: DUAL-REGISTERED with `core` because this suite drives the hosted
+  # REST/MCP issue-insight route through `tortoise/hosted_api.py` (and
+  # `mcp_server.py`), an exact `api` SOURCE_PATTERNS match that replaces the
+  # `core` fallback; an api-only diff would otherwise skip it.
+  - test_16154_empty_issue_lookup.py
   # #15853 (#15761 Slice 3): DUAL-REGISTERED with `core` because it exercises
   # `tortoise/mcp_auth.py::RequestBodySizeMiddleware.MAX_BODY`, which maps to
   # `api` (not `core`).
