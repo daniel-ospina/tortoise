@@ -687,9 +687,6 @@ def export_snapshot_from_record(
         RecordNode,
         _explicit_type_pins,
         _lifecycle_events,
-        _restore_source_history,
-        _source_edit_bindings,
-        _source_recovery_props,
         apply_event_stream_folds,
         node_from_row,
     )
@@ -719,31 +716,16 @@ def export_snapshot_from_record(
         for row in rows:
             r_node = node_from_row(label, row)
             record_nodes.append(r_node)
-            assignments = _explicit_type_pins(row)
-            if label == "Source":
-                assignments |= _source_recovery_props(r_node.props)
-            if assignments:
+            if assignments := _explicit_type_pins(row):
                 # Mirror the projection's disconnected metadata for full native
                 # restores. Scoped and portable serializers omit this state.
                 owner = r_node.key
                 if label == "Event" and r_node.props.get("eventId") is not None:
                     owner = r_node.props["eventId"]
+                if label == "Source" and r_node.props.get("url") is not None:
+                    assignments["sourceUrl"] = r_node.props["url"]
                 pin_key = f"skos:{label}:{owner}"
                 pin_nodes.append(("Meta", pin_key, {"key": pin_key, **assignments}))
-
-    if _optional_table_exists(cur, "source_edit_binding"):
-        edits = _keyset_page_rows(
-            cur, table="source_edit_binding", org_id=org_id, graph_id=graph_id,
-            key_column="edit_key", page_size=page_size,
-        )
-        bindings = _source_edit_bindings(edits)
-        if _optional_table_exists(cur, "journal_event"):
-            _restore_source_history(cur, org_id, graph_id, bindings)
-        for token, bound_id in bindings.items():
-            props = {"key": token}
-            if bound_id is not None:
-                props["owner"] = bound_id
-            pin_nodes.append(("Meta", token, props))
 
     # Apply event-stream lifecycle folds (Object/Subject status) when journal_event exists
     if any(n.label in EVENT_STREAM_FOLDS for n in record_nodes) and _optional_table_exists(

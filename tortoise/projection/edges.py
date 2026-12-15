@@ -24,7 +24,7 @@ from tortoise.projection.entities import (
     is_non_operator_payload,
 )
 from tortoise.source_identity import (
-    SourceKey,
+    normalize_source_url,
     resolve_source,
     resolve_source_key,
 )
@@ -496,15 +496,17 @@ def _resolve_source_kind_concept_id(g: Any, raw_kind: str | None) -> str | None:
 def _mint_source_stub(
     g, url: str, source_kind: str | None = None, now: str | None = None,
 ) -> str | None:
-    """Compatibility door for callers that need only the stored URL."""
-    source = _mint_source_identity(g, url, source_kind, now)
-    return source.url if source else None
+    """MERGE the Source stub _link_source creates — single create path for live
+    + replay (mirror _link_source's ON CREATE exactly: title=url, empty
+    contentHash, ingestedAt now; session: refs carry is_episodic=true so the
+    #1486 one-time episodic backfill does not re-match a replay-minted Source).
 
-
-def _mint_source_identity(
-    g, url: str, source_kind: str | None = None, now: str | None = None,
-) -> SourceKey | None:
-    """Return the exact identity merged for use through the final edge write.
+    Returns the resolved ``url`` key of the node the stub/registration
+    addresses (S0b, #5012): a URL variant resolves to the node its canonical
+    identity already names — via the SHARED ``resolve_source_key`` — so no
+    write path can mint a second ``:Source``.  Callers MUST use the returned
+    key for their subsequent MATCH/MERGE (the raw spelling may not be the
+    node's stored ``url``).
 
     ``source_kind`` defaults to the ref-appropriate value. Ontology §4.6 +
     #909 §4.3 #6 register **agentSession** as the source-kind VALUE for session
@@ -536,7 +538,7 @@ def _mint_source_identity(
     # id is the DETERMINISTIC `src_<sha256(canonical_url)[:16]>`, so a mint here
     # and the same mint on replay derive ONE key (#3590 D9 — a fold must never
     # mint a random ULID).
-    resolved, canonical, pinned_kind, pinned_genre = _resolve_source_stub(g, url)
+    resolved, pinned_kind, pinned_genre = _resolve_source_stub(g, url)
     key, sid = resolved.url, resolved.id
     # #7369: `sid` is the Source MERGE key (`MERGE (s:Source {id:$id})`); `key`
     # is the `url` property written beside it.
@@ -544,6 +546,7 @@ def _mint_source_identity(
     if not _writable_id(key) or not _writable_id(sid):
         _log_identity_skip("Source stub", key or sid, "id/url (MERGE key)")
         return None
+    canonical = normalize_source_url(key)
     # `raw_url` is the ALIAS to record: the caller's spelling, or the node's own
     # url when the caller named it by its identity (never the id — an identity
     # is not a spelling; see `source_identity.SourceKey.alias`).
@@ -591,7 +594,7 @@ def _mint_source_identity(
             f"MERGE (s)-[:{rel}]->(c)",
             params={"id": sid, "cid": cid},
         )(g)
-    return resolved
+    return key
 
 
 def resolve_structural_target(g, label: str, key: str, rel: str, *,
@@ -829,12 +832,13 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
                     "skipped (never minted, never mis-pointed)", key)
                 return None
             return {"internal": rows[0][0], "logical": rows[0][1]}
-        source = _mint_source_identity(g, key) if mint else resolve_source(g, key)
-        if not source:
-            return None
+        # S0b (#5012): the stub helper returns the CANONICAL key — the raw
+        # spelling may not be the node's stored ``url``, and the MATCH below
+        # must address the node the stub actually merged onto.
+        key = _mint_source_stub(g, key) if mint else resolve_source_key(g, key)
         rows = g.query(
-            "MATCH (s:Source {id:$sid}) RETURN ID(s), s.id LIMIT 1",
-            params={"sid": source.id}).result_set
+            "MATCH (s:Source {url:$url}) RETURN ID(s), s.id LIMIT 1",
+            params={"url": key}).result_set
         if not rows:
             return None
         return {"internal": rows[0][0], "logical": rows[0][1]}
@@ -1171,10 +1175,10 @@ def resolve_source_versions(g, source_ref) -> dict[str, str]:
     for ref in refs:
         if not ref:
             continue
-        source, _, _, _ = _resolve_source_stub(g, ref)
+        key = resolve_source_key(g, ref)
         rows = g.query(
-            "MATCH (s:Source {id:$sid}) RETURN s.contentHash",
-            params={"sid": source.id}).result_set
+            "MATCH (s:Source {url:$url}) RETURN s.contentHash",
+            params={"url": key}).result_set
         if not rows:
             continue
         h = rows[0][0]
@@ -3320,10 +3324,7 @@ class _EdgeHandlers:
             # (_mint_source_stub — mirror query text, incl. the session: is_episodic
             # clause) so live wiring and rebuild replay mint byte-identical stubs
             # (one create path).
-            resolved = _mint_source_identity(self.g, raw_ref, source_kind)
-            if not resolved:
-                continue
-            ref = resolved.url
+            ref = _mint_source_stub(self.g, raw_ref, source_kind)
             # The carrier is keyed by the RAW ref (the Point's journal-stable
             # `extractedFrom` spelling), so the raw lookup is the one that must
             # hit on BOTH lanes; the resolved-key lookup covers a caller that
@@ -3346,14 +3347,13 @@ class _EdgeHandlers:
             # key); Point/other labels keep the id key.
             key_clause = "{url:$pid}" if label == "Source" else "{id:$pid}"
             self.g.query(
-                f"MATCH (n:{label} {key_clause}), (s:Source {{id:$sid}}) "
+                f"MATCH (n:{label} {key_clause}), (s:Source {{url:$url}}) "
                 "MERGE (n)-[r:extractedFrom]->(s) "
                 + _anchor_on_create("$v"),
-                params={"pid": point_id, "sid": resolved.id, "v": v},
+                params={"pid": point_id, "url": ref, "v": v},
             )
 
-    def link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str,
-                              source_kind: str = "document", *, document_id: str | None = None) -> None:
+    def link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str, source_kind: str = "document") -> None:
         """Create Source → Entity references edge (Ontology v3.1 §3.4).
 
         Auto-creates the Source node if it doesn't exist (MERGE + ON CREATE SET)
@@ -3468,8 +3468,10 @@ class _EdgeHandlers:
                 f"deprecated alias for 'Source')."
             )
         # MERGE Source with auto-create (mirrors _link_source) — #205
-        # Keep the resolved ID through both the self-loop check and the edge write.
-        _src, canonical, pinned_kind, pinned_genre = _resolve_source_stub(self.g, source_url)
+        # #15702 slice 2: keyed on the IMMUTABLE canonical id; `key` (the mutable
+        # `url` lookup property) is what the edge's MATCHes and the self-loop
+        # guard below still compare.
+        _src, pinned_kind, pinned_genre = _resolve_source_stub(self.g, source_url)
         key, sid = _src.url, _src.id
         # #7369: `sid` is the Source MERGE key, and `source_url` is a
         # first-class JOURNALED field of `DocumentCreated` (sdk.py), forwarded
@@ -3480,6 +3482,7 @@ class _EdgeHandlers:
         if not _writable_id(key) or not _writable_id(sid):
             _log_identity_skip("Source link", key or sid, "id/url (MERGE key)")
             return
+        canonical = normalize_source_url(key)
         _sk_cid = pinned_kind
         if not _sk_cid and isinstance(source_kind, str) and source_kind.strip():
             _resolver = getattr(self, "_resolve_live_kind_concept_id", None)
@@ -3518,7 +3521,7 @@ class _EdgeHandlers:
         # replayed `DocumentCreated` carries the same url spelling.
         entity_ident = None
         if entity_label == "Source":
-            entity_ident = document_id or resolve_source(self.g, entity_id).id
+            entity_ident = resolve_source(self.g, entity_id).id
             entity_id = entity_ident
         key_clause = "{id:$eid}"
         # #5151: the self-loop guard, at the CHOKE POINT (read this method's
@@ -3546,15 +3549,15 @@ class _EdgeHandlers:
             return
         if _is_derivation:
             self.g.query(
-                f"MATCH (s:Source {{id:$sid}}), (e:{entity_label} {key_clause}) "
+                f"MATCH (s:Source {{url:$url}}), (e:{entity_label} {key_clause}) "
                 f"MERGE (s)-[r:references]->(e) " + _DERIVATION_ANCHOR_SET,
-                params={"sid": sid, "eid": entity_id},
+                params={"url": key, "eid": entity_id},
             )
         else:
             self.g.query(
-                f"MATCH (s:Source {{id:$sid}}), (e:{entity_label} {key_clause}) "
+                f"MATCH (s:Source {{url:$url}}), (e:{entity_label} {key_clause}) "
                 f"MERGE (s)-[:references]->(e)",
-                params={"sid": sid, "eid": entity_id},
+                params={"url": key, "eid": entity_id},
             )
 
     def link_source_to_event(self, source_key: str, event_id: str) -> None:

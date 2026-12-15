@@ -268,6 +268,7 @@ from tortoise.sdk import (
     _capture_turn_id,  # #3551: the ONE offset-aware turn-id derivation
     _capture_turn_role_text,  # #4675: the inverse of the stored turn format
     _capture_turn_window,  # #1532 D1: shared stored-window truncation
+    _drop_vector_props,  # #15444: the wire shape of a served Point row (no stored vector)
     _emit_capture_observation,  # #2335 WI-1d: observation leg (hosted lane tag)
     _journal_write_failure_warning,  # #4240 F1: the shared "a journal append failed" receipt warning
     _refuse_inconsistent_goal_ending,  # #13065: the status/goalState AGREEMENT refusal, ONE home
@@ -16966,7 +16967,11 @@ async def list_points(
     candidates = len(rows)
     results = []
     for r in rows[:limit]:
-        d = r[0]
+        # #15444: `properties(n)` is the STORAGE shape, not the wire shape —
+        # a :Point row carries its stored vector whenever the embedder was
+        # armed. Project through the same rule as the search door (#15429)
+        # so an embedding (and its bookkeeping) never leaves this list route.
+        d = _drop_vector_props(r[0])
         if "pointKind" in d:
             d["kind"] = d.pop("pointKind")
         results.append(d)

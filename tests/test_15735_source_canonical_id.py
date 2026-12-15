@@ -217,11 +217,21 @@ def test_the_document_and_its_corpus_source_stay_two_nodes_with_two_ids(sdk):
 
 
 def test_an_id_less_legacy_journal_replays_to_the_deterministic_id(tmp_path):
-    """Rebuild derives stable Source IDs for both legacy paths.
+    """`derived == replay` across FalkorDB and Postgres for id-less journals.
 
-    A URL-only registration and an extractedFrom stub must both retain
-    deterministic IDs and their edges across repeated graph rebuilds.
+    Exercises BOTH id-less legacy paths end to end through `rebuild_all` AND
+    `record_projection.replay_plan`:
+
+    1. an id-less `SourceCreated` journal line (`url` only, no `id` field),
+    2. an unregistered `:Source` reached only by a `PointAdded`'s
+       `extractedFrom` reference (fold stub path).
+
+    Both must derive `deterministic_source_id(url)`, replay identically across
+    repeated rebuilds (no random ULID minted on replay — `#3590 D9`), and plan
+    the exact same key for `public.node_identity` / `public.source`.
     """
+    from tortoise import record_projection as rp
+
     registered_url = "https://legacy.example/registered-no-id"
     stub_url = "https://legacy.example/stub-only"
     events = tmp_path / "events"
@@ -285,6 +295,27 @@ def test_an_id_less_legacy_journal_replays_to_the_deterministic_id(tmp_path):
         }
     finally:
         sdk.close()
+
+    # Postgres plan half agrees on the exact deterministic key for id-less SourceCreated.
+    plan = rp.replay_plan([legacy_source_record], org_id="o", graph_id="g")
+    # `_source_key_resolution` wraps `COALESCE(<lookup>, %s)` where the trailing `%s` is the fallback `node_key`.
+    ident_fallbacks = [
+        stmt.params[-1] for stmt in plan
+        if "public.node_identity" in stmt.sql and stmt.params[2] == "Source"
+    ]
+    source_rows = [
+        stmt for stmt in plan if "INSERT INTO public.source" in stmt.sql
+    ]
+    assert ident_fallbacks == [expected_reg], ident_fallbacks
+    assert len(source_rows) == 1
+    node_key_params = [
+        v for col, v in zip(
+            source_rows[0].param_columns, source_rows[0].params, strict=True
+        )
+        if col == "node_key"
+    ]
+    assert node_key_params[-1] == expected_reg, node_key_params
+
 
 def test_concurrent_first_writes_for_one_url_converge_to_one_source_id(tmp_path):
     """Concurrent first-writes of a URL (and variant) mint ONE id, not two."""
@@ -516,3 +547,48 @@ def test_the_migration_is_re_apply_safe_by_construction():
     assert "idx_source_canonical_scope" in sql
     tail = sql.split("idx_source_canonical_scope")[1][:400]
     assert "UNIQUE" not in tail
+
+
+def test_record_projection_resolves_url_variant_by_canonical_url_and_preserves_first_url():
+    """Replay binds the URL's canonical form (not normalized `src_...`) and preserves `source.url`."""
+    from tortoise import record_projection as rp
+    from tortoise.source_identity import deterministic_source_id, normalize_source_url
+
+    first_url = "https://example.com/a/b"
+    variant_url = "https://Example.COM/a/b/?utm_source=x#frag"
+    canonical = normalize_source_url(variant_url)
+    assert canonical == normalize_source_url(first_url) == first_url
+
+    plan = rp.replay_plan(
+        [
+            {"type": "SourceCreated", "ts": "2026-10-25T00:00:01Z",
+             "id": "src_existing_first", "url": first_url},
+            {"type": "SourceCreated", "ts": "2026-10-25T00:00:02Z",
+             "url": variant_url},
+        ],
+        org_id="o", graph_id="g",
+    )
+    src_inserts = [s for s in plan if "INSERT INTO public.source " in s.sql]
+    ident_inserts = [
+        s for s in plan
+        if "public.node_identity" in s.sql and s.params[2] == "Source"
+    ]
+    assert len(src_inserts) == 2 and len(ident_inserts) == 2
+
+    # P2-2: the second id-less variant resolves against canonical_url = 'https://example.com/a/b',
+    # never normalize_source_url('src_...'), while keeping deterministic_source_id as COALESCE fallback.
+    fallback_id = deterministic_source_id(variant_url)
+    assert canonical in ident_inserts[1].params, ident_inserts[1].params
+    assert ident_inserts[1].params[-1] == fallback_id
+    assert canonical in src_inserts[1].params, src_inserts[1].params
+    node_key_params = [
+        v for col, v in zip(
+            src_inserts[1].param_columns, src_inserts[1].params, strict=True
+        )
+        if col == "node_key"
+    ]
+    assert canonical in node_key_params and node_key_params[-1] == fallback_id
+
+    # P2-1: repeat variant writes preserve existing non-empty `source.url` (parity with `_upsert_source`).
+    assert "url = COALESCE(NULLIF(source.url, ''), EXCLUDED.url)" in src_inserts[1].sql
+    assert "url = EXCLUDED.url" not in src_inserts[1].sql

@@ -9,12 +9,15 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 import httpx
 import pytest
 
 from tests import _live_utils
+from tests._child_imports import _exportable_roots
+from tortoise.session_confirm import expected_turns, turn_points
 
 if not os.environ.get("TORTOISE_DB_URI") or not _live_utils.docker_reachable():
     pytest.skip(
@@ -60,8 +63,14 @@ def _base_env(home: Path) -> dict[str, str]:
         "TORTOISE_LOOP_STALL_EXIT_S": "0",
         "TEST_EXPECT_HOME": str(home),
     }
-    if os.environ.get("PYTHONPATH"):
-        env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+    # The seed and both server launches must import THIS checkout and the
+    # dependencies this process can see, without copying raw parent settings
+    # or exporting a collection directory that shadows the standard library.
+    roots = [str(_WORKTREE), *_exportable_roots()]
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in dict.fromkeys(roots)
+        if p and os.path.isabs(p) and os.pathsep not in p
+    )
     return env
 
 
@@ -89,6 +98,7 @@ def _seed_database(tmp_path: Path, org: str) -> str:
     env = {
         **_base_env(_private_home(tmp_path, "seed")),
         "TORTOISE_DB_URI": os.environ["TORTOISE_DB_URI"],
+        "TORTOISE_EMBEDDER_WARMUP": "0",
         "TEST_ORG_ID": org,
         "TEST_KEY_FILE": str(key_file),
     }
@@ -152,6 +162,70 @@ def _write_launcher(tmp_path: Path) -> Path:
     return script
 
 
+_OPTIONAL_MODEL_FAILURES = frozenset({"not_installed", "load_failed"})
+
+
+def _settled_embedder_outcome(payload: object) -> str | None:
+    """Return the settled model outcome, or None when /health is not ready."""
+    if not isinstance(payload, dict) or payload.get("status") != "ok":
+        return None
+    embedder = payload.get("embedder")
+    if not isinstance(embedder, dict) or "error" in embedder:
+        return None
+    if embedder.get("load_in_progress") is not False:
+        return None
+    if "failure_kind" not in embedder:
+        return None
+    state = embedder.get("state")
+    available = embedder.get("available")
+    failure_kind = embedder["failure_kind"]
+    if state == "ready":
+        return "ready" if available is True and failure_kind is None else None
+    if (state == "cooldown" and available is False
+            and isinstance(failure_kind, str)
+            and failure_kind in _OPTIONAL_MODEL_FAILURES):
+        return failure_kind
+    return None
+
+
+def _unsettled_health_reason(payload: object) -> str:
+    if not isinstance(payload, dict):
+        return "health payload was not an object"
+    status = payload.get("status")
+    if status != "ok":
+        return f"health status={repr(status)[:80]}"
+    embedder = payload.get("embedder")
+    if not isinstance(embedder, dict):
+        return "health embedder block missing"
+    if "error" in embedder:
+        return f"embedder error={repr(embedder.get('error'))[:80]}"
+    if "load_in_progress" not in embedder:
+        return "embedder load_in_progress missing"
+    if embedder.get("load_in_progress") is not False:
+        return ("embedder load_in_progress="
+                f"{repr(embedder.get('load_in_progress'))[:80]}")
+    if "failure_kind" not in embedder:
+        return "embedder failure_kind missing"
+    return (f"embedder state={repr(embedder.get('state'))[:80]} "
+            f"available={repr(embedder.get('available'))[:80]} "
+            f"failure_kind={repr(embedder.get('failure_kind'))[:80]}")
+
+
+def _reap_failed_start(proc: subprocess.Popen | None, log) -> None:
+    try:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                with suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=5.0)
+    finally:
+        if not log.closed:
+            log.close()
+
+
 def _start_server(tmp_path: Path, launcher: Path, *, home: Path,
                   delay_s: float, report_trigger: Path | None,
                   report_marker: Path | None, model_trigger: Path | None,
@@ -172,29 +246,54 @@ def _start_server(tmp_path: Path, launcher: Path, *, home: Path,
     }
     log_path = tmp_path / log_name
     log = open(log_path, "wb")  # noqa: SIM115 - closed in _stop_server/finally
-    proc = subprocess.Popen(
-        [sys.executable, str(launcher)], env=env, cwd=str(_WORKTREE),
-        stdout=log, stderr=subprocess.STDOUT)
-    deadline = time.monotonic() + 90.0
-    base = f"http://127.0.0.1:{port}"
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            log.close()
-            raise AssertionError(
-                f"server exited before startup rc={proc.returncode}\n"
-                f"{log_path.read_text(errors='replace')[-4000:]}")
-        try:
-            r = httpx.get(f"{base}/health", timeout=1.0)
-            if r.status_code == 200:
-                return proc, log, base, log_path
-        except Exception:
-            pass
-        time.sleep(0.1)
-    proc.kill()
-    log.close()
-    raise AssertionError(
-        f"server never answered /health\n"
-        f"{log_path.read_text(errors='replace')[-4000:]}") from None
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, str(launcher)], env=env, cwd=str(_WORKTREE),
+            stdout=log, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 90.0
+        base = f"http://127.0.0.1:{port}"
+        last_reason = "no health response yet"
+
+        def fail(summary: str):
+            tail = log_path.read_text(errors="replace")[-4000:]
+            _reap_failed_start(proc, log)
+            raise AssertionError(f"{summary}: {last_reason}\n{tail}")
+
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                fail("server never became ready within 90s")
+            if proc.poll() is not None:
+                fail(f"server exited before startup rc={proc.returncode}")
+            try:
+                r = httpx.get(f"{base}/health", timeout=min(1.0, remaining))
+            except httpx.HTTPError as exc:
+                last_reason = f"health request failed: {type(exc).__name__}"
+            else:
+                if r.status_code != 200:
+                    last_reason = f"health HTTP {r.status_code}"
+                else:
+                    try:
+                        payload = r.json()
+                    except ValueError as exc:
+                        last_reason = (
+                            "health response was not JSON: "
+                            f"{type(exc).__name__}")
+                    else:
+                        if _settled_embedder_outcome(payload) is not None:
+                            if proc.poll() is not None:
+                                fail("server exited before readiness")
+                            if time.monotonic() >= deadline:
+                                fail("server readiness arrived after 90s")
+                            return proc, log, base, log_path
+                        last_reason = _unsettled_health_reason(payload)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.1, remaining))
+    except BaseException:
+        _reap_failed_start(proc, log)
+        raise
 
 
 def _stop_server(proc, log, timeout: float = 15.0) -> float:
@@ -226,6 +325,22 @@ def _get_session(base: str, sid: str, key: str) -> dict:
                   headers={"Authorization": f"Bearer {key}"}, timeout=10.0)
     assert r.status_code == 200, r.text[:400]
     return r.json()
+
+
+def _assert_saved_turns(detail: dict, sid: str) -> None:
+    rows = detail.get("turn_points")
+    assert isinstance(rows, list), f"missing turn_points for {sid}"
+    assert detail.get("turns") == 2, (
+        f"declared turn count for {sid} was {detail.get('turns')!r}")
+    assert len(rows) == 2, f"actual turn row count for {sid} was {len(rows)}"
+    assert [(row.get("role"), row.get("content")) for row in rows] == [
+        (turn["role"], turn["content"]) for turn in _CONV
+    ], f"saved turn roles/content differ for {sid}"
+    expected = expected_turns(sid, _CONV)
+    served = turn_points(detail)
+    assert served == expected, f"saved turn ids/content differ for {sid}"
+    assert [row.get("id") for row in rows] == list(expected), (
+        f"saved turn id order differs for {sid}")
 
 
 def _post_capture(base: str, key: str, sid: str, timeout: float = 15.0):
@@ -328,6 +443,9 @@ def _run_two_process_case(tmp_path: Path, *, delay_s: float, short: bool):
             log_name=f"fresh-{short}.log")
         before = _get_session(fbase, target_id, key)
         ref_before = _get_session(fbase, ref_id, key)
+        _assert_saved_turns(before, target_id)
+        _assert_saved_turns(ref_before, ref_id)
+        assert set(turn_points(before)).isdisjoint(turn_points(ref_before))
         assert ref_before["extraction"]["outcome_known"] is True, ref_before
         assert ref_before["extraction"]["status"] == "stored-and-processed"
         if short:
@@ -362,6 +480,11 @@ def _run_two_process_case(tmp_path: Path, *, delay_s: float, short: bool):
                 "queued", "extracting"), after
             ref_after = _get_session(fbase, ref_id, key)
             assert ref_after["extraction"]["status"] == "stored-and-processed"
+        _assert_saved_turns(after, target_id)
+        _assert_saved_turns(ref_after, ref_id)
+        assert turn_points(before) == turn_points(after)
+        assert turn_points(ref_before) == turn_points(ref_after)
+        assert set(turn_points(before)).isdisjoint(turn_points(ref_before))
     finally:
         for p, lg in ((proc, log), (fresh, flog)):
             if p is not None and p.poll() is None:

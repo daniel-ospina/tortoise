@@ -528,8 +528,9 @@ jobs:
         # dependency would make an upstream release a repo-wide merge blocker.
         run: pip install pyyaml==6.0.2
       - name: "Manifest integrity (drift gate, #1262)"
-        # Fail-closed, ~2s. rglob (recursive) since #1349 so subdir test files
-        # are drift-checked; tests/e2e/ is deliberately exempt
+        # Fail-closed, ~2s. Grades the declared surface blocks (non-empty,
+        # well-formed); test-file existence is derived into `core` at read
+        # time (#1431 ruling / #2876). tests/e2e/ is deliberately exempt
         # (welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES cover those 17).
         run: python3 tools/ci_selection.py --integrity
       - name: "pip constraints agree with the lock (#15284)"

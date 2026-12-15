@@ -1854,6 +1854,21 @@ def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
         and "obj_stable_id_1" in s.params
         for s in obj_eks
     )
+    src_eks = rp.mutations_for(
+        {
+            "type": "EntityKindSet",
+            "entityId": "src_stable_id_1",
+            "entityLabel": "Source",
+            "kindConceptId": _cid("core:sourceTypes", "core:document"),
+        },
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert any(
+        "UPDATE public.source" in s.sql
+        and "(id = %s OR node_key = %s OR url = %s)" in s.sql
+        for s in src_eks
+    )
     import pytest as _pytest
 
     with _pytest.raises(rp.RecordProjectionError):
@@ -2606,19 +2621,11 @@ def test_source_renames_keep_types_with_the_original_id(tmp_path: Path) -> None:
     log_path = str(journal / "events.jsonl")
     log = EventLog(log_path)
     cases = []
-    owners = {}
-    for mode in ("sdk", "by_url", "by_id", "collision", "reuse"):
+    for mode in ("sdk", "by_url", "by_id"):
         key = f"src_{mode}"
         old = f"https://example.test/old-{mode}"
         current = f"https://example.test/new-{mode}"
         url = current + "?utm_source=first"
-        owners[mode] = deterministic_source_id(old)
-        if mode == "reuse":
-            key = owners[mode]
-        if mode == "collision":
-            key = collision_url = old
-        if mode == "by_url":
-            current = "https://example.test/explicit-canonical"
         cases.append((mode, key, old, current, url))
         log.append({"type": "SourceCreated", "id": key, "url": old, "sourceKind": "document",
                     "kindConceptId": issue, "genreConceptId": brief})
@@ -2642,10 +2649,6 @@ def test_source_renames_keep_types_with_the_original_id(tmp_path: Path) -> None:
             params={"ids": [case[1] for case in cases]},
         ).result_set == sorted([key, url, current] for _, key, _, current, url in cases)
 
-        reused = cases[-1][2]
-        owners["reuse"] = sdk.register_source(reused, "document")["id"]
-        assert owners["reuse"] != deterministic_source_id(reused)
-
         def check_links():
             for mode, key, old, current, url in cases:
                 assert proj.g.ro_query(
@@ -2657,17 +2660,11 @@ def test_source_renames_keep_types_with_the_original_id(tmp_path: Path) -> None:
                     params={"events": [mode + "_new", mode + "_old"]},
                 ).result_set == [
                     [mode + "_new", key, url, current, issue, issue, brief, brief],
-                    [mode + "_old", owners[mode], old, old,
+                    [mode + "_old", deterministic_source_id(old), old, old,
                      document, document, None, None],
                 ]
 
-        owners["collision"] = sdk.register_source("https://example.test/other", "document")["id"]
-        sdk.update_knowledge(owners["collision"], url=collision_url)
-        _evict_sources(proj, [reused, *(case[4] for case in cases)])
-        # A cold ID still outranks the identical URL of a live replacement.
-        assert sdk.update_knowledge(collision_url, kindConceptId=issue, genreConceptId=brief) == {}
-        assert not sdk._delete(collision_url)
-        _evict_sources(proj, [collision_url])
+        _evict_sources(proj, [case[4] for case in cases])
         for mode, _, old, current, _ in cases:
             for suffix, ref in (("_old", old), ("_new", current)):
                 sdk._apply_and_journal(proj, {"type": "EventRecorded", "id": mode + suffix,
@@ -2677,46 +2674,3 @@ def test_source_renames_keep_types_with_the_original_id(tmp_path: Path) -> None:
         check_links()
         proj.rebuild_all(str(journal), confirm_destructive=True)
         check_links()
-
-
-def test_source_registration_keeps_a_current_owner_after_eviction(tmp_path: Path) -> None:
-    """A confirmed title edit must survive the same journal replay as a warm re-registration."""
-    from contextlib import closing
-
-    journal = str(tmp_path / "events.jsonl")
-    with closing(TortoiseSDK(str(tmp_path / "registration.db"), event_log_path=journal,
-                             _skip_embed_warmup=True)) as sdk:
-        proj = sdk._get_proj()
-        issue = resolve_kind_concept_id("github_issue", table="source")
-        assert issue
-        expected = []
-        for mode in ("cold", "inferred", "warm"):
-            url = f"https://example.test/{mode}"
-            if mode == "inferred":
-                owner = sdk.register_source(url, "github_issue")["id"]
-            else:
-                owner = sdk.register_source(url, "document", kindConceptId=issue)["id"]
-            canonical = url + "/canonical"
-            sdk.update_knowledge(owner, canonicalUrl=canonical)
-            if mode != "warm":
-                _evict_sources(proj, [url])
-            assert sdk.register_source(url, "document")["id"] == owner
-            edited = sdk.update_knowledge(url if mode == "inferred" else owner, title=mode)
-            assert (edited["id"], edited["title"]) == (owner, mode)
-            sdk._apply_and_journal(proj, {"type": "EventRecorded", "id": mode,
-                                          "eventKind": "decision", "sourceUrl": canonical})
-            raw_kind = "github_issue" if mode == "inferred" else "document"
-            expected.append([url, owner, mode, issue, issue, raw_kind, canonical])
-
-        def check():
-            assert proj.g.ro_query(
-                "MATCH (s:Source) OPTIONAL MATCH (s)-[:HAS_KIND]->(c:Concept) "
-                "RETURN s.url,s.id,s.title,s.kindConceptId,c.id,s.sourceKind,s.canonicalUrl ORDER BY s.url"
-            ).result_set == expected
-            assert proj.g.ro_query(
-                "MATCH (s:Source)-[:references]->(e:Event) RETURN e.eventId,s.id ORDER BY e.eventId"
-            ).result_set == [[row[2], row[1]] for row in expected]
-
-        check()
-        proj.rebuild(EventLog(journal), confirm_destructive=True)
-        check()

@@ -695,8 +695,6 @@ def test_the_migration_covers_every_record_table() -> None:
     _WRITE_PRIVS = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"})
     _NARROW = {
         "journal_event": frozenset({"SELECT", "INSERT"}),
-        # Retry ownership outlives deletion. The app must not rewrite it.
-        "source_edit_binding": frozenset({"SELECT", "INSERT"}),
         "record_cursor": frozenset({"SELECT", "INSERT", "UPDATE"}),
         # #13094 — the change feed's RECORD HOME. Append-only, for the
         # `journal_event` reason one level over: this table is the feed's own

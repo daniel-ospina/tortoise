@@ -7615,7 +7615,7 @@ _POINT_RANGE_INDEX_PROPS: tuple[str, ...] = (
 )
 
 _RANGE_INDEX_LABEL_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Meta", ("key", "sourceUrl", "sourceCanonicalUrl")),
+    ("Meta", ("key",)),  # Explicit type assignments are checked on every typed write.
     # #12047 review N5: ``canonical_name`` is the FOLDED key entity resolution
     # queries on every create (`entity_identity._live_holders_same_entity`, the
     # folded arm), and it was un-indexed — so that arm was a FULL LABEL SCAN
@@ -14200,25 +14200,17 @@ class FalkorProjection(
         "simplify" this back to `**kwargs`, and never drop the return.
         """
         wrote = [True]      # a fold's NORMAL path writes; `_skip()` says otherwise
-        # Full-journal restore and recovery pass their enumerated ordinal
-        # here. Scope it to this fold, just as rebuild_all does per record.
-        # Bare apply calls cannot assert a position via the event payload.
-        token = _REPLAY_SEQ.set(journal_seq) if journal_seq is not None else None
-        try:
-            result = self._apply_event(
-                event,
-                journal_object_surviving=journal_object_surviving,
-                journal_object_deleted=journal_object_deleted,
-                journal_first_materialized=journal_first_materialized,
-                journal_seq=journal_seq,
-                journal_existence=journal_existence,
-                journal_object_established=journal_object_established,
-                about_links_deferred=about_links_deferred,
-                _wrote=wrote,
-            )
-        finally:
-            if token is not None:
-                _REPLAY_SEQ.reset(token)
+        result = self._apply_event(
+            event,
+            journal_object_surviving=journal_object_surviving,
+            journal_object_deleted=journal_object_deleted,
+            journal_first_materialized=journal_first_materialized,
+            journal_seq=journal_seq,
+            journal_existence=journal_existence,
+            journal_object_established=journal_object_established,
+            about_links_deferred=about_links_deferred,
+            _wrote=wrote,
+        )
         if wrote[0]:
             note_live_write_target(self)
         return result
@@ -21847,16 +21839,6 @@ class FalkorProjection(
             self._ensure_indexes()
             self._materialize_skos_nodes(view)
             statements = project_records(self.g, plan)
-            # A deleted Source has no node to attach its retry decision to.
-            # Only a full restore carries this disconnected history.
-            if limit is None and getattr(view, "source_edits", None):
-                edits = [{"token": key, "owner": owner} for key, owner in view.source_edits.items()]
-                for start in range(0, len(edits), 1000):
-                    self._exec_skos_cypher(
-                        self.g,
-                        "UNWIND $edits AS edit MERGE (b:Meta {key:edit.token}) SET b.owner=edit.owner",
-                        {"edits": edits[start:start + 1000]},
-                    )
             # Pin only ordinary nodes selected by this restore. Concept targets
             # can be created before these entities on a compatible reader.
             type_pins = getattr(view, "skos_pins", {})
@@ -23031,8 +23013,6 @@ class FalkorProjection(
     #: was inert until these two entries were removed).
     _REQUIRED_RANGE_INDEXES = (
         ("Meta", "key", "RANGE"),
-        ("Meta", "sourceUrl", "RANGE"),
-        ("Meta", "sourceCanonicalUrl", "RANGE"),
         ("Point", "id", "RANGE"),
         ("Point", "pointKind", "RANGE"),
         ("Point", "content_hash", "RANGE"),
@@ -26105,10 +26085,7 @@ class FalkorProjection(
             # url-only :Source (no `id`; minted by `_link_source`) folds to a
             # MISS and `rebuild_all` resurrects it from the creation record.
             for match_prop in (prop, *secondary_entity_id_props(label)):
-                r = self._delete_typed_entity(
-                    label, match_prop, id_val, delete_missing=True,
-                    legacy_only=label == "Source" and match_prop == "url",
-                )
+                r = self._delete_typed_entity(label, match_prop, id_val, delete_missing=True)
                 deleted = (r.result_set[0][0] or 0) if r.result_set else 0
                 if deleted:
                     break
@@ -26327,52 +26304,77 @@ class FalkorProjection(
                     "#10389/D1 (§9.1): the S1 narrative is text in Postgres, "
                     "never a node property",
                     ev.get("event_id"))
-            if label == "Source" and state:
-                owner = self._source_edit_owner(ev, rid)
-                if not owner:
+            if _managed and not state:
+                # Nothing declared left to apply. Still a MATCH, so the
+                # survivor count reflects the record — but do not run an empty
+                # SET. #4649: the identity is an OR-SET here too. A url-only
+                # :Source carries no `id`, so an `id`-only probe would
+                # report a false fold-miss for a record that DID match —
+                # and #3998's filter arm is reachable by exactly that shape.
+                matched = 0
+                for match_prop in (prop, *secondary_entity_id_props(label)):
+                    r = self.g.query(
+                        f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                        "RETURN count(n)",
+                        params={"id": rid},
+                    )
+                    matched = (r.result_set[0][0] or 0) if r.result_set else 0
+                    if matched:
+                        break
+                if not matched:
                     _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
-                    return 0
-                rid = owner
-                match_props = ("id",)
-            else:
-                match_props = (prop, *secondary_entity_id_props(label))
-            # A fully filtered patch still counts a match without writing.
-            write = bool(state or not _managed)
+                return matched or 0
+            # #4649: OR-SET — primary key first, the label's secondary key on a
+            # miss (a url-only :Source has no `id`). Without the fallback the
+            # record folds to a MISS and `rebuild_all` reverts the write the
+            # live producer performed. #3998's :Source filter above feeds this
+            # SAME loop — the two fixes are orthogonal, not alternatives.
             matched = 0
-            for match_prop in match_props:
+            targets = [(prop, rid)]
+            for match_prop in (prop, *secondary_entity_id_props(label)):
+                # Older journals address Sources by their former URL. Once
+                # SET lands, only the IDs from this match reliably identify
+                # the renamed Sources. Aggregate so a reply cap loses none.
+                by_url = label == "Source" and match_prop == "url"
                 r = self.g.query(
-                    f"MATCH (n:{label} {{{match_prop}:$id}}) "
-                    + ("SET n += $s " if write else "") + "RETURN count(n)",
-                    params={"id": rid, "s": state} if write else {"id": rid},
+                    f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $s "
+                    "RETURN count(n)" + (", collect(n.id)" if by_url else ""),
+                    params={"id": rid, "s": state},
                 )
                 matched = (r.result_set[0][0] or 0) if r.result_set else 0
                 if matched:
+                    targets = [(match_prop, rid)]
+                    if by_url:
+                        targets = [("id", sid) for sid in r.result_set[0][1] if sid]
+                        if not targets and state.get("url", rid):
+                            targets = [("url", state.get("url", rid))]
                     break
             if not matched:
                 _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
-            elif write:
+            else:
                 _mut_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
                 _mut_gcid = (
                     (state.get("genreConceptId") or state.get("genre_concept_id"))
                     if label == "Source"
                     else None
                 )
-                self._sync_entity_kind_concept_edges(
-                    label,
-                    match_prop,
-                    rid,
-                    supplied=ev["state"], inferred=ev.get("_skos_inferred"),
-                    kind_concept_id=(
-                        _mut_kcid
-                        if isinstance(_mut_kcid, str) and _mut_kcid.strip()
-                        else None
-                    ),
-                    genre_concept_id=(
-                        _mut_gcid
-                        if isinstance(_mut_gcid, str) and _mut_gcid.strip()
-                        else None
-                    ),
-                )
+                for matched_prop, matched_id in targets:
+                    self._sync_entity_kind_concept_edges(
+                        label,
+                        matched_prop,
+                        matched_id,
+                        supplied=ev["state"], inferred=ev.get("_skos_inferred"),
+                        kind_concept_id=(
+                            _mut_kcid
+                            if isinstance(_mut_kcid, str) and _mut_kcid.strip()
+                            else None
+                        ),
+                        genre_concept_id=(
+                            _mut_gcid
+                            if isinstance(_mut_gcid, str) and _mut_gcid.strip()
+                            else None
+                        ),
+                    )
             return matched or 0
 
         if op != "delete":
