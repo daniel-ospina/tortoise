@@ -895,6 +895,19 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
         ),
         _write(repo, "docs/notes/bare-tag-key.md", "---\n! confidential: true\n---\n"),
         _write(repo, "docs/notes/y-boolean.md", "---\nconfidential: y\n---\n"),
+        # An anchored inline FLOW SEQUENCE is a merge value too.
+        _write(
+            repo,
+            "docs/notes/merge-anchored-flow-sequence.md",
+            "---\nc: &c\n  confidential: true\nb: &b [*c]\n<<: *b\n---\n",
+        ),
+        # A comma inside a `!<tag:…>` URI is not an entry separator in a flow mapping.
+        _write(
+            repo,
+            "docs/notes/flow-merge-tag-uri-comma.md",
+            "---\nc: &c\n  confidential: true\n"
+            "b: &b {!<tag:yaml.org,2002:merge> x: *c}\n!!merge confidential: *b\n---\n",
+        ),
         # A flow merge SEQUENCE gives the earlier entry precedence (like the block twin).
         _write(
             repo,

@@ -810,10 +810,13 @@ def _flow_top_entries(text: str) -> list[str]:
     in_comment = False
     last_quote_end = -1
     start = 0
-    for index, char in enumerate(inner):
+    index = 0
+    while index < len(inner):
+        char = inner[index]
         if in_comment:
             if char == "\n":
                 in_comment = False
+            index += 1
             continue
         if escaped:
             escaped = False
@@ -834,6 +837,13 @@ def _flow_top_entries(text: str) -> list[str]:
             or index == last_quote_end + 1
         ):
             in_comment = True
+        elif char == "!" and inner[index : index + 2] == "!<":
+            # A comma inside a `!<tag:…>` URI is part of the tag, not an entry separator.
+            close = inner.find(">", index)
+            if close < 0:
+                index += 2
+            else:
+                index = close  # the loop increments past the `>`
         elif char in "{[":
             depth += 1
         elif char in "}]":
@@ -844,6 +854,7 @@ def _flow_top_entries(text: str) -> list[str]:
         elif char == "," and depth == 0:
             entries.append(inner[start:index])
             start = index + 1
+        index += 1
     entries.append(inner[start:])
     return [entry for entry in entries if entry.strip()]
 
@@ -1145,6 +1156,26 @@ def _merge_alias_into(
     if kind == "scalar":
         inline = str(content).strip()
         if inline.startswith(("{", "[")):
+            if inline.startswith("["):
+                # A flow SEQUENCE is a merge value too (`b: &b [*c]`): resolve every alias
+                # item (earlier wins) and reduce any inline mapping it names; an item this
+                # reader cannot classify fails closed (#15936 review).
+                for item in reversed(_flow_top_entries(inline)):
+                    item = item.strip()
+                    if re.match(r"^\*[^\s:]+$", item):
+                        _merge_alias_into(
+                            fields, block, item[1:].strip(), depth + 1, memo, root, before, root_cut
+                        )
+                    elif item.startswith("{"):
+                        _apply_merged_fields(
+                            fields,
+                            _cached_frontmatter(
+                                f"---\n{item}\n---\n", depth + 1, memo, root, root_cut
+                            ),
+                        )
+                    elif item:
+                        fields.unreadable_flow = True
+                return
             _apply_merged_fields(
                 fields,
                 _cached_frontmatter(f"---\n{inline}\n---\n", depth + 1, memo, root, root_cut),
