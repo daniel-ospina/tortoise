@@ -4426,6 +4426,27 @@ def test_integrity_problems_derives_existing_unlisted_test_file(
     assert not any("test_new.py" in p for p in problems), problems
 
 
+def test_integrity_problems_grades_a_slow_file_on_the_declared_manifest(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#2876 review F2: `slow_file_issues` must grade the DECLARED manifest.
+
+    Drop the only surface row of the slow file while keeping its `slow_files`
+    entry: read-time derivation would put the existing file into `core` and
+    mask the named red, so `integrity_problems` must report it.
+    """
+    import ci_selection as cs
+
+    text, tests = _derived_manifest_fixture(tmp_path)
+    declared = text.replace(
+        "  - test_known.py\n  - test_agent_signup.py\n  - test_slow.py\n",
+        "  - test_known.py\n  - test_agent_signup.py\n")
+    assert declared != text, "setup: the slow file's row must be removed"
+    monkeypatch.setattr(cs, "TESTS_DIR", tests)
+    problems = ci_timing.integrity_problems(declared)
+    assert any("test_slow.py" in p and "not in any surface" in p
+               for p in problems), problems
+
+
 def test_paid_vs_selected_cli_derives_existing_unlisted_test_file(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys) -> None:
     """`paid_vs_selected_cli` must select from the effective manifest.

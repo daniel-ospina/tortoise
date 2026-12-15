@@ -25738,6 +25738,60 @@ def test_the_surface_audit_separates_the_lane_from_drift(tmp_path):
         "produced no line at all and still passed its own test")
     assert THE_EXPENSIVE_EVAL in rendered
 
+def test_surface_audit_cli_grades_the_declared_manifest(monkeypatch, tmp_path, capsys):
+    """#2876 review: `--surface-audit` must read the DECLARED manifest.
+
+    Read-time derivation classifies every existing test file into `core`, so
+    auditing the DERIVED manifest makes `no_surface` structurally empty and an
+    unregistered file disappears from the report. Drive the CLI over a fixture
+    repo/tree with one unregistered test file.
+    """
+    import tools.ci_selection as cs
+
+    repo = _audit_repo(tmp_path, {"tests/test_unregistered.py": "import os\n"})
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text(yaml.safe_dump(_audit_manifest()))
+    monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(cs, "REPO", repo)
+    monkeypatch.setattr(cs, "TESTS_DIR", repo / "tests")
+    monkeypatch.setattr(sys, "argv", ["ci_selection.py", "--surface-audit"])
+    assert cs.main() == 0
+    out = capsys.readouterr().out
+    assert "files in NO surface (1)" in out, out
+    assert "test_unregistered.py" in out, out
+
+
+def test_integrity_cli_grades_a_slow_file_on_the_declared_manifest(
+        monkeypatch, tmp_path, capsys):
+    """#2876 review F2: `slow_file_issues` in `--integrity` reads the DECLARED map.
+
+    A hand-edit adding an existing file to `slow_files` without a surface row is
+    a NAMED red ("slow file ... is not in any surface"). Read-time derivation
+    would place the existing file in `core` and mask that red, so the CLI must
+    grade the declared manifest for this leg.
+    """
+    import tools.ci_selection as cs
+
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    for name in ("test_known.py", "test_slow.py"):
+        (tests_dir / name).write_text("")
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text(
+        "surfaces:\n"
+        + "".join(f"  {s}: []\n" for s in cs.SOURCE_PATTERNS if s != "core")
+        + "  core:\n  - test_known.py\n"
+        "tier1:\n- test_known.py\n"
+        "slow_files:\n- test_slow.py\n"
+    )
+    monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(cs, "TESTS_DIR", tests_dir)
+    monkeypatch.setattr(sys, "argv", ["ci_selection.py", "--integrity"])
+    assert cs.main() == 1
+    out = capsys.readouterr().out
+    assert "slow file test_slow.py is not in any surface" in out, out
+
+
 def test_a_dead_on_demand_entry_is_reported():
     # The guard this replaces was VACUOUS: `classified` had just been updated
     # with the lane itself, so `f not in classified` was tautologically False
