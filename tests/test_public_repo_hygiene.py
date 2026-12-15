@@ -1008,6 +1008,29 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/node-property-line-indented-root.md",
             "---\n!!map\n  confidential: true\n---\n",
         ),
+        # A trailing COMMENT on a block-scalar header is ordinary YAML (#15936 review).
+        _write(
+            repo,
+            "docs/notes/block-scalar-commented-header.md",
+            "---\nconfidential: | # note\n  true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-commented-scalar.md",
+            "---\nreal: &a confidential\nnotes: | # c\n  fake: &a {tags: [docs]}\n*a: true\n---\n",
+        ),
+        # A mapping nested in a merged node's flow sequence carries its merge key.
+        _write(
+            repo,
+            "docs/notes/merge-flow-sequence-mapping.md",
+            "---\nc: &c\n  confidential: true\nb: &b\n  [{<<: *c}]\n<<: *b\n---\n",
+        ),
+        # An INDENTED merge block sequence is the merge value too.
+        _write(
+            repo,
+            "docs/notes/merge-indented-block-sequence.md",
+            "---\n<<:\n  - confidential: true\n---\n",
+        ),
         _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
         _write(
             repo,
@@ -1152,6 +1175,43 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/merge-indentless-sequence-honest.md",
             "---\n<<:\n- tags: [docs]\n---\n",
+        ),
+        # Honest forms this parser must still publish: a wrapped quoted prose value (its
+        # continuation is text, even at column 0), an indented merge sequence, an anchor on
+        # its own line, a multi-line anchored flow mapping, and plain keys spelled like the
+        # merge / tag forms (#15936 review).
+        _write(
+            repo,
+            "docs/notes/multiline-quoted-title.md",
+            '---\ntitle: "line one\n  line two"\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/multiline-quoted-column-zero.md",
+            '---\ntitle: "a\nconfidential: true"\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-indented-block-sequence-honest.md",
+            "---\nbase: &b\n  tags: [docs]\n<<:\n  - *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-own-line-honest.md",
+            "---\nbase:\n  &b\n  - tags: docs\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-flow-multiline-honest.md",
+            "---\nbase: &b {\n  tags: [docs]\n}\n<<: *b\n---\n",
+        ),
+        _write(
+            repo, "docs/notes/flow-plain-merge-looking-key.md", "---\n{<<:b, tags: [docs]}\n---\n"
+        ),
+        _write(
+            repo,
+            "docs/notes/tag-str-merge-looking-key.md",
+            "---\nbase: &b\n  tags: [docs]\n!!str <<: x\n---\n",
         ),
     ]
 

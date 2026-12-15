@@ -446,18 +446,36 @@ def _merge_tagged_key(line: str, handles: dict[str, str]) -> bool:
     for token in prefix.group(0).split():
         if not token.startswith("!"):
             continue
-        uri: str | None = None
-        if token.startswith("!<") and token.endswith(">"):
-            uri = token[2:-1]
-        elif token.startswith("!!"):
-            uri = "tag:yaml.org,2002:" + token[2:]
-        else:
-            handle = _HANDLE_TAG.match(token)
-            if handle and handle.group(1) in handles:
-                uri = handles[handle.group(1)] + handle.group(2)
+        uri = _tag_uri(token, handles)
         if uri is not None and _unquote_tag(uri) == _YAML_MERGE_TAG:
             return True
     return False
+
+
+def _key_has_non_merge_tag(line: str, handles: dict[str, str]) -> bool:
+    """Does this line's KEY carry an EXPLICIT tag that is not the merge tag (`!!str <<:`)?"""
+    prefix = _NODE_PREFIX.match(line)
+    if not prefix:
+        return False
+    for token in prefix.group(0).split():
+        if not token.startswith("!"):
+            continue
+        uri = _tag_uri(token, handles)
+        if uri is not None and _unquote_tag(uri) != _YAML_MERGE_TAG:
+            return True
+    return False
+
+
+def _tag_uri(token: str, handles: dict[str, str]) -> str | None:
+    """The URI a tag token names, resolved through the `%TAG` handles, or None."""
+    if token.startswith("!<") and token.endswith(">"):
+        return token[2:-1]
+    if token.startswith("!!"):
+        return "tag:yaml.org,2002:" + token[2:]
+    handle = _HANDLE_TAG.match(token)
+    if handle and handle.group(1) in handles:
+        return handles[handle.group(1)] + handle.group(2)
+    return None
 
 
 def _is_block_scalar(value: str) -> bool:
@@ -470,10 +488,11 @@ def _block_scalar_header(raw: str) -> bool:
     The test has to run on the raw value: `_scalar` strips quotes first, so
     `confidential: "|2"` — the plain STRING `|2`, not a block scalar — was refused as an
     unreadable block (#15936 review)."""
-    value = raw.strip()
-    tagged = re.match(r"^(?:[!&]\S*\s+)*", value)
-    if tagged:
-        value = value[tagged.end() :].strip()
+    value = re.sub(r"^(?:[!&]\S*\s+)*", "", raw.strip())
+    if value[:1] not in {'"', "'"}:
+        # A trailing comment on the header (`| # note`) is ordinary YAML, and without this
+        # the header was not seen and its content published (#15936 review).
+        value = re.split(r"[ \t]+#", value, maxsplit=1)[0].rstrip()
     return bool(value) and _is_block_scalar(value)
 
 
@@ -992,6 +1011,25 @@ def _flow_top_entries(text: str) -> list[str]:
     return [entry for entry in entries if entry.strip()]
 
 
+def _flow_separator_at(text: str, index: int) -> bool:
+    """Is the colon at `index` a YAML flow MAPPING-SEPARATOR colon?
+
+    A colon is a separator when followed by whitespace, or when the key before it is a
+    CLOSED quoted scalar or flow collection (JSON compatibility). Inside a plain scalar a
+    colon with no space is text — `{<<:b}` is the plain key `<<:b`, not a merge key
+    (#15936 review)."""
+    if index + 1 >= len(text) or text[index + 1] in " \t\n\r":
+        return True
+    before = text[:index]
+    if not before:
+        return False
+    if before[-1] in "}]":
+        return True
+    if before[-1] in "\"'":
+        return _quote_closes_token(before, len(before) - 1)
+    return False
+
+
 def _split_flow_entry_kv(text: str) -> tuple[str, str] | None:
     """Split a flow entry at its mapping colon, respecting quotes and `!<…>` tags."""
     quote = ""
@@ -1019,7 +1057,7 @@ def _split_flow_entry_kv(text: str) -> tuple[str, str] | None:
                 return None
             index = close + 1
             continue
-        if char == ":":
+        if char == ":" and _flow_separator_at(text, index):
             return text[:index], text[index + 1 :]
         index += 1
     return None
@@ -1091,6 +1129,19 @@ def _flow_merge_aliases(
     tag_handles = handles or {}
     groups: list[list[str]] = []
     for entry in _flow_top_entries("\n".join(flow)):
+        stripped = entry.strip()
+        if stripped.startswith("{"):
+            # A mapping nested in a merged node's flow SEQUENCE (`b: &b [{<<: *c}]`):
+            # YAML merges every mapping node in the sequence, so recurse into it (#15936
+            # review).
+            groups.extend(_flow_merge_aliases([stripped], tag_handles))
+            continue
+        if stripped.startswith("["):
+            for item in _flow_top_entries(stripped):
+                item_stripped = item.strip()
+                if item_stripped.startswith(("{", "[")):
+                    groups.extend(_flow_merge_aliases([item_stripped], tag_handles))
+            continue
         value = _flow_entry_merge_value(entry, tag_handles)
         if value is not None:
             # Keep an EMPTY group for a merge key whose value yielded no resolvable alias —
@@ -1345,6 +1396,27 @@ def _anchor_definition(
             continue
         split = _split_mapping_line(line)
         if split is None:
+            # An anchor on its OWN line (`base:` then `  &b` then the node) defines the
+            # anchor for the node below it — a form the key-line scan missed (#15936
+            # review).
+            if _node_property_only(line):
+                own = _ANCHOR_TOKEN.match(stripped)
+                if own and own.group(1) == name:
+                    nested = []
+                    for look in block[index + 1 :]:
+                        if not look.strip() or look.lstrip().startswith("#"):
+                            nested.append(look)
+                            continue
+                        look_indent = len(look) - len(look.lstrip())
+                        indentless_item = look_indent == line_indent and bool(
+                            re.match(r"-(?:\s|$)", look.lstrip())
+                        )
+                        if look_indent < line_indent or (
+                            look_indent == line_indent and not indentless_item
+                        ):
+                            break
+                        nested.append(look)
+                    found = ("block", nested) if nested else ("block_scalar", "")
             continue
         _, value = split
         is_block_header = _block_scalar_header(value)
@@ -1353,9 +1425,27 @@ def _anchor_definition(
             rest = (match.group(2) or "").strip()
             if rest and not rest.startswith("#"):
                 # An anchored block scalar or unterminated flow collection is not reducible;
-                # callers fail closed on it.
-                if _is_block_scalar(rest) or (rest[:1] in "{[" and _flow_depth(rest)[0] != 0):
+                # callers fail closed on it. A flow collection that CLOSES on later lines is
+                # gathered into one text and resolved from it (#15936 review).
+                if _is_block_scalar(rest):
                     found = ("block_scalar", rest)
+                elif rest[:1] in "{[":
+                    depth, fquote, fescaped = _flow_depth(rest)
+                    if depth > 0:
+                        flow_text = [rest]
+                        for look in block[index + 1 :]:
+                            flow_text.append(look)
+                            delta, fquote, fescaped = _flow_depth(look, fquote, fescaped)
+                            depth += delta
+                            if depth <= 0:
+                                break
+                        found = (
+                            ("scalar", "\n".join(flow_text))
+                            if depth <= 0
+                            else ("block_scalar", rest)
+                        )
+                    else:
+                        found = ("scalar", rest)
                 else:
                     found = ("scalar", rest)
             else:
@@ -1664,30 +1754,113 @@ def _merge_value_into(
         # (`<<:` then `- confidential: true`) — valid YAML this parser cannot drop.
         sequence = _indentless_sequence(block, index)
         if sequence is not None:
-            groups = _merge_block_groups(sequence)
-            if groups is None:
-                fields.unreadable_flow = True
-            else:
-                # Earlier sequence entry wins, as in the flow arm: apply in reverse.
-                for group in reversed(groups):
-                    _apply_merged_fields(
-                        fields,
-                        _cached_frontmatter(
-                            "---\n" + "\n".join(group) + "\n---\n",
-                            depth + 1,
-                            memo,
-                            root,
-                            root_cut,
-                            tag_handles,
-                        ),
-                    )
+            _apply_merge_groups(
+                fields, sequence, block, depth, memo, root, index, root_cut, tag_handles
+            )
             return
         # A merge value with CONTENT on this line that no arm above could classify is an
         # UNKNOWN, not an empty merge — silently returning published it (#15936 review).
         if stripped:
             fields.unreadable_flow = True
         return
+    # A block written INDENTED below `<<:` (`<<:\n  - *b`, `<<:\n  confidential: true`) is
+    # the merge value as well (#15936 review).
+    indented = _indented_block(block, index)
+    if indented:
+        content_lines = [ln for ln in indented if ln.strip() and not ln.lstrip().startswith("#")]
+        if len(content_lines) == 1 and re.match(
+            r"^\*[^\s:]+(?:\s*#.*)?$", content_lines[0].strip()
+        ):
+            _merge_alias_into(
+                fields,
+                block,
+                _scalar(content_lines[0].strip())[1:].strip(),
+                depth,
+                memo,
+                root,
+                index,
+                root_cut,
+                tag_handles,
+            )
+            return
+        if any(
+            _split_mapping_line(ln) or ln.strip().startswith(("-", "{", "["))
+            for ln in content_lines
+        ):
+            _apply_merge_groups(
+                fields, indented, block, depth, memo, root, index, root_cut, tag_handles
+            )
+            return
     fields.unreadable_flow = True
+
+
+def _apply_merge_groups(
+    fields: Frontmatter,
+    lines: Sequence[str],
+    block: Sequence[str],
+    depth: int,
+    memo: dict[object, Frontmatter],
+    root: Sequence[str] | None,
+    before: int | None,
+    root_cut: int | None,
+    tag_handles: dict[str, str] | None,
+) -> None:
+    """Merge a block merge-value that is a sequence of items or a nested mapping."""
+    groups = _merge_block_groups(lines)
+    if groups is None:
+        _apply_merged_fields(
+            fields,
+            _cached_frontmatter(
+                "---\n" + "\n".join(lines) + "\n---\n",
+                depth + 1,
+                memo,
+                root,
+                root_cut,
+                tag_handles,
+            ),
+        )
+        return
+    # Earlier sequence entry wins, as in the flow arm: apply in reverse.
+    for group in reversed(groups):
+        content_lines = [ln for ln in group if ln.strip() and not ln.lstrip().startswith("#")]
+        first = content_lines[0].strip() if content_lines else ""
+        if len(content_lines) == 1 and re.match(r"^\*[^\s:]+(?:\s*#.*)?$", first):
+            _merge_alias_into(
+                fields,
+                block,
+                _scalar(first)[1:].strip(),
+                depth + 1,
+                memo,
+                root,
+                before,
+                root_cut,
+                tag_handles,
+            )
+        else:
+            _apply_merged_fields(
+                fields,
+                _cached_frontmatter(
+                    "---\n" + "\n".join(group) + "\n---\n",
+                    depth + 1,
+                    memo,
+                    root,
+                    root_cut,
+                    tag_handles,
+                ),
+            )
+
+
+def _indented_block(lines: Sequence[str], index: int) -> list[str]:
+    """The indented block written below `index` (a value on following lines)."""
+    base_indent = len(lines[index]) - len(lines[index].lstrip())
+    block: list[str] = []
+    for look in lines[index + 1 :]:
+        if not look.strip() or look.lstrip().startswith("#"):
+            continue
+        if len(look) - len(look.lstrip()) <= base_indent:
+            break
+        block.append(look)
+    return block
 
 
 def _indentless_sequence(lines: Sequence[str], index: int) -> list[str] | None:
@@ -1810,12 +1983,35 @@ def frontmatter(
     root_before = _root_before
     fields = Frontmatter()
     #: Lines of an open flow collection; a `{…}` may span several lines (JSON frontmatter).
-    flow: list[str] = []
+    flow = []
     flow_depth = 0
     flow_quote = ""
     flow_escaped = False
     flow_start = 0
+    #: An open multi-line quoted VALUE on a non-guard key: its continuation lines are
+    #: scalar text, not mapping entries (#15936 review).
+    value_quote = ""
     for index, line in enumerate(block):
+        if value_quote:
+            cursor = 0
+            while cursor < len(line):
+                char = line[cursor]
+                if value_quote == '"' and char == "\\":
+                    cursor += 2
+                    continue
+                if (
+                    value_quote == "'"
+                    and char == "'"
+                    and cursor + 1 < len(line)
+                    and line[cursor + 1] == "'"
+                ):
+                    cursor += 2
+                    continue
+                if char == value_quote:
+                    value_quote = ""
+                    break
+                cursor += 1
+            continue
         if flow_depth > 0:
             flow.append(line)
             delta, flow_quote, flow_escaped = _flow_depth(line, flow_quote, flow_escaped)
@@ -1918,8 +2114,10 @@ def frontmatter(
         else:
             name = _key_name(key_token)
         # A quoted `"<"` / `"<<"` key is the plain STRING `<<`, NOT the YAML merge key:
-        # match the RAW key token, before `_key_name` strips the quotes (#15936 review).
-        if key_token == "<<" or _merge_tagged_key(line, tag_handles):
+        # match the RAW key token, before `_key_name` strips the quotes, and an explicit
+        # non-merge tag (`!!str <<:`) keeps it a plain string too (#15936 review).
+        merge_key = key_token == "<<" and not _key_has_non_merge_tag(line, tag_handles)
+        if merge_key or _merge_tagged_key(line, tag_handles):
             # A YAML merge key merges another mapping into this one; resolve its guard
             # keys from the anchor (or fail closed when the source cannot be reduced).
             _merge_value_into(
@@ -1937,7 +2135,17 @@ def frontmatter(
             # (an escaped line break joins the halves): `audience: "priv\` + `  ate"` is
             # `private` to a YAML parser, and cutting at the line end published it (#15936
             # review).
-            fields.unreadable_flow = True
+            if name in GUARD_KEYS:
+                fields.unreadable_flow = True
+                continue
+            # A non-guard key's wrapped quoted VALUE (`title: "line one` + `  line two"`) is
+            # ordinary prose, not a declaration: its continuation lines are scalar text —
+            # mask them so a column-0 line inside the scalar is not read as a mapping entry
+            # (#15936 review).
+            opening = re.sub(r"^(?:[!&]\S*\s+)*", "", value.strip())[:1]
+            value_quote = opening if opening in {'"', "'"} else ""
+            fields[name] = ">"
+            fields.explicit = fields.explicit | {name}
             continue
         scalar = _scalar(value)
         block_header = _block_scalar_header(value)
