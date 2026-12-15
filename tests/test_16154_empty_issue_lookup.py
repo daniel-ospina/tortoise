@@ -1181,6 +1181,23 @@ def test_fallback_malformed_or_changed_during_count_blocks_shortcut(
             fs._store.put(key, bad)
             assert fs._absence_proof_token(proj, sdk._namespace) is None
             _assert_ordinary_search(sdk, encoder_gate, control=control)
+        for bad_stamp in (
+            float("nan"), float("inf"), float("-inf"),
+            _time.monotonic() + 86400,
+        ):
+            fs._store.clear()
+            fs._store.put(key, {
+                "built_at": bad_stamp, "dirty": False,
+                "points": [{
+                    "id": "p1",
+                    "content": "decision: login crashes after refresh",
+                    "pointKind": "decision", "status": "active",
+                    "outdated": False, "search_keys": "",
+                    "has_answer": False, "quote": "", "_aliasText": "",
+                }],
+            })
+            assert fs._store.get(key) is None
+            assert key not in fs._store._store
         fs._store.clear()
 
         fake_record([_row(), _row()])
