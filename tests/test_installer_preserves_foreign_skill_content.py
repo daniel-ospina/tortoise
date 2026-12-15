@@ -32,6 +32,7 @@ Mutations that turn these RED (each verified RED before merge):
 
 from __future__ import annotations
 
+import hashlib
 import os
 import pty
 import re
@@ -42,6 +43,8 @@ import stat
 import subprocess
 import time
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
@@ -463,96 +466,256 @@ def test_real_agent_infra_convention_shape_is_preserved(tmp_path):
 
 
 # ── #16312: recoverable public skills update ────────────────────────────────
+# These journeys drive the UNMODIFIED installer through `bash -s` with the
+# script bytes on stdin, the committed public payloads via a restricted curl
+# double, and isolated fake homes/projects. Terminal replies travel on a pty
+# separate from the piped script.
 
-def _rewrite_served(served: Path, tag: str, allowed: dict[str, str] | None = None,
-                    raw: dict[str, str] | None = None) -> None:
+PUBLIC_SKILLS = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
+                 / "skills")
+SCRIPT_BYTES = INSTALLER.read_bytes()
+ACTUAL_PAYLOADS = {name: (PUBLIC_SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+                   for name in SKILLS}
+CURL_URL = "https://app.premiselabs.co/skills"
+
+
+def _serve_version(served: Path, tag: str,
+                   tools: dict[str, str] | None = None) -> None:
     for name in SKILLS:
+        text = ACTUAL_PAYLOADS[name]
+        if tools and name in tools:
+            text = re.sub(r"^allowed-tools: .*$", f"allowed-tools: {tools[name]}",
+                          text, count=1, flags=re.M)
+        if tag:
+            text = text.rstrip("\n") + f"\n\nFIXTURE-{tag}-BODY-{name}\n"
         d = served / name
         d.mkdir(parents=True, exist_ok=True)
-        if raw and name in raw:
-            text = raw[name]
-        else:
-            tools = None if not allowed else allowed.get(name)
-            text = _payload(name, f"{tag}-BODY-{name}", allowed_tools=tools)
         (d / "SKILL.md").write_text(text, encoding="utf-8")
 
 
-def _curl_double(tmp_path: Path, served: Path, *, pause_mv: bool = False) -> Path:
+def _install_journey(tmp_path: Path) -> dict:
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    project = tmp_path / "project"
+    project.mkdir(parents=True)
+    served = tmp_path / "served"
+    served.mkdir(parents=True)
+    _serve_version(served, "")
     bindir = tmp_path / "bin"
-    bindir.mkdir(exist_ok=True)
-    stub = bindir / "curl"
-    stub.write_text(
+    bindir.mkdir(parents=True)
+    shim = bindir / "curl"
+    shim.write_text(
         "#!/usr/bin/env bash\n"
         "out=''; url=''\n"
         "while [ $# -gt 0 ]; do\n"
         "  case \"$1\" in\n"
         "    -o) out=\"$2\"; shift 2 ;;\n"
-        "    -*) shift ;;\n"
-        "    *) url=\"$1\"; shift ;;\n"
+        "    --max-time) shift 2 ;;\n"
+        "    -fsSL) shift ;;\n"
+        "    *) if [ -z \"$url\" ]; then url=\"$1\"; shift; else echo \"unexpected curl arg: $1\" >&2; exit 2; fi ;;\n"
         "  esac\n"
         "done\n"
-        "skill=\"${url##*/skills/}\"; skill=\"${skill%%/*}\"\n"
-        "[ -n \"${STUB_REQUEST_LOG:-}\" ] && printf '%s\\n' \"$skill\" >> \"$STUB_REQUEST_LOG\"\n"
+        "case \"$url\" in\n"
+        f"  {CURL_URL}/*/SKILL.md) ;;\n"
+        "  *) exit 22 ;;\n"
+        "esac\n"
+        f"skill=\"${{url#{CURL_URL}/}}\"; skill=\"${{skill%/SKILL.md}}\"\n"
+        "case \"$skill\" in\n"
+        "  how-to-use-tortoise|tortoise-decide|tortoise-file-finding) ;;\n"
+        "  *) exit 22 ;;\n"
+        "esac\n"
+        "if [ -n \"${STUB_REQUEST_LOG:-}\" ]; then printf '%s\\n' \"$skill\" >> \"$STUB_REQUEST_LOG\"; fi\n"
         "[ \"${STUB_FAIL_ALL:-0}\" = 1 ] && exit 22\n"
         "[ \"${STUB_FAIL_SKILL:-}\" = \"$skill\" ] && exit 22\n"
-        "src=\"${STUB_SERVED:-}/$skill/SKILL.md\"\n"
+        "src=\"${STUB_SERVED:?}/$skill/SKILL.md\"\n"
         "[ -f \"$src\" ] || exit 22\n"
-        "cp \"$src\" \"$out\"\n",
-        encoding="utf-8",
-    )
-    stub.chmod(0o755)
-    if pause_mv:
-        real_mv = shutil.which("mv")
-        mv = bindir / "mv"
-        mv.write_text(
-            "#!/bin/sh\n"
-            "last=''; src=''\n"
-            "for a in \"$@\"; do\n"
-            "  case \"$a\" in -*) ;; *) if [ -n \"$last\" ]; then src=\"$last\"; fi; last=\"$a\" ;; esac\n"
-            "done\n"
-            "pause_skill=0; pause_done=0\n"
-            "case \"$last\" in\n"
-            "  */SKILL.md)\n"
-            "    if [ -n \"${STUB_MV_PAUSED:-}\" ] && [ ! -e \"$STUB_MV_PAUSED\" ]; then pause_skill=1; fi ;;\n"
-            "  */meta)\n"
-            "    if [ -n \"${STUB_MV_DONE_MARKER:-}\" ] && [ ! -e \"$STUB_MV_DONE_MARKER\" ] \\\n"
-            "       && grep -q '^phase=completed$' \"$src\" 2>/dev/null; then pause_done=1; fi ;;\n"
-            "esac\n"
-            f"'{real_mv}' \"$@\"\n"
-            "rc=$?\n"
-            "if [ \"$pause_skill\" = 1 ]; then : > \"$STUB_MV_PAUSED\"; sleep 300; fi\n"
-            "if [ \"$pause_done\" = 1 ]; then : > \"$STUB_MV_DONE_MARKER\"; sleep 300; fi\n"
-            "exit $rc\n",
-            encoding="utf-8",
-        )
-        mv.chmod(0o755)
-    return bindir
+        "[ -n \"$out\" ] || exit 22\n"
+        "cp \"$src\" \"$out\"\n", encoding="utf-8")
+    shim.chmod(0o755)
+    real_mv = shutil.which("mv")
+    mvshim = bindir / "mv"
+    mvshim.write_text(
+        "#!/bin/sh\n"
+        "nf=0; a1=''; a2=''\n"
+        "for a in \"$@\"; do\n"
+        "  case \"$a\" in -*) ;; *) if [ \"$nf\" = 0 ]; then a1=\"$a\"; nf=1; else a2=\"$a\"; fi ;; esac\n"
+        "done\n"
+        "src=\"$a1\"; dest=\"$a2\"\n"
+        "if [ -n \"${STUB_FAIL_RESTORE_ONCE:-}\" ]; then\n"
+        "  case \"$src\" in *SKILL.md.restore.*)\n"
+        "    if [ ! -e \"$STUB_FAIL_RESTORE_ONCE\" ]; then : > \"$STUB_FAIL_RESTORE_ONCE\"; exit 1; fi ;;\n"
+        "  esac\n"
+        "fi\n"
+        "if [ -n \"${STUB_FAIL_NEW_ONCE:-}\" ]; then\n"
+        "  case \"$src\" in *SKILL.md.new.*)\n"
+        "    _match=1\n"
+        "    if [ -n \"${STUB_FAIL_NEW_MATCH:-}\" ]; then\n"
+        "      case \"$dest\" in *\"$STUB_FAIL_NEW_MATCH\"*) _match=1 ;; *) _match=0 ;; esac\n"
+        "    fi\n"
+        "    if [ \"$_match\" = 1 ] && [ ! -e \"$STUB_FAIL_NEW_ONCE\" ]; then\n"
+        "      : > \"$STUB_FAIL_NEW_ONCE\"; exit 1\n"
+        "    fi ;;\n"
+        "  esac\n"
+        "fi\n"
+        f"'{real_mv}' \"$@\"; rc=$?\n"
+        "if [ -n \"${STUB_PAUSE_READY:-}\" ] && [ ! -e \"$STUB_PAUSE_READY\" ]; then\n"
+        "  _pause=0\n"
+        "  case \"${STUB_PAUSE_AT:-}\" in\n"
+        "    skill) case \"$dest\" in */SKILL.md) case \"$src\" in *SKILL.md.new.*) _pause=1 ;; esac ;; esac ;;\n"
+        "    completed) case \"$dest\" in */meta) if grep -q '^phase=completed$' \"$dest\" 2>/dev/null; then _pause=1; fi ;; esac ;;\n"
+        "  esac\n"
+        "  if [ \"$_pause\" = 1 ]; then\n"
+        "    : > \"$STUB_PAUSE_READY\"\n"
+        "    i=0\n"
+        "    while [ \"$i\" -lt 400 ]; do\n"
+        "      [ -n \"${STUB_PAUSE_RELEASE:-}\" ] && [ -e \"$STUB_PAUSE_RELEASE\" ] && break\n"
+        "      sleep 0.05\n"
+        "      i=$((i + 1))\n"
+        "    done\n"
+        "  fi\n"
+        "fi\n"
+        "exit $rc\n", encoding="utf-8")
+    mvshim.chmod(0o755)
+    return {"home": home, "project": project, "served": served,
+            "bindir": bindir, "tmp_path": tmp_path}
 
 
-def _run_double(installer: Path, home: Path, cwd: Path, bindir: Path,
-                served: Path, *, harness: str = "pi",
-                extra_env: dict[str, str] | None = None,
-                stdin=subprocess.DEVNULL,
-                timeout: int = 60) -> subprocess.CompletedProcess:
-    env = dict(os.environ)
-    env["HOME"] = str(home)
-    env["PATH"] = f"{bindir}{os.pathsep}{env['PATH']}"
-    env["STUB_SERVED"] = str(served)
-    if extra_env:
-        env.update(extra_env)
+def _base_env(j: dict, *, home: Path | None = None, cwd: Path | None = None,
+              extra: dict[str, str] | None = None,
+              log: Path | None = None) -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_")}
+    env["HOME"] = str(home or j["home"])
+    env["PATH"] = f"{j['bindir']}{os.pathsep}{env['PATH']}"
+    env["STUB_SERVED"] = str(j["served"])
+    if log is not None:
+        env["STUB_REQUEST_LOG"] = str(log)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _run_piped(j: dict, harness: str, *, extra: dict[str, str] | None = None,
+               home: Path | None = None, cwd: Path | None = None,
+               log: Path | None = None,
+               timeout: int = 60) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", str(installer), "--harness", harness],
-        cwd=str(cwd), env=env, capture_output=True, text=True,
-        timeout=timeout, stdin=stdin,
-    )
+        ["bash", "-s", "--", "--harness", harness],
+        input=SCRIPT_BYTES.decode("utf-8"),
+        cwd=str(cwd or j["project"]),
+        env=_base_env(j, home=home, cwd=cwd, extra=extra, log=log),
+        capture_output=True, text=True, timeout=timeout, start_new_session=True)
 
 
-def _snapshot(root: Path) -> dict:
-    out = {}
+def _run_pty_piped(j: dict, harness: str, reply: str | None = "y\n", *,
+                   on_prompt=None, extra: dict[str, str] | None = None,
+                   home: Path | None = None, cwd: Path | None = None,
+                   log: Path | None = None,
+                   deadline_s: float = 25.0) -> tuple[int, str]:
+    import fcntl
+    r_script, w_script = os.pipe()
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            os.close(w_script)
+            os.dup2(r_script, 0)
+            if r_script != 0:
+                os.close(r_script)
+            env = _base_env(j, home=home, cwd=cwd, extra=extra, log=log)
+            os.chdir(str(cwd or j["project"]))
+            os.execvpe("bash", ["bash", "-s", "--", "--harness", harness], env)
+        except BaseException:
+            os._exit(127)
+    os.close(r_script)
+    os.set_blocking(w_script, False)
+    os.set_blocking(master, False)
+    pos = 0
+    output = b""
+    sent = False
+    status = None
+    closed_w = False
+    deadline = time.monotonic() + deadline_s
+    while time.monotonic() < deadline:
+        rlist = [master]
+        wlist = [] if closed_w or pos >= len(SCRIPT_BYTES) else [w_script]
+        r, w, _ = select.select(rlist, wlist, [], 0.05)
+        if w:
+            try:
+                n = os.write(w_script, SCRIPT_BYTES[pos:pos + 4096])
+                pos += n
+            except (BlockingIOError, BrokenPipeError):
+                closed_w = True
+        if pos >= len(SCRIPT_BYTES) and not closed_w:
+            try:
+                os.close(w_script)
+            except OSError:
+                pass
+            closed_w = True
+        if master in r:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                chunk = b""
+                if status is not None:
+                    break
+            if chunk:
+                output += chunk
+                if not sent and b"[y/N]" in output:
+                    if on_prompt is not None:
+                        on_prompt()
+                    if reply is not None:
+                        os.write(master, reply.encode())
+                    sent = True
+            elif status is not None:
+                break
+        if status is None:
+            done, st = os.waitpid(pid, os.WNOHANG)
+            if done == pid:
+                status = st
+        else:
+            r2, _, _ = select.select([master], [], [], 0.05)
+            if not r2:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+    if status is None:
+        os.kill(pid, signal.SIGKILL)
+        _, status = os.waitpid(pid, 0)
+    if not closed_w:
+        try:
+            os.close(w_script)
+        except OSError:
+            pass
+    try:
+        os.close(master)
+    except OSError:
+        pass
+    return os.waitstatus_to_exitcode(status), output.decode("utf-8", "replace")
+
+
+def _skills_dir(j: dict, harness: str) -> Path:
+    return {
+        "claude": j["project"] / ".claude" / "skills",
+        "codex": j["project"] / ".agents" / "skills",
+        "cursor": j["project"] / ".cursor" / "skills",
+        "pi": j["home"] / ".pi" / "agent" / "skills",
+        "hermes": j["home"] / ".hermes" / "skills",
+        "antigravity": j["project"] / ".agents" / "skills",
+    }[harness]
+
+
+def _snap(root: Path, *, ignore: set[str] | None = None) -> dict:
+    ignore = ignore or set()
+    out: dict = {}
     if not root.exists():
         return out
     for p in sorted(root.rglob("*")):
         rel = str(p.relative_to(root))
+        if rel in ignore:
+            continue
         if p.is_symlink():
             out[rel] = ("link", os.readlink(p))
         elif p.is_dir():
@@ -562,277 +725,497 @@ def _snapshot(root: Path) -> dict:
     return out
 
 
-def _pending_dir_for(st) -> Path:
-    marker = st["skills"] / ".tortoise-skills.pending"
-    pid = re.search(r"^id=(.+)$", marker.read_text(encoding="utf-8"), re.M).group(1)
-    found = list((st["home"] / ".tortoise" / "skill-recovery").glob(f"*/pending-{pid}"))
-    assert len(found) == 1, found
-    return found[0]
-
-
-def _has_leftovers(skills: Path) -> list[str]:
+def _leftovers(skills: Path) -> list[str]:
     out = []
     for p in skills.rglob("*"):
         if p.name == ".tortoise-skills.pending":
             continue
-        if (".stage-" in p.name or ".restore." in p.name
-                or ".new." in p.name or ".bak." in p.name
-                or p.name.startswith(".tortoise-skills.stage")):
+        if (".stage-" in p.name or ".restore." in p.name or ".new." in p.name
+                or ".bak." in p.name or ".res." in p.name or ".stale." in p.name):
             out.append(p.name)
     return out
 
 
-def _fixture_with_double(tmp_path: Path, *, pause_mv: bool = False):
-    served = tmp_path / "served"
-    _rewrite_served(served, "A")
-    installer = _patched_installer(tmp_path, "https://fixture.invalid/skills")
-    bindir = _curl_double(tmp_path, served, pause_mv=pause_mv)
-    home = tmp_path / "home"
-    project = tmp_path / "project"
-    project.mkdir(parents=True, exist_ok=True)
-    return installer, bindir, served, home, project
-
-
-def test_failed_preparation_leaves_the_installed_set_and_receipt_unchanged(tmp_path):
-    installer, bindir, served, home, project = _fixture_with_double(tmp_path)
-    skills = home / ".pi" / "agent" / "skills"
-
-    # A fresh failure at the third skill creates no live partial skill set.
-    bad = _run_double(installer, home, project, bindir, served,
-                      extra_env={"STUB_FAIL_SKILL": SKILLS[2]})
-    assert bad.returncode == 1, bad.stdout + bad.stderr
-    assert not list(skills.glob("*/SKILL.md")), "partial fresh skills were published"
-    assert not (skills / ".tortoise-skills-version").exists()
-
-    ok = _run_double(installer, home, project, bindir, served)
-    assert ok.returncode == 0, ok.stdout + ok.stderr
-    before = _snapshot(skills)
-    assert not _has_leftovers(skills), _has_leftovers(skills)
-
-    # A second transfer failure (and malformed payload variants) leave A intact.
-    failures = [
-        {"STUB_FAIL_SKILL": SKILLS[1]},
-        {"STUB_FAIL_SKILL": SKILLS[2]},
-    ]
-    for env in failures:
-        res = _run_double(installer, home, project, bindir, served, extra_env=env)
-        assert res.returncode == 1, res.stdout + res.stderr
-        assert _snapshot(skills) == before, f"failed preparation changed disk: {env}"
-
-    malformed = {
-        "bad-name": {"tortoise-decide": _payload("tortoise-decide", "B").replace(
-            "name: tortoise-decide", "name: wrong-name")},
-        "empty-body": {"tortoise-decide": (
-            "---\nname: tortoise-decide\ndescription: x\n"
-            "allowed-tools: read write bash grep\n---\n\n   \n")},
-        "incomplete-header": {"tortoise-decide": (
-            "---\nname: tortoise-decide\ndescription: x\n"
-            "allowed-tools: read write bash grep\n")},
-        "name-in-body-only": {"tortoise-decide": (
-            "# name: tortoise-decide\nbody only\n")},
-    }
-    for label, raw in malformed.items():
-        _rewrite_served(served, "bad", raw=raw)
-        res = _run_double(installer, home, project, bindir, served)
-        assert res.returncode == 1, f"{label}: {res.stdout}{res.stderr}"
-        assert _snapshot(skills) == before, f"{label} changed the installed set"
-        assert not _has_leftovers(skills), (label, _has_leftovers(skills))
-
-    # Normal B succeeds, keeps A in .bak, and repeat B causes no drift.
-    _rewrite_served(served, "B")
-    ok = _run_double(installer, home, project, bindir, served)
-    assert ok.returncode == 0, ok.stdout + ok.stderr
+def _assert_receipt_matches(skills: Path) -> None:
+    receipt = (skills / ".tortoise-skills-version").read_text(encoding="utf-8")
+    hashes = dict(re.findall(r"^sha256\.(\S+)=([0-9a-f]+)$", receipt, re.M))
     for name in SKILLS:
-        live = (skills / name / "SKILL.md").read_text(encoding="utf-8")
-        assert f"B-BODY-{name}" in live
-        assert (skills / name / "SKILL.md.bak").exists()
-    after_b = _snapshot(skills)
-    again = _run_double(installer, home, project, bindir, served)
+        assert hashes.get(name) == hashlib.sha256(
+            (skills / name / "SKILL.md").read_bytes()).hexdigest(), (
+            f"receipt hash for {name} must match installed disk bytes")
+
+
+def _pending_dir(j: dict) -> Path:
+    candidates = list(j["project"].glob("**/.tortoise-skills.pending"))
+    candidates += list(j["home"].glob("**/.tortoise-skills.pending"))
+    assert len(candidates) == 1, candidates
+    marker = candidates[0]
+    pid = re.search(r"^id=(.+)$", marker.read_text(encoding="utf-8"), re.M).group(1)
+    found = list((j["home"] / ".tortoise" / "skill-recovery").glob(
+        f"*/pending-{pid}"))
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _no_sha_extra(j: dict) -> dict:
+    tp = j["tmp_path"] / "noshapath"
+    tp.mkdir(exist_ok=True)
+    for cmd in ("bash", "sh", "cp", "mv", "rm", "mkdir", "chmod", "cat", "grep",
+                "awk", "sed", "tr", "cut", "sort", "uniq", "head", "tail", "cmp",
+                "cksum", "stat", "ln", "rmdir", "id", "uname", "hostname", "od",
+                "date", "mktemp", "env", "dirname", "basename", "sleep", "perl",
+                "wc"):
+        real = shutil.which(cmd)
+        if real and not (tp / cmd).exists():
+            (tp / cmd).symlink_to(real)
+    return {"PATH": f"{j['bindir']}{os.pathsep}{tp}"}
+
+
+def _spawn_paused(j: dict, harness: str, pause_at: str, *,
+                  extra: dict[str, str] | None = None,
+                  cwd: Path | None = None, home: Path | None = None,
+                  log: Path | None = None) -> dict:
+    import threading
+    ready = j["tmp_path"] / f"pause-{pause_at}-ready"
+    env_extra = dict(extra or {})
+    env_extra.update({"STUB_PAUSE_AT": pause_at, "STUB_PAUSE_READY": str(ready)})
+    proc = subprocess.Popen(
+        ["bash", "-s", "--", "--harness", harness],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cwd=str(cwd or j["project"]),
+        env=_base_env(j, home=home, cwd=cwd, extra=env_extra, log=log),
+        start_new_session=True)
+
+    def feed() -> None:
+        try:
+            proc.stdin.write(SCRIPT_BYTES)
+            proc.stdin.flush()
+            proc.stdin.close()
+        except Exception:
+            pass
+    threading.Thread(target=feed, daemon=True).start()
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if ready.exists() or proc.poll() is not None:
+            break
+        time.sleep(0.01)
+    assert ready.exists(), (
+        f"installer never reached pause point {pause_at}: "
+        + proc.communicate(timeout=5)[1].decode("utf-8", "replace"))
+    return {"proc": proc, "ready": ready}
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        try:
+            if stream:
+                stream.close()
+        except Exception:
+            pass
+
+
+# 1) Six-client fresh/update/repeat journey on the real public payloads.
+@pytest.mark.parametrize("harness", ["claude", "codex", "cursor", "pi",
+                                     "hermes", "antigravity"])
+def test_public_payload_install_update_and_repeat_all_clients(tmp_path, harness):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, harness)
+
+    fresh = _run_piped(j, harness)
+    assert fresh.returncode == 0, fresh.stdout + fresh.stderr
+    for name in SKILLS:
+        live = skills / name / "SKILL.md"
+        assert live.read_bytes() == ACTUAL_PAYLOADS[name].encode(), (
+            f"{harness}: fresh {name} was not the public payload")
+        assert stat.S_IMODE(live.stat().st_mode) == 0o644
+        assert not (skills / name / "SKILL.md.bak").exists()
+    _assert_receipt_matches(skills)
+    assert not _leftovers(skills)
+    if harness == "codex":
+        assert (j["project"] / "AGENTS.md").exists()
+    else:
+        assert not (j["project"] / "AGENTS.md").exists()
+
+    first = _snap(skills)
+    repeat = _run_piped(j, harness)
+    assert repeat.returncode == 0, repeat.stdout + repeat.stderr
+    assert _snap(skills) == first, "unchanged repeat drifted"
+    _assert_receipt_matches(skills)
+
+    _serve_version(j["served"], "B")
+    updated = _run_piped(j, harness)
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    for name in SKILLS:
+        live = skills / name / "SKILL.md"
+        assert f"FIXTURE-B-BODY-{name}" in live.read_text(encoding="utf-8")
+        assert (skills / name / "SKILL.md.bak").read_bytes() == (
+            ACTUAL_PAYLOADS[name].encode())
+    _assert_receipt_matches(skills)
+    after_b = _snap(skills)
+    again = _run_piped(j, harness)
     assert again.returncode == 0, again.stdout + again.stderr
-    assert _snapshot(skills) == after_b, "same B was not idempotent"
+    assert _snap(skills) == after_b, "B repeat drifted"
+    assert not _leftovers(skills)
 
 
-def test_tool_ceiling_and_new_access_decision_are_observable(tmp_path):
-    installer, bindir, served, home, project = _fixture_with_double(tmp_path)
-    skills = home / ".pi" / "agent" / "skills"
+# 2) Shared Codex/Antigravity root, receipt metadata and separate Codex outcome.
+def test_shared_root_receipt_and_separate_codex_instructions(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = j["project"] / ".agents" / "skills"
+    _serve_version(j["served"], "")
+    res = _run_piped(j, "codex")
+    assert res.returncode == 0, res.stdout + res.stderr
+    receipt = (skills / ".tortoise-skills-version").read_text(encoding="utf-8")
+    assert "harness=codex" in receipt
+    assert "compatible_harnesses=antigravity codex" in receipt
+    assert "skipped" not in receipt
+    _assert_receipt_matches(skills)
+    agents_after_codex = (j["project"] / "AGENTS.md").read_bytes()
 
-    # A fictional tool in a fresh set is refused before any write, backup or Codex block.
-    _rewrite_served(served, "A", raw={"tortoise-file-finding": _payload(
-        "tortoise-file-finding", "A-BODY",
-        allowed_tools=ALLOWED_TOOLS["tortoise-file-finding"] + ", fictional_tool")})
-    res = _run_double(installer, home, project, bindir, served, harness="codex")
-    assert res.returncode == 1, res.stdout + res.stderr
+    _serve_version(j["served"], "B")
+    res = _run_piped(j, "antigravity")
+    assert res.returncode == 0, res.stdout + res.stderr
+    receipt = (skills / ".tortoise-skills-version").read_text(encoding="utf-8")
+    assert "harness=antigravity" in receipt
+    assert "compatible_harnesses=antigravity codex" in receipt
+    assert (j["project"] / "AGENTS.md").read_bytes() == agents_after_codex
+    _assert_receipt_matches(skills)
+    for name in SKILLS:
+        assert "FIXTURE-B-BODY-" in (skills / name / "SKILL.md").read_text()
+
+    other = tmp_path / "other-project"
+    other.mkdir()
+    res = _run_piped(j, "antigravity", cwd=other)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not (other / "AGENTS.md").exists()
+    _assert_receipt_matches(other / ".agents" / "skills")
+
+    # A Codex refusal still exits 3 after delivering the skills and leaves the
+    # existing instructions unchanged.
+    broken = tmp_path / "broken-project"
+    broken.mkdir()
+    agents = broken / "AGENTS.md"
+    agents.write_bytes(b"\xef\xbb\xbf<!-- tortoise:start -->\nstale\n<!-- tortoise:end -->\n")
+    before = agents.read_bytes()
+    res = _run_piped(j, "codex", cwd=broken)
+    assert res.returncode == 3, res.stdout + res.stderr
+    assert agents.read_bytes() == before
+    assert (broken / ".agents" / "skills" / ".tortoise-skills-version").exists()
+    _assert_receipt_matches(broken / ".agents" / "skills")
+
+
+# 3) Ownership checks stop before any download or change.
+def test_ownership_guards_stop_before_download_or_change(tmp_path):
+    def fresh(case: str) -> dict:
+        return _install_journey(tmp_path / case)
+
+    # Linked parent directory (project .agents -> elsewhere).
+    j = fresh("parent-link")
+    elsewhere = j["tmp_path"] / "elsewhere"
+    elsewhere.mkdir()
+    (j["project"] / ".agents").symlink_to(elsewhere)
+    log = j["tmp_path"] / "requests.log"
+    res = _run_piped(j, "codex", log=log)
+    assert res.returncode != 0
+    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    assert not list(elsewhere.rglob("SKILL.md"))
+    assert "remedy:" in res.stderr and ".agents" in res.stderr
+
+    # Linked individual destination file: clean failure, not an unbound variable.
+    j = fresh("file-link")
+    skills = j["home"] / ".pi" / "agent" / "skills"
+    (skills / "tortoise-decide").mkdir(parents=True)
+    victim = j["tmp_path"] / "victim.txt"
+    victim.write_text("DO NOT TOUCH\n", encoding="utf-8")
+    (skills / "tortoise-decide" / "SKILL.md").symlink_to(victim)
+    log = j["tmp_path"] / "requests.log"
+    res = _run_piped(j, "pi", log=log)
+    assert res.returncode != 0
+    assert "unbound variable" not in res.stderr
+    assert victim.read_text(encoding="utf-8") == "DO NOT TOUCH\n"
+    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    assert "SKILL.md" in res.stderr and "remedy:" in res.stderr
+
+    # Managed Pi profile marker stops before mkdir/curl.
+    j = fresh("managed-pi")
+    marker = j["home"] / ".pi" / "agent" / "skills-repos.yaml"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("managed: true\n", encoding="utf-8")
+    before_home = _snap(j["home"])
+    log = j["tmp_path"] / "requests.log"
+    res = _run_piped(j, "pi", log=log)
+    assert res.returncode != 0
+    assert "managed Pi profile" in res.stderr
+    assert "remedy:" in res.stderr
+    assert _snap(j["home"]) == before_home
+    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+
+    # Competing legacy + current Codex roots stop with both paths named.
+    j = fresh("competing-roots")
+    for root in (".codex/skills", ".agents/skills"):
+        d = j["project"] / root / "tortoise-decide"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(ACTUAL_PAYLOADS["tortoise-decide"], encoding="utf-8")
+    agents = j["project"] / "AGENTS.md"
+    agents.write_text("# House\n", encoding="utf-8")
+    before = _snap(j["project"])
+    log = j["tmp_path"] / "requests.log"
+    res = _run_piped(j, "codex", log=log)
+    assert res.returncode != 0
+    assert "competing skill locations" in res.stderr
+    assert ".codex/skills" in res.stderr and ".agents/skills" in res.stderr
+    assert _snap(j["project"]) == before
+    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+
+    # Pi competing personal copy stops without creating/touching the other root.
+    j = fresh("pi-competing")
+    competitor = j["home"] / ".agents" / "skills" / "tortoise-decide"
+    competitor.mkdir(parents=True)
+    (competitor / "SKILL.md").write_text(ACTUAL_PAYLOADS["tortoise-decide"], encoding="utf-8")
+    before = _snap(j["home"])
+    log = j["tmp_path"] / "requests.log"
+    res = _run_piped(j, "pi", log=log)
+    assert res.returncode != 0
+    assert "competing Tortoise skills copy" in res.stderr
+    assert ".agents/skills" in res.stderr
+    assert _snap(j["home"]) == before
+    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+
+
+# 4) Legacy Codex/Antigravity copies are migrated through merge + access check.
+@pytest.mark.parametrize("harness,legacy", [("codex", ".codex/skills"),
+                                            ("antigravity", ".agent/skills")])
+def test_legacy_copy_is_read_for_merge_and_access_comparison(tmp_path, harness, legacy):
+    j = _install_journey(tmp_path)
+    legacy_root = j["project"] / legacy
+    for name in SKILLS:
+        d = legacy_root / name
+        d.mkdir(parents=True)
+        text = ACTUAL_PAYLOADS[name]
+        if name == "tortoise-decide":
+            text = text.replace("name: tortoise-decide\n",
+                                "name: tortoise-decide\nsubjects.team: legacy-team\n", 1)
+            text = text.rstrip("\n") + "\n---\n> legacy trailer kept\n"
+        if name == "how-to-use-tortoise":
+            text = re.sub(r"^allowed-tools: .*$", "allowed-tools: read write",
+                          text, count=1, flags=re.M)
+        (d / "SKILL.md").write_text(text, encoding="utf-8")
+    legacy_snapshot = _snap(legacy_root)
+    _serve_version(j["served"], "B")
+
+    # New access in the public payload needs consent; no TTY defers before write.
+    deferred = _run_piped(j, harness)
+    assert deferred.returncode == 1, deferred.stdout + deferred.stderr
+    assert "new tool access" in (deferred.stdout + deferred.stderr)
+    assert "edit" in (deferred.stdout + deferred.stderr)
+    skills = j["project"] / ".agents" / "skills"
+    assert not list(skills.glob("*/SKILL.md"))
+    assert not (j["project"] / "AGENTS.md").exists()
+    assert _snap(legacy_root) == legacy_snapshot
+
+    rc, out = _run_pty_piped(j, harness, "y\n")
+    assert rc == 0, out
+    assert _snap(legacy_root) == legacy_snapshot, "legacy original was not preserved"
+    live = skills / "tortoise-decide" / "SKILL.md"
+    merged = live.read_text(encoding="utf-8")
+    assert "subjects.team: legacy-team" in merged
+    assert "> legacy trailer kept" in merged
+    assert merged.count("> legacy trailer kept") == 1
+    assert "FIXTURE-B-BODY-tortoise-decide" in merged
+    assert "allowed-tools: read write edit bash grep find" in (
+        skills / "how-to-use-tortoise" / "SKILL.md").read_text(encoding="utf-8")
+    _assert_receipt_matches(skills)
+    assert "migrated from legacy copy" in out
+    repeated = _run_piped(j, harness)
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert _snap(legacy_root) == legacy_snapshot
+    _assert_receipt_matches(skills)
+
+
+# 5) Access consent: decline, accept, manual restriction, edit during prompt,
+#    accept-then-fail retry, and bounded timeout.
+def test_access_consent_binds_to_unchanged_update_and_fresh_after_restriction(tmp_path):
+    j = _install_journey(tmp_path)
+    narrow = {"how-to-use-tortoise": "read write"}
+    _serve_version(j["served"], "", tools=narrow)
+    assert _run_piped(j, "pi").returncode == 0
+    skills = j["home"] / ".pi" / "agent" / "skills"
+    baseline = _snap(skills)
+
+    _serve_version(j["served"], "C")  # full public declaration adds tools
+    no_tty = _run_piped(j, "pi")
+    assert no_tty.returncode == 1, no_tty.stdout + no_tty.stderr
+    assert "new tool access" in (no_tty.stdout + no_tty.stderr)
+    assert "editing files" in (no_tty.stdout + no_tty.stderr)
+    assert _snap(skills) == baseline
+
+    rc, out = _run_pty_piped(j, "pi", "n\n")
+    assert rc != 0, out
+    assert "declined" in out and "editing files" in out
+    assert _snap(skills) == baseline
+
+    rc, out = _run_pty_piped(j, "pi", "y\n")
+    assert rc == 0, out
+    accepted = _snap(skills)
+    assert "allowed-tools: read write edit bash grep find" in (
+        skills / "how-to-use-tortoise" / "SKILL.md").read_text()
+    repeat = _run_piped(j, "pi")
+    assert repeat.returncode == 0
+    assert "[y/N]" not in (repeat.stdout + repeat.stderr)
+    assert _snap(skills) == accepted
+
+    # A later manual restriction changes the on-disk bytes, so consent is fresh.
+    restricted = skills / "how-to-use-tortoise" / "SKILL.md"
+    text = restricted.read_text(encoding="utf-8").replace(
+        "allowed-tools: read write edit bash grep find",
+        "allowed-tools: read write")
+    restricted.write_text(text, encoding="utf-8")
+    restricted_snap = _snap(skills)
+    blocked = _run_piped(j, "pi")
+    assert blocked.returncode == 1, blocked.stdout + blocked.stderr
+    assert "new tool access" in (blocked.stdout + blocked.stderr)
+    assert _snap(skills) == restricted_snap
+
+    # A terminal that never answers times out and changes nothing.
+    rc, out = _run_pty_piped(j, "pi", None, deadline_s=18)
+    assert rc != 0, out
+    assert "timed out" in out
+    assert _snap(skills) == restricted_snap
+
+    # Edit between the question and yes: after-prompt recheck aborts without
+    # overwriting the edit.
+    def edit_during_prompt() -> None:
+        extra = skills / "tortoise-decide" / "SKILL.md"
+        extra.write_text(extra.read_text(encoding="utf-8") + "\nEDIT-DURING-PROMPT\n",
+                         encoding="utf-8")
+    rc, out = _run_pty_piped(j, "pi", "y\n", on_prompt=edit_during_prompt)
+    assert rc != 0, out
+    assert "changed during update" in out
+    assert "EDIT-DURING-PROMPT" in (
+        skills / "tortoise-decide" / "SKILL.md").read_text(encoding="utf-8")
+    # No consent was recorded for the aborted attempt: still prompts next time.
+    again = _run_piped(j, "pi")
+    assert again.returncode == 1
+
+    # Accept then fail during replacement: the accepted unchanged request is
+    # remembered once the prior set is restored by recovery.
+    once = j["tmp_path"] / "fail-new-once"
+    fail_extra = {"STUB_FAIL_NEW_ONCE": str(once),
+                  "STUB_FAIL_NEW_MATCH": "tortoise-decide/SKILL.md"}
+    before_failed_accept = _snap(skills)
+    rc, out = _run_pty_piped(j, "pi", "y\n", extra=fail_extra)
+    assert rc != 0, out
+    assert _snap(skills) == before_failed_accept
+    retry = _run_piped(j, "pi")
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    assert "allowed-tools: read write edit bash grep find" in (
+        skills / "how-to-use-tortoise" / "SKILL.md").read_text()
+
+
+# 6) Failed preparation and malformed payloads leave the set and receipt intact.
+def test_failed_preparation_and_malformed_payloads_leave_set_unchanged(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    bad = _run_piped(j, "pi", extra={"STUB_FAIL_SKILL": SKILLS[2]})
+    assert bad.returncode == 1
     assert not list(skills.glob("*/SKILL.md"))
     assert not (skills / ".tortoise-skills-version").exists()
-    assert not (project / "AGENTS.md").exists()
 
-    # A narrower existing declaration updates automatically with no prompt.
-    _rewrite_served(served, "A", allowed={"how-to-use-tortoise": "read write"})
-    ok = _run_double(installer, home, project, bindir, served)
-    assert ok.returncode == 0, ok.stdout + ok.stderr
-    _rewrite_served(served, "B", allowed={"how-to-use-tortoise": "read write"})
-    ok = _run_double(installer, home, project, bindir, served)
-    assert ok.returncode == 0, ok.stdout + ok.stderr
-    live = (skills / "how-to-use-tortoise" / "SKILL.md").read_text(encoding="utf-8")
-    assert "B-BODY-how-to-use-tortoise" in live
-    assert "allowed-tools: read write\n" in live
-    snapshot = _snapshot(skills)
+    assert _run_piped(j, "pi").returncode == 0
+    before = _snap(skills)
 
-    # New access inside the reviewed ceiling needs an interactive decision; no TTY
-    # leaves the working set intact and explains the actual difference.
-    _rewrite_served(served, "C", allowed={"how-to-use-tortoise": "read write edit"})
-    blocked = _run_double(installer, home, project, bindir, served)
-    assert blocked.returncode == 1, blocked.stdout + blocked.stderr
-    assert _snapshot(skills) == snapshot, "new access changed files without consent"
-    assert "new tool access" in (blocked.stdout + blocked.stderr)
-    assert "edit" in (blocked.stdout + blocked.stderr)
+    _serve_version(j["served"], "B")
+    for env in ({"STUB_FAIL_SKILL": SKILLS[1]}, {"STUB_FAIL_SKILL": SKILLS[2]}):
+        res = _run_piped(j, "pi", extra=env)
+        assert res.returncode == 1, res.stdout + res.stderr
+        assert _snap(skills) == before
+    _serve_version(j["served"], "", tools=None)
+    # prepared payloads that are truncated, empty, wrong-name or headerless
+    for label, raw in {
+        "bad-name": ACTUAL_PAYLOADS["tortoise-decide"].replace(
+            "name: tortoise-decide", "name: wrong-name", 1),
+        "empty-body": ("---\nname: tortoise-decide\ndescription: x\n"
+                       "allowed-tools: read write bash grep\n---\n\n   \n"),
+        "incomplete-header": ("---\nname: tortoise-decide\ndescription: x\n"
+                              "allowed-tools: read write bash grep\n"),
+        "name-in-body-only": "# name: tortoise-decide\nbody only\n",
+    }.items():
+        (j["served"] / "tortoise-decide" / "SKILL.md").write_text(raw, encoding="utf-8")
+        res = _run_piped(j, "pi")
+        assert res.returncode == 1, (label, res.stdout, res.stderr)
+        assert _snap(skills) == before, f"{label} changed the installed set"
+        assert not _leftovers(skills)
 
-    # Ambiguous/duplicated declaration is refused against the unchanged control.
-    _rewrite_served(served, "C", raw={"how-to-use-tortoise": (
-        "---\nname: how-to-use-tortoise\ndescription: x\n"
-        "allowed-tools: read write\n"
-        "allowed-tools: read write edit\n---\n\n# body\n")})
-    amb = _run_double(installer, home, project, bindir, served)
-    assert amb.returncode == 1, amb.stdout + amb.stderr
-    assert _snapshot(skills) == snapshot
+    # Ceiling rejection before write for a fresh set and for a missing sibling.
+    bad_tools = {
+        "tortoise-file-finding": (
+            "mcp__tortoise__tortoise_create_entity, "
+            "mcp__tortoise__tortoise_register_source, "
+            "mcp__tortoise__tortoise_link_entities, "
+            "mcp__tortoise__tortoise_search_knowledge, "
+            "mcp__tortoise__tortoise_graph_overview, fictional_tool")}
+    fresh = _install_journey(tmp_path / "ceiling-fresh")
+    _serve_version(fresh["served"], "", tools=bad_tools)
+    res = _run_piped(fresh, "codex")
+    _serve_version(j["served"], "", tools=bad_tools)
+    assert res.returncode == 1
+    assert not list((fresh["project"] / ".agents" / "skills").glob("*/SKILL.md"))
+    assert not (fresh["project"] / "AGENTS.md").exists()
 
-    # A missing sibling uses the reviewed ceiling: an added fictional tool is refused.
     (skills / "tortoise-decide" / "SKILL.md").unlink()
-    snapshot = _snapshot(skills)
-    _rewrite_served(served, "C", raw={"tortoise-decide": _payload(
-        "tortoise-decide", "C-BODY",
-        allowed_tools=ALLOWED_TOOLS["tortoise-decide"] + " fictional_tool")})
-    miss = _run_double(installer, home, project, bindir, served)
-    assert miss.returncode == 1, miss.stdout + miss.stderr
-    assert _snapshot(skills) == snapshot
+    snap = _snap(skills)
+    res = _run_piped(j, "pi")
+    assert res.returncode == 1
+    assert _snap(skills) == snap
 
 
-def _run_pty(installer: Path, home: Path, cwd: Path, bindir: Path,
-             served: Path, reply: str, *, harness: str = "pi",
-             extra_env: dict[str, str] | None = None) -> tuple[int, str]:
-    pid, fd = pty.fork()
-    if pid == 0:
-        os.chdir(cwd)
-        env = dict(os.environ)
-        env["HOME"] = str(home)
-        env["PATH"] = f"{bindir}{os.pathsep}{env['PATH']}"
-        env["STUB_SERVED"] = str(served)
-        if extra_env:
-            env.update(extra_env)
-        os.execvpe("bash", ["bash", str(installer), "--harness", harness], env)
-    output = b""
-    sent = False
-    deadline = time.monotonic() + 30
-    status = None
-    while time.monotonic() < deadline:
-        r, _, _ = select.select([fd], [], [], 0.2)
-        if r:
-            try:
-                chunk = os.read(fd, 4096)
-            except OSError:
-                chunk = b""
-            if chunk:
-                output += chunk
-                if not sent and b"[y/N]" in output:
-                    os.write(fd, reply.encode())
-                    sent = True
-        done, st = os.waitpid(pid, os.WNOHANG)
-        if done == pid:
-            status = st
-            break
-    if status is None:
-        os.kill(pid, signal.SIGKILL)
-        _, status = os.waitpid(pid, 0)
-    try:
-        os.close(fd)
-    except OSError:
-        pass
-    rc = os.waitstatus_to_exitcode(status)
-    return rc, output.decode("utf-8", "replace")
+# 7) Multi-paragraph foreign trailer, local edit recovery and bounded duplicates.
+def test_trailer_and_edited_previous_copy_survive_later_updates(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    for name in SKILLS:
+        d = skills / name
+        d.mkdir(parents=True)
+        text = ACTUAL_PAYLOADS[name]
+        if name == "tortoise-decide":
+            text = text.replace("name: tortoise-decide\n",
+                                "name: tortoise-decide\nsubjects.team: custom\n", 1)
+            text = text.rstrip("\n") + (
+                "\n---\n> first paragraph line one\n> first paragraph line two\n\n"
+                "> second paragraph line\n")
+        elif name == "how-to-use-tortoise":
+            text = text.rstrip("\n") + "\n---\n> single trailer\n"
+        else:
+            text = text.rstrip("\n") + "\n\n> ordinary old body quotation\n"
+        (d / "SKILL.md").write_text(text, encoding="utf-8")
+    original_guide = (skills / "how-to-use-tortoise" / "SKILL.md").read_bytes()
 
-
-def test_new_access_is_declined_or_accepted_once_in_an_interactive_profile(tmp_path):
-    installer, bindir, served, home, project = _fixture_with_double(tmp_path)
-    skills = home / ".pi" / "agent" / "skills"
-    _rewrite_served(served, "A", allowed={"how-to-use-tortoise": "read write"})
-    assert _run_double(installer, home, project, bindir, served).returncode == 0
-    snapshot = _snapshot(skills)
-    _rewrite_served(served, "C", allowed={"how-to-use-tortoise": "read write edit"})
-
-    rc, out = _run_pty(installer, home, project, bindir, served, "n\n")
-    assert rc != 0, out
-    assert "edit" in out and "editing files" in out
-    assert _snapshot(skills) == snapshot, "declining new access changed the working set"
-
-    rc, out = _run_pty(installer, home, project, bindir, served, "y\n")
-    assert rc == 0, out
-    live = (skills / "how-to-use-tortoise" / "SKILL.md").read_text(encoding="utf-8")
-    assert "C-BODY-how-to-use-tortoise" in live
-    assert "allowed-tools: read write edit\n" in live
-    assert out.count("[y/N]") == 1
-
-    # The accepted request is unchanged now, so even a noninteractive retry is silent.
-    again = _run_double(installer, home, project, bindir, served)
-    assert again.returncode == 0, again.stdout + again.stderr
-    assert "[y/N]" not in (again.stdout + again.stderr)
-
-
-def test_two_paragraph_trailer_round_trips_without_duplication(tmp_path):
-    installer, bindir, served, home, project = _fixture_with_double(tmp_path)
-    skills = home / ".pi" / "agent" / "skills"
-    # Existing compatible skills with a multi-paragraph trailer, a single-paragraph
-    # trailer, and an ordinary old-body quotation (not after a --- rule).
-    tools = ALLOWED_TOOLS
-    (skills / "tortoise-decide").mkdir(parents=True)
-    (skills / "how-to-use-tortoise").mkdir(parents=True)
-    (skills / "tortoise-file-finding").mkdir(parents=True)
-    (skills / "tortoise-decide" / "SKILL.md").write_text(
-        "---\nname: tortoise-decide\ndescription: old\n"
-        f"{FOREIGN_KEY}\nallowed-tools: {tools['tortoise-decide']}\n---\n"
-        "# tortoise-decide\n\nOLD-DECIDE\n---\n"
-        "> first paragraph line one\n> first paragraph line two\n\n"
-        "> second paragraph line\n", encoding="utf-8")
-    (skills / "how-to-use-tortoise" / "SKILL.md").write_text(
-        "---\nname: how-to-use-tortoise\ndescription: old\n"
-        f"allowed-tools: {tools['how-to-use-tortoise']}\n---\n"
-        "# how-to-use-tortoise\n\nOLD-GUIDE\n---\n> single trailer\n",
-        encoding="utf-8")
-    (skills / "tortoise-file-finding" / "SKILL.md").write_text(
-        "---\nname: tortoise-file-finding\ndescription: old\n"
-        f"allowed-tools: {tools['tortoise-file-finding']}\n---\n"
-        "# tortoise-file-finding\n\nOLD-FIND\n\n> ordinary old body quotation\n",
-        encoding="utf-8")
-
-    _rewrite_served(served, "B")
+    _serve_version(j["served"], "B")
     for attempt in range(2):
-        res = _run_double(installer, home, project, bindir, served)
+        res = _run_piped(j, "pi")
         assert res.returncode == 0, res.stdout + res.stderr
         decide = (skills / "tortoise-decide" / "SKILL.md").read_text(encoding="utf-8")
         assert decide.count("> first paragraph line one") == 1
         assert decide.count("> second paragraph line") == 1
-        assert "> first paragraph line two\n\n> second paragraph line" in decide, (
-            f"attempt {attempt}: blank separator lost:\n{decide}")
-        guide = (skills / "how-to-use-tortoise" / "SKILL.md").read_text(encoding="utf-8")
-        assert guide.count("> single trailer") == 1
+        assert "> first paragraph line two\n\n> second paragraph line" in decide
+        assert "subjects.team: custom" in decide
+        assert "> single trailer" in (
+            skills / "how-to-use-tortoise" / "SKILL.md").read_text()
         find = (skills / "tortoise-file-finding" / "SKILL.md").read_text(encoding="utf-8")
-        assert "> ordinary old body quotation" not in find
-        assert FOREIGN_KEY in decide and "OLD-DECIDE" not in decide
+        assert "ordinary old body quotation" not in find
+        _assert_receipt_matches(skills)
         if attempt == 0:
-            first = _snapshot(skills)
+            first = _snap(skills)
         else:
-            assert _snapshot(skills) == first, "repeat changed the merged result"
-
-
-def test_edited_update_keeps_first_backup_and_latest_edit_recoverable_offline(tmp_path):
-    installer, bindir, served, home, project = _fixture_with_double(tmp_path)
-    skills = home / ".pi" / "agent" / "skills"
-    _rewrite_served(served, "A")
-    assert _run_double(installer, home, project, bindir, served).returncode == 0
-    a_decide = (skills / "tortoise-decide" / "SKILL.md").read_bytes()
-
-    _rewrite_served(served, "B")
-    assert _run_double(installer, home, project, bindir, served).returncode == 0
-    assert (skills / "tortoise-decide" / "SKILL.md.bak").read_bytes() == a_decide
+            assert _snap(skills) == first
 
     live = skills / "tortoise-decide" / "SKILL.md"
     edited_b = live.read_text(encoding="utf-8") + "\nLOCAL-EDIT-B-TO-KEEP\n"
@@ -840,33 +1223,38 @@ def test_edited_update_keeps_first_backup_and_latest_edit_recoverable_offline(tm
     live.chmod(0o600)
     edited_b_bytes = live.read_bytes()
 
-    _rewrite_served(served, "C")
-    res = _run_double(installer, home, project, bindir, served)
+    _serve_version(j["served"], "C")
+    res = _run_piped(j, "pi")
     assert res.returncode == 0, res.stdout + res.stderr
     assert "edited locally" in res.stderr
-    assert "new-empty-folder" in res.stdout and "previous copy saved" in res.stdout
-    matches = re.findall(r"(/\S*prior-tortoise-decide\.copy1)", res.stdout)
+    matches = re.findall(r"previous copy saved at (\S+)", res.stdout)
     assert matches, res.stdout
     recovery = Path(matches[0])
     assert recovery.exists()
     assert recovery.read_bytes() == edited_b_bytes
     assert stat.S_IMODE(recovery.stat().st_mode) == 0o600
-    # First backup still A, live is merged C preserving the prior (0600) mode.
-    assert (skills / "tortoise-decide" / "SKILL.md.bak").read_bytes() == a_decide
-    merged_c = live.read_text(encoding="utf-8")
-    assert "C-BODY-tortoise-decide" in merged_c
-    assert "LOCAL-EDIT-B-TO-KEEP" not in merged_c
+    assert (skills / "tortoise-decide" / "SKILL.md.bak").read_bytes() != edited_b_bytes
+    assert "FIXTURE-C-BODY-tortoise-decide" in live.read_text(encoding="utf-8")
+    assert "LOCAL-EDIT-B-TO-KEEP" not in live.read_text(encoding="utf-8")
     assert stat.S_IMODE(live.stat().st_mode) == 0o600
+    _assert_receipt_matches(skills)
 
-    # A newer edit stays intact and the old recovery copy is not auto-copied over it.
-    newer = merged_c + "\nNEWER-C-EDIT\n"
+    # Another success keeps the edited B copy retrievable and does not multiply
+    # recovery files.
+    _serve_version(j["served"], "D")
+    res = _run_piped(j, "pi")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert recovery.read_bytes() == edited_b_bytes
+    rec_files = [p for p in (j["home"] / ".tortoise" / "skill-recovery").rglob("*")
+                 if p.is_file()]
+    assert len(rec_files) <= 4, rec_files
+    assert all("edits" in p.parts for p in rec_files), rec_files
+    newer = live.read_text(encoding="utf-8") + "\nNEWER-EDIT\n"
     live.write_text(newer, encoding="utf-8")
-    failed = _run_double(installer, home, project, bindir, served,
-                         extra_env={"STUB_FAIL_ALL": "1"})
+    failed = _run_piped(j, "pi", extra={"STUB_FAIL_ALL": "1"})
     assert failed.returncode == 1
     assert live.read_text(encoding="utf-8") == newer
     assert recovery.read_bytes() == edited_b_bytes
-    # Copy the reported file into a new empty folder offline and compare it.
     outdir = tmp_path / "empty-recovery"
     outdir.mkdir()
     copied = outdir / "SKILL.md"
@@ -874,503 +1262,168 @@ def test_edited_update_keeps_first_backup_and_latest_edit_recoverable_offline(tm
     assert copied.read_bytes() == edited_b_bytes
 
 
-def _setup_interrupted_update(tmp_path: Path, *, no_sha: bool = False,
-                              drop_receipt: bool = False):
-    installer, bindir, served, home, project = _fixture_with_double(tmp_path, pause_mv=True)
-    skills = home / ".pi" / "agent" / "skills"
-    _rewrite_served(served, "A")
-    base_env = {}
-    if no_sha:
-        tp = tmp_path / "noshapath"
-        tp.mkdir()
-        for cmd in ("bash", "sh", "cp", "mv", "rm", "mkdir", "chmod", "cat", "grep",
-                    "awk", "sed", "tr", "cut", "sort", "uniq", "head", "tail", "cmp",
-                    "cksum", "stat", "ln", "rmdir", "id", "uname", "hostname", "od",
-                    "date", "mktemp", "env", "dirname", "basename", "sleep",
-                    "perl", "wc"):
-            real = shutil.which(cmd)
-            if real and not (tp / cmd).exists():
-                (tp / cmd).symlink_to(real)
-        base_env["PATH_NO_SHA"] = str(tp)
-    if no_sha:
-        run_env = {"PATH": f"{bindir}{os.pathsep}{base_env['PATH_NO_SHA']}"}
-        assert _run_double(installer, home, project, bindir, served,
-                           extra_env=run_env).returncode == 0
-    else:
-        assert _run_double(installer, home, project, bindir, served).returncode == 0
-    if drop_receipt:
-        (skills / ".tortoise-skills-version").unlink()
-    a_snapshot = _snapshot(skills)
-    a_receipt = (skills / ".tortoise-skills-version").read_bytes() if (
-        skills / ".tortoise-skills-version").exists() else None
-
-    _rewrite_served(served, "B")
-    log = tmp_path / "requests.log"
-    paused = tmp_path / "mv-paused"
-    full_env = dict(os.environ)
-    full_env["HOME"] = str(home)
-    if no_sha:
-        full_env["PATH"] = f"{bindir}{os.pathsep}{base_env['PATH_NO_SHA']}"
-    else:
-        full_env["PATH"] = f"{bindir}{os.pathsep}{full_env['PATH']}"
-    full_env["STUB_SERVED"] = str(served)
-    full_env["STUB_REQUEST_LOG"] = str(log)
-    full_env["STUB_MV_PAUSED"] = str(paused)
-    proc = subprocess.Popen(
-        ["bash", str(installer), "--harness", "pi"],
-        cwd=str(project), env=full_env, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, start_new_session=True,
-    )
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if paused.exists() or proc.poll() is not None:
-            break
-        time.sleep(0.01)
-    assert paused.exists(), proc.communicate(timeout=5)
+# 8) Interruption: overlap blocks, offline restore, conflict, wrong HOME, no SHA.
+def test_interrupted_update_recovery_conflict_and_no_sha(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "antigravity")
+    assert _run_piped(j, "antigravity").returncode == 0
+    a_snapshot = _snap(skills)
+    _serve_version(j["served"], "B")
+    paused = _spawn_paused(j, "antigravity", "skill")
+    proc = paused["proc"]
     marker = skills / ".tortoise-skills.pending"
     assert marker.exists()
     marker_text = marker.read_text(encoding="utf-8")
     assert "state=pending" in marker_text
-    assert str(home) not in marker_text
+    assert str(j["home"]) not in marker_text
     for name in SKILLS:
         assert name not in marker_text
-    assert not _has_leftovers(skills), _has_leftovers(skills)
-    os.killpg(proc.pid, signal.SIGKILL)
-    proc.wait(timeout=10)
-    return {
-        "installer": installer, "bindir": bindir, "served": served,
-        "home": home, "project": project, "skills": skills,
-        "a_snapshot": a_snapshot, "a_receipt": a_receipt,
-        "paused": paused, "log": log, "no_sha": no_sha,
-        "base_env": base_env,
-    }
-
-
-def _retry_env(setup, fail_all: bool = True):
-    extra = {"STUB_FAIL_ALL": "1" if fail_all else "0",
-             "STUB_REQUEST_LOG": str(setup["log"])}
-    if setup["no_sha"]:
-        extra["PATH"] = f"{setup['bindir']}{os.pathsep}{setup['base_env']['PATH_NO_SHA']}"
-    return extra
-
-
-def test_interrupted_update_recovers_offline_and_removes_its_new_state(tmp_path):
-    st = _setup_interrupted_update(tmp_path)
-    skills = st["skills"]
-    # One B file is visible, the rest still A, and the old receipt is parked.
-    b_count = sum("B-BODY-" in (skills / n / "SKILL.md").read_text(encoding="utf-8")
+    b_count = sum("FIXTURE-B-BODY-" in (skills / n / "SKILL.md").read_text()
                   for n in SKILLS)
     assert b_count == 1
     assert not (skills / ".tortoise-skills-version").exists()
+    assert not _leftovers(skills)
 
-    # Offline retry restores A, its receipt, and removes this attempt's backup.
-    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
-                      st["served"], extra_env=_retry_env(st))
-    assert res.returncode == 1
-    assert _snapshot(skills) == st["a_snapshot"], (
-        "offline retry did not restore the exact previous set and receipt")
-    assert not (skills / ".tortoise-skills.pending").exists()
+    # A concurrent run is blocked by the live reservation with no requests.
+    log = tmp_path / "overlap.log"
+    overlap = _run_piped(j, "antigravity", log=log)
+    assert overlap.returncode == 1
+    assert "another skills update holds the reservation" in overlap.stderr
+    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    _kill_group(proc)
 
-    # A later complete retry succeeds and repeat is stable.
-    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
-                      st["served"], extra_env=_retry_env(st, fail_all=False))
-    assert res.returncode == 0, res.stdout + res.stderr
-    after = _snapshot(skills)
-    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
-                      st["served"], extra_env=_retry_env(st, fail_all=False))
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert _snapshot(skills) == after
+    # Wrong HOME has no verified pending record: stops before any request/change.
+    mix = {k: v for k, v in _snap(skills).items()
+           if k != ".tortoise-skills.pending"}
+    wrong_home = tmp_path / "wrong-home"
+    wrong_home.mkdir()
+    wrong_log = tmp_path / "wrong.log"
+    wrong = _run_piped(j, "antigravity", home=wrong_home, log=wrong_log)
+    assert wrong.returncode == 1
+    assert "no recovery record in this HOME" in wrong.stderr
+    assert wrong_log.read_text(encoding="utf-8") == "" if wrong_log.exists() else True
+    assert _snap(skills) == {**mix, ".tortoise-skills.pending": _snap(skills)[".tortoise-skills.pending"]}
+    assert not (wrong_home / ".tortoise").exists()
 
+    # Offline retry restores A and its receipt before any update can proceed.
+    restored = _run_piped(j, "antigravity", extra={"STUB_FAIL_ALL": "1"})
+    assert restored.returncode == 1
+    assert _snap(skills) == a_snapshot
+    assert not marker.exists()
+    assert not _leftovers(skills)
 
-def test_interrupted_update_conflict_preserves_later_edit_and_makes_no_requests(tmp_path):
-    st = _setup_interrupted_update(tmp_path)
-    skills = st["skills"]
+    # Successful retry then repeat.
+    ok = _run_piped(j, "antigravity")
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    after_b = _snap(skills)
+    assert _run_piped(j, "antigravity").returncode == 0
+    assert _snap(skills) == after_b
+
+    # Conflict: edit one replaced sibling after interruption; retry makes no
+    # request, preserves the mix/edit and names the live file and original copy.
+    case = tmp_path / "conflict"
+    case.mkdir()
+    jc = _install_journey(case)
+    skills_c = _skills_dir(jc, "pi")
+    assert _run_piped(jc, "pi").returncode == 0
+    _serve_version(jc["served"], "B")
+    paused = _spawn_paused(jc, "pi", "skill")
+    _kill_group(paused["proc"])
     changed = next(n for n in SKILLS
-                   if "B-BODY-" in (skills / n / "SKILL.md").read_text(encoding="utf-8"))
-    live = skills / changed / "SKILL.md"
+                   if "FIXTURE-B-BODY-" in (skills_c / n / "SKILL.md").read_text())
+    live = skills_c / changed / "SKILL.md"
     live.write_text(live.read_text(encoding="utf-8") + "\nLATER-EDIT-AFTER-KILL\n",
                     encoding="utf-8")
-    st["log"].write_text("", encoding="utf-8")
-    mix = {k: v for k, v in _snapshot(skills).items()
+    log_c = case / "conflict.log"
+    mix = {k: v for k, v in _snap(skills_c).items()
            if k != ".tortoise-skills.pending"}
-    pending_id = re.search(r"^id=(.+)$", (skills / ".tortoise-skills.pending").read_text(),
-                           re.M).group(1)
+    conflict = _run_piped(jc, "pi", extra={"STUB_FAIL_ALL": "1"}, log=log_c)
+    assert conflict.returncode == 1
+    assert log_c.read_text(encoding="utf-8") == "" if log_c.exists() else True
+    assert {k: v for k, v in _snap(skills_c).items()
+            if k != ".tortoise-skills.pending"} == mix
+    assert "conflicting live file:" in conflict.stderr and str(live) in conflict.stderr
+    assert "recoverable original:" in conflict.stderr
+    orig = re.search(r"recoverable original: (\S+)", conflict.stderr)
+    assert orig and Path(orig.group(1)).exists()
 
-    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
-                      st["served"], extra_env=_retry_env(st))
-    assert res.returncode != 0
-    assert st["log"].read_text(encoding="utf-8") == "", "requested a skill despite conflict"
-    assert {k: v for k, v in _snapshot(skills).items()
-            if k != ".tortoise-skills.pending"} == mix, "later edit or mix was modified"
-    assert (skills / ".tortoise-skills.pending").exists()
-    assert re.search(r"^id=(.+)$", (skills / ".tortoise-skills.pending").read_text(),
-                     re.M).group(1) == pending_id
-    assert "unresolved" in res.stderr or "neither saved state" in res.stderr
-
-    # Corrupt one saved original (same length, one byte) with SHA present.
-    pdir = _pending_dir_for(st)
+    # Corrupt the saved original (one byte): still a conflict, no requests.
+    pdir = _pending_dir(jc)
     target = pdir / f"prior-{changed}.copy1"
     data = bytearray(target.read_bytes())
     data[len(data) // 2] = (data[len(data) // 2] + 1) % 256
     target.write_bytes(bytes(data))
-    st["log"].write_text("", encoding="utf-8")
-    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
-                      st["served"], extra_env=_retry_env(st))
-    assert res.returncode != 0
-    assert st["log"].read_text(encoding="utf-8") == ""
-    assert {k: v for k, v in _snapshot(skills).items()
-            if k != ".tortoise-skills.pending"} == mix
-    assert target.exists() and (pdir / f"prior-{changed}.copy2").exists()
+    log_c.unlink(missing_ok=True)
+    corrupt = _run_piped(jc, "pi", extra={"STUB_FAIL_ALL": "1"}, log=log_c)
+    assert corrupt.returncode == 1
+    assert log_c.read_text(encoding="utf-8") == "" if log_c.exists() else True
+    assert target.exists()
+
+    # No SHA utility and no receipt: paired copies recover exact A absence.
+    case2 = tmp_path / "no-sha"
+    case2.mkdir()
+    j2 = _install_journey(case2)
+    skills2 = _skills_dir(j2, "pi")
+    extra2 = _no_sha_extra(j2)
+    assert _run_piped(j2, "pi", extra=extra2).returncode == 0
+    (skills2 / ".tortoise-skills-version").unlink()
+    a2 = _snap(skills2)
+    _serve_version(j2["served"], "B")
+    paused = _spawn_paused(j2, "pi", "skill", extra=extra2)
+    _kill_group(paused["proc"])
+    restored2 = _run_piped(j2, "pi", extra={**extra2, "STUB_FAIL_ALL": "1"})
+    assert restored2.returncode == 1
+    assert _snap(skills2) == a2
+    assert not (skills2 / ".tortoise-skills-version").exists()
+    ok2 = _run_piped(j2, "pi", extra=extra2)
+    assert ok2.returncode == 0, ok2.stdout + ok2.stderr
+    receipt2 = (skills2 / ".tortoise-skills-version").read_text(encoding="utf-8")
+    assert "sha256." not in receipt2
+    assert "no SHA-256 utility" in (ok2.stdout + ok2.stderr)
 
 
-def test_recovery_without_sha_utility_and_with_damaged_record(tmp_path):
-    st = _setup_interrupted_update(tmp_path, no_sha=True, drop_receipt=True)
-    skills = st["skills"]
-    assert st["a_receipt"] is None
-    # Offline retry restores A with receipt absence, using the paired byte copies.
-    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
-                      st["served"], extra_env=_retry_env(st))
-    assert res.returncode == 1
-    assert _snapshot(skills) == st["a_snapshot"]
-    assert not (skills / ".tortoise-skills-version").exists()
-
-    # A clean no-SHA success reports missing digests and records none.
-    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
-                      st["served"], extra_env=_retry_env(st, fail_all=False))
-    assert res.returncode == 0, res.stdout + res.stderr
-    receipt = (skills / ".tortoise-skills-version").read_text(encoding="utf-8")
-    assert "sha256." not in receipt
-    assert "no SHA-256 utility" in (res.stdout + res.stderr)
-
-
-def test_recovery_conflict_for_corrupt_copy_without_sha(tmp_path):
-    st = _setup_interrupted_update(tmp_path, no_sha=True)
-    skills = st["skills"]
-    pdir = _pending_dir_for(st)
-    changed = next(n for n in SKILLS
-                   if "B-BODY-" in (skills / n / "SKILL.md").read_text(encoding="utf-8"))
-    target = pdir / f"prior-{changed}.copy1"
-    data = bytearray(target.read_bytes())
-    data[0] = (data[0] + 1) % 256
-    target.write_bytes(bytes(data))
-    mix = {k: v for k, v in _snapshot(skills).items()
+# 9) Interrupted undo resumes; completed update survives retry.
+def test_interrupted_undo_resumes_and_completed_update_survives(tmp_path):
+    j = _install_journey(tmp_path)
+    skills = _skills_dir(j, "pi")
+    assert _run_piped(j, "pi").returncode == 0
+    a_snapshot = _snap(skills)
+    _serve_version(j["served"], "B")
+    paused = _spawn_paused(j, "pi", "skill")
+    _kill_group(paused["proc"])
+    mix = {k: v for k, v in _snap(skills).items()
            if k != ".tortoise-skills.pending"}
-    st["log"].write_text("", encoding="utf-8")
-    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
-                      st["served"], extra_env=_retry_env(st))
-    assert res.returncode != 0
-    assert st["log"].read_text(encoding="utf-8") == ""
-    assert {k: v for k, v in _snapshot(skills).items()
-            if k != ".tortoise-skills.pending"} == mix
-    assert target.exists() and (pdir / f"prior-{changed}.copy2").exists()
 
-
-def test_shared_destination_reports_compatible_harnesses_and_keeps_codex_separate(tmp_path):
-    installer, bindir, served, home, project = _fixture_with_double(tmp_path)
-    skills = project / ".agents" / "skills"
-    _rewrite_served(served, "A")
-    res = _run_double(installer, home, project, bindir, served, harness="codex")
-    assert res.returncode == 0, res.stdout + res.stderr
-    receipt = (skills / ".tortoise-skills-version").read_text(encoding="utf-8")
-    assert "harness=codex" in receipt
-    assert "skipped" not in receipt
-    assert "compatible_harnesses=antigravity codex" in receipt
-    assert "sha256.how-to-use-tortoise=" in receipt
-    agents_after_codex = (project / "AGENTS.md").read_bytes()
-
-    # Caller switch updates only receipt metadata, keeps one set and does not rotate .bak.
-    _rewrite_served(served, "B")
-    assert _run_double(installer, home, project, bindir, served,
-                       harness="codex").returncode == 0
-    bak_before = {n: (skills / n / "SKILL.md.bak").read_bytes() for n in SKILLS}
-    res = _run_double(installer, home, project, bindir, served, harness="antigravity")
-    assert res.returncode == 0, res.stdout + res.stderr
-    receipt = (skills / ".tortoise-skills-version").read_text(encoding="utf-8")
-    assert "harness=antigravity" in receipt
-    assert "compatible_harnesses=antigravity codex" in receipt
-    assert {n: (skills / n / "SKILL.md.bak").read_bytes() for n in SKILLS} == bak_before
-    assert (project / "AGENTS.md").read_bytes() == agents_after_codex
-
-    # Antigravity never creates or rewrites AGENTS.md in a clean project.
-    other = tmp_path / "other"
-    other.mkdir()
-    res = _run_double(installer, home, other, bindir, served, harness="antigravity")
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert not (other / "AGENTS.md").exists()
-    receipt_other = (other / ".agents" / "skills" / ".tortoise-skills-version").read_text()
-    assert "compatible_harnesses=antigravity codex" in receipt_other
-
-    # A Codex refusal still exits 3 after the skills were delivered.
-    broken = tmp_path / "broken"
-    broken.mkdir()
-    (broken / "AGENTS.md").write_bytes(
-        b"\xef\xbb\xbf<!-- tortoise:start -->\nstale\n<!-- tortoise:end -->\n")
-    res = _run_double(installer, home, broken, bindir, served, harness="codex")
-    assert res.returncode == 3, res.stdout + res.stderr
-    assert (broken / ".agents" / "skills" / ".tortoise-skills-version").exists()
-    for name in SKILLS:
-        assert (broken / ".agents" / "skills" / name / "SKILL.md").exists()
-
-
-def test_antigravity_after_interrupted_codex_does_not_resume_codex_or_download_in_wrong_home(tmp_path):
-    installer, bindir, served, home, project = _fixture_with_double(tmp_path, pause_mv=True)
-    skills = project / ".agents" / "skills"
-    _rewrite_served(served, "A")
-    res = _run_double(installer, home, project, bindir, served, harness="codex")
-    assert res.returncode == 0, res.stdout + res.stderr
-    (project / "AGENTS.md").write_text("# House\n\nsentinel\n", encoding="utf-8")
-    agents_before = (project / "AGENTS.md").read_bytes()
-
-    _rewrite_served(served, "B")
-    log = tmp_path / "requests.log"
-    paused = tmp_path / "mv-paused"
-    env = dict(os.environ)
-    env.update({
-        "HOME": str(home),
-        "PATH": f"{bindir}{os.pathsep}{env['PATH']}",
-        "STUB_SERVED": str(served),
-        "STUB_MV_PAUSED": str(paused),
-        "STUB_REQUEST_LOG": str(log),
-    })
-    proc = subprocess.Popen(["bash", str(installer), "--harness", "codex"],
-                            cwd=str(project), env=env, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, start_new_session=True)
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if paused.exists() or proc.poll() is not None:
-            break
-        time.sleep(0.01)
-    assert paused.exists(), proc.communicate(timeout=5)
-    marker = skills / ".tortoise-skills.pending"
-    marker_id = re.search(r"^id=(.+)$", marker.read_text(encoding="utf-8"), re.M).group(1)
-    os.killpg(proc.pid, signal.SIGKILL)
-    proc.wait(timeout=10)
-    live_mix = _snapshot(skills)
-
-    # A different HOME has no verified recovery record: it must stop before any request.
-    empty_home = tmp_path / "empty-home"
-    empty_home.mkdir()
-    log.write_text("", encoding="utf-8")
-    res = _run_double(installer, empty_home, project, bindir, served,
-                      harness="antigravity")
-    assert res.returncode != 0
-    assert log.read_text(encoding="utf-8") == "", "wrong HOME requested a skill"
-    assert _snapshot(skills) == live_mix
-    assert marker.exists()
-    assert re.search(r"^id=(.+)$", marker.read_text(encoding="utf-8"), re.M).group(1) == marker_id
-    assert (project / "AGENTS.md").read_bytes() == agents_before
-
-    # Retry through Antigravity in the original HOME with transfers unavailable:
-    # restores A and its old receipt, and never emits Codex.
-    log.write_text("", encoding="utf-8")
-    res = _run_double(installer, home, project, bindir, served,
-                      harness="antigravity", extra_env={"STUB_FAIL_ALL": "1"})
-    assert res.returncode == 1
-    assert (project / "AGENTS.md").read_bytes() == agents_before
-    receipt = skills / ".tortoise-skills-version"
-    assert receipt.exists()
-    for name in ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding"):
-        assert "A-BODY" in (skills / name / "SKILL.md").read_text(encoding="utf-8")
-    assert not marker.exists()
-
-    # A different project with no pending work upgrades normally.
-    fresh = tmp_path / "fresh-project"
-    fresh.mkdir()
-    log.write_text("", encoding="utf-8")
-    res = _run_double(installer, home, fresh, bindir, served, harness="antigravity")
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert not (fresh / "AGENTS.md").exists()
-
-
-def test_reservation_distinguishes_live_owner_unknown_and_abandoned(tmp_path):
-    installer, bindir, served, home, project = _fixture_with_double(tmp_path)
-    skills = home / ".pi" / "agent" / "skills"
-    assert _run_double(installer, home, project, bindir, served).returncode == 0
-    marker = skills / ".tortoise-skills.pending"
-    host = subprocess.check_output(["hostname"], text=True).strip()
-    dead = subprocess.Popen(["sleep", "0"])
-    dead.wait()
-    dead_pid = dead.pid
-
-    # A live owner blocks without changing anything.
-    marker.write_text(
-        f"id=liveowner\nhost={host}\npid={os.getpid()}\nstate=active\n",
-        encoding="utf-8")
-    before = _snapshot(skills)
-    res = _run_double(installer, home, project, bindir, served)
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert _snapshot(skills) == before
-    assert "another skills update holds the reservation" in res.stderr
-
-    # Unknown ownership is not taken over by age.
-    marker.write_text(
-        "id=foreignowner\nhost=elsewhere.invalid\npid=424242\nstate=active\n",
-        encoding="utf-8")
-    before = _snapshot(skills)
-    res = _run_double(installer, home, project, bindir, served)
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert _snapshot(skills) == before
-
-    # A confirmed abandoned same-host active reservation is taken over.
-    marker.write_text(
-        f"id=abandoned\nhost={host}\npid={dead_pid}\nstate=active\n",
-        encoding="utf-8")
-    res = _run_double(installer, home, project, bindir, served)
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert not marker.exists()
-
-
-def test_interruption_after_completion_keeps_the_new_set_and_receipt(tmp_path):
-    installer, bindir, served, home, project = _fixture_with_double(tmp_path, pause_mv=True)
-    skills = home / ".pi" / "agent" / "skills"
-    _rewrite_served(served, "A")
-    assert _run_double(installer, home, project, bindir, served).returncode == 0
-    _rewrite_served(served, "B")
-    done_marker = tmp_path / "mv-done"
-    log = tmp_path / "requests.log"
-    env = dict(os.environ)
-    env.update({
-        "HOME": str(home),
-        "PATH": f"{bindir}{os.pathsep}{env['PATH']}",
-        "STUB_SERVED": str(served),
-        "STUB_MV_DONE_MARKER": str(done_marker),
-        "STUB_REQUEST_LOG": str(log),
-    })
-    proc = subprocess.Popen(["bash", str(installer), "--harness", "pi"],
-                            cwd=str(project), env=env, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, start_new_session=True)
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if done_marker.exists() or proc.poll() is not None:
-            break
-        time.sleep(0.01)
-    assert done_marker.exists(), proc.communicate(timeout=5)
-    for name in SKILLS:
-        assert "B-BODY-" in (skills / name / "SKILL.md").read_text(encoding="utf-8")
-    assert (skills / ".tortoise-skills-version").exists()
-    assert (skills / ".tortoise-skills.pending").exists()
-    os.killpg(proc.pid, signal.SIGKILL)
-    proc.wait(timeout=10)
-
-    # Offline retry sees the verified completed change and closes pending cleanly.
-    res = _run_double(installer, home, project, bindir, served,
-                      extra_env={"STUB_FAIL_ALL": "1", "STUB_REQUEST_LOG": str(log)})
-    assert res.returncode == 1
-    assert not (skills / ".tortoise-skills.pending").exists()
-    for name in SKILLS:
-        assert "B-BODY-" in (skills / name / "SKILL.md").read_text(encoding="utf-8")
-    assert (skills / ".tortoise-skills-version").exists()
-
-
-def test_injected_backup_and_receipt_failures_restore_the_previous_complete_set(tmp_path):
-    installer, bindir, served, home, project = _fixture_with_double(tmp_path)
-    skills = home / ".pi" / "agent" / "skills"
-    _rewrite_served(served, "A")
-    assert _run_double(installer, home, project, bindir, served).returncode == 0
-    base = _snapshot(skills)
-    _rewrite_served(served, "B")
-
-    # Failure while preparing the first backup leaves the prior set and receipt.
-    real_cp = shutil.which("cp")
-    cp = bindir / "cp"
-    cp.write_text(
-        "#!/bin/sh\n"
-        "for a in \"$@\"; do\n"
-        "  case \"$a\" in */.SKILL.md.bak.*) exit 1 ;; esac\n"
-        "done\n"
-        f"exec '{real_cp}' \"$@\"\n", encoding="utf-8")
-    cp.chmod(0o755)
-    res = _run_double(installer, home, project, bindir, served)
-    assert res.returncode == 1
-    assert _snapshot(skills) == base
-    cp.unlink()
-
-    # Failure publishing the receipt once (with a valid prior receipt) undoes both
-    # the skill replacements and the receipt update.
-    real_mv = shutil.which("mv")
-    once = tmp_path / "mv-once"
-    mv = bindir / "mv"
-    mv.write_text(
-        "#!/bin/sh\n"
-        "last=''; for a in \"$@\"; do last=\"$a\"; done\n"
-        "if [ \"$last\" = \"$STUB_FAIL_STAMP_MV\" ] && [ ! -e \"$STUB_FAIL_ONCE\" ]; then\n"
-        "  : > \"$STUB_FAIL_ONCE\"; exit 1\n"
-        "fi\n"
-        f"exec '{real_mv}' \"$@\"\n", encoding="utf-8")
-    mv.chmod(0o755)
-    res = _run_double(
-        installer, home, project, bindir, served,
-        extra_env={"STUB_FAIL_STAMP_MV": str(skills / ".tortoise-skills-version"),
-                   "STUB_FAIL_ONCE": str(once)})
-    assert res.returncode == 1
-    assert _snapshot(skills) == base
-    assert not (skills / ".tortoise-skills.pending").exists()
-    mv.unlink()
-
-    res = _run_double(installer, home, project, bindir, served)
-    assert res.returncode == 0, res.stdout + res.stderr
-
-
-def test_failed_undo_keeps_pending_conflict_and_next_retry_finishes(tmp_path):
-    st = _setup_interrupted_update(tmp_path)
-    skills = st["skills"]
-    mix = {k: v for k, v in _snapshot(skills).items()
-           if k != ".tortoise-skills.pending"}
-    # Fail the first restore mv (the shim sees a `.SKILL.md.restore.` source).
-    real_mv = shutil.which("mv")
-    bad_mv = st["bindir"] / "mv.bad"
-    bad_mv.write_text(
-        "#!/bin/sh\n"
-        "for a in \"$@\"; do\n"
-        "  case \"$a\" in *SKILL.md.restore.*) exit 1 ;; esac\n"
-        "done\n"
-        f"exec '{real_mv}' \"$@\"\n", encoding="utf-8")
-    bad_mv.chmod(0o755)
-    # Replace the pausing shim with the failing one for this retry.
-    pausing = st["bindir"] / "mv"
-    pausing.rename(st["bindir"] / "mv.pausing")
-    bad_mv.rename(pausing)
-    st["log"].write_text("", encoding="utf-8")
-    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
-                      st["served"], extra_env=_retry_env(st))
-    assert res.returncode != 0
-    assert st["log"].read_text(encoding="utf-8") == ""
-    assert {k: v for k, v in _snapshot(skills).items()
+    once = tmp_path / "fail-restore-once"
+    log = tmp_path / "restore-fail.log"
+    failed = _run_piped(j, "pi", extra={"STUB_FAIL_RESTORE_ONCE": str(once)},
+                        log=log)
+    assert failed.returncode == 1
+    assert log.read_text(encoding="utf-8") == "" if log.exists() else True
+    assert {k: v for k, v in _snap(skills).items()
             if k != ".tortoise-skills.pending"} == mix
     assert (skills / ".tortoise-skills.pending").exists()
+    assert "conflicting live file:" in failed.stderr
+    assert "recoverable original:" in failed.stderr
 
-    pausing.unlink()
-    (st["bindir"] / "mv.pausing").unlink()
-    res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
-                      st["served"], extra_env=_retry_env(st))
-    assert res.returncode == 1
-    assert _snapshot(skills) == st["a_snapshot"]
+    resumed = _run_piped(j, "pi", extra={"STUB_FAIL_ALL": "1"})
+    assert resumed.returncode == 1
+    assert _snap(skills) == a_snapshot
     assert not (skills / ".tortoise-skills.pending").exists()
+    assert not _leftovers(skills)
 
-
-def test_interrupted_update_conflicts_on_inconsistent_saved_mode_or_receipt(tmp_path):
-    for kind in ("mode", "receipt"):
-        case = tmp_path / kind
-        case.mkdir()
-        st = _setup_interrupted_update(case)
-        skills = st["skills"]
-        pdir = _pending_dir_for(st)
-        changed = next(n for n in SKILLS
-                       if "B-BODY-" in (skills / n / "SKILL.md").read_text(encoding="utf-8"))
-        if kind == "mode":
-            other = next(n for n in SKILLS if n != changed)
-            (pdir / f"prior-{other}.mode").write_text("600\n", encoding="utf-8")
-        else:
-            target = pdir / "receipt-prior.copy1"
-            data = bytearray(target.read_bytes())
-            data[0] = (data[0] + 1) % 256
-            target.write_bytes(bytes(data))
-        mix = {k: v for k, v in _snapshot(skills).items()
-               if k != ".tortoise-skills.pending"}
-        st["log"].write_text("", encoding="utf-8")
-        res = _run_double(st["installer"], st["home"], st["project"], st["bindir"],
-                          st["served"], extra_env=_retry_env(st))
-        assert res.returncode != 0, (kind, res.stdout, res.stderr)
-        assert st["log"].read_text(encoding="utf-8") == "", kind
-        assert {k: v for k, v in _snapshot(skills).items()
-                if k != ".tortoise-skills.pending"} == mix, kind
+    # Interruption after completion meta is written keeps B and the receipt.
+    assert _run_piped(j, "pi").returncode == 0
+    _serve_version(j["served"], "C")
+    paused = _spawn_paused(j, "pi", "completed")
+    _kill_group(paused["proc"])
+    for name in SKILLS:
+        assert "FIXTURE-C-BODY-" in (skills / name / "SKILL.md").read_text()
+    assert (skills / ".tortoise-skills-version").exists()
+    assert (skills / ".tortoise-skills.pending").exists()
+    closed = _run_piped(j, "pi", extra={"STUB_FAIL_ALL": "1"})
+    assert closed.returncode == 1
+    assert not (skills / ".tortoise-skills.pending").exists()
+    for name in SKILLS:
+        assert "FIXTURE-C-BODY-" in (skills / name / "SKILL.md").read_text()
+    _assert_receipt_matches(skills)
