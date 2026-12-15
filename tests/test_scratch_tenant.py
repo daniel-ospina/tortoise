@@ -40,6 +40,7 @@ import contextlib
 import json
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 
@@ -943,6 +944,38 @@ def test_a_box_shared_store_is_named_and_reused_instead_of_minted_again(
     child = ("import os,sys;sys.exit(0 if os.environ.get('TORTOISE_API_KEY') == 'tt_box_shared' "
              "else 3)")
     assert scratch_tenant.main(["run", "--", sys.executable, "-c", child]) == 0
+
+
+def test_a_store_path_with_a_space_is_quoted_in_every_printed_command(
+        clean_env, monkeypatch, capsys):
+    """A printed next command that claims to work as printed must survive a path with a space.
+
+    `_plant`'s success line and `_box_shared_store_notice` both interpolate a store path into a
+    shell line. Unquoted, `SCRATCH_TENANT_STORE=/tmp/.../box store uv run …` splits into two shell
+    words — the assignment gets the wrong value and the shell tries to run the rest — so both spots
+    use `shlex.quote`, and the printed line parses back to ONE `NAME=PATH` token naming the path.
+    """
+    home = clean_env / "home with space"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    shared = home / scratch_tenant.BOX_STORE
+    _store(shared, org_id="org-throwaway", api_key="tt_box_shared")
+
+    # the box-shared notice's named command
+    assert scratch_tenant.main(["status"]) == 0
+    err = capsys.readouterr().err
+    line = next(ln for ln in err.splitlines() if "scratch_tenant.py run" in ln)
+    assert shlex.split(line)[0] == f"{scratch_tenant.STORE_ENV}={shared}", line
+
+    # …and `_plant`'s own success line, for an explicit store path with a space.
+    target = clean_env / "explicit store"
+    monkeypatch.setenv(scratch_tenant.STORE_ENV, str(target))
+    assert scratch_tenant._plant(
+        {"api_key": "tt_x", "api_url": "https://scratch.example.test", "org_id": "org-x"},
+        ambient={}, target=target) == 0
+    out = capsys.readouterr().out
+    line = next(ln for ln in out.splitlines() if "scratch_tenant.py run" in ln)
+    assert shlex.split(line)[0] == f"{scratch_tenant.STORE_ENV}={target}", line
 
 
 def test_an_override_must_be_absolute_and_not_committable(clean_env, monkeypatch, tmp_path, capsys):

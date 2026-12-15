@@ -108,6 +108,7 @@ import argparse
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -842,8 +843,10 @@ def _plant(minted: dict, *, ambient: dict, target: Path) -> int:
         # ⛔ The override is a PER-SHELL setting and the command printed here is run in ANOTHER
         # shell (every pi bash tool call is fresh): `run` there would resolve the project-local
         # `./.tortoise`, find it absent, and advise `init` — spending a second of the 2/IP/24h
-        # mints. Carry the override on the command so the printed line works as printed.
-        prefix = f"{STORE_ENV}={target} " if _store_is_explicit() else ""
+        # mints. Carry the override on the command so the printed line works as printed —
+        # `shlex.quote`, because an unquoted path with a space splits into two shell words.
+        prefix = (f"{STORE_ENV}={shlex.quote(str(target))} "
+                  if _store_is_explicit() else "")
         print(f"    {prefix}uv run python tools/scratch_tenant.py run -- python your_probe.py")
     return 0
 
@@ -1033,7 +1036,9 @@ def _box_shared_store_notice() -> str | None:
     ⛔ This is a DIAGNOSTIC, never a fallback target: `_store_target()` is unchanged, because the
     recorded decision keeps the default project-local so `down`'s blast radius stays one checkout
     (`docs/ops/15492-credential-ambience.md`). Only a store that `_ambient_conflict` ACCEPTS is
-    named, so the notice can never recommend a store `run` would refuse. The key is never printed.
+    named, so the notice never recommends a store whose credential `run` would reject as ambient or
+    non-disposable; `run` also applies its own committability guard (`_refuse_a_committable_store`),
+    which this diagnostic does not re-prove. The key is never printed.
     """
     if _store_is_explicit():
         return None
@@ -1048,7 +1053,8 @@ def _box_shared_store_notice() -> str | None:
         f"note: a box-shared scratch store is planted at {shared} "
         f"(org {store.get('org_name') or store.get('org_id')}), and this shell does not inherit "
         f"another one's `{STORE_ENV}` export — reuse it instead of minting:\n"
-        f"      {STORE_ENV}={shared} uv run python tools/scratch_tenant.py run -- <command>")
+        f"      {STORE_ENV}={shlex.quote(str(shared))} uv run python tools/scratch_tenant.py "
+        f"run -- <command>")
 
 
 def _note_cwd_store_gap() -> None:
