@@ -4295,6 +4295,7 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_15444_list_points_wire_shape.py
   - test_16155_issue_insight_repo_objects.py
   # #16025: the hosted provider credit-balance monitor. `core` because EVERY
   # subject it pins is `core`-selecting — `tortoise/provider_balance.py` (the tier
