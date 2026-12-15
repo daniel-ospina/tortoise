@@ -247,8 +247,10 @@ class FallbackSnapshotStore:
             snap = self._store.get(key)
             if snap is None:
                 return None
-            if snap.get("dirty"):
-                del self._store[key]
+            if (not isinstance(snap, dict) or snap.get("dirty")
+                    or not isinstance(snap.get("points"), list)
+                    or not isinstance(snap.get("built_at"), (int, float))):
+                self._store.pop(key, None)
                 return None
             if now - snap["built_at"] > SNAPSHOT_TTL_SECONDS:
                 logger.warning(

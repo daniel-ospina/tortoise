@@ -1159,20 +1159,21 @@ def test_fallback_malformed_or_changed_during_count_blocks_shortcut(
         sdk = _scoped_sdk(imported)
         proj = sdk._get_proj()
         key = fs.snapshot_key(proj, sdk._namespace)
+        control = _ordinary_empty_control(sdk)
         for bad in (
             "not-a-dict",
+            {"built_at": _time.monotonic(), "dirty": True, "points": []},
+            {"built_at": _time.monotonic(), "dirty": False, "points": ""},
             {"built_at": _time.monotonic(), "dirty": False,
              "points": "not-a-list"},
+            {"built_at": _time.monotonic(), "dirty": False, "points": {}},
         ):
+            fs._store.clear()
             fs._store.put(key, bad)
             assert fs._absence_proof_token(proj, sdk._namespace) is None
-        fs._store.clear()
-        fs._store.put(key, {"built_at": _time.monotonic(),
-                            "dirty": True, "points": []})
-        _assert_ordinary_search(sdk, encoder_gate)
+            _assert_ordinary_search(sdk, encoder_gate, control=control)
         fs._store.clear()
 
-        control = _ordinary_empty_control(sdk)
         fake_record([_row(), _row()])
         real_ro = proj._ro_query
         mutated = {"done": False}
@@ -1195,8 +1196,10 @@ def test_fallback_malformed_or_changed_during_count_blocks_shortcut(
             return result
 
         monkeypatch.setattr(proj, "_ro_query", _mutate)
-        _assert_ordinary_search(sdk, encoder_gate, control=control)
+        result = _assert_ordinary_search(sdk, encoder_gate, control=None)
         assert mutated["done"]
+        assert any(dp.get("kind") == "decision"
+                   for dp in result["data_points"]), result
     finally:
         fs._store.clear()
 
@@ -1233,7 +1236,16 @@ def test_mid_request_identity_change_disqualifies_proof(
                 sdk._namespace = sdk._namespace + "-changed"
             elif field == "projection":
                 mutated["done"] = True
-                monkeypatch.setattr(sdk, "_get_proj", lambda: object())
+
+                class _ProjProxy:
+                    def __init__(self, inner):
+                        self._inner = inner
+
+                    def __getattr__(self, name):
+                        return getattr(self._inner, name)
+
+                proxy = _ProjProxy(proj)
+                monkeypatch.setattr(sdk, "_get_proj", lambda: proxy)
             elif field == "dsn":
                 mutated["done"] = True
                 monkeypatch.setenv("TORTOISE_RECORD_DSN",
