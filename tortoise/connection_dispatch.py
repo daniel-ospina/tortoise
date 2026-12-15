@@ -1402,6 +1402,11 @@ def _part_claim_tokens(embed_list: Mapping, part: Mapping) -> frozenset[str]:
     return _content_set(text)
 
 
+def _contrast_between(tokens: Sequence[str], start: int, end: int) -> bool:
+    """Does a contrastive marker sit between a cue and its named end?"""
+    return any(t in _CONTAINMENT_CONTRAST for t in tokens[start + 1:end])
+
+
 def _states_containment(embed_list: Mapping, part: Mapping,
                         part_name: object,
                         container_name: object) -> str | None:
@@ -1435,7 +1440,15 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         return None
     for item_index, item in _batch_items(embed_list):
         own_item = item_index in part_items
-        for chunk in _SENTENCE_SPLIT_RE.split(str(item.get("content") or "")):
+        pieces = re.split(r"([.!?;]+|\n+)",
+                          str(item.get("content") or ""))
+        for piece_index in range(0, len(pieces), 2):
+            chunk = pieces[piece_index]
+            delimiter = (pieces[piece_index + 1]
+                         if piece_index + 1 < len(pieces) else "")
+            # An interrogative or negated/hedged/conditional clause states no fact.
+            if "?" in delimiter:
+                continue
             tokens = _raw_token_seq(chunk)
             if not tokens:
                 continue
@@ -1455,6 +1468,12 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         and (index + 1 >= len(tokens)
                              or tokens[index + 1] != "of")):
                     continue
+                # Negation / conditional / hedge BEFORE the cue ("does not
+                # contain", "no longer contains", "if Harbor contains", "may
+                # or may not contain") makes the statement non-asserted.
+                if any(t in _CONTAINMENT_BLOCK_BEFORE
+                       for t in tokens[max(0, index - 5):index]):
+                    continue
                 is_verb = token in _CONTAINMENT_VERB_CUES
                 # An object pronoun right after the cue (never a demonstrative),
                 # and only in the part's own item so its subject is this part.
@@ -1464,12 +1483,17 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 if is_verb:
                     container_before = any(
                         0 <= index - j <= 8 for j in container_at)
-                    part_after = any(0 < j - index <= 8 for j in part_at)
+                    part_after_at = [j for j in part_at
+                                     if 0 < j - index <= 8
+                                     and not _contrast_between(tokens, index, j)]
+                    part_after = bool(part_after_at)
                     if container_before and (part_after or anaphor):
                         return token
                 else:
                     container_after = any(
-                        0 < j - index <= 8 for j in container_at)
+                        0 < j - index <= 8
+                        and not _contrast_between(tokens, index, j)
+                        for j in container_at)
                     if container_after and (part_present or own_item):
                         return token
                     # An anaphor cannot override a named container explicitly on
@@ -1777,6 +1801,20 @@ _CONTAINMENT_VERB_CUES: frozenset[str] = frozenset({
     "comprise", "comprises", "comprised", "consists", "consisting",
     "composed", "comprising",
 })
+
+#: Negation / conditional / hedge tokens BEFORE a cue that make the clause
+#: non-asserted: "Harbor does not contain Quickstart", "If Harbor contains …".
+_CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
+    "not", "no", "never", "cannot", "without", "neither", "nor", "none",
+    "if", "whether", "unless", "may", "might", "could", "would",
+})
+
+#: Contrastive markers between a cue and its named end — "Harbor includes
+#: search and export, unlike Quickstart" states Quickstart is NOT included.
+_CONTAINMENT_CONTRAST: frozenset[str] = frozenset({
+    "unlike", "except", "excluding", "than", "not", "no", "never",
+})
+
 
 #: Object pronouns that can stand for the candidate container in an anaphoric
 #: containment phrase ("the newest capability inside it is X"). ⛔ Demonstratives

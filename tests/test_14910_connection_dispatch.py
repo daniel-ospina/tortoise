@@ -1259,6 +1259,19 @@ class TestCoMentionIsNotContainment:
             "Quickstart plays a part, and Harbor is the product.",
             "Harbor belongs to it.",
             "Harbor is inside it.",
+            # Negation / conditional / interrogative / hedge clauses assert nothing.
+            "Harbor does not contain Quickstart.",
+            "Quickstart is not part of Harbor.",
+            "Harbor does not include Quickstart.",
+            "Quickstart does not belong to Harbor.",
+            "Quickstart is not inside Harbor.",
+            "Harbor no longer contains Quickstart.",
+            "Does Harbor contain Quickstart?",
+            "If Harbor contains Quickstart, then it is a product.",
+            "Harbor may or may not contain Quickstart.",
+            # Contrast on the after-side of a verb cue: Quickstart is NOT included.
+            "Harbor includes search and export, unlike Quickstart.",
+            "Harbor contains many features, unlike Quickstart.",
         ):
             out = dispatch_connections(_batch(part_text))
             assert out["relations"] == [], (part_text, out["relations"])
