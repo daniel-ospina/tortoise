@@ -54,7 +54,7 @@ def _cid(scheme_slug: str, concept_slug: str) -> str:
 
 
 # Per-table canonical + legacy alias maps -> deterministic cpt_<sha256[:16]>.
-# Every key listed here MUST match supabase/migrations/20261213000010_record_skos_type_schemes.sql.
+# Every key listed here MUST match supabase/migrations/20261214022242_record_skos_columns.sql.
 
 OBJECT_KIND_TO_CONCEPT_ID: dict[str, str] = {
     **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"core:{k}") for k in (
@@ -278,6 +278,37 @@ _LOWER_TABLE_KIND_MAPS: dict[str, dict[str, str]] = {
 SCHEME_IDS: dict[str, str] = {
     slug: deterministic_scheme_id(slug) for slug in ALL_TYPE_SCHEME_SLUGS
 }
+
+
+def _normalize_type_ids(props: dict, *, axes: tuple[str, ...] = ("kind", "genre")) -> None:
+    # The record and graph accept both spellings. Normalize before inference
+    # adds a camelCase ID that could shadow an explicit snake_case one.
+    for axis in axes:
+        canonical, alias = f"{axis}ConceptId", f"{axis}_concept_id"
+        # A blank ID supplies no assignment. Leaving it in the property map
+        # both suppresses inference and clears the node without its edge.
+        for key in (canonical, alias):
+            value = props.get(key)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                props.pop(key, None)
+            elif isinstance(value, str):
+                props[key] = value.strip()
+        if alias in props:
+            props.setdefault(canonical, props.pop(alias))
+
+
+def explicit_type_ids(props: dict, inferred: object = None) -> dict[str, str]:
+    """Unmarked journal IDs are explicit, including same-value assignments (#16191)."""
+    pins = {}
+    for axis in ("kind", "genre"):
+        if isinstance(inferred, list) and axis in inferred:
+            continue
+        for key in (f"{axis}ConceptId", f"{axis}_concept_id"):
+            value = props.get(key)
+            if isinstance(value, str) and value.strip():
+                pins[axis] = value.strip()
+                break
+    return pins
 
 
 def resolve_kind_concept_id(

@@ -2192,6 +2192,8 @@ class RecordView:
     skos_schemes: tuple[Mapping[str, Any], ...] = ()
     skos_concepts: tuple[Mapping[str, Any], ...] = ()
     skos_relations: tuple[Mapping[str, Any], ...] = ()
+    # Explicit type assignments survive a cold reload, outside the public node map.
+    skos_pins: Mapping[tuple[str, str], dict[str, str]] = field(default_factory=dict)
 
     @property
     def record_keys(self) -> tuple[tuple[str, str], ...]:
@@ -3956,6 +3958,15 @@ def apply_event_stream_folds(
     return tuple(out)
 
 
+def _explicit_type_pins(row: Mapping[str, Any]) -> dict[str, str]:
+    """Only an explicit assignment must survive a later raw kind change."""
+    return {
+        axis: row[f"{axis}_concept_id"]
+        for axis in ("kind", "genre")
+        if row.get(f"_skos_{axis}_auto") is False and row.get(f"{axis}_concept_id")
+    }
+
+
 def read_record_view(conn: Any, *, org_id: str, graph_id: str,
                      labels: Iterable[str] = tuple(NODE_TABLES)) -> RecordView:
     """Read the record's node and relation state for ONE scope.
@@ -3990,6 +4001,7 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
     raise, no log and no signal.
     """
     labels_t = tuple(labels)
+    pins = {}
     nodes: list[RecordNode] = []
     relations: list[RecordRelation] = []
     cur = _rp.scope_connection(conn, org_id)
@@ -4016,7 +4028,10 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
         for row in _rows(cur, f"SELECT * FROM public.{table} "
                               "WHERE org_id = %s AND graph_id = %s" + tier,
                          (org_id, graph_id)):
-            nodes.append(node_from_row(label, row))
+            node = node_from_row(label, row)
+            nodes.append(node)
+            if assignments := _explicit_type_pins(row):
+                pins[(label, node.key)] = assignments
     # …and its EDGES go with it (#10017 R2 review): a CONTAINS edge to a
     # `record_only` turn is planned against a node this view deliberately does
     # not project, so `rebuild_from_record` records it in
@@ -4071,7 +4086,7 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
         lifecycle_events=events,
         skos_schemes=skos["schemes"],
         skos_concepts=skos["concepts"],
-        skos_relations=skos_rels,
+        skos_relations=skos_rels, skos_pins=pins,
     )
 
 
