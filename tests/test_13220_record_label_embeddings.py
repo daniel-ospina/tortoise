@@ -800,11 +800,14 @@ def test_a_point_revision_with_no_content_edit_derives_nothing(encoder):
 
 
 def test_a_carried_point_vector_on_a_revision_is_honoured(encoder):
-    """A caller vector is the payload's to bind; the graph re-encodes nothing."""
-    out = rw.derived_embedding_columns(
-        {"type": "PointRevised", "id": "p1", "new_content": "x",
-         "embedding": [0.5] * 384})
-    assert out.columns == {}
+    """A caller vector (or an explicit None clear) is the payload's to bind; the
+    graph re-encodes nothing when `embedding` is in the passed props (#5004
+    presence-is-ownership), so the record must not derive over it."""
+    for carried in ([0.5] * 384, None):
+        out = rw.derived_embedding_columns(
+            {"type": "PointRevised", "id": "p1", "new_content": "x",
+             "embedding": carried})
+        assert out.columns == {}
     assert encoder.calls == []
 
 

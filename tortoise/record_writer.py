@@ -2093,7 +2093,7 @@ def derived_embedding_columns(
         # through the ordinary split), and a revision that states no content
         # edit at all (mitigation_strength / tags / baseline arms leave BOTH
         # stores' vectors alone).
-        if payload.get("embedding") is not None:
+        if "embedding" in payload:
             return _DerivedEmbedding(skipped="the record carries a vector")
         if "new_content" not in payload or payload.get("new_content") is None:
             return _DerivedEmbedding(
