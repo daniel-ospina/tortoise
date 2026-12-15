@@ -689,6 +689,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/anchor-duplicate-last-wins.md",
             "---\nx: &a public\ny: &a confidential\n*a: true\n---\n",
         ),
+        # A block-scalar header whose KEY contains a colon still hides its content.
+        _write(
+            repo,
+            "docs/notes/anchor-colon-key-scalar.md",
+            '---\nz: &a confidential\n"k: v": |\n  fake: &a public\n*a: true\n---\n',
+        ),
         # A merge sequence item that is a bare alias (`- *c`) still merges.
         _write(
             repo,
@@ -779,6 +785,13 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/indented-fence-in-block.md",
             "---\ntitle: |\n  a\n  ---\nconfidential: true\n---\n",
+        ),
+        # A uniformly-indented block whose `---` KEY is at column 2 is a plain scalar, not
+        # a document marker, after common-indent normalisation (#15936 review).
+        _write(
+            repo,
+            "docs/notes/indented-fence-key.md",
+            "---\n  ---\n  confidential: true\n---\n",
         ),
         _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
         _write(

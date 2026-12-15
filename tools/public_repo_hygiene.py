@@ -816,6 +816,33 @@ def _block_value(lines: Sequence[str], index: int) -> str:
 _ANCHOR_TOKEN = re.compile(r"^&([^\s,\[\]{}]+)(?:\s+(.*))?$")
 
 
+def _split_mapping_line(line: str) -> tuple[str, str] | None:
+    """Split a block-mapping line at its separator colon.
+
+    The separator is the first colon OUTSIDE quotes that is followed by whitespace or the
+    line end — a colon inside a quoted key (`"k: v": |`), a tag URI
+    (`!<tag:yaml.org,2002:str> k: v`), or a plain key (`k:x: |`) is not the separator.
+    Returns None when the line is not a mapping entry.
+    """
+    quote = ""
+    escaped = False
+    for index, char in enumerate(line):
+        if quote:
+            if quote == '"' and escaped:
+                escaped = False
+            elif quote == '"' and char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+            continue
+        if char in {'"', "'"}:
+            quote = char
+            continue
+        if char == ":" and (index + 1 == len(line) or line[index + 1] in " \t"):
+            return line[:index], line[index + 1 :]
+    return None
+
+
 def _anchor_definition(block: Sequence[str], name: str) -> tuple[str, object] | None:
     """The node `&name` MOST RECENTLY anchors here: ("scalar", text), ("block", lines),
     or ("block_scalar", header).
@@ -842,9 +869,10 @@ def _anchor_definition(block: Sequence[str], name: str) -> tuple[str, object] | 
             skip_indent = None
         if stripped.startswith("#"):
             continue
-        _, sep, value = line.partition(":")
-        if not sep:
+        split = _split_mapping_line(line)
+        if split is None:
             continue
+        _, value = split
         is_block_header = _is_block_scalar(_scalar(value))
         match = _ANCHOR_TOKEN.match(value.strip())
         if match and match.group(1) == name:
@@ -1150,8 +1178,6 @@ def frontmatter(
     flow_quote = ""
     flow_escaped = False
     for index, line in enumerate(block):
-        if line.strip() in {"---", "..."} and not line[:1].isspace():
-            break
         if flow_depth > 0:
             flow.append(line)
             delta, flow_quote, flow_escaped = _flow_depth(line, flow_quote, flow_escaped)
