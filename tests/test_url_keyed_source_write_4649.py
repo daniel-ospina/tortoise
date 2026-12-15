@@ -684,11 +684,13 @@ class TestTheStateReadBackIsTheSameStatement:
             "identity itself) and journalled NOTHING — a separate post-write "
             "read-back by the old url cannot find the re-keyed node (#4649)")
         assert recs[0]["id"] == node_id, recs[0]
-        assert recs[0]["state"] == {"url": new, "name": "Renamed"}, recs[0]
+        assert recs[0]["state"]["url"] == new
+        assert recs[0]["state"]["name"] == "Renamed"
 
         proj.rebuild_all(str(events), confirm_destructive=True)
-        assert _rows(proj, "MATCH (s:Source {url:$u}) RETURN s.url", u=new), (
-            "rebuild_all reverted the re-key: the state write had no record")
+        assert _rows(proj, "MATCH (s:Source {url:$u}) RETURN s.id, s.canonicalUrl", u=new) == [
+            [node_id, new]
+        ], "rebuild_all lost the Source identity or the new canonical URL"
         # ⛔ #3590: the same record must carry the NAME half too — a rename is a
         # state write on the stable identity, so a record that shipped only the
         # url would rebuild the re-key and silently lose the new name.

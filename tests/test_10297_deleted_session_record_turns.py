@@ -305,8 +305,12 @@ def test_a_deleted_session_takes_its_record_turn_rows_with_it(hosted, monkeypatc
     conn = _RecordConn(ORG_ID, (*ARMED_TURNS, LEGACY_TURN))
     _arm_record(monkeypatch, conn)
     _seed_session(proj, graph_turn=LEGACY_TURN)
+    # A former graph turn can still have an explicit type after eviction.
+    pin = f"skos:Point:{ARMED_TURNS[0]}"
+    _cypher(proj, "CREATE (:Meta {key:$key, kind:'custom-turn'})", {"key": pin})
 
     _delete(tc)
+    assert _absent(proj, "MATCH (m:Meta {key:$key}) RETURN m.key", key=pin)
 
     records = _records(sdk)
     deleted = _point_deletes(records)

@@ -1082,6 +1082,14 @@ def enumerate_handle_surface(source: str, filename: str = "<src>") -> dict:
                     # ContextVar for the REST of this context (it is not released
                     # until an outer scope resets it), so it covers to the end.
                     fact["scope_spans"].append((node.lineno, fact["end_lineno"]))
+            elif (isinstance(node.func, ast.Attribute)
+                  and isinstance(node.func.value, ast.Name)
+                  and node.func.value.id == "proj"
+                  and node.func.attr in {"_delete", "_delete_typed_entity"}):
+                # These projection calls delete the entity and its type assignment
+                # together. Count the caller's write at the same control depth
+                # as a direct handle call, including inside a retry callback.
+                fact["writes"].append((node.lineno, node.func.attr, "DETACH DELETE", cond))
             elif isinstance(node.func, ast.Attribute) \
                     and node.func.attr in _HANDLE_MUTATING_VERBS \
                     and _is_handle_ref(node.func.value, fact["aliases"],
