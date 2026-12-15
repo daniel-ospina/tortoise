@@ -26514,6 +26514,7 @@ class TortoiseSDK:
         return self._delete(id)
 
     @_declares_apply_first_write_lane("update_point")
+    @derived_embedding.one_encode_scope
     def _update_point(self, id: str, *, is_episodic: bool | None = None, **props) -> dict:
         """Update properties on an existing Point. Returns updated point dict.
 

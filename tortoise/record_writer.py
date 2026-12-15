@@ -2043,6 +2043,7 @@ def derived_embedding_columns(
     inner = record.get("event") if record_type == "EventRecorded" else None
     payload: Mapping[str, Any] = inner if isinstance(inner, Mapping) else record
 
+    point_content_edit = False
     if record_type == "EventRecorded":
         if payload.get("embedding") is not None:
             return _DerivedEmbedding(skipped="the record carries a vector")
@@ -2075,6 +2076,29 @@ def derived_embedding_columns(
                 skipped="the record states no _searchText, so the row holds no "
                         "text for a vector to describe (the producer must carry "
                         "the composed text — #13474)")
+    elif record_type == "PointRevised":
+        # #15975: a CONTENT revision. The graph re-encodes the point from the
+        # raw `new_content` on the live door (`sdk._update_point`) and on the
+        # replay fold (`projection._revise_point`), and #4208 strips that
+        # derived vector from the journal — so the record row must derive it
+        # here or it keeps a NULL/stale vector while the graph holds a fresh
+        # one (the GRAPH-ONLY `[MITIGATION]` population of #15975, because
+        # `mitigate_operator`'s idempotent branch always revises the mitigation
+        # Point's content).
+        #
+        # Two arms derive NOTHING, mirroring the graph's own revise guard
+        # (`"content" in props and "embedding" not in props and
+        # _new_content is not None`): a caller-carried vector (the graph
+        # honours it and re-encodes nothing — the payload binds the column
+        # through the ordinary split), and a revision that states no content
+        # edit at all (mitigation_strength / tags / baseline arms leave BOTH
+        # stores' vectors alone).
+        if payload.get("embedding") is not None:
+            return _DerivedEmbedding(skipped="the record carries a vector")
+        if "new_content" not in payload or payload.get("new_content") is None:
+            return _DerivedEmbedding(
+                skipped="the revision states no content edit")
+        point_content_edit = True
 
     # ⛔ THE TEXT RULE IS THE SEAM'S, NOT THIS FUNCTION'S (#13447). One copy of the
     # per-label composition serves the record's column, the graph fold and the
@@ -2087,8 +2111,24 @@ def derived_embedding_columns(
     # `compose()` when it changes (`#13447` review cycle 11, P3 — this comment
     # claimed the opposite, and no such translation exists).
     composed = _derived_embedding.compose(record_type, payload)
-    if not composed.text:
-        return _DerivedEmbedding(skipped=composed.skipped)
+    _text = composed.text
+    if not _text:
+        if not point_content_edit:
+            return _DerivedEmbedding(skipped=composed.skipped)
+        # The graph's revise arms wipe on EMPTY content (`if _new_content else
+        # None`) and still encode a whitespace-only string — so mirror it
+        # exactly: an empty value is a CLEAR bound into the column, a non-empty
+        # string is encoded even when `compose` would call it blank.
+        _raw = payload.get("new_content")
+        if not (isinstance(_raw, str) and _raw):
+            return _DerivedEmbedding(columns={"embedding": None})
+        _text = _raw
+    # ⛔ THE ONE POINT ARM WHOSE GRAPH WRITE IS UNBOUNDED. `sdk._update_point`
+    # calls `encode_for_row` with no bound (and `_revise_point` does too), so a
+    # bounded decline here would land the record column at NULL while the graph
+    # waits and stores the vector — the GRAPH-ONLY direction #15975 is about.
+    # Mirror the graph: this write is about to wait on the same model anyway.
+    _encode_bounded = False if record_type == "PointRevised" else bounded
     try:
         from .embeddings import BOUNDED_SCOPE_RECORD_DERIVATION
     except Exception:  # noqa: BLE001, RUF100 — an unimportable seam derives nothing
@@ -2133,12 +2173,19 @@ def derived_embedding_columns(
         # change in HOW MANY TIMES the text is encoded, never in whether a decline
         # may drop a vector — the `bounded` flag is exactly what it was.
         vec = _derived_embedding.encode(
-            composed.text, None, bounded=bounded,
+            _text, None, bounded=_encode_bounded,
             bounded_scope=BOUNDED_SCOPE_RECORD_DERIVATION,
         )
     except Exception:  # noqa: BLE001, RUF100 — every failure is "this row has no vector"
+        if point_content_edit:
+            # the graph's revise arm wipes on an encode failure (`except:
+            # params["embedding"] = None`, #19) — the record must clear too or
+            # it keeps a vector for text the node no longer holds.
+            return _DerivedEmbedding(columns={"embedding": None})
         return _DerivedEmbedding(skipped="the encode raised")
     if not vec:
+        if point_content_edit:
+            return _DerivedEmbedding(columns={"embedding": None})
         return _DerivedEmbedding(skipped="the embedder produced no vector")
     return _DerivedEmbedding(columns={"embedding": list(vec)})
 

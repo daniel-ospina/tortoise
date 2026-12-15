@@ -764,3 +764,70 @@ def test_the_record_binds_a_plain_sources_vector_at_the_plan_level(encoder):
                           derived={0: derived.columns})
     upserts = [s for s in plan if s.sql.startswith("INSERT INTO public.source ")]
     assert "embedding" in upserts[0].param_columns
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 5. #15975 — a PointRevised CONTENT edit derives the point vector
+# ════════════════════════════════════════════════════════════════════════════
+
+
+def test_a_point_content_edit_derives_the_graphs_vector_unbounded(encoder):
+    """`update_point(content=…)` re-encodes the graph node from raw `new_content`
+    (#4208) and strips that derived vector from the journal, so the record must
+    derive it or `public.point.embedding` stays NULL/stale — the GRAPH-ONLY
+    `[MITIGATION]` population of #15975. The graph's revise encode is UNBOUNDED
+    (no `bounded=True` in `_update_point`/`_revise_point`), so the record's must
+    be too: a bounded decline here would leave the record NULL while the graph
+    blocks and stores the vector."""
+    out = rw.derived_embedding_columns(
+        {"type": "PointRevised", "id": "p1",
+         "new_content": "[MITIGATION] because"})
+    assert set(out.columns) == {"embedding"}
+    assert out.columns["embedding"] == [0.125] * 384
+    assert encoder.text == "[MITIGATION] because"
+    assert encoder.bounded == [False], (
+        "the PointRevised record derivation took the BOUNDED arm — a cold "
+        "window would then land the record at NULL while the graph's unbounded "
+        "revise encode stores the vector, which is #15975 again")
+
+
+def test_a_point_revision_with_no_content_edit_derives_nothing(encoder):
+    """A strength/tags/baseline revision leaves BOTH stores' vectors alone."""
+    out = rw.derived_embedding_columns(
+        {"type": "PointRevised", "id": "p1", "mitigation_strength": 0.5})
+    assert out.columns == {}
+    assert encoder.calls == []
+
+
+def test_a_carried_point_vector_on_a_revision_is_honoured(encoder):
+    """A caller vector is the payload's to bind; the graph re-encodes nothing."""
+    out = rw.derived_embedding_columns(
+        {"type": "PointRevised", "id": "p1", "new_content": "x",
+         "embedding": [0.5] * 384})
+    assert out.columns == {}
+    assert encoder.calls == []
+
+
+def test_a_point_content_edit_to_empty_CLEARS_the_record_vector(encoder):
+    """The graph's revise arm wipes on empty content (`if new_content else None`);
+    the record must clear its column too, not keep a vector for old text."""
+    out = rw.derived_embedding_columns(
+        {"type": "PointRevised", "id": "p1", "new_content": ""})
+    assert out.columns == {"embedding": None}
+    assert encoder.calls == []
+
+
+def test_the_point_patch_plan_binds_the_derived_vector():
+    """The `NodePatch` arm binds `derived` (a second copy of the split rule had
+    left the patch dropping it)."""
+    record = {"type": "PointRevised", "id": "p1",
+              "new_content": "[MITIGATION] because"}
+    derived = {0: {"embedding": [0.75] * 384}}
+    plan = rp.replay_plan([record], org_id="org", graph_id="g", derived=derived)
+    updates = [s for s in plan if s.sql.startswith("UPDATE public.point ")]
+    assert len(updates) == 1
+    assert "embedding" in updates[0].param_columns
+    bound = updates[0].params[updates[0].param_columns.index("embedding")]
+    assert isinstance(bound, str), (
+        f"the {type(bound).__name__} vector was bound directly to a jsonb column")
+    assert bound.startswith("[0.75, 0.75,"), bound[:40]

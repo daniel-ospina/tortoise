@@ -863,3 +863,51 @@ class TestDeclaredModulatorSurvivesRebuild:
                 f"did not fold through PointRevised")
         finally:
             sdk.close()
+
+
+def test_a_re_mitigated_point_carries_the_graph_vector_in_the_record(tmp_path):
+    """#15975 — a re-mitigation must leave the record's point vector equal to
+    the graph's (a `[MITIGATION]` point was previously GRAPH-ONLY).
+
+    `mitigate_operator`'s idempotent branch revises the mitigation Point's
+    content; the graph re-derives its vector from the new content (#4208) while
+    the journal's `PointRevised` carries `new_content` with no vector. The record
+    writer derives that vector at its own write seam, so the `public.point`
+    UPDATE binds the same vector the node holds.
+    """
+    from tortoise import record_projection as rp
+    from tortoise.record_writer import derived_embedding_columns
+
+    sdk, events = _fresh_sdk(tmp_path)
+    try:
+        _src, _claim, op_id = _impl_chain(sdk)
+        mid = sdk._mitigate_operator(op_id, "because reasons", 0.50)["id"]
+        sdk._mitigate_operator(op_id, "because reasons v2", 0.50)
+
+        point = sdk._get_point(mid)
+        assert point.get("content") == "[MITIGATION] because reasons v2", point
+        graph_vec = point.get("embedding")
+        assert graph_vec is not None, (
+            "the graph did not re-encode the revised mitigation — the probe "
+            "cannot measure record/graph parity")
+
+        revised = [r for r in _journal(events)
+                   if r.get("type") == "PointRevised" and r.get("id") == mid]
+        assert revised, "no PointRevised journal record for the re-mitigation"
+        assert "embedding" not in revised[-1], (
+            "the derived vector is still journalled on PointRevised (#4208 "
+            "strips it) — the record derivation premise changed")
+
+        derived = derived_embedding_columns(revised[-1])
+        record_vec = derived.columns.get("embedding")
+        assert record_vec is not None, (
+            f"the record derived no vector for the content edit: {derived.skipped}")
+        assert list(record_vec) == pytest.approx(list(graph_vec), abs=1e-5), (
+            "the record's derived vector disagrees with the graph node's vector")
+
+        plan = rp.replay_plan(revised[-1:], org_id="org", graph_id="g",
+                              derived={0: derived.columns})
+        updates = [s for s in plan if s.sql.startswith("UPDATE public.point ")]
+        assert len(updates) == 1 and "embedding" in updates[0].param_columns
+    finally:
+        sdk.close()

@@ -10,14 +10,16 @@ sentence in a design doc:
    ``record_projection.replay_plan(records, …)``. That equality is also the
    duplication pin: a second, hand-written Postgres writer would drift from the
    fold, and it would show up here as an extra or missing statement. These
-   plan-equality expectations are built with NO ``derived`` map, because the
-   derivation is pinned OFF for the whole file — see `_derivation_pinned_off`,
-   which also records why: with the real derivation in play the statement set
-   followed the runner's embedder cache, so this file read as green on a cold
-   box and red on a warm one. The ONE test that observes the derivation
-   (`test_the_derived_columns_are_the_plans_own_binding`) overrides that pin with
-   its own stub and builds its expectation with the SAME ``derived`` map the
-   seam threads (#13220). The seam
+   plan-equality expectations are built with the SAME `derived` map the seam
+   threads (`_plan` calls the seam's own `derived_embedding_columns`); the
+   `_no_embedder` fixture keeps that derivation deterministic — with a cold or
+   warm embedder in play the statement set followed the runner's embedder cache,
+   so this file would read as green on a cold box and red on a warm one. With no
+   embedder only a `PointRevised` content edit still produces a derived column
+   (an explicit CLEAR, the graph's own revise-failure behaviour, #15975). The
+   ONE test that stubs the derivation
+   (`test_the_derived_columns_are_the_plans_own_binding`) builds its expectation
+   with the SAME ``derived`` map the seam threads (#13220). The seam
    issues TWO statements outside the plan — the prologue, and the
    ``TENANT_SCOPE_SQL`` verify that reads the GUC back and the connecting role's
    posture; ``FakeConnection.statements()`` filters the latter because it is a
@@ -232,10 +234,24 @@ class FakeConnection:
 
 def _plan(records: list[dict[str, Any]] | None = None, *,
           first_seq: int = 1) -> list[tuple[str, list[Any]]]:
-    """The contract's own statement set, as ``(sql, params)`` pairs."""
+    """The contract's own statement set, as ``(sql, params)`` pairs.
+
+    The seam threads whatever `derived_embedding_columns` answers as `derived`,
+    so the expectation is built through the SAME function: the claim under test
+    is that the seam emits the plan ITSELF and adds nothing of its own. With the
+    `_no_embedder` pin below (`EmbeddingModel.get() -> None`) the
+    only column that survives is a `PointRevised` content edit's explicit CLEAR
+    (#15975) — the graph's revise arm wipes on an encode failure too, so the
+    record mirrors that clear rather than deriving nothing.
+    """
+    recs = RECORDS if records is None else records
+    derived: dict[int, Mapping[str, Any]] = {}
+    for index, record in enumerate(recs):
+        won = rw.derived_embedding_columns(record)
+        if won.columns:
+            derived[index] = won.columns
     return [(s.sql, list(s.params)) for s in rp.replay_plan(
-        RECORDS if records is None else records,
-        org_id=ORG, graph_id=GRAPH, start_seq=first_seq,
+        recs, org_id=ORG, graph_id=GRAPH, start_seq=first_seq, derived=derived,
     )]
 
 
@@ -820,7 +836,8 @@ def test_the_default_position_reproduces_the_previous_plan() -> None:
         RECORDS, org_id=ORG, graph_id=GRAPH)]
     assert default == pinned["plan"]
     # The default IS 1 (the calling convention held), not merely equal to itself.
-    assert [list(pair) for pair in _plan(first_seq=1)] == pinned["plan"]
+    assert [[s.sql, list(s.params)] for s in rp.replay_plan(
+        RECORDS, org_id=ORG, graph_id=GRAPH, start_seq=1)] == pinned["plan"]
 
 
 def test_a_position_below_one_is_refused() -> None:
