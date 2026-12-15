@@ -166,9 +166,11 @@ ACCOUNTING
 ----------
 ``written + dropped + folded`` reconciles with the stated population, on EVERY
 arm — including the four where it did not (#11548 round 3 P2 + review F3) — with
-ONE disclosed exception, named in the last bullet and repeated here so the
+TWO disclosed exceptions, named in the last two bullets and repeated here so the
 headline cannot be read as unqualified: two statements that the ORIENTATION leg
-folds into one edge report ``written=1`` for a stated population of ``2``.
+(``#14304``) or an effective-spelling dedup (a containment re-predication beside
+the same declared spelling) folds into one edge report ``written=1`` for a
+stated population of ``2``.
 
 * a refused edge that carried a fold reports one drop per LOST MEANING (never a
   bare "1 drop" for two statements);
@@ -192,9 +194,10 @@ folds into one edge report ``written=1`` for a stated population of ``2``.
   identity key AFTER the ends were oriented, so it is deduped rather than
   planned as a second, opposite edge. Before #14304 the two produced two
   mutually-contradicting edges; that was the defect, not the accounting. Named
-  here because it is the one place a reader reconciling ``written + dropped +
-  folded`` against the STATED population can see ``1`` for ``2`` statements
-  without a fold or a drop to explain it, and the explanation is this bullet.
+  here because it is one of two places a reader reconciling ``written + dropped
+  + folded`` against the STATED population can see ``1`` for ``2`` statements
+  without a fold or a drop to explain it (the other is the effective-spelling
+  bullet below), and the explanation is this bullet.
   ⚠️ **THE DECLARATION IS ON THE FIRST STATEMENT OF A PAIR, so it is
   ORDER-DEPENDENT** (measured, #14790 review): the same two statements stated
   ``A owns B`` then ``B --ownedBy--> A`` and stated in the OTHER order write the
@@ -205,6 +208,16 @@ folds into one edge report ``written=1`` for a stated population of ``2``.
   nowhere in the receipt. Nothing is mis-written — the graph result is identical
   — but a reader auditing "was every correction declared?" must read this
   sentence, not the count.
+* ⚠️ THE EFFECTIVE-SPELLING DEDUP IS THE SECOND SUCH CASE, and is
+  ORDER-DEPENDENT the same way: two statements that resolve to the SAME
+  effective spelling — a containment re-predicated to the pack's declared
+  containment (``contains`` → ``partOfSprint``) beside a statement already
+  spelled ``partOfSprint`` — plan ONE edge. The kept edge carries the effective
+  ``label``; in the order where the second statement's verb equals that label
+  ``_fold_onto`` records NO fold (``written=1, dropped=0, folded=0`` for a
+  population of ``2``), and in the other order the second verb is recorded as a
+  fold of the declared spelling. The graph result is identical in both orders;
+  only this receipt's accounting differs.
 
 RESIDUALS THIS LEG DOES NOT CLOSE (measured, not assumed)
 ---------------------------------------------------------
@@ -914,7 +927,17 @@ def _fold_onto(
         return
     label = (stated_predicate if stated_qualifier is None
              else f"{stated_predicate}:{stated_qualifier}")
-    if label in kept.folded:
+    # An incoming verb equal to the edge's OWN effective spelling is not a second
+    # meaning: after a containment re-predication the edge is written `partOfSprint`
+    # while its `stated_predicate` is the caller's `contains`, so a second statement
+    # spelled `partOfSprint` used to fold `partOfSprint` onto `partOfSprint`.
+    if kept.write_path == RELATION_DIRECT:
+        kept_base = kept.label or kept.stated_predicate
+    else:
+        kept_base = kept.predicate or kept.stated_predicate
+    kept_label = (kept_base if kept.qualifier is None
+                  else f"{kept_base}:{kept.qualifier}")
+    if label == kept_label or label in kept.folded:
         return
     edges[kept_at] = dataclasses.replace(
         kept, folded=(*kept.folded, label))
@@ -1033,14 +1056,18 @@ def _single_valued_violations(edges: list[RelationEdge],
         refusal named a declaration that does not exist ("the packs declare 'IMPL'").
 
         The declared relation is the identity on BOTH arms, but it lives in different
-        fields: the direct arm's `predicate` is the MECHANISM (`IMPL`/`NAND`) and its
-        `stated_predicate` is the pack's verb, while a structural edge writes its own
-        predicate. So the field is chosen by the WRITE PATH, never by guessing which
-        one “looks like” a verb — and `or` keeps an edge that carries no stated verb
-        from keying a slot on the empty string.
+        fields: the direct arm's `predicate` is the MECHANISM (`IMPL`/`NAND`), its
+        `label` is the effective meaning (the declared spelling after a containment
+        re-predication, else the stated verb), and its `stated_predicate` is the verb
+        the caller wrote, while a structural edge writes its own predicate. So the
+        field is chosen by the WRITE PATH, never by guessing which one “looks like” a
+        verb — and `or` keeps an edge that carries no stated verb from keying a slot
+        on the empty string. Reading `stated_predicate` FIRST on the direct arm keyed
+        a re-predicated `contains` edge on `contains` instead of the declared
+        `partOfSprint` it was written as, so the declared cardinality guard never ran.
         """
         if edge.write_path == RELATION_DIRECT:
-            return edge.stated_predicate or edge.predicate
+            return edge.label or edge.stated_predicate or edge.predicate
         return edge.predicate or edge.stated_predicate
 
     def _cardinality_for(edge: RelationEdge, declared_relation: str) -> str:
@@ -1532,12 +1559,15 @@ def apply_relation_edges(
     a stated relation that produced no edge of its own is never silent — and
     ``written + dropped + folded`` reconciles with the stated population
     (``folded`` counts MEANINGS, so one edge that absorbed two verbs counts 2).
-    ⚠️ ONE EXCEPTION, stated rather than left to be found: two statements that
+    ⚠️ TWO EXCEPTIONS, stated rather than left to be found: two statements that
     become the SAME edge after the ORIENTATION leg ran (``A owns B`` and
-    ``B --ownedBy--> A``, #14304) are one edge and are deduped — silently, and
-    only the FIRST spelling's correction reaches ``orientation``/``warnings``/
-    ``reoriented``; the module header's order-dependence bullet is the full
-    disclosure. Two statements can therefore yield ``written=1, dropped=0,
+    ``B --ownedBy--> A``, #14304), or that resolve to the SAME effective
+    spelling after a containment re-predication (``contains`` → the declared
+    ``partOfSprint`` beside a statement already spelled ``partOfSprint``),
+    are one edge and are deduped — silently, and for the orientation pair only
+    the FIRST spelling's correction reaches ``orientation``/``warnings``/
+    ``reoriented``; the module header's two order-dependence bullets are the
+    full disclosure. Two statements can therefore yield ``written=1, dropped=0,
     folded=0`` with one of them unaccounted, and that is intended, not a lost
     meaning.
     That holds on the REFUSAL arm too: a refused edge that had absorbed a

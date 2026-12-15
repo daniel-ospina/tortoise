@@ -1255,6 +1255,21 @@ class TestCoMentionIsNotContainment:
         }
         found = dispatch_connections(stated)
         assert _edges(found) == {("Harbor", "Quickstart")}, found["relations"]
+        # The ontology's own predicate spellings tokenise to `partof` / `haspart`
+        # (not `part` / `hasp`), and each is containment evidence on its own.
+        for cue_word in ("partof", "haspart"):
+            spelled = {
+                **co_mention,
+                "points": [
+                    {"content": "Harbor is the catalog product.",
+                     "about_entities": ["Harbor"]},
+                    {"content": f"Quickstart is {cue_word} the offering.",
+                     "about_entities": ["Quickstart"]},
+                ],
+            }
+            out_spelled = dispatch_connections(spelled)
+            assert _edges(out_spelled) == {("Harbor", "Quickstart")}, (
+                cue_word, out_spelled["relations"])
 
     def test_reversed_containment_spellings_collapse_to_one_edge(self) -> None:
         from tortoise.relation_write import plan_relation_edges
@@ -1276,6 +1291,7 @@ class TestCoMentionIsNotContainment:
             edges, drops = plan_relation_edges(rels, idx)
             assert not drops, [d.reason for d in drops]
             assert [(e.src_id, e.dst_id) for e in edges] == [("id-h", "id-q")], edges
+            assert edges[0].predicate == "hasPart", edges[0]
         # The relations-only containment declaration (pm:sprint ⊃ pm:card) is
         # re-predicated to its declared spelling too, not left as `contains`.
         for rels in (
@@ -1287,3 +1303,25 @@ class TestCoMentionIsNotContainment:
             edges, drops = plan_relation_edges(rels, idx)
             assert not drops, [d.reason for d in drops]
             assert [(e.src_id, e.dst_id) for e in edges] == [("id-s", "id-c")], edges
+            assert edges[0].label == "partOfSprint", edges[0]
+            assert "partOfSprint" not in edges[0].folded, edges[0].folded
+
+    def test_repredicated_containment_keeps_the_declared_cardinality_guard(self) -> None:
+        """The direct arm's declared-relation lookup reads the RE-PREDICATED
+        verb, not the caller's old spelling: a second sprint for one card
+        (`partOfSprint` is one_to_many on the card end) must still be refused."""
+        from tortoise.relation_write import plan_relation_edges
+
+        idx = {
+            "Sprint 14": [("id-s14", "pm:sprint")],
+            "Sprint 15": [("id-s15", "pm:sprint")],
+            "card": [("id-c", "pm:card")],
+        }
+        edges, drops = plan_relation_edges([
+            {"src": "card", "dst": "Sprint 14", "predicate": "contains"},
+            {"src": "card", "dst": "Sprint 15", "predicate": "contains"},
+        ], idx)
+        assert len(edges) == 1, edges
+        assert len(drops) == 1, drops
+        assert "partOfSprint" in drops[0].reason and "one_to_many" in drops[0].reason, (
+            drops[0].reason)
