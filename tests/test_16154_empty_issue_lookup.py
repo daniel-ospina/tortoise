@@ -441,14 +441,19 @@ def _assert_shortcut(sdk, encoder_gate, *, title=TITLE, repo=REPO, limit=2,
     if control == "__compute__":
         control = _ordinary_empty_control(
             sdk, title=title, repo=repo, limit=limit)
+    import time
+
     encoder_gate.arm()
     worker = None
     try:
+        start = time.monotonic()
         worker, box = _start_bounded(
             lambda: sdk._issue_insight(title=title, repo=repo, limit=limit))
-        worker.join(timeout=5.0)
+        worker.join(timeout=0.5)
         assert not worker.is_alive(), (
             "lookup waited on the withheld encoder instead of the proven absence")
+        assert time.monotonic() - start < 0.5, (
+            "proven shortcut exceeded the 500 ms caller guard")
         assert "error" not in box, box.get("error")
         assert not encoder_gate.calls, (
             f"proven-empty lookup entered the query model: {encoder_gate.calls!r}")
@@ -926,6 +931,41 @@ def test_probe_start_failure_releases_permit(
     _assert_cleanup_ordered(db)
 
 
+def test_probe_exception_declines_within_guard_and_recovers(
+        imported, fake_record, encoder_gate):
+    import time
+
+    sdk = _scoped_sdk(imported)
+    control = _ordinary_empty_control(sdk)
+
+    def _boom_exec(sql, params):
+        if "EXISTS (SELECT 1 FROM public.point" in sql:
+            raise RuntimeError("scoped existence failed")
+
+    db = fake_record([_row(), _row()], on_execute=_boom_exec)
+    encoder_gate.arm()
+    worker = None
+    try:
+        start = time.monotonic()
+        worker, box = _start_bounded(
+            lambda: sdk._issue_insight(title=TITLE, repo=REPO))
+        assert encoder_gate.entered.wait(timeout=0.5), (
+            "probe failure did not fall back to ordinary search")
+        assert time.monotonic() - start < 0.5
+        encoder_gate.release_gate()
+        worker.join(timeout=15)
+        assert not worker.is_alive()
+        assert "error" not in box, box.get("error")
+        assert box["result"] == control
+    finally:
+        encoder_gate.release_gate()
+        if worker is not None:
+            worker.join(timeout=15)
+    assert db.cleaned.wait(timeout=5)
+    _assert_cleanup_ordered(db)
+    _prove_two_slots(sdk, fake_record, encoder_gate)
+
+
 def test_committed_point_is_found_after_previous_shortcut(
         imported, encoder_gate):
     sdk = _scoped_sdk(imported)
@@ -1106,6 +1146,103 @@ def test_fallback_states_block_shortcut_nonblocking(
         _assert_shortcut(sdk, encoder_gate)
     finally:
         fs._store.clear()
+
+
+def test_fallback_malformed_or_changed_during_count_blocks_shortcut(
+        imported, fake_record, encoder_gate, monkeypatch):
+    import time as _time
+
+    import tortoise.fallback_snapshot as fs
+
+    fs._store.clear()
+    try:
+        sdk = _scoped_sdk(imported)
+        proj = sdk._get_proj()
+        key = fs.snapshot_key(proj, sdk._namespace)
+        for bad in (
+            "not-a-dict",
+            {"built_at": _time.monotonic(), "dirty": False,
+             "points": "not-a-list"},
+        ):
+            fs._store.put(key, bad)
+            assert fs._absence_proof_token(proj, sdk._namespace) is None
+        fs._store.clear()
+        fs._store.put(key, {"built_at": _time.monotonic(),
+                            "dirty": True, "points": []})
+        _assert_ordinary_search(sdk, encoder_gate)
+        fs._store.clear()
+
+        control = _ordinary_empty_control(sdk)
+        fake_record([_row(), _row()])
+        real_ro = proj._ro_query
+        mutated = {"done": False}
+
+        def _mutate(sql, *args, **kwargs):
+            result = real_ro(sql, *args, **kwargs)
+            if ("n:Point" in sql and "count(" in sql
+                    and not mutated["done"]):
+                mutated["done"] = True
+                fs._store.put(key, {
+                    "built_at": _time.monotonic(), "dirty": False,
+                    "points": [{
+                        "id": "p1",
+                        "content": "decision: login crashes after refresh",
+                        "pointKind": "decision", "status": "active",
+                        "outdated": False, "search_keys": "",
+                        "has_answer": False, "quote": "", "_aliasText": "",
+                    }],
+                })
+            return result
+
+        monkeypatch.setattr(proj, "_ro_query", _mutate)
+        _assert_ordinary_search(sdk, encoder_gate, control=control)
+        assert mutated["done"]
+    finally:
+        fs._store.clear()
+
+
+@pytest.mark.parametrize("field", ["namespace", "projection", "dsn", "scope"])
+def test_mid_request_identity_change_disqualifies_proof(
+        imported, fake_record, encoder_gate, monkeypatch, field):
+    import tortoise.record_vector as rv
+
+    sdk = _scoped_sdk(imported)
+    control = _ordinary_empty_control(sdk)
+    fake_record([_row(), _row()])
+    proj = sdk._get_proj()
+    real_ro = proj._ro_query
+    real_scope = rv._resolve_scope
+    mutated = {"done": False}
+    scope_calls = {"n": 0}
+    if field == "scope":
+        def _flip_scope(carried=None):
+            scope_calls["n"] += 1
+            if scope_calls["n"] >= 2 and not mutated["done"]:
+                mutated["done"] = True
+                return type("S", (), {
+                    "org_id": "org-other", "graph_id": "graph-other"})()
+            return real_scope(carried=carried)
+        monkeypatch.setattr(rv, "_resolve_scope", _flip_scope)
+
+    def _mutate(sql, *args, **kwargs):
+        result = real_ro(sql, *args, **kwargs)
+        if ("n:Point" in sql and "count(" in sql
+                and not mutated["done"]):
+            if field == "namespace":
+                mutated["done"] = True
+                sdk._namespace = sdk._namespace + "-changed"
+            elif field == "projection":
+                mutated["done"] = True
+                monkeypatch.setattr(sdk, "_get_proj", lambda: object())
+            elif field == "dsn":
+                mutated["done"] = True
+                monkeypatch.setenv("TORTOISE_RECORD_DSN",
+                                   "postgresql://u@h:2/db")
+        return result
+
+    monkeypatch.setattr(proj, "_ro_query", _mutate)
+    _assert_ordinary_search(sdk, encoder_gate, control=control)
+    assert mutated["done"]
 
 
 def test_ledger_and_metering_contract_on_shortcut(
@@ -1991,10 +2128,11 @@ def test_ill_typed_or_missing_resolved_scope_keeps_ordinary_search(
 @pytest.mark.skipif(
     not os.environ.get("TEST_RECORD_DB_URI"),
     reason="TEST_RECORD_DB_URI not set — no PostgreSQL for the record proof")
-def test_real_postgres_pool_reset_at_borrow_and_probe_reuse():
+def test_real_postgres_pool_reset_at_borrow_and_probe_reuse(monkeypatch):
     """R4 on real PG16: one physical connection, alternating Organizations,
     reset before reuse (including after an aborted statement), clean initial
-    scope/bound each borrow, and both probe permits reusable after close."""
+    scope/bound each borrow, slow borrow reset declines proof inside the
+    caller guard, and both probe permits reusable after close."""
     import time
     import uuid
     from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
@@ -2067,6 +2205,31 @@ def test_real_postgres_pool_reset_at_borrow_and_probe_reuse():
         conn, _cur = _borrow(org2, 325)
         conn.close()
         assert len(pids) == 4 and len(set(pids)) == 1, pids
+
+        # Delay the borrow-time reset: the caller must decline proof inside
+        # the 500 ms guard while the worker later finishes cleanup.
+        import tortoise.record_writer as rw_mod
+        conn, _cur = _borrow(org, 250)
+        conn.close()
+        real_reset = rw_mod._reset_parked_transaction
+
+        def _slow_reset(c):
+            time.sleep(0.6)
+            return real_reset(c)
+
+        monkeypatch.setattr(rw_mod, "_reset_parked_transaction", _slow_reset)
+        try:
+            slow_probe = absmod.start_record_absence_probe(
+                unique_dsn, org, graph)
+            assert slow_probe is not None
+            t0 = time.monotonic()
+            assert slow_probe.wait_first() is False
+            assert time.monotonic() - t0 < 0.5
+            slow_probe.abort()
+            time.sleep(0.8)
+        finally:
+            monkeypatch.setattr(
+                rw_mod, "_reset_parked_transaction", real_reset)
 
         def _start_probe(org_id, graph_id):
             deadline = time.monotonic() + 3.0
