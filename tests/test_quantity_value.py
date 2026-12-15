@@ -364,7 +364,8 @@ def test_event_api_payload_walk_refuses_nested_malformed_quantity(tmp_path):
     assert _journal(tmp_path / "walk-events.jsonl") == []
 
 
-def test_reopened_journal_without_projection_withholds_reading_edits(q_env):
+def test_reopened_journal_without_projection_withholds_reading_edits(
+        q_env, tmp_path):
     sdk, events, journal = q_env
     indicator = sdk._create_object("Paying orgs", "indicator")
     observation_time = "2026-12-12T00:00:00Z"
@@ -439,6 +440,21 @@ def test_reopened_journal_without_projection_withholds_reading_edits(q_env):
         blind.add_event("ev_blind", "measurement",
                         **quantity_props(15, unit="orgs"))
     assert blind.log.records == []
+
+    # A journal created entirely by EventAPI.add_event (no projection) is the
+    # same prior state on reopen.
+    api_seed_log = tmp_path / "api-seeded.jsonl"
+    seeder = EventAPI(EventLog(str(api_seed_log)), initiated_by="extractor")
+    seeder.add_event("ev_seeded", "measurement",
+                     **quantity_props(15, unit="orgs"))
+    reopened = EventAPI(EventLog(str(api_seed_log)), initiated_by="extractor")
+    with pytest.raises(ReadingValueImmutableError):
+        reopened.add_event("ev_seeded", "measurement",
+                           **quantity_props(19, unit="orgs"))
+    with pytest.raises(ReadingValueImmutableError):
+        reopened.emit_belief("EntityMutated", id="ev_seeded", label="Event",
+                             op="revise", state={"unit": None})
+    assert len(_journal(api_seed_log)) == 1
 
 
 def test_delayed_writer_across_competing_correction_cannot_rewrite_winner(
