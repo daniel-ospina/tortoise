@@ -50,9 +50,12 @@ be applied safely:
   like one inside it); the ``DT_RUNPATH``/``DT_RPATH`` tag itself may point at
   ``offset`` — that is the string being rewritten, so it is the one reference
   excluded. A shared suffix or a NUL-term REUSE is therefore never silently
-  overwritten. (A reference that *spans* into the slot from before ``offset``
-  cannot exist in a well-formed ``.dynstr``: ``offset`` is a string start, so the
-  byte before it is a NUL.)
+  overwritten. (A reference at ``ref < offset`` whose string EXTENDS into the
+  slot — the RUNPATH shared as the SUFFIX of a longer string — is NOT walked;
+  that is the same theoretical class as the version-name residual below and
+  cannot fire for a ``setup-python`` interpreter, whose
+  ``/opt/hostedtoolcache/...`` RUNPATH is a standalone slot no other string
+  suffixes.)
 
   DECLARED RESIDUAL: the version-name strings reachable only through the
   ``DT_VERNEED``/``DT_VERDEF`` structs (``vna_name``/``vda_name``) are NOT
