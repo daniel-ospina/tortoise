@@ -470,7 +470,12 @@ def _scalar(value: str) -> str:
     if value[:1] in {'"', "'"}:
         quote = value[0]
         end = value.find(quote, 1)
-        return value[1:end] if end > 0 else value[1:]
+        body = value[1:end] if end > 0 else value[1:]
+        # A DOUBLE-quoted YAML scalar interprets `\u`/`\x` escapes, so the value a real
+        # YAML parser reads is the unescaped one: `audience: "priv\u0061te"` IS
+        # `audience: private` and published until this decoded it (#15936 review). A
+        # single-quoted YAML scalar has no backslash escapes, so its body is literal.
+        return _unescape(body) if quote == '"' else body
     return re.split(r"\s+#", value, maxsplit=1)[0].strip()
 
 
@@ -771,8 +776,36 @@ def _merge_alias_into(
     lines = list(content)  # type: ignore[arg-type]
     if not lines:
         return
+    lines = _merge_block_as_mapping(lines)
     sub = _cached_frontmatter("---\n" + "\n".join(lines) + "\n---\n", depth + 1, memo)
     _apply_merged_fields(fields, sub)
+
+
+def _merge_block_as_mapping(lines: Sequence[str]) -> list[str]:
+    """A merged anchor's node as mapping lines: a block SEQUENCE has each item indicator
+    blanked so the item's keys land at the same column as the dash's content.
+
+    YAML merges EVERY mapping node in a sequence value (`<<: *seq` where the anchor is a
+    block sequence), so the items' keys become THIS mapping's keys — `base: &b` with
+    `- confidential: true` published while `- ` lines were skipped as non-keys (#15936
+    review). Blanking a one-character `-` keeps the column of the item content intact, so
+    a multi-key item (`- tags: [x]` + `  confidential: true`) still reduces as one mapping."""
+    content = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+    if not content:
+        return list(lines)
+    floor = min(len(ln) - len(ln.lstrip()) for ln in content)
+    first = next(ln for ln in content if len(ln) - len(ln.lstrip()) == floor)
+    if not re.match(r"^-(?:\s|$)", first[floor:]):
+        return list(lines)
+    return [
+        ln[:floor] + " " + ln[floor + 1 :]
+        if ln.strip()
+        and not ln.lstrip().startswith("#")
+        and len(ln) - len(ln.lstrip()) == floor
+        and re.match(r"^-(?:\s|$)", ln[floor:])
+        else ln
+        for ln in lines
+    ]
 
 
 def _merge_value_into(

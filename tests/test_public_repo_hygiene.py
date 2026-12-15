@@ -586,7 +586,30 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/merge-key-sequence-mixed.md",
             "---\nbase: &b\n  tags: [docs]\n<<: [*b, {confidential: true}]\n---\n",
         ),
+        # A merge anchor that is a BLOCK SEQUENCE of mappings lifts its items' keys to the
+        # top level too — both a one-key item and a multi-key item (#15936 review).
+        _write(
+            repo,
+            "docs/notes/merge-key-block-sequence.md",
+            "---\nbase: &b\n  - confidential: true\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-key-block-sequence-multikey.md",
+            "---\nbase: &b\n  - tags: [docs]\n    confidential: true\n<<: *b\n---\n",
+        ),
         _write(repo, "docs/notes/alias-key.md", "---\nx: &a confidential\n*a: true\n---\n"),
+        # The escape-decoded twin of the alias key, and of a quoted block VALUE.
+        _write(
+            repo,
+            "docs/notes/alias-key-escaped.md",
+            '---\nx: &a "conf\\u0069dential"\n*a: true\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/quoted-value-escaped.md",
+            '---\naudience: "priv\\u0061te"\n---\n',
+        ),
         _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
         _write(
             repo,
@@ -607,18 +630,25 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo, "docs/notes/nul-before-bad-byte.md", b"---\nconfidential: true\n---\n\x00\xff"
         ),
     ]
-    allowed = _write(
-        repo,
-        "docs/notes/merge-public-anchor.md",
-        "---\nbase: &b\n  tags: [docs]\n<<: *b\n---\n",
-    )
+    allowed = [
+        _write(
+            repo,
+            "docs/notes/merge-public-anchor.md",
+            "---\nbase: &b\n  tags: [docs]\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-public-block-sequence.md",
+            "---\nbase: &b\n  - tags: [docs]\n<<: *b\n---\n",
+        ),
+    ]
 
     code, out, _ = _run(capsys, "--root", str(repo), *refused)
     assert code == 1, out
     for path in refused:
         assert f"── {path}" in out, path
 
-    code, out, err = _run(capsys, "--root", str(repo), allowed)
+    code, out, err = _run(capsys, "--root", str(repo), *allowed)
     assert code == 0, out + err
 
 
