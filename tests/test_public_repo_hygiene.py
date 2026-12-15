@@ -1170,6 +1170,41 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/flow-bang-quoted-merge-key.md",
             '---\nc: &c\n  confidential: true\nb: &b {! "<<": *c}\n<<: *b\n---\n',
         ),
+        # A tag URI (or a plain scalar `!<`) with a quote / flow indicator, a seq-item
+        # block-scalar sibling anchor, an anchor inside a flow collection, a Unicode-space
+        # first line, a no-space JSON flow, and an empty block-scalar header (#15936 review).
+        _write(
+            repo,
+            "docs/notes/flow-tag-uri-quote.md",
+            "---\n{!<tag:x'y> a: 1, confidential: true, z: it's}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-plain-bang-bracket.md",
+            "---\n{a: x!<y,b:[d>e],\n confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-in-seq-item-block-scalar.md",
+            "---\nx: &a public\nitems:\n  - key: |\n      text\n"
+            "    secret: &a confidential\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-in-flow-collection.md",
+            "---\nx: &a public\nnotes: {secret: &a confidential}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/nbsp-first-line-floor.md",
+            "---\n  \xa0x: 1\n  confidential: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-json-nospace.md",
+            '---\n{"confidential":true}\n---\n',
+        ),
+        _write(repo, "docs/notes/empty-block-scalar-header.md", "---\nconfidential: |\n---\n"),
         # A colon without whitespace is plain-scalar text, not a mapping separator — the
         # quoted-value continuation state must not swallow the keys below it (#15936
         # review).
@@ -1456,6 +1491,18 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/decorated-marker-inline-public.md",
             "---\n--- {tags: [docs]}\n---\n",
+        ),
+        # A wrapped quoted value that merely MENTIONS a guard key publishes, and a merge
+        # value carrying a node property still resolves.
+        _write(
+            repo,
+            "docs/notes/multiline-quoted-guard-word.md",
+            '---\ntitle: "line one\nconfidential: true\n"\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-node-property-honest.md",
+            "---\n<<: !!map {tags: x}\n---\n",
         ),
     ]
 

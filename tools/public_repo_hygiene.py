@@ -762,11 +762,19 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
             continue
         if char == "!" and line[index : index + 2] == "!<":
             close = line.find(">", index + 2)
-            if close > index:
+            prefix = line[:index].rstrip()
+            at_node_start = (
+                not prefix
+                or prefix[-1] in "{[,:?"
+                or bool(re.fullmatch(r"(?:[?&!]\S*\s*)+", line[:index]))
+            )
+            if close > index and at_node_start:
                 tag = line[index + 2 : close]
                 if tag and not any(ch.isspace() for ch in tag):
-                    # A verbatim tag URI may contain flow indicators (`!<tag:x]y>`): they
-                    # are part of the tag, not the collection (#15936 review).
+                    # A verbatim tag URI at a NODE-PROPERTY position may contain flow
+                    # indicators (`!<tag:x]y>`): they are part of the tag, not the
+                    # collection. A `!<` inside a plain scalar (`x!<y`) is text and must
+                    # not swallow the brackets after it (#15936 review).
                     skip_until = close + 1
                     previous = ">"
                     continue
@@ -886,6 +894,23 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     last_quote_end = -1
     while index < len(text):
         char = text[index]
+        if char in "!&":
+            prefix_text = "".join(visible)
+            stripped_prefix = prefix_text.rstrip()
+            at_node_start = (
+                not stripped_prefix
+                or stripped_prefix[-1] in "{[,:?"
+                or bool(re.fullmatch(r"(?:[?&!]\S*\s*)+", prefix_text))
+            )
+            if at_node_start:
+                match = re.match(r"!<[^>]*>|[!&]\S*", text[index:])
+                if match:
+                    # A tag/anchor token is a node property, not a quoted scalar: a quote
+                    # inside a tag URI (`!<tag:x'y>`) must not open a span that blanks the
+                    # guard key that follows (#15936 review).
+                    visible.append(" ")
+                    index += match.end()
+                    continue
         if char in {'"', "'"}:
             # A quote opens a span only where a SCALAR CAN START — after `{`, `[`, `,`, `:`
             # or at the very beginning — and only if it CLOSES. Otherwise an apostrophe in
@@ -1501,7 +1526,10 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
                     break
             owner_indent = line_indent if candidate != stripped else last_indent
         if _block_scalar_header(candidate):
-            block_indent = line_indent if split is not None else owner_indent
+            # The content threshold is the OWNING KEY's column (a sequence item's mapping
+            # key, not the dash column) so sibling keys at the key column are not masked
+            # (#15936 review).
+            block_indent = owner_indent
             last_indent = line_indent
             continue
         if _node_property_only(candidate):
@@ -1550,6 +1578,39 @@ def _multiline_scalar_lines(lines: Sequence[str]) -> set[int]:
         # A plain scalar: its indented continuation lines are prose (#15936 review).
         plain_indent = owner_indent
     return masked
+
+
+def _flow_anchor_value(text: str, name: str) -> str | None:
+    """The scalar node most recently anchored `&name` INSIDE a flow collection, or None."""
+    found: str | None = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "#":
+            newline = text.find("\n", index)
+            index = len(text) if newline < 0 else newline + 1
+            continue
+        if char == "&":
+            match = re.match(r"&([^\s,\[\]{}:]+)\s*", text[index:])
+            if match:
+                prefix = text[:index]
+                stripped_prefix = prefix.rstrip()
+                at_node_start = (
+                    not stripped_prefix
+                    or stripped_prefix[-1] in "{[,:?"
+                    or bool(re.fullmatch(r"(?:[?&!]\S*\s*)+", prefix))
+                )
+                if at_node_start and match.group(1) == name:
+                    node = text[index + match.end() :].lstrip()
+                    if node[:1] in {'"', "'"}:
+                        end = _quoted_span_end(node, 0)
+                        found = node[: end + 1] if end >= 0 else node
+                    else:
+                        found = re.split(r"[,}\]]", node, maxsplit=1)[0].strip()
+                index += match.end()
+                continue
+        index += 1
+    return found
 
 
 def _anchor_node(
@@ -1675,14 +1736,34 @@ def _anchor_definition(
         _, value = split
         is_block_header = _block_scalar_header(value)
         anchor_name, node_rest = _anchor_in_properties(value)
+        if anchor_name is None and value.strip()[:1] in "{[":
+            # An anchor defined INSIDE a flow collection (`notes: {secret: &a x}`) is a
+            # node definition too; a later duplicate must win (#15936 review).
+            flow_text = value
+            depth, fquote, fescaped = _flow_depth(value.strip())
+            if depth > 0:
+                gathered = [value]
+                for look in block[index + 1 :]:
+                    gathered.append(look)
+                    delta, fquote, fescaped = _flow_depth(look, fquote, fescaped)
+                    depth += delta
+                    if depth <= 0:
+                        break
+                flow_text = "\n".join(gathered)
+            flow_value = _flow_anchor_value(flow_text, name)
+            if flow_value is not None:
+                found = ("scalar", flow_value) if flow_value else ("block_scalar", "")
+                if is_block_header:
+                    skip_indent = _key_column(line)
+                continue
         if anchor_name == name:
             found = _anchor_node(block, index, line_indent, node_rest, own_line=False)
             if is_block_header:
-                skip_indent = line_indent
+                skip_indent = _key_column(line)
             continue
         if is_block_header:
             # Its content (indented deeper) is scalar text — no anchors live in it.
-            skip_indent = line_indent
+            skip_indent = _key_column(line)
         # Keep scanning so a later duplicate anchor replaces an earlier one before the
         # alias/merge position (most recent definition before use).
     return found
