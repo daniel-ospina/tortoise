@@ -577,6 +577,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/flow-hash-after-value.md",
             "---\n{a: 1 # }\n, confidential: true\n}\n---\n",
         ),
+        # A flow comment immediately after a CLOSING delimiter also runs to EOL.
+        _write(
+            repo,
+            "docs/notes/flow-hash-after-close.md",
+            "---\n{a: [1]# }\n, confidential: true}\n---\n",
+        ),
         # A multi-line quoted flow VALUE: the quote state must carry across lines, or the
         # `}` in the continuation closes the collection and hides the key (#15936 review).
         _write(
@@ -628,6 +634,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             "docs/notes/merge-key-block-sequence-multikey.md",
             "---\nbase: &b\n  - tags: [docs]\n    confidential: true\n<<: *b\n---\n",
         ),
+        # An INDENTLESS block sequence under the anchor (`-` at the key's own column).
+        _write(
+            repo,
+            "docs/notes/merge-key-indentless-sequence.md",
+            "---\nbase: &b\n- confidential: true\n<<: *b\n---\n",
+        ),
         # Duplicate `<<:` merge keys are last-wins in YAML; first-wins published this.
         _write(
             repo,
@@ -652,6 +664,12 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/quoted-value-continued.md",
             '---\naudience: "priv\\\n  ate"\n---\n',
+        ),
+        # A SINGLE-quoted scalar continued on the next line folds to one scalar too.
+        _write(
+            repo,
+            "docs/notes/single-quoted-value-continued.md",
+            "---\naudience: '\n  private'\n---\n",
         ),
         # A document-start fence may carry a comment, a node property, a flow mapping or the
         # root mapping on its own line, and comments may precede it (#15936 review).
@@ -732,6 +750,11 @@ def test_the_remaining_valid_yaml_private_spellings_are_refused(
             repo,
             "docs/notes/merge-public-block-sequence.md",
             "---\nbase: &b\n  - tags: [docs]\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-public-indentless-sequence.md",
+            "---\nbase: &b\n- tags: [docs]\n<<: *b\n---\n",
         ),
         _write(repo, "docs/notes/fence-comment-public.md", "--- # header\ntags: [docs]\n---\n"),
         _write(

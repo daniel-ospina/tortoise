@@ -455,23 +455,35 @@ def _key_name(raw_key: str) -> str:
 
 
 def _unterminated_quote(raw: str) -> bool:
-    """A double-quoted scalar that does not CLOSE on its physical line.
+    """A quoted scalar that does not CLOSE on its physical line.
 
-    YAML continues it on the next line — and an escaped line break joins the halves — so
+    YAML continues it on the next line — an escaped line break joins the halves of a
+    double-quoted scalar, and a single-quoted scalar folds the newline to a space — so
     this parser cannot reduce the value: it is an UNKNOWN that must fail closed rather
     than a scalar cut at the line end (#15936 review)."""
     value = re.sub(r"^(?:[!&]\S*\s+)*", "", raw.strip())
-    if not value.startswith('"'):
-        return False
-    escaped = False
-    for char in value[1:]:
-        if escaped:
-            escaped = False
-        elif char == "\\":
-            escaped = True
-        elif char == '"':
-            return False
-    return True
+    if value.startswith('"'):
+        escaped = False
+        for char in value[1:]:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                return False
+        return True
+    if value.startswith("'"):
+        # Single-quoted YAML has no backslash escapes; a doubled `''` is a literal quote.
+        index = 1
+        while index < len(value):
+            if value[index] == "'":
+                if index + 1 < len(value) and value[index + 1] == "'":
+                    index += 2
+                    continue
+                return False
+            index += 1
+        return True
+    return False
 
 
 def _scalar(value: str) -> str:
@@ -522,6 +534,9 @@ _NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
 #: properties (`?`, `&anchor`, `!!tag`). Shared by both flow scanners so a quoted key
 #: `{? "x}": 1}` opens its span in each of them.
 _FLOW_SCALAR_START = re.compile(r"(?:^|[{,\[]|:)\s*(?:(?:[?&!]\S*)\s*)*$")
+#: Characters after which PyYAML treats `#` as a flow comment at a token boundary
+#: (opening/closing delimiters and a closed quote) — not only after whitespace.
+_FLOW_COMMENT_PRECEDERS = frozenset("{[,]}" + '"' + "'")
 
 
 def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int, str, bool]:
@@ -564,7 +579,9 @@ def _flow_depth(line: str, quote: str = "", escaped: bool = False) -> tuple[int,
             # (#15929 review). Node properties (`?`, `&a`, `!!str`) keep scalar position.
             quote = char
         elif char == "#" and (
-            previous == "" or previous in "{[,]" or (index > 0 and line[index - 1] in " \t")
+            previous == ""
+            or previous in _FLOW_COMMENT_PRECEDERS
+            or (index > 0 and line[index - 1] in " \t")
         ):
             # A comment runs to end of line — YAML also allows one immediately after a
             # flow collection delimiter (`{# …`, `[# …`), where there is no whitespace.
@@ -672,7 +689,9 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
             visible.append(key if is_guard_key else '""')
             index = end + 1
             continue
-        if char == "#" and (index == 0 or text[index - 1].isspace() or text[index - 1] in "{[,"):
+        if char == "#" and (
+            index == 0 or text[index - 1].isspace() or text[index - 1] in _FLOW_COMMENT_PRECEDERS
+        ):
             newline = text.find("\n", index)
             index = len(text) if newline < 0 else newline
             continue
@@ -771,7 +790,11 @@ def _anchor_definition(block: Sequence[str], name: str) -> tuple[str, object] | 
             if not look.strip() or look.lstrip().startswith("#"):
                 nested.append(look)
                 continue
-            if len(look) - len(look.lstrip()) <= indent:
+            look_indent = len(look) - len(look.lstrip())
+            # An INDENTLESS block sequence (`base: &b` then `- confidential: true` at the
+            # key's own column) is this anchor's node, not the next mapping key.
+            indentless_item = look_indent == indent and bool(re.match(r"-(?:\s|$)", look.lstrip()))
+            if look_indent < indent or (look_indent == indent and not indentless_item):
                 break
             nested.append(look)
         return ("block", nested)
@@ -845,6 +868,8 @@ def _merge_alias_into(
         return
     lines = list(content)  # type: ignore[arg-type]
     if not lines:
+        # An anchor whose node this parser cannot see is an UNKNOWN, not "nothing merged".
+        fields.unreadable_flow = True
         return
     lines = _merge_block_as_mapping(lines)
     sub = _cached_frontmatter("---\n" + "\n".join(lines) + "\n---\n", depth + 1, memo, root)
