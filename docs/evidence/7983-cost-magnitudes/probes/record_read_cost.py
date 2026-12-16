@@ -235,7 +235,7 @@ MIGRATIONS = [
     "20261216020000_record_source_edit_binding.sql",
     "20261216030000_record_journal_lifecycle_id_index.sql",
     "20261216030001_record_journal_recorded_indexes.sql",
-    "20261216140000_record_skos_topics_backfill.sql",
+    "20261216235959_record_skos_topics_backfill.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and

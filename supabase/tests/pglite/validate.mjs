@@ -3870,7 +3870,7 @@ try {
 // ── #16497: Pre-SKOS public.point.tags -> core:topics Concepts & TAGGED ──
 try {
   const backfillSql = readFileSync(
-    join(MIG_DIR, '20261216140000_record_skos_topics_backfill.sql'),
+    join(MIG_DIR, '20261216235959_record_skos_topics_backfill.sql'),
     'utf8',
   );
   await db.exec(`
@@ -3902,7 +3902,8 @@ try {
              ('16497-org', '16497-main', 'Concept', 'cpt_sup_draft'),
              ('16497-org', '16497-main', 'Concept', 'cpt_cyc_a'),
              ('16497-org', '16497-main', 'Concept', 'cpt_cyc_b'),
-             ('16497-org', '16497-main', 'Concept', 'cpt_nlp_pack')
+             ('16497-org', '16497-main', 'Concept', 'cpt_nlp_pack'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_greek_runtime')
       ON CONFLICT DO NOTHING;
     INSERT INTO public.concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, alt_labels, status, origin, superseded_by)
       VALUES ('16497-org', '16497-main', 'cpt_18f0a1b2c3-ulidruntime1', 'cpt_18f0a1b2c3-ulidruntime1', 'cs_core:topics', 'existing-topic', 'Existing Topic', '[]'::jsonb, 'live', 'runtime', NULL),
@@ -3914,7 +3915,8 @@ try {
              ('16497-org', '16497-main', 'cpt_sup_draft', 'cpt_sup_draft', 'cs_core:topics', 'draft-sup', 'Draft Sup', '[]'::jsonb, 'superseded', 'runtime', 'cpt_sup_draft_tgt'),
              ('16497-org', '16497-main', 'cpt_cyc_a', 'cpt_cyc_a', 'cs_core:topics', 'cycle-a', 'Cycle A', '[]'::jsonb, 'superseded', 'runtime', 'cpt_cyc_b'),
              ('16497-org', '16497-main', 'cpt_cyc_b', 'cpt_cyc_b', 'cs_core:topics', 'cycle-b', 'Cycle B', '[]'::jsonb, 'superseded', 'runtime', 'cpt_cyc_a'),
-             ('16497-org', '16497-main', 'cpt_nlp_pack', 'cpt_nlp_pack', 'cs_core:topics', 'nlp', 'Natural Language Processing', '[]'::jsonb, 'live', 'pack', NULL)
+             ('16497-org', '16497-main', 'cpt_nlp_pack', 'cpt_nlp_pack', 'cs_core:topics', 'nlp', 'Natural Language Processing', '[]'::jsonb, 'live', 'pack', NULL),
+             ('16497-org', '16497-main', 'cpt_greek_runtime', 'cpt_greek_runtime', 'cs_core:topics', 'greek-topic', 'ΟΣ', '[]'::jsonb, 'live', 'runtime', NULL)
       ON CONFLICT DO NOTHING;
 
     -- Points on 16497-main, 16497-custom, 16497-empty
@@ -3927,6 +3929,7 @@ try {
              ('16497-org', '16497-main', 'Point', 'pt-reuse'),
              ('16497-org', '16497-main', 'Point', 'pt-alias-preskos'),
              ('16497-org', '16497-main', 'Point', 'pt-post-skos'),
+             ('16497-org', '16497-main', 'Point', 'pt-unicode'),
              ('16497-org', '16497-custom', 'Point', 'pt-custom'),
              ('16497-org', '16497-empty', 'Point', 'pt-empty')
       ON CONFLICT DO NOTHING;
@@ -3945,6 +3948,8 @@ try {
          '["ML", "Natural Language Processing"]'::jsonb),
         ('16497-org', '16497-main', 'pt-post-skos', 'pt-post-skos', 'post-skos',
          '["ML", "Natural Language Processing", "Arbiter Alias"]'::jsonb),
+        ('16497-org', '16497-main', 'pt-unicode', 'pt-unicode', 'unicode',
+         '["ΟΣ", "İstanbul", "ΟΔΟΣ", "İΣ", "中Σ", "Ⓐ", "A\u0301\u0302\u03A3"]'::jsonb),
         ('16497-org', '16497-custom', 'pt-custom', 'pt-custom', 'custom', '["Custom Tag"]'::jsonb),
         ('16497-org', '16497-empty', 'pt-empty', 'pt-empty', 'empty', '["", "   "]'::jsonb)
       ON CONFLICT DO NOTHING;
@@ -3962,17 +3967,24 @@ try {
   };
   await runBackfill();
 
-  const pyIds = JSON.parse(execFileSync(
+  const pyTags = JSON.parse(execFileSync(
     'python3',
-    ['-c', `import json, sys; sys.path.insert(0, sys.argv[1]); from tortoise.ids import deterministic_tag_id; print(json.dumps({k: deterministic_tag_id(k) for k in sys.argv[2:]}))`,
-     REPO_ROOT, '  AI\u00a0Safety\t', '\u2003Data\u202fOps\u205f', 'Clean Tag', 'Existing-Topic', 'Custom Tag'],
+    ['-c', `import json, sys; sys.path.insert(0, sys.argv[1]); from tortoise.ids import deterministic_tag_id, normalize_tag_name; keys = sys.argv[2:]; print(json.dumps({k: {"id": deterministic_tag_id(k), "norm": normalize_tag_name(k)} for k in keys}))`,
+     REPO_ROOT, '  AI\u00a0Safety\t', '\u2003Data\u202fOps\u205f', 'Clean Tag', 'Existing-Topic', 'Custom Tag', 'ΟΣ', 'İstanbul', 'ΟΔΟΣ', 'İΣ', '中Σ', 'Ⓐ', 'A\u0301\u0302\u03A3'],
     { encoding: 'utf8' },
   ));
-  const aiId = pyIds['  AI\u00a0Safety\t'];
-  const dataOpsId = pyIds['\u2003Data\u202fOps\u205f'];
-  const cleanId = pyIds['Clean Tag'];
-  const existingDetId = pyIds['Existing-Topic'];
-  const customTagId = pyIds['Custom Tag'];
+  const aiId = pyTags['  AI\u00a0Safety\t'].id;
+  const dataOpsId = pyTags['\u2003Data\u202fOps\u205f'].id;
+  const cleanId = pyTags['Clean Tag'].id;
+  const existingDetId = pyTags['Existing-Topic'].id;
+  const customTagId = pyTags['Custom Tag'].id;
+  const greekId = pyTags['ΟΣ'].id;
+  const istanbulId = pyTags['İstanbul'].id;
+  const odosId = pyTags['ΟΔΟΣ'].id;
+  const istanbulSigmaId = pyTags['İΣ'].id;
+  const cjkSigmaId = pyTags['中Σ'].id;
+  const circledAId = pyTags['Ⓐ'].id;
+  const multiIgnorableId = pyTags['A\u0301\u0302\u03A3'].id;
 
   const snapshot16497 = async () => ({
     schemes: (await db.query(
@@ -4022,15 +4034,36 @@ try {
     { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_dangling' },
     { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_draft' },
     { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_live' },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: 'cpt_greek_runtime' },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: istanbulId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: odosId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: istanbulSigmaId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: cjkSigmaId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: circledAId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: multiIgnorableId },
     { graph_id: '16497-main', src_key: 'pt-ws', tgt_key: aiId },
     { graph_id: '16497-main', src_key: 'pt-ws', tgt_key: dataOpsId },
   ].sort((a, b) =>
     `${a.graph_id}:${a.src_key}:${a.tgt_key}`.localeCompare(`${b.graph_id}:${b.src_key}:${b.tgt_key}`));
   // Post-SKOS aliased / prefLabel tags must not spawn duplicate Concepts.
   const mainSlugs = new Set(first16497.concepts.filter((r) => r.graph_id === '16497-main').map((r) => r.slug));
-  for (const forbidden of ['ml', 'natural language processing', 'arbiter alias']) {
+  for (const forbidden of ['ml', 'natural language processing', 'arbiter alias', 'ος', 'οσ']) {
     if (mainSlugs.has(forbidden)) {
       throw new Error(`backfill created duplicate Concept slug ${JSON.stringify(forbidden)} for aliased/post-SKOS tag`);
+    }
+  }
+  if (mainIdentityKeys.includes(greekId)) {
+    throw new Error(`backfill minted deterministic Greek Concept ${greekId} despite an existing Python-normalized match`);
+  }
+  for (const raw of ['İstanbul', 'ΟΔΟΣ', 'İΣ', '中Σ', 'Ⓐ', 'A\u0301\u0302\u03A3']) {
+    const expected = pyTags[raw];
+    const row = first16497.concepts.find((r) =>
+      r.graph_id === '16497-main' && r.node_key === expected.id);
+    if (!row) {
+      throw new Error(`backfill did not mint the Python-normalized Concept ${expected.id} for ${JSON.stringify(raw)}`);
+    }
+    if (row.slug !== expected.norm) {
+      throw new Error(`SQL/Python normalization mismatch for ${JSON.stringify(raw)}: got slug ${JSON.stringify(row.slug)}, expected ${JSON.stringify(expected.norm)}`);
     }
   }
   if (JSON.stringify(first16497.relations) !== JSON.stringify(expectedRelations16497)) {
@@ -4041,7 +4074,7 @@ try {
   await runBackfill();
   const second16497 = await snapshot16497();
   if (JSON.stringify(second16497) !== JSON.stringify(first16497)) {
-    throw new Error('re-running 20261216140000_record_skos_topics_backfill.sql changed database state');
+    throw new Error('re-running 20261216235959_record_skos_topics_backfill.sql changed database state');
   }
 
   await db.exec(`

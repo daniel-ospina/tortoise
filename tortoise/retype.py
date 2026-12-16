@@ -37,8 +37,12 @@ pass costs a re-run, never a repair (the property #8882 relies on when it puts
 re-typing on the snapshot instead of on the live graph).
 
 ``dump_id`` — the dump's own node identity, which edges reference — is PRESERVED
-for every node, so every edge survives untouched (``restore_graph`` links edges
-by ``dump_id``). Only the label set and the property bag of a moved node change.
+for every node, so non-``HAS_KIND`` edges survive untouched (``restore_graph``
+links edges by ``dump_id``). A moved entity's ``HAS_KIND`` edge is repointed to
+the kind Concept resolved for the destination layer when that Concept exists in
+the dump, and dropped when the kind is stale or unresolved (the dropped count is
+reported as ``dropped.stale_has_kind_edges``). Only the label set and the
+property bag of a moved node change.
 
 Relationship to ``tortoise/migrate_kinds.py`` (not a duplicate, not a
 replacement): that tool ``SET``s a kind PROPERTY in place over a live graph and
@@ -82,12 +86,15 @@ job is the layer relocation the other one cannot do.
    multi-label node under EVERY label it keeps (a ``keep`` preserves the label
    set verbatim, so a ``:Point:Object`` node the plan cannot move is still an
    ``:Object`` afterwards).
-7. **Counts reconcile, against a BOUND snapshot.** Nodes and edges in == out;
-   the output's id set is compared against the ids the PLAN declares (the moves'
+7. **Counts reconcile, against a BOUND snapshot.** Node count is preserved;
+   non-``HAS_KIND`` edges are preserved, while a moved entity's ``HAS_KIND``
+   edge is repointed or dropped (counted in
+   ``report["dropped"]["stale_has_kind_edges"]``); ``edges_preserved`` is the
+   OUTPUT edge count, and ``out["edge_count"]`` is reconciled to it. The
+   output's id set is compared against the ids the PLAN declares (the moves'
    ``dump_id``s plus the ids ``keeps`` names), not against the input it was
    built from; the moves and the keeps sum to the node count; every edge
-   endpoint is proved to exist in the output (``edges_preserved`` is asserted,
-   not restated). And the plan carries a fingerprint of the dump it was
+   endpoint is proved to exist in the output. And the plan carries a fingerprint of the dump it was
    validated against (``RetypePlan.dump_sha256``: each node's ``dump_id`` +
    identity + labels + kind + ``name`` + ``is_operator``), which ``apply_plan``
    recomputes and refuses on mismatch, while matching moves by *identity* and
@@ -128,6 +135,7 @@ from typing import Any
 
 from tortoise.commit_schema import CORE_POINT_KINDS, EVENT_KINDS
 from tortoise.pack_registry import CANONICAL_OBJECT_KINDS
+from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
 #: The four labels a curated ``:Point`` may legitimately become. ``:Subject`` is
 #: included because ONTOLOGY §1 puts subjects in the same closed set; ``Source``
@@ -835,9 +843,16 @@ def apply_plan(
         raise RetypeError(problems)
 
     moves_by_id = {m.dump_id: m for m in plan.moves}
+    concept_dump_id_by_concept_id: dict[str, int] = {}
+    for node in nodes_in:
+        if "Concept" in _labels(node):
+            cid = _props(node).get("id")
+            if isinstance(cid, str) and cid:
+                concept_dump_id_by_concept_id[cid] = int(node["dump_id"])
     census = _epistemic_edge_census(dump)
     out_nodes: list[dict] = []
     moved_ids: set[int] = set()
+    resolved_kcid_by_dump_id: dict[int, str | None] = {}
     by_move: dict[str, int] = {}
     kind_moves: dict[str, int] = {}
     derived_event_ids = 0
@@ -865,6 +880,18 @@ def apply_plan(
                 props.pop(prop)
                 dropped_kind_props += 1
         props[KIND_PROP[move.dst_label]] = move.kind
+
+        # SKOS kindConceptId parity (#16499): update to the new layer/kind's
+        # resolved Concept ID, or clear stale kindConceptId if unresolved.
+        props.pop("kind_concept_id", None)
+        new_kcid = resolve_kind_concept_id(
+            move.kind, entity_label=move.dst_label, fallback_to_other=False
+        )
+        if new_kcid is not None:
+            props["kindConceptId"] = new_kcid
+        else:
+            props.pop("kindConceptId", None)
+        resolved_kcid_by_dump_id[dump_id] = new_kcid
 
         # The target layer's identity contract.
         identity_prop = IDENTITY_PROP[move.dst_label]
@@ -954,10 +981,7 @@ def apply_plan(
         raise RetypeError(problems)
 
     out = dict(dump)
-    out["nodes"] = out_nodes
-    out["edges"] = list(edges_in)
-    # Edges are untouched by construction (dump_id is preserved), so the dump's
-    # own edge bookkeeping stays true — assert it rather than trust it.
+    # Validate the source dump's edge bookkeeping before rewriting stale HAS_KIND edges.
     if out.get("edge_count") not in (None, len(edges_in)):
         raise RetypeError(
             [
@@ -965,6 +989,37 @@ def apply_plan(
                 f"with its {len(edges_in)} edge row(s)"
             ]
         )
+
+    out_edges: list[dict] = []
+    dropped_has_kind_edges = 0
+    seen_repointed_has_kind: set[tuple[int, int]] = set()
+    for edge in edges_in:
+        src = edge.get("src")
+        if edge.get("type") == "HAS_KIND" and src in moved_ids:
+            new_kcid = resolved_kcid_by_dump_id.get(src)
+            target_dump_id = (
+                concept_dump_id_by_concept_id.get(new_kcid)
+                if new_kcid is not None
+                else None
+            )
+            if target_dump_id is not None:
+                pair_key = (int(src), target_dump_id)
+                if pair_key in seen_repointed_has_kind:
+                    dropped_has_kind_edges += 1
+                    continue
+                seen_repointed_has_kind.add(pair_key)
+                repointed = dict(edge)
+                repointed["dst"] = target_dump_id
+                out_edges.append(repointed)
+            else:
+                dropped_has_kind_edges += 1
+            continue
+        out_edges.append(edge)
+
+    out["nodes"] = out_nodes
+    out["edges"] = out_edges
+    if out.get("edge_count") is not None:
+        out["edge_count"] = len(out_edges)
 
     report: dict[str, Any] = {
         "tool": "retype",
@@ -980,7 +1035,7 @@ def apply_plan(
         "decisions_sha256": plan.decisions_sha256,
         "nodes_in": len(nodes_in),
         "nodes_out": len(out_nodes),
-        "edges_preserved": len(edges_in),
+        "edges_preserved": len(out_edges),
         "keeps": len(plan.keeps),
         "moves_total": len(plan.moves),
         "moves_by_layer": dict(sorted(by_move.items())),
@@ -988,6 +1043,7 @@ def apply_plan(
         "derived": {"eventId_from_id": derived_event_ids},
         "dropped": {
             "stale_kind_props": dropped_kind_props,
+            "stale_has_kind_edges": dropped_has_kind_edges,
             "is_episodic": dropped_is_episodic,
             "embedding": dropped_embedding,
         },

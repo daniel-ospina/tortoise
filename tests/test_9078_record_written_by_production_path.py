@@ -517,7 +517,7 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # #16497 (parent #15705) — idempotent backfill of pre-SKOS `public.point.tags`
     # into `core:topics` Topic Concepts and `TAGGED` relations (`ON CONFLICT DO NOTHING`).
     (REPO_ROOT / "supabase" / "migrations"
-     / "20261216140000_record_skos_topics_backfill.sql", None),
+     / "20261216235959_record_skos_topics_backfill.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
@@ -4442,7 +4442,7 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
     from tortoise.ids import deterministic_tag_id
     from tortoise.projection import FalkorProjection
 
-    backfill_name = "20261216140000_record_skos_topics_backfill.sql"
+    backfill_name = "20261216235959_record_skos_topics_backfill.sql"
     split = next(
         i for i, p in enumerate(RECORD_MIGRATION_FILES) if p.name == backfill_name
     )
@@ -4475,7 +4475,8 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                 sup_live = "cpt_sup_live"
                 sup_old = "cpt_sup_old"
                 nlp_pack = "cpt_nlp_pack"
-                for cid in (existing_ulid, sup_live, sup_old, nlp_pack):
+                greek_runtime = "cpt_greek_runtime"
+                for cid in (existing_ulid, sup_live, sup_old, nlp_pack, greek_runtime):
                     cur.execute(
                         "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
                         "VALUES (%s, %s, 'Concept', %s)",
@@ -4487,9 +4488,11 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                     "VALUES (%s, %s, %s, %s, 'cs_core:topics', 'existing-topic', 'Existing Topic', '[]'::jsonb, 'live', 'runtime', NULL), "
                     "       (%s, %s, %s, %s, 'cs_core:topics', 'machine learning', 'Machine Learning', '[\"ML\"]'::jsonb, 'live', 'runtime', NULL), "
                     "       (%s, %s, %s, %s, 'cs_core:topics', 'legacy-ml', 'Legacy ML', '[]'::jsonb, 'superseded', 'runtime', %s), "
-                    "       (%s, %s, %s, %s, 'cs_core:topics', 'nlp', 'Natural Language Processing', '[]'::jsonb, 'live', 'pack', NULL)",
+                    "       (%s, %s, %s, %s, 'cs_core:topics', 'nlp', 'Natural Language Processing', '[]'::jsonb, 'live', 'pack', NULL), "
+                    "       (%s, %s, %s, %s, 'cs_core:topics', 'greek-topic', 'ΟΣ', '[]'::jsonb, 'live', 'runtime', NULL)",
                     (*tenant, existing_ulid, existing_ulid, *tenant, sup_live, sup_live,
-                     *tenant, sup_old, sup_old, sup_live, *tenant, nlp_pack, nlp_pack),
+                     *tenant, sup_old, sup_old, sup_live, *tenant, nlp_pack, nlp_pack,
+                     *tenant, greek_runtime, greek_runtime),
                 )
                 for pkey, tags_json in (
                     ("pt-ws", json.dumps(["  AI\u00a0Safety\t", "\u3000ai   safety\n", "\u2003Data\u202fOps\u205f"])),
@@ -4498,6 +4501,7 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                     ("pt-reuse", json.dumps(["Existing-Topic", "LEGACY-ML"])),
                     ("pt-alias", json.dumps(["ML", "Natural Language Processing"])),
                     ("pt-post-skos", json.dumps(["ML", "Natural Language Processing", "Arbiter Alias"])),
+                    ("pt-unicode", json.dumps(["ΟΣ", "İstanbul", "ΟΔΟΣ", "İΣ", "中Σ", "Ⓐ", "A\u0301\u0302\u03A3"])),
                 ):
                     cur.execute(
                         "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
@@ -4548,10 +4552,24 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                 expected_ai = deterministic_tag_id("  AI\u00a0Safety\t")
                 expected_ops = deterministic_tag_id("\u2003Data\u202fOps\u205f")
                 expected_clean = deterministic_tag_id("Clean Tag")
+                expected_istanbul = deterministic_tag_id("İstanbul")
+                expected_odos = deterministic_tag_id("ΟΔΟΣ")
+                expected_istanbul_sigma = deterministic_tag_id("İΣ")
+                expected_cjk_sigma = deterministic_tag_id("中Σ")
+                expected_circled_a = deterministic_tag_id("Ⓐ")
+                expected_multi_ignorable = deterministic_tag_id("A\u0301\u0302\u03A3")
                 assert deterministic_tag_id("Existing-Topic") not in first[0]
+                assert deterministic_tag_id("ΟΣ") not in first[0]
                 assert set(first[0]) == {c[0] for c in first[1]}
                 concept_slugs = {c[1] for c in first[1]}
-                assert not ({"ml", "natural language processing", "arbiter alias"} & concept_slugs)
+                assert not ({"ml", "natural language processing", "arbiter alias", "ος", "οσ"} & concept_slugs)
+                slug_by_id = {c[0]: c[1] for c in first[1]}
+                assert slug_by_id[expected_istanbul] == "i\u0307stanbul"
+                assert slug_by_id[expected_odos] == "οδος"
+                assert slug_by_id[expected_istanbul_sigma] == "i\u0307ς"
+                assert slug_by_id[expected_cjk_sigma] == "中σ"
+                assert slug_by_id[expected_circled_a] == "ⓐ"
+                assert slug_by_id[expected_multi_ignorable] == "a\u0301\u0302ς"
                 assert first[2] == sorted([
                     ("pt-alias", nlp_pack),
                     ("pt-alias", sup_live),
@@ -4560,6 +4578,13 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                     ("pt-post-skos", sup_live),
                     ("pt-reuse", existing_ulid),
                     ("pt-reuse", sup_live),
+                    ("pt-unicode", greek_runtime),
+                    ("pt-unicode", expected_istanbul),
+                    ("pt-unicode", expected_odos),
+                    ("pt-unicode", expected_istanbul_sigma),
+                    ("pt-unicode", expected_cjk_sigma),
+                    ("pt-unicode", expected_circled_a),
+                    ("pt-unicode", expected_multi_ignorable),
                     ("pt-ws", expected_ai),
                     ("pt-ws", expected_ops),
                 ])
@@ -4583,6 +4608,13 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                         ["pt-post-skos", sup_live, "machine learning"],
                         ["pt-reuse", existing_ulid, "existing-topic"],
                         ["pt-reuse", sup_live, "machine learning"],
+                        ["pt-unicode", greek_runtime, "greek-topic"],
+                        ["pt-unicode", expected_istanbul, "i\u0307stanbul"],
+                        ["pt-unicode", expected_odos, "οδος"],
+                        ["pt-unicode", expected_istanbul_sigma, "i\u0307ς"],
+                        ["pt-unicode", expected_cjk_sigma, "中σ"],
+                        ["pt-unicode", expected_circled_a, "ⓐ"],
+                        ["pt-unicode", expected_multi_ignorable, "a\u0301\u0302ς"],
                         ["pt-ws", expected_ai, "ai safety"],
                         ["pt-ws", expected_ops, "data ops"],
                     ])
