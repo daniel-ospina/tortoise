@@ -458,11 +458,16 @@ def test_openai_headers_present():
 
 
 def test_ollama_init_defaults():
-    m = OllamaModel(id="qwen3:0.6b")
-    assert m.id == "qwen3:0.6b"
-    assert m.base_url == "http://localhost:11434"
-    assert m.timeout == 300
-    assert m.think is False
+    saved = os.environ.pop("OLLAMA_HOST", None)
+    try:
+        m = OllamaModel(id="qwen3:0.6b")
+        assert m.id == "qwen3:0.6b"
+        assert m.base_url == "http://localhost:11434"
+        assert m.timeout == 300
+        assert m.think is False
+    finally:
+        if saved is not None:
+            os.environ["OLLAMA_HOST"] = saved
     print("PASS test_ollama_init_defaults")
 
 

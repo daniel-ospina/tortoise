@@ -38,8 +38,8 @@ class TestHostedProviderKeyDetection:
         assert result == {"provider": "openrouter", "model": None,
                           "source": "OPENROUTER_API_KEY"}
 
-    def test_blank_key_is_not_a_provider(self):
-        assert llm.detect_hosted_provider({"DEEPSEEK_API_KEY": "   "}) is None
+    def test_empty_key_is_not_a_provider(self):
+        assert llm.detect_hosted_provider({"DEEPSEEK_API_KEY": ""}) is None
 
     def test_anthropic_key_is_not_a_provider(self):
         # #722: no tortoise provider reads ANTHROPIC_API_KEY — it must not

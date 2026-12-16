@@ -96,7 +96,9 @@ def detect_hosted_provider(env: dict | None = None) -> dict | None:
     """First hosted provider whose key env var is set (presence only).
 
     A key cannot be validated without a billable call, so detection is key
-    presence — the same rule ``model_adapters._provider_keys_present`` uses.
+    presence — the same rule ``model_adapters._provider_keys_present`` /
+    ``hosted_api._llm_provider_available`` / ``sdk._session_llm_provider`` use
+    (raw env truthiness: a key is "set" when its value is non-empty).
     Never raises: a registry that cannot be imported means there is nothing
     to report (the caller's fail-open path still builds a message).
     """
@@ -107,7 +109,7 @@ def detect_hosted_provider(env: dict | None = None) -> dict | None:
         _logger.warning("BYO-LLM: provider registry unavailable", exc_info=True)
         return None
     for name, key_env in providers:
-        if (e.get(key_env) or "").strip():
+        if e.get(key_env):
             return {"provider": name, "model": None, "source": key_env}
     return None
 

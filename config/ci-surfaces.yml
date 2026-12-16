@@ -3510,6 +3510,11 @@ surfaces:
   - test_docs_miner.py
   - test_redis_guard.py
   - test_selfhost.py
+  # #15905 (Slice 1): the init-secrets volume + BYO-LLM boot signal live in
+  # `tortoise/selfhost.py` (an exact `api` SOURCE_PATTERN that REPLACES the
+  # `core` fallback), so this suite must run on an api-only change too
+  # (#1349/#2938/#3154 silent-drop class).
+  - test_15905_selfhost_secrets_llm.py
   # #8544: the self-host off-box backup DRIVER (`tortoise/selfhost_backup.py`,
   # an `api` SOURCE_PATTERN) — the execution half of the #8543 setup-path
   # decision. Registered here so a selfhost_backup.py-only change selects the
@@ -12078,6 +12083,15 @@ surfaces:
   # entry names it); its other subject `tortoise/__main__.py` resolves to `api`,
   # which is why this row is DUAL-REGISTERED there. Hermetic.
   - test_inject_settings.py
+  # #15905 (Slice 1): the init-secrets volume + BYO-LLM boot signal. DUAL-
+  # REGISTERED: `tortoise/selfhost.py` selects `api`, `tortoise/models.py`
+  # selects `sdk`, and the new `tortoise/selfhost_llm.py` resolves to `core`
+  # alone — so the suite is registered on all three arms. Once it is listed on
+  # ANY surface, the core auto-inclusion for unlisted test files no longer
+  # applies (#1431), which is why the `core` row is required for a
+  # `selfhost_llm.py`-only diff to run it. Hermetic: network probes are stubbed,
+  # compose is read as YAML, the init-secrets program runs against a temp dir.
+  - test_15905_selfhost_secrets_llm.py
   ep:
   - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
@@ -13249,6 +13263,11 @@ surfaces:
   - test_longmem_reader_pinning.py
   - test_longmem_reader_prompting.py
   - test_models.py
+  # #15905 (Slice 1): `tortoise/models.py` (an exact `sdk` SOURCE_PATTERN that
+  # REPLACES the `core` fallback) now resolves OllamaModel's default base from
+  # OLLAMA_HOST — the same base the BYO-LLM signal probes. Registered here so
+  # a models.py-only change selects the guard that pins that agreement.
+  - test_15905_selfhost_secrets_llm.py
   - test_namespace_uri_mode.py
   - test_reader.py
   # #10539: the aggregation-aware reading seam — `_system_prompt_for_question(qtype,

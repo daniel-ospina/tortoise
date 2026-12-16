@@ -643,7 +643,7 @@ def _p4_uri_required():
 # fixtures by NAME, not declaration order — see the redislite-lane note further down — so
 # nothing here may depend on setup order.) It is therefore a no-op for a correctly
 # isolated test and repairs only a genuine un-restored write.
-_ENV_ISOLATION_PREFIXES = ("TORTOISE_", "SUPABASE_", "PACK_STATE_")
+_ENV_ISOLATION_PREFIXES = ("TORTOISE_", "SUPABASE_", "PACK_STATE_", "OLLAMA_HOST")
 
 
 def _isolated_env_keys():

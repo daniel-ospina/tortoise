@@ -447,7 +447,7 @@ sdk.expand_kind("WorkItem")  # returns ["WorkItem", "dev:issue", "pm:issue", ...
 
 | Source | URI resolution | Behavior when unset |
 |--------|----------------|---------------------|
-| **MCP server (self-hosted / stdio)** | `TORTOISE_DB_URI` on the **daemon's own environment** — a **stdio** `.mcp.json` entry sets it in its `env` block, and the compose daemon resolves it from its own env; a repo-root `.env` fills only the keys that entry does **not** set (useful for SDK scripts / direct launches — an entry's own `env` always wins). Canonical local form `docker://:falkordb@localhost:6379/tortoise` (compose publishes `127.0.0.1:6379`; `.env.example`) — code defaults still fall back to the legacy port `16379`, env-overridable | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
+| **MCP server (self-hosted / stdio)** | `TORTOISE_DB_URI` on the **daemon's own environment** — a **stdio** `.mcp.json` entry sets it in its `env` block, and the compose daemon resolves it from its own env; a repo-root `.env` fills only the keys that entry does **not** set (useful for SDK scripts / direct launches — an entry's own `env` always wins). Canonical local form for host-side tools `docker://:<generated-password>@localhost:6379/tortoise` (compose publishes `127.0.0.1:6379` and generates the password into the `tortoise-secrets` volume — read it with `docker compose exec falkordb cat /secrets/falkordb_password`; leave `TORTOISE_DB_URI` unset for the compose daemon itself) — code defaults still fall back to the legacy port `16379`, env-overridable | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
 | **SDK / graph-scripts** | `os.environ["TORTOISE_DB_URI"]` (or `FalkorProjection.from_uri`) | Embedded redislite (dev/test only) |
 | **Hosted API** | `FALKORDB_CLOUD_URI` secret → `TORTOISE_DB_URI` via entrypoint | Refuses to start without it |
 
@@ -487,8 +487,8 @@ Agent: "The graph has no licensing data. I'll create evidence from scratch."
 **Fix:** on a **self-hosted** setup, point local tooling at the local FalkorDB — set `TORTOISE_DB_URI` on the daemon / stdio entry, or in the repo-root `.env` (gitignored — never commit credentials). The committed repo-root `.mcp.json` does **not** carry this variable: it defaults to the *hosted* endpoint (see the note above), so a self-hosted agent must first point that entry's `url` at its own daemon.
 
 ```bash
-# .env (repo root, gitignored) — LOCAL target only, self-hosted/stdio path
-TORTOISE_DB_URI=docker://:falkordb@localhost:6379/tortoise
+# .env (repo root, gitignored) — LOCAL target only, self-hosted/stdio path; compose generates the password (retrieve: `docker compose exec falkordb cat /secrets/falkordb_password`)
+TORTOISE_DB_URI=docker://:<generated-password>@localhost:6379/tortoise
 ```
 
 Restart the MCP server after changing the URI — the connection is resolved once at startup. Do **not** point local tooling at the hosted (cloud) instance — the committed repo-root `.mcp.json` is the deliberate hosted default described above, not local tooling re-pointed at the cloud DB.
