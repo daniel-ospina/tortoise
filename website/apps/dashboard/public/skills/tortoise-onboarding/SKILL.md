@@ -603,13 +603,20 @@ all), which is the right shape for a member who holds no key of their own.
 **Password manager / secret store (separate-key mode):** when the user selected
 "Key separate from prompt" or asked to keep the key in their password manager,
 **never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** — either use the
-key-less OAuth form (`tortoise install hermes`) or store the key in the password
-manager / local secret store and inject it into Hermes's launch environment
-(e.g., `op run --env-file=<file> -- hermes` or running the installer with
-`op run --env-file=<file> -- tortoise install hermes --api-key
-"$TORTOISE_API_KEY"`, where `<file>` maps
-`TORTOISE_API_KEY=op://<vault>/<item>/<field>`), or read it directly if you
-already have secret-store access.
+key-less OAuth form (`tortoise install hermes`), or keep the bearer form in one
+of these ways (with `<file>` mapping
+`TORTOISE_API_KEY=op://<vault>/<item>/<field>`):
+
+- run the installer with the variable expanded in a subshell — the outer shell
+expands `"$TORTOISE_API_KEY"` before `op run` starts, so a bare `op run --env-file=<file> -- tortoise install hermes --api-key "$TORTOISE_API_KEY"`
+passes an empty value; use
+`op run --env-file=<file> -- sh -c 'tortoise install hermes --api-key "$TORTOISE_API_KEY"'`
+(the installer writes the key to `$HERMES_HOME/.env` as
+`MCP_TORTOISE_API_KEY`, the variable `config.yaml`'s bearer header references);
+- launch Hermes with `op run --env-file=<file> -- hermes`, where `<file>` maps
+**both** `TORTOISE_API_KEY` (the capture plugin's launch environment) **and**
+`MCP_TORTOISE_API_KEY` (the `${MCP_TORTOISE_API_KEY}` bearer header in
+`config.yaml`), or read it directly if you already have secret-store access.
 
 The installer **merges, never overwrites**: a `mcp_servers.tortoise` entry it
 cannot prove it wrote is refused by name, with what it found, and nothing in the
