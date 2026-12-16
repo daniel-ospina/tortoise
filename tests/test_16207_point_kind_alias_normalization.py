@@ -236,3 +236,146 @@ def test_record_projection_prefers_canonical_kind_spelling() -> None:
     point_stmt = next(s for s in stmts if "public.point" in s.sql)
     values = dict(zip(point_stmt.param_columns, point_stmt.params, strict=True))
     assert values["point_kind"] == "custom:unregistered"
+@pytest.mark.parametrize(
+    ("entity_type", "create_kwargs", "update_kwargs", "prop", "alias", "expected_live"),
+    [
+        ("point", {"pointKind": "statement"}, {"point_kind": "goal"},
+         "pointKind", "point_kind", "goal"),
+        ("subject", {"subjectKind": "core:organization"}, {"subject_kind": "core:team"},
+         "subjectKind", "subject_kind", "core:team"),
+    ],
+)
+def test_sdk_snake_kind_update_agrees_with_replay_and_rebuild(
+    tmp_path, entity_type, create_kwargs, update_kwargs, prop, alias, expected_live,
+) -> None:
+    """#16207: the live SDK door must not leave a stale snake_case kind behind.
+
+    Before this fix `update_knowledge(id, point_kind=…)` applied the snake key
+    raw to the node while journalling the canonical spelling, so live, rebuild
+    and the consistency checker disagreed.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    case_dir = tmp_path / f"sdk_{entity_type}"
+    case_dir.mkdir()
+    log_path = case_dir / "events.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / f"sdk_{entity_type}.db"),
+                      event_log_path=str(log_path))
+    proj = sdk._get_proj()
+    try:
+        created = sdk.create_entity(entity_type, "claim text", **create_kwargs)
+        entity_id = created["node"]["id"] if "node" in created else created["id"]
+        sdk.update_knowledge(entity_id, **update_kwargs)
+
+        def assert_canonical(graph) -> None:
+            rows = graph.g.query(
+                "MATCH (n {id:$id}) RETURN properties(n)", params={"id": entity_id}
+            ).result_set
+            props = rows[0][0] if rows else {}
+            assert props.get(prop) == expected_live
+            assert alias not in props
+            verdict = check_consistency(str(log_path), graph)
+            assert verdict["ok"], verdict
+            assert verdict["divergent_points"] == []
+
+        assert_canonical(proj)
+        revised = [r for r in EventLog(str(log_path)).read_all()
+                   if r.get("type") == "PointRevised"]
+        assert all("point_kind" not in r for r in revised), revised
+        proj.rebuild_all(str(case_dir), confirm_destructive=True)
+        assert_canonical(proj)
+    finally:
+        sdk.close()
+
+
+
+def test_point_create_and_update_doors_normalize_snake_kind(tmp_path) -> None:
+    """#16207: the raw point doors must not leave a stale `point_kind` behind.
+
+    `_create_point` / `_update_point` back the public MCP create/update tools
+    and the create dedup fold; a snake spelling in the props passthrough used
+    to be written raw beside the canonical `pointKind`.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    case_dir = tmp_path / "point_doors"
+    case_dir.mkdir()
+    log_path = case_dir / "events.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "point_doors.db"), event_log_path=str(log_path))
+    proj = sdk._get_proj()
+    try:
+        created = sdk._create_point("statement", "claim text", point_kind="goal")
+        created_id = created["id"]
+        updated = sdk._create_point("statement", "another claim", dedup=False)
+        updated_id = updated["id"]
+        sdk._update_point(updated_id, point_kind="goal")
+
+        def assert_canonical() -> None:
+            for point_id in (created_id, updated_id):
+                rows = proj.g.query(
+                    "MATCH (n:Point {id:$id}) RETURN properties(n)",
+                    params={"id": point_id},
+                ).result_set
+                props = rows[0][0] if rows else {}
+                assert props.get("pointKind") == "goal"
+                assert "point_kind" not in props
+            verdict = check_consistency(str(log_path), proj)
+            assert verdict["ok"], verdict
+            assert verdict["divergent_points"] == []
+
+        assert_canonical()
+        proj.rebuild_all(str(case_dir), confirm_destructive=True)
+        assert_canonical()
+    finally:
+        sdk.close()
+
+
+def test_stale_kind_alias_is_cleared_and_explicit_null_only_clears_the_alias(tmp_path) -> None:
+    """#16207: a normalized revision removes a stale snake property already on
+    the node, and an explicit null for the alias clears only that alias."""
+    from tortoise.sdk import TortoiseSDK
+
+    case_dir = tmp_path / "stale_alias"
+    case_dir.mkdir()
+    log_path = case_dir / "events.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "stale_alias.db"), event_log_path=str(log_path))
+    proj = sdk._get_proj()
+    try:
+        sub = sdk.create_entity("subject", "Acme", subjectKind="core:organization")
+        subject_id = sub["node"]["id"]
+        proj.g.query(
+            "MATCH (n:Subject {id:$id}) SET n.subject_kind='core:stale'",
+            params={"id": subject_id},
+        )
+        sdk.update_knowledge(subject_id, subject_kind="core:team")
+
+        point = sdk._create_point("statement", "claim")
+        point_id = point["id"]
+        proj.g.query(
+            "MATCH (n:Point {id:$id}) SET n.point_kind='goal'",
+            params={"id": point_id},
+        )
+        sdk.update_knowledge(point_id, point_kind=None)
+
+        def assert_canonical() -> None:
+            subj_props = proj.g.query(
+                "MATCH (n:Subject {id:$id}) RETURN properties(n)",
+                params={"id": subject_id},
+            ).result_set[0][0]
+            assert subj_props.get("subjectKind") == "core:team"
+            assert "subject_kind" not in subj_props
+            point_props = proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN properties(n)",
+                params={"id": point_id},
+            ).result_set[0][0]
+            assert point_props.get("pointKind") == "statement"
+            assert "point_kind" not in point_props
+            verdict = check_consistency(str(log_path), proj)
+            assert verdict["ok"], verdict
+            assert verdict["divergent_points"] == []
+
+        assert_canonical()
+        proj.rebuild_all(str(case_dir), confirm_destructive=True)
+        assert_canonical()
+    finally:
+        sdk.close()
