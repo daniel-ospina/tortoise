@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kfixer-15329-1797393628-p7357-9c2aba4d",
+  "_sha": "2f46e389a48d39613a65af5ea95e5ae8c4fb086d",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/fix-15329.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "76f477571c8ce2e37275b1022e69f858626d06f0"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3833,
+  "ended_at": 1797397461,
+  "exit_code": 0,
+  "heartbeat_at": 1797397461,
+  "host": "pi-cell-4",
+  "issue": 15329,
+  "kind": "fixer",
+  "lane_id": "pi-cell-4.kfixer-15329-1797393628-p7357-9c2aba4d",
+  "lease_until": 1797434061,
+  "pid": 7357,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797393628,
+  "state": "DONE",
+  "tag": "15329",
+  "worktree": "/home/cmux/tortoise"
+}
