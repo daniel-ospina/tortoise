@@ -345,8 +345,20 @@ Every keyed harness below reads `TORTOISE_API_KEY` from its launching
 environment. Exporting it in a shell profile (`~/.zshrc` / `~/.bashrc`) is only
 **one optional convenience route**, never the sole or mandatory path — a
 password manager (such as 1Password) or local secret store with environment
-injection (e.g., `op run -- <harness>`, a secret-store env wrapper, or OS
-keychain / launch environment) is a first-class path across every keyed harness.
+injection (e.g., `op run --env-file=<file> -- <harness>`, a secret-store env
+wrapper, or OS keychain / launch environment) is a first-class path across every
+keyed harness.
+
+**`op run` needs the variable mapping.** A bare `op run -- <harness>` injects
+nothing from a secret merely saved in 1Password: tell the wrapper which secret
+becomes `TORTOISE_API_KEY`. Map it to a 1Password secret reference in an env
+file (`TORTOISE_API_KEY=op://<vault>/<item>/<field>`) and launch with
+`op run --env-file=<file> -- <harness>`, use a 1Password Environment that
+defines `TORTOISE_API_KEY` and launch with
+`op run --environment <environment-id> -- <harness>`, or export
+`TORTOISE_API_KEY=op://<vault>/<item>/<field>` in the launching shell and run
+`op run -- <harness>`. Any other secret-store wrapper must likewise be told
+which stored secret supplies `TORTOISE_API_KEY`.
 
 > ⛔ **Separate-key / password-manager mode — NEVER touch shell profiles.**
 > When the user selected **"Key separate from prompt"** or asked to keep the key
@@ -355,10 +367,12 @@ keychain / launch environment) is a first-class path across every keyed harness.
 > and keep the key out of chat. Instead, ask the human to save
 > `TORTOISE_API_KEY` in their password manager (e.g. 1Password) or preferred
 > secret store and expose it as `TORTOISE_API_KEY` in the harness's launch
-> environment (for example via `op run -- <harness>` or their secret store's
-> environment injection), or read it directly if you already have access to
-> their secret store.
-
+> environment (for example via `op run --env-file=<file> -- <harness>` with
+> `TORTOISE_API_KEY=op://<vault>/<item>/<field>` in `<file>`, a 1Password
+> Environment via `op run --environment <environment-id> -- <harness>`, or
+> their secret store's environment injection), or read it directly if you
+> already have access to their secret store.
+>
 > **Hosted Antigravity OAuth skips this checkpoint.** Continue with the
 > MCP-only instructions below. For configurations using an API key,
 > **after the config WRITE, and before you hand the restart to the user,
@@ -408,16 +422,19 @@ keychain / launch environment) is a first-class path across every keyed harness.
 > `${VAR}` expansion in a header: that value is captured when the client starts,
 > so a re-minted or rotated key is not picked up until a restart, and an unset one
 > expands to an empty bearer. The bridge has neither problem — and pairs cleanly
-> with password-manager environment injection (`op run -- claude`), because no
-> key is ever written into a config file or shell profile.
+> with password-manager environment injection
+> (`op run --env-file=<file> -- claude`), because no key is ever written into a
+> config file or shell profile.
 
 Provide `TORTOISE_API_KEY` via **either** route:
 
 - **Password manager / secret store (required when keeping the key separate from
   prompt or shell profiles):** save `TORTOISE_API_KEY` in your password manager
   (e.g. 1Password) or local secret store and launch Claude Code with environment
-  injection (for example `op run -- claude` with `tortoise onboard --harness claude`,
-  or on the hand path below, single-quote the header so Claude Code expands
+  injection (for example `op run --env-file=<file> -- claude` where `<file>`
+  maps `TORTOISE_API_KEY=op://<vault>/<item>/<field>`, with
+  `tortoise onboard --harness claude`, or on the hand path below,
+  single-quote the header so Claude Code expands
   `${TORTOISE_API_KEY}` from the launch environment without writing a literal
   key to disk). **Never append `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`**
   when the user selected "Key separate from prompt" or asked to keep the key in
@@ -426,11 +443,12 @@ Provide `TORTOISE_API_KEY` via **either** route:
   already have secret-store access).
 
   ```bash
-  # Hand path with password-manager / secret-store env injection (no literal key written):
+  # Hand path with password-manager / secret-store env injection (no literal key written).
+  # <file> maps: TORTOISE_API_KEY=op://<vault>/<item>/<field>
   claude mcp add --transport http tortoise https://api.premiselabs.co/mcp/ \
     --header 'Authorization: Bearer ${TORTOISE_API_KEY}'
   # Then launch Claude Code with TORTOISE_API_KEY injected, e.g.:
-  op run -- claude
+  op run --env-file=<file> -- claude
   ```
 
 - **Shell profile (optional alternative when not using a password manager):**
@@ -482,7 +500,9 @@ the mechanism that matches how the user stores secrets:
 - **Password manager / secret store (required in separate-key mode):** save
   `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret
   store and expose it to Cursor's launch environment — for example launching
-  Cursor via `op run -- cursor` or your secret store's environment injection.
+  Cursor via `op run --env-file=<file> -- cursor` (where `<file>` maps
+  `TORTOISE_API_KEY=op://<vault>/<item>/<field>`) or your secret store's
+  environment injection.
   When the user selected "Key separate from prompt" or asked to keep the key in
   their password manager, **never write `TORTOISE_API_KEY` to `~/.zshrc` or
   `~/.bashrc`**; ask the human to store it in their password manager and launch
@@ -511,7 +531,9 @@ route:
 - **Password manager / secret store (required in separate-key mode):** save
   `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret
   store and launch Codex through its environment injection (for example
-  `op run -- codex`). When the user selected "Key separate from prompt" or asked
+  `op run --env-file=<file> -- codex` where `<file>` maps
+  `TORTOISE_API_KEY=op://<vault>/<item>/<field>`). When the user selected
+  "Key separate from prompt" or asked
   to keep the key in their password manager, **never append `TORTOISE_API_KEY`
   to `~/.zshrc` or `~/.bashrc`**; ask the human to store it in their password
   manager and expose `TORTOISE_API_KEY` into Codex's launch environment (or read
@@ -541,8 +563,9 @@ shell exports. Onboarding from the dashboard's connect step selects **Desktop
 (no terminal)** and shows the terminal-less path: add an `[mcp_servers.tortoise]`
 block to `~/.codex/config.toml` (`bearer_token_env_var = "TORTOISE_API_KEY"`,
 with the variable injected into the app's launch environment from your password
-manager / secret store — e.g. `op run` or `launchctl setenv` / `setx` populated
-from your password manager — without writing `TORTOISE_API_KEY` to `~/.zshrc` or
+manager / secret store — e.g. `op run --env-file=<file> -- <app>` (mapping
+`TORTOISE_API_KEY=op://<vault>/<item>/<field>`) or `launchctl setenv` / `setx`
+populated from your password manager — without writing `TORTOISE_API_KEY` to `~/.zshrc` or
 `~/.bashrc`), or the literal `http_headers` fallback for a fully shell-less machine
 (private file — never commit). Skills load from `.agents/skills` when the
 project folder is open; the Desktop flow defers the installer to a one-time
@@ -582,8 +605,11 @@ all), which is the right shape for a member who holds no key of their own.
 **never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** — either use the
 key-less OAuth form (`tortoise install hermes`) or store the key in the password
 manager / local secret store and inject it into Hermes's launch environment
-(e.g., `op run -- hermes` or running the installer under `op run`), or read it
-directly if you already have secret-store access.
+(e.g., `op run --env-file=<file> -- hermes` or running the installer with
+`op run --env-file=<file> -- tortoise install hermes --api-key
+"$TORTOISE_API_KEY"`, where `<file>` maps
+`TORTOISE_API_KEY=op://<vault>/<item>/<field>`), or read it directly if you
+already have secret-store access.
 
 The installer **merges, never overwrites**: a `mcp_servers.tortoise` entry it
 cannot prove it wrote is refused by name, with what it found, and nothing in the
@@ -649,7 +675,7 @@ Add Tortoise to `~/.gemini/config/mcp_config.json` (no API key required — Anti
 The dashboard's Antigravity connection starts on this MCP-only path. The CLI, the skills and the capture hooks below are an opt-in the user selects separately, so a setup that chose the MCP-only path stops here: do not run the capture install in §5 unless the user asked for the local lane.
 
 **Full setup with CLI + optional session capture hooks:**
-Both MCP config and hooks can be written by the product's own installer (`TORTOISE_API_KEY` is only needed for the local `tortoise` CLI / capture hooks, not for Antigravity's OAuth MCP connection; when the user keeps their key in a password manager or chose "Key separate from prompt", inject `TORTOISE_API_KEY` into the launch environment via their password manager / secret store — e.g. `op run -- ...` — and **never write it to `~/.zshrc` or `~/.bashrc`**):
+Both MCP config and hooks can be written by the product's own installer (`TORTOISE_API_KEY` is only needed for the local `tortoise` CLI / capture hooks, not for Antigravity's OAuth MCP connection; when the user keeps their key in a password manager or chose "Key separate from prompt", inject `TORTOISE_API_KEY` into the launch environment via their password manager / secret store — e.g. `op run --env-file=<file> -- ...` with `TORTOISE_API_KEY=op://<vault>/<item>/<field>` in `<file>` — and **never write it to `~/.zshrc` or `~/.bashrc`**):
 
 ```bash
 # Writes mcpServers.tortoise into ~/.gemini/config/mcp_config.json (and
@@ -754,8 +780,9 @@ not because the config expands it — pick **one** route:
   their secret store:
 
   ```bash
-  # Example with 1Password CLI (or your password manager / secret store's env injection):
-  op run -- pi
+  # Example with 1Password CLI (or your password manager / secret store's env injection).
+  # <file> maps: TORTOISE_API_KEY=op://<vault>/<item>/<field>
+  op run --env-file=<file> -- pi
   ```
 
 - **1b. Shell profile (optional alternative when not using a password
@@ -971,7 +998,7 @@ itself). Not `/reload`, and not a restart of an already-open terminal: the
 bridge **child inherits the launching process's env**, so a reload (or a restart
 that reuses the old process env) silently keeps the stale or absent value. Tell
 the user: quit Pi, open a new terminal, and start Pi again from it (e.g.
-`op run -- pi` when injecting `TORTOISE_API_KEY` from a password manager).
+`op run --env-file=<file> -- pi` when injecting `TORTOISE_API_KEY` from a password manager, with `TORTOISE_API_KEY=op://<vault>/<item>/<field>` in `<file>`).
 
 **4. Verify in that new session** — call `tortoise_graph_overview(section="health")`
 (§4); it must report the graph reachable (`status: "ok"`). That payload does

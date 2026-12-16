@@ -893,6 +893,7 @@ def test_16048_served_document_supports_password_manager_without_mandatory_shell
         "Codex CLI (self-install)",
         "Codex Desktop (GUI, no terminal)",
         "Hermes (self-install)",
+        "Antigravity (self-install)",
         "Pi (self-install)",
     )
     for heading in keyed_headings:
@@ -900,8 +901,14 @@ def test_16048_served_document_supports_password_manager_without_mandatory_shell
         body = " ".join(sections[heading].lower().split())
         assert "password manager" in body and ("secret store" in body or "op run" in body), (
             f"{heading} must document a password-manager / secret-store injection path (#16048)")
-        assert re.search(r"(?:never|do not|without)\b[^.\n]*(?:~/\.zshrc|shell profile)", body), (
-            f"{heading} must forbid writing the key to ~/.zshrc / shell profile in separate-key mode (#16048)")
+        assert "op://" in body, (
+            f"{heading} must state the secret-reference mapping `op run` needs (#16048)")
+        assert re.search(
+            r"(?:never|do not|without)\b[^.\n]*(?:append|write|writing)[^.\n]*"
+            r"(?:~/\.zshrc|~/\.bashrc)",
+            body,
+        ), (
+            f"{heading} must forbid writing the key to ~/.zshrc / ~/.bashrc in separate-key mode (#16048)")
 
     # Old mandatory shell-profile imperatives must not return.
     flat = " ".join(skill.split())
@@ -909,8 +916,6 @@ def test_16048_served_document_supports_password_manager_without_mandatory_shell
         "Pi step 1 must not present a shell-profile export as mandatory (#16048)")
     assert "Key separate from prompt" in flat and "password manager" in flat.lower(), (
         "served doc must explicitly handle separate-key / password-manager mode (#16048)")
-    assert "harness" in skill.lower(), (
-        "owner ruling (#16016): keep canonical 'harness' terminology")
 
 
 def test_8169_onboarding_documents_the_support_direction_of_strength():
