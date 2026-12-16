@@ -262,12 +262,17 @@ def _create_draft_entity(
         url = str(kw.get("url") or dtitle)
         resolved_url = sdk._resolve_source_url(url)
         rows = sdk._get_proj().g.ro_query(
-            "MATCH (s:Source) WHERE s.url = $u RETURN s.id LIMIT 1",
+            "MATCH (s:Source) WHERE s.url = $u RETURN s.id, s.url LIMIT 1",
             params={"u": resolved_url},
         ).result_set
-        if rows and rows[0] and rows[0][0]:
-            existing_id = str(rows[0][0])
-            if not _admit_node(visibility, existing_id):
+        if rows:
+            row = rows[0] if rows[0] else ()
+            existing_id = str(
+                (row[0] if len(row) > 0 and row[0] else None)
+                or (row[1] if len(row) > 1 and row[1] else None)
+                or ""
+            )
+            if not existing_id or not _admit_node(visibility, existing_id):
                 raise HTTPException(
                     status_code=409,
                     detail=f"Draft entity {dtitle!r} could not be created; choose another name.",

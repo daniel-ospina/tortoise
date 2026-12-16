@@ -830,3 +830,35 @@ def test_decision_affected_goals_honours_operator_visibility(sdk_factory):
         assert goal not in {g["id"] for g in graph["affected_goals"]}
     finally:
         sdk.close()
+
+
+def test_indicator_surface_requires_idx0_goal_input(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import goal_cascade_projection
+
+        src = sdk.create_entity("point", "Sibling source", status="live")["node"]["id"]
+        goal = sdk.create_entity("object", "Sibling goal", objectKind="core:goal")["node"]["id"]
+        ind = sdk.create_entity("object", "Sibling indicator", objectKind="dev:doraMetric")["node"]["id"]
+        sdk._create_operator("IMPL", src, [goal, ind], label="measuredBy", direction="->")
+        proj = goal_cascade_projection(sdk, goal, include_related=False)
+        assert proj["indicators"] == []
+    finally:
+        sdk.close()
+
+
+def test_entity_history_flags_unreadable_boundary(sdk_factory, monkeypatch):
+    sdk = sdk_factory()
+    try:
+        from tortoise import sense_making
+
+        ind = sdk.create_entity("object", "Boundary indicator", objectKind="dev:doraMetric")["node"]["id"]
+        monkeypatch.setattr(
+            sense_making, "definition_boundary",
+            lambda _sdk, _eid: sense_making.BOUNDARY_UNREADABLE,
+        )
+        hist = sense_making.entity_history_and_sources(sdk, ind)
+        assert hist["boundary_unreadable"] is True
+        assert hist["readings_unavailable"] is True
+    finally:
+        sdk.close()

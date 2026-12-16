@@ -6962,6 +6962,7 @@ class _GuardedGraph:
         _guard_unsupported_cypher(cypher)
         _guard_numeric_params(params)
         _guard_numeric_literals(cypher)
+        record_graph_op(cypher)
         cypher = self._bar(cypher)
         return _dispatch_decided(self._g, "ro_query", 
             cypher, params=_journal_safe_params(params, cypher), timeout=timeout

@@ -1192,3 +1192,37 @@ def test_references_to_legacy_event_without_id_writes_edge(sense_making_client):
         assert rows[0][0] == 1
     finally:
         sdk2.close()
+
+
+def test_draft_source_existing_url_only_source_conflicts_without_mutation(sense_making_client):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Legacy source goal", objectKind="core:goal")["node"]["id"]
+        legacy_url = "https://example.test/legacy-source-only"
+        sdk._get_proj().g.query(
+            "CREATE (s:Source {url:$u, status:'live', title:'Legacy source'})",
+            params={"u": legacy_url},
+        )
+    finally:
+        sdk.close()
+    resp = client.post(
+        "/v1/relations/link",
+        json={
+            "draft_source": {"layer": "source", "title": "Legacy source", "url": legacy_url},
+            "to_id": goal,
+            "predicate": "references",
+        },
+    )
+    assert resp.status_code == 409, resp.text
+    sdk2 = seed_sdk()
+    try:
+        rows = sdk2._get_proj().g.ro_query(
+            "MATCH (s:Source {url:$u}) RETURN s.id, s.status",
+            params={"u": legacy_url},
+        ).result_set
+        assert len(rows) == 1
+        assert rows[0][1] == "live"
+    finally:
+        sdk2.close()
