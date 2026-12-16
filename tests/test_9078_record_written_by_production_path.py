@@ -504,7 +504,8 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
      / "20261212000010_record_skos_concept_foundation.sql", None),
     # #16191: replay every phase of the SKOS type upgrade in file order.
     *((path, None) for path in RECORD_MIGRATION_FILES
-      if "_record_skos_" in path.name and path.name > "20261212000010_record_skos_concept_foundation.sql"),
+      if "_record_skos_" in path.name
+      and "20261212000010_record_skos_concept_foundation.sql" < path.name < "20261216020000_record_source_edit_binding.sql"),
     # #16378 — `public.source_edit_binding` (Source anonymous retry
     # binding). Re-apply safe by construction: `CREATE TABLE/INDEX IF NOT
     # EXISTS`, idempotent `ENABLE/FORCE ROW LEVEL SECURITY`, `REVOKE`/`GRANT`,
@@ -513,6 +514,10 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # policy, so "present" means "this file ran".
     (REPO_ROOT / "supabase" / "migrations"
      / "20261216020000_record_source_edit_binding.sql", "public.source_edit_binding"),
+    # #16497 (parent #15705) — idempotent backfill of pre-SKOS `public.point.tags`
+    # into `core:topics` Topic Concepts and `TAGGED` relations (`ON CONFLICT DO NOTHING`).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261216140000_record_skos_topics_backfill.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
@@ -595,6 +600,11 @@ RECORD_REAPPLY_EXCLUDED: dict[str, str] = {
         "index only (+ ANALYZE) — no column, refusal or policy; the readers parse "
         "files, and a container without it is slower (139.7 ms vs 0.7 ms measured), "
         "not wrong",
+    # #16472 / #16480 partial `journal_event` indexes for batch lifecycle reads.
+    "20261216030000_record_journal_lifecycle_id_index.sql":
+        "index only — no column, refusal or policy; a container without it is slower, not wrong",
+    "20261216030001_record_journal_recorded_indexes.sql":
+        "index only — no column, refusal or policy; a container without it is slower, not wrong",
 }
 
 #: The minimum Supabase-shaped substrate the record migrations need: the three
@@ -4422,6 +4432,162 @@ def test_skos_upgrade_keeps_record_access_and_retries_without_reclassifying_live
                     other.execute("SELECT convalidated FROM pg_constraint WHERE conrelid='concept'::regclass "
                                   "AND conname='concept_status_check'")
                     assert other.fetchone() == (True,)
+        finally:
+            provision.execute(f"DROP DATABASE {name}")
+
+
+def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_path):
+    """#16497: live Postgres backfill of pre-SKOS point.tags + rebuild_from_record parity."""
+    from tortoise.cache_projection import read_record_view
+    from tortoise.ids import deterministic_tag_id
+    from tortoise.projection import FalkorProjection
+
+    backfill_name = "20261216140000_record_skos_topics_backfill.sql"
+    split = next(
+        i for i, p in enumerate(RECORD_MIGRATION_FILES) if p.name == backfill_name
+    )
+    backfill_sql = RECORD_MIGRATION_FILES[split].read_text(encoding="utf-8")
+
+    with contextlib.closing(_record_db()) as admin, admin.cursor() as provision:
+        import psycopg2
+
+        name = "skos_topics_" + uuid.uuid4().hex
+        provision.execute(f"CREATE DATABASE {name}")
+        try:
+            with contextlib.ExitStack() as stack:
+                conn = stack.enter_context(contextlib.closing(
+                    psycopg2.connect(os.environ[RECORD_DB_ENV], dbname=name)))
+                conn.autocommit = True
+                cur = conn.cursor()
+                cur.execute(_PREAMBLE)
+                for path in RECORD_MIGRATION_FILES[:split]:
+                    cur.execute(path.read_text(encoding="utf-8"))
+
+                org, graph = tenant
+                _seed_tenant(conn, tenant)
+                cur.execute(
+                    "INSERT INTO public.concept_scheme "
+                    "(org_id, graph_id, id, slug, role, governance_mode, title) "
+                    "VALUES (%s, %s, 'cs_core:topics', 'core:topics', 'topic', 'open', 'Topics')",
+                    tenant,
+                )
+                existing_ulid = "cpt_18f0a1b2c3-ulidruntime1"
+                sup_live = "cpt_sup_live"
+                sup_old = "cpt_sup_old"
+                nlp_pack = "cpt_nlp_pack"
+                for cid in (existing_ulid, sup_live, sup_old, nlp_pack):
+                    cur.execute(
+                        "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                        "VALUES (%s, %s, 'Concept', %s)",
+                        (*tenant, cid),
+                    )
+                cur.execute(
+                    "INSERT INTO public.concept "
+                    "(org_id, graph_id, node_key, id, scheme_id, slug, pref_label, alt_labels, status, origin, superseded_by) "
+                    "VALUES (%s, %s, %s, %s, 'cs_core:topics', 'existing-topic', 'Existing Topic', '[]'::jsonb, 'live', 'runtime', NULL), "
+                    "       (%s, %s, %s, %s, 'cs_core:topics', 'machine learning', 'Machine Learning', '[\"ML\"]'::jsonb, 'live', 'runtime', NULL), "
+                    "       (%s, %s, %s, %s, 'cs_core:topics', 'legacy-ml', 'Legacy ML', '[]'::jsonb, 'superseded', 'runtime', %s), "
+                    "       (%s, %s, %s, %s, 'cs_core:topics', 'nlp', 'Natural Language Processing', '[]'::jsonb, 'live', 'pack', NULL)",
+                    (*tenant, existing_ulid, existing_ulid, *tenant, sup_live, sup_live,
+                     *tenant, sup_old, sup_old, sup_live, *tenant, nlp_pack, nlp_pack),
+                )
+                for pkey, tags_json in (
+                    ("pt-ws", json.dumps(["  AI\u00a0Safety\t", "\u3000ai   safety\n", "\u2003Data\u202fOps\u205f"])),
+                    ("pt-dirty", json.dumps(["", " \t\u3000\u00a0", 42, True, None, {"x": 1}, "Clean Tag"])),
+                    ("pt-nonarray", json.dumps({"not": "an-array"})),
+                    ("pt-reuse", json.dumps(["Existing-Topic", "LEGACY-ML"])),
+                    ("pt-alias", json.dumps(["ML", "Natural Language Processing"])),
+                    ("pt-post-skos", json.dumps(["ML", "Natural Language Processing", "Arbiter Alias"])),
+                ):
+                    cur.execute(
+                        "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                        "VALUES (%s, %s, 'Point', %s)",
+                        (*tenant, pkey),
+                    )
+                    cur.execute(
+                        "INSERT INTO public.point "
+                        "(org_id, graph_id, node_key, id, content, point_kind, status, is_operator, cache_tier, tags) "
+                        "VALUES (%s, %s, %s, %s, %s, 'statement', 'live', false, 'graph', %s::jsonb)",
+                        (*tenant, pkey, pkey, f"content {pkey}", tags_json),
+                    )
+                for tgt_cid in (sup_live, nlp_pack):
+                    cur.execute(
+                        "INSERT INTO public.relation "
+                        "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+                        "VALUES (%s, %s, 'TAGGED', 'Point', 'pt-post-skos', 'Concept', %s, 0, '{}'::jsonb)",
+                        (*tenant, tgt_cid),
+                    )
+
+                def _snapshot():
+                    cur.execute(
+                        "SELECT node_key FROM public.node_identity "
+                        "WHERE org_id=%s AND graph_id=%s AND node_label='Concept' ORDER BY 1",
+                        tenant,
+                    )
+                    identities = [r[0] for r in cur.fetchall()]
+                    cur.execute(
+                        "SELECT id, slug, status, origin FROM public.concept "
+                        "WHERE org_id=%s AND graph_id=%s ORDER BY 1",
+                        tenant,
+                    )
+                    concepts = cur.fetchall()
+                    cur.execute(
+                        "SELECT src_key, tgt_key FROM public.relation "
+                        "WHERE org_id=%s AND graph_id=%s AND rel_type='TAGGED' ORDER BY 1, 2",
+                        tenant,
+                    )
+                    rels = cur.fetchall()
+                    return identities, concepts, rels
+
+                cur.execute(backfill_sql)
+                first = _snapshot()
+                cur.execute(backfill_sql)
+                second = _snapshot()
+                assert first == second, "re-running topics backfill must be idempotent"
+
+                expected_ai = deterministic_tag_id("  AI\u00a0Safety\t")
+                expected_ops = deterministic_tag_id("\u2003Data\u202fOps\u205f")
+                expected_clean = deterministic_tag_id("Clean Tag")
+                assert deterministic_tag_id("Existing-Topic") not in first[0]
+                assert set(first[0]) == {c[0] for c in first[1]}
+                concept_slugs = {c[1] for c in first[1]}
+                assert not ({"ml", "natural language processing", "arbiter alias"} & concept_slugs)
+                assert first[2] == sorted([
+                    ("pt-alias", nlp_pack),
+                    ("pt-alias", sup_live),
+                    ("pt-dirty", expected_clean),
+                    ("pt-post-skos", nlp_pack),
+                    ("pt-post-skos", sup_live),
+                    ("pt-reuse", existing_ulid),
+                    ("pt-reuse", sup_live),
+                    ("pt-ws", expected_ai),
+                    ("pt-ws", expected_ops),
+                ])
+
+                app_conn = stack.enter_context(contextlib.closing(
+                    psycopg2.connect(_app_role_dsn(os.environ[RECORD_DB_ENV]), dbname=name)))
+                with app_conn:
+                    view = read_record_view(app_conn, org_id=org, graph_id=graph)
+                proj = FalkorProjection(str(tmp_path / "rebuild_16497_pg.db"), graph_name="test")
+                try:
+                    proj.rebuild_from_record(view, confirm_destructive=True)
+                    projected = proj.g.ro_query(
+                        "MATCH (p:Point)-[:TAGGED]->(c:Concept) "
+                        "RETURN p.id, c.id, c.slug ORDER BY p.id, c.id"
+                    ).result_set
+                    assert projected == sorted([
+                        ["pt-alias", nlp_pack, "nlp"],
+                        ["pt-alias", sup_live, "machine learning"],
+                        ["pt-dirty", expected_clean, "clean tag"],
+                        ["pt-post-skos", nlp_pack, "nlp"],
+                        ["pt-post-skos", sup_live, "machine learning"],
+                        ["pt-reuse", existing_ulid, "existing-topic"],
+                        ["pt-reuse", sup_live, "machine learning"],
+                        ["pt-ws", expected_ai, "ai safety"],
+                        ["pt-ws", expected_ops, "data ops"],
+                    ])
+                finally:
+                    proj.close()
         finally:
             provision.execute(f"DROP DATABASE {name}")
 

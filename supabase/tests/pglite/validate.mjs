@@ -3867,5 +3867,192 @@ try {
   process.exit(1);
 }
 
+// ── #16497: Pre-SKOS public.point.tags -> core:topics Concepts & TAGGED ──
+try {
+  const backfillSql = readFileSync(
+    join(MIG_DIR, '20261216140000_record_skos_topics_backfill.sql'),
+    'utf8',
+  );
+  await db.exec(`
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('16497-org', '16497-org', 'org_16497')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.graphs (id, org_id, name, namespace)
+      VALUES ('16497-main', '16497-org', '16497-main', 'org_16497_main'),
+             ('16497-custom', '16497-org', '16497-custom', 'org_16497_custom'),
+             ('16497-empty', '16497-org', '16497-empty', 'org_16497_empty')
+      ON CONFLICT DO NOTHING;
+
+    -- Custom scheme_id for slug core:topics on 16497-custom
+    INSERT INTO public.concept_scheme (org_id, graph_id, id, slug, role, governance_mode, title)
+      VALUES ('16497-org', '16497-custom', 'cs_custom_topics', 'core:topics', 'topic', 'open', 'Custom Topics')
+      ON CONFLICT DO NOTHING;
+
+    -- Pre-existing core:topics scheme + runtime ULID & superseded Concepts on 16497-main
+    INSERT INTO public.concept_scheme (org_id, graph_id, id, slug, role, governance_mode, title)
+      VALUES ('16497-org', '16497-main', 'cs_core:topics', 'core:topics', 'topic', 'open', 'Topics')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key)
+      VALUES ('16497-org', '16497-main', 'Concept', 'cpt_18f0a1b2c3-ulidruntime1'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_live'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_mid'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_old'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_dangling'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_draft_tgt'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_draft'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_cyc_a'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_cyc_b'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_nlp_pack')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, alt_labels, status, origin, superseded_by)
+      VALUES ('16497-org', '16497-main', 'cpt_18f0a1b2c3-ulidruntime1', 'cpt_18f0a1b2c3-ulidruntime1', 'cs_core:topics', 'existing-topic', 'Existing Topic', '[]'::jsonb, 'live', 'runtime', NULL),
+             ('16497-org', '16497-main', 'cpt_sup_live', 'cpt_sup_live', 'cs_core:topics', 'machine learning', 'Machine Learning', '["ML"]'::jsonb, 'live', 'runtime', NULL),
+             ('16497-org', '16497-main', 'cpt_sup_mid', 'cpt_sup_mid', 'cs_core:topics', 'ml-mid', 'ML Mid', '[]'::jsonb, 'superseded', 'runtime', 'cpt_sup_live'),
+             ('16497-org', '16497-main', 'cpt_sup_old', 'cpt_sup_old', 'cs_core:topics', 'legacy-ml', 'Legacy ML', '[]'::jsonb, 'superseded', 'runtime', 'cpt_sup_mid'),
+             ('16497-org', '16497-main', 'cpt_sup_dangling', 'cpt_sup_dangling', 'cs_core:topics', 'dangling-sup', 'Dangling Sup', '[]'::jsonb, 'superseded', 'runtime', 'cpt_nonexistent'),
+             ('16497-org', '16497-main', 'cpt_sup_draft_tgt', 'cpt_sup_draft_tgt', 'cs_core:topics', 'draft-target', 'Draft Target', '[]'::jsonb, 'draft', 'runtime', NULL),
+             ('16497-org', '16497-main', 'cpt_sup_draft', 'cpt_sup_draft', 'cs_core:topics', 'draft-sup', 'Draft Sup', '[]'::jsonb, 'superseded', 'runtime', 'cpt_sup_draft_tgt'),
+             ('16497-org', '16497-main', 'cpt_cyc_a', 'cpt_cyc_a', 'cs_core:topics', 'cycle-a', 'Cycle A', '[]'::jsonb, 'superseded', 'runtime', 'cpt_cyc_b'),
+             ('16497-org', '16497-main', 'cpt_cyc_b', 'cpt_cyc_b', 'cs_core:topics', 'cycle-b', 'Cycle B', '[]'::jsonb, 'superseded', 'runtime', 'cpt_cyc_a'),
+             ('16497-org', '16497-main', 'cpt_nlp_pack', 'cpt_nlp_pack', 'cs_core:topics', 'nlp', 'Natural Language Processing', '[]'::jsonb, 'live', 'pack', NULL)
+      ON CONFLICT DO NOTHING;
+
+    -- Points on 16497-main, 16497-custom, 16497-empty
+    INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key)
+      VALUES ('16497-org', '16497-main', 'Point', 'pt-ws'),
+             ('16497-org', '16497-main', 'Point', 'pt-dirty'),
+             ('16497-org', '16497-main', 'Point', 'pt-nonarray-obj'),
+             ('16497-org', '16497-main', 'Point', 'pt-nonarray-str'),
+             ('16497-org', '16497-main', 'Point', 'pt-null'),
+             ('16497-org', '16497-main', 'Point', 'pt-reuse'),
+             ('16497-org', '16497-main', 'Point', 'pt-alias-preskos'),
+             ('16497-org', '16497-main', 'Point', 'pt-post-skos'),
+             ('16497-org', '16497-custom', 'Point', 'pt-custom'),
+             ('16497-org', '16497-empty', 'Point', 'pt-empty')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.point (org_id, graph_id, node_key, id, content, tags)
+      VALUES
+        ('16497-org', '16497-main', 'pt-ws', 'pt-ws', 'ws',
+         jsonb_build_array(E'  AI\u00a0Safety\t', E'\u3000ai   safety\n', E'\u2003Data\u202fOps\u205f')),
+        ('16497-org', '16497-main', 'pt-dirty', 'pt-dirty', 'dirty',
+         jsonb_build_array('', E' \t\r\n\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000', 123, true, NULL, '{"k":1}'::jsonb, '["nested"]'::jsonb, 'Clean Tag')),
+        ('16497-org', '16497-main', 'pt-nonarray-obj', 'pt-nonarray-obj', 'obj', '{"not":"array"}'::jsonb),
+        ('16497-org', '16497-main', 'pt-nonarray-str', 'pt-nonarray-str', 'str', '"scalar"'::jsonb),
+        ('16497-org', '16497-main', 'pt-null', 'pt-null', 'null', NULL),
+        ('16497-org', '16497-main', 'pt-reuse', 'pt-reuse', 'reuse',
+         '["Existing-Topic", "  existing-topic  ", "LEGACY-ML", "dangling-sup", "draft-sup", "cycle-a"]'::jsonb),
+        ('16497-org', '16497-main', 'pt-alias-preskos', 'pt-alias-preskos', 'alias-preskos',
+         '["ML", "Natural Language Processing"]'::jsonb),
+        ('16497-org', '16497-main', 'pt-post-skos', 'pt-post-skos', 'post-skos',
+         '["ML", "Natural Language Processing", "Arbiter Alias"]'::jsonb),
+        ('16497-org', '16497-custom', 'pt-custom', 'pt-custom', 'custom', '["Custom Tag"]'::jsonb),
+        ('16497-org', '16497-empty', 'pt-empty', 'pt-empty', 'empty', '["", "   "]'::jsonb)
+      ON CONFLICT DO NOTHING;
+    -- Post-SKOS Point already carries its live-resolved TAGGED edges (including an arbiter-aliased label).
+    INSERT INTO public.relation (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
+      VALUES ('16497-org', '16497-main', 'TAGGED', 'Point', 'pt-post-skos', 'Concept', 'cpt_sup_live', 0, '{}'::jsonb),
+             ('16497-org', '16497-main', 'TAGGED', 'Point', 'pt-post-skos', 'Concept', 'cpt_nlp_pack', 0, '{}'::jsonb)
+      ON CONFLICT DO NOTHING;
+  `);
+
+  const runBackfill = async () => {
+    await db.exec('BEGIN');
+    await db.exec(backfillSql);
+    await db.exec('COMMIT');
+  };
+  await runBackfill();
+
+  const pyIds = JSON.parse(execFileSync(
+    'python3',
+    ['-c', `import json, sys; sys.path.insert(0, sys.argv[1]); from tortoise.ids import deterministic_tag_id; print(json.dumps({k: deterministic_tag_id(k) for k in sys.argv[2:]}))`,
+     REPO_ROOT, '  AI\u00a0Safety\t', '\u2003Data\u202fOps\u205f', 'Clean Tag', 'Existing-Topic', 'Custom Tag'],
+    { encoding: 'utf8' },
+  ));
+  const aiId = pyIds['  AI\u00a0Safety\t'];
+  const dataOpsId = pyIds['\u2003Data\u202fOps\u205f'];
+  const cleanId = pyIds['Clean Tag'];
+  const existingDetId = pyIds['Existing-Topic'];
+  const customTagId = pyIds['Custom Tag'];
+
+  const snapshot16497 = async () => ({
+    schemes: (await db.query(
+      `SELECT graph_id, id, slug FROM public.concept_scheme WHERE org_id = '16497-org' ORDER BY graph_id, id`
+    )).rows,
+    identities: (await db.query(
+      `SELECT graph_id, node_key FROM public.node_identity WHERE org_id = '16497-org' AND node_label = 'Concept' ORDER BY graph_id, node_key`
+    )).rows,
+    concepts: (await db.query(
+      `SELECT graph_id, node_key, scheme_id, slug, pref_label, status, origin FROM public.concept WHERE org_id = '16497-org' ORDER BY graph_id, node_key`
+    )).rows,
+    relations: (await db.query(
+      `SELECT graph_id, src_key, tgt_key FROM public.relation WHERE org_id = '16497-org' AND rel_type = 'TAGGED' ORDER BY graph_id, src_key, tgt_key`
+    )).rows,
+  });
+
+  const first16497 = await snapshot16497();
+  // Untagged graph must not get a scheme; custom graph keeps its custom scheme id.
+  if (JSON.stringify(first16497.schemes) !== JSON.stringify([
+    { graph_id: '16497-custom', id: 'cs_custom_topics', slug: 'core:topics' },
+    { graph_id: '16497-main', id: 'cs_core:topics', slug: 'core:topics' },
+  ])) {
+    throw new Error(`unexpected schemes: ${JSON.stringify(first16497.schemes)}`);
+  }
+  // Zero orphan node_identity rows: existingDetId must NOT be in node_identity.
+  const mainIdentityKeys = first16497.identities
+    .filter((r) => r.graph_id === '16497-main')
+    .map((r) => r.node_key);
+  if (mainIdentityKeys.includes(existingDetId)) {
+    throw new Error(`orphan deterministic node_identity ${existingDetId} created for existing runtime ULID Concept`);
+  }
+  const conceptKeySet = new Set(first16497.concepts.map((r) => `${r.graph_id}:${r.node_key}`));
+  for (const row of first16497.identities) {
+    if (!conceptKeySet.has(`${row.graph_id}:${row.node_key}`)) {
+      throw new Error(`orphan Concept node_identity: ${JSON.stringify(row)}`);
+    }
+  }
+  const expectedRelations16497 = [
+    { graph_id: '16497-custom', src_key: 'pt-custom', tgt_key: customTagId },
+    { graph_id: '16497-main', src_key: 'pt-alias-preskos', tgt_key: 'cpt_nlp_pack' },
+    { graph_id: '16497-main', src_key: 'pt-alias-preskos', tgt_key: 'cpt_sup_live' },
+    { graph_id: '16497-main', src_key: 'pt-dirty', tgt_key: cleanId },
+    { graph_id: '16497-main', src_key: 'pt-post-skos', tgt_key: 'cpt_nlp_pack' },
+    { graph_id: '16497-main', src_key: 'pt-post-skos', tgt_key: 'cpt_sup_live' },
+    { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_18f0a1b2c3-ulidruntime1' },
+    { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_cyc_a' },
+    { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_dangling' },
+    { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_draft' },
+    { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_live' },
+    { graph_id: '16497-main', src_key: 'pt-ws', tgt_key: aiId },
+    { graph_id: '16497-main', src_key: 'pt-ws', tgt_key: dataOpsId },
+  ].sort((a, b) =>
+    `${a.graph_id}:${a.src_key}:${a.tgt_key}`.localeCompare(`${b.graph_id}:${b.src_key}:${b.tgt_key}`));
+  // Post-SKOS aliased / prefLabel tags must not spawn duplicate Concepts.
+  const mainSlugs = new Set(first16497.concepts.filter((r) => r.graph_id === '16497-main').map((r) => r.slug));
+  for (const forbidden of ['ml', 'natural language processing', 'arbiter alias']) {
+    if (mainSlugs.has(forbidden)) {
+      throw new Error(`backfill created duplicate Concept slug ${JSON.stringify(forbidden)} for aliased/post-SKOS tag`);
+    }
+  }
+  if (JSON.stringify(first16497.relations) !== JSON.stringify(expectedRelations16497)) {
+    throw new Error(`TAGGED relations mismatch:\n  got:      ${JSON.stringify(first16497.relations)}\n  expected: ${JSON.stringify(expectedRelations16497)}`);
+  }
+
+  // Re-running the backfill migration is 100% idempotent.
+  await runBackfill();
+  const second16497 = await snapshot16497();
+  if (JSON.stringify(second16497) !== JSON.stringify(first16497)) {
+    throw new Error('re-running 20261216140000_record_skos_topics_backfill.sql changed database state');
+  }
+
+  await db.exec(`
+    DELETE FROM public.graphs WHERE org_id = '16497-org';
+    DELETE FROM public.organizations WHERE id = '16497-org';
+  `);
+  console.log('✓ #16497: pre-SKOS public.point.tags backfills core:topics Concepts and TAGGED relations with Python deterministic_tag_id parity, zero orphan node_identity rows, runtime ULID reuse, superseded_by resolution, and 100% idempotency');
+} catch (e) {
+  console.error(`✗ #16497 TOPICS BACKFILL DRILL FAILED:\n  ${e.message.split('\n').slice(0, 12).join('\n  ')}`);
+  process.exit(1);
+}
+
 console.log('✅ ALL MIGRATIONS + BOTH TEST SUITES + SPOT CHECKS PASSED');
 await db.close();

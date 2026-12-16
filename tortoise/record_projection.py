@@ -462,6 +462,13 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # `tests/test_9231_record_migrations_trigger.py`'s reverse direction.
     "20261216030000_record_journal_lifecycle_id_index.sql",
     "20261216030001_record_journal_recorded_indexes.sql",
+    # #16497 (parent #15705) — backfill pre-SKOS `public.point.tags` JSONB
+    # values into `core:topics` Topic Concepts (`public.concept_scheme`,
+    # `public.node_identity`, `public.concept`) and `public.relation('TAGGED')`
+    # so `rebuild_from_record` preserves TAGGED edges for pre-SKOS Points.
+    # Contributes no new column or refusal; listed in the registry tuple so
+    # `pyproject.toml`'s `*_record_*.sql` glob and `test_9231` stay closed.
+    "20261216140000_record_skos_topics_backfill.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

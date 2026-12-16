@@ -983,3 +983,175 @@ def test_dream_topic_consolidation_does_not_poison_shared_snapshot_on_fold_error
         for cid in topic_ids:
             assert after.get_concept(cid).status == "live"
             assert after.get_concept(cid).superseded_by is None
+
+
+# ── 11. Pre-SKOS public.point.tags Postgres backfill & rebuild_from_record (#16497) ─
+
+def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tmp_path: Path) -> None:
+    """#16497: Postgres backfill of pre-SKOS point.tags into core:topics & rebuild_from_record."""
+    import shutil
+    import subprocess
+
+    from tortoise.ids import deterministic_tag_id
+
+    mig_name = "20261216140000_record_skos_topics_backfill.sql"
+    assert mig_name in rp.RECORD_MIGRATIONS
+
+    expected_ai = deterministic_tag_id("  AI\u00a0Safety\t")
+    expected_ops = deterministic_tag_id("\u2003Data\u202fOps\u205f")
+    expected_clean = deterministic_tag_id("Clean Tag")
+    existing_ulid = "cpt_18f0a1b2c3-ulidruntime1"
+    existing_det = deterministic_tag_id("Existing-Topic")
+    sup_live = "cpt_sup_live"
+    sup_old = "cpt_sup_old"
+
+    pglite_mod = REPO_ROOT / "supabase" / "tests" / "pglite" / "node_modules" / "@electric-sql" / "pglite"
+    node_bin = shutil.which("node")
+
+    if node_bin and pglite_mod.exists():
+        # Execute the real record migration chain + backfill (twice, proving idempotency)
+        # in PGlite and feed the exact resulting rows into FalkorProjection.rebuild_from_record.
+        script = r"""
+import { PGlite } from '@electric-sql/pglite';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const [migDir, filesJson] = process.argv.slice(1);
+const files = JSON.parse(filesJson);
+const db = new PGlite();
+await db.exec(`
+  CREATE ROLE anon NOLOGIN;
+  CREATE ROLE authenticated NOLOGIN;
+  CREATE ROLE service_role NOLOGIN BYPASSRLS;
+  GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+  CREATE TABLE public.organizations (id text PRIMARY KEY, name text NOT NULL, graph_name text);
+  CREATE TABLE public.graphs (
+    id text PRIMARY KEY, org_id text NOT NULL REFERENCES public.organizations(id),
+    name text NOT NULL, namespace text, UNIQUE (org_id, id)
+  );
+`);
+const backfillName = '20261216140000_record_skos_topics_backfill.sql';
+for (const name of files) {
+  if (name === backfillName) break;
+  const sql = readFileSync(join(migDir, name), 'utf8');
+  const uncommented = sql.replace(/--[^\n]*/g, '');
+  if (/\bCREATE\s+EXTENSION\b[^;]*\bvector\b/i.test(uncommented)) continue;
+  if (/\bvector\(\d+\)/i.test(uncommented) && !/\bIF\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+pg_extension\b/i.test(uncommented)) continue;
+  await db.exec(sql);
+}
+await db.exec(`
+  INSERT INTO public.organizations (id, name, graph_name) VALUES ('o1', 'o1', 'org_o1');
+  INSERT INTO public.graphs (id, org_id, name, namespace) VALUES ('g1', 'o1', 'g1', 'org_o1_g1');
+  INSERT INTO public.concept_scheme (org_id, graph_id, id, slug, role, governance_mode, title)
+    VALUES ('o1', 'g1', 'cs_core:topics', 'core:topics', 'topic', 'open', 'Topics');
+  INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) VALUES
+    ('o1', 'g1', 'Concept', 'cpt_18f0a1b2c3-ulidruntime1'),
+    ('o1', 'g1', 'Concept', 'cpt_sup_live'),
+    ('o1', 'g1', 'Concept', 'cpt_sup_old'),
+    ('o1', 'g1', 'Point', 'pt-ws'),
+    ('o1', 'g1', 'Point', 'pt-dirty'),
+    ('o1', 'g1', 'Point', 'pt-nonarray'),
+    ('o1', 'g1', 'Point', 'pt-reuse');
+  INSERT INTO public.concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, status, origin, superseded_by) VALUES
+    ('o1', 'g1', 'cpt_18f0a1b2c3-ulidruntime1', 'cpt_18f0a1b2c3-ulidruntime1', 'cs_core:topics', 'existing-topic', 'Existing Topic', 'live', 'runtime', NULL),
+    ('o1', 'g1', 'cpt_sup_live', 'cpt_sup_live', 'cs_core:topics', 'machine learning', 'Machine Learning', 'live', 'runtime', NULL),
+    ('o1', 'g1', 'cpt_sup_old', 'cpt_sup_old', 'cs_core:topics', 'legacy-ml', 'Legacy ML', 'superseded', 'runtime', 'cpt_sup_live');
+  INSERT INTO public.point (org_id, graph_id, node_key, id, content, point_kind, status, is_operator, cache_tier, tags) VALUES
+    ('o1', 'g1', 'pt-ws', 'pt-ws', 'Whitespace point', 'statement', 'live', false, 'graph',
+     jsonb_build_array(E'  AI\u00a0Safety\t', E'\u3000ai   safety\n', E'\u2003Data\u202fOps\u205f')),
+    ('o1', 'g1', 'pt-dirty', 'pt-dirty', 'Dirty tags point', 'statement', 'live', false, 'graph',
+     jsonb_build_array('', E' \t\u3000\u00a0', 42, true, NULL, '{"x":1}'::jsonb, 'Clean Tag')),
+    ('o1', 'g1', 'pt-nonarray', 'pt-nonarray', 'Non-array tags', 'statement', 'live', false, 'graph',
+     '{"not":"an-array"}'::jsonb),
+    ('o1', 'g1', 'pt-reuse', 'pt-reuse', 'Reuse point', 'statement', 'live', false, 'graph',
+     '["Existing-Topic", "LEGACY-ML"]'::jsonb);
+`);
+const backfillSql = readFileSync(join(migDir, backfillName), 'utf8');
+const runBackfill = async () => {
+  await db.exec('BEGIN');
+  await db.exec(backfillSql);
+  await db.exec('COMMIT');
+};
+await runBackfill();
+const snap = async () => ({
+  schemes: (await db.query(`SELECT id, slug, role, governance_mode, title, description FROM public.concept_scheme ORDER BY id`)).rows,
+  identities: (await db.query(`SELECT node_key FROM public.node_identity WHERE node_label = 'Concept' ORDER BY node_key`)).rows.map((r) => r.node_key),
+  concepts: (await db.query(`SELECT id, scheme_id, slug, pref_label, alt_labels, definition, status, origin, pack_id, behavior, superseded_by, props FROM public.concept ORDER BY node_key`)).rows,
+  points: (await db.query(`SELECT id, content, point_kind, status, is_operator, tags, props FROM public.point ORDER BY node_key`)).rows,
+  relations: (await db.query(`SELECT rel_type, src_label, src_key, tgt_label, tgt_key, idx, props FROM public.relation WHERE rel_type = 'TAGGED' ORDER BY src_key, tgt_key`)).rows,
+});
+const first = await snap();
+await runBackfill();
+const second = await snap();
+console.log(JSON.stringify({ first, second }));
+await db.close();
+"""
+        proc = subprocess.run(
+            [
+                node_bin,
+                "--input-type=module",
+                "-e",
+                script,
+                str(REPO_ROOT / "supabase" / "migrations"),
+                json.dumps(sorted(rp.RECORD_MIGRATIONS)),
+            ],
+            cwd=str(REPO_ROOT / "supabase" / "tests" / "pglite"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"PGlite backfill script failed:\n{proc.stderr}"
+        payload = json.loads(proc.stdout)
+        first, second = payload["first"], payload["second"]
+        assert first == second, "re-running backfill migration must be 100% idempotent"
+
+        # Zero orphan node_identity rows (deterministic ID for existing ULID slug was never inserted).
+        concept_ids = {c["id"] for c in first["concepts"]}
+        assert set(first["identities"]) == concept_ids
+        assert existing_det not in concept_ids
+        assert {expected_ai, expected_ops, expected_clean, existing_ulid, sup_live, sup_old} == concept_ids
+
+        tagged_pairs = [(r["src_key"], r["tgt_key"]) for r in first["relations"]]
+        assert tagged_pairs == sorted([
+            ("pt-dirty", expected_clean),
+            ("pt-reuse", existing_ulid),
+            ("pt-reuse", sup_live),
+            ("pt-ws", expected_ai),
+            ("pt-ws", expected_ops),
+        ])
+
+        view = cp.RecordView(
+            nodes=tuple(
+                cp.node_from_row(
+                    "Point",
+                    {"node_key": p["id"], "node_label": "Point", **p},
+                )
+                for p in first["points"]
+            ),
+            relations=(),
+            skos_schemes=tuple(first["schemes"]),
+            skos_concepts=tuple(first["concepts"]),
+            skos_relations=tuple(first["relations"]),
+        )
+    else:
+        pytest.skip(
+            "pglite node_modules not installed; migration is executed by "
+            "supabase/tests/pglite/validate.mjs and test_9078 live Postgres job"
+        )
+
+    proj = FalkorProjection(str(tmp_path / "rebuild_16497.db"), graph_name="test")
+    try:
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        projected = proj.g.ro_query(
+            "MATCH (p:Point)-[:TAGGED]->(c:Concept) "
+            "RETURN p.id, c.id, c.slug ORDER BY p.id, c.id"
+        ).result_set
+        assert projected == sorted([
+            ["pt-dirty", expected_clean, "clean tag"],
+            ["pt-reuse", existing_ulid, "existing-topic"],
+            ["pt-reuse", sup_live, "machine learning"],
+            ["pt-ws", expected_ai, "ai safety"],
+            ["pt-ws", expected_ops, "data ops"],
+        ])
+    finally:
+        proj.close()
