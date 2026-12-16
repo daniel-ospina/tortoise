@@ -936,7 +936,10 @@ def _cmd_record_reconcile(args):
     from tortoise.record_reconcile import (
         CACHE_READ_TIMEOUT_MS,
         EXIT_UNAVAILABLE,
+        SAMPLE_LIMIT,
         VERDICT_CLEAN,
+        _partition_cache_owned,
+        compare_by_kind,
         exit_code_for,
         log_result,
         reconcile_record_and_cache,
@@ -1219,13 +1222,33 @@ def _cmd_record_reconcile(args):
                     f"the record's journal coverage could not be read "
                     f"({type(e).__name__}) — the journal leg is UNKNOWN, not "
                     f"clean") from e
+        record_flat = record_key_map(view)
         result = reconcile_record_and_cache(
-            record_key_map(view),
+            record_flat,
             scan.view,
             declaration=declaration,
             placed=scan.placed,
             journal=journal_leg,
         )
+        by_kind_result = None
+        if args.by_kind:
+            # The SAME cache-held partition the flat comparison applied, so a
+            # cache-owned scalar (§17.5) is never counted as a field mismatch
+            # here either (#9196 review, P1). Then group each side by label
+            # (the declared key is ``label:key``, split on the FIRST colon so a
+            # URL-shaped key keeps its colons).
+            compared, _ = _partition_cache_owned(scan.view, record_flat,
+                                                 scan.placed)
+            record_by_label: dict[str, dict] = {}
+            for node in view.nodes:
+                record_by_label.setdefault(node.label, {})[node.key] = \
+                    dict(node.props)
+            cache_by_label: dict[str, dict] = {}
+            for declared, props in compared.items():
+                label, _, key = declared.partition(":")
+                cache_by_label.setdefault(label, {})[key] = props
+            by_kind_result = compare_by_kind(
+                record_by_label, cache_by_label, sample_limit=SAMPLE_LIMIT)
         if recover and result.verdict() == VERDICT_CLEAN:
             if namespace_from_control_plane(args.org, args.graph, confirmed=cache_graph) != cache_graph:
                 raise ReconciliationUnavailable("namespace changed during verification")
@@ -1280,6 +1303,8 @@ def _cmd_record_reconcile(args):
     if args.json:
         payload = result.as_dict()
         payload.update(declaration_fields)
+        if by_kind_result is not None:
+            payload["by_kind"] = by_kind_result.as_dict()
         print(_json.dumps(payload, indent=2, sort_keys=True))
     else:
         print(line)
@@ -1302,6 +1327,8 @@ def _cmd_record_reconcile(args):
         else:
             print(f"✗ {result.verdict().upper()}: see the counts above",
                   file=sys.stderr)
+        if by_kind_result is not None:
+            print(by_kind_result.render())
     return exit_code_for(result)
 
 
@@ -20687,6 +20714,10 @@ def main(argv: list[str] | None = None) -> int:
                          "the journal leg is reported as null — not as zero")
     rr.add_argument("--json", action="store_true",
                     help="Machine-readable JSON output")
+    rr.add_argument("--by-kind", action="store_true",
+                    help="Also emit a kind-by-kind CompareResult: per-label "
+                         "count, digest hash and first differing keys "
+                         "(additive; does not change the exit code)")
     # #9557 (R9): the RECORD's backup. Deliberately not `backup` (that verb
     # copies a local embedded graph + its events.jsonl) and deliberately not on
     # the capture turn: a scheduled, off-box artifact plus an executed restore.

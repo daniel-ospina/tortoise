@@ -287,6 +287,50 @@ def _breaker_record(name: str, success: bool) -> None:
 
 logger = logging.getLogger(__name__)
 
+
+# ── #15905: actionable query-cap refusals ───────────────────────────────────
+# A bounded search/query path that hits its cap must NAME the cap, the numeric
+# limit and the narrowing action — never let a caller retry the same oversize
+# query blindly (#8447's refusal clause, one step earlier than a truncation
+# marker). :func:`format_cap_error` is the ONE spelling; :class:
+# `QueryCapExceededError` carries it for callers that want an exception.
+
+
+def format_cap_error(cap_name: str, limit_value, *,
+                     observed=None, hint: str = "") -> str:
+    """An actionable cap-refusal message: the exact cap, the limit, the hint.
+
+    ``cap_name`` names the bound (``timeout_ms``, ``limit``, ``corpus_cap``);
+    ``limit_value`` is the numeric value the path enforces; ``observed`` is the
+    measured value when one exists (an elapsed ms, a row count); ``hint`` is the
+    concrete narrowing action for the caller.
+    """
+    msg = f"query cap exceeded: {cap_name}={limit_value}"
+    if observed is not None:
+        msg += f" (observed={observed})"
+    if hint:
+        msg += f" — {hint}"
+    return msg
+
+
+class QueryCapExceededError(RuntimeError):
+    """A bounded search/query path hit its cap and refused to answer (#15905).
+
+    Raised instead of returning a silently-truncated result. The message is
+    :func:`format_cap_error`, so a caller (or a log line) always names the cap,
+    the limit and the narrowing action.
+    """
+
+    def __init__(self, cap_name: str, limit_value, *,
+                 observed=None, hint: str = ""):
+        self.cap_name = cap_name
+        self.limit_value = limit_value
+        self.observed = observed
+        self.hint = hint
+        super().__init__(format_cap_error(
+            cap_name, limit_value, observed=observed, hint=hint))
+
+
 # ── Data model ───────────────────────────────────────────────────────────────
 
 @dataclass
@@ -3310,8 +3354,11 @@ def run_fts_query(
                 # #561: post-hoc latency warning only — a driver that ignored
                 # the timeout returned rows; keep them (real hangs are killed
                 # server-side by the driver-level timeout, surfacing as an
-                # exception → breaker failure below).
-                logger.warning("FTS query exceeded timeout: %.0fms > %dms", elapsed, timeout_ms)
+                # exception → breaker failure below). #15905: name the cap and
+                # the narrowing action.
+                logger.warning("%s", format_cap_error(
+                    "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
+                    hint="narrow the query/kind/scope or raise timeout_ms"))
             _breaker_record("fts", True)
             _record(ran=True, degraded=False, reason="ok", count=len(rows))
             return [(row[0], float(row[1])) for row in rows]
@@ -3569,9 +3616,12 @@ def run_fts_query(
         # Post-hoc timeout check (see docstring for rationale) — #561: log
         # latency, return the results (the driver-level timeout is the real
         # hang-killer; results received = normal completion for the breaker).
+        # #15905: the message names the cap and the narrowing action.
         elapsed = (time.monotonic() - start) * 1000
         if elapsed > timeout_ms:
-            logger.warning("FTS query exceeded timeout: %.0fms > %dms", elapsed, timeout_ms)
+            logger.warning("%s", format_cap_error(
+                "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
+                hint="narrow the query/kind/scope or raise timeout_ms"))
         _breaker_record("fts", True)
         # R3 (#1542) D4: a clean zero-hit run is ``empty_results`` (the leg
         # RAN and found nothing) — distinct from ``index_missing`` below.
@@ -4001,8 +4051,9 @@ def run_bm25_query(
         ).result_set
         elapsed = (time.monotonic() - start) * 1000
         if elapsed > timeout_ms:
-            logger.warning("BM25 corpus read exceeded timeout: %.0fms > %dms",
-                           elapsed, timeout_ms)
+            logger.warning("%s", format_cap_error(
+                "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
+                hint="narrow the kind/query scope or raise timeout_ms"))
         # ONE row past the cap, so the leg can tell "exactly cap" (the whole
         # corpus fits — a complete ranking) from "more than cap" (a window).
         # Without the extra row the two are indistinguishable and a store whose
@@ -4023,11 +4074,11 @@ def run_bm25_query(
             # the rows are returned. The decline is a property of THIS ARM, not
             # an impairment of the memory layer (see ``DEFAULT_BM25_CORPUS_CAP``).
             logger.warning(
-                "BM25 corpus exceeds the %d-row cap — declining to replace "
-                "the shipped lexical rows with a ranking over only %d of "
-                "the label's rows; raise %s or measure on a smaller corpus "
-                "(#8486)",
-                corpus_cap, corpus_cap, "DEFAULT_BM25_CORPUS_CAP")
+                "%s", format_cap_error(
+                    "corpus_cap", corpus_cap, observed=len(rows),
+                    hint="declined (a window is not the whole-label ranking); "
+                         "narrow the kind/query scope or raise "
+                         "DEFAULT_BM25_CORPUS_CAP"))
             _breaker_record("bm25", True)
             _record(ran=True, degraded=False, reason="empty_results",
                     count=0, declined=True)
@@ -4967,8 +5018,11 @@ def run_vector_query(
                     rows = wider
             elapsed = (time.monotonic() - start) * 1000
             if elapsed > timeout_ms:
-                # #561: latency warning only — keep the rows.
-                logger.warning("Vector query exceeded timeout: %.0fms > %dms", elapsed, timeout_ms)
+                # #561: latency warning only — keep the rows. #15905: name the
+                # cap and the narrowing action.
+                logger.warning("%s", format_cap_error(
+                    "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
+                    hint="narrow the query/kind/scope or raise timeout_ms"))
             _breaker_record("vector", True)
             # ⏔ #8429 — A ZERO-ROW INDEX ANSWER IS NOT A VERDICT ABOUT THE LABEL.
             # The HNSW index holds ``Vectorf32`` values ONLY, so a node whose
@@ -5259,9 +5313,11 @@ def run_vector_query(
         ).result_set
         elapsed = (time.monotonic() - start) * 1000
         if elapsed > _graph_timeout_ms:
-            # #561: latency warning only — return the results.
-            logger.warning("Vector query exceeded timeout: %.0fms > %dms",
-                           elapsed, _graph_timeout_ms)
+            # #561: latency warning only — return the results. #15905: name the
+            # cap and the narrowing action.
+            logger.warning("%s", format_cap_error(
+                "timeout_ms", _graph_timeout_ms, observed=f"{elapsed:.0f}ms",
+                hint="narrow the query/kind/scope or raise timeout_ms"))
         _breaker_record("vector", True)
         if rows:
             out = [(row[0], float(row[1])) for row in rows]
@@ -5622,10 +5678,11 @@ def expand_structural_hops(
         ).result_set
         elapsed = (time.monotonic() - start) * 1000
         if elapsed > timeout_ms:
-            # same post-hoc latency warning posture as run_fts_query (#249)
-            logger.warning(
-                "Structural hop expansion exceeded timeout: %.0fms > %dms",
-                elapsed, timeout_ms)
+            # same post-hoc latency warning posture as run_fts_query (#249).
+            # #15905: name the cap and the narrowing action.
+            logger.warning("%s", format_cap_error(
+                "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
+                hint="narrow the seed set or raise timeout_ms"))
         results = [(row[0], 1.0 if int(row[1]) == 1 else 0.5) for row in rows]
         _breaker_record("structural", True)
         return results
@@ -6224,7 +6281,11 @@ def degradation_chain(
                     logger.info("%s strategy returned no results — degraded", strategy_name)
         except concurrent.futures.TimeoutError:
             logger.warning(
-                "Strategies timed out (500ms) — collected %d/%d, cancelling remaining",
+                "%s (collected %d/%d, cancelling remaining)",
+                format_cap_error(
+                    "timeout_ms", runner_timeout,
+                    hint="narrow the query/kind/scope, lower limit, or raise "
+                         "the read budget"),
                 len(results), len(futures),
             )
             # R3 (#1542) D4 (#6851): THE CAP BOUNDS THE WAIT, NOT THE
