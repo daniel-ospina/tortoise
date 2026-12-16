@@ -4365,6 +4365,7 @@ surfaces:
   - test_16528_two_lane_embed_seam.py
   # #16502 — custom tenant pack manifest + explicit-conn/quiet Postgres SKOS seeding.
   - test_16502_custom_pack_and_record_skos_seeding.py
+  - test_16545_v347_ep_rollout.py
   - test_business_mapping_extractor.py
   - test_ci_cache_restore_bounds_14515.py
   - test_epistemic_properties.py
