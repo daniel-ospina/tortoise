@@ -1215,9 +1215,10 @@ def test_the_parser_is_reachable_through_the_harness_dispatcher(tmp_path):
 
 
 def test_an_unreadable_transcript_is_a_named_failure(tmp_path):
-    with pytest.raises(ValueError) as excinfo:
-        parse_antigravity(tmp_path / "nope.jsonl")
-    assert "cannot read session file" in str(excinfo.value)
+    for name in ("nope.jsonl", "transcript.jsonl"):
+        with pytest.raises(ValueError) as excinfo:
+            parse_antigravity(tmp_path / name)
+        assert "cannot read session file" in str(excinfo.value)
 
 
 def test_the_parser_unwraps_the_user_request_envelope(tmp_path):
@@ -1251,19 +1252,22 @@ def test_the_parser_unwraps_the_user_request_envelope(tmp_path):
     ]
 
 
-def test_the_parser_prefers_the_full_sibling_transcript(tmp_path):
+def test_the_parser_prefers_the_full_sibling_transcript(tmp_path, caplog):
     """#16033: the hook payload names the COMPACT `transcript.jsonl`, whose
-    long content is clipped and flagged in `truncated_fields`. When a sibling
-    `transcript_full.jsonl` exists it is read instead — full text, no
-    truncation notice.
+    long content is clipped and flagged in `truncated_fields`. When a readable
+    sibling `transcript_full.jsonl` exists it is read first — full text, no
+    truncation notice — even if compact `transcript.jsonl` is missing. If
+    `transcript_full.jsonl` is unreadable or invalid UTF-8, a warning naming it
+    is logged and parsing falls back cleanly to compact `transcript.jsonl`.
     """
     compact = tmp_path / "transcript.jsonl"
     full = tmp_path / "transcript_full.jsonl"
-    compact.write_text(json.dumps({
+    compact_text = json.dumps({
         "type": "USER_INPUT",
         "content": "<USER_REQUEST>clipped mid-sent</USER_REQUEST>",
         "truncated_fields": ["content"],
-    }) + "\n", encoding="utf-8")
+    }) + "\n"
+    compact.write_text(compact_text, encoding="utf-8")
     full.write_text(json.dumps({
         "type": "USER_INPUT",
         "content": "<USER_REQUEST>the complete user prompt</USER_REQUEST>",
@@ -1271,6 +1275,25 @@ def test_the_parser_prefers_the_full_sibling_transcript(tmp_path):
     assert parse_antigravity(compact) == [
         {"role": "user", "content": "the complete user prompt"},
     ]
+
+    # Missing compact `transcript.jsonl` is rescued by readable `transcript_full.jsonl`.
+    compact.unlink()
+    assert parse_antigravity(compact) == [
+        {"role": "user", "content": "the complete user prompt"},
+    ]
+
+    # Corrupt (invalid UTF-8) `transcript_full.jsonl` warns and falls back to compact.
+    compact.write_text(compact_text, encoding="utf-8")
+    full.write_bytes(b"\xff\xfe\xfd")
+    with caplog.at_level(logging.WARNING, logger="tortoise.session_import"):
+        turns = parse_antigravity(compact)
+    assert turns == [
+        {"role": "user",
+         "content": ("clipped mid-sent\n[truncated in compact transcript.jsonl; "
+                     "sibling transcript_full.jsonl unavailable]")},
+    ]
+    assert any(str(full) in rec.getMessage() for rec in caplog.records), (
+        caplog.records)
 
 
 def test_the_parser_surfaces_truncated_content_without_a_full_sibling(

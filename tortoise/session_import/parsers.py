@@ -736,24 +736,40 @@ def parse_antigravity(path: str | Path) -> list[dict]:
 
     #16033 fidelity: the hook payload names the COMPACT ``transcript.jsonl``,
     whose long fields are clipped and named in ``truncated_fields``. When a
-    non-empty sibling ``transcript_full.jsonl`` exists it is read instead (full
-    text, no truncation notice); otherwise the compact file is read and any
-    kept turn whose content was truncated is filed with an explicit notice and
-    a warning — never silently as if complete.
+    readable, non-empty sibling ``transcript_full.jsonl`` exists it is read
+    first (full text, no truncation notice — even if the compact file is
+    missing or unreadable); if reading the full sibling fails (unreadable or
+    invalid UTF-8) a warning is logged and parsing falls back to the compact
+    file, where any kept turn whose content was truncated is filed with an
+    explicit notice and a warning — never silently as if complete.
 
     A schema this cannot read produces ZERO turns, which the CLI reports as a
     parse failure with the file named — never a silently empty session.
     """
     p = Path(path)
-    lines = _antigravity_read_lines(p)
     if p.name == "transcript.jsonl":
         full = p.with_name("transcript_full.jsonl")
-        if full.is_file() and full.stat().st_size > 0:
-            full_turns = _antigravity_turns(
-                _antigravity_read_lines(full), full, surface_truncation=False)
-            if full_turns:
-                return full_turns
-    return _antigravity_turns(lines, p, surface_truncation=True)
+        try:
+            full_nonempty = full.is_file() and full.stat().st_size > 0
+        except OSError as e:
+            _logger.warning(
+                "antigravity full transcript %s unreadable (%s); "
+                "falling back to compact %s", full, e, p)
+            full_nonempty = False
+        if full_nonempty:
+            try:
+                full_lines = _antigravity_read_lines(full)
+            except ValueError as e:
+                _logger.warning(
+                    "antigravity full transcript %s unreadable (%s); "
+                    "falling back to compact %s", full, e, p)
+            else:
+                full_turns = _antigravity_turns(
+                    full_lines, full, surface_truncation=False)
+                if full_turns:
+                    return full_turns
+    return _antigravity_turns(
+        _antigravity_read_lines(p), p, surface_truncation=True)
 
 
 def _antigravity_role_content(rec: dict) -> tuple[str | None, object]:
