@@ -12737,27 +12737,105 @@ class FalkorProjection(
     def _build_replay_tag_concept_hints(
         self, events: list[dict]
     ) -> dict[str, list[tuple[int, str, Any]]]:
-        """Pre-index Point ``EntityTagged(tag_labels=...)`` hints for replay parity (#15782)."""
+        """Pre-index Point tag events and ``EntityTagged`` hints for replay parity.
+
+        Point snapshots (``PointAdded``/``PointRevised``/``PointPromoted`` and
+        the operator variants) resolve their tag labels against the concept
+        vocabulary as of THAT event's seq, matching live ``apply()`` — even
+        though rebuild's pass 2 wires edges after pass 1a created every node.
+        """
         from tortoise.concept_cache import (
             DEFAULT_TOPIC_SCHEME_ID,
             DEFAULT_TOPIC_SCHEME_SLUG,
             ConceptRecord,
         )
-        from tortoise.ids import normalize_tag_name
+        from tortoise.ids import (
+            deterministic_concept_id,
+            normalize_tag_name,
+        )
 
         concepts_meta: dict[str, dict] = {}
         raw_tagged: list[tuple[int, str, str, str]] = []
-        _hint_types = frozenset({"ConceptCreated", "ConceptUpdated", "EntityTagged"})
+        raw_point_tags: list[tuple[int, str, str, ConceptRecord]] = []
+        _hint_types = frozenset({
+            "ConceptSchemeUpserted", "ConceptCreated", "ConceptUpdated",
+            "ConceptSuperseded", "EntityTagged", "PointAdded", "PointRevised",
+            "PointPromoted", "OperatorAdded", "OperatorPromoted",
+        })
+
+        def _resolve_meta_for_tag(norm_slug: str, raw_lower: str) -> dict | None:
+            candidates: list[tuple[int, int, str]] = []
+            for cid_cand, meta in concepts_meta.items():
+                if meta["scheme_id"] != DEFAULT_TOPIC_SCHEME_ID:
+                    continue
+                st = meta["status"] or "live"
+                if st not in ("live", "draft", "superseded"):
+                    continue
+                slug = str(meta["slug"] or "")
+                pref = str(meta["pref_label"] or "").lower()
+                alts = {str(a).lower() for a in (meta.get("alt_labels") or ())}
+                if (slug == norm_slug or pref in (norm_slug, raw_lower)
+                        or norm_slug in alts or raw_lower in alts):
+                    st_rank = 0 if st == "live" else (1 if st == "draft" else 2)
+                    slug_rank = 0 if slug == norm_slug else 1
+                    candidates.append((st_rank, slug_rank, cid_cand))
+            if not candidates:
+                return None
+            candidates.sort()
+            cur = candidates[0][2]
+            seen = {cur}
+            for _ in range(10):
+                meta = concepts_meta.get(cur)
+                if not meta:
+                    break
+                sup = meta.get("superseded_by")
+                if (meta["status"] == "superseded" and isinstance(sup, str)
+                        and sup and sup in concepts_meta and sup not in seen):
+                    seen.add(sup)
+                    cur = sup
+                else:
+                    break
+            return concepts_meta.get(cur)
+
+        def _rec_from_meta(meta: dict) -> ConceptRecord:
+            return ConceptRecord(
+                id=meta["id"],
+                scheme_id=meta["scheme_id"],
+                scheme_role=meta["scheme_role"],
+                scheme_slug=meta["scheme_slug"],
+                slug=meta["slug"],
+                pref_label=meta["pref_label"],
+                alt_labels=meta["alt_labels"],
+                status=meta["status"],
+                origin=meta["origin"],
+            )
+
         for seq, raw_ev in enumerate(events):
             if not isinstance(raw_ev, dict):
                 continue
-            if raw_ev.get("type") not in _hint_types:
+            _raw_t = raw_ev.get("type")
+            if _raw_t not in _hint_types:
                 pt = raw_ev.get("point")
                 if not isinstance(pt, dict) or pt.get("type") not in _hint_types:
                     continue
             ev = self._norm(raw_ev)
             t = ev.get("type")
-            if t == "ConceptCreated":
+            if t == "ConceptSchemeUpserted":
+                cid = ev.get("id")
+                if isinstance(cid, str) and cid:
+                    concepts_meta[cid] = {
+                        "id": cid,
+                        "scheme_id": cid,
+                        "scheme_role": ev.get("role") or "topic",
+                        "scheme_slug": ev.get("slug") or DEFAULT_TOPIC_SCHEME_SLUG,
+                        "slug": ev.get("slug") or "",
+                        "pref_label": ev.get("title") or ev.get("slug") or cid,
+                        "alt_labels": (),
+                        "status": "live",
+                        "origin": ev.get("origin") or "runtime",
+                        "superseded_by": None,
+                    }
+            elif t == "ConceptCreated":
                 cid = ev.get("id")
                 if isinstance(cid, str) and cid:
                     alts = ev.get("alt_labels", ev.get("altLabels"))
@@ -12774,6 +12852,7 @@ class FalkorProjection(
                         ),
                         "status": ev.get("status") or "live",
                         "origin": ev.get("origin") or "runtime",
+                        "superseded_by": ev.get("superseded_by") or ev.get("supersededBy"),
                     }
             elif t == "ConceptUpdated":
                 cid = ev.get("id")
@@ -12789,6 +12868,17 @@ class FalkorProjection(
                         )
                     if ev.get("status"):
                         meta["status"] = ev["status"]
+                    if ev.get("superseded_by") or ev.get("supersededBy"):
+                        meta["superseded_by"] = ev.get("superseded_by") or ev.get("supersededBy")
+            elif t == "ConceptSuperseded":
+                cid = ev.get("id")
+                if isinstance(cid, str) and cid in concepts_meta:
+                    meta = concepts_meta[cid]
+                    meta["status"] = "superseded"
+                    sup = (ev.get("superseded_by") or ev.get("supersededBy")
+                           or ev.get("merged_into") or ev.get("mergedInto"))
+                    if isinstance(sup, str) and sup:
+                        meta["superseded_by"] = sup
             elif t == "EntityTagged":
                 elbl = ev.get("entity_label") or ev.get("entityLabel")
                 eid = ev.get("entity_id") or ev.get("entityId")
@@ -12809,22 +12899,49 @@ class FalkorProjection(
                 if elbl == "Point" and isinstance(eid, str) and isinstance(cid, str) and lbls:
                     for lbl in lbls:
                         raw_tagged.append((seq, eid, cid, lbl))
+            elif t in (
+                "PointAdded", "PointRevised", "PointPromoted",
+                "OperatorAdded", "OperatorPromoted",
+            ):
+                p = ev.get("point") if isinstance(ev.get("point"), dict) else ev
+                pid = p.get("id") or ev.get("id")
+                if not isinstance(pid, str) or not pid:
+                    continue
+                tag_payload = p if "tags" in p else ev
+                wrote_tags, stated_tags = _stated_tags(tag_payload)
+                if not (wrote_tags and isinstance(stated_tags, (list, tuple))):
+                    continue
+                for tag in stated_tags:
+                    if not isinstance(tag, (str, int, float, bool)):
+                        continue
+                    pref_label = str(tag).strip()
+                    norm_slug = normalize_tag_name(tag)
+                    if not pref_label or not norm_slug:
+                        continue
+                    meta = _resolve_meta_for_tag(norm_slug, pref_label.lower())
+                    if meta is not None:
+                        rec = _rec_from_meta(meta)
+                    else:
+                        cid_det = deterministic_concept_id(
+                            DEFAULT_TOPIC_SCHEME_SLUG, norm_slug)
+                        rec = ConceptRecord(
+                            id=cid_det,
+                            scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+                            scheme_role="topic",
+                            scheme_slug=DEFAULT_TOPIC_SCHEME_SLUG,
+                            slug=norm_slug,
+                            pref_label=pref_label,
+                            alt_labels=(),
+                            status="live",
+                            origin="runtime",
+                        )
+                    raw_point_tags.append((seq, pid, pref_label, rec))
 
         hints: dict[str, list[tuple[int, str, Any]]] = {}
         for seq, eid, cid, lbl in raw_tagged:
             meta = concepts_meta.get(cid)
             if meta is not None:
-                rec = ConceptRecord(
-                    id=meta["id"],
-                    scheme_id=meta["scheme_id"],
-                    scheme_role=meta["scheme_role"],
-                    scheme_slug=meta["scheme_slug"],
-                    slug=meta["slug"],
-                    pref_label=meta["pref_label"],
-                    alt_labels=meta["alt_labels"],
-                    status=meta["status"],
-                    origin=meta["origin"],
-                )
+                rec = _rec_from_meta(meta)
             else:
                 rec = ConceptRecord(
                     id=cid,
@@ -12838,6 +12955,10 @@ class FalkorProjection(
                     origin="runtime",
                 )
             hints.setdefault(eid, []).append((seq, lbl, rec))
+        for seq, pid, lbl, rec in raw_point_tags:
+            hints.setdefault(pid, []).append((seq, lbl, rec))
+        for entries in hints.values():
+            entries.sort(key=lambda item: item[0])
         return hints
 
     def __init__(self, path: str | None = None, *,

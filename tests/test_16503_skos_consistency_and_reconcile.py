@@ -419,7 +419,12 @@ def test_record_reconcile_skos_parity_divergence_and_partial_residency(tmp_path)
         assert res_dirty.skos_edges.missing_in_cache == 1  # deleted TAGGED
         assert res_dirty.skos_edges.extra_in_cache == 1  # extra BROADER
         assert res_dirty.skos_edges.field_mismatches == 1  # mutated RELATED.note
-        assert "skos_edges:" in rr.log_result(res_dirty)
+        dirty_payload = res_dirty.as_dict()
+        assert dirty_payload["verdict"] == rr.VERDICT_DIVERGENT
+        assert dirty_payload["divergent"] == res_dirty.divergent > 0
+        assert dirty_payload["checked"] == res_dirty.checked
+        assert dirty_payload["extra_in_cache"] >= 2  # node + SKOS edge
+        assert dirty_payload["field_mismatches"] >= 4
 
         # 1c. Partial residency (`not_hot`): evicted entity's TAGGED/HAS_KIND/HAS_GENRE
         #     edges are excluded as `skos_edges_not_hot`, while ConceptScheme, Concept,
@@ -824,10 +829,54 @@ def test_consistency_skos_fold_ordering_and_graph_duplicate_detection(tmp_path):
                 "tags": ["Widget"],
             },
         },
+        # Explicit empty tags on a re-emitted PointAdded snapshot CLEAR the edges.
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "pt-clear",
+                "content": "Tag cleared on snapshot",
+                "pointKind": "statement",
+                "status": "live",
+                "tags": ["Widget"],
+            },
+        },
+        # Operator snapshots carry tags too (they are :Point nodes).
+        {
+            "type": "OperatorAdded",
+            "point": {
+                "id": "op-tag",
+                "content": "Operator tagged",
+                "pointKind": "statement",
+                "status": "live",
+                "isOperator": True,
+                "tags": ["Widget"],
+            },
+        },
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "pt-clear",
+                "content": "Tag cleared on snapshot",
+                "pointKind": "statement",
+                "status": "live",
+                "tags": [],
+            },
+        },
         {
             "type": "ConceptUpdated",
             "id": c_widget,
             "pref_label": "Gadget",
+        },
+        # A raw-kind point whose graph lacks the derived kindConceptId/HAS_KIND
+        # (pre-#15783 shape) must stay clean via the one-sided exclusion.
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "pt-legacy",
+                "content": "Legacy kindless point",
+                "pointKind": "statement",
+                "status": "live",
+            },
         },
     ]
 
@@ -840,6 +889,27 @@ def test_consistency_skos_fold_ordering_and_graph_duplicate_detection(tmp_path):
         assert clean["ok"] is True, clean
         assert clean["skos_ok"] is True, clean
         assert clean["divergent_skos"] == []
+        assert proj.g.query(
+            "MATCH (:Point {id:'pt-clear'})-[r:TAGGED]->(:Concept) RETURN count(r)"
+        ).result_set[0][0] == 0
+        assert proj.g.query(
+            "MATCH (:Point {id:'op-tag'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
+            params={"cid": c_widget},
+        ).result_set[0][0] == 1
+
+        # Both replay engines must reproduce the SAME chronological resolution
+        # (concept created after the tag -> deterministic placeholder, matching
+        # live; concept renamed after the tag -> keeps the original Concept).
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        rebuilt = consistency.check_consistency(log_path, proj)
+        assert rebuilt["ok"] is True, rebuilt
+        assert rebuilt["skos_ok"] is True, rebuilt
+        proj.query("MATCH (n) DETACH DELETE n")
+        assert consistency.recover_from_log(str(events_dir), proj)["recovered"] is True
+        recovered = consistency.check_consistency(log_path, proj)
+        assert recovered["ok"] is True, recovered
+        assert recovered["skos_ok"] is True, recovered
 
         # Duplicate TAGGED edge must NOT collapse into a false PASS.
         proj.g.query(
@@ -881,6 +951,20 @@ def test_consistency_skos_fold_ordering_and_graph_duplicate_detection(tmp_path):
             for d in keyless["divergent_skos"]
         ), keyless["divergent_skos"]
         proj.g.query("MATCH (c:Concept {prefLabel:'Keyless'}) DETACH DELETE c")
+
+        # Pre-#15783 legacy point: no stored kindConceptId and no HAS_KIND edge.
+        proj.g.query(
+            "MATCH (p:Point {id:'pt-legacy'})-[r:HAS_KIND]->(:Concept) DELETE r"
+        )
+        proj.g.query(
+            "MATCH (p:Point {id:'pt-legacy'}) REMOVE p.kindConceptId"
+        )
+        sidecar = Path(consistency.projection_state_path(log_path))
+        if sidecar.exists():
+            sidecar.unlink()
+        legacy = consistency.check_consistency(log_path, proj)
+        assert legacy["ok"] is True, legacy
+        assert legacy["skos_ok"] is True, legacy
     finally:
         proj.close()
 

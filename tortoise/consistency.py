@@ -3723,7 +3723,7 @@ def _fold_journal_skos(
             elif is_new and sid not in source_raw_genres:
                 source_raw_genres[sid] = ""
 
-        elif t in ("PointAdded", "PointPromoted"):
+        elif t in ("PointAdded", "PointPromoted", "OperatorAdded", "OperatorPromoted"):
             p = ev.get("point") if isinstance(ev.get("point"), Mapping) else ev
             pid = p.get("id") or ev.get("id")
             if not isinstance(pid, str) or not pid or _is_suppressed("Point", pid, seq):
@@ -3957,7 +3957,10 @@ def _fold_journal_skos(
             _apply_skos_superseded_repoint(ev, concepts, edges)
         elif t == "ConceptLinked":
             _apply_skos_concept_linked(raw, ev, concepts, edges)
-        elif t in ("PointAdded", "PointRevised", "PointPromoted"):
+        elif t in (
+            "PointAdded", "PointRevised", "PointPromoted",
+            "OperatorAdded", "OperatorPromoted",
+        ):
             p = ev.get("point") if isinstance(ev.get("point"), Mapping) else ev
             pid = p.get("id") or ev.get("id")
             if (
@@ -3971,8 +3974,10 @@ def _fold_journal_skos(
             wrote_tags, stated_tags = entities._stated_tags(tag_payload)
             tags_to_sync: list | None = None
             if wrote_tags and isinstance(stated_tags, (list, tuple)):
-                if stated_tags or t == "PointRevised":
-                    tags_to_sync = list(stated_tags)
+                # An explicit empty list is a CLEAR on any of these snapshot
+                # events (the live writer syncs `tags or []` and deletes stale
+                # TAGGED edges).
+                tags_to_sync = list(stated_tags)
             elif t == "PointRevised" and "tags" in tag_payload and not tag_payload["tags"]:
                 tags_to_sync = []
             if tags_to_sync is None:
@@ -4470,6 +4475,23 @@ def check_consistency(log_path: str, projection, *,
         journal_entities=journal_entities,
         has_graph_skos_schemes=has_shipped_type_schemes,
     )
+    # #15783: a pre-#15783 graph node may carry a raw `pointKind` with no
+    # stored `kindConceptId` / `HAS_KIND` edge. `_compare_views` already treats
+    # the journal's derived `kindConceptId` as a legal one-sided field for
+    # those nodes; drop the matching derived HAS_KIND expectation here so the
+    # SKOS leg applies the same exclusion instead of reporting a false
+    # divergence.
+    if derived_kcid_ids:
+        graph_edges = graph_skos.get("edges", {})
+        for _pid in derived_kcid_ids:
+            _gprops = graph_by_id.get(_pid)
+            if not isinstance(_gprops, Mapping) or _gprops.get("kindConceptId"):
+                continue
+            _prefix = f"HAS_KIND:Point:{_pid}->Concept:"
+            if any(_ek.startswith(_prefix) for _ek in graph_edges):
+                continue
+            for _ek in [_k for _k in journal_skos.get("edges", {}) if _k.startswith(_prefix)]:
+                journal_skos["edges"].pop(_ek, None)
     skos_mismatches, skos_divergent_count = _compare_skos(
         journal_skos, graph_skos, modeled_skos_entities,
     )
@@ -5588,27 +5610,28 @@ def recover_from_log(events_dir: str, projection) -> dict:
         from tortoise.skos_type_seeder import journal_needs_shipped_type_schemes
 
         _needs_shipped = journal_needs_shipped_type_schemes(events)
-        if _has_concept_events and callable(getattr(projection, "_fold_concept_linked", None)):
-            with _replay_write_scope():
-                if _needs_shipped:
-                    from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+        # SKOS node events are replayed CHRONOLOGICALLY by the main loop below
+        # (matching live `apply()`), so a PointAdded/EntityTagged resolves
+        # against the concepts that existed at that seq — not against the
+        # journal's final vocabulary. Only shipped Type Schemes are seeded
+        # upfront (the same seed live writes perform). A ConceptLinked that
+        # names a concept created LATER in the journal is retried after the
+        # loop, preserving #16499's forward-reference contract without
+        # pre-exposing future topic aliases.
+        concept_first_seq: dict[str, int] = {}
+        for _seq, _cev in enumerate(events):
+            if not isinstance(_cev, dict):
+                continue
+            if _cev.get("type") in ("ConceptCreated", "ConceptSchemeUpserted"):
+                _cid = _cev.get("id")
+                if isinstance(_cid, str) and _cid:
+                    concept_first_seq.setdefault(_cid, _seq)
+        deferred_concept_links: list[dict] = []
+        if _has_concept_events and _needs_shipped and callable(getattr(projection, "_fold_concept_linked", None)):
+            from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
-                    ensure_graph_type_schemes_seeded(projection)
-                for _cev in events:
-                    if not isinstance(_cev, dict):
-                        continue
-                    _ct = _cev.get("type")
-                    if _ct == "ConceptSchemeUpserted" and callable(getattr(projection, "_upsert_concept_scheme", None)):
-                        projection._upsert_concept_scheme(_cev)
-                    elif _ct == "ConceptCreated" and callable(getattr(projection, "_upsert_concept", None)):
-                        projection._upsert_concept(_cev)
-                    elif _ct == "ConceptUpdated" and callable(getattr(projection, "_update_concept", None)):
-                        projection._update_concept(_cev)
-                    elif _ct == "ConceptSuperseded" and callable(getattr(projection, "_fold_concept_superseded", None)):
-                        projection._fold_concept_superseded(_cev)
-                for _cev in events:
-                    if isinstance(_cev, dict) and _cev.get("type") == "ConceptLinked":
-                        projection._fold_concept_linked(_cev)
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(projection)
         # #3305: the Point lifecycle terminalizers are folded by the SHARED
         # whole-journal plan, not by ``apply()``'s inline branch — that branch
         # folds every terminalizer, while ``rebuild_all`` deliberately drops the
@@ -5653,6 +5676,14 @@ def recover_from_log(events_dir: str, projection) -> dict:
             if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
                 entity_link_events.append((seq, ev))
                 continue
+            if isinstance(ev, dict) and ev.get("type") == "ConceptLinked":
+                _src = ev.get("src_id") or ev.get("srcId") or ev.get("src")
+                _tgt = ev.get("tgt_id") or ev.get("tgtId") or ev.get("tgt")
+                if any(
+                    isinstance(_x, str) and concept_first_seq.get(_x, -1) > seq
+                    for _x in (_src, _tgt)
+                ):
+                    deferred_concept_links.append(ev)
             try:
                 # Keyed on the PLAN, not the raw envelope type — the plan selects
                 # by the NORMALIZED type (``_norm`` splices a nested payload), so a
@@ -5745,6 +5776,15 @@ def recover_from_log(events_dir: str, projection) -> dict:
                     entity_link_events, hard_delete_seqs)
             except Exception:
                 torn += len(entity_link_events)
+        if deferred_concept_links and callable(getattr(projection, "_fold_concept_linked", None)):
+            with _replay_write_scope():
+                for _lev in deferred_concept_links:
+                    try:
+                        projection._fold_concept_linked(_lev)
+                    except Exception:
+                        logger.exception(
+                            "recover_from_log: deferred ConceptLinked fold failed")
+                        torn += 1
     # #4125: re-derive the migrated session-Source identity from the journal
     # just replayed. The pre-#4005 basename node is re-materialised by the
     # replay (its `SourceCreated` line, and `_link_source`'s stub mint from any
