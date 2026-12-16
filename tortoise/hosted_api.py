@@ -56387,8 +56387,9 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
       residual goes invisible.
     * ``_relink_sessions_after_index`` (the completion relink pass) is ALSO
       still inline: it is a sync helper that constructs its own SDK and
-      attaches, so it carries the same #7500 constraint. Declared, not
-      silently absorbed.
+      attaches, so it carries the same #7500 constraint, and as of #1843
+      Slice 1a(ii) its per-session record turn reads run on the same loop.
+      Declared, not silently absorbed.
 
     Consequence for the guard: this body stays declared in
     ``_KNOWN_INLINE_HELPER_RESIDUAL``. Both remaining sites are one level
@@ -56830,19 +56831,18 @@ def _relink_sessions_after_index(org_id: str) -> None:
     no-match links; once the index lands (entities minted), the pass resolves
     them. Best-effort: a failure is logged, never fatal to the job status.
 
-    ⚠️ DOCUMENTED RESIDUAL — a SILENT NO-OP on an armed deployment (#10000
-    review P2). It finds its work by walking `CONTAINS -> Point {pointKind:
-    'event'}`, which is the TURN NODE collection; once the record holds the turns
-    the capture writes no turn node (`sdk._write_capture_turns` takes the record
-    branch), so this query returns nothing and the post-index re-link pass never
-    runs for the sessions it exists to re-link — `entity_links_attempted` /
-    `entity_links_created` are never written for them. Recorded rather than fixed
-    because the fix is not local: the session list and each session's turn TEXTS
-    both have to come from the record (a per-session tenant-scoped
-    `session_turns` read), which is the same re-pointing work #10000 owns for the
-    graph-side purge step and its measurement. It is the `session_reinjection`
-    class of residual, and it must land before the turn nodes are purged or the
-    sessions captured under the old store lose their re-link pass.
+    #1843 Slice 1a(ii): a ``record_only`` session holds its turns in Postgres
+    and writes NO graph turn node, so the pre-#10000 walk
+    (``CONTAINS -> Point {pointKind:'event'}``) returned nothing and the pass
+    was a silent no-op for exactly the sessions it exists to re-link. It now
+    ALSO enumerates every ``:Session`` (id + ``turn_max_index``) and, for each
+    session with ZERO graph turn ``:Point``s, reads its turn texts from the
+    record (tenant-scoped ``_record_read.session_turns``, one pooled read per
+    session, fail-soft so one bad session cannot break the rest) and links the
+    Session only (``turn_ids=None``) — ``(Session)-[:aboutObject]->(Object)``
+    resolves without doomed ``Point`` link attempts inflating
+    ``entity_links_attempted``. Sessions WITH graph turn points keep the
+    original Session + per-Point linking path unchanged.
     """
     try:
         from .session_link import link_session_entities
@@ -56864,6 +56864,25 @@ def _relink_sessions_after_index(org_id: str) -> None:
         _bind_default_graph_record_tenant(_link_sdk, org_id,
                                           default_graph_id=tenant)
         proj = _link_sdk._get_proj()
+
+        # Whether the record can even hold turns for this org right now — the
+        # ONE declaration (record_holds_turns), asked the way the READ doors
+        # ask it (consult_breaker=False), so this pass cannot decide "the
+        # record holds the turns" where the capture write put them in the
+        # graph. A journal-less SDK, an unarmed record DSN, or an unnamed
+        # default graph all make a record read pointless and are skipped.
+        from tortoise.record_writer import record_holds_turns
+        _record_armed = (
+            tenant is not None
+            and record_holds_turns(
+                journal_configured=(
+                    getattr(_link_sdk, "_event_log_path", None) is not None),
+                tenant=(org_id, tenant),
+                consult_breaker=False))
+
+        # Graph-resident turn points: the pre-arming population and any capture
+        # whose record write was refused. Linked exactly as before (Session +
+        # per-Point).
         rows = proj.g.query(
             "MATCH (s:Session)-[:CONTAINS]->(t:Point) "
             "WHERE t.pointKind='event' "
@@ -56873,9 +56892,28 @@ def _relink_sessions_after_index(org_id: str) -> None:
             by_session.setdefault(sid, ([], []))
             by_session[sid][0].append(str(content or ""))
             by_session[sid][1].append(tid)
-        for sid, (texts, tids) in by_session.items():
-            result = link_session_entities(proj, sid, texts, turn_ids=tids,
-                                           sdk=_link_sdk)
+
+        # #1843 Slice 1a(ii): enumerate EVERY session (id + turn_max_index) so
+        # record_only sessions — zero graph turn Points — are not invisible to
+        # the pass. `turn_max_index` is the live id-space end the record read
+        # needs to tell a COMPLETE record from a split store.
+        all_sessions = proj.g.query(
+            "MATCH (s:Session) RETURN s.id, s.turn_max_index").result_set
+
+        for sid, mark in all_sessions:
+            texts, tids = by_session.get(sid, ([], []))
+            if tids:
+                result = link_session_entities(proj, sid, texts, turn_ids=tids,
+                                               sdk=_link_sdk)
+            elif _record_armed:
+                record_texts = _relink_record_turn_texts(
+                    org_id, tenant, sid, mark)
+                if not record_texts:
+                    continue
+                result = link_session_entities(proj, sid, record_texts,
+                                               turn_ids=None, sdk=_link_sdk)
+            else:
+                continue
             if result["attempted"]:
                 proj.g.query(
                     "MATCH (s:Session {id:$sid}) SET "
@@ -56885,6 +56923,40 @@ def _relink_sessions_after_index(org_id: str) -> None:
     except Exception:
         _logger.exception(
             "session re-linking after index failed (team=%s)", org_id)
+
+
+def _relink_record_turn_texts(org_id: str, tenant: str, session_id: str,
+                              turn_max_index: object) -> list[str]:
+    """One record_only session's turn texts, read from the record — fail-soft.
+
+    #1843 Slice 1a(ii): a record-only session's turns live in Postgres, so the
+    graph walk cannot supply the texts the entity linker extracts refs from.
+    ONE pooled read per session (``_open_record``), tenant-scoped by
+    ``_record_read.session_turns``; a session whose read fails is logged and
+    returns ``[]`` so it cannot break the org's pass. The returned strings are
+    the STORED framed ``"[role] body"`` contents — the same text the graph path
+    feeds the linker from ``t.content`` — so ``extract_refs`` sees identical
+    input on both lanes.
+    """
+    try:
+        conn = _open_record()
+        try:
+            answer = _record_read.session_turns(
+                conn, org_id=org_id, graph_id=tenant,
+                session_id=session_id,
+                turn_max_index=(
+                    turn_max_index if isinstance(turn_max_index, int) else None))
+        finally:
+            conn.close()
+        if not answer.answered:
+            return []
+        return [turn.content for turn in answer.turns]
+    except Exception:
+        _logger.warning(
+            "record turn read for relink failed (session=%s, team=%s) — "
+            "skipping this session's Session link", session_id, org_id,
+            exc_info=True)
+        return []
 
 
 @app.post("/v1/index/github")

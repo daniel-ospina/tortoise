@@ -1,0 +1,143 @@
+"""#1843 Slice 1a(ii) — the index-completion relink pass for ``record_only`` sessions.
+
+The defect (pre-fix): ``hosted_api._relink_sessions_after_index`` found its work
+by walking ``(s:Session)-[:CONTAINS]->(t:Point {pointKind:'event'})``. On a
+``record_only`` deployment the capture writes NO graph turn node (the turns live
+in Postgres, ``record_read.session_turns``), so that walk returned nothing and
+the pass was a silent no-op for exactly the sessions it exists to re-link —
+``(Session)-[:aboutObject]->(Object)`` was never written after the index landed.
+
+Slice 1a(ii) fixes it in two halves:
+
+* the pass now ALSO enumerates every ``:Session`` (``id`` + ``turn_max_index``)
+  and, for a session with ZERO graph turn ``:Point``s, reads its turn texts from
+  the record (tenant-scoped ``_record_read.session_turns``, one pooled read per
+  session, fail-soft so one bad session cannot break the rest); and
+* it links such a session with ``turn_ids=None``, so
+  ``link_session_entities`` mints the Session edge only and does NOT attempt a
+  doomed per-``Point`` link (the turn Points do not exist in the graph) — the
+  doomed attempts are what inflated ``entity_links_attempted`` past the one real
+  Session link.
+
+The record arming is mocked (``record_holds_turns`` / ``_open_record`` /
+``session_turns``) because a real armed Postgres record is not available in the
+test lane; the graph, the SDK construction and the real
+``link_session_entities``/``link_entity`` writer all run unmocked, which is the
+half that matters for the behavioural assertion.
+
+⛔ The completion hook's off-the-loop execution is NOT pinned here. Off-loading
+``_relink_sessions_after_index``'s call site carries the tortoise#7500
+constraint (it constructs its own SDK, and a pooled-worker construction resolves
+a stale embedded store path), and ``tests/test_read_routes_loop_responsiveness.py::
+test_run_indexing_residual_is_named_head_on`` pins the pass as a declared inline
+residual. That off-load is a separate change, outside this slice's file scope.
+"""
+from __future__ import annotations
+
+import contextlib
+import uuid
+
+import pytest
+
+from tortoise import hosted_api as ha
+from tortoise import record_read as _record_read
+from tortoise import record_writer as _record_writer
+
+
+class _DummyConn:
+    """A pooled-connection stand-in: ``session_turns`` is mocked and never reads
+    it, but the helper still closes whatever ``_open_record`` returned."""
+
+    def close(self) -> None:
+        return None
+
+
+@pytest.fixture
+def record_only_relink(monkeypatch):
+    """A unique org whose relink seam is record-armed WITHOUT a real Postgres.
+
+    ``_org_default_graph`` returns a nameable default-graph tenant (the answer
+    that gates the record read); ``record_holds_turns`` answers True; the pooled
+    open and the turn read are mocked so no ``TORTOISE_RECORD_DSN`` is needed.
+    """
+    org = f"test-1843-relink-{uuid.uuid4().hex[:10]}"
+
+    monkeypatch.setattr(
+        ha, "_org_default_graph",
+        lambda org_id: (None, "g_18430000abcdef01"))
+    monkeypatch.setattr(
+        _record_writer, "record_holds_turns",
+        lambda *, journal_configured, durable=True, tenant=None,
+               consult_breaker=True: True)
+    monkeypatch.setattr(ha, "_open_record", lambda: _DummyConn())
+
+    def _fake_session_turns(conn, *, org_id, graph_id, session_id,
+                            turn_max_index=None):
+        turn = _record_read.Turn(
+            turn_id=f"{session_id}_t0", index=0,
+            content="[user] ship github.com/test/repo/issues/42 today")
+        return _record_read.TurnAnswer(
+            answered=True, turns=(turn,), turn_count=1, reason="turn rows",
+            kind=_record_read.TurnAnswer.COMPLETE)
+
+    monkeypatch.setattr(ha._record_read, "session_turns", _fake_session_turns)
+    return org
+
+
+def test_record_only_session_relinks_aboutobject_without_inflating(
+        record_only_relink):
+    """A record_only session (zero graph turn Points) links
+    ``(Session)-[:aboutObject]->(Object)`` after the index lands, with
+    ``entity_links_attempted == 1`` — the one real Session link, no doomed
+    per-Point attempt.
+
+    Mutation that reddens this: passing the (graph-absent) turn Point ids to
+    ``link_session_entities`` — i.e. reverting to ``turn_ids=<fake tids>`` —
+    makes the linker attempt a per-Point link whose MERGE finds no ``:Point``
+    endpoint, so ``entity_links_attempted`` reads 2 while ``entity_links_created``
+    stays 1. The ``attempted == 1`` assertion is the no-inflation pin.
+    """
+    org = record_only_relink
+    sdk = ha._make_sdk(namespace=org)
+    try:
+        proj = sdk._get_proj()
+        # A record_only session: the turns live in Postgres, so the graph holds
+        # NO turn Point node — only the Session itself.
+        proj.g.query(
+            "MERGE (s:Session {id: 's-rec-only'}) "
+            "SET s.turn_max_index = 1")
+        # The index lands → the WorkItem Object materializes.
+        sdk._create_object("test/repo#42", objectKind="pm:issue")
+
+        ha._relink_sessions_after_index(org)
+
+        edges = proj.g.query(
+            "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
+            "RETURN o.id").result_set
+        assert edges, (
+            "the record_only session must relink to the now-present Object — "
+            "the pre-fix pass walked only graph turn Points and never saw it")
+        # The generic `_create_object` mints a ULID id, so the URL ref resolves
+        # through the name-suffix arm (name `test/repo#42` ends with `repo#42`)
+        # rather than the deterministic `github-issue-…` id the indexer would
+        # have minted. The edge EXISTS and its target is an `:Object` — that is
+        # the behaviour under test; the exact id is not.
+
+        counters = proj.g.query(
+            "MATCH (s:Session {id: 's-rec-only'}) "
+            "RETURN s.entity_links_attempted, s.entity_links_created"
+        ).result_set
+        assert counters, "relink counters must be written for a resolved link"
+        assert counters[0][0] == 1, (
+            f"entity_links_attempted must be 1 (the Session link only), got "
+            f"{counters[0][0]} — a doomed per-Point attempt inflated it")
+        assert counters[0][1] == 1, (
+            f"entity_links_created must be 1, got {counters[0][1]}")
+    finally:
+        sdk.close()
+        # Best-effort teardown: drop this test's graph so a shared container
+        # does not accumulate leaked nodes.
+        with contextlib.suppress(Exception):
+            drop = ha._make_sdk(namespace=org)
+            drop._get_proj().g.query("MATCH (n) DETACH DELETE n")
+            drop.close()
