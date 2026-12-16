@@ -7,7 +7,7 @@ subjects.team: epistemic-team
 aboutSubjects: ci-runner-pool, ci-headroom-guards
 aboutObjects: tortoise, tools/install-ci-runner-x64.sh, scripts/ci_runner_gate.sh
 created: 2026-10-22
-updated: 2026-11-18
+updated: 2026-12-16
 ---
 
 # x86_64 CI runners — the fallback pool's second architecture
@@ -23,18 +23,18 @@ Every pool-eligible job in this repo asks for a **label**, never an architecture
 | `runs-on:` | count | who claims it |
 | --- | --- | --- |
 | `ubuntu-latest` | 83 | GitHub-hosted **and** (while the fallback is engaged) the self-hosted pool — was 76 until `release-artifact-canary` added its `canary` + `report` jobs (#12422, which did not re-derive this row: 78), then the `consent-key-drift` scheduled job (#12464), then `cypher-diff.yml`'s `differential` job (#13098), and now `closes-coherence.yml`'s `closes-coherence` and `redis-guard.yml`'s `redis-guard` have LEFT this row for the fleet's x64 pool (#13596, departures 3 and 4 below), `test-graph-reaper.yml`'s `reap` job ADDED one (#14559: the empty-test-graph reaper's schedule), `fly-secret-declaration-drift.yml`'s `report` job ADDED one more (#14585: the hourly read-only drift report, which did not re-derive this row either — it left the page at 79 against a measured 80 — and `sweep` is the resolve body INSIDE that job, not a job id; measured at this head: the file's only job key is `report`, `:187`), `publish-selfhost.yml`'s `build-and-publish` + `smoke` have LEFT it too (#14733, departure 5 below: the image they build and run is single-platform, so an `ubuntu-latest` landing on the ARM64 side published — or tried to run — an image of the wrong architecture), and `python-ci.yml`'s `ruff` job ADDED one (#15475, the lint leg that became a required shard: one `runs-on: ubuntu-latest` line, no label-quoting comment, so the `N / M` figure below moved by one with it). That workflow contributes TWO pre-strip lines against ONE job — its job's `runs-on:` plus the single whole-line comment below it that quotes the label — which is why the `N / M` figure below moves by two while this row moved by one. (`fly-secret-declaration-drift.yml` is that case; `publish-selfhost.yml`'s departure below contributes two pre-strip lines against TWO jobs — one `runs-on:` each, no label-quoting comment — so both figures fell by two with it), and `security.yml`'s `secrets`, `dependencies` and `dependency-audit` ADDED THREE (#15287, the machine-enforced security baseline: three checkout-only jobs, one `runs-on: ubuntu-latest` line each with no label-quoting comment, so the `N / M` figure below moved by three with this row rather than against it), and `ci-storage-retention.yml`'s `prune` job ADDED one (#15851, the storage-retention sweep: one `runs-on:` line, and this row was not re-derived in that change — the row and the census paragraph below were corrected together on 2026-12-11) |
-| `ubuntu-24.04` | 11 | **GitHub-hosted, plus — as a temporary mitigation since 2026-10-29 — the self-hosted pool.** Pinned to hosted on purpose (#6897/#7867); the pin deadlocks while hosted is unavailable, so the pool now claims it too (see the label contract). |
+| `ubuntu-24.04` | 11 | **GitHub-hosted only — pinned to hosted on purpose (#6897/#7867).** The 2026-10-29 temporary mitigation let the self-hosted pool claim it too, but as re-measured 2026-12-16 **0 of 19** self-hosted runners advertise `ubuntu-24.04` and `CI_RUNNER_OS_LABEL=off` holds: `test-slow` hits the measured 5.49× watchdog kills and `mirror-images` burns the fleet's shared Docker Hub egress quota (see the label contract). |
 
 Counts are JOBS (not files), re-measured 2026-12-07 at this head (`yaml.safe_load` each workflow,
 count each job's `runs-on`): **83 / 11** — re-derived the same way on 2026-12-11 after #15851 added one job to each class (`ci-storage-retention.yml`'s `prune` at `ubuntu-latest`, `mirror-images.yml`'s `prune` at `ubuntu-24.04`), which is why this figure now agrees with the `all **eleven**` sentence below — the label classes `--status`'s `label-coverage` block
 measures, though that block reports RUNNER counts per label, not job counts: measured on the live
-pool on 2026-10-29 it printed `ubuntu-24.04 = 7 of 7
-online runner(s)` (a bare version pin is measured against the x64 sub-pool, its own denominator,
-and only ONLINE runners are counted — an offline runner cannot be handed a job) and
-`ubuntu-latest = 0 of 12 online runner(s)` (a report — the gate is simply not routing that label
-here). ⛔ On THIS tree that block refuses instead — `exit 4` and NO row — because one job has no
-static label set at all (see *Verify it*); it counted 93 / 13 before it stripped whole-line
-comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so SEVEN jobs
+pool on 2026-12-16, 19 runners are registered — all 19 advertise `ubuntu-latest` (9 of 9 online)
+and **0** advertise `ubuntu-24.04`, so on a static tree the block would show
+`ubuntu-24.04 = 0 of 9 online runner(s)` on the online x64 sub-pool (only ONLINE runners are
+counted — an offline runner cannot be handed a job). ⛔ On THIS tree that block refuses instead —
+`exit 4` and NO row — because one job has no static label set at all (see *Verify it*); it counted
+93 / 13 before it stripped whole-line comments. Both rows count only jobs whose `runs-on` names
+a single `ubuntu-*` label, so SEVEN jobs
 here whose `runs-on:` names no `ubuntu-*` label are in neither — `python-ci.yml`'s `test` (`${{ fromJSON(matrix.runner) }}`, the refusal below),
 `ci.yml`'s `repo-harnesses` (the #10237 canary), the two #13596 housekeeping pins
 (`closes-coherence.yml`, `redis-guard.yml`), the two #14733 selfhost pins (`publish-selfhost.yml`), and the #13946 partial-close guard's `guard` (departure 6 below) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
@@ -62,8 +62,8 @@ and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`
   select this box. What the repo refuses **as a default** is not a spelling but a CLASS — any
   POOL-ONLY label: `self-hosted`, and equally the bare custom `self-hosted-x64` above, since no
   GitHub-hosted runner carries either. The `test-slow` pin's
-  header in `.github/workflows/python-ci.yml:2180` is "Do NOT change it back to `ubuntu-latest`, and
-  never to `self-hosted`", and the reason is recorded at `:2124-2154` — a `self-hosted` pin removes
+  header in `.github/workflows/python-ci.yml:2196` is "Do NOT change it back to `ubuntu-latest`, and
+  never to `self-hosted`", and the reason is recorded at `:2140-2170` — a `self-hosted` pin removes
   the GitHub-hosted half of the race, so during a hosted outage the required leg WAITS and "the
   aggregate stays pending — not answered yet" instead of being answered by the pool.
   **Six departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
@@ -89,8 +89,8 @@ fallback — which the decision never specified. The separate decision that pins
 is **not** reversed by this section — it is **suspended while it deadlocks**, and only for the
 legs it starves. The installer's default stays `off`, so it still does **not** claim any
 `ubuntu-<version>` label unless an operator passes `CI_RUNNER_OS_LABEL=on|auto` (`auto` claims it only
-on a 24.04 x86_64 host); the live pool is opted IN as the temporary mitigation described in the label
-contract above. The arm64 spellings GitHub also publishes (`ubuntu-24.04-arm`,
+on a 24.04 x86_64 host); the live pool re-measured 2026-12-16 has **0 of 19** runners carrying
+`ubuntu-24.04` (`CI_RUNNER_OS_LABEL=off` holds per #6897) — see the label contract above; the arm64 spellings GitHub also publishes (`ubuntu-24.04-arm`,
 `ubuntu-22.04-arm`, `ubuntu-26.04-arm`) are never emitted. `tools/runner_autoscale.py::
 _preserve_labels` DROPS the whole class on re-registration — reading NO flag, the way it always
 has — so an attachment survives a repair that re-applies it (`--repair-labels` keeps only the box's own
@@ -192,11 +192,11 @@ includes every one of them, and a `needs:` job that never runs is never dispatch
 reported, and **every tortoise PR stayed `BLOCKED`** for the whole day: no red, no green, nothing to
 merge on. The gate was found queued **8 hours** on a run whose every other job had completed.
 
-**The decision this forces, stated as a decision — and it is NOT closed.** Serving those legs from
+**The decision this forces, stated as a decision — re-measured 2026-12-16.** Serving those legs from
 this pool costs a **red on healthy code**; leaving them pinned costs a gate that is **never
 dispatched**: no red, no green, and **no merges at all**. On 2026-10-28 the second cost was the one
-being paid, so the live pool carries `ubuntu-24.04` as a temporary, explicitly-flagged mitigation —
-and the installer's default stays `off`, so a fresh box does not silently reverse #6897.
+being paid, so the pool carried `ubuntu-24.04` as a temporary, explicitly-flagged mitigation; the
+live state is now **0 of 19** self-hosted runners carrying it (`CI_RUNNER_OS_LABEL=off`, #6897 holds).
 
 ⛔ **The measurement the departure is built on is FAVOURABLE, and the freshest owner record is
 not.** On **#6897**, "The pool is ~2x slower" above is the 2026-10-28 reading. Re-measured like for
@@ -216,9 +216,9 @@ of exactly the class #6897 was filed to remove. That comment closes: *"`test-slo
 scheduled onto the pool"*, *"Recommendation: take `ubuntu-24.04` off the x64 pool again and keep the
 pin."*
 
-**Both records are the owner's — the measurement at `04:49:36Z` and the departure record on #9878 at
-`05:02:45Z`, which does not answer it — so this page states the open state instead of picking a
-side.** Three consequences a reader must not miss:
+**OVERRIDES:** `#5215`/`#9878` are overridden for `ubuntu-latest` and `CI_SHARD_ROUTING=pool-split`
+(#15851), while `#6897` **stands** for `ubuntu-24.04` — re-measured 2026-12-16, **0 of 19**
+self-hosted runners advertise it, so the pool runs `CI_RUNNER_OS_LABEL=off` on that label.
 
 - **The mitigation is TEMPORARY and reversible, and nothing in this change may entrench it.** The
   installer's default is `off`; `CI_RUNNER_OS_LABEL` is a per-box choice an operator sets, never a
@@ -236,7 +236,7 @@ side.** Three consequences a reader must not miss:
 If the owner takes the recorded recommendation instead, the pool revert is
 `CI_RUNNER_OS_LABEL=off` plus `--repair-labels` — still one command.
 
-⛔ **The mitigation is label-WIDE, and TEN of the eleven legs it now makes servable are pinned for
+⛔ **The mitigation is label-WIDE, and TEN of the eleven legs it would make servable are pinned for
 reasons that are NOT speed.** A label cannot be scoped to "the legs it starves": the moment the pool
 carries `ubuntu-24.04`, all **eleven** `runs-on: ubuntu-24.04` jobs become eligible for it. Nine of
 those pins exist to keep the job OFF the fleet, and none is about the watchdog — `test-slow` is the
@@ -308,10 +308,10 @@ only leg whose pin is about speed, and the mitigation buys it nothing (above):
   ORIGIN check, and nothing self-heals — the box stays red until repaired. The trap exists because the job is
   POOL-ELIGIBLE: a leftover sources file changes apt resolution for every later job on the box.
 
-These are **accepted costs of the temporary mitigation, stated as costs**, and all ten revert with
-it. If the mitigation becomes permanent, the scoping fix is to put the starved required legs on a
-label the pool answers and leave `mirror-images` / `workflow-lint` / the four observers /
-`finding-provenance` / `test-record-postgres` on one only hosted answers.
+These are **accepted costs of the temporary mitigation while engaged, stated as costs**, and all ten
+revert with it — re-measured 2026-12-16 the live pool carries `ubuntu-24.04` on **0 of 19** runners. If
+the mitigation becomes permanent, the scoping fix is to put the starved required legs on a label the pool
+answers and leave `mirror-images` / `workflow-lint` / the four observers / `finding-provenance` / `test-record-postgres` on one only hosted answers.
 
 **The escape hatch, and the proof it works.** `ubuntu-24.04` is an **OS fact**, not a fallback label:
 `CI_RUNNER_OS_LABEL=on` (or `=auto`, which derives it from `/etc/os-release`) rides it on every label
@@ -464,7 +464,7 @@ installing the unit, confirm **one** `Runner.Listener` per directory and kill th
 | | |
 | --- | --- |
 | Runner names | `pi-runner-x64-1`, `pi-runner-x64-2` |
-| Labels | `self-hosted`, `Linux`, `X64` (host-derived) + `self-hosted-x64` (custom, this arch's own) + `ubuntu-latest` while the fallback is engaged + `ubuntu-24.04` **only** when an operator opts in with `CI_RUNNER_OS_LABEL=on\|auto` (default `off`; the live pool is opted in as the temporary mitigation described in the label contract above) |
+| Labels | `self-hosted`, `Linux`, `X64` (host-derived) + `self-hosted-x64` (custom, this arch's own) + `ubuntu-latest` while the fallback is engaged + `ubuntu-24.04` **only** when an operator opts in with `CI_RUNNER_OS_LABEL=on\|auto` (default `off`; measured 2026-12-16 **0 of 19** live runners carry it, so the pool is NOT opted in) |
 | Directories | `/opt/gh-runner-x64` (instance 1), `/opt/gh-runner-x64-2` (instance 2) |
 | Service units | `actions.runner.daniel-ospina-tortoise.pi-runner-x64-<N>.service` (system mode, **enabled**) |
 | Version | pinned to the pool's `2.337.0`, tarball sha256 pinned in the installer |
@@ -981,8 +981,8 @@ pool as not asked. The `removed=` line now prints the resolution (`resolved clai
   that switch, and the honest consequence is that an UNSET flag IS `off` — which is what a hand-run
   command has, since the only WRITER is the SCHEDULE (`tools/install-runner-autoscale-schedule.sh`,
   which renders the value into the timer; a manual invocation inherits no such environment). So the
-  next manual heal on the live pool — measured 2026-10-29, 7 of 7 x64 runners carrying
-  `ubuntu-24.04` — performs that revert unless the operator exports `CI_RUNNER_OS_LABEL=on` first. It is a PRINTED removal (`version-pinned, not kept=[…]`,
+  next manual heal on the live pool — re-measured 2026-12-16: **0 of 19** runners carry
+  `ubuntu-24.04` (9 online / 10 offline; previously 7 of 7 on 2026-10-29) — performs that revert unless the operator exports `CI_RUNNER_OS_LABEL=on` first. It is a PRINTED removal (`version-pinned, not kept=[…]`,
   `removed=[…]`, both before the PUT), never a silent one; and a repair that ignored the flag would
   make the recorded revert path unreachable instead.
 - **What the UNION does with it.** `resolve_labels` appends `$OS_LABELS` on EVERY arm, after its
@@ -1105,7 +1105,7 @@ Why it was taken: `ubuntu-latest` is answered by **0 of the pool's 12 runners** 
 and job queue waits in run `41320964047` were 15.3, 17.8, 19.0, 25.5, 33.7, 34.5, 37.6 and 39.0
 **minutes** while 10 of 12 pool runners sat idle. The required legs cannot absorb that fix: a
 `self-hosted` pin on them removes the GitHub-hosted half of the race, which the refusal recorded at
-`python-ci.yml:2180` and above forbids.
+`python-ci.yml:2196` and above forbids.
 
 The residual recorded there is a WAIT, which is only one of its two modes — both measured on this
 job itself:

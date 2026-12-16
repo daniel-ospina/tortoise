@@ -477,7 +477,7 @@ class _FakeGraph:
     # predicate" (an earlier draft did) matches no row and makes the rerank
     # structurally inert on the ``source`` surface, which is a caller-facing MCP
     # entity_type; the exclusion is asserted in
-    # test_the_SOURCE_branch_of_step_7_carries_no_documentKind_predicate.
+    # test_search_and_rerank_keep_same_url_sources_and_documents_separate.
     ("source", "Source", "url", ["MATCH (n:Source)", "n.url IN $ids",
                                  "NOT documentKind IS NOT NULL"]),
     ("operator", "Point", "id", ["MATCH (n:Point {is_operator: true})"]),
@@ -499,22 +499,20 @@ def test_pool_text_read_predicates(entity_type, label, id_field, fragments):
     assert len(g.calls) == 1
 
 
-def test_the_SOURCE_branch_of_step_7_carries_no_documentKind_predicate():
-    """``source`` and ``document`` are opposite partitions; step 7's source branch
-    reads ``:Source`` with no ``documentKind`` clause at all.
-
-    The "restated predicates" test asserts a string is present in step 7's SOURCE
-    TEXT, which the DOCUMENT branch satisfies — so it could not tell the two apart.
-    This one reads the source branch itself.
-    """
-    step7 = inspect.getsource(sdk_mod.TortoiseSDK._tortoise_fts_query)
-    branch = step7.split('elif entity_type == "source":', 1)[1]
-    branch = branch.split("elif entity_type ==", 1)[0]
-    assert "MATCH (n:Source) WHERE n.url IN $ids RETURN n.url" in branch, branch
-    assert "documentKind" not in branch, (
-        "step 7's source branch gained a documentKind predicate — document and "
-        "source are opposite partitions (#5026), so a shared predicate makes one "
-        "of them match nothing")
+def test_search_and_rerank_keep_same_url_sources_and_documents_separate(sdk, monkeypatch):
+    graph = sdk._get_proj().g
+    graph._query(
+        "CREATE (:Source {id:'guide', url:'shared', title:'guide', sourceKind:'conversation', "
+        "_searchText:'quokka'}), (:Source {id:'paper', url:'shared', title:'paper', "
+        "documentKind:'research', _searchText:'quokka'})")
+    scorer = _Positional()
+    _inject(scorer, monkeypatch)
+    monkeypatch.setenv(rerank.FUSED_RERANK_ENV, "1")
+    for family, title in (("source", "guide"), ("document", "paper")):
+        scorer.texts.clear()
+        hits = sdk._tortoise_fts_query("quokka", entity_type=family, _lexical_only=True)
+        assert ([(hit["id"], hit["content"]) for hit in hits], scorer.texts) == (
+            [("shared", title)], [title])
 
 
 def test_the_two_restated_predicates_are_pinned_against_step_7():
@@ -2448,7 +2446,10 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
     import ast as _ast
     import pathlib as _pl
 
+    from tests import _hosted_search_read as _hosted_reads
+
     root = _pl.Path(__file__).resolve().parent.parent
+    hosted_api_path = (root / "tortoise" / "hosted_api.py").resolve()
 
     #: Sites that INTENTIONALLY run the lever. Everything else must opt out.
     runs_the_lever = {
@@ -2480,6 +2481,11 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
     def _sites(path: _pl.Path) -> list[tuple[str, bool]]:
         """(enclosing function, opted-out?) for every mention of the read."""
         tree = _ast.parse(path.read_text())
+        hosted_route_read = None
+        if path.resolve() == hosted_api_path:
+            # Count the `/v1/search` route's reads (including nested local
+            # helpers) before granting it; missing/extra reads refuse here.
+            hosted_route_read = _hosted_reads.single_search_route_read(tree)
         # ⛔ THE DEEPEST enclosing function, not the first one the walk reaches.
         # ``window_quality_m2.query`` is NESTED inside ``run``, and the walk
         # reaches the outer def first — so every nested site reported its OUTER
@@ -2538,6 +2544,13 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
                     owner = parent.name
                     break
                 parent = parents.get(id(parent))
+            if hosted_route_read is not None:
+                # Only the route's counted single read is the user-search
+                # grant; a bare function name on another endpoint is not.
+                if call is hosted_route_read:
+                    owner = "search"
+                elif owner == "search":
+                    owner = "search (outside the /v1/search route)"
             out.append((owner, opted_out))
         return out
 

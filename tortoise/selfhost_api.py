@@ -330,8 +330,22 @@ async def list_points(
     conditions = ["n.is_operator = false"]
     params: dict = {"limit": limit}
     if kind:
-        conditions.append("n.pointKind = $kind")
-        params["kind"] = kind
+        _expanded = sdk._read_filter_kinds(kind)
+        _kcids = sdk._resolve_filter_kind_concept_ids(proj, kind, entity_type="point")
+        if len(_expanded) == 1:
+            if _kcids:
+                conditions.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
+                params["kcids"] = _kcids
+            else:
+                conditions.append("n.pointKind = $kind")
+            params["kind"] = _expanded[0]
+        else:
+            if _kcids:
+                conditions.append("(n.pointKind IN $kinds OR n.kindConceptId IN $kcids)")
+                params["kcids"] = _kcids
+            else:
+                conditions.append("n.pointKind IN $kinds")
+            params["kinds"] = _expanded
     tag_clause = ""
     if tag:
         _cids = sdk._resolve_filter_concept_ids(proj, tag)

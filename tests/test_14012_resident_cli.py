@@ -45,11 +45,12 @@ class _Graph:
 
     def _answer(self, statement: str, params=None):
         params = params or {}
-        if "MATCH (n:Meta {key:$key}) RETURN n.label, n.key_prop, n.keys" in statement:
+        if "MATCH (n:Meta {key:$key}) WITH n LIMIT 2" in statement:
             entry = self.meta.get(params["key"])
-            if entry is None:
-                return _Result([])
-            return _Result([[entry["label"], entry["key_prop"], entry["keys"]]])
+            pins = [] if entry is None else [[entry.get("label"), entry.get("key_prop"),
+                                               entry.get("keys")]]
+            return _Result([[pins]])
+
         if "MERGE (n:Meta {key:$key}) SET n += $props" in statement:
             self.meta.setdefault(params["key"], {}).update(params["props"])
             return _Result([])
@@ -72,7 +73,7 @@ class _Graph:
                     continue
                 nbrs = self.nodes[key]
                 rows.append([key, list(range(len(nbrs))), list(nbrs)])
-            return _Result(rows)
+            return _Result([[rows]])
         return _Result([])
 
     def ro_query(self, statement, params=None, timeout=None):

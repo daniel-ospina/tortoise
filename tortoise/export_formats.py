@@ -290,9 +290,22 @@ def _is_safe_http_uri(val: Any) -> bool:
     )
 
 
+def _is_type_pin(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
+    """Private SKOS assignments can outlive the owner in the cache.
+
+    A pin can identify a session even when no owner remains to filter.
+    Only a full native dump needs this state for restoring future edits.
+    """
+    key = props.get("key")
+    return "Meta" in labels and isinstance(key, str) and key.startswith((
+        "skos:Point:", "skos:Source:", "skos:Subject:",
+        "skos:Object:", "skos:Event:", "skos:Document:",
+    ))
+
+
 def _is_bookkeeping_node(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
     label_set = set(labels)
-    if label_set & INTERNAL_BOOKKEEPING_LABELS:
+    if label_set & INTERNAL_BOOKKEEPING_LABELS or _is_type_pin(label_set, props):
         return True
     if "Meta" in label_set and props.get("key") in _SKIP_META_KEYS:  # noqa: SIM103
         return True
@@ -336,6 +349,11 @@ def _is_episodic_node(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
         ek = props.get("eventKind") or props.get("event_kind")
         if ek in _EPISODIC_EVENT_KINDS:
             return True
+        # Both hosted feeds can carry the only remaining turn discriminator
+        # in a creation or revision payload after the owner leaves the cache.
+        payload = props.get("payload")
+        if str(props.get("type")).startswith("Point") and isinstance(payload, Mapping):
+            return _is_episodic_node(("Point",), payload)
     if "Point" in label_set:
         # ⛔ `kind` is the EXPORT-SHAPED spelling of `pointKind`: the hosted
         # snapshot builder renames it (`tortoise/hosted_api.py`,
@@ -453,6 +471,7 @@ def _normalize_props_for_node(props: Mapping[str, Any]) -> dict[str, Any]:
         ("scheme_id", "schemeId"),
         ("pref_label", "prefLabel"),
         ("alt_labels", "altLabels"),
+        ("scope_note", "scopeNote"),
         ("pack_id", "packId"),
         ("governance_mode", "governanceMode"),
     )
@@ -660,8 +679,11 @@ _EDGE_PREDICATES: dict[str, tuple[str, ...]] = {
     "serves": ("tortoise:serves",),
     "access": ("tortoise:access",),
     "BROADER": ("skos:broader",),
+    "CONCEPT_BROADER": ("skos:broader",),
     "RELATED": ("skos:related",),
+    "CONCEPT_RELATED": ("skos:related",),
     "EXACT_MATCH": ("skos:exactMatch",),
+    "CONCEPT_EXACT_MATCH": ("skos:exactMatch",),
     "HAS_KIND": ("tortoise:hasKind",),
     "HAS_GENRE": ("tortoise:hasGenre",),
     "TAGGED": ("tortoise:tagged", "dcterms:subject"),
@@ -807,9 +829,12 @@ def _jsonld_context() -> dict[str, Any]:
         "mitigationStrength": "tortoise:mitigationStrength",
         "mitigatedBy": {"@id": "tortoise:mitigatedBy", "@type": "@id"},
         "inScheme": {"@id": "skos:inScheme", "@type": "@id"},
+        "hasTopConcept": {"@id": "skos:hasTopConcept", "@type": "@id"},
+        "topConceptOf": {"@id": "skos:topConceptOf", "@type": "@id"},
         "prefLabel": "skos:prefLabel",
         "altLabel": "skos:altLabel",
         "definition": "skos:definition",
+        "scopeNote": "skos:scopeNote",
         "notation": "skos:notation",
         "broader": {"@id": "skos:broader", "@type": "@id"},
         "exactMatch": {"@id": "skos:exactMatch", "@type": "@id"},
@@ -929,6 +954,7 @@ _PROP_CURIE_MAP: dict[str, tuple[str, ...]] = {
     "prefLabel": ("skos:prefLabel", "rdfs:label"),
     "altLabels": ("skos:altLabel",),
     "definition": ("skos:definition",),
+    "scopeNote": ("skos:scopeNote",),
     "slug": ("skos:notation", "tortoise:slug"),
     "role": ("tortoise:schemeRole",),
     "governanceMode": ("tortoise:governanceMode",),
@@ -969,6 +995,11 @@ def _build_pack_resources(pack_config: Mapping[str, Any] | None) -> list[dict[st
                 parsed = None
             if isinstance(parsed, Mapping):
                 ont = parsed.get("ontology") if isinstance(parsed.get("ontology"), Mapping) else {}
+                if "concepts" in ont:
+                    from tortoise.pack_registry import normalize_concepts_ontology
+
+                    ont = normalize_concepts_ontology(dict(ont), ns)
+                kind_defs = ont.get("kindDefs") if isinstance(ont.get("kindDefs"), Mapping) else {}
                 kind_buckets = (
                     ("objectKinds", "tortoise:Object"),
                     ("pointKinds", "tortoise:Point"),
@@ -985,13 +1016,19 @@ def _build_pack_resources(pack_config: Mapping[str, Any] | None) -> list[dict[st
                         if isinstance(item, str) and item:
                             k_name = item if ":" in item else f"{ns}:{item}"
                             k_iri = f"{TORTOISE_NS}kind/{quote(k_name, safe='A-Za-z0-9._~-')}"
+                            lits_str: list[tuple[str, Any, str | None]] = [
+                                ("rdfs:label", k_name, None),
+                                ("dcterms:identifier", k_name, None),
+                            ]
+                            kd_entry = kind_defs.get(item) or kind_defs.get(k_name)
+                            if isinstance(kd_entry, Mapping):
+                                kd_desc = kd_entry.get("description")
+                                if isinstance(kd_desc, str) and kd_desc:
+                                    lits_str.append(("dcterms:description", kd_desc, None))
                             resources.append({
                                 "iri": k_iri,
                                 "types": ["rdfs:Class", "owl:Class"],
-                                "literals": [
-                                    ("rdfs:label", k_name, None),
-                                    ("dcterms:identifier", k_name, None),
-                                ],
+                                "literals": lits_str,
                                 "links": [
                                     ("rdfs:subClassOf", parent_curie),
                                     ("rdfs:isDefinedBy", pack_res["iri"]),
@@ -1052,6 +1089,42 @@ def _build_rdf_model(normalized: Mapping[str, Any]) -> dict[str, Any]:
         "links": [],
     })
 
+    # Identify SKOS root concepts (no intra-scheme BROADER parent) so both
+    # ConceptScheme (skos:hasTopConcept) and root Concept (skos:topConceptOf)
+    # carry explicit top-concept links usable without RDFS reasoners.
+    concept_scheme_by_iri: dict[str, str] = {}
+    for node in normalized["nodes"]:
+        if node["primary_label"] == "Concept":
+            sid = node["props"].get("schemeId")
+            if isinstance(sid, str) and sid:
+                concept_scheme_by_iri[node["iri"]] = sid
+
+    concepts_with_broader: set[str] = set()
+    for edge in normalized["edges"]:
+        if edge["type"] in ("BROADER", "CONCEPT_BROADER"):
+            s_iri = edge["src_iri"]
+            d_iri = edge["dst_iri"]
+            s_scheme = concept_scheme_by_iri.get(s_iri)
+            d_scheme = concept_scheme_by_iri.get(d_iri)
+            if s_scheme is None or d_scheme is None or s_scheme == d_scheme:
+                concepts_with_broader.add(s_iri)
+
+    scheme_top_concepts: dict[str, list[str]] = {}
+    top_concept_iris: set[str] = set()
+    for node in normalized["nodes"]:
+        if node["primary_label"] == "Concept":
+            sid = node["props"].get("schemeId")
+            status = str(node["props"].get("status") or "live").lower()
+            if (
+                isinstance(sid, str)
+                and sid
+                and status == "live"
+                and node["iri"] not in concepts_with_broader
+            ):
+                sch_iri = _scheme_iri(sid)
+                scheme_top_concepts.setdefault(sch_iri, []).append(node["iri"])
+                top_concept_iris.add(node["iri"])
+
     # SKOS ConceptScheme records from snapshot["skos_schemes"] (deduped against node list)
     existing_node_iris = {n["iri"] for n in normalized["nodes"]}
     for sch in normalized.get("skos_schemes") or ():
@@ -1067,11 +1140,14 @@ def _build_rdf_model(normalized: Mapping[str, Any]) -> dict[str, Any]:
                 for curie in _PROP_CURIE_MAP.get(prop_k, (f"tortoise:{prop_k}",)):
                     v, dt = _typed_literal_spec(prop_k, sch[prop_k])
                     lits.append((curie, v, dt))
+        sch_links: list[tuple[str, str]] = [("dcterms:isPartOf", dataset_iri)]
+        for top_c_iri in sorted(set(scheme_top_concepts.get(sch_iri, ()))):
+            sch_links.append(("skos:hasTopConcept", top_c_iri))
         resources.append({
             "iri": sch_iri,
             "types": ["skos:ConceptScheme", "tortoise:ConceptScheme"],
             "literals": lits,
-            "links": [("dcterms:isPartOf", dataset_iri)],
+            "links": sch_links,
         })
 
     # All entity nodes
@@ -1099,9 +1175,63 @@ def _build_rdf_model(normalized: Mapping[str, Any]) -> dict[str, Any]:
             else:
                 lits.append(("dcterms:source", str(props["url"]), None))
 
-        # SKOS Concept -> ConceptScheme membership hook (#15784 ready)
+        # SKOS ConceptScheme -> top concepts hook
+        if primary == "ConceptScheme":
+            for top_c_iri in sorted(set(scheme_top_concepts.get(iri, ()))):
+                links.append(("skos:hasTopConcept", top_c_iri))
+
+        # SKOS Concept -> ConceptScheme membership + root topConceptOf hook
         if primary == "Concept" and isinstance(props.get("schemeId"), str) and props["schemeId"]:
-            links.append(("skos:inScheme", _scheme_iri(props["schemeId"])))
+            sch_iri = _scheme_iri(props["schemeId"])
+            links.append(("skos:inScheme", sch_iri))
+            if iri in top_concept_iris:
+                links.append(("skos:topConceptOf", sch_iri))
+
+        # W3C SKOS lexical & documentation properties (strict @en, <=1 prefLabel,
+        # S13/S14 disjoint prefLabel vs altLabel)
+        skos_handled_props: frozenset[str] = frozenset()
+        if primary == "Concept":
+            skos_handled_props = frozenset({"prefLabel", "altLabels", "definition", "scopeNote"})
+            raw_pref = props.get("prefLabel")
+            pref_candidates = (
+                raw_pref if isinstance(raw_pref, list | tuple) else [raw_pref]
+            )
+            pref_str = ""
+            for cand in pref_candidates:
+                if isinstance(cand, str) and cand.strip():
+                    pref_str = cand.strip()
+                    break
+            pref_norm = " ".join(pref_str.lower().split()) if pref_str else ""
+            if pref_str:
+                lits.append(("skos:prefLabel", pref_str, "@en"))
+                lits.append(("rdfs:label", pref_str, None))
+
+            raw_alts = props.get("altLabels")
+            alt_candidates = (
+                raw_alts if isinstance(raw_alts, list | tuple) else [raw_alts]
+            )
+            seen_alt_norms: set[str] = set()
+            for alt_cand in alt_candidates:
+                if not isinstance(alt_cand, str) or not alt_cand.strip():
+                    continue
+                alt_str = alt_cand.strip()
+                alt_norm = " ".join(alt_str.lower().split())
+                if alt_norm == pref_norm or alt_norm in seen_alt_norms:
+                    continue
+                seen_alt_norms.add(alt_norm)
+                lits.append(("skos:altLabel", alt_str, "@en"))
+
+            defn = props.get("definition")
+            if isinstance(defn, str) and defn.strip():
+                lits.append(("skos:definition", defn.strip(), "@en"))
+
+            scope_note = props.get("scopeNote")
+            if isinstance(scope_note, str) and scope_note.strip():
+                lits.append(("skos:scopeNote", scope_note.strip(), "@en"))
+            elif isinstance(scope_note, list | tuple):
+                for sn in scope_note:
+                    if isinstance(sn, str) and sn.strip():
+                        lits.append(("skos:scopeNote", sn.strip(), "@en"))
 
         # SKOS kindConceptId / genreConceptId hooks (#15783 / #15784 ready)
         kind_cid = props.get("kindConceptId")
@@ -1117,6 +1247,8 @@ def _build_rdf_model(normalized: Mapping[str, Any]) -> dict[str, Any]:
 
         # Deterministic property mapping
         for prop_k in sorted(props.keys()):
+            if prop_k in skos_handled_props:
+                continue
             val = props[prop_k]
             if val is None:
                 continue
@@ -1325,8 +1457,10 @@ def _jsonld_from_normalized(normalized: Mapping[str, Any]) -> str:
         # is a real `Source` property. Append, never reassign.
         value_map: dict[str, list[Any]] = {}
         for pred, val, dt in res["literals"]:
-            if dt in ("xsd:dateTime", "xsd:date"):
-                lit_val: Any = {"@value": val, "@type": dt}
+            if isinstance(dt, str) and dt.startswith("@") and len(dt) > 1:
+                lit_val: Any = {"@value": str(val), "@language": dt[1:]}
+            elif dt in ("xsd:dateTime", "xsd:date"):
+                lit_val = {"@value": val, "@type": dt}
             elif dt == "xsd:double":
                 # ⛔ A malformed value must not abort the WHOLE export (review P2):
                 # the property tail is free-form, so an uncoercible number is kept
@@ -1415,6 +1549,8 @@ def _turtle_term(term: str) -> str:
         return f"<{_expand_curie_or_iri(term)}>"
     return f"<{TORTOISE_NS}{quote(term, safe='A-Za-z0-9._~-')}>"
 def _turtle_literal(val: Any, dt: str | None) -> str:
+    if isinstance(dt, str) and dt.startswith("@") and len(dt) > 1:
+        return f"{_turtle_escape_str(str(val))}{dt}"
     if dt == "xsd:boolean":
         return "true" if val else "false"
     if dt == "xsd:integer":

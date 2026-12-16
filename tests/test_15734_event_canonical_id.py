@@ -234,10 +234,8 @@ def test_a_legacy_eventid_only_record_still_projects_to_the_record():
         ev_inserts = [s for s in stmts if "INSERT INTO public.event" in s.sql]
         assert len(ev_inserts) == 1, stmts
         stmt = ev_inserts[0]
-        # Extract column list from `INSERT INTO public.event (c1, c2, ...) VALUES (...)`
-        cols_part = stmt.sql.split("(", 1)[1].split(")", 1)[0]
-        cols = [c.strip() for c in cols_part.split(",")]
-        bound = dict(zip(cols, stmt.params, strict=True))
+        # SQL literals such as the inference flag have no bound parameter.
+        bound = dict(zip(stmt.param_columns, stmt.params, strict=True))
         assert bound["node_key"] == expected_id, bound
         assert bound["id"] == expected_id, bound
         assert bound["event_id"] == expected_id, bound
@@ -305,28 +303,22 @@ def test_the_event_alias_never_disagrees_with_the_canonical_key():
     `id == eventId == A`. A record that preserved `B` would be the single place
     the two rebuild routes disagree.
     """
-    import inspect
-
-    from tortoise.projection import entities
     from tortoise.record_projection import _declared_mutations
 
-    # The graph half of the claim, read from the fold itself rather than
-    # restated here: the alias is bound to the merge key on every arm.
-    source = inspect.getsource(entities._EntityHandlers._upsert_event)
-    assert '"eventId": eid' in source, (
-        "the fold no longer binds `eventId` to the canonical `eid`, so this "
-        "record-side mirror is no longer proven against it")
+    payload = {"type": "EventRecorded", "ts": "2026-12-10T00:00:00Z",
+               "id": "canon-wins", "eventId": "stale-alias", "eventKind": "decision"}
+    proj = _embedded("alias.db")
+    proj.apply(dict(payload))
+    assert proj.g.ro_query(
+        "MATCH (e:Event) WHERE e.id IN $ids OR e.eventId IN $ids RETURN e.id, e.eventId",
+        params={"ids": ["canon-wins", "stale-alias"]},
+    ).result_set == [["canon-wins", "canon-wins"]]
 
-    stmts = _declared_mutations(
-        {"type": "EventRecorded", "ts": "2026-12-10T00:00:00Z",
-         "id": "canon-wins", "eventId": "stale-alias",
-         "eventKind": "decision"},
-        org_id="org-1", graph_id="g-1")
+    stmts = _declared_mutations(payload, org_id="org-1", graph_id="g-1")
     stmt = next(s for s in stmts if "INSERT INTO public.event" in s.sql)
-    cols_part = stmt.sql.split("(", 1)[1].split(")", 1)[0]
-    cols = [c.strip() for c in cols_part.split(",")]
-    bound = dict(zip(cols, stmt.params, strict=True))
+    bound = dict(zip(stmt.param_columns, stmt.params, strict=True))
     assert bound["node_key"] == "canon-wins", bound
+    assert bound["id"] == "canon-wins", bound
     assert bound["event_id"] == "canon-wins", (
         f"the record kept the disagreeing alias, so its row is NOT what a "
         f"journal replay writes: {bound}")

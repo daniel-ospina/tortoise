@@ -96,6 +96,12 @@ class _RecordingGraph:
         self.queries: list[str] = []
 
     def query(self, cypher, params=None, timeout=None):
+        return self._query(cypher, params=params, timeout=timeout)
+
+    def ro_query(self, cypher, params=None, timeout=None):
+        return self._query(cypher, params=params, timeout=timeout, read_only=True)
+
+    def _query(self, cypher, params=None, timeout=None, read_only=False):
         self.queries.append(cypher)
         if "COUNT(" in cypher.upper():
             return _Result([[0]])
@@ -1223,12 +1229,12 @@ class _NonEmptyRecordingGraph(_RecordingGraph):
     overridden, so the pre-wipe reads that legitimately expect 0 keep seeing 0
     and the test isolates the emptiness check."""
 
-    def query(self, cypher, params=None, timeout=None):
+    def _query(self, cypher, params=None, timeout=None, read_only=False):
         if " ".join((cypher or "").split()).upper() == \
                 "MATCH (N) RETURN COUNT(N)":
             self.queries.append(cypher)
             return _Result([[1]])
-        return super().query(cypher, params=params, timeout=timeout)
+        return super()._query(cypher, params=params, timeout=timeout, read_only=read_only)
 
 
 class _UnmeasurableRecordingGraph(_RecordingGraph):
@@ -1246,12 +1252,12 @@ class _UnmeasurableRecordingGraph(_RecordingGraph):
     `recover_from_log` reports this shape to the operator as `db_points: None`
     (UNMEASURABLE), never a fabricated 0."""
 
-    def query(self, cypher, params=None, timeout=None):
+    def _query(self, cypher, params=None, timeout=None, read_only=False):
         if " ".join((cypher or "").split()).upper() == \
                 "MATCH (N) RETURN COUNT(N)":
             self.queries.append(cypher)
             return _Result([])
-        return super().query(cypher, params=params, timeout=timeout)
+        return super()._query(cypher, params=params, timeout=timeout, read_only=read_only)
 
 
 def test_require_empty_refuses_an_unmeasurable_count(tmp_path):

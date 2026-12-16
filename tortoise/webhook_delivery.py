@@ -1153,7 +1153,11 @@ def due_subscription_count(graph, now: datetime | None = None,
     is 0.5/2.1 on an empty graph, 0.5–1.4/1.4–4.3 with 2000 unrelated
     ``:Filler`` nodes, 0.5–0.7/3.9–5.7 with 25 subscriptions (the per-graph cap,
     index present). The HEAD read (``event_head_seq``) is 0.6–1.9/3.7–9.8, and
-    the FULL gate (both clauses, both reads) is 1.4–3.5/10.5–17.4. Two things
+    the FULL gate (both clauses, both reads — the pre-#16399 shape) is
+    1.4–3.5/10.5–17.4. The #16399 early return adds one time-only COUNT read
+    (the COUNT cost above) ahead of the head: a graph with nothing temporally
+    due pays that ONE read and NO head read, while a graph with something due
+    pays the time-only COUNT, the head read and the two-clause COUNT. Two things
     that measurement is here to record: the cost is FLAT in graph SIZE (a label
     scan reads the label's node set, not the graph — which is also why the
     ``MAX_SUBSCRIPTIONS`` cap bounds it; the head is a property of ONE node) and
@@ -1180,20 +1184,54 @@ def due_subscription_count(graph, now: datetime | None = None,
     without it the gate is TRUE for the whole life of every healthy subscription
     (``_mark_delivered`` resets ``next_attempt_at`` to NULL), so every pass paid
     a full ``_make_sdk(graph_name=…)`` + ``_get_proj()`` (journal bind, embedder
-    warm-up) for a dispatcher that then delivered nothing. ``head`` is read once
-    per graph (``event_head_seq``) and may be passed in by a caller that already
-    read it (``dispatch_pending`` does, so the two see ONE head).
+    warm-up) for a dispatcher that then delivered nothing. ``head`` is read
+    once per graph (``event_head_seq``) unless the caller passes it in — and no
+    production caller does today (`_due_subscriptions` / `dispatch_pending`
+    read their own head for the dispatcher, not through this gate).
+
+    The head read is SKIPPED when nothing is temporally due (#16399). The gate
+    asks the due-by-TIME count FIRST and returns 0 without reading ``$head``
+    when that count is 0 — 0 temporally-due subscriptions means 0 due
+    deliveries for ANY head. That matters on the record-reading rungs:
+    ``event_head_seq`` falls back to ``_record_head_seq`` when the
+    ``:GraphEventMeta`` counter is absent or untrustworthy, and
+    ``_record_head_seq`` RAISES on a graph whose tenant cannot be named (the
+    sweep passes ``tenant=None`` for an org whose default graph id is
+    unnameable). Before this skip, that raised every interval for every such
+    tenant even when it had NO subscriptions at all — a read that never needed
+    to happen. When something IS temporally due the head is still read, so the
+    fail-closed contract is unchanged: a graph that owes a delivery still
+    raises when its head cannot be answered rather than starving its
+    subscribers.
 
     Never raises for a *state* problem — an unheld label reads as 0. A transport
     failure DOES propagate, and the caller treats that graph as "unknown, skip
     this pass" rather than "not due" (a failed read must not be read as "no").
     """
+    now_iso = _iso(now or _now())
     if head is None:
+        # The ORDER is the fix (#16399): the due-by-TIME count runs FIRST,
+        # before the head. 0 temporally-due subscriptions means 0
+        # due deliveries for ANY head, so the head read — which RAISES on a
+        # counterless `record_only` graph with no resolvable tenant — is
+        # skipped when there is nothing to deliver. The fail-closed contract
+        # holds: a graph that IS temporally due still reads the head and still
+        # raises when that head cannot be answered.
+        due_by_time_rows = graph.query(
+            f"MATCH (s:ContextSubscription) WHERE {_DUE_PREDICATE} "
+            "RETURN count(s)",
+            params={"now": now_iso},
+        ).result_set
+        due_by_time = (int(due_by_time_rows[0][0])
+                       if due_by_time_rows and due_by_time_rows[0][0] is not None
+                       else 0)
+        if due_by_time == 0:
+            return 0
         head = event_head_seq(graph, tenant=tenant)
     rows = graph.query(
         f"MATCH (s:ContextSubscription) WHERE {_DUE_PREDICATE} "
         f"AND {_BEHIND_PREDICATE} RETURN count(s)",
-        params={"now": _iso(now or _now()), "head": int(head)},
+        params={"now": now_iso, "head": int(head)},
     ).result_set
     return int(rows[0][0]) if rows and rows[0][0] is not None else 0
 

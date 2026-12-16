@@ -1103,12 +1103,35 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
     """Real mounted MCP refusal for both query methods and both holds: a held
     queue and a held backing call produce distinct warning numbers while the
     serialized refusal, analytics selection and single counter are unchanged."""
+    import asyncio
+
     from tortoise import embed_seam as es
     from tortoise import monitoring
 
     tc, org, key, ha, ms = authenticated_mcp
     identity_sentinel = org["id"]
-    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    # #16154: the first in-process encode can spend the optional dependency's
+    # import longer than the short transport limit below. Prepare one distinct
+    # synthetic input through that real path BEFORE the timed calls, require a
+    # vector, and retire the temporary collector on every exit; the preparation
+    # is not one of the measured requests.
+    try:
+        prepared = es.encode_query("mcp encoder preparation 16154")
+        assert prepared is not None, (
+            "the deterministic encoder returned no preparation vector")
+    finally:
+        es.install_backing(None)
+    inner_wait_s = 1.5
+    setup_guard_s = 8.0
+    outer_guard_s = 11.0
+    request_join_s = 12.5
+    sentinel = (
+        arguments["query"] if "query" in arguments
+        else " ".join((arguments["title"], arguments["body"])))
+    ha_mcp_auth = ha._mcp_auth
+    real_await = ha_mcp_auth.await_under_wait_bound
+    real_hold = ms._hold_mcp_dispatch_after_request
+    monkeypatch.setattr(ha_mcp_auth, "_TRANSPORT_WAIT_BOUND_S", inner_wait_s)
     seen: list = []
     monkeypatch.setattr(
         ha, "_track_analytics_event",
@@ -1121,9 +1144,22 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
         backing = _MCPGateBacking()
         es.install_backing(backing)
         blocker = None
+        blocker_done = threading.Event()
+        blocker_state: dict = {}
         response: dict = {}
         late: dict = {"tasks": [], "done": threading.Event()}
-        real_hold = ms._hold_mcp_dispatch_after_request
+        probe_lock = threading.Lock()
+        probe = {
+            "outer_waits": 0,
+            "inner_waits": 0,
+            "outer_timed_out": False,
+            "setup_error": None,
+            "observed": False,
+            "inner_expired": False,
+            "inner_returned": False,
+            "inner_live_at_timeout": False,
+            "inner_error": None,
+        }
 
         def _observe_hold(task, *, _late=late, _real_hold=real_hold):
             _late["tasks"].append(task)
@@ -1140,15 +1176,130 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
             task.add_done_callback(_completed)
             _real_hold(task)
 
-        monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
-                            _observe_hold)
+        async def _ordered_wait(task, timeout, *, reference, owner=None,
+                                on_starved=None, budget_state=None,
+                                _probe_lock=probe_lock, _probe=probe,
+                                _backing=backing, _blocker_done=blocker_done,
+                                _hold=hold):
+            # The outer HTTP wait gets a finite guard with room for the setup
+            # guard plus the short inner wait and reply, all shorter than the
+            # backing's fail-safe. The inner wait starts its short measurement
+            # only after this request's own input is held in the intended state.
+            if on_starved is not None or budget_state is not None:
+                with _probe_lock:
+                    _probe["outer_waits"] += 1
+                try:
+                    return await real_await(
+                        task, outer_guard_s, reference=reference, owner=owner,
+                        on_starved=on_starved, budget_state=budget_state)
+                except TimeoutError:
+                    with _probe_lock:
+                        _probe["outer_timed_out"] = True
+                    raise
+
+            with _probe_lock:
+                _probe["inner_waits"] += 1
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + setup_guard_s
+            failure = None
+            witnessed = False
+            while loop.time() < deadline:
+                if task.done():
+                    failure = (
+                        "the dispatch completed before its input was observed")
+                    break
+                if _backing.release_first.is_set():
+                    failure = (
+                        "the held backing was released before its input was "
+                        "observed")
+                    break
+                if _blocker_done.is_set():
+                    failure = (
+                        "the held blocker ended before the input was observed")
+                    break
+                if _hold == "queued":
+                    collector = es._collector
+                    if collector is not None:
+                        # Brief synchronized queue observation; never held
+                        # across an await, and yields to the event loop below.
+                        with collector._wakeup:
+                            witnessed = any(
+                                sentinel in ticket.text
+                                for ticket in collector._queue)
+                    if witnessed:
+                        break
+                else:
+                    if _backing.first_entered.is_set():
+                        with _backing._lock:
+                            first_batch = (
+                                list(_backing.calls[0])
+                                if _backing.calls else [])
+                        if any(sentinel in text for text in first_batch):
+                            witnessed = True
+                            break
+                        failure = (
+                            "the first held backing batch did not contain this "
+                            "request's input")
+                        break
+                await asyncio.sleep(0.005)
+            if not witnessed and failure is None:
+                failure = (
+                    "the request input never reached its held state within the "
+                    f"{setup_guard_s}s setup guard")
+            if task.done() and failure is None:
+                failure = (
+                    "the dispatch had already finished when its inner wait "
+                    "began")
+            with _probe_lock:
+                if witnessed and failure is None:
+                    _probe["observed"] = True
+                elif failure is not None and _probe["setup_error"] is None:
+                    _probe["setup_error"] = failure
+            try:
+                result = await real_await(
+                    task, inner_wait_s, reference=reference, owner=owner,
+                    on_starved=on_starved, budget_state=budget_state)
+            except TimeoutError:
+                with _probe_lock:
+                    _probe["inner_expired"] = True
+                    _probe["inner_live_at_timeout"] = not task.done()
+                raise
+            except BaseException as exc:
+                with _probe_lock:
+                    _probe["inner_error"] = repr(exc)
+                raise
+            else:
+                with _probe_lock:
+                    _probe["inner_returned"] = True
+                return result
+
+        request_thread = None
         try:
+            ms._hold_mcp_dispatch_after_request = _observe_hold
+            ha_mcp_auth.await_under_wait_bound = _ordered_wait
             if hold == "queued":
-                blocker = threading.Thread(
-                    target=lambda: es.encode_query("mcp-blocker"), daemon=True)
+                blocker_text = "mcp-blocker"
+
+                def _run_blocker(_state=blocker_state,
+                                 _done=blocker_done,
+                                 _text=blocker_text) -> None:
+                    try:
+                        _state["result"] = es.encode_query(_text)
+                    except BaseException as exc:
+                        _state["error"] = exc
+                    finally:
+                        _done.set()
+
+                blocker = threading.Thread(target=_run_blocker, daemon=True)
                 blocker.start()
                 assert backing.first_entered.wait(10.0), (
                     "the MCP blocker never entered the backing")
+                assert not blocker_done.is_set(), (
+                    "the MCP blocker ended before the request started")
+                with backing._lock:
+                    assert backing.calls and any(
+                        blocker_text in text for text in backing.calls[0]), (
+                        "the blocker input was not in service", backing.calls)
 
             def _request(response=response) -> None:
                 try:
@@ -1161,23 +1312,30 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
             with caplog.at_level("WARNING"):
                 request_thread = threading.Thread(target=_request, daemon=True)
                 request_thread.start()
-                if hold == "queued":
-                    def _queued() -> bool:
-                        collector = es._collector
-                        return (collector is not None
-                                and len(collector._queue) >= 1)
-                    for _ in range(2000):
-                        if _queued():
-                            break
-                        threading.Event().wait(0.005)
-                    assert _queued(), (
-                        "the MCP query never queued behind the held batch")
-                    assert not backing.later_call.is_set()
-                else:
-                    assert backing.first_entered.wait(10.0), (
-                        "the MCP query never entered the held backing call")
-                request_thread.join(timeout=15.0)
-                assert not request_thread.is_alive()
+                request_thread.join(timeout=request_join_s)
+                assert not request_thread.is_alive(), (
+                    f"the {tool}/{hold} request did not finish within "
+                    f"{request_join_s}s")
+
+            with probe_lock:
+                outcome = dict(probe)
+            assert outcome["outer_waits"] == 1, outcome
+            assert outcome["inner_waits"] == 1, outcome
+            assert outcome["outer_timed_out"] is False, (
+                f"the outer HTTP wait expired before the inner refusal for "
+                f"{tool}/{hold}: {outcome}")
+            assert outcome["setup_error"] is None, (
+                f"{tool}/{hold} ordering failed: {outcome['setup_error']}")
+            assert outcome["observed"] is True, outcome
+            assert outcome["inner_expired"] is True, (
+                f"the held dispatch did not expire at the inner wait for "
+                f"{tool}/{hold}: {outcome}")
+            assert outcome["inner_returned"] is False, outcome
+            assert outcome["inner_live_at_timeout"] is True, (
+                f"the dispatch was not still live when the inner wait expired "
+                f"for {tool}/{hold}: {outcome}")
+            assert outcome["inner_error"] is None, outcome
+
             assert "error" not in response, response
             body = response["body"]
             assert body["result"]["isError"] is True, body
@@ -1219,9 +1377,25 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
                 f"{after_counts - baseline_counts} times")
             observed[hold] = (queue_ms, call_ms)
 
+            assert not backing.release_first.is_set(), (
+                f"the held backing was released before the refusal for "
+                f"{tool}/{hold}")
+            if hold == "queued":
+                assert blocker is not None and blocker.is_alive(), (
+                    f"the held blocker ended before the refusal for {tool}")
+                assert not blocker_done.is_set(), (
+                    f"the held blocker completed before the refusal for {tool}")
+            assert not late["done"].is_set(), (
+                f"the abandoned dispatch completed before the hold was released "
+                f"for {tool}/{hold}")
+
             backing.release_first.set()
             if blocker is not None:
                 blocker.join(timeout=10.0)
+                assert not blocker.is_alive(), (
+                    "the held blocker did not finish after release")
+                assert "error" not in blocker_state, blocker_state
+                assert blocker_state.get("result") is not None, blocker_state
             # #16154: a final refusal that wins while the query was pending
             # omits its model input. The abandoned dispatch still completes
             # NORMALLY (no exception, not cancelled) and the refused text
@@ -1239,12 +1413,34 @@ def test_mcp_search_and_issue_lookup_breach_distinguishes_queue_and_call(
                 assert all("sentinel" not in " ".join(batch)
                            for batch in backing.calls), backing.calls
         finally:
-            monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
-                                real_hold)
-            backing.release_first.set()
-            if blocker is not None:
-                blocker.join(timeout=10.0)
-            es.install_backing(None)
+            teardown_errors: list[str] = []
+            ms._hold_mcp_dispatch_after_request = real_hold
+            ha_mcp_auth.await_under_wait_bound = real_await
+            try:
+                backing.release_first.set()
+                for thread, label in ((request_thread, "request"),
+                                      (blocker, "blocker")):
+                    if thread is None:
+                        continue
+                    try:
+                        if thread.is_alive():
+                            thread.join(timeout=10.0)
+                    except BaseException as exc:
+                        teardown_errors.append(
+                            f"the {label} thread join failed: {exc}")
+                        continue
+                    if thread.is_alive():
+                        teardown_errors.append(
+                            f"the {label} thread did not finish during teardown")
+                if late["tasks"] and not late["done"].is_set():
+                    late["done"].wait(timeout=10.0)
+                try:
+                    _drain_mcp_dispatch(ms, timeout=10.0)
+                except BaseException as exc:
+                    teardown_errors.append(f"dispatch drain failed: {exc}")
+            finally:
+                es.install_backing(None)
+            assert not teardown_errors, teardown_errors
 
     q_queue, q_call = observed["queued"]
     r_queue, r_call = observed["running"]
@@ -1272,11 +1468,72 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
     """#16154: the recognized search tool's modes that submit a dense query
     (sessions, entry_points, issue_insight) each omit only their own pending
     input after a final inner timeout; the separately named recall tool still
-    reaches its queued encode and runs."""
+    reaches its queued encode and runs.
+
+    The short inner wait is TEST-LOCAL and starts only once the request's own
+    input is observed pending behind the held blocking call, so cold or slow
+    preparation cannot let the refusal fire before submission. The real wait
+    still expires on its own deadline and publishes the real refusal."""
+    import asyncio
+
     from tortoise import embed_seam as es
+    from tortoise import monitoring
 
     tc, _org, key, ha, ms = authenticated_mcp
-    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    inner_wait_s = 1.5
+    setup_guard_s = 8.0
+    outer_guard_s = 11.0
+    request_join_s = 12.5
+    warmup_wait_s = 26.0
+    warmup_join_s = 30.0
+    # The warmup is bounded separately with room for a cold preparation;
+    # only the measured cases get the short inner bound.
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S",
+                        warmup_wait_s)
+
+    # Warm the recall path with a distinct unblocked request in the same
+    # mounted fixture. It must actually encode and succeed; then the backing
+    # is drained/detached and its observations are discarded.
+    warmup_text = "warmup-recall-sentinel-16154"
+    warmup_backing = _MCPGateBacking()
+    warmup_backing.release_first.set()
+    es.install_backing(warmup_backing)
+    warmup_response: dict = {}
+    warmup_thread = None
+    try:
+        def _warmup_request(_response=warmup_response) -> None:
+            try:
+                _response["body"] = _post_mcp_tool(
+                    tc, key, "tortoise_recall",
+                    {"query": warmup_text, "mode": "state"})
+            except BaseException as exc:
+                _response["error"] = exc
+
+        warmup_thread = threading.Thread(target=_warmup_request, daemon=True)
+        warmup_thread.start()
+        warmup_thread.join(timeout=warmup_join_s)
+        assert not warmup_thread.is_alive(), (
+            f"the warmup recall did not finish within {warmup_join_s}s")
+        assert "error" not in warmup_response, warmup_response
+        warmup_body = warmup_response["body"]
+        assert "error" not in warmup_body, warmup_body
+        assert warmup_body.get("id") == 1, warmup_body
+        assert warmup_body["result"].get("isError") is not True, warmup_body
+        assert any(warmup_text in " ".join(batch)
+                   for batch in warmup_backing.calls), (
+            "the warmup recall did not actually encode its question")
+        _drain_mcp_dispatch(ms)
+    finally:
+        warmup_backing.release_first.set()
+        if warmup_thread is not None and warmup_thread.is_alive():
+            warmup_thread.join(timeout=10.0)
+        with contextlib.suppress(AssertionError):
+            _drain_mcp_dispatch(ms, timeout=10.0)
+        es.install_backing(None)
+    warmup_backing = None
+    warmup_response = None
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", inner_wait_s)
+
     cases = [
         ("tortoise_search_knowledge",
          {"query": "sessions-mode-sentinel-16154", "mode": "sessions"},
@@ -1292,18 +1549,81 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
          {"query": "recall-live-sentinel-16154", "mode": "state"},
          "recall-live-sentinel-16154", False),
     ]
-    for tool, arguments, sentinel, eligible in cases:
-        backing = _MCPGateBacking()
-        es.install_backing(backing)
-        blocker = threading.Thread(
-            target=lambda: es.encode_query("mode-blocker"), daemon=True)
-        late: dict = {"tasks": [], "done": threading.Event()}
-        real_hold = ms._hold_mcp_dispatch_after_request
+    seen: list = []
+    monkeypatch.setattr(
+        ha, "_track_analytics_event",
+        lambda org_id, ev, props: seen.append((ev, dict(props))))
+    probe_lock = threading.Lock()
+    probe: dict = {"sentinel": None, "blocker_done": None,
+                   "pending_seen": False, "error": None,
+                   "outer_timed_out": False}
+    ha_mcp_auth = ha._mcp_auth
+    real_await = ha_mcp_auth.await_under_wait_bound
 
-        def _observe_hold(task, *, _late=late, _real_hold=real_hold):
-            _late["tasks"].append(task)
+    async def _ordered_wait(task, timeout, *, reference, owner=None,
+                            on_starved=None, budget_state=None):
+        # The outer HTTP middleware passes on_starved/budget_state. Give it a
+        # finite guard with room for the setup guard plus inner wait and reply
+        # (all shorter than the blocker's fail-safe) so it cannot pre-empt the
+        # inner refusal this test is checking; delegate every other argument.
+        if on_starved is not None or budget_state is not None:
+            try:
+                return await real_await(
+                    task, outer_guard_s, reference=reference, owner=owner,
+                    on_starved=on_starved, budget_state=budget_state)
+            except TimeoutError:
+                with probe_lock:
+                    probe["outer_timed_out"] = True
+                raise
+        with probe_lock:
+            sentinel = probe["sentinel"]
+            blocker_done = probe["blocker_done"]
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + setup_guard_s
+        pending_seen = False
+        failure = None
+        while loop.time() < deadline:
+            if task.done():
+                failure = (
+                    "the dispatch completed before its input was observed pending")
+                break
+            if blocker_done is not None and blocker_done.is_set():
+                failure = (
+                    "the held blocker finished before the input was observed "
+                    "pending")
+                break
+            collector = es._collector
+            if collector is not None:
+                # Brief synchronized queue observation; never held across an
+                # await, and it yields to the event loop between checks.
+                with collector._wakeup:
+                    pending_seen = any(
+                        sentinel in ticket.text for ticket in collector._queue)
+            if pending_seen:
+                break
+            await asyncio.sleep(0.005)
+        if not pending_seen and failure is None:
+            failure = (
+                "the request input never became pending behind the held call "
+                "within the setup guard")
+        with probe_lock:
+            if pending_seen and probe["error"] is None:
+                probe["pending_seen"] = True
+            elif failure is not None and probe["error"] is None:
+                probe["error"] = failure
+        return await real_await(
+            task, inner_wait_s, reference=reference, owner=owner,
+            on_starved=on_starved, budget_state=budget_state)
 
-            def _completed(t):
+    real_hold = ms._hold_mcp_dispatch_after_request
+    late_holder: dict = {"late": None}
+
+    def _observe_hold(task, *, _holder=late_holder, _real_hold=real_hold):
+        late = _holder["late"]
+        if late is not None:
+            late["tasks"].append(task)
+
+            def _completed(t, _late=late):
                 _late["cancelled"] = t.cancelled()
                 try:
                     _late["error"] = t.exception()
@@ -1313,66 +1633,143 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_recall_stays_live(
                     _late["done"].set()
 
             task.add_done_callback(_completed)
-            _real_hold(task)
+        _real_hold(task)
 
-        monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
-                            _observe_hold)
-        response: dict = {}
-        try:
-            blocker.start()
-            assert backing.first_entered.wait(10.0), (
-                "the mode blocker never entered the backing")
+    monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request", _observe_hold)
+    monkeypatch.setattr(ha_mcp_auth, "await_under_wait_bound", _ordered_wait)
+    try:
+        for tool, arguments, sentinel, eligible in cases:
+            backing = _MCPGateBacking()
+            es.install_backing(backing)
+            blocker_text = "mode-blocker-16154"
+            blocker_state: dict = {}
+            blocker_done = threading.Event()
 
-            def _request(_response=response, _tool=tool,
-                         _arguments=arguments) -> None:
+            def _run_blocker(_state=blocker_state, _done=blocker_done,
+                             _text=blocker_text) -> None:
                 try:
-                    _response["body"] = _post_mcp_tool(
-                        tc, key, _tool, _arguments)
+                    _state["result"] = es.encode_query(_text)
                 except BaseException as exc:
-                    _response["error"] = exc
+                    _state["error"] = exc
+                finally:
+                    _done.set()
 
-            request_thread = threading.Thread(target=_request, daemon=True)
-            request_thread.start()
-            def _queued() -> bool:
-                collector = es._collector
-                return collector is not None and len(collector._queue) >= 1
-            for _ in range(4000):
-                if _queued():
-                    break
-                threading.Event().wait(0.005)
-            assert _queued(), f"{tool} {arguments} never queued behind the blocker"
-            request_thread.join(timeout=15.0)
-            assert not request_thread.is_alive()
-            assert "error" not in response, response
-            body = response["body"]
-            assert body["result"]["isError"] is True, body
+            blocker = threading.Thread(target=_run_blocker, daemon=True)
+            blocker_started = False
+            late: dict = {"tasks": [], "done": threading.Event()}
+            late_holder["late"] = late
+            with probe_lock:
+                probe["sentinel"] = sentinel
+                probe["blocker_done"] = blocker_done
+                probe["pending_seen"] = False
+                probe["error"] = None
+                probe["outer_timed_out"] = False
+            response: dict = {}
+            request_thread = None
+            seen.clear()
+            baseline_counts = monitoring.wait_bound_breach_counts()["total"]
+            try:
+                blocker.start()
+                blocker_started = True
+                assert backing.first_entered.wait(10.0), (
+                    "the mode blocker never entered the backing")
+                assert any(blocker_text in " ".join(batch)
+                           for batch in backing.calls), (
+                    f"the blocker input was not in service: {backing.calls}")
+                assert not blocker_done.is_set(), (
+                    "the blocker finished before the request started")
 
-            backing.release_first.set()
-            blocker.join(timeout=10.0)
-            assert late["done"].wait(15.0), (
-                f"the abandoned {tool} {arguments} dispatch never completed")
-            assert late.get("cancelled") is False, late
-            assert late.get("error") is None, late
-            _drain_mcp_dispatch(ms)
-            if eligible:
+                def _request(_response=response, _tool=tool,
+                             _arguments=arguments) -> None:
+                    try:
+                        _response["body"] = _post_mcp_tool(
+                            tc, key, _tool, _arguments)
+                    except BaseException as exc:
+                        _response["error"] = exc
+
+                request_thread = threading.Thread(target=_request, daemon=True)
+                request_thread.start()
+                request_thread.join(timeout=request_join_s)
+                assert not request_thread.is_alive(), (
+                    f"the {tool} request did not finish within "
+                    f"{request_join_s}s")
+                with probe_lock:
+                    pending_seen = probe["pending_seen"]
+                    probe_error = probe["error"]
+                    outer_timed_out = probe["outer_timed_out"]
+                assert outer_timed_out is False, (
+                    f"the outer HTTP wait expired before the inner refusal "
+                    f"for {tool} {arguments}")
+                assert probe_error is None, (
+                    f"{tool} {arguments} ordering failed: {probe_error}")
+                assert pending_seen, (
+                    f"{tool} {arguments} input {sentinel!r} was not observed "
+                    "pending before the inner wait")
+                assert "error" not in response, response
+                body = response["body"]
+                assert body.get("id") == 1, body
+                assert body["result"]["isError"] is True, body
+                error = body["result"]["structuredContent"]["error"]
+                assert error["code"] == -32009 == ha._mcp_auth.ERR_TIMEOUT, error
+                data = error["data"]
+                assert data.get("stage") == STAGE_EMBED_ENCODE, data
+                breaches = _wait_breach(seen, ha, tool)
+                assert len(breaches) == 1, (
+                    f"expected one wait breach for {tool}, got {breaches}")
+                assert (monitoring.wait_bound_breach_counts()["total"]
+                        - baseline_counts == 1), (
+                    f"expected one new wait breach for {tool}")
+                assert len(late["tasks"]) == 1, late
+                assert blocker.is_alive() and not blocker_done.is_set(), (
+                    "the blocker was released before the refusal reply")
                 assert not backing.later_call.is_set(), (
-                    f"refused {tool} {arguments} still reached the backing: "
+                    f"a queued input reached the backing while held: "
                     f"{backing.calls}")
-                assert all(sentinel not in " ".join(batch)
-                           for batch in backing.calls), backing.calls
-            else:
-                assert backing.later_call.wait(10.0), (
-                    f"the separately named {tool} was suppressed: "
-                    f"{backing.calls}")
-                assert any(sentinel in " ".join(batch)
-                           for batch in backing.calls), backing.calls
-        finally:
-            monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request",
-                                real_hold)
-            backing.release_first.set()
-            if blocker.is_alive():
+                assert len(backing.calls) == 1, backing.calls
+
+                backing.release_first.set()
                 blocker.join(timeout=10.0)
-            es.install_backing(None)
+                assert not blocker.is_alive(), (
+                    "the blocker did not finish after release")
+                assert "error" not in blocker_state, blocker_state
+                assert blocker_state.get("result") is not None, blocker_state
+                assert late["done"].wait(15.0), (
+                    f"the abandoned {tool} {arguments} dispatch never completed")
+                assert late.get("cancelled") is False, late
+                assert late.get("error") is None, late
+                _drain_mcp_dispatch(ms)
+                calls = [" ".join(batch) for batch in backing.calls]
+                assert any(blocker_text in text for text in calls), calls
+                if eligible:
+                    assert not backing.later_call.is_set(), (
+                        f"refused {tool} {arguments} still reached the backing: "
+                        f"{backing.calls}")
+                    assert all(sentinel not in text for text in calls), (
+                        backing.calls)
+                else:
+                    assert backing.later_call.wait(10.0), (
+                        f"the separately named {tool} was suppressed: "
+                        f"{backing.calls}")
+                    assert any(sentinel in text for text in calls), (
+                        backing.calls)
+            finally:
+                late_holder["late"] = None
+                backing.release_first.set()
+                if request_thread is not None and request_thread.is_alive():
+                    request_thread.join(timeout=10.0)
+                if blocker_started and blocker.is_alive():
+                    blocker.join(timeout=10.0)
+                if late["tasks"] and not late["done"].is_set():
+                    late["done"].wait(timeout=10.0)
+                with contextlib.suppress(AssertionError):
+                    _drain_mcp_dispatch(ms, timeout=10.0)
+                with probe_lock:
+                    probe["sentinel"] = None
+                    probe["blocker_done"] = None
+                es.install_backing(None)
+    finally:
+        monkeypatch.setattr(ms, "_hold_mcp_dispatch_after_request", real_hold)
+        monkeypatch.setattr(ha_mcp_auth, "await_under_wait_bound", real_await)
 
 
 def test_safe_private_omission_does_not_record_an_error_or_fault(monkeypatch):

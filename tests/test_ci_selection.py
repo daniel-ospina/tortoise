@@ -3876,50 +3876,114 @@ def test_push_and_schedule_are_full():
     assert _sel([], "schedule")["full"] is True
 
 
-def test_integrity_covers_all_test_files():
-    # every tests/**/test_*.py (except tests/e2e/) must be classified — the
-    # drift trap (scope v5 dec 2/5; rglob since #1349)
-    assert integrity(load_manifest()) == []
+def test_existing_test_files_are_derived_at_read_time(monkeypatch, tmp_path):
+    """#1431 owner ruling / #2876: test-file EXISTENCE is derived at read time.
 
-
-def test_integrity_rglob_flags_unregistered_subdir(monkeypatch, tmp_path):
-    # a subdir test file absent from the manifest is drift-flagged — the
-    # non-recursive glob used to miss subdir files entirely (#1349)
+    A test file that exists on disk and no surface lists is included in `core`
+    automatically, so `--integrity` no longer reds repo-wide and the file runs
+    instead of landing unselected. The derivation is EQUIVALENT to declaring
+    the file under `core` (measured through the real selector), and it never
+    touches LANE membership — an on_demand file stays out of every surface and
+    tests/e2e/** is skipped.
+    """
     import tools.ci_selection as cs
-    (tmp_path / "test_top.py").write_text("")
+
+    (tmp_path / "test_known.py").write_text("")
+    (tmp_path / "test_new_guard.py").write_text("")
     (tmp_path / "bench").mkdir()
     (tmp_path / "bench" / "test_bench_x.py").write_text("")
-    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
-    manifest = load_manifest()
-    manifest["surfaces"]["core"].append("test_top.py")
-    missing = cs.integrity(manifest)
-    assert "bench/test_bench_x.py" in missing
-    assert "test_top.py" not in missing
-
-
-def test_integrity_rglob_registered_subdir_clean(monkeypatch, tmp_path):
-    # registering the subdir file (relative-path key) clears the flag
-    import tools.ci_selection as cs
-    (tmp_path / "test_top.py").write_text("")
-    (tmp_path / "bench").mkdir()
-    (tmp_path / "bench" / "test_bench_x.py").write_text("")
-    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
-    manifest = load_manifest()
-    manifest["surfaces"]["core"].append("test_top.py")
-    manifest["surfaces"]["eval"].append("bench/test_bench_x.py")
-    assert cs.integrity(manifest) == []
-
-
-def test_integrity_rglob_skips_e2e(monkeypatch, tmp_path):
-    # tests/e2e/ (4 direct + 13 hosted) is deliberately NOT registered —
-    # covered by welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES
-    import tools.ci_selection as cs
+    (tmp_path / "eval").mkdir()
+    (tmp_path / "eval" / "test_laned.py").write_text("")
     (tmp_path / "e2e").mkdir()
     (tmp_path / "e2e" / "test_browser.py").write_text("")
-    (tmp_path / "e2e" / "hosted").mkdir()
-    (tmp_path / "e2e" / "hosted" / "test_01_signup.py").write_text("")
     monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
-    assert cs.integrity(load_manifest()) == []
+
+    surfaces = {
+        surface: [f"test_hold_{surface}.py"]
+        for surface in cs.REGISTERABLE_SURFACES
+    }
+    surfaces["core"] = ["test_known.py"]
+    raw = {
+        "surfaces": surfaces,
+        "tier1": ["test_known.py"],
+        "slow_files": [],
+        "on_demand": ["eval/**"],
+    }
+    derived = cs.derived_unlisted_tests(raw)
+    assert derived == ["bench/test_bench_x.py", "test_new_guard.py"], derived
+
+    # The gate no longer flags an existing unlisted file (existence is derived),
+    # and the effective manifest puts it in `core`.
+    assert cs.integrity(raw) == []
+    effective = cs.effective_manifest(raw)
+    assert "test_new_guard.py" in effective["surfaces"]["core"]
+    assert "bench/test_bench_x.py" in effective["surfaces"]["core"]
+
+    # Guardrail: lane membership and tests/e2e/** are NEVER derived.
+    assert cs.classify_test_file("eval/test_laned.py", effective) is None
+    assert "eval/test_laned.py" not in effective["surfaces"]["core"]
+    assert cs.classify_test_file("e2e/test_browser.py", effective) is None
+    assert effective["on_demand"] == ["eval/**"]
+
+    # Equivalence: the derived selection is exactly the explicit-core one.
+    explicit = {
+        **raw,
+        "surfaces": {**surfaces, "core": ["test_known.py", *derived]},
+    }
+    assert cs.select(["tortoise/search_engine.py"], "pull_request", effective) \
+        == cs.select(["tortoise/search_engine.py"], "pull_request", explicit)
+
+    # A broken declaration is NOT repaired by derivation: missing/null/list/
+    # empty surfaces and a deleted SOURCE_PATTERNS surface block still red the
+    # gate (otherwise a dropped `api:` block would silently lose its coverage).
+    broken = {**raw, "surfaces": None}
+    assert cs.effective_manifest(broken) is broken
+    assert cs.integrity(broken), "a missing surfaces mapping must red"
+    dropped = {
+        **raw,
+        "surfaces": {k: v for k, v in surfaces.items() if k != "api"},
+    }
+    issues = cs.integrity(dropped)
+    assert any("`api:`" in i for i in issues), issues
+    # An EMPTIED/null/scalar surface block is equally a red (a diff matching
+    # that surface would select no tests while derivation words its files into
+    # `core`).
+    for bad_value in ([], None, "test_scalar.py"):
+        emptied = {**raw, "surfaces": {**surfaces, "api": bad_value}}
+        assert any("`api:`" in i and "empty or malformed" in i
+                   for i in cs.integrity(emptied)), (bad_value, cs.integrity(emptied))
+    # A deleted `core:` block must red even through the EFFECTIVE manifest
+    # (effective_manifest synthesizes core for derivation, and the declaration
+    # check recovers the declared view so derivation cannot mask it).
+    no_core = {
+        **raw,
+        "surfaces": {k: v for k, v in surfaces.items() if k != "core"},
+    }
+    eff_no_core = cs.effective_manifest(no_core)
+    assert "core" in eff_no_core["surfaces"]
+    assert any("`core:`" in i for i in cs.integrity(eff_no_core)), \
+        cs.integrity(eff_no_core)
+
+    # Carve-out classification is graded on the declared view too: dropping a
+    # carve-out file's surface row is not masked by derivation into `core`.
+    (tmp_path / "test_carve.py").write_text("")
+    carve_raw = {**raw, "carve_out": ["test_carve.py"]}
+    eff_carve = cs.effective_manifest(carve_raw)
+    assert cs.classify_test_file("test_carve.py", eff_carve) == "core"
+    assert any("carve-out test_carve.py is not classified" in i
+               for i in cs.leg_coverage_issues(eff_carve)), \
+        cs.leg_coverage_issues(eff_carve)
+
+    # `uri_requiring` is subtracted from every pre-merge leg by select(), so a
+    # dropped surface row must red on the declared view too (otherwise the file
+    # runs in NO leg while --integrity exits 0).
+    (tmp_path / "test_uri.py").write_text("")
+    uri_raw = {**raw, "uri_requiring": ["test_uri.py"]}
+    eff_uri = cs.effective_manifest(uri_raw)
+    assert cs.classify_test_file("test_uri.py", eff_uri) == "core"
+    assert any("uri_requiring test_uri.py is not classified" in i
+               for i in cs.leg_coverage_issues(eff_uri)), \
+        cs.leg_coverage_issues(eff_uri)
 
 
 def test_classify_relative_path_and_basename_backcompat():
@@ -7465,6 +7529,30 @@ def test_register_default_surface_is_core():
         register_tests(m, td, "core", manifest)
         manifest2 = yaml.safe_load(m.read_text())
         assert "test_new_default.py" in manifest2["surfaces"]["core"]
+
+
+def test_register_cli_dry_run_reads_the_declared_manifest(monkeypatch, tmp_path, capsys):
+    """#2876 review F3: `--register --dry-run` must see the DECLARED manifest.
+
+    Read-time derivation already classifies every existing test file, so a
+    dry-run over the derived manifest would always print "nothing to register"
+    and the convenience writer would silently stop working. Drive the CLI over
+    a fixture manifest with one unlisted top-level test file.
+    """
+    from tools import ci_selection as cs
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_new_things.py").write_text("")
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text("surfaces:\n  core: []\ntier1: []\n")
+    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path / "tests")
+    monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(sys, "argv", ["ci_selection.py", "--register", "--dry-run"])
+    assert cs.main() == 0
+    out = capsys.readouterr().out
+    assert "would register" in out and "test_new_things.py" in out, out
+    assert manifest_file.read_text() == "surfaces:\n  core: []\ntier1: []\n", (
+        "--dry-run must not write the manifest")
 
 
 # ── #2913: comment-safe insertion + duplicate-safe registration ──────────
@@ -15200,6 +15288,8 @@ ROWED_BY_THIS_FOLD = (
     "test_15783_skos_type_schemes.py",
     # #15782 (#15705 Phase 2) — SKOS Topic Concepts across 5 layers, resolver & Dream consolidation.
     "test_15782_skos_topic_concepts.py",
+    # #15784 (#15705 Phase 4) — Unified SKOS pack manifests, read cutover & ONTOLOGY sync.
+    "test_15784_pack_manifests_skos.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,
@@ -15533,6 +15623,12 @@ ROWED_BY_THIS_FOLD = (
     # `DEFAULT_FAST_WEIGHT` — a file a PR adds cannot carry a junit reading yet
     # (`#3400/#4348`).
     "test_mcp_surface_eval.py",
+    # #16382 — the fix-python-runpath.py DT_RUNPATH healer. A file this PR ADDS,
+    # registered on `core` with its `durations:` row in the same commit. Listed
+    # here because the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file
+    # nobody lists is invisible to it and a dropped `durations:` row would be
+    # silent.
+    "test_fix_python_runpath.py",
 )
 
 
@@ -25537,41 +25633,48 @@ def test_the_lane_files_duration_key_is_classified_not_drift():
     # The counterfactual is the load-bearing half: with the lane removed the
     # SAME key IS drift, which proves the assertion above is testing the lane
     # and not merely an empty guard that would pass for any manifest.
+    import tools.ci_selection as cs
+
     m = load_manifest()
     assert duration_issues(m) == [], (
         "the lane's declared duration must not read as unclassified drift")
-    without = dict(m)
-    without.pop("on_demand")
-    assert any(THE_EXPENSIVE_EVAL in i for i in duration_issues(without)), (
-        "control: with the lane absent this key IS drift — if this passes too, "
-        "the guard above is vacuous")
+    effective = cs.effective_manifest(m)
+    assert THE_EXPENSIVE_EVAL not in effective["surfaces"]["core"], (
+        "the lane keeps the file OUT of every surface — that is what makes it "
+        "non-gating")
+    assert THE_EXPENSIVE_EVAL not in cs.fast_pool(effective), (
+        "the lane keeps the file out of the fast pool")
+    # Control: with the lane removed the file is no longer non-gating. Its
+    # EXISTENCE is derived into `core` (not drift), so it returns to the gate
+    # and its duration key stays classified.
+    without = {**m, "on_demand": []}
+    eff_without = cs.effective_manifest(without)
+    assert THE_EXPENSIVE_EVAL in eff_without["surfaces"]["core"], (
+        "removing the lane must put the file back on the gate via derivation")
+    assert THE_EXPENSIVE_EVAL in cs.fast_pool(eff_without)
+    assert duration_issues(eff_without) == []
 
 
-def test_the_lane_is_a_classification_for_integrity_too():
-    # Same defect, other guard: `integrity()` asks "is this test file
-    # classified?". A lane file is deliberately absent from every surface, so
-    # without the lane it reads as DRIFT (a test file nobody registered) and
-    # `--integrity` reds. This is the guard whose failure would be "fixed" by
-    # re-registering the file into a surface — silently putting it back on the
-    # gate. Counterfactual pinned the same way.
-    assert integrity(load_manifest()) == [], (
-        "the lane's file must not read as unregistered drift")
+def test_the_lane_stays_out_of_surfaces_until_its_lane_entry_is_removed():
+    # #1431/#2876: existence is derived at read time, but a LANE file stays
+    # out of every surface; the lane is what keeps it off the gate, and
+    # removing the lane returns it to the gate via derivation into `core`.
+    import tools.ci_selection as cs
+
     assert classify_test_file(THE_EXPENSIVE_EVAL, load_manifest()) is None, (
         "the file is deliberately in NO surface — that is what makes the lane "
         "necessary rather than decorative; if it acquires a surface, the "
         "exclusion in fast_pool becomes the only thing keeping it off the gate")
-    # The counterfactual, ASSERTED. The docstring above claimed this test pinned
-    # one "the same way" as its sibling, and it did not — the sibling pops the
-    # lane and asserts drift while this test asserted only the clean direction.
-    # With the lane removed the file IS unregistered drift; without that half,
-    # a `integrity()` that simply returned [] for everything would pass here.
-    without = dict(load_manifest())
-    without.pop("on_demand")
-    assert THE_EXPENSIVE_EVAL in integrity(without), (
-        "control: with the lane absent the file really is unregistered drift — "
-        "if this also passes, the assertion above is vacuous")
-    assert THE_EXPENSIVE_EVAL not in integrity(load_manifest()), (
-        "and with the lane present it is classified, which is the actual claim")
+    # With the lane present the file is in a lane, NOT derived into a surface.
+    assert THE_EXPENSIVE_EVAL not in cs.effective_manifest(
+        load_manifest())["surfaces"]["core"], (
+        "a laned file must not be derived into a surface")
+    # Control: with the lane absent the file returns to the gate by
+    # read-time derivation into `core` rather than becoming manifest drift.
+    without = dict(load_manifest(), on_demand=[])
+    assert cs.classify_test_file(
+        THE_EXPENSIVE_EVAL, cs.effective_manifest(without)) == "core", (
+        "control: removing the lane puts the file back on the gate")
 
 
 def test_a_null_on_demand_key_is_reported_not_a_traceback():
@@ -25591,14 +25694,15 @@ def test_a_null_on_demand_key_is_reported_not_a_traceback():
     assert any("present but EMPTY" in i for i in leg_coverage_issues(m)), (
         "the guard must still FIRE for the state a human actually types")
     # Every other consumer must survive the null form too — they each called
-    # on_demand_files() and each raised. They must RETURN (fail closed with a
-    # report), not merely not-crash: with the lane nulled the file is genuinely
-    # unclassified, so drift IS the correct answer here and asserting an empty
-    # list would pin the wrong behaviour.
-    assert isinstance(integrity(m), list), "must report drift, not raise"
-    assert any(THE_EXPENSIVE_EVAL in x for x in integrity(m)), (
-        "with the lane nulled the file really is unclassified — the guard must "
-        "say so rather than crash")
+    # on_demand_files() and each raised. The null-lane guard is pinned by the
+    # derivation assertion below, which puts the existing eval file back into
+    # `core` when the lane reads empty (plus the two consumers that call
+    # on_demand_files below, neither of which may raise).
+    import tools.ci_selection as cs
+
+    assert cs.classify_test_file(
+        THE_EXPENSIVE_EVAL, cs.effective_manifest(m)) == "core", (
+        "a null lane excludes nothing, so the file is derived into the gate")
     assert isinstance(duration_issues(m), list)
     assert isinstance(fast_pool(m), list), "must not raise on a null lane"
 
@@ -25650,6 +25754,60 @@ def test_the_surface_audit_separates_the_lane_from_drift(tmp_path):
         "the rendered audit must name the lane; the fix that read a missing key "
         "produced no line at all and still passed its own test")
     assert THE_EXPENSIVE_EVAL in rendered
+
+def test_surface_audit_cli_grades_the_declared_manifest(monkeypatch, tmp_path, capsys):
+    """#2876 review: `--surface-audit` must read the DECLARED manifest.
+
+    Read-time derivation classifies every existing test file into `core`, so
+    auditing the DERIVED manifest makes `no_surface` structurally empty and an
+    unregistered file disappears from the report. Drive the CLI over a fixture
+    repo/tree with one unregistered test file.
+    """
+    import tools.ci_selection as cs
+
+    repo = _audit_repo(tmp_path, {"tests/test_unregistered.py": "import os\n"})
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text(yaml.safe_dump(_audit_manifest()))
+    monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(cs, "REPO", repo)
+    monkeypatch.setattr(cs, "TESTS_DIR", repo / "tests")
+    monkeypatch.setattr(sys, "argv", ["ci_selection.py", "--surface-audit"])
+    assert cs.main() == 0
+    out = capsys.readouterr().out
+    assert "files in NO surface (1)" in out, out
+    assert "test_unregistered.py" in out, out
+
+
+def test_integrity_cli_grades_a_slow_file_on_the_declared_manifest(
+        monkeypatch, tmp_path, capsys):
+    """#2876 review F2: `slow_file_issues` in `--integrity` reads the DECLARED map.
+
+    A hand-edit adding an existing file to `slow_files` without a surface row is
+    a NAMED red ("slow file ... is not in any surface"). Read-time derivation
+    would place the existing file in `core` and mask that red, so the CLI must
+    grade the declared manifest for this leg.
+    """
+    import tools.ci_selection as cs
+
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    for name in ("test_known.py", "test_slow.py"):
+        (tests_dir / name).write_text("")
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text(
+        "surfaces:\n"
+        + "".join(f"  {s}: []\n" for s in cs.SOURCE_PATTERNS if s != "core")
+        + "  core:\n  - test_known.py\n"
+        "tier1:\n- test_known.py\n"
+        "slow_files:\n- test_slow.py\n"
+    )
+    monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(cs, "TESTS_DIR", tests_dir)
+    monkeypatch.setattr(sys, "argv", ["ci_selection.py", "--integrity"])
+    assert cs.main() == 1
+    out = capsys.readouterr().out
+    assert "slow file test_slow.py is not in any surface" in out, out
+
 
 def test_a_dead_on_demand_entry_is_reported():
     # The guard this replaces was VACUOUS: `classified` had just been updated
@@ -26652,11 +26810,14 @@ def test_gh_read_cache_guard_is_REGISTERED_so_the_required_gate_can_see_it():
     # in NO surface, so the REQUIRED `manifest-integrity` leg redded on every run
     # (measured at 695c2277f: `manifest drift: ['test_gh_read_cache.py']`) AND no
     # leg selected the suite — the two harms have one root and one fix.
-    m = load_manifest()
+    # Inspect the DECLARED manifest (`derive=False`): read-time derivation would
+    # put the existed file back into `core` and keep this pin green even if the
+    # row were deleted (#2876 review F1).
+    m = load_manifest(derive=False)
     assert "test_gh_read_cache.py" in m["surfaces"]["core"], (
-        "the file must be a `core` member or `--integrity` reds the required gate"
+        "the file must be a declared `core` member, or the registration row "
+        "is missing and only read-time derivation is masking it"
     )
-    assert integrity(m) == [], integrity(m)
     # A PR-added fast-pool file needs a `durations` row at all (the #3400/#4348
     # trap); the VALUE is the flat default only until junit measures it.
     assert "test_gh_read_cache.py" in m.get("durations", {}), (

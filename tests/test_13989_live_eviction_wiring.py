@@ -26,8 +26,8 @@ WHAT IS PINNED HERE, at the coarsest grain that proves the behaviour:
   residency marker to `partial` (`#15546`), and invalidates + re-measures the
   live cache so the gate's re-read SEES the shrink;
 * the org total is the sum of ACTIVE graphs only (retired rows are the sweep
-  seam's exclusion), and a graph that cannot absorb the org's excess alone is
-  NOT swept;
+  seam's exclusion), and a bounded round can reach cold
+  siblings when the write graph cannot absorb the excess alone;
 * the kill switch (`ARMED=0`) does nothing, and a `capped`/`pooled`/unobserved
   usage signal REFUSES to rank (fail-closed — never the forbidden ledger);
 * `org_quota_state` is strictly READ-ONLY: over cap and armed, it deletes 0;
@@ -49,10 +49,11 @@ from tortoise.allowance_gate import (
     make_live_graph_storage_meter,
     reset_signal_state_for_tests,
 )
-from tortoise.graph_storage import GraphStorageReading, combine_graph_storage_readings
+from tortoise.graph_storage import GraphStorageReading
 from tortoise.projection_eviction import (
     ALLOW_UNOBSERVED_ENV,
     EVICTION_ARMED_ENV,
+    _RecordProbe,
     build_production_make_room,
     eviction_armed,
     rank_from_usage_signal,
@@ -104,6 +105,7 @@ class _FakeGraph:
         self.name = name
         self.deleted: list[str] = []
         self.meta: dict[str, object] = {}
+        self.lose_delete_reply = False
         self.statements: list[str] = []
 
     # ids are minted positionally over the whole resident set, like the engine
@@ -142,6 +144,9 @@ class _FakeGraph:
                 self.meta[_key] = _value
             _R.result_set = []
             return _R()
+        if ":Meta" in statement and "DETACH DELETE" not in statement:
+            _R.result_set = [[self.meta.get("coverage"), self.meta.get("hot_keys")]]
+            return _R()
         if "DETACH DELETE" in statement:
             ids = self._ids()
             removed = 0
@@ -155,21 +160,24 @@ class _FakeGraph:
                 self.nodes[label].remove(key)
                 self.deleted.append(key)
                 removed += 1
+            if self.lose_delete_reply:
+                raise TimeoutError
             _R.result_set = [[removed]]
             return _R()
         if "RETURN id(n)" in statement:
             for node_id, (label, key) in self._ids().items():
                 if f":{label}" in statement and key == params.get("key"):
-                    _R.result_set = [[node_id]]
+                    _R.result_set = [[node_id, 1]]
                     return _R()
             _R.result_set = []
             return _R()
         # the bounded resident scan
         for label in self.nodes:
             if f":{label}" in statement:
-                _R.result_set = [[k] for k in self.nodes[label]]
+                start = params.get("start", 0)
+                _R.result_set = [[self.nodes[label][start:start + params["limit"]]]]
                 return _R()
-        _R.result_set = []
+        _R.result_set = [[[]]]
         return _R()
 
 
@@ -205,6 +213,8 @@ class _FakeSDK:
 
 class _Pins:
     def __init__(self, pinned_keys: set[str]) -> None:
+        self.label = "Point"
+        self.key_prop = "id"
         self._pinned = pinned_keys
         # ⛔ `.keys` is part of the reading's contract, not an extra: a production
         # pass resolves a `PinBudget` only when a declaration EXISTS (the operator
@@ -272,6 +282,8 @@ def _clean_state():
 @pytest.fixture()
 def wiring(monkeypatch):
     """The whole production seam over fakes, returning the pieces a test asserts on."""
+    from tortoise import graph_storage
+
     graph = _FakeGraph({
         "Point": ["cold1", "cold2", "cold3", "cold4", "cold5",
                   "hot", "pinned", "missing"],
@@ -279,21 +291,27 @@ def wiring(monkeypatch):
     })
     other = _FakeGraph({"Point": ["sibling"]}, name="org_15822_other")
     db = _FakeDB({graph.name: graph, other.name: other})
-    sdk = _FakeSDK(_FakeProj(graph, db))
+    sdk = _FakeSDK(_FakeProj(graph, db), registry=object())
     state = {"invalidated": [], "measured": [], "snapshot": [],
              "signal_tenant": "<unread>"}
 
-    def _measure_org(org_id, *, sdk=None, active_graphs=None,
-                     force_refresh_graph=None, ttl_seconds=60.0):
-        readings = [g.reading() for g in db.graphs.values()]
-        per = {g.name: g.reading().total_mb for g in db.graphs.values()}
-        state["measured"].append(force_refresh_graph)
-        return combine_graph_storage_readings(readings, graph_name=ORG), per
+    # Use the real org meter and cache. Only the engine samples and the
+    # registry population are synthetic, independent of the record ID lookup.
+    monkeypatch.setattr("tortoise.backup_sweep._sweep_graph_list",
+                        lambda *_: [{"graph_name": name} for name in db.graphs])
 
-    monkeypatch.setattr("tortoise.graph_storage.measure_org_live_storage", _measure_org)
-    monkeypatch.setattr(
-        "tortoise.graph_storage.invalidate_live_storage_cache",
-        lambda org, name=None: state["invalidated"].append((org, name)) or 1)
+    def sample(proj):
+        state["measured"].append(proj.graph_name)
+        return db.graphs[proj.graph_name].reading()
+
+    invalidate = graph_storage.invalidate_live_storage_cache
+
+    def invalidate_and_track(org, name=None):
+        state["invalidated"].append((org, name))
+        return invalidate(org, name)
+
+    monkeypatch.setattr(graph_storage, "measure_projection_storage", sample)
+    monkeypatch.setattr(graph_storage, "invalidate_live_storage_cache", invalidate_and_track)
     monkeypatch.setattr(
         "tortoise.graph_storage.measure_graph_storage",
         lambda _db, name, **_kw: db.graphs[name].reading())
@@ -306,8 +324,8 @@ def wiring(monkeypatch):
     monkeypatch.setattr("tortoise.usage_signal.refresh", _refresh)
     monkeypatch.setattr(
         "tortoise.projection_eviction._open_record_probe",
-        lambda org_id, graph_id: (
-            (lambda candidate: candidate.key not in {"missing"}), (lambda: None)))
+        lambda org_id, graph_id, deadline: (
+            _RecordProbe(lambda candidate: candidate.key != "missing", lambda: None), lambda: None))
     monkeypatch.setattr(
         "tortoise.resident_pin.read", lambda graph, **_kw: _Pins({"pinned"}))
     # A deployment that DECLARES pins must have a residency window, or the pin
@@ -778,11 +796,19 @@ def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
     budget of zero must still stop after the pass that was already running — the
     bound is checked between passes, so the write door is never made to wait for
     a pass it did not ask for.
+
+    ⛔ The plateau is NOT declared on the FIRST no-shrink pass: `GRAPH.MEMORY
+    USAGE` quantizes the total to whole MB, so a 300-node pass (≈0.4 MB at the
+    measured ≈1.4 KB/Point) cannot cross a 1 MB boundary on its own. Two passes
+    (~0.84 MB) still cannot cover the step; the guard waits until the cumulative
+    stalled deletions reach the 1 MB step (pass 3 here) — the evidence of a
+    genuine plateau, not the rounding of one batch.
     """
     from tortoise.graph_storage import GraphStorageReading
     from tortoise.projection_eviction import make_room
 
-    graph = _FakeGraph({"Point": ["a", "b", "c"]})
+    nodes = [f"k{i}" for i in range(3000)]
+    graph = _FakeGraph({"Point": nodes})
 
     def _flat() -> GraphStorageReading:
         return GraphStorageReading(
@@ -792,14 +818,16 @@ def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
 
     plateau = make_room(
         graph, target_mb=0.0, measure=_flat, record_probe=lambda c: True,
-        folded=_fold_of("a", "b", "c"), batch=1, max_passes=4, dry_run=False)
+        folded=_fold_of(*nodes), batch=300, max_passes=4, dry_run=False)
     # ⛔ ASSERT THE OBSERVABLE FACTS, not the composed sentence (review cycle 3,
     # P2): a rewording must not redden the test that protects the behaviour —
-    # stop after the one pass that removed nodes and reclaimed nothing.
-    assert plateau.removed == 1
-    assert plateau.passes == 1, plateau.as_dict()
+    # stop once the stalled passes have cumulatively removed enough to cover the
+    # whole-MB meter step.
+    assert plateau.removed == 900, plateau.as_dict()
+    assert plateau.passes == 3, plateau.as_dict()
     assert plateau.after_mb == 100.0
     assert plateau.ok is False, plateau.as_dict()
+    assert "reclamation plateau" in (plateau.reason or "")
 
     half = {"value": 100.0}
 
@@ -827,7 +855,475 @@ def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
     assert timed.ok is False, timed.as_dict()
 
 
-def test_an_UNVERIFIED_delete_still_declares_PARTIAL_coverage(monkeypatch):
+def test_a_quantized_meter_does_not_falsely_abort_on_a_sub_mb_pass():
+    """⛔ #16406: `GRAPH.MEMORY USAGE` rounds the total to whole MB.
+
+    One pass deleting `batch=250` nodes frees ~0.5 MB here, which cannot cross a
+    1 MB integer boundary — `int(real_mb)` reads unchanged after pass 1 while the
+    reclamation is real. The loop must NOT abort on pass 1: it keeps making
+    progress across passes and drains to the target once the cumulative deletes
+    cross the boundary.
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(2400)]
+    graph = _FakeGraph({"Point": nodes})
+    # 2400 * 0.002 = 4.8 MB; a 250-node pass frees 0.5 MB, too small to cross a
+    # whole-MB boundary on its own.
+    mb_per_node = 0.002
+
+    def _quantized() -> GraphStorageReading:
+        total = int(graph.node_count * mb_per_node)  # the 1 MB quantization
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=float(total), indices_mb=0.0,
+            samples=1, repeats=1, readings_mb=(float(total),),
+            min_mb=float(total), max_mb=float(total), spread_mb=0.0,
+            measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=3.0, measure=_quantized, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=250, max_passes=4, dry_run=False)
+
+    # Pass 1 frees 0.5 MB (4.8 -> 4.3) but `int()` reads 4 both times — the
+    # false plateau. The loop must continue, and pass 2 crosses the boundary
+    # (3.8 -> 3) and reaches the target.
+    assert report.ok is True, report.as_dict()
+    assert report.removed == 500, report.as_dict()
+    assert report.passes == 2, report.as_dict()
+
+
+def test_a_measured_rate_plateau_waits_for_the_quantization_step():
+    """⛔ #16406: the window must cover the 1 MB meter step at the MEASURED rate.
+
+    `live-v4` deleted 186–232 Points per pass at ~1.37 KB/Point (≈0.26–0.33 MB),
+    so TWO stalled passes (~0.5–0.65 MB) still cannot be read by the whole-MB
+    meter. With a 200-node batch at ~1.4 KB/node, pass 2 has removed only
+    ~560 KB — it must NOT abort; pass 4 has removed ~1.12 MB, enough to call the
+    flat reading a genuine plateau.
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(2000)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _floor() -> GraphStorageReading:
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=95.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_floor, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=200, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" in (report.reason or ""), report.as_dict()
+    assert report.passes == 4, report.as_dict()      # pass 2 did NOT abort
+    assert report.removed == 800, report.as_dict()   # 4 × 200 nodes ≈ 1.12 MB
+    assert graph.node_count == 1200, graph.node_count
+
+
+def test_a_held_all_pass_is_neutral_and_never_read_as_a_plateau():
+    """⛔ A held-all pass removed nothing: its diagnosis is `no evictable
+    candidates left`, never `reclamation plateau` (#16406 review P3).
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(300)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _flat() -> GraphStorageReading:
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_flat, record_probe=lambda c: False,
+        folded=_fold_of(*nodes), batch=250, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert report.removed == 0, report.as_dict()
+    assert "no evictable candidates left" in (report.reason or ""), report.as_dict()
+    assert "reclamation plateau" not in (report.reason or ""), report.as_dict()
+
+
+def test_a_neutral_pass_that_observed_a_shrink_restarts_the_stalled_evidence():
+    """⛔ An observed shrink (even on a held-all pass — asynchronous index GC)
+    is real reclamation: the prior stalled deletions are no longer evidence of
+    an unreclaimed plateau, so the streak restarts. Keeping them would let
+    372 post-shrink deletions at the measured 186-node low end trip the 1 MB
+    threshold (372 ≈ 0.53 MiB) — the false plateau #16406 fixes.
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(2000)]
+    graph = _FakeGraph({"Point": nodes})
+    readings = iter([100.0, 100.0, 100.0, 50.0, 50.0, 50.0, 50.0])
+
+    def _meter() -> GraphStorageReading:
+        value = next(readings)
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=value, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(value,), min_mb=value, max_mb=value,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    calls = {"n": 0}
+
+    def _hold_third_pass(c) -> bool:
+        index = calls["n"]
+        calls["n"] += 1
+        return not (372 <= index < 558)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_meter, record_probe=_hold_third_pass,
+        folded=_fold_of(*nodes), batch=186, max_passes=6, dry_run=False)
+
+    # Passes 1–2 stall (372), pass 3 is held-all and observes 100→50 (reset),
+    # passes 4–6 stall (558 < 732): WITHOUT the reset the plateau would fire on
+    # pass 5 (744 ≥ 732), after only 372 post-shrink deletions.
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" not in (report.reason or ""), report.as_dict()
+    assert report.passes == 6, report.as_dict()
+    assert report.removed == 930, report.as_dict()
+
+
+def test_a_plateau_at_the_measured_low_end_still_fires_within_the_pass_bound():
+    """⛔ #16406 measured 186–232 nodes/pass on `live-v4`; at the low end (186)
+    four passes remove 744 nodes ≈ 1.02 MiB, so the plateau must still be
+    diagnosed inside `DEFAULT_PASSES=4` rather than falling through to the
+    generic pass-bound message.
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(1000)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _floor() -> GraphStorageReading:
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=95.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_floor, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=186, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" in (report.reason or ""), report.as_dict()
+    assert report.passes == 4, report.as_dict()
+    assert report.removed == 744, report.as_dict()
+
+
+def test_a_shrinking_pass_resets_the_stalled_evidence():
+    """⛔ A pass that removed nodes AND measured smaller clears the stalled
+    streak: a prior plateau's evidence must not carry across real reclamation
+    and fire early on the next flat pass.
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(2000)]
+    graph = _FakeGraph({"Point": nodes})
+    readings = iter([100.0, 100.0, 100.0, 90.0, 90.0, 90.0])
+
+    def _meter() -> GraphStorageReading:
+        value = next(readings)
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=value, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(value,), min_mb=value, max_mb=value,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_meter, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=300, max_passes=5, dry_run=False)
+
+    # Passes 1–2 stall (600 nodes), pass 3 shrinks and resets, passes 4–5 stall
+    # (600 nodes, below the threshold): WITHOUT the reset the pre-shrink
+    # evidence would trip the plateau on pass 4.
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" not in (report.reason or ""), report.as_dict()
+    assert report.passes == 5, report.as_dict()
+    assert report.removed == 1500, report.as_dict()
+
+
+def test_a_genuine_plateau_still_stops_and_never_empties_the_graph():
+    """⛔ An index floor (total never shrinks) must still trip the guard.
+
+    When deleting nodes never reduces `total_mb` — the allocator or a large index
+    floor holds the figure up — the loop must stop with `reclamation plateau`
+    rather than empty the graph. The evidence is consecutive non-shrinking
+    passes that each removed nodes, cumulatively covering the whole-MB meter
+    step (three 250-node passes at the measured ≈1.4 KB/Point; two is not).
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(1000)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _floor() -> GraphStorageReading:
+        # The index floor: total is pinned regardless of node deletions.
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=95.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_floor, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=250, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" in (report.reason or "")
+    # Three 250-node passes = 750 nodes ≈ 1.05 MB at the measured ≈1.4 KB/Point —
+    # enough to cover the whole-MB meter step; two (≈0.7 MB) is not.
+    assert report.removed == 750, report.as_dict()   # three passes, then stop
+    assert report.passes == 3, report.as_dict()
+    # ⛔ It must NOT empty the graph: a quarter of the nodes remain.
+    assert graph.node_count == 250, graph.node_count
+
+
+def test_a_large_batch_still_waits_for_the_two_pass_floor():
+    """⛔ `PLATEAU_STALL_PASSES=2` is a FLOOR even when one pass alone removes
+    more than the 732-node quantization threshold: a single flat reading after
+    a huge batch is not yet evidence of a plateau (async GC lag can hold the
+    meter for one pass).
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(3000)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _flat() -> GraphStorageReading:
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=0.0, measure=_flat, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=800, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" in (report.reason or ""), report.as_dict()
+    assert report.passes == 2, report.as_dict()   # NOT pass 1
+    assert report.removed == 1600, report.as_dict()
+
+
+def test_a_held_all_flat_pass_neither_resets_nor_advances_the_stalled_streak():
+    """⛔ A held-all pass on a flat meter is NEUTRAL: between two stalled
+    deleting passes it must keep the floor unsatisfied on pass 1 and unreset
+    before the final deleting pass — firing the plateau on pass 3, neither
+    pass 2 (an advancing neutral pass) nor pass 4 (a resetting one).
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(3000)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _flat() -> GraphStorageReading:
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    calls = {"n": 0}
+
+    def _hold_second_pass(c) -> bool:
+        index = calls["n"]
+        calls["n"] += 1
+        return not (800 <= index < 1600)
+
+    report = make_room(
+        graph, target_mb=0.0, measure=_flat, record_probe=_hold_second_pass,
+        folded=_fold_of(*nodes), batch=800, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" in (report.reason or ""), report.as_dict()
+    assert report.passes == 3, report.as_dict()
+    assert report.removed == 1600, report.as_dict()
+
+
+def test_eviction_requires_verified_partial_before_losing_a_point(monkeypatch):
+    """Inject transport failures and competing declarations on a disposable graph."""
+    from types import SimpleNamespace
+
+    from tests._live_utils import _skip_unless_live_uri
+    from tortoise import cache_evictor
+    from tortoise.cache_projection import declared_key
+    from tortoise.projection import FalkorProjection
+    from tortoise.projection_eviction import make_room
+    from tortoise.record_serve import point_residency
+    from tortoise.residency import (
+        ResidencyDeclaration,
+        declare_residency,
+        read_declaration,
+    )
+
+    _skip_unless_live_uri()
+    name = f"test_16165_{os.urandom(8).hex()}"
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    hot_key = declared_key("Point", "cold")
+    proj = FalkorProjection.from_uri(os.environ["TORTOISE_DB_URI"], graph_name=name)
+    graph = proj.g
+    leases = cache_evictor.ReadLeases()
+    monkeypatch.setattr(cache_evictor, "ReadLeases", lambda: leases)
+    marker = "MATCH (m:Meta {key:'residency'}) "
+    original = graph._query
+    candidate = "MATCH (n:Point {id:'cold'}) RETURN id(n)"
+
+    def present():
+        return bool(graph._query(candidate).result_set)
+
+    def measure():
+        return _FakeGraph({"Point": ["cold"] if present() else []}, name=name).reading()
+
+    def run(handle=graph, **kwargs):
+        return make_room(handle, target_mb=0, measure=measure, folded=_fold_of("cold"),
+                         record_probe=kwargs.pop("record_probe", lambda c: True),
+                         dry_run=kwargs.pop("dry_run", False), **kwargs)
+
+    class WorkerInterrupted(BaseException):
+        pass
+
+    def inject(statement, params=None, **kw):
+        if "MERGE (n:Meta" in statement:
+            if fault == "write":
+                raise TimeoutError
+            result = original(statement, params, **kw)
+            if fault == "lost-write-reply":
+                raise TimeoutError
+            if fault == "lease":
+                leases.acquire(node_id)
+            if fault == "deadline":
+                clock.monotonic = lambda: 11.0
+            if fault == "lost-lock":
+                clock.locked = False
+            if fault == "bad-keys":
+                graph._query(marker + "SET m.hot_keys=[$key]", {"key": hot_key})
+            if fault == "bad-coverage":
+                graph._query(marker + "SET m.coverage='complete'")
+            if fault == "duplicate":
+                graph._query("CREATE (:Meta {key:'residency',coverage:'partial',hot_keys:[]})")
+            return result
+        if "DETACH DELETE" in statement:
+            if fault == "late-keys":
+                graph._query(marker + "SET m.hot_keys=[$key]", {"key": hot_key})
+            if fault == "late-complete":
+                graph._query(marker + "SET m.coverage='complete'")
+            if fault == "late-duplicate":
+                graph._query("CREATE (:Meta {key:'residency',coverage:'partial',hot_keys:[]})")
+            if fault == "interrupt":
+                original(statement, params, **kw)
+                raise WorkerInterrupted
+        elif ":Meta" in statement:
+            if fault == "readback":
+                raise TimeoutError
+            if fault in ("bad-keys", "bad-coverage", "duplicate"):
+                # A competing repair after a bad read cannot make that read
+                # evidence. Isolate readback refusal from the DELETE predicate.
+                reply = original(statement, params, **kw)
+                graph._query(marker + "DELETE m")
+                graph._query("CREATE (:Meta {key:'residency',coverage:'partial',hot_keys:[]})")
+                return SimpleNamespace(result_set=reply.result_set[:1])
+        elif fault == "capped" and (params or {}).get("key") == "cold":
+            return SimpleNamespace(result_set=original(statement, params, **kw).result_set[:1])
+        return original(statement, params, **kw)
+
+    def verify_lock():
+        if not clock.locked:
+            raise RuntimeError("transaction lost")
+
+    def lease_during_probe(candidate):
+        leases.acquire(candidate.node_id)
+        return True
+
+    transport = SimpleNamespace(query=inject, name=name)
+    try:
+        node_id = graph._query("CREATE (n:Point {id:'cold'}) RETURN id(n)").result_set[0][0]
+        for initial in (ResidencyDeclaration(), ResidencyDeclaration(
+                coverage="partial", hot_keys=frozenset({hot_key}))):
+            declare_residency(graph, initial)
+            before = read_declaration(graph)
+            assert before.source == "meta:residency" and before.hot_keys == initial.hot_keys
+            for options in ({"dry_run": True}, {"record_probe": lambda c: False},
+                            {"pinned": lambda c: True}, {"record_probe": lease_during_probe}):
+                run(**options)
+                assert present() and read_declaration(graph) == before
+            leases.release(node_id)
+        # A one-row response cap must not turn ambiguity into proof. A
+        # sibling can also arrive after resolution but before the mutation.
+        def add_sibling():
+            graph._query("CREATE (:Point {id:'cold', sibling:true})")
+
+        for fault in ("capped", "late-sibling"):
+            declare_residency(graph, ResidencyDeclaration())
+            if fault == "capped":
+                add_sibling()
+            report = run(transport, before_delete=add_sibling if fault == "late-sibling" else lambda: None)
+            assert len(graph._query(candidate).result_set) == 2 and not report.removed, fault
+            if fault == "capped":
+                assert read_declaration(graph).coverage == "complete"
+            graph._query("MATCH (n:Point {sibling:true}) DELETE n")
+
+        for fault in ("write", "lost-write-reply", "readback", "bad-keys", "bad-coverage", "duplicate",
+                      "lease", "late-complete", "late-keys", "late-duplicate"):
+            graph._query(marker + "DELETE m")
+            declare_residency(graph, ResidencyDeclaration())
+            report = run(transport)
+            assert present() and not report.ok and not report.removed, fault
+            if fault == "lease":
+                leases.release(node_id)
+
+        for fault, error in (("deadline", TimeoutError), ("lost-lock", RuntimeError)):
+            clock = SimpleNamespace(monotonic=lambda: 1.0, locked=True)
+            graph._query(marker + "DELETE m")
+            declare_residency(graph, ResidencyDeclaration())
+            with monkeypatch.context() as m:
+                m.setattr(cache_evictor, "time", clock)
+                try:
+                    report = run(transport, before_delete=verify_lock, deletion_deadline=10.0)
+                except error:
+                    pass  # The production hook contains transaction and deadline failures.
+                else:
+                    assert not report.removed and not report.ok
+            assert present(), fault
+
+        graph._query(marker + "DELETE m")
+        declare_residency(graph, ResidencyDeclaration())
+        fault = "interrupt"
+        with pytest.raises(WorkerInterrupted):
+            run(transport)
+        assert not present()
+        assert point_residency(graph, found=False, key="cold") == "not-hot"
+
+        # A graph may cap replies to a single row. The sweep must still
+        # reach an eligible tail without losing pins or their neighbours.
+        from tortoise import resident_pin
+
+        def capped_query(statement, params=None):
+            return SimpleNamespace(result_set=original(statement, params).result_set[:1])
+
+        capped = SimpleNamespace(query=capped_query, name=name)
+        graph._query("CREATE (:Point {id:'a'}), (:Point {id:'z'})-[:REF]->(:Point {id:'near'}), "
+                     "(:Point {id:'ready'}), (:Meta {key:'pins', label:'Point', key_prop:'id', keys:['a','z']})")
+        pins = resident_pin.read(capped)
+        assert pins.closure == {"a", "z", "near"}
+        ranked = rank_from_usage_signal(capped, _usage(("Point", "a")), tenant=ORG)
+
+        def measure_points():
+            rows = graph._query("MATCH (n:Point) RETURN n.id").result_set
+            return _FakeGraph({"Point": [row[0] for row in rows]}, name=name).reading()
+
+        make_room(capped, target_mb=0, measure=measure_points, ranked=ranked, pinned=pins.gate(),
+                  record_probe=lambda c: True, before_delete=lambda: None, dry_run=False)
+        assert sorted(graph._query("MATCH (n:Point) RETURN n.id").result_set) == [
+            ["a"], ["near"], ["z"]]
+        graph._query("CREATE (:Meta {key:'pins', label:'Point', key_prop:'id', keys:['ready']})")
+        assert not resident_pin.read(capped).readable
+    finally:
+        proj.close()
+
+
+def test_an_UNVERIFIED_delete_still_declares_PARTIAL_coverage(wiring):
     """⛔ An UNVERIFIED delete may have removed rows — declare `partial` (#15546).
 
     `cache_evictor` reports ``delete_unverified=True`` with an EMPTY ``deleted``
@@ -837,20 +1333,11 @@ def test_an_UNVERIFIED_delete_still_declares_PARTIAL_coverage(monkeypatch):
     left the marker claiming COMPLETE coverage over a store that may have lost
     nodes, so a later read could serve `absent` for a node the record holds.
     """
-    from tortoise.cache_evictor import EvictionReport
     from tortoise.projection_eviction import make_room
 
     graph = _FakeGraph({"Point": ["a", "b"]})
-    unverified = EvictionReport(
-        verdict="UNVERIFIED",
-        reason=("the delete raised (RuntimeError: boom) — the statement may "
-                "have removed rows and its effect is UNVERIFIED"),
-        delete_unverified=True,
-        dry_run=False,
-    )
-    monkeypatch.setattr(
-        "tortoise.projection_eviction.evict_selected",
-        lambda *_args, **_kwargs: unverified)
+    graph.lose_delete_reply = True
+    wiring["graph"].lose_delete_reply = True
 
     out = make_room(
         graph, target_mb=0.0, measure=graph.reading,
@@ -858,8 +1345,13 @@ def test_an_UNVERIFIED_delete_still_declares_PARTIAL_coverage(monkeypatch):
         batch=1, max_passes=1, dry_run=False)
 
     assert out.removed == 0, out.as_dict()   # no VERIFIED delete was counted
+    assert out.delete_unverified and graph.deleted
     assert out.ok is False, out.as_dict()
     assert graph.meta.get("coverage") == "partial", graph.meta
+    # A lost response leaves the byte count unknown. Ask for the gate's
+    # own fresh measurement without claiming any verified deletion.
+    assert wiring["hook"](None, ORG, 70, 105)
+    assert wiring["graph"].meta.get("coverage") == "partial"
 
 
 def test_an_arming_fault_never_disables_the_write_gate(monkeypatch):
@@ -1216,14 +1708,12 @@ def test_an_org_the_gate_SEES_over_stop_is_admitted_once_the_hook_re_measures(
     2. the org then really shrinks to 50 MB OUT-OF-BAND (a peer lane's pass, a
        deleted graph) and this process's cache is not told;
     3. a write arrives: the gate's own read serves the STALE 110 (over the stop,
-       so the hook IS consulted), and the hook force-refreshes the target graph,
+       so the hook IS consulted), and the hook refreshes both graphs,
        measures 50 against its 70 MB target, and answers `True`;
     4. the gate's re-read sees 50 and the write is SERVED — nothing deleted.
 
-    Mutants of THIS diff that redden it: dropping `meters=` or `make_room=` from
-    the door's `enforce_allowances(...)` call, dropping
-    `force_refresh_graph=graph_name` from the pass's own measure, and turning the
-    under-target `return True` into `False`.
+    This requires the live meter, a complete refresh and a request for the
+    gate to re-read even when the org is already under target.
     """
     from tortoise import quota
 
@@ -1626,9 +2116,9 @@ def test_a_spent_budget_refuses_before_opening_the_record_probe(
 
     opened = []
 
-    def _open(org_id, graph_id):
+    def _open(org_id, graph_id, deadline):
         opened.append((org_id, graph_id))
-        return (lambda candidate: True), (lambda: None)
+        return _RecordProbe(lambda candidate: True, lambda: None), (lambda: None)
 
     monkeypatch.setattr(pe, "_open_record_probe", _open)
 
@@ -1667,9 +2157,9 @@ def test_the_record_probe_is_CLOSED_on_every_path_that_opens_it(wiring, monkeypa
 
     events: list[str] = []
 
-    def _open(org_id, graph_id):
+    def _open(org_id, graph_id, deadline):
         events.append("open")
-        return (lambda candidate: True), (lambda: events.append("close"))
+        return _RecordProbe(lambda candidate: True, lambda: None), (lambda: events.append("close"))
 
     monkeypatch.setattr(pe, "_open_record_probe", _open)
 
@@ -1681,3 +2171,525 @@ def test_the_record_probe_is_CLOSED_on_every_path_that_opens_it(wiring, monkeypa
     assert events.count("close") == 1, (
         "a record connection was opened and never closed — the borrow is never "
         f"parked, so every attempt pays a fresh connect: {events}")
+
+
+def test_dense_points_cannot_hide_other_servable_labels():
+    graph = _FakeGraph({
+        "Point": [b"\xff", *[str(i) for i in range(5100)]],
+        **{label: [label] for label in (
+            "Object", "Event", "Subject", "Source", "Document", "Operator", "GraphEvent")},
+    })
+    ranked = rank_from_usage_signal(graph, _usage(("Point", "hot")), tenant=ORG)
+    assert len(ranked) <= 5000
+    assert {c.label for c in ranked} == {"point", "object", "event", "subject", "source"}
+
+
+def _hosted_rows(monkeypatch, rows):
+    """Only the control plane is synthetic. Use the real meter and graph handles."""
+    from tortoise import supabase_control
+
+    class Control:
+        truncated = False
+        custom_unavailable = False
+
+        def query(self, table, *, filters, **kwargs):
+            if table == "organizations":
+                return [{"id": rows[0]["org_id"], "graph_name": rows[0]["namespace"]}]
+            kind = next(value for key, _, value in filters if key == "kind")
+            if kind == "custom" and self.custom_unavailable:
+                raise RuntimeError("custom graphs unavailable")
+            return [{**row, "name": row["id"]} for row in rows if row["kind"] == kind]
+
+        def query_with_total(self, table, *, count_exact=False, **kwargs):
+            # PostgREST normally sends a wildcard total unless asked to count.
+            return rows, (len(rows) + int(self.truncated) if count_exact else None)
+
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(supabase_control, "get_control_plane", Control)
+    monkeypatch.setenv("TORTOISE_EVICTION_COOLDOWN_S", "0")
+    return Control
+
+
+@pytest.mark.parametrize("default_nodes", [4, 8])
+def test_incomplete_eviction_refresh_cannot_admit_a_write_or_poison_the_meter(
+        monkeypatch, default_nodes):
+    """A default-only answer would look either below target or just below stop."""
+    from tortoise.graph_storage import (
+        invalidate_live_storage_cache,
+        measure_org_live_storage,
+        peek_org_live_storage,
+    )
+    from tortoise.quota import QuotaExceededError
+
+    rows = [dict(org_id=ORG, id=gid, kind="custom" if i else "default",
+                 namespace=f"org_{ORG}_{gid}" if i else f"org_{ORG}", status="active")
+            for i, gid in enumerate(("g_0000000000000001", "g_0000000000000002"))]
+    control = _hosted_rows(monkeypatch, rows)
+    default, sibling = [
+        _FakeGraph({"Point": [str(k) for k in range(count)]}, name=row["namespace"])
+        for row, count in zip(rows, (default_nodes, 11 - default_nodes), strict=True)]
+    db = _FakeDB({default.name: default, sibling.name: sibling})
+    sdk = _FakeSDK(_FakeProj(default, db))
+    sdk._record_tenant = (ORG, rows[0]["id"])
+    monkeypatch.setattr("tortoise.usage_signal.refresh", lambda **kw: _usage())
+    monkeypatch.setattr("tortoise.graph_storage.measure_graph_storage",
+                        lambda _db, name, **kw: db.graphs[name].reading())
+    meter = make_live_graph_storage_meter(sdk)
+    hook = build_production_make_room(sdk, org_id=ORG)
+    # No warm snapshot exists on a new worker. The dashboard's optional
+    # custom lookup can fail while the exact active census still succeeds.
+    control.truncated = True
+    assert measure_org_live_storage(ORG, sdk=sdk) == (None, {})
+    assert peek_org_live_storage(ORG)[0] is None
+    control.truncated = False
+    control.custom_unavailable = True
+    assert peek_org_live_storage(ORG)[0] is None
+    with pytest.raises(QuotaExceededError) as cold:
+        enforce_allowances(_limits(max_graph_storage_mb=70), resource="points",
+                           meters={"graph_storage": meter}, make_room=hook)
+    assert (cold.value.used, cold.value.limit) == (110, 105)
+    assert peek_org_live_storage(ORG)[0].total_mb == 110
+    control.custom_unavailable = False
+    assert meter(ORG).used == 110
+    control.custom_unavailable = True
+    with pytest.raises(QuotaExceededError) as refused:
+        enforce_allowances(_limits(max_graph_storage_mb=70), resource="points",
+                           meters={"graph_storage": meter}, make_room=hook)
+    assert (refused.value.used, refused.value.limit) == (110, 105)
+    assert not hook(None, ORG, 70, 105)
+    control.custom_unavailable = False
+    assert peek_org_live_storage(ORG)[0].total_mb == meter(ORG).used == 110
+
+    # A healthy initial sample cannot license a partial one under the lock.
+    def lose_custom_graphs(*_):
+        control.custom_unavailable = True
+        return _RecordProbe(lambda _: True, lambda: None), lambda: None
+
+    with monkeypatch.context() as patch:
+        patch.setattr("tortoise.usage_signal.refresh", lambda **kw: _usage(("Point", "hot")))
+        patch.setattr("tortoise.resident_pin.read", lambda *_: _Pins(set()))
+        patch.setattr("tortoise.projection_eviction._open_record_probe", lose_custom_graphs)
+        assert not hook(None, ORG, 70, 105)
+        assert control.custom_unavailable
+    control.custom_unavailable = False
+    assert peek_org_live_storage(ORG)[0].total_mb == meter(ORG).used == 110
+    assert not default.deleted and not sibling.deleted
+
+    # Even with all the names, a truncated identity query cannot publish a
+    # changed per-graph reading into the previous complete snapshot.
+    sibling.nodes.clear()
+    control.truncated = True
+    assert not hook(None, ORG, 70, 105)
+    assert peek_org_live_storage(ORG)[0].total_mb == 110
+
+    # A real shrink still reaches the gate once a complete refresh succeeds.
+    control.truncated = False
+    enforce_allowances(_limits(max_graph_storage_mb=70), resource="points",
+                       meters={"graph_storage": meter}, make_room=hook)
+    assert meter(ORG).used == default_nodes * MB_PER_NODE
+
+    # Legacy hosted names can be measured even when they cannot be bound
+    # safely enough for deletion. Keep counting the custom sibling too.
+    invalidate_live_storage_cache(ORG)
+    legacy = "team_myapp"
+    db.graphs[legacy] = db.graphs.pop(default.name)
+    default.name = sdk._proj.graph_name = rows[0]["namespace"] = legacy
+    sibling.nodes["Point"] = [str(k) for k in range(11 - default_nodes)]
+    monkeypatch.setattr("tortoise.usage_signal.refresh", lambda **kw: _usage(("Point", "hot")))
+    monkeypatch.setattr("tortoise.resident_pin.read", lambda *a, **kw: _Pins(set()))
+    monkeypatch.setattr("tortoise.projection_eviction._open_record_probe",
+                        lambda *_: (_RecordProbe(lambda _: True, lambda: None), lambda: None))
+    monkeypatch.setattr("tortoise.fallback_snapshot.invalidate_graph", lambda name: 1)
+    monkeypatch.setenv("TORTOISE_CACHE_MAX_NODES", "4096")
+    hook = build_production_make_room(sdk, org_id=ORG)
+    with pytest.raises(QuotaExceededError) as legacy_stop:
+        enforce_allowances(_limits(max_graph_storage_mb=70), resource="points",
+                           meters={"graph_storage": meter}, make_room=hook)
+    assert (legacy_stop.value.used, legacy_stop.value.limit) == (110, 105)
+    assert not default.deleted and not sibling.deleted
+
+
+def test_invalid_identity_and_a_held_graph_do_not_license_other_deletes(wiring, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from tortoise import projection_eviction as pe
+
+    sdk, db = wiring["sdk"], wiring["db"]
+    rows = []
+    for i in range(5):
+        gid = f"g_{i:016x}"
+        name = f"org_{ORG}_{gid}" if i else f"org_{ORG}"
+        rows.append(dict(org_id=ORG, id=gid, kind="custom" if i else "default",
+                         namespace=name, status="active"))
+    db.graphs = {r["namespace"]: _FakeGraph(
+        {"Point": [f"held{k}" for k in range(260)], "Subject": ["servable"]},
+        name=r["namespace"]) for r in rows}
+    graph = db.graphs[rows[0]["namespace"]]
+    sdk._proj = _FakeProj(graph, db)
+    sdk._record_tenant = (ORG, rows[0]["id"])
+    control = _hosted_rows(monkeypatch, rows)
+    hook = wiring["hook"]
+    control.truncated = True
+    assert not hook(None, ORG, 1, 2)
+    assert not any(g.deleted for g in db.graphs.values())
+    control.truncated = False
+    default = rows.pop(0)
+    assert not hook(None, ORG, 1, 2)
+    rows.insert(0, default)
+    sdk._proj.g = db.graphs[rows[1]["namespace"]]
+    assert not hook(None, ORG, 1, 2)
+    sdk._proj.g = graph
+    assert not any(g.deleted for g in db.graphs.values())
+    original = rows[-1]
+    for change in ({"id": "default"}, {"id": rows[1]["id"]}, {"org_id": "foreign"},
+                   {"namespace": f"org_{ORG}_g_aaaaeeee"}, {"status": "deleted"}):
+        rows[-1] = {**original, **change}
+        assert not hook(None, ORG, 1, 2)
+        assert not any(g.deleted for g in db.graphs.values())
+    rows[-1] = original
+    assert not hook(None, "foreign", 1, 2)
+    assert not build_production_make_room(sdk, org_id=ORG, graph_id=rows[1]["id"])(
+        None, ORG, 1, 2)
+
+    entered, resume = Event(), Event()
+    probed = []
+
+    def probe(c):
+        entered.set()
+        if not resume.wait(timeout=5):
+            return False
+        probed.append(c.key)
+        return c.key == "servable"
+
+    monkeypatch.setattr(pe, "_open_record_probe", lambda *_: (_RecordProbe(probe, lambda: None), lambda: None))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(hook, None, ORG, 1, 2)
+        try:
+            assert entered.wait(timeout=3)
+            assert not hook(None, ORG, 1, 2)
+        finally:
+            resume.set()
+        running.result(timeout=5)
+    assert 0 < len(probed) <= 1000
+    for _ in range(3):
+        hook(None, ORG, 1, 2)
+    assert all(g.deleted == ["servable"] for g in db.graphs.values())
+
+    # The same protection must not strand a later Point outside the first
+    # scan window, even when all keys on that first page are held.
+    for g in db.graphs.values():
+        g.nodes["Point"].append("servable")
+    for _ in range(4):
+        hook(None, ORG, 1, 2)
+    assert all("servable" not in g.nodes["Point"] for g in db.graphs.values())
+
+    # A legacy URL pin also protects Source neighbours by URL. Comparing
+    # those strings to IDs would silently evict the entire pinned set.
+    from tortoise.resident_pin import PinReading
+
+    sibling = db.graphs[rows[1]["namespace"]]
+    for g in db.graphs.values():
+        g.nodes = {"Source": ["servable"]}
+        g.deleted.clear()
+    with monkeypatch.context() as patch:
+        legacy = PinReading(label="Source", key_prop="url", keys=frozenset({"url-a"}),
+                            closure=frozenset({"url-a", "url-b"}))
+        patch.setattr("tortoise.resident_pin.read", lambda g, **kw:
+                      legacy if g.name == sibling.name else _Pins(set()))
+        for _ in range(3):
+            hook(None, ORG, 1, 2)
+    assert sibling.deleted == [] and sibling.nodes["Source"] == ["servable"]
+    assert all(g.deleted == ["servable"] for g in db.graphs.values() if g is not sibling)
+
+    # A single batch now suffices. No later graph may spend the same excess.
+    for g in db.graphs.values():
+        g.nodes = {"Subject": ["servable"]}
+        g.deleted.clear()
+    assert hook(None, ORG, 45, 48)
+    assert sum(len(g.deleted) for g in db.graphs.values()) == 1
+
+    # One graph shrinks the org below the stop but still above the target.
+    # A failing sibling must stop the pass without suppressing the gate's
+    # independent re-read of that confirmed shrink.
+    for g in db.graphs.values():
+        g.nodes = {"Subject": ["servable"]}
+        g.deleted.clear()
+
+    def fail_after_shrink(c):
+        if any(g.deleted for g in db.graphs.values()):
+            raise RuntimeError("second record unavailable")
+        return True
+
+    monkeypatch.setattr(pe, "_open_record_probe", lambda *_: (
+        _RecordProbe(fail_after_shrink, lambda: None), lambda: None))
+    assert hook(None, ORG, 30, 45)
+    assert sum(len(g.deleted) for g in db.graphs.values()) == 1
+
+    # The same rule applies when two batches belong to the same graph.
+    for g in db.graphs.values():
+        g.nodes = {}
+        g.deleted.clear()
+    graph.nodes = {"Point": [f"key{i}" for i in range(251)]}
+    assert hook(None, ORG, 1, 20)
+    assert len(graph.deleted) == 250
+
+    # The graph can also shrink between the locked org reading and the
+    # executor's first sample. The gate still needs its own fresh reading.
+    def shrunk(_db, name):
+        db.graphs[name].nodes["Point"] = db.graphs[name].nodes["Point"][:remaining]
+        return db.graphs[name].reading()
+
+    def unavailable(c):
+        raise RuntimeError("record unavailable after peer shrink")
+
+    monkeypatch.setattr(pe, "_open_record_probe", lambda *_: (
+        _RecordProbe(unavailable, lambda: None), lambda: None))
+    monkeypatch.setattr("tortoise.graph_storage.measure_graph_storage", shrunk)
+    for remaining in (1, 8):
+        graph.nodes = {"Point": [f"key{i}" for i in range(11)]}
+        graph.deleted.clear()
+        assert hook(None, ORG, 70, 105)
+        assert graph.node_count == remaining
+        assert not graph.deleted
+
+    # A fresh org sample can establish the same thing before we have
+    # any candidates. Even an entirely protected graph gets the gate read.
+    graph.nodes = {"Operator": [f"op{i}" for i in range(8)]}
+    assert hook(None, ORG, 70, 105)
+    assert not graph.deleted
+
+
+def test_expired_batch_and_a_lease_taken_during_the_probe_hold_candidates(wiring, monkeypatch):
+    from types import SimpleNamespace
+
+    from tortoise import cache_evictor
+    from tortoise import projection_eviction as pe
+    from tortoise.cache_evictor import Candidate, ReadLeases, evict_selected
+
+    graph = wiring["graph"]
+    leases = ReadLeases()
+
+    def leased(c):
+        leases.acquire(c.node_id)
+        return True
+
+    evict_selected(graph, [Candidate(node_id=1, key="hub1", population="Object")],
+                   record_probe=leased, leases=leases, dry_run=False)
+    assert not graph.deleted
+    reached = []
+    elapsed = 0.0
+    clock = SimpleNamespace(monotonic=lambda: elapsed)
+    monkeypatch.setattr(pe, "time", clock)
+    monkeypatch.setattr(cache_evictor, "time", clock)
+
+    def slow(c):
+        nonlocal elapsed
+        reached.append(c.key)
+        elapsed += 0.1
+        return True
+
+    monkeypatch.setenv(pe.EVICTION_TIME_BUDGET_ENV, "0.05")
+    monkeypatch.setattr(pe, "_open_record_probe", lambda *_: (_RecordProbe(slow, lambda: None), lambda: None))
+    assert not wiring["hook"](None, ORG, 70, 105)
+    assert reached and not graph.deleted
+
+    # One remote read can fit even when the full batch cannot. A fresh
+    # attempt must be able to commit that work within the same overall bound.
+    monkeypatch.setenv(pe.EVICTION_COOLDOWN_ENV, "0")
+    monkeypatch.setenv(pe.EVICTION_TIME_BUDGET_ENV, "0.17")
+    assert wiring["hook"](None, ORG, 70, 105)
+    assert graph.deleted
+
+    # A page of held keys may itself take longer than one attempt. Resume
+    # from the first unexamined key, even if no probe yet answered yes.
+    graph.nodes = {"Point": [f"held{i:03}" for i in range(250)], "Subject": ["ready"]}
+    graph.deleted.clear()
+
+    def slow_miss(c):
+        nonlocal elapsed
+        elapsed += 0.025
+        return c.key == "ready"
+
+    monkeypatch.setenv(pe.EVICTION_TIME_BUDGET_ENV, "4")
+    monkeypatch.setattr(pe, "_open_record_probe", lambda *_: (_RecordProbe(slow_miss, lambda: None), lambda: None))
+    for _ in range(4):
+        wiring["hook"](None, ORG, 1, 2)
+    assert graph.deleted == ["ready"]
+    graph.nodes = {"Point": [""] * 1000 + ["ready"]}
+    graph.deleted.clear()
+    for _ in range(2):
+        wiring["hook"](None, ORG, 1, 2)
+    assert graph.deleted == ["ready"]
+
+
+def test_four_active_graphs_drain_using_only_their_own_postgres_rows(monkeypatch):
+    """Real memory measurements, RLS-scoped reads, lock contention and guarded deletes."""
+    from contextlib import ExitStack, closing
+
+    from tests._live_utils import _skip_unless_live_uri
+    from tests.test_record_serve_live import (
+        _ensure_record_schema,
+        _record_admin,
+        _record_app_dsn,
+        _seed_tenant,
+    )
+    from tortoise import graph_storage, record_serve
+    from tortoise import projection_eviction as pe
+    from tortoise.projection import FalkorProjection
+
+    _skip_unless_live_uri()
+    org = f"test_15914_{os.urandom(6).hex()}"
+    gids = [f"g_{os.urandom(8).hex()}" for _ in range(4)]
+    rows = [dict(id=gid, kind="custom" if i else "default", status="active", org_id=org,
+                 namespace=f"org_{org}_{gid}" if i else f"org_{org}")
+            for i, gid in enumerate(gids)]
+    with ExitStack() as stack:
+        admin = stack.enter_context(closing(_record_admin()))
+        _ensure_record_schema(admin)
+        projections = []
+        for i, row in enumerate(rows):
+            gid = row["id"]
+            _seed_tenant(admin, (org, gid))
+            proj = FalkorProjection.from_uri(
+                os.environ["TORTOISE_DB_URI"], graph_name=row["namespace"])
+            stack.callback(proj.close)
+            projections.append(proj)
+            keys = [f"cold-{i}-{j}" for j in range(48)]
+            proj.g._query(
+                "UNWIND $keys AS k CREATE (:Point {id:k, content:$payload})",
+                {"keys": keys, "payload": "x" * 32768})
+            # A cold key whose only record is in the NEXT graph must survive.
+            proj.g._query("CREATE (:Point {id:$key}), (:Operator {id:'operator'}), "
+                          "(:Point {id:'duplicate'}), (:Point {id:'duplicate'}), "
+                          "(:Point:Document {id:'multi'})", {"key": f"cold-{(i+1)%4}-0"})
+            with admin.cursor() as cur:
+                point_keys = [*keys, "duplicate", "multi"]
+                columns = {"Source": "url", "Event": "event_id",
+                           "Subject": "name", "Object": "name"}
+                cur.executemany(
+                    "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                    "VALUES (%s,%s,%s,%s)",
+                    [(org, gid, "Point", k) for k in point_keys]
+                    + [(org, gid, label, label) for label in columns])
+                cur.executemany(
+                    "INSERT INTO public.point (org_id,graph_id,node_key,id) VALUES (%s,%s,%s,%s)",
+                    [(org, gid, k, k) for k in point_keys])
+                for label, column in columns.items():
+                    cur.execute(
+                        f"INSERT INTO public.{label.lower()} (org_id,graph_id,node_key,id,{column}) "
+                        "VALUES (%s,%s,%s,%s,%s)", (org, gid, label, label, label))
+                    proj.g._query(f"CREATE (:{label} {{id:$key}})", {"key": label})
+        admin.commit()
+        # Enforce the projection's write declaration on the triggering graph
+        # and the sibling handles opened from it.
+        monkeypatch.setattr(projections[0], "_journal_backed", True)
+        _hosted_rows(monkeypatch, rows)
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", _record_app_dsn())
+        monkeypatch.setenv(pe.ALLOW_UNOBSERVED_ENV, "1")
+        monkeypatch.setattr("tortoise.usage_signal.refresh", lambda **kw: _usage())
+        sdk = _FakeSDK(projections[0])
+        sdk._record_tenant = (org, gids[0])
+        hook = build_production_make_room(sdk, org_id=org)
+
+        # Setup that runs past the budget must leave the lock free for a
+        # timely worker, even before the late caller returns its handle.
+        with monkeypatch.context() as patch:
+            from types import SimpleNamespace
+
+            clock = SimpleNamespace(now=0.0)
+            patch.setattr(pe, "time", SimpleNamespace(monotonic=lambda: clock.now))
+            open_record = record_serve.open_record
+
+            def delayed_open():
+                conn = open_record()
+                clock.now = 5.0
+                return conn
+
+            patch.setattr(record_serve, "open_record", delayed_open)
+            late, release = pe._open_record_probe(org, gids[0], 4.0)
+            try:
+                timely, finish = pe._open_record_probe(org, gids[1], 9.0)
+                try:
+                    assert late is None and timely is not None
+                finally:
+                    finish()
+            finally:
+                release()
+
+        def measured():
+            total, per = graph_storage.measure_org_live_storage(org, sdk=sdk, ttl_seconds=0)
+            assert total and total.ok and len(per) == 4
+            return total.total_mb
+
+        before = measured()
+        target = before / 5
+        assert target > 0
+        # Abort the transaction after a successful probe. A second worker can
+        # now acquire the lock, so even the first positive result must be void.
+        read = record_serve.read_node
+        outcomes = []
+
+        def fault(conn, **kw):
+            if not outcomes:
+                props = read(conn, **kw)
+                if props is None:
+                    return None
+                peer, close = pe._open_record_probe(org, gids[1])
+                outcomes.append((bool(props), peer is None))
+                close()
+                return props
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1/0")
+            finally:
+                peer, close = pe._open_record_probe(org, gids[1])
+                outcomes.append(peer is not None)
+                close()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(record_serve, "read_node", fault)
+            assert not hook(None, org, target, target * 1.5)
+        assert outcomes == [(True, True), True]
+        assert all(p.g._query("MATCH (n:Point) RETURN count(n)").result_set == [[52]]
+                   for p in projections)
+        recycled = []
+        invalidated = set()
+        monkeypatch.setattr("tortoise.fallback_snapshot.invalidate_graph",
+                            lambda name: invalidated.add(name) or 1)
+
+        def recycle(conn, **kw):
+            props = read(conn, **kw)
+            if kw["key"] == "cold-0-0" and kw["graph_id"] == gids[0]:
+                g = projections[0].g
+                old = g._query("MATCH (n:Point {id:'cold-0-0'}) RETURN id(n)").result_set
+                with pe._eviction_write_scope("simulate a concurrent replacement"):
+                    g._query("MATCH (n:Point {id:'cold-0-0'}) DETACH DELETE n")
+                    new = g._query("CREATE (n:Operator {id:'cold-0-0'}) RETURN id(n)").result_set
+                recycled.append(bool(old) and old == new)
+            return props
+
+        with monkeypatch.context() as patch:
+            patch.setattr(record_serve, "read_node", recycle)
+            # This pass checks every survivor across four graphs. Give the
+            # 200 real record probes time to finish on a busy runner. The
+            # expiry and lease cases above exercise the bounded stop.
+            patch.setenv(pe.EVICTION_TIME_BUDGET_ENV, "30")
+            assert hook(None, org, target, target * 1.5)
+        assert recycled == [True]
+        assert invalidated == {r["namespace"] for r in rows}
+        cached, _ = graph_storage.measure_org_live_storage(org, sdk=sdk)
+        assert cached and cached.ok and cached.total_mb < target
+        after = measured()
+        print(f"org storage (MB) before={before:g} target={target:g} after={after:g}")
+        assert after < target, (before, target, after)
+        for i, proj in enumerate(projections):
+            survivors = proj.g._query("MATCH (n) WHERE n.id IS NOT NULL RETURN n.id").result_set
+            assert sorted(r[0] for r in survivors) == sorted(
+                [f"cold-{(i+1)%4}-0", "duplicate", "duplicate", "multi", "operator"]
+                + (["cold-0-0"] if i == 0 else []))
+            assert proj.g._query(
+                "MATCH (n:Meta {key:'residency'}) RETURN n.coverage").result_set == [["partial"]]
+        with admin.cursor() as cur:
+            cur.execute("SELECT count(*) FROM public.point WHERE org_id=%s", (org,))
+            assert cur.fetchone()[0] == 4 * 50

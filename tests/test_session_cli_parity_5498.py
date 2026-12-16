@@ -30,6 +30,7 @@ from tortoise.hosted_api import _session_row_dict
 from tortoise.session_projection import (
     SESSION_DETAIL_FIELDS,
     SESSION_LIST_FIELDS,
+    session_extraction_status,
 )
 
 # A realistic `GET /v1/sessions/{id}` body. `turns` is the COUNT and the LIST
@@ -119,6 +120,29 @@ def _fake_urlopen(payload):
     return lambda *a, **k: _Resp(json.dumps(payload).encode())
 
 
+def _recording_urlopen(payload, calls):
+    """Intercept one GET and record what the real command requested."""
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def _open(*args, **kwargs):
+        req = args[0] if args else kwargs.get("url")
+        if isinstance(req, str):
+            method, url, headers = "GET", req, {}
+        else:
+            method, url = req.get_method(), req.full_url
+            headers = {k.lower(): v for k, v in req.header_items()}
+        calls.append({"method": method, "url": url,
+                      "auth": headers.get("authorization")})
+        return _Resp(json.dumps(payload).encode())
+
+    return _open
+
+
 # ── the P0: it crashed on every session ───────────────────────────────────
 
 
@@ -166,6 +190,12 @@ def _field_lines(out: str) -> list[str]:
     """
     head = out.split("\n\n", 1)[0]
     return [ln for ln in head.splitlines() if ln.strip()]
+
+
+def _field_pair(line: str) -> tuple[str, str]:
+    """Split a rendered field line on its first whitespace run."""
+    parts = line.split(None, 1)
+    return parts[0], parts[1] if len(parts) == 2 else ""
 
 
 def _assert_only_declared_field_lines(out: str, declared: frozenset[str]) -> None:
@@ -246,6 +276,160 @@ def test_session_fields_renders_the_unrecorded_outcome_qualifier():
         "extraction": {"status": "stored", "extractor": "none",
                        "outcome_known": True}})
     assert known["extraction"] == "stored"
+
+
+def test_retry_display_shows_current_unknown_outcome_in_both_commands(capsys):
+    """#16346: both session commands distinguish a prior result from a retry.
+
+    A retry keeps the previous attempt's status in `extraction` while
+    `outcome_known` is explicitly false. Both real commands must print the
+    existing neutral CLI value for every recognized status, while known,
+    legacy, malformed and unknown controls keep their exact current rendering.
+    """
+    ABSENT = object()
+    UNKNOWN = "stored (outcome not recorded)"
+    visible_point = [{"id": "p-visible", "kind": "statement",
+                      "content": "already extracted"}]
+    cases = [
+        # Actual projection: queued/extracting retry after failure, and a
+        # retained phase after a previous success.
+        ("queued retry after failure",
+         session_extraction_status(False, "v2", phase="queued",
+                                   phase_at="2026-12-15T00:00:00Z"),
+         UNKNOWN, 3, []),
+        ("extracting retry after failure with visible point",
+         session_extraction_status(False, "v2", phase="extracting",
+                                   phase_at="2026-12-15T00:00:00Z"),
+         UNKNOWN, 1, visible_point),
+        ("retained phase after previous success",
+         session_extraction_status(True, "v2", phase="extracting",
+                                   phase_at="2026-12-15T00:00:00Z"),
+         UNKNOWN, 3, []),
+        # Every recognized status explicitly unknown, including without phase.
+        ("stored explicitly unknown without phase",
+         {"status": "stored", "extractor": None, "outcome_known": False},
+         UNKNOWN, 3, []),
+        ("processed explicitly unknown without phase",
+         {"status": "stored-and-processed", "extractor": "v2",
+          "outcome_known": False},
+         UNKNOWN, 3, []),
+        ("failed explicitly unknown without phase",
+         {"status": "stored-extraction-failed", "extractor": "v2",
+          "outcome_known": False},
+         UNKNOWN, 3, []),
+        # Known results and the legacy/malformed/unknown controls.
+        ("known failure", session_extraction_status(False, "v2"),
+         "stored-extraction-failed", 3, []),
+        ("known success", session_extraction_status(True, "v2"),
+         "stored-and-processed", 3, []),
+        ("known store-only", session_extraction_status(False, "none"),
+         "stored", 3, []),
+        ("missing extraction block", ABSENT, "-", 3, []),
+        ("omitted qualifier", {"status": "stored-extraction-failed",
+                                "extractor": "v2"},
+         "stored-extraction-failed", 3, []),
+        ("numeric zero qualifier", {"status": "stored-extraction-failed",
+                                     "extractor": "v2", "outcome_known": 0},
+         "stored-extraction-failed", 3, []),
+        ("missing status without qualifier", {"extractor": "v2"},
+         "-", 3, []),
+        ("missing status explicitly unknown",
+         {"extractor": "v2", "outcome_known": False},
+         "- (outcome not recorded)", 3, []),
+        ("unknown status",
+         {"status": "future-state", "extractor": "v2",
+          "outcome_known": True},
+         "future-state", 3, []),
+        ("unknown status explicitly unknown",
+         {"status": "future-state", "extractor": "v2",
+          "outcome_known": False},
+         "future-state (outcome not recorded)", 3, []),
+        ("non-dictionary extraction", "stored", "-", 3, []),
+    ]
+    failures = []
+    for label, extraction, expected, extracted, extracted_points in cases:
+        detail = dict(DETAIL)
+        detail.pop("extraction", None)
+        if extraction is not ABSENT:
+            detail["extraction"] = extraction
+        detail["extracted"] = extracted
+        detail["extracted_points"] = extracted_points
+        list_payload = {k: detail[k] for k in SESSION_LIST_FIELDS
+                        if k in detail}
+
+        list_calls = []
+        with mock.patch("urllib.request.urlopen",
+                        _recording_urlopen(
+                            {"sessions": [list_payload]}, list_calls)):
+            rc = _cmd_session_list("k", "https://api.example.invalid")
+        list_out = capsys.readouterr().out
+        if rc != 0:
+            failures.append(f"{label} [list]: rc={rc}")
+        expected_list_call = {"method": "GET",
+                              "url": "https://api.example.invalid/v1/sessions",
+                              "auth": "Bearer k"}
+        if list_calls != [expected_list_call]:
+            failures.append(
+                f"{label} [list]: requests {list_calls!r} "
+                f"!= {[expected_list_call]!r}")
+        list_lines = _field_lines(list_out)
+        list_pairs = [_field_pair(ln) for ln in list_lines]
+        list_extraction_values = [
+            value for name, value in list_pairs if name == "extraction"]
+        if list_extraction_values != [expected]:
+            failures.append(
+                f"{label} [list]: extraction {list_extraction_values!r} "
+                f"!= {[expected]!r}")
+        try:
+            _assert_only_declared_field_lines(
+                list_out, frozenset(SESSION_LIST_FIELDS))
+        except AssertionError as exc:
+            failures.append(f"{label} [list]: {exc}")
+
+        view_calls = []
+        with mock.patch("urllib.request.urlopen",
+                        _recording_urlopen(detail, view_calls)):
+            rc = _cmd_session_view(mock.Mock(id="sess-1"), "k",
+                                   "https://api.example.invalid")
+        view_out = capsys.readouterr().out
+        if rc != 0:
+            failures.append(f"{label} [view]: rc={rc}")
+        expected_view_call = {
+            "method": "GET",
+            "url": "https://api.example.invalid/v1/sessions/sess-1",
+            "auth": "Bearer k"}
+        if view_calls != [expected_view_call]:
+            failures.append(
+                f"{label} [view]: requests {view_calls!r} "
+                f"!= {[expected_view_call]!r}")
+        view_lines = _field_lines(view_out)
+        view_pairs = [_field_pair(ln) for ln in view_lines]
+        view_extraction_values = [
+            value for name, value in view_pairs if name == "extraction"]
+        if view_extraction_values != [expected]:
+            failures.append(
+                f"{label} [view]: extraction {view_extraction_values!r} "
+                f"!= {[expected]!r}")
+        try:
+            _assert_only_declared_field_lines(
+                view_out, frozenset(SESSION_DETAIL_FIELDS))
+        except AssertionError as exc:
+            failures.append(f"{label} [view]: {exc}")
+        if not re.search(r"^turns\s+2$", view_out, re.M):
+            failures.append(f"{label} [view]: turns field changed")
+        if not re.search(r"^turn_points\s+2$", view_out, re.M):
+            failures.append(f"{label} [view]: turn_points count changed")
+        if "[1] USER: hello" not in view_out or "[2] ASSISTANT: hi" not in view_out:
+            failures.append(f"{label} [view]: saved turns changed")
+        list_shared = [(name, value) for name, value in list_pairs
+                       if name != "extraction"]
+        view_shared = [(name, value) for name, value in view_pairs
+                       if name in SESSION_LIST_FIELDS
+                       and name != "extraction"]
+        if list_shared != view_shared:
+            failures.append(f"{label}: shared surrounding fields differ")
+
+    assert not failures, "\n".join(failures)
 
 
 def test_api_row_dict_serves_exactly_the_shared_projection():

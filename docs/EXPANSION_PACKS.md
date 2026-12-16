@@ -33,36 +33,50 @@ description: One paragraph.
 
 ontology:
   extends: core              # always 'core'
-  objectKinds: [contract]    # entity nouns → Object nodes
-  pointKinds: [rationale]    # claims/decisions → Point nodes
-  eventKinds: [ruleRevised, contractSigned]  # what happened → Event nodes
-  documentKinds: []          # document subclasses
-  subclassOf: {}             # e.g. {epic: Project}
-  equivalentTo: {}           # e.g. {issue: [pm:issue]} — cross-pack identity
-  kindDefs:                  # extractor prompt material (description IS prompt text)
-    contract:
-      description: A commercial agreement between parties
-      synonyms: [deal, agreement]
-      nearMisses: [standard]   # confusable kinds → classifier guidance
-      statuses: [draft, signed, terminated]   # this kind's status vocabulary (#2729)
-      folds:                  # event kind → status (must be in `statuses`)
-        - event: contractSigned
-          status: signed
-      pipeline:                # #2792: optional stage lifecycle for a stage-driven kind
-        defaultStage: stg_draft
-        stages:
-          - {id: stg_draft,  label: Draft,  order: 1, slot: entry}
-          - {id: stg_active, label: Active, order: 2, slot: active}
-          - {id: stg_done,   label: Done,   order: 3, slot: terminal, outcome: won}
-      values:                  # #2818: the value properties this kind carries
-        - name: committedAmountMinor   # BARE name (no namespace)
-          valueKind: money             # money|percent|multiple|duration|quantity
-          required: true
-          cardinality: one             # optional: one (default) | many
+  concepts:                  # unified SKOS Concept declarations (#15705 / #15784)
+    - slug: mydomain:contract
+      scheme: core:objectTypes      # core:objectTypes | core:subjectTypes | core:pointTypes | core:eventTypes | core:sourceTypes | core:documentGenres
+      schemeRole: kind              # kind | topic
+      prefLabel: Contract
+      altLabels: [deal, agreement]
+      definition: A commercial agreement between parties
+      scopeNote: Use for binding bilateral commercial agreements; informal notes stay core:statement.
+      broader: [core:agreement]     # SKOS parent concept(s)
+      behavior:
+        nearMisses: [standard]      # confusable kinds → classifier guidance
+        pipeline:                   # #2792/#11824: optional stage lifecycle
+          defaultStage: stg_draft
+          stages:
+            - {id: stg_draft,  label: Draft,  order: 1, slot: entry}
+            - {id: stg_active, label: Active, order: 2, slot: active}
+            - {id: stg_done,   label: Done,   order: 3, slot: terminal, outcome: won}
+        folds:                      # #2729: event kind → stage
+          - event: contractSigned
+            stage: stg_active
+        values:                     # #2818: closed value properties carried by this kind
+          - name: committedAmountMinor   # BARE name (no namespace)
+            valueKind: money             # money|percent|multiple|duration|quantity
+            required: true
+            cardinality: one             # optional: one (default) | many
+    - slug: mydomain:rationale
+      scheme: core:pointTypes
+      schemeRole: kind
+      prefLabel: Rationale
+      broader: [core:Point]
+    - slug: mydomain:ruleRevised
+      scheme: core:eventTypes
+      schemeRole: kind
+      prefLabel: Rule Revised
+      broader: [core:Event]
+    - slug: mydomain:contractSigned
+      scheme: core:eventTypes
+      schemeRole: kind
+      prefLabel: Contract Signed
+      broader: [core:Event]
   relations:                 # epistemic edge declarations (IMPL/NAND)
     - predicate: groundedIn
       mechanism: IMPL
-      fromKind: mydomain:rule
+      fromKind: core:rule
       toKind: mydomain:rationale
       extractable: true      # true → the extractor may mint this edge
   chains:                    # ordered kind paths the extractor must respect
@@ -79,6 +93,11 @@ ontology:
           fallback: core:WorkItem     # REQUIRED, and it must be a CORE kind
           reason: 'a CONTRACT-<n> handle is this pack''s contract kind'
   memory_granularity: 'Durable: ... Ephemeral: ...'   # UNDER ontology: (top-level is ignored)
+
+# Legacy YAML keys (`objectKinds`, `pointKinds`, `eventKinds`, `documentKinds`,
+# `subclassOf`, `equivalentTo`, `kindDefs`) remain supported with a deprecation
+# warning for backwards compatibility with older third-party/backup manifests (#1936).
+# New packs should declare `ontology.concepts` exclusively.
 
 # ⛔ TOP-LEVEL, not inside `ontology:` — the registry reads `raw["depends_on"]`,
 # and `ontology.depends_on` is SILENTLY IGNORED (there is no unknown-key check for
@@ -392,12 +411,15 @@ Before #2729 the fold vocabulary was a hand-typed producer→status map in the e
 `completed`), so a domain pack could not declare its own kind's lifecycle. A pack now declares it:
 
 ```yaml
-kindDefs:
-  tranche:
-    statuses: [pending, conditions-met, released, denied]   # closed vocabulary
-    folds:
-      - event: disbursement      # a bare event kind of THIS pack (or self_ns:event)
-        status: released         # must be one of `statuses`
+concepts:
+  - slug: mydomain:tranche
+    scheme: core:objectTypes
+    schemeRole: kind
+    behavior:
+      statuses: [pending, conditions-met, released, denied]   # closed vocabulary
+      folds:
+        - event: disbursement      # a bare event kind of THIS pack (or self_ns:event)
+          status: released         # must be one of `statuses`
 ```
 
 The rules (`tortoise/status_folds.py` is the single implementation; `tortoise/pack_registry.py`
