@@ -61,6 +61,7 @@ from tortoise.projection.nonfolded import (
     classify_terminalizer_miss,
     record_non_folded,
 )
+from tortoise.quantity import QUANTITY_VALUE_FIELDS
 from tortoise.source_identity import (
     SourceEditIdentity,
     SourceKey,
@@ -3370,7 +3371,8 @@ class _EntityHandlers:
         # to the derived `mitigation_strength` projection, so a rebuilt boost
         # would silently become a moderate dampening (the #5048 class).
         "mitigation_charge", "mitigation_magnitude",
-    }) | frozenset(MONEY_VALUE_FIELDS) | frozenset(PERCENT_VALUE_FIELDS)
+    }) | frozenset(MONEY_VALUE_FIELDS) | frozenset(PERCENT_VALUE_FIELDS) \
+        | frozenset(QUANTITY_VALUE_FIELDS)
     # #2782 / WS-C design (`docs/plans/2026-09-10-ws-c-numeric-normalization.md`)
     # §7.1, §7.2 step 2: a money value is a FLAT structural field
     # (`money_props` in `tortoise/money.py`: amountMinor, currency,
@@ -7014,6 +7016,33 @@ class _EntityHandlers:
                         event_content, self.required_embedding_dim, bounded=True)
                 except Exception:
                     pass
+        _event_kind = inner.get("eventKind")
+        if inner.get("eventKind") is None:
+            # #16297 review 2: a re-emit of an EXISTING measurement Event that
+            # OMITS `eventKind` must not strip `measurement` — the reading
+            # immutability gate keys on it, so stripping it would unlock a
+            # subsequent ordinary-Event value overwrite. Read the stored kind
+            # once; the fixed "" default still applies to a fresh node or a
+            # non-reading kind, and a read failure degrades to that default
+            # rather than aborting the fold.
+            # #16297 review 3: an explicit `eventKind: None` is the SAME
+            # silence as an absent key (matching `_journal_event_value_state`),
+            # and EVERY row the OR probe returns is scanned — a legacy
+            # eventId-only node and a canonical id node can both match, and
+            # `measurement` on ANY of them is preserved. Read through
+            # `_ro_query` (test doubles fall back to `query`).
+            try:
+                _stored_rows = self._ro_query(
+                    "MATCH (e:Event) WHERE e.id = $id OR e.eventId = $id "
+                    "RETURN e.eventKind", params={"id": eid}).result_set
+                _stored_kind = (
+                    "measurement"
+                    if any(row and row[0] == "measurement"
+                           for row in _stored_rows)
+                    else None)
+            except Exception:  # noqa: BLE001, RUF100
+                _stored_kind = None
+            _event_kind = "measurement" if _stored_kind == "measurement" else ""
         props = {
             "id": eid,  # ensure Event node has id for edge matching (#122)
             # ⛔ #15734 — `id` is the Event's CANONICAL identity and `eventId`
@@ -7045,7 +7074,7 @@ class _EntityHandlers:
             # the #9572/`#7936` rule the record→cache fill in
             # `cache_projection.FOLD_ON_CREATE_DEFAULTS` depends on. ⛔ Do NOT
             # "simplify" any of these seven back to either spelling.
-            "eventKind": _or_absent(inner.get("eventKind"), ""),
+            "eventKind": _or_absent(_event_kind, ""),
             "subject": _or_absent(inner.get("subject"), ""),
             "object": _or_absent(inner.get("object"), ""),
             "startedAt": _or_absent(inner.get("startedAt"), ""),

@@ -15621,6 +15621,12 @@ ROWED_BY_THIS_FOLD = (
     # nobody lists is invisible to it and a dropped `durations:` row would be
     # silent.
     "test_fix_python_runpath.py",
+    # #16297 (PR #16465) — the quantity value shape and reading immutability.
+    # A file this PR ADDS, dual-registered on `api` + `core` with its flat-default
+    # `durations:` row in the same commit. Listed here because the ENTRY-RULE pin
+    # iterates this EXPLICIT tuple, so a file nobody lists is invisible to it and
+    # a dropped `durations:` row would be silent.
+    "test_quantity_value.py",
 )
 
 
