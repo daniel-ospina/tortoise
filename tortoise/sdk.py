@@ -19905,9 +19905,14 @@ class TortoiseSDK:
                             # AND — for :Object — the connector/pack STAGE
                             # position props (#11824: isClosed/pipelineSlot/…) the
                             # event-stream replay would otherwise derive. Reading
-                            # them from FalkorDB keeps parity without a journal
-                            # scan (the record row carries none of them — they
-                            # are projection-owned).
+                            # them from FalkorDB keeps parity without the
+                            # tenant-wide journal scan — the resident keys still
+                            # fold the record's own lifecycle events through one
+                            # keyed query per fold label (#16473 P1/P3), which
+                            # narrows the returned rows but still scans the
+                            # tenant's journal_event range server-side. (The
+                            # record row carries none of the stage props — they
+                            # are projection-owned.)
                             cached: dict[str, list[Any]] = {}
                             try:
                                 if label == "Object":

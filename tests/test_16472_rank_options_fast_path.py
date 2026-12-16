@@ -10,7 +10,10 @@ Two live hot spots are removed:
    once per overlay call — twice when the 1-hop interior differed from the menu —
    to derive `status` for `Object`/`Subject` keys already resident in FalkorDB.
    The resident subset is now read from FalkorDB in one `WHERE n.id IN $ids`
-   `ro_query` per fold label (0 journal scans), the 1-hop on Postgres is a
+   `ro_query` per fold label, and the resident keys fold the record's own
+   lifecycle events through one keyed query per fold label (no tenant-wide
+   journal scan — the keyed statement still scans the tenant's journal_event
+   range server-side, `#16473` P1/P3). The 1-hop on Postgres is a
    lightweight indexed walk (no overlay hydration), and the overlay is hydrated
    exactly once for the full interior.
 
@@ -20,6 +23,7 @@ a mock call-count that would survive the defect it exists to catch.
 """
 from __future__ import annotations
 
+import re
 import types
 
 import pytest
@@ -277,7 +281,18 @@ def test_affected_factors_weight_matches_single_form():
 
 class _FakeGraph:
     """FalkorDB stub answering the resident Object/Subject `ro_query`s and an
-    empty ``query`` (so the EP scenario runs on an otherwise-empty graph)."""
+    empty ``query`` (so the EP scenario runs on an otherwise-empty graph).
+
+    Each row is projected from the query's OWN ``RETURN`` list, not a canned
+    7-column tuple: a mutant that drops a stage column from the Cypher (leaving
+    the Python ``cols`` tuple intact) shifts the zipped values and reddens the
+    stage-position test instead of staying green (#16473 P3).
+    """
+
+    _POSITION_ORDER = (
+        "isClosed", "pipelineSlot", "pipelineOutcome",
+        "pipelineStageSince", "pipelineStageKey", "pipelineStageId",
+    )
 
     def __init__(self, resident_status):
         self.resident_status = resident_status
@@ -287,6 +302,12 @@ class _FakeGraph:
     def ro_query(self, q, params=None):
         self.ro_calls.append(q)
         label = "Object" if "n:Object" in q else "Subject"
+        match = re.search(r"\bRETURN\s+(.*)$", q, re.IGNORECASE | re.DOTALL)
+        ret_cols = [
+            part.strip().split(".")[-1].strip()
+            for part in (match.group(1).split(",") if match else "")
+        ]
+        ret_cols = [c for c in ret_cols if c and c != "id"]
         ids = (params or {}).get("ids", [])
         rows = []
         for k in ids:
@@ -295,8 +316,11 @@ class _FakeGraph:
             val = self.resident_status[label][k]
             # A bare value is the `status`; a sequence is (status, *position
             # cols) for :Object's stage fold (isClosed/pipelineSlot/…).
-            cols = list(val) if isinstance(val, (list, tuple)) else [val]
-            rows.append([k, *cols])
+            seq = list(val) if isinstance(val, (list, tuple)) else [val]
+            by_name = {"status": seq[0] if seq else None}
+            for name, v in zip(self._POSITION_ORDER, seq[1:], strict=False):
+                by_name[name] = v
+            rows.append([k, *[by_name.get(c) for c in ret_cols]])
         return _q(rows)
 
     def query(self, q, params=None):
@@ -375,7 +399,8 @@ def test_overlay_resident_objects_skip_lifecycle_scan(pg_sdk, monkeypatch):
              if "journal_event" in sql and "unnest(%s::text[])" in sql]
     assert keyed, "no keyed lifecycle query was issued for the resident keys"
     assert all("ANY(%s)" in sql for sql in keyed)
-    # One static ro_query per fold label, never a journal scan.
+    # One static ro_query per fold label; the resident path issues no
+    # tenant-wide journal scan.
     assert any("n:Object" in q for q in graph.ro_calls)
     assert any("n:Subject" in q for q in graph.ro_calls)
 
@@ -507,7 +532,8 @@ def test_overlay_resident_object_preserves_stage_position_props(
     assert node["pipelineStageKey"] == "pipeline-key"
     assert node["pipelineStageId"] == "stage-id"
     assert conn.lifecycle_scans == 0, (
-        "a resident Object with stage props still triggered a journal scan")
+        "a resident Object with stage props still triggered a tenant-wide "
+        "journal scan")
 
 
 def test_overlay_mixed_residency_folds_only_the_absent_key(
