@@ -3784,10 +3784,13 @@ class _EdgeHandlers:
         """Fold a SKOS ``ConceptLinked`` event onto ``(:Concept)-[:BROADER|RELATED|EXACT_MATCH]->(:Concept)``.
 
         Enforces DAG acyclicity on ``BROADER`` by refusing self-loops and any
-        edge that closes an ancestor path with :class:`BroaderCycleError`.
+        edge that closes an ancestor path. Live writes raise
+        :class:`BroaderCycleError`; journal replay (inside
+        :func:`replay_window_open`) skips the cyclic event with a warning so
+        ``rebuild_all()`` / ``rebuild()`` stays total (#16039).
         """
         from tortoise.concept_cache import SKOS_REL_TYPES, BroaderCycleError
-        from tortoise.projection import _writable_id
+        from tortoise.projection import _writable_id, replay_window_open
         from tortoise.security import validate_rel_type
 
         if not isinstance(ev, dict):
@@ -3806,6 +3809,13 @@ class _EdgeHandlers:
 
         if rel_type == "BROADER":
             if src_id == tgt_id:
+                if replay_window_open():
+                    logger.warning(
+                        "replay: skipping cyclic SKOS BROADER self-loop %r -> %r (#16039)",
+                        src_id,
+                        tgt_id,
+                    )
+                    return (0, "cycle")
                 raise BroaderCycleError(
                     f"SKOS BROADER self-loop refused: {src_id!r} -> {tgt_id!r}"
                 )
@@ -3815,6 +3825,13 @@ class _EdgeHandlers:
                 params={"src": src_id, "tgt": tgt_id},
             ).result_set
             if cycle and int(cycle[0][0]) > 0:
+                if replay_window_open():
+                    logger.warning(
+                        "replay: skipping cyclic SKOS BROADER edge %r -> %r (#16039)",
+                        src_id,
+                        tgt_id,
+                    )
+                    return (0, "cycle")
                 raise BroaderCycleError(
                     f"SKOS BROADER cycle refused: adding {src_id!r} -> {tgt_id!r} creates a cycle"
                 )
