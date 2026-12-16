@@ -1439,9 +1439,12 @@ async def post_retract_entity(
             )
 
         sdk.update_knowledge(canonical_id, status="archived")
-        derived_invalidation.invalidate_stale(
-            sdk, goal_id=canonical_id, indicator_id=canonical_id, target_id=canonical_id
-        )
+        # `live_judgements` ANDs every dimension it is given, so one id in all
+        # three fields matches no judgement; scope the sweep per dimension
+        # instead so an archived indicator/target retires the derived state it
+        # was part of.
+        for dimension in ("goal_id", "indicator_id", "target_id"):
+            derived_invalidation.invalidate_stale(sdk, **{dimension: canonical_id})
         return (
             {"entity_id": canonical_id, "status": "archived", "goal_state": None},
             0,

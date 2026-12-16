@@ -592,3 +592,44 @@ def test_why_block_redacts_materialized_nands_and_preserves_readingless_assessme
         assert all(h.get("target") != hid_nand_id for h in redacted["dig_deeper"])
     finally:
         sdk.close()
+
+
+def test_argument_graph_honours_flow_direction_for_signal(sdk_factory):
+    """A `<-` operator edge's signal is weighed by its FLOW source (the `to` node).
+
+    `live.direction_flows('<-')` transfers confidence target->source, so the
+    stored `to` is the source and the stored `from` is the endpoint the signal
+    is attributed to. A `->` edge keeps the historical `from`-node belief and
+    credits the `to` node.
+    """
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import decision_argument_graph, list_sense_making_decisions
+
+        claim = _seed_calibrated_point(sdk, "Measured supporting claim", alpha=9.0, beta=1.0)
+        # Forward: claim -> opt (confidence flows INTO the option).
+        dec_fwd = sdk.create_entity("event", "Forward decision", eventKind="decision")["node"]["id"]
+        opt_fwd = sdk.create_entity("object", "Forward option", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_fwd, dec_fwd)
+        sdk.link_entities("supports", claim, opt_fwd, operator=True, direction="->")
+        # Reversed: stored from=claim, to=opt_rev, direction `<-` (confidence flows opt_rev -> claim).
+        dec_rev = sdk.create_entity("event", "Reversed decision", eventKind="decision")["node"]["id"]
+        opt_rev = sdk.create_entity("object", "Reversed option", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_rev, dec_rev)
+        sdk.link_entities("supports", claim, opt_rev, operator=True, direction="<-")
+        sdk.check_confidence(recompute=True)
+
+        assert any(d["decision_id"] == dec_fwd for d in list_sense_making_decisions(sdk)["decisions"])
+        fwd = decision_argument_graph(sdk, dec_fwd)
+        fwd_edge = next(e for e in fwd["edges"] if e["mechanism"] == "IMPL")
+        assert fwd_edge["signal_weight"] > 0.7
+        assert fwd["options"][0]["signal_label"] == "Strong support"
+
+        rev = decision_argument_graph(sdk, dec_rev)
+        rev_edge = next(e for e in rev["edges"] if e["mechanism"] == "IMPL")
+        # Flow source is the option's prior, not the measured claim (>0.7)
+        assert rev_edge["signal_weight"] < 0.7
+        # ...and the flow target is the claim, so the option is NOT credited
+        assert rev["options"][0]["signal_label"] == "No direct evidence yet"
+    finally:
+        sdk.close()

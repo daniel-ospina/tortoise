@@ -49,6 +49,7 @@ from .goal_judgement import (
 )
 from .live import (
     EPISTEMIC_LABELS,
+    direction_flows,
     is_terminal_status,
     status_as_reported,
 )
@@ -1716,10 +1717,35 @@ def _visible_selected_count(g: Any, decision_id: str, visibility: ReadVisibility
     return sum(1 for r in rows if r and r[0] and _admit_node(visibility, r[0]))
 
 
+def _edge_signal_targets(edge: Mapping[str, Any]) -> tuple[str, ...]:
+    """The endpoint(s) the edge's signal flows INTO, per its declared direction.
+
+    ``direction_flows`` is the ONE read-side direction normalizer (``->`` forward,
+    ``<-`` backward, ``<->`` both, ``-`` neither), so a ``<-`` support/refute edge
+    credits its FLOW target rather than the stored ``to_id`` — the stored from/to
+    of a ``<-`` edge is the reverse of where the confidence travels.
+    """
+    fwd, bwd = direction_flows(edge.get("direction"))
+    targets: list[str] = []
+    if fwd and edge.get("to_id"):
+        targets.append(str(edge["to_id"]))
+    if bwd and edge.get("from_id"):
+        targets.append(str(edge["from_id"]))
+    return tuple(targets)
+
+
 def _weighted_option_signal(opt_id: str, edges: Sequence[Mapping[str, Any]]) -> str:
-    sup_w = sum(float(e.get("signal_weight") or 0.0) for e in edges if e["to_id"] == opt_id and e["mechanism"] == "IMPL")
-    ref_w = sum(float(e.get("signal_weight") or 0.0) for e in edges if e["to_id"] == opt_id and e["mechanism"] == "NAND")
-    has_mit = any(e.get("mitigations") for e in edges if e["to_id"] == opt_id or e["from_id"] == opt_id)
+    sup_w = sum(
+        float(e.get("signal_weight") or 0.0)
+        for e in edges
+        if opt_id in _edge_signal_targets(e) and e["mechanism"] == "IMPL"
+    )
+    ref_w = sum(
+        float(e.get("signal_weight") or 0.0)
+        for e in edges
+        if opt_id in _edge_signal_targets(e) and e["mechanism"] == "NAND"
+    )
+    has_mit = any(e.get("mitigations") for e in edges if opt_id in _edge_signal_targets(e))
     if sup_w == 0 and ref_w == 0:
         return "No direct evidence yet"
     if sup_w > 0 and ref_w > 0:
@@ -1883,9 +1909,14 @@ def decision_argument_graph(
             continue
         seen_edges.add(ekey)
         mits = mit_by_op.get(rec["operator_id"], []) if rec["operator_id"] else []
+        # The belief that carries the signal is the FLOW source: a `<-` edge's
+        # confidence travels from `to` to `from`, so its source belief is the
+        # target node's; `->` (and the mutual default) keeps the `from` node's.
+        fwd, bwd = direction_flows(rec["direction"])
+        flow_src_belief = tnode["belief"] if (bwd and not fwd) else snode["belief"]
         sig_label, w_score = _edge_signal_label(
             mechanism=rec["mechanism"],
-            src_belief=snode["belief"],
+            src_belief=flow_src_belief,
             mitigations=mits,
             predicate=rec["predicate"],
         )
