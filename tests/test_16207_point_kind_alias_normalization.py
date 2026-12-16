@@ -379,3 +379,75 @@ def test_stale_kind_alias_is_cleared_and_explicit_null_only_clears_the_alias(tmp
         assert_canonical()
     finally:
         sdk.close()
+
+
+def test_explicit_null_alias_is_not_journaled_as_a_canonical_clear(tmp_path) -> None:
+    """#16207: `point_kind=None` clears the alias only — PointRevised must not
+    carry a canonical `pointKind: null` the live write never applied."""
+    from tortoise.sdk import TortoiseSDK
+
+    case_dir = tmp_path / "null_alias_journal"
+    case_dir.mkdir()
+    log_path = case_dir / "events.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "null_alias_journal.db"),
+                      event_log_path=str(log_path))
+    proj = sdk._get_proj()
+    try:
+        point = sdk._create_point("statement", "claim")
+        point_id = point["id"]
+        proj.g.query(
+            "MATCH (n:Point {id:$id}) SET n.point_kind='goal'",
+            params={"id": point_id},
+        )
+        sdk.update_knowledge(point_id, point_kind=None)
+        props = proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN properties(n)",
+            params={"id": point_id},
+        ).result_set[0][0]
+        assert props.get("pointKind") == "statement"
+        assert "point_kind" not in props
+        revised = [r for r in EventLog(str(log_path)).read_all()
+                   if r.get("type") == "PointRevised"]
+        assert all(r.get("pointKind") is not None for r in revised), revised
+        verdict = check_consistency(str(log_path), proj)
+        assert verdict["ok"], verdict
+    finally:
+        sdk.close()
+
+
+def test_imported_source_revision_normalizes_snake_kind_alias(tmp_path) -> None:
+    """#16207: a replayed Source EntityMutated carrying `source_kind` maps to
+    canonical `sourceKind` and removes any stale snake property."""
+    case_dir = tmp_path / "source_alias"
+    case_dir.mkdir()
+    log = EventLog(str(case_dir / "events.jsonl"))
+    events = [
+        {"type": "SourceCreated", "id": "src_16207", "url": "https://example.test/s",
+         "sourceKind": "document"},
+        {"type": "EntityMutated", "op": "revise", "label": "Source",
+         "id": "src_16207", "state": {"source_kind": "agentSession"}},
+    ]
+    for event in events:
+        log.append(deepcopy(event))
+
+    live = _graph(tmp_path, "source_alias_live")
+    try:
+        for event in events:
+            live.apply(deepcopy(event))
+        rows = live.g.query(
+            "MATCH (s:Source {id:'src_16207'}) RETURN properties(s)"
+        ).result_set
+        props = rows[0][0] if rows else {}
+        assert props.get("sourceKind") == "agentSession"
+        assert "source_kind" not in props
+        verdict = check_consistency(log.path, live, record_state=False)
+        assert verdict["ok"], verdict
+        live.rebuild(log, confirm_destructive=True)
+        rows = live.g.query(
+            "MATCH (s:Source {id:'src_16207'}) RETURN properties(s)"
+        ).result_set
+        props = rows[0][0] if rows else {}
+        assert props.get("sourceKind") == "agentSession"
+        assert "source_kind" not in props
+    finally:
+        live.close()

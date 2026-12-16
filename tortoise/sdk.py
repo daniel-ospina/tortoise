@@ -68259,7 +68259,11 @@ class TortoiseSDK:
                                          "kindConceptId", "kind_concept_id")
                             }
                             _pr_has_content = "content" in _pt_p
-                            if "point_kind" in _pr_updates and "pointKind" not in _pr_updates:
+                            # An explicit-null alias only clears that alias —
+                            # never reassign the clear to the canonical key.
+                            if ("point_kind" in _pr_updates
+                                    and "pointKind" not in _pr_updates
+                                    and _pr_updates["point_kind"] is not None):
                                 _pr_updates["pointKind"] = _pr_updates.pop("point_kind")
                             if "kind_concept_id" in _pr_updates and "kindConceptId" not in _pr_updates:
                                 _pr_updates["kindConceptId"] = _pr_updates.pop("kind_concept_id")
@@ -68373,6 +68377,12 @@ class TortoiseSDK:
                                 _merged_e.pop(_k, None)
                             else:
                                 _merged_e[_k] = _v
+                        # #16207: the null alias entries dropped from the
+                        # journal state still cleared the stale snake property
+                        # live — drop them from the returned entity too.
+                        for _ak, _av in _props_base.items():
+                            if _av is None and _ak in kind_alias_spellings():
+                                _merged_e.pop(_ak, None)
                         if _ue_result is None:
                             _ue_result = _merged_e
                 if _ue_result is not None:
@@ -68680,7 +68690,9 @@ class TortoiseSDK:
                                 point_props["kindConceptId"] = _rk_pt_cid
                     if "pointKind" in point_props:
                         journaled_updates["pointKind"] = point_props["pointKind"]
-                    elif "point_kind" in point_props:
+                    elif point_props.get("point_kind") is not None:
+                        # An explicit-null alias only clears that alias — it is
+                        # not an assignment to the canonical kind.
                         journaled_updates["pointKind"] = point_props["point_kind"]
                     _pt_kcid = point_props.get("kindConceptId") or point_props.get("kind_concept_id")
                     if isinstance(_pt_kcid, str) and _pt_kcid.strip():

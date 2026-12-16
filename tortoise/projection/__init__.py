@@ -26428,8 +26428,23 @@ class FalkorProjection(
                 # a copy" guarantee cannot be retired by fixing the live writer:
                 # the bytes are already in the journal on any deployment that
                 # ran one. Denied keys are DROPPED and WARNED, never silently.
+                # #16207: the explicit-null kind alias entries normalization
+                # added are REMOVALS of a legacy snake spelling, not new
+                # properties — keep them out of the closed filter (they would
+                # be denied+reported) and re-attach them to the SET map below.
+                from tortoise.skos_kind_resolver import kind_alias_spellings
+
+                _alias_clears = {
+                    k: v for k, v in state.items()
+                    if v is None and k in kind_alias_spellings()
+                }
+                if _alias_clears:
+                    state = {k: v for k, v in state.items()
+                             if k not in _alias_clears}
                 state, _denied = filter_source_props(state)
                 state = _source_revision_props(state)
+                if _alias_clears:
+                    state.update(_alias_clears)
             # The SERVER-MANAGED keys are dropped on EVERY label the table names
             # (#3998 review round 5 for `:Source`; #10389 review P2 for the
             # `:Event` half, whose deny set is `_EVENT_SERVER_MANAGED_PROPS`).
