@@ -561,7 +561,9 @@ def _edge_signal_label(
         strongest = max(mitigations, key=lambda m: abs(math.log(max(float(m.get("effective_factor") or 1.0), 1e-6))))
         mod_factor = float(strongest.get("effective_factor") or 1.0)
     weighted = round(base * mod_factor, 4)
-    if mechanism == "NAND":
+    if mechanism == "coherence":
+        prefix = "Necessary condition"
+    elif mechanism == "NAND":
         prefix = "Strong refutation" if weighted >= 0.7 else "Refutes" if weighted >= 0.45 else "Weak counterargument"
     else:
         prefix = "Strong support" if weighted >= 0.7 else "Supports" if weighted >= 0.45 else "Weak support"
@@ -569,6 +571,85 @@ def _edge_signal_label(
         direction_note = "boosted link" if mod_factor > 1.0 else "mitigated link"
         return f"{prefix} · {direction_note}", weighted
     return prefix, weighted
+
+
+def _filter_why_block(
+    block: Mapping[str, Any] | None,
+    target_id: str,
+    visibility: ReadVisibilityPolicy | None,
+) -> dict[str, Any] | None:
+    """Redact denied entities/edges from a ``why`` block when ``visibility`` is set."""
+    if block is None:
+        return None
+    out = dict(block)
+    if visibility is None:
+        return out
+
+    pruned = False
+    sup_list = list(out.get("support_chain") or ())
+    filtered_sup = []
+    for item in sup_list:
+        pid = item.get("point_id")
+        op_id = item.get("operator_id")
+        if pid and _admit_edge(visibility, pid, target_id, operator_id=op_id):
+            filtered_sup.append(item)
+        else:
+            pruned = True
+    out["support_chain"] = filtered_sup
+
+    if "nands" in out:
+        nands = list(out.get("nands") or ())
+        filtered_nands = [n for n in nands if _admit_node(visibility, n.get("point_id"))]
+        if len(filtered_nands) != len(nands):
+            pruned = True
+        out["nands"] = filtered_nands
+        out["conflicts"] = bool(out["support_chain"] and filtered_nands)
+
+    if "tradeoffs" in out:
+        trs = list(out.get("tradeoffs") or ())
+        filtered_trs = [
+            t
+            for t in trs
+            if _admit_edge(visibility, target_id, t.get("point_id"), operator_id=t.get("operator_id"))
+        ]
+        if len(filtered_trs) != len(trs):
+            pruned = True
+        out["tradeoffs"] = filtered_trs
+
+    if isinstance(out.get("supersession"), Mapping):
+        sup = dict(out["supersession"])
+        sb = sup.get("superseded_by")
+        if isinstance(sb, Mapping) and not _admit_node(visibility, sb.get("point_id")):
+            sup["superseded_by"] = None
+            sup["successor_label"] = None
+            pruned = True
+        sup["supersedes"] = [
+            s for s in (sup.get("supersedes") or ()) if _admit_node(visibility, s.get("point_id"))
+        ]
+        out["supersession"] = sup
+
+    if "assessment" in out:
+        ass = list(out.get("assessment") or ())
+        filtered_ass = []
+        for a in ass:
+            jid = a.get("judgement_id")
+            iid = a.get("indicator_id")
+            rid = (a.get("reading") or {}).get("point_id") if isinstance(a.get("reading"), Mapping) else None
+            tid = (a.get("target") or {}).get("point_id") if isinstance(a.get("target"), Mapping) else None
+            if (
+                _admit_node(visibility, jid)
+                and _admit_node(visibility, iid)
+                and _admit_node(visibility, rid)
+                and _admit_node(visibility, tid)
+            ):
+                filtered_ass.append(a)
+            else:
+                pruned = True
+        out["assessment"] = filtered_ass
+
+    if pruned and "dig_deeper" in out:
+        out["dig_deeper"] = []
+    return out
 
 
 def build_workspace_url(
@@ -708,7 +789,7 @@ def list_sense_making_goals(
         "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag "
         "RETURN n.id AS eid, labels(n) AS labels, properties(n) AS props "
         "UNION ALL "
-        "MATCH (n:Point) WHERE n.pointKind = 'goal' AND coalesce(n.is_operator, false) = false "
+        "MATCH (n:Point) WHERE n.pointKind IN $kinds AND coalesce(n.is_operator, false) = false "
         "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag "
         "RETURN n.id AS eid, labels(n) AS labels, properties(n) AS props",
         params={"kinds": goal_kinds},
@@ -792,17 +873,24 @@ def _collect_indicator_surface(
     )
 
     ind_rows = g.ro_query(
-        "MATCH (g {id:$gid})-[r:measuredBy]->(ind) "
-        "WHERE NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
-        "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), properties(ind), null AS op_id "
-        "UNION ALL "
-        "MATCH (g {id:$gid})-[r:IMPL]->(ind) "
-        "WHERE r.label = 'measuredBy' AND coalesce(ind.is_operator, false) = false "
+        "MATCH (g)-[r:measuredBy]->(ind) "
+        "WHERE (g.id = $gid OR g.eventId = $gid) "
+        "AND coalesce(r.direction, '->') <> '-' "
         "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
         "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), properties(ind), null AS op_id "
         "UNION ALL "
-        "MATCH (g {id:$gid})-[:INPUT]->(op:Point {is_operator:true})-[r]->(ind) "
-        "WHERE coalesce(op.label, r.label, '') = 'measuredBy' "
+        "MATCH (g)-[r:IMPL]->(ind) "
+        "WHERE (g.id = $gid OR g.eventId = $gid) "
+        "AND r.label = 'measuredBy' AND coalesce(r.direction, '->') <> '-' "
+        "AND coalesce(ind.is_operator, false) = false "
+        "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
+        "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), properties(ind), null AS op_id "
+        "UNION ALL "
+        "MATCH (g)-[:INPUT]->(op:Point {is_operator:true})-[r]->(ind) "
+        "WHERE (g.id = $gid OR g.eventId = $gid) "
+        "AND coalesce(op.label, r.label, '') = 'measuredBy' "
+        "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.direction, r.direction, '->') <> '-' "
         "AND coalesce(r.idx, 1) >= 1 AND g <> ind "
         "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
         "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), properties(ind), op.id AS op_id",
@@ -824,18 +912,24 @@ def _collect_indicator_surface(
 
         # Targets attached via hasTarget from indicator or goal
         tgt_rows = g.ro_query(
-            "MATCH (src)-[:hasTarget]->(t) "
-            "WHERE src.id IN [$iid, $gid] AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
+            "MATCH (src)-[r:hasTarget]->(t) "
+            "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
+            "AND coalesce(r.direction, '->') <> '-' "
+            "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
             "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t) "
             "UNION ALL "
             "MATCH (src)-[r:IMPL]->(t) "
-            "WHERE src.id IN [$iid, $gid] AND r.label = 'hasTarget' "
+            "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
+            "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(t.is_operator, false) = false "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
             "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t) "
             "UNION ALL "
             "MATCH (src)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
-            "WHERE src.id IN [$iid, $gid] AND coalesce(op.label, r.label, '') = 'hasTarget' "
+            "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
+            "AND coalesce(op.label, r.label, '') = 'hasTarget' "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND coalesce(r.idx, 1) >= 1 AND src <> t "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
             "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t)",
@@ -867,9 +961,11 @@ def _collect_indicator_surface(
                 logger.warning("Failed latest_readings for indicator %s: %s", iid, exc)
                 raw_readings = []
             fallbacks = _supplement_reading_fallbacks(
-                g, iid, [r.reading_id for r in raw_readings if r.reading_id]
+                g, iid, [r.reading_id for r in raw_readings if r.reading_id and _admit_node(visibility, r.reading_id)]
             )
             for r in raw_readings:
+                if r.reading_id and not _admit_node(visibility, r.reading_id):
+                    continue
                 fb = fallbacks.get(r.reading_id or "", {})
                 readings_list.append({
                     "reading_id": r.reading_id,
@@ -886,10 +982,12 @@ def _collect_indicator_surface(
 
         # Feed source metadata (props + wired :Source)
         src_rows = g.ro_query(
-            "MATCH (i {id:$iid})-[:extractedFrom|references]->(s:Source) "
+            "MATCH (i)-[:extractedFrom|references]->(s:Source) "
+            "WHERE (i.id = $iid OR i.eventId = $iid) "
             "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sprops "
             "UNION "
-            "MATCH (s:Source)-[:references]->(i {id:$iid}) "
+            "MATCH (s:Source)-[:references]->(i) "
+            "WHERE (i.id = $iid OR i.eventId = $iid) "
             "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sprops",
             params={"iid": iid},
         ).result_set[:5]
@@ -926,17 +1024,23 @@ def _collect_indicator_surface(
     # Standalone targets attached directly to the goal when no indicator is linked
     orphan_targets: list[dict[str, Any]] = []
     standalone_rows = g.ro_query(
-        "MATCH (g {id:$gid})-[:hasTarget]->(t) "
-        "WHERE NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t) "
-        "UNION ALL "
-        "MATCH (g {id:$gid})-[r:IMPL]->(t) "
-        "WHERE r.label = 'hasTarget' AND coalesce(t.is_operator, false) = false "
+        "MATCH (g)-[r:hasTarget]->(t) "
+        "WHERE (g.id = $gid OR g.eventId = $gid) AND coalesce(r.direction, '->') <> '-' "
         "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
         "RETURN coalesce(t.id, t.eventId), labels(t), properties(t) "
         "UNION ALL "
-        "MATCH (g {id:$gid})-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
-        "WHERE coalesce(op.label, r.label, '') = 'hasTarget' "
+        "MATCH (g)-[r:IMPL]->(t) "
+        "WHERE (g.id = $gid OR g.eventId = $gid) "
+        "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
+        "AND coalesce(t.is_operator, false) = false "
+        "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
+        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t) "
+        "UNION ALL "
+        "MATCH (g)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
+        "WHERE (g.id = $gid OR g.eventId = $gid) "
+        "AND coalesce(op.label, r.label, '') = 'hasTarget' "
+        "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.direction, r.direction, '->') <> '-' "
         "AND coalesce(r.idx, 1) >= 1 AND g <> t "
         "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
         "RETURN coalesce(t.id, t.eventId), labels(t), properties(t)",
@@ -1006,10 +1110,12 @@ def _cascade_children_step(
         "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(p) "
         "WHERE (p.id = $pid OR p.eventId = $pid) "
         "AND type(r) IN ['IMPL', 'NAND', 'hasPart', 'coherence'] "
+        "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.direction, r.direction, '->') <> '-' "
         "AND coalesce(r.idx, 1) >= 1 AND c <> p "
         "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag "
         "RETURN coalesce(c.id, c.eventId, c.url) AS cid, labels(c), properties(c), "
-        "       op.id AS op_id, type(r) AS mech, coalesce(op.label, r.label, type(r)) AS pred, "
+        "       op.id AS op_id, coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
         "       coalesce(op.direction, r.direction, '->') AS dir",
         params={"pid": parent_id},
     ).result_set
@@ -1130,24 +1236,31 @@ def _fetch_parent_contexts(
         next_frontier: list[str] = []
         for nid in frontier:
             rows = g.ro_query(
-                "MATCH (c {id:$nid})-[:addresses]->(p) "
-                "WHERE NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
+                "MATCH (c)-[r:addresses]->(p) "
+                "WHERE (c.id = $nid OR c.eventId = $nid) AND coalesce(r.direction, '->') <> '-' "
+                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
                 "RETURN coalesce(p.id, p.eventId), labels(p), properties(p) "
                 "UNION ALL "
-                "MATCH (c {id:$nid})-[r:IMPL|NAND]->(p) "
-                "WHERE r.label IN ['addresses', 'supports'] "
+                "MATCH (c)-[r:IMPL]->(p) "
+                "WHERE (c.id = $nid OR c.eventId = $nid) "
+                "AND r.label IN ['addresses', 'supports'] AND coalesce(r.direction, '->') <> '-' "
                 "AND coalesce(p.is_operator, false) = false "
                 "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
                 "RETURN coalesce(p.id, p.eventId), labels(p), properties(p) "
                 "UNION ALL "
-                "MATCH (c {id:$nid})-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r:IMPL|NAND]->(p) "
-                "WHERE coalesce(op.label, r.label, '') IN ['addresses', 'supports', 'IMPL'] "
+                "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r:IMPL]->(p) "
+                "WHERE (c.id = $nid OR c.eventId = $nid) "
+                "AND coalesce(op.label, r.label, '') IN ['addresses', 'supports', 'IMPL'] "
+                "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+                "AND coalesce(op.direction, r.direction, '->') <> '-' "
                 "AND coalesce(r.idx, 1) >= 1 AND c <> p "
                 "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
                 "RETURN coalesce(p.id, p.eventId), labels(p), properties(p) "
                 "UNION ALL "
-                "MATCH (p)-[r:hasPart|decomposesInto]->(c {id:$nid}) "
-                "WHERE coalesce(p.is_operator, false) = false "
+                "MATCH (p)-[r:hasPart|decomposesInto]->(c) "
+                "WHERE (c.id = $nid OR c.eventId = $nid) "
+                "AND coalesce(r.direction, '->') <> '-' "
+                "AND coalesce(p.is_operator, false) = false "
                 "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
                 "RETURN coalesce(p.id, p.eventId), labels(p), properties(p)",
                 params={"nid": nid},
@@ -1167,7 +1280,8 @@ def _fetch_parent_contexts(
                     sdk, g, pid, registry=registry, visibility=visibility
                 )
                 why_map = assemble_why_blocks(sdk._get_proj(), [pid])
-                m_status, _ = _measurement_status_for_goal(why_map.get(pid), inds, orphans)
+                filtered_why = _filter_why_block(why_map.get(pid), pid, visibility)
+                m_status, _ = _measurement_status_for_goal(filtered_why, inds, orphans)
                 parents.append({
                     **proj_node,
                     "measurement_status": m_status,
@@ -1243,11 +1357,12 @@ def goal_cascade_projection(
 
     root_node = _project_node(root_raw, root_labels, registry=registry)
     why_blocks = assemble_why_blocks(proj, [canonical_root_id])
+    root_why = _filter_why_block(why_blocks.get(canonical_root_id), canonical_root_id, visibility)
     indicators, orphan_targets = _collect_indicator_surface(
         sdk, g, canonical_root_id, registry=registry, visibility=visibility
     )
     measurement_status, assessments = _measurement_status_for_goal(
-        why_blocks.get(canonical_root_id), indicators, orphan_targets
+        root_why, indicators, orphan_targets
     )
 
     structural_out, structural_in = _allowed_cascade_predicates(registry)
@@ -1381,7 +1496,7 @@ def goal_cascade_projection(
             **root_node,
             "measurement_status": measurement_status,
             "assessments": assessments,
-            "why": why_blocks.get(canonical_root_id),
+            "why": root_why,
         },
         "measurement_status": measurement_status,
         "indicators": indicators,
@@ -1527,12 +1642,14 @@ def decision_argument_graph(
             "MATCH (src)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(dst) "
             "WHERE (coalesce(src.id, src.eventId) IN $ids OR coalesce(dst.id, dst.eventId) IN $ids) "
             "AND type(r) IN ['IMPL', 'NAND', 'coherence'] "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND coalesce(r.idx, 1) >= 1 AND src <> dst "
             "AND NOT src:Concept AND NOT src:ConceptScheme AND NOT src:Tag "
             "AND NOT dst:Concept AND NOT dst:ConceptScheme AND NOT dst:Tag "
             "RETURN coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
             "       coalesce(dst.id, dst.eventId, dst.url) AS did, labels(dst), properties(dst), "
-            "       op.id AS op_id, type(r) AS mech, coalesce(op.label, r.label, type(r)) AS pred, "
+            "       op.id AS op_id, coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "       coalesce(op.direction, r.direction, '->') AS dir",
             params={"ids": hop_frontier},
         ).result_set
@@ -1557,6 +1674,7 @@ def decision_argument_graph(
             "MATCH (src)-[r:IMPL|NAND]->(dst) "
             "WHERE (coalesce(src.id, src.eventId) IN $ids OR coalesce(dst.id, dst.eventId) IN $ids) "
             "AND coalesce(src.is_operator, false) = false "
+            "AND coalesce(r.direction, '->') <> '-' "
             "AND NOT src:Concept AND NOT src:ConceptScheme AND NOT src:Tag "
             "AND NOT dst:Concept AND NOT dst:ConceptScheme AND NOT dst:Tag "
             "RETURN coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
@@ -1664,16 +1782,20 @@ def decision_argument_graph(
     )
     if visible_opt_ids:
         g_rows = g.ro_query(
-            "MATCH (o)-[:INPUT {idx:0}]->(:Point {is_operator:true})-[r:IMPL|NAND]->(g:Object) "
-            "WHERE o.id IN $ids AND coalesce(r.idx, 1) >= 1 AND o <> g AND g.objectKind IN $gkinds "
+            "MATCH (o)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r:IMPL]->(g:Object) "
+            "WHERE (o.id IN $ids OR o.eventId IN $ids) "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.direction, r.direction, '->') <> '-' "
+            "AND coalesce(r.idx, 1) >= 1 AND o <> g AND g.objectKind IN $gkinds "
             "RETURN DISTINCT g.id, labels(g), properties(g) "
             "UNION ALL "
-            "MATCH (o)-[:addresses|hasPart]->(g:Object) "
-            "WHERE o.id IN $ids AND g.objectKind IN $gkinds "
+            "MATCH (o)-[r:addresses|hasPart]->(g:Object) "
+            "WHERE (o.id IN $ids OR o.eventId IN $ids) AND coalesce(r.direction, '->') <> '-' AND g.objectKind IN $gkinds "
             "RETURN DISTINCT g.id, labels(g), properties(g) "
             "UNION ALL "
             "MATCH (o)-[r:IMPL]->(g:Object) "
-            "WHERE o.id IN $ids AND r.label = 'addresses' AND g.objectKind IN $gkinds "
+            "WHERE (o.id IN $ids OR o.eventId IN $ids) AND r.label = 'addresses' "
+            "AND coalesce(r.direction, '->') <> '-' AND g.objectKind IN $gkinds "
             "RETURN DISTINCT g.id, labels(g), properties(g)",
             params={"ids": visible_opt_ids, "gkinds": sorted(goal_kinds)},
         ).result_set
@@ -1720,7 +1842,7 @@ def decision_argument_graph(
             "decision_id": resolved_did,
             "is_finished": is_decision_finished(d_props.get("endedAt")),
             "is_concluded": is_decision_concluded(d_props.get("endedAt"), len(roles_res["selected"])),
-            "selected": list(roles_res["selected"]),
+            "selected": [oid for oid in roles_res["selected"] if _admit_node(visibility, oid)],
         },
         "options": options,
         "nodes": list(arg_nodes_by_id.values()),
@@ -1847,6 +1969,7 @@ def entity_history_and_sources(
                         "started_at": r.started_at,
                     }
                     for r in raw_r
+                    if not r.reading_id or _admit_node(visibility, r.reading_id)
                 ]
             except Exception as exc:
                 logger.warning("Failed readings history for %s: %s", eid, exc)

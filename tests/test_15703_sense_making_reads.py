@@ -428,5 +428,21 @@ def test_read_visibility_policy_omits_denied_items_and_fails_closed(sdk_factory)
         assert goal not in {g["id"] for g in list_sense_making_goals(sdk, visibility=deny_dec)["goals"]}
         with pytest.raises(SenseMakingNotFoundError):
             decision_argument_graph(sdk, dec_id, visibility=deny_dec)
+
+        # P1-4: why block redaction + selected option visibility filter
+        sdk.link_entities("selectedIn", secret_init, dec_id)
+        dgraph_sel = decision_argument_graph(sdk, dec_id, visibility=policy)
+        assert secret_init not in dgraph_sel["decision"]["selected"]
+        sdk.link_entities("supports", secret_claim, goal, operator=True, direction="->")
+        goal_redacted = goal_cascade_projection(sdk, goal, depth=1, visibility=policy)
+        assert secret_claim not in str(goal_redacted["root"].get("why") or "")
+
+        # P1-3: coherence operator retains mechanism="coherence" & "Necessary condition" label
+        coh_child = sdk.create_entity("object", "Mandatory dependency", objectKind="core:Project")["node"]["id"]
+        sdk._create_operator("coherence", coh_child, [goal], direction="->")
+        coh_view = goal_cascade_projection(sdk, goal, depth=1)
+        coh_edges = [e for e in coh_view["edges"] if e["from_id"] == coh_child]
+        assert coh_edges and coh_edges[0]["mechanism"] == "coherence"
+        assert "Necessary condition" in coh_edges[0]["signal_label"]
     finally:
         sdk.close()
