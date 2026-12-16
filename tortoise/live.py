@@ -44,6 +44,49 @@ from __future__ import annotations
 
 import contextlib
 import json
+import threading
+
+from .money import MONEY_VALUE_FIELDS
+from .percent import PERCENT_VALUE_FIELDS
+from .quantity import QUANTITY_VALUE_FIELDS
+
+# #16297 review 2: in-process per-reading-Event write lock. The reading-value
+# gate reads the stored Event and the commit MERGEs it a moment later; two
+# threads targeting the SAME event id can interleave that read and that write,
+# so the gate grades a state the commit no longer finds (the TOCTOU window).
+# Serializing the lookup→commit window per event id closes the within-process
+# race — the same per-key ``RLock`` pattern the SDK already uses for Source
+# (`_source_merge_lock_for`) and index runs (`_index_run_lock_for`).
+#
+# ⛔ CROSS-PROCESS BOUNDARY (stated, not claimed away): an in-process lock
+# cannot serialize two Python PROCESSES sharing one FalkorDB/record store. That
+# boundary is NOT closable without an external primitive (a database advisory
+# lock, or a conditional MERGE that re-checks the prior row inside the write).
+# The guard still runs immediately before the commit inside the lock, so the
+# worst a multi-process race can do is let two processes both pass the guard
+# and last-writer-win on a value the guard refused for one of them — the same
+# residual a conditional-MERGE design would need to close at the storage layer.
+_reading_event_lock_guard = threading.Lock()
+_reading_event_locks: dict[str, threading.RLock] = {}
+
+
+def reading_event_lock_for(event_id: str) -> threading.RLock:
+    """The per-event-id ``RLock`` serializing a reading Event's read→write.
+
+    #16297 review 3: the id is NORMALISED to its base-``str`` content before
+    keying the registry, so a ``str`` subclass whose ``__hash__`` lies resolves
+    to the SAME lock as the plain ``str`` of identical content — two threads
+    addressing one node (one with ``"ev1"``, one with ``K("ev1")``) must not
+    serialize on two different locks.
+    """
+    if isinstance(event_id, str):
+        event_id = str.__str__(event_id)
+    with _reading_event_lock_guard:
+        lock = _reading_event_locks.get(event_id)
+        if lock is None:
+            lock = threading.RLock()
+            _reading_event_locks[event_id] = lock
+        return lock
 
 # ══════════════════════════════════════════════════════════════════════════
 # #2901 — THE canonical Point-status partition. ONE declaration, imported by
@@ -896,6 +939,106 @@ _EVENT_LIFECYCLE_STATE_REFUSAL = (
 )
 
 
+#: Every property that carries a reading's measured value (or its evidence).
+#: A reading is an append-only ``:Event``: its value is never mutated in place
+#: (#7860 D3, measurement design §4) — a correction is a NEW reading Event plus
+#: a separate status retirement of the old one. Scalar ``value`` and bare
+#: ``unit`` are the legacy reading shape; the three structural shapes contribute
+#: their own declared fields (``verbatim`` is shared).
+READING_VALUE_FIELDS: frozenset[str] = (
+    frozenset(MONEY_VALUE_FIELDS)
+    | frozenset(PERCENT_VALUE_FIELDS)
+    | frozenset(QUANTITY_VALUE_FIELDS)
+    | frozenset({"value", "unit"})
+)
+
+#: The properties whose presence engages the reading-immutability gate: the
+#: value/evidence fields plus ``eventKind`` — reclassifying a measurement Event
+#: away from ``measurement`` would otherwise let a following edit rewrite the
+#: prior reading through an ordinary-Event door (#16297 review 1).
+READING_MUTATION_FIELDS: frozenset[str] = READING_VALUE_FIELDS | frozenset(
+    {"eventKind"})
+
+
+class ReadingValueImmutableError(ValueError):
+    """An in-place edit would change an existing reading Event's value."""
+
+
+def _plain_content(value):
+    """``value``'s base-``str`` content when it is a ``str``, else unchanged.
+
+    #16297 review 4 (P2): ``rendered["eventKind"] != "measurement"`` used
+    ``__eq__``, so a ``str`` subclass overriding ``__eq__``/``__hash__`` graded
+    a different name from the durable record (which keeps the CONTENT).
+    ``str.__str__`` is the content, never a ``__str__``/``__eq__`` override.
+    """
+    return str.__str__(value) if isinstance(value, str) else value
+
+
+def refuse_reading_value_change(stored: dict | None, props: dict, *,
+                                door: str) -> None:
+    """Refuse an in-place edit that would change a reading Event's value.
+
+    ``stored`` is the existing ``:Event`` row (or ``None`` when no node exists /
+    the door is a CREATE); ``props`` is the delta the write would apply. Only a
+    measurement Event (``eventKind == "measurement"``) is a reading here, so an
+    ordinary entity or Event keeps its normal editable behaviour. The merge
+    mirrors ``SET n += $props`` (a ``None`` value DELETES), and an identical
+    re-assertion is not a change. Reclassifying the Event away from
+    ``measurement`` is refused too: the prior reading must stay a reading, or a
+    later ordinary-Event edit could rewrite its value.
+
+    One home (the #2901 rule): the SDK update doors and the Event API's
+    ``EventRecorded``/``EntityMutated`` arms all call this predicate, so no two
+    doors can disagree about what a reading value is.
+    """
+    if (not isinstance(stored, dict)
+            or _plain_content(stored.get("eventKind")) != "measurement"
+            or not isinstance(props, dict)):
+        return
+    # #16297 review 2: read the mutation members through the RENDERER union
+    # (`lifecycle_props_by_rendering` / `keys_rendering_as`), so a `str` subclass
+    # key — written by `str(key)` but missed by hash membership — is graded the
+    # same way the writer files it, never silently skipped.
+    # #16297 review 3: refuse the ambiguous DUPLICATE-rendered-key write FIRST
+    # (more than one distinct key rendering to a guarded field) — the landing
+    # value of such a write is unknowable, and grading a guess is a bypass.
+    refuse_ambiguous_rendered_keys(props, READING_MUTATION_FIELDS, door=door)
+    rendered = lifecycle_props_by_rendering(props, READING_MUTATION_FIELDS)
+    if not rendered:
+        return
+    if ("eventKind" in rendered
+            and _plain_content(rendered["eventKind"]) != "measurement"):
+        raise ReadingValueImmutableError(
+            f"refused at `{door}`: a reading Event cannot be reclassified away "
+            "from `measurement` — its value is immutable in place (#7860 D3; "
+            "measurement design §4), so reclassification followed by an edit "
+            "could rewrite the prior reading."
+        )
+    before = {key: stored.get(key) for key in READING_VALUE_FIELDS
+              if stored.get(key) is not None}
+    after = dict(before)
+    for key, value in lifecycle_props_by_rendering(
+            props, READING_VALUE_FIELDS).items():
+        if value is None:
+            after.pop(key, None)
+        else:
+            after[key] = value
+    changed = set(before) != set(after)
+    if not changed:
+        for key in before:
+            if type(after[key]) is not type(before[key]) or after[key] != before[key]:
+                changed = True
+                break
+    if changed:
+        raise ReadingValueImmutableError(
+            f"refused at `{door}`: a reading Event's value is immutable in place "
+            "(#7860 D3; measurement design §4). Append a new reading Event with "
+            "the corrected value and retire this one with a separate "
+            "`status='superseded'` mutation; both versions remain verifiable."
+        )
+
+
 def _status_is_discarded_by_every_writer(value: object) -> bool:
     """True only when every writer DISCARDS ``value`` on its way to the node.
 
@@ -1033,6 +1176,60 @@ def keys_rendering_as(props, names) -> list:
     wanted = frozenset(names)
     return [key for key in props
             if wanted.intersection(_event_state_key_names(key))]
+
+
+def ambiguous_rendered_names(props, guarded) -> frozenset[str]:
+    """The guarded names this props bag files under MORE THAN ONE distinct key.
+
+    :func:`lifecycle_props_by_rendering` is FIRST-WINS over the renderer union,
+    while the live map write applies ``str(key)`` (the journal keeps the
+    CONTENT) — both are LAST-WINS over the caller's iteration order. So two
+    DISTINCT keys that render to the same guarded name have an unknowable
+    landing value; guessing is a bypass (the #12786 rule, generalised to any
+    guarded field). The count is by KEY IDENTITY, never by value comparison:
+    a crafted ``__eq__``/``__repr__`` must not decide which word lands.
+    """
+    wanted = frozenset(guarded)
+    per_name: dict[str, set[int]] = {}
+    for key in props:
+        for name in _event_state_key_names(key):
+            if name in wanted:
+                per_name.setdefault(name, set()).add(id(key))
+    return frozenset(name for name, ids in per_name.items() if len(ids) > 1)
+
+
+def refuse_ambiguous_rendered_keys(props, guarded, *, door: str) -> None:
+    """Refuse a props bag that files MORE THAN ONE key under one guarded name.
+
+    The ambiguous write's landing value cannot be known here (the two channels
+    render a `str` subclass key differently, and the writer is last-wins over
+    both), so the call is refused rather than graded on a guess. Used by the
+    quantity/percent/evidence and reading-value guards so a duplicate-rendered-
+    key smuggling attempt fails CLOSED at the same seam the guard runs.
+    """
+    ambiguous = ambiguous_rendered_names(props, guarded)
+    if not ambiguous:
+        return
+    raise ValueError(
+        f"refused at `{door}`: more than one key in this call renders as "
+        f"{', '.join(sorted(ambiguous))}. A `str` subclass whose content and "
+        f"`__str__` differ is filed under one name by the live write and the "
+        f"other by the journal, so which value lands cannot be known here. "
+        f"Pass each field ONCE, as a plain `str`."
+    )
+
+
+def normalized_rendered_view(props, guarded, *, door: str) -> dict:
+    """The ``{guarded name: value}`` view a guard must grade instead of the bag.
+
+    Refuses the ambiguous duplicate-rendered-key write, then returns
+    :func:`lifecycle_props_by_rendering` — the renderer-union view the
+    refuse_* predicates grade, so a `str` subclass key (written by ``str(key)``
+    but missed by the hash membership ``props.get(name)`` uses) is seen exactly
+    as the writer files it.
+    """
+    refuse_ambiguous_rendered_keys(props, guarded, door=door)
+    return lifecycle_props_by_rendering(props, guarded)
 
 
 def event_label_names(value) -> tuple[str, ...]:

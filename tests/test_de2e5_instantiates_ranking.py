@@ -91,7 +91,7 @@ class TestDe2e5:
                                 artifact_id=artifact["node"]["id"],
                                 point_ids=[claim["id"]])
         rows = sdk._get_proj().g.query(
-            "MATCH (e:Event)-[:uses]->(o) RETURN e.eventId, o.id"
+            "MATCH (e:Event)-[:access]->(o) RETURN e.eventId, o.id"
         ).result_set
         assert rows, "approval Event must use the artifact"
         assert rows[0][1] == artifact["node"]["id"], (

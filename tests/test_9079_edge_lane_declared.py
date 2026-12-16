@@ -421,6 +421,10 @@ _STATED_OTHER_WRITERS = {
         "from callers' declared `_live_write_scope` or replay",
     "_fold_concept_linked":
         "the FOLD: runs inside `_live_write_scope`/`_replay_write_scope`",
+    "_fold_entity_tagged":
+        "the FOLD: runs inside `_live_write_scope`/`_replay_write_scope`",
+    "_fold_entity_untagged":
+        "the FOLD: runs inside `_live_write_scope`/`_replay_write_scope`",
 }
 
 _WRITE_KEYWORDS = ("MERGE", "CREATE", "SET ", "DELETE", "REMOVE ")
@@ -474,6 +478,26 @@ def _issues_a_write(fn, writers: set[str] | None = None) -> bool:
             target = node.func.attr
         if target is not None and writers and target in writers:
             return True
+
+        # Indirect dispatch via `methodcaller("<statement_verb>", ...)` (e.g.
+        # `_EntityHandlers._exec_skos_cypher` — #16039) invokes a statement verb
+        # without an attribute access on `g`; apply the same fail-closed check.
+        if (
+            (
+                (isinstance(node.func, ast.Name) and node.func.id == "methodcaller")
+                or (isinstance(node.func, ast.Attribute) and node.func.attr == "methodcaller")
+            )
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and node.args[0].value in _STATEMENT_VERBS
+        ):
+            literal = "".join(
+                part.value for part in ast.walk(node.args[1])
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            ) if len(node.args) > 1 else ""
+            if not literal.strip() or any(kw in literal.upper() for kw in _WRITE_KEYWORDS):
+                return True
 
         on_handle = _receiver(node)
         if on_handle is None:
@@ -539,10 +563,40 @@ def _write_scan(source: str | None = None
     module_fns = {fn.name: fn for fn in tree.body
                   if isinstance(fn, ast.FunctionDef)}
 
+    # #16039: `FalkorProjection` mixes `_EdgeHandlers` with `_EntityHandlers`,
+    # so `_EdgeHandlers` verbs can delegate writes to inherited helpers like
+    # `_write_taxonomy` / `_exec_skos_cypher` defined in `entities.py`. Close
+    # over `_EntityHandlers` writers first so those delegated writes are seen.
+    ent_cls = next((n for n in ast.walk(tree)
+                    if isinstance(n, ast.ClassDef) and n.name == "_EntityHandlers"),
+                   None)
+    if real_module and ent_cls is None:
+        from tortoise.projection import entities as _entities
+        ent_tree = ast.parse(Path(_entities.__file__).read_text(encoding="utf-8"))
+        ent_cls = next((n for n in ast.walk(ent_tree)
+                        if isinstance(n, ast.ClassDef) and n.name == "_EntityHandlers"),
+                       None)
+    inherited_writers: set[str] = set()
+    if ent_cls is not None:
+        ent_methods = {fn.name: fn for fn in ent_cls.body
+                       if isinstance(fn, ast.FunctionDef)}
+        ent_writers = {name for name, fn in ent_methods.items()
+                       if _issues_a_write(fn)}
+        ent_changed = True
+        while ent_changed:
+            ent_changed = False
+            for name, fn in ent_methods.items():
+                if name in ent_writers:
+                    continue
+                if _issues_a_write(fn, ent_writers - {name}):
+                    ent_writers.add(name)
+                    ent_changed = True
+        inherited_writers = ent_writers - set(methods)
+
     module_writers = {name for name, fn in module_fns.items()
                       if _issues_a_write(fn)}
     writers = {name for name, fn in methods.items()
-               if _issues_a_write(fn, module_writers)}
+               if _issues_a_write(fn, module_writers | inherited_writers)}
     # Delegation closure over BOTH tables: a verb — or a module-level helper —
     # that calls a writing sibling can write too. `name` is excluded from its
     # own callee set so a purely recursive reader cannot certify itself.
@@ -553,7 +607,7 @@ def _write_scan(source: str | None = None
             for name, fn in table.items():
                 if name in derived:
                     continue
-                known = (writers | module_writers) - {name}
+                known = (writers | module_writers | inherited_writers) - {name}
                 if _issues_a_write(fn, known):
                     derived.add(name)
                     changed = True

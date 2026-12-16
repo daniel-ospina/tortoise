@@ -1046,7 +1046,7 @@ def test_capture_metadata_creates_document_no_points():
         ).result_set
         assert ev[0][0] >= 1, ev
         uses = proj.g.query(
-            "MATCH (e:Event {eventKind:'sessionCaptured'})-[:uses]->(o:Object {objectKind:'skill'}) "
+            "MATCH (e:Event {eventKind:'sessionCaptured'})-[:access]->(o:Object {objectKind:'skill'}) "
             "RETURN count(o)"
         ).result_set
         assert uses[0][0] >= 1, uses

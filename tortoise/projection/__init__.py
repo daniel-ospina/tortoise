@@ -69,6 +69,7 @@ from tortoise.index_catalogue import (  # #3154/#522/#3441: the ONE presence che
 from tortoise.sparse import (  # #11682: the ONE Point lexical field-set seam
     POINT_INDEX_TEXT_FIELDS,
 )
+from tortoise.quantity import QUANTITY_VALUE_FIELDS
 from tortoise.vector_write import (  # #4520: the ONE clear-then-set vector seam
     clear_then_set_prefix,
     set_embedding_clause,
@@ -103,6 +104,14 @@ from tortoise.projection.nonfolded import (  # #3585 — R8/R9 fail-closed set
 )
 
 logger = logging.getLogger(__name__)
+
+#: #16416: sentinels for the single-catalogue-read reuse between
+#: `_retire_fulltext_indexes` and `_schema_is_current`.
+#: `_UNSET_CATALOGUE_ROWS` means "no rows supplied — issue the read";
+#: `_CATALOGUE_INVALIDATED` means the retirement issued a DROP, so its
+#: pre-drop rows describe a catalogue that no longer exists.
+_UNSET_CATALOGUE_ROWS = object()
+_CATALOGUE_INVALIDATED = object()
 
 # ── #2969: bounded graph socket reads (env-tunable) ─────────────────────────
 # The server/Docker FalkorDB client MUST carry a bounded socket READ timeout:
@@ -7615,7 +7624,7 @@ _POINT_RANGE_INDEX_PROPS: tuple[str, ...] = (
 )
 
 _RANGE_INDEX_LABEL_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Meta", ("key",)),  # Explicit type assignments are checked on every typed write.
+    ("Meta", ("key", "sourceUrl", "sourceCanonicalUrl")),
     # #12047 review N5: ``canonical_name`` is the FOLDED key entity resolution
     # queries on every create (`entity_identity._live_holders_same_entity`, the
     # folded arm), and it was un-indexed — so that arm was a FULL LABEL SCAN
@@ -10979,6 +10988,22 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 if (not (isinstance(_ef_all, (list, tuple)) and _ef_all)
                         and "extractedFromAll" in _prev):
                     _carried["extractedFromAll"] = _prev["extractedFromAll"]
+                # #16297: the QUANTITY shape rides the same open-set
+                # passthrough — `_persist_extra_props` writes each declared
+                # member only when the payload states a persistable value, so a
+                # later non-recreate re-emit that omits (or nulls) a member
+                # leaves the stored value on the MERGE'd node. Replacing the
+                # entry outright would drop it from the journal view only, and
+                # `fold()` / `rebuild_all` would disagree (the `tags` class,
+                # one shape over). Gated on `journal_recreate` (the enclosing
+                # block), which mirrors the pass-1a wipe above.
+                for _qk in QUANTITY_VALUE_FIELDS:
+                    if _qk not in _prev:
+                        continue
+                    if p.get(_qk) is None or not _is_persistable_prop_value(p[_qk]):
+                        _carried[_qk] = _prev[_qk]
+                    elif not _store_holds_prop_value(p[_qk]):
+                        _dropped.add(_qk)
                 if _carried or _dropped:
                     p = {**{_k: _v for _k, _v in p.items() if _k not in _dropped},
                          **_carried}
@@ -11082,6 +11107,17 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # conditional — never clobber a sibling dim the revision did not
             # carry.
             p.update(_annotator_dims(ev))
+            # #15910: fold the quantity value fields the PointRevised payload
+            # carries (an ordinary edit of a quantity-bearing entity). Presence-
+            # conditional with the writer's `None`-deletes contract, so a live
+            # clear folds as absence too.
+            for _qk in QUANTITY_VALUE_FIELDS:
+                if _qk not in ev:
+                    continue
+                if ev[_qk] is None or not _store_holds_prop_value(ev[_qk]):
+                    p.pop(_qk, None)
+                else:
+                    p[_qk] = ev[_qk]
             # #2884 FIX-4: fold the four belief props when the revision
             # carries them. `update_point(confidence=...)` writes them LIVE
             # (`SET n += $props`) and emits them in the PointRevised payload,
@@ -11507,18 +11543,19 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 from tortoise.skos_kind_resolver import (
                     _normalize_type_ids,
                     explicit_type_ids,
+                    normalize_kind_aliases,
                 )
 
                 patch = dict(ev["state"])
                 _normalize_type_ids(patch)
+                normalize_kind_aliases(patch, clear_alias=True)
                 if pinned_kinds is not None:
                     if "kind" in explicit_type_ids(patch, ev.get("_skos_inferred")):
                         pinned_kinds.add(_srid)
                     elif _srid in pinned_kinds:
                         patch.pop("kindConceptId", None)
                     elif "kindConceptId" not in patch:
-                        cid = _fold_point_kind(
-                            patch.get("pointKind", patch.get("point_kind")), concept_cache)
+                        cid = _fold_point_kind(patch.get("pointKind"), concept_cache)
                         if cid:
                             patch["kindConceptId"] = cid
                 if derived_kcid_ids is not None and "kindConceptId" in patch:
@@ -13362,7 +13399,15 @@ class FalkorProjection(
         self._type_schemes_seeded = False
         # #1371: route the atexit seam through the fast-close wrapper — see
         # FalkorDB._atexit_close. close()/__exit__ are unchanged.
-        register_atexit_close(self)
+        #
+        # ⛔ #16416: NOT for a SHARED client either — the process-wide
+        # `atexit.register(_disconnect_all_shared)` hook owns the shared pool,
+        # and this projection's own `close()` is already a no-op on it. A
+        # per-projection registration leaked one `atexit` callback per hosted
+        # per-request open (the callback holds only a weakref, but the
+        # registry grew without bound). Matching `register_gc_close` below.
+        if not getattr(self, "_db_shared", False):
+            register_atexit_close(self)
         # #1475: close-on-GC for leaked projections. Embedded clients only —
         # host-mode (docker/URI) clients deref to None and the finalizer
         # no-ops. The finalizer reuses the #1371 seam (ephemeral fast-close
@@ -14200,17 +14245,25 @@ class FalkorProjection(
         "simplify" this back to `**kwargs`, and never drop the return.
         """
         wrote = [True]      # a fold's NORMAL path writes; `_skip()` says otherwise
-        result = self._apply_event(
-            event,
-            journal_object_surviving=journal_object_surviving,
-            journal_object_deleted=journal_object_deleted,
-            journal_first_materialized=journal_first_materialized,
-            journal_seq=journal_seq,
-            journal_existence=journal_existence,
-            journal_object_established=journal_object_established,
-            about_links_deferred=about_links_deferred,
-            _wrote=wrote,
-        )
+        # Full-journal restore and recovery pass their enumerated ordinal
+        # here. Scope it to this fold, just as rebuild_all does per record.
+        # Bare apply calls cannot assert a position via the event payload.
+        token = _REPLAY_SEQ.set(journal_seq) if journal_seq is not None else None
+        try:
+            result = self._apply_event(
+                event,
+                journal_object_surviving=journal_object_surviving,
+                journal_object_deleted=journal_object_deleted,
+                journal_first_materialized=journal_first_materialized,
+                journal_seq=journal_seq,
+                journal_existence=journal_existence,
+                journal_object_established=journal_object_established,
+                about_links_deferred=about_links_deferred,
+                _wrote=wrote,
+            )
+        finally:
+            if token is not None:
+                _REPLAY_SEQ.reset(token)
         if wrote[0]:
             note_live_write_target(self)
         return result
@@ -17111,6 +17164,15 @@ class FalkorProjection(
         last_tags_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
         # #11239: the same anchor for a mention EDIT (see `last_tags_write_by_source`).
         last_mentions_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
+        # #16297: the same open-set conditional-write class for the QUANTITY
+        # shape — one anchor PER field (matching `last_prov_write_by_source`).
+        # A creation that wrote ONE of the four declared value fields is a
+        # boundary for THAT field only: a later same-file PointAdded omitting
+        # `verbatim` never cleared it live, so it must not suppress an earlier
+        # PointRevised's valid `verbatim` (the over-suppression #16297 R3 P1).
+        # Keyed ``((kind, id), ordinal) -> {field: seq}``.
+        last_qty_write_by_source: dict[
+            tuple[tuple[tuple[str, str], int], str], int] = {}
         # #2350 (E-prec): the same open-set conditional-write class again, one
         # anchor per end (a creation that wrote only ONE of the two props did
         # not clear the other live, so a single shared anchor would
@@ -17205,9 +17267,22 @@ class FalkorProjection(
         pending_deleted: set[tuple[str, str]] = set()
         first_journal_point: dict[str, int] = {}
         journal_fold_ids: set[str] = set()
+        # A connector may replace a fallback with a permalink in pass 1b.
+        # Identify the addresses it can touch, without creating any owners.
+        from tortoise.source_identity import deterministic_source_id, normalize_source_url
+
+        from .entities import _connector_source_ref, _point_all_source_refs, _point_source_transit
+
+        connector_refs: set[str] = set()
         for seq, ev in enumerate(events):
             ev = self._norm(ev)
             t = ev.get("type")
+            if t == "EventRecorded":
+                inner = ev.get("event", ev)
+                ref = _connector_source_ref(inner) if isinstance(inner, dict) else None
+                if isinstance(ref, str) and _writable_id(ref) and not ref.startswith("session:"):
+                    connector_refs.add(normalize_source_url(ref))
+                    connector_refs.add(deterministic_source_id(ref))
             # A pre-wipe copy preserves properties but cannot establish that
             # a Point already existed before its first journal snapshot.
             if synthetic_events and event_source[seq] is not None and t in _JOURNAL_POINT_MATERIALIZATION_TYPES:
@@ -17443,6 +17518,15 @@ class FalkorProjection(
                         # on exactly this boundary so the two halves agree.
                         "    n.aliases = NULL, n._aliasText = NULL, "
                         "    n.mentions = NULL, "
+                        # #16297: the QUANTITY shape is the same class again —
+                        # a re-created Point is a FRESH node live, so its four
+                        # declared value fields must not inherit the dead
+                        # incarnation's value (a re-creation that omits them
+                        # would otherwise resurrect the old quantity, breaking
+                        # #330 parity; `_apply_one`'s carry-forward is gated
+                        # OFF on this same boundary).
+                        "    n.quantityMinor = NULL, n.quantityExponent = NULL, "
+                        "    n.unit = NULL, n.verbatim = NULL, "
                         "    n.eventId = NULL, n.source_session = NULL, "
                         "    n.source_harness = NULL, n.ingested_at = NULL",
                         params={"id": p["id"]})
@@ -17523,6 +17607,14 @@ class FalkorProjection(
                     # one), so this is the pass-1b boundary for a mention EDIT.
                     if "mentions" in persisted_extras:
                         last_mentions_write_by_source[key] = seq
+                    # #16297: the QUANTITY shape rides the same reported set —
+                    # one anchor per field (matching the provenance props), so a
+                    # creation that wrote ONLY `quantityMinor`/`quantityExponent`/
+                    # `unit` does not suppress an earlier `verbatim` it never
+                    # restated (the per-prop boundary rule).
+                    for _qk in QUANTITY_VALUE_FIELDS:
+                        if _qk in persisted_extras:
+                            last_qty_write_by_source[(key, _qk)] = seq
                     # #2350 (E-prec): the two per-end precision props ride the
                     # same reported set — the passthrough writes each only when
                     # the creation payload carries a non-None value, so the
@@ -17827,6 +17919,30 @@ class FalkorProjection(
             return patch, inferred, skip_id
 
         # Pass 1b: apply revisions + other non-edge events AFTER all nodes exist
+        # Replay connector citations at their actual journal position. The
+        # first writer chooses the kind and a later poll must see exactly
+        # the readers still present then, even if it omits the channel.
+        # Leave unrelated refs (including session lifetimes) in pass 2.
+        deferred_refs: dict[int, list] = {}
+        linked_readers: set[str] = set()
+        snapshot_readers: dict[str, list[tuple[int, dict, str]]] = {}
+
+        def link_reader(reader_seq: int, reader: dict, ref: str) -> None:
+            with _fold_lane_for_event(reader_seq, event_source):
+                self._link_source(reader["id"], ref,
+                                  source_versions=dict(_point_source_transit(reader) or []))
+            linked_readers.add(reader["id"])
+
+        def detach_previous_reader(pid: str) -> None:
+            # Pass 1a hoists the replacement Point, so a delete followed
+            # by recreation skips node deletion. Its old citations still end.
+            if pid in linked_readers:
+                self.g.query(
+                    "MATCH (:Point {id:$pid})-[r:extractedFrom]->(:Source) DELETE r",
+                    params={"pid": pid},
+                )
+                linked_readers.remove(pid)
+
         for seq, ev in enumerate(events):
             # #7951 R2-P1: the Source-mint observer records the seq of the
             # record whose fold is running now.
@@ -17834,6 +17950,24 @@ class FalkorProjection(
             ev = self._norm(ev)
             t = ev.get("type")
             if t in ("PointAdded", "OperatorAdded"):
+                point = ev.get("point")
+                if connector_refs and isinstance(point, dict) and _writable_id(point.get("id")):
+                    refs = _point_all_source_refs(point)
+                    later = []
+                    for ref in refs:
+                        address = normalize_source_url(ref) if isinstance(ref, str) else None
+                        if address is None or address not in connector_refs:
+                            later.append(ref)
+                        elif event_source[seq] is None:
+                            # #548 prepends graph-only Points without a journal
+                            # position. Retain the ordinary late link unless a
+                            # connector actually writes its owner first.
+                            snapshot_readers.setdefault(address, []).append((seq, point, ref))
+                            later.append(ref)
+                        else:
+                            link_reader(seq, point, ref)
+                    if refs:
+                        deferred_refs[seq] = later
                 continue  # already handled in pass 1a
             elif t == "PointRetracted":
                 # #689: tombstone instead of hard delete.
@@ -17983,6 +18117,8 @@ class FalkorProjection(
                         # The merge removed only its predecessor.
                         if seq > last_ann_drop_seq.get(("Point", mid), -1):
                             self._delete(mid)
+                        else:
+                            detach_previous_reader(mid)
             elif t == "EntityMutated":
                 # #3299 pass-1b rebuild parity: apply() folds the
                 # write-surface mutation record; the rebuild chain needs the
@@ -18056,6 +18192,8 @@ class FalkorProjection(
                         # silent-drop divergence.
                         anchor = last_recreate_seq_any.get(rid)
                 if anchor is not None and seq <= anchor:
+                    if ev.get("op") == "delete" and _owns_point(_del_label):
+                        detach_previous_reader(rid)
                     # Point snapshots supersede ordinary state, but a type
                     # assignment has its own lifetime. Only pass those fields
                     # through to the per-field boundaries below.
@@ -18164,6 +18302,7 @@ class FalkorProjection(
                 skip_mitigation_strength = False
                 skip_tags = False
                 skip_mentions = False
+                skip_quantity_fields: frozenset[str] = frozenset()
                 skip_valid_from_precision = False
                 skip_valid_to_precision = False
                 skip_provenance: frozenset[str] = frozenset()
@@ -18218,6 +18357,18 @@ class FalkorProjection(
                         skip_mentions = (
                             last_recreate_seq_by_source.get(key, -1) > seq
                             or last_mentions_write_by_source.get(key, -1) > seq)
+                        # #16297: the SAME open-set conditional-write rule as
+                        # `tags`/`mentions`, PER FIELD (matching the provenance
+                        # props). A later same-file creation that actually WROTE
+                        # a quantity member (or a hard delete→recreate that wiped
+                        # them) is the boundary FOR THAT FIELD; a bare same-id
+                        # re-emit that omitted ONE field never cleared it live,
+                        # so it must not suppress the revision's value for it.
+                        skip_quantity_fields = frozenset(
+                            _qk for _qk in QUANTITY_VALUE_FIELDS
+                            if (last_recreate_seq_by_source.get(key, -1) > seq
+                                or last_qty_write_by_source.get(
+                                    (key, _qk), -1) > seq))
                         # #2350 (E-prec): each per-end precision prop is the
                         # same open-set conditional-write class — its own
                         # anchor, so a creation that restated only ONE end
@@ -18258,6 +18409,7 @@ class FalkorProjection(
                     skip_mitigation_strength=skip_mitigation_strength,
                     skip_tags=skip_tags,
                     skip_mentions=skip_mentions,
+                    skip_quantity_fields=skip_quantity_fields,
                     skip_valid_from_precision=skip_valid_from_precision,
                     skip_valid_to_precision=skip_valid_to_precision,
                     skip_provenance=skip_provenance)
@@ -18388,7 +18540,14 @@ class FalkorProjection(
                 # making the target edge exist.
                 edge_message_events.append((seq, ev))
             elif t == "EventRecorded":
-                self._upsert_event(ev)
+                # A late fallback for an existing permalink writes nothing.
+                # Such a poll cannot establish the snapshot reader's owner.
+                source_keys: list[str] = []
+                self._upsert_event(ev, _source_keys=source_keys)
+                for key in source_keys:
+                    for reader_seq, reader, ref in snapshot_readers.pop(normalize_source_url(key), []):
+                        link_reader(reader_seq, reader, ref)
+                        deferred_refs[reader_seq].remove(ref)
                 # #8398: BUFFER the about* links — see ``about_link_events`` at
                 # its declaration. Wired in a trailing sweep, because the replay
                 # stream is filename order and the target may not exist yet.
@@ -20035,7 +20194,7 @@ class FalkorProjection(
                 # payload reaches here would still ride the replay permit.
                 with _fold_lane_for_event(seq, event_source):
                     self._upsert_point_edges(
-                        p, contains_session=raw_contains_session)
+                        p, contains_session=raw_contains_session, deferred_refs=deferred_refs.get(seq))
 
         # ── Pass 2 entity-link sweep (#3664) ──────────────────────────────
         # Fold each deferred EntityLinked record into its idempotent about*
@@ -20298,6 +20457,11 @@ class FalkorProjection(
                         "rebuild: malformed DirectEdgeCreated event skipped "
                         "(event_id=%s)", ev.get("event_id"))
                     return
+                if etype == "uses":
+                    # #15674: legacy `uses` records replay as the canonical
+                    # alias target `access`, so a rebuilt graph does not carry
+                    # a second edge type beside the one new writes produce.
+                    etype = "access"
                 validate_rel_type(etype)
                 if src == tgt:
                     # Phantom self-edge: never re-create (E2E-11.6 no-self
@@ -21844,6 +22008,16 @@ class FalkorProjection(
             self._ensure_indexes()
             self._materialize_skos_nodes(view)
             statements = project_records(self.g, plan)
+            # A deleted Source has no node to attach its retry decision to.
+            # Only a full restore carries this disconnected history.
+            if limit is None and getattr(view, "source_edits", None):
+                edits = [{"token": key, "owner": owner} for key, owner in view.source_edits.items()]
+                for start in range(0, len(edits), 1000):
+                    self._exec_skos_cypher(
+                        self.g,
+                        "UNWIND $edits AS edit MERGE (b:Meta {key:edit.token}) SET b.owner=edit.owner",
+                        {"edits": edits[start:start + 1000]},
+                    )
             # Pin only ordinary nodes selected by this restore. Concept targets
             # can be created before these entities on a compatible reader.
             type_pins = getattr(view, "skos_pins", {})
@@ -21921,10 +22095,21 @@ class FalkorProjection(
             # this method's module-facing notes). ``relations_selected`` reports the
             # plan's own size beside it, so the two are told apart rather than
             # conflated.
+            planned_concept_ids = sorted(
+                {key for label, key in plan.node_keys() if label == "Concept"}
+            )
             nodes_written = self._count_projected(
                 "MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) "
                 "RETURN count(n)",
                 {"labels": sorted(NODE_TABLES)})
+            if planned_concept_ids:
+                # #16039 (#16198): a directly constructed RecordView can place
+                # Concept nodes in view.nodes alongside NODE_TABLES rows. Count
+                # only the planned Concept ids so direct views reconcile against
+                # plan.node_keys() without double-counting dedicated skos_concepts.
+                nodes_written += self._count_projected(
+                    "MATCH (c:Concept) WHERE c.id IN $ids RETURN count(c)",
+                    {"ids": planned_concept_ids})
             relations_written = self._count_projected(
                 "MATCH ()-[r]->() RETURN count(r)", None)
         except BaseException:
@@ -23018,6 +23203,8 @@ class FalkorProjection(
     #: was inert until these two entries were removed).
     _REQUIRED_RANGE_INDEXES = (
         ("Meta", "key", "RANGE"),
+        ("Meta", "sourceUrl", "RANGE"),
+        ("Meta", "sourceCanonicalUrl", "RANGE"),
         ("Point", "id", "RANGE"),
         ("Point", "pointKind", "RANGE"),
         ("Point", "content_hash", "RANGE"),
@@ -23103,9 +23290,15 @@ class FalkorProjection(
         ("Source", "_searchText", "FULLTEXT"),
     )
 
-    def _schema_is_current(self) -> bool:
+    def _schema_is_current(self, catalogue_rows=_UNSET_CATALOGUE_ROWS) -> bool:
         """#4465: is this graph already indexed?
 
+        ``catalogue_rows`` (#16416) lets ``_ensure_indexes_declared`` hand over
+        the ``CALL db.indexes()`` rows ``_retire_fulltext_indexes`` just read
+        when that pass issued no DROP, so the steady-state setup pays ONE
+        catalogue read instead of two. It is one-shot within a single setup —
+        never cached across opens (#4465's rule). ``None`` means the retirement's
+        probe could not answer: fail closed without a second doomed read.
         ``_ensure_indexes`` is idempotent but pays ~26 round-trips of
         already-satisfied DDL on every construction, and one hosted capture
         constructs ~12 projections (7 of them on the event-loop thread).
@@ -23204,11 +23397,19 @@ class FalkorProjection(
         Event two-field index WITHOUT setting that marker — only the
         "already indexed" path sets it.
         """
-        try:
-            rows = self.g.query("CALL db.indexes()").result_set
-        except Exception:  # a probe that cannot run is not a pass
+        if catalogue_rows is _UNSET_CATALOGUE_ROWS:
+            try:
+                rows = self.g.query("CALL db.indexes()").result_set
+            except Exception:  # a probe that cannot run is not a pass
+                self._index_catalogue_rows = None
+                return False
+        elif catalogue_rows is None:
+            # The caller's own catalogue probe could not answer — fail closed
+            # without issuing the same doomed read a second time.
             self._index_catalogue_rows = None
             return False
+        else:
+            rows = catalogue_rows
         # #4997/#5434: Publish the rows just read so a caller that runs LATER in
         # the same sweep can reuse them instead of issuing a second
         # `CALL db.indexes()`. The fast path in `_ensure_indexes` reads this
@@ -23648,8 +23849,10 @@ class FalkorProjection(
         """
         self.g.query("MATCH (m:Meta {key:$k}) DELETE m", params={"k": key})
 
-    def _graph_fulltext_labels(self) -> set[str] | None:
-        """Which labels carry a graph FULLTEXT index — or ``None`` if unanswerable.
+    def _graph_fulltext_labels(
+            self, catalogue_rows=_UNSET_CATALOGUE_ROWS
+    ) -> tuple[set[str] | None, list | None]:
+        """``(labels, catalogue_rows)`` for the graph's FULLTEXT indexes.
 
         The probe :meth:`_retire_fulltext_indexes` uses to RE-VALIDATE its own
         one-shot marker instead of trusting a past state: a marker is stale the
@@ -23657,28 +23860,38 @@ class FalkorProjection(
         armed setup skip the drop forever while `describe()` reported the index
         DISABLED (`#15597` review round 2).
 
-        ``None`` is "this engine cannot answer", which is NOT "nothing is there":
-        the caller honours the marker in that case rather than turning an
-        unanswerable probe into five WARNINGs on every setup.
+        ``labels is None`` is "this engine cannot answer", which is NOT "nothing
+        is there": the caller honours the marker in that case rather than
+        turning an unanswerable probe into five WARNINGs on every setup. The rows
+        are returned beside the labels (#16416) so the same single
+        ``CALL db.indexes()`` read also feeds :meth:`_schema_is_current`.
+
+        ``catalogue_rows`` (#16416) accepts rows the caller already read so the
+        retirement pass does not probe twice in one setup.
         """
-        try:
-            rows = self.g.query("CALL db.indexes()").result_set
-        except Exception:  # noqa: BLE001, RUF100 — unanswerable, see above
-            return None
+        if catalogue_rows is _UNSET_CATALOGUE_ROWS:
+            try:
+                rows = self.g.query("CALL db.indexes()").result_set
+            except Exception:  # noqa: BLE001, RUF100 — unanswerable, see above
+                return None, None
+        elif catalogue_rows is None:
+            return None, None
+        else:
+            rows = catalogue_rows
         labels: set[str] = set()
         for row in rows or ():
             try:
                 label, types = row[0], row[2]
             except (IndexError, TypeError):
-                return None
+                return None, rows
             if not isinstance(types, dict):
-                return None
+                return None, rows
             if any(str(kind).upper() == "FULLTEXT"
                    for kinds in types.values()
                    for kind in (kinds if isinstance(kinds, (list, tuple))
                                 else (kinds,))):
                 labels.add(str(label))
-        return labels
+        return labels, rows
 
     def _drop_fulltext_index_verdict(self, label: str) -> str:
         """Drop ``label``'s fulltext index: ``"dropped"`` | ``"absent"`` | ``"refused"``.
@@ -23718,8 +23931,15 @@ class FalkorProjection(
         """
         return self._drop_fulltext_index_verdict(label) == "dropped"
 
-    def _retire_fulltext_indexes(self) -> None:
+    def _retire_fulltext_indexes(self):
         """Drop this store's graph fulltext indexes, once (#15597).
+
+        Returns the ``CALL db.indexes()`` rows the entry probe read, so the
+        caller's schema probe can reuse ONE catalogue read for the whole setup
+        (#16416). The three outcomes are: the rows (still describing the
+        catalogue); ``None`` (the probe could not answer — fail closed without
+        re-reading); or ``_CATALOGUE_INVALIDATED`` (a DROP issued — the caller
+        must re-read).
 
         WHY A DROP AND NOT MERELY "STOP CREATING THEM". An existing graph keeps
         the index it already built, and a graph-key restore re-emits the indexes
@@ -23766,7 +23986,11 @@ class FalkorProjection(
         # OTHER label an operator indexed, and counting one of those as "the
         # marker is stale" would re-run this pass on every setup forever.
         declared = {label for label, _fields in _FULLTEXT_INDEX_LABEL_FIELDS}
-        present = self._graph_fulltext_labels()
+        # #16416: ONE catalogue read for the whole setup. The rows are handed
+        # back to `_ensure_indexes_declared` → `_schema_is_current` when nothing
+        # was dropped; a DROP invalidates them (and a failed read answers None,
+        # so the schema probe fails closed without re-reading a broken engine).
+        present, catalogue_rows = self._graph_fulltext_labels()
         ours = None if present is None else (present & declared)
 
         def _flag(key: str) -> bool:
@@ -23803,7 +24027,7 @@ class FalkorProjection(
                 if marked_retired:
                     with contextlib.suppress(Exception):
                         self._clear_fts_flag(RETIRED_MARKER_KEY)
-                return
+                return catalogue_rows
             # The indexes ARE gone (the probe answered, and answered empty), so
             # the refusal no longer describes the store: retract it and let the
             # retired bookkeeping below take over.
@@ -23817,13 +24041,13 @@ class FalkorProjection(
             if not marked_retired:
                 with contextlib.suppress(Exception):
                     self._set_fts_flag(RETIRED_MARKER_KEY)
-            return
+            return catalogue_rows
         if marked_retired:
             if ours is None:
                 # The engine cannot answer `CALL db.indexes()`; honour the marker
                 # rather than turn an unanswerable probe into five WARNINGs on
                 # every setup.
-                return
+                return catalogue_rows
             logger.info(
                 "the retirement marker says this store's fulltext indexes are "
                 "gone but it still carries %s — retiring again (#15597)",
@@ -23871,6 +24095,9 @@ class FalkorProjection(
             # both — and `retired` would be asserted about a store that is not.
             with contextlib.suppress(Exception):
                 self._clear_fts_flag(RETIRED_MARKER_KEY)
+        # #16416: a DROP changed the catalogue, so the caller must re-read;
+        # otherwise the rows read at entry still describe this store.
+        return _CATALOGUE_INVALIDATED if dropped_any else catalogue_rows
 
     def _create_fulltext_index(self, label: str, fields: list[str]) -> None:
         """Create a FULLTEXT index over ``fields`` on ``label``.
@@ -24271,8 +24498,16 @@ class FalkorProjection(
         # a single probe on every later setup.
         from tortoise.graph_text_index import enabled as _fts_placement
         if not _fts_placement():
-            self._retire_fulltext_indexes()
-        if self._schema_is_current():
+            _retired = self._retire_fulltext_indexes()
+            if _retired is _CATALOGUE_INVALIDATED:
+                # A DROP changed the catalogue: re-read for the schema probe.
+                _is_current = self._schema_is_current()
+            else:
+                _is_current = self._schema_is_current(
+                    catalogue_rows=_retired)
+        else:
+            _is_current = self._schema_is_current()
+        if _is_current:
             # #4465 fast path. Everything the sweep would do is already true
             # of this graph; only the vector-index API handle has to be
             # re-derived, because it is a property of the ENGINE's index API
@@ -25496,6 +25731,7 @@ class FalkorProjection(
                       skip_mitigation_strength: bool = False,
                       skip_tags: bool = False,
                       skip_mentions: bool = False,
+                      skip_quantity_fields: frozenset[str] = frozenset(),
                       skip_valid_from_precision: bool = False,
                       skip_valid_to_precision: bool = False,
                       skip_provenance: frozenset[str] = frozenset(),
@@ -25575,6 +25811,17 @@ class FalkorProjection(
         restated one of the four did not clear the others live — and it is
         read from the creation's reported ``persisted_extra_keys``, exactly
         as ``mitigation_strength``'s anchor is.
+
+        ``skip_quantity_fields`` (#16297) is the SAME per-prop class, one
+        entry per QUANTITY value field (`QUANTITY_VALUE_FIELDS`:
+        ``quantityMinor``, ``quantityExponent``, ``unit``, ``verbatim``). A
+        later same-file creation that restated only the three numeric/unit
+        fields did NOT clear an earlier ``verbatim`` live (the open-set
+        passthrough writes only what the payload carries), so a shared anchor
+        would over-suppress the revision's ``verbatim`` and a rebuild would
+        drop a live-valid field. One anchor per field, read from the
+        creation's reported ``persisted_extra_keys``, mirrors the provenance
+        anchor exactly.
 
         Returns ``(embedding_written, content_hash_written)`` (#4305) — the
         same conditional-write outcome ``_upsert_point_props`` reports, and
@@ -25684,6 +25931,27 @@ class FalkorProjection(
             if _mk in ev and _annotator_value_ok(ev[_mk]):
                 set_clauses.append(f"n.{_mk} = ${_mk}")
                 params[_mk] = ev[_mk]
+        # #15910: fold the quantity value fields a valid PointUpdated edit
+        # carries so `update_point`/`update_knowledge` on a quantity-bearing
+        # Point is not reverted by replay (#4042/#4094 class). Presence-
+        # conditional and mirroring `SET n += $props` (None deletes).
+        # `skip_quantity_fields` (#16297) is the SAME boundary as
+        # `mitigation_strength` / `tags` / `mentions`, PER FIELD (matching
+        # `skip_provenance`): a later same-file creation that actually WROTE
+        # a quantity member (or a hard delete→recreate that wiped them) owns
+        # the final value for THAT field, so a superseded PointRevised quantity
+        # edit cannot overwrite (or re-inject) the later creation's state for
+        # it.
+        for _qk in QUANTITY_VALUE_FIELDS:
+            if _qk in skip_quantity_fields:
+                continue
+            if _qk not in ev:
+                continue
+            if ev[_qk] is None or not _store_holds_prop_value(ev[_qk]):
+                set_clauses.append(f"n.{_qk} = NULL")
+            else:
+                set_clauses.append(f"n.{_qk} = ${_qk}")
+                params[_qk] = ev[_qk]
         # #2897 (OD-4 disposition #3856 — ADOPT): fold a `tags` EDIT. The
         # PointRevised payload carries the NEW list (`update_point(tags=…)`,
         # whose live write is `SET n += $props`), and pass 1a has already
@@ -26090,7 +26358,10 @@ class FalkorProjection(
             # url-only :Source (no `id`; minted by `_link_source`) folds to a
             # MISS and `rebuild_all` resurrects it from the creation record.
             for match_prop in (prop, *secondary_entity_id_props(label)):
-                r = self._delete_typed_entity(label, match_prop, id_val, delete_missing=True)
+                r = self._delete_typed_entity(
+                    label, match_prop, id_val, delete_missing=True,
+                    legacy_only=label == "Source" and match_prop == "url",
+                )
                 deleted = (r.result_set[0][0] or 0) if r.result_set else 0
                 if deleted:
                     break
@@ -26180,13 +26451,23 @@ class FalkorProjection(
             # value escape into the journal view `fold()` compares against, which
             # is the #331 parity rule this fold exists to keep.
             state = dict(state)
+            from tortoise.skos_kind_resolver import (
+                _normalize_type_ids,
+                normalize_kind_aliases,
+            )
+
             if label in ("Point", "Subject", "Object", "Source", "Event"):
                 # Prior SDK journals can contain null or blank type IDs.
                 # They supplied no assignment and must not clear an existing
                 # mapping through SET += while leaving its edge behind.
-                from tortoise.skos_kind_resolver import _normalize_type_ids
-
                 _normalize_type_ids(state)
+            # Equivalent snake_case/camelCase kind spellings collapse onto the
+            # graph's canonical camelCase property before `SET n += $s`, so an
+            # imported revision cannot ADD a stale `point_kind` (or sibling)
+            # node property — and, with the alias kept as an explicit null, a
+            # node that already carried one has it REMOVED by the same map
+            # merge (#16207).
+            normalize_kind_aliases(state, clear_alias=True)
             # ``aliases[]`` and its derived flat mirror. A record written before
             # #15708 (an `#12047` merge journal, say) carries the array and no
             # mirror, so the DERIVATION here is what makes an existing graph's
@@ -26253,8 +26534,23 @@ class FalkorProjection(
                 # a copy" guarantee cannot be retired by fixing the live writer:
                 # the bytes are already in the journal on any deployment that
                 # ran one. Denied keys are DROPPED and WARNED, never silently.
+                # #16207: the explicit-null kind alias entries normalization
+                # added are REMOVALS of a legacy snake spelling, not new
+                # properties — keep them out of the closed filter (they would
+                # be denied+reported) and re-attach them to the SET map below.
+                from tortoise.skos_kind_resolver import kind_alias_spellings
+
+                _alias_clears = {
+                    k: v for k, v in state.items()
+                    if v is None and k in kind_alias_spellings()
+                }
+                if _alias_clears:
+                    state = {k: v for k, v in state.items()
+                             if k not in _alias_clears}
                 state, _denied = filter_source_props(state)
                 state = _source_revision_props(state)
+                if _alias_clears:
+                    state.update(_alias_clears)
             # The SERVER-MANAGED keys are dropped on EVERY label the table names
             # (#3998 review round 5 for `:Source`; #10389 review P2 for the
             # `:Event` half, whose deny set is `_EVENT_SERVER_MANAGED_PROPS`).
@@ -26323,77 +26619,52 @@ class FalkorProjection(
                     "#10389/D1 (§9.1): the S1 narrative is text in Postgres, "
                     "never a node property",
                     ev.get("event_id"))
-            if _managed and not state:
-                # Nothing declared left to apply. Still a MATCH, so the
-                # survivor count reflects the record — but do not run an empty
-                # SET. #4649: the identity is an OR-SET here too. A url-only
-                # :Source carries no `id`, so an `id`-only probe would
-                # report a false fold-miss for a record that DID match —
-                # and #3998's filter arm is reachable by exactly that shape.
-                matched = 0
-                for match_prop in match_props:
-                    r = self.g.query(
-                        f"MATCH (n:{label} {{{match_prop}:$id}}) "
-                        "RETURN count(n)",
-                        params={"id": rid},
-                    )
-                    matched = (r.result_set[0][0] or 0) if r.result_set else 0
-                    if matched:
-                        break
-                if not matched:
+            if label == "Source" and state:
+                owner = self._source_edit_owner(ev, rid)
+                if not owner:
                     _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
-                return matched or 0
-            # #4649: OR-SET — primary key first, the label's secondary key on a
-            # miss (a url-only :Source has no `id`). Without the fallback the
-            # record folds to a MISS and `rebuild_all` reverts the write the
-            # live producer performed. #3998's :Source filter above feeds this
-            # SAME loop — the two fixes are orthogonal, not alternatives.
+                    return 0
+                rid = owner
+                match_props = ("id",)
+            else:
+                match_props = (prop, *secondary_entity_id_props(label))
+            # A fully filtered patch still counts a match without writing.
+            write = bool(state or not _managed)
             matched = 0
-            targets = [(prop, rid)]
             for match_prop in match_props:
-                # Older journals address Sources by their former URL. Once
-                # SET lands, only the IDs from this match reliably identify
-                # the renamed Sources. Aggregate so a reply cap loses none.
-                by_url = label == "Source" and match_prop == "url"
                 r = self.g.query(
-                    f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $s "
-                    "RETURN count(n)" + (", collect(n.id)" if by_url else ""),
-                    params={"id": rid, "s": state},
+                    f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                    + ("SET n += $s " if write else "") + "RETURN count(n)",
+                    params={"id": rid, "s": state} if write else {"id": rid},
                 )
                 matched = (r.result_set[0][0] or 0) if r.result_set else 0
                 if matched:
-                    targets = [(match_prop, rid)]
-                    if by_url:
-                        targets = [("id", sid) for sid in r.result_set[0][1] if sid]
-                        if not targets and state.get("url", rid):
-                            targets = [("url", state.get("url", rid))]
                     break
             if not matched:
                 _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
-            else:
+            elif write:
                 _mut_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
                 _mut_gcid = (
                     (state.get("genreConceptId") or state.get("genre_concept_id"))
                     if label == "Source"
                     else None
                 )
-                for matched_prop, matched_id in targets:
-                    self._sync_entity_kind_concept_edges(
-                        label,
-                        matched_prop,
-                        matched_id,
-                        supplied=ev["state"], inferred=ev.get("_skos_inferred"),
-                        kind_concept_id=(
-                            _mut_kcid
-                            if isinstance(_mut_kcid, str) and _mut_kcid.strip()
-                            else None
-                        ),
-                        genre_concept_id=(
-                            _mut_gcid
-                            if isinstance(_mut_gcid, str) and _mut_gcid.strip()
-                            else None
-                        ),
-                    )
+                self._sync_entity_kind_concept_edges(
+                    label,
+                    match_prop,
+                    rid,
+                    supplied=ev["state"], inferred=ev.get("_skos_inferred"),
+                    kind_concept_id=(
+                        _mut_kcid
+                        if isinstance(_mut_kcid, str) and _mut_kcid.strip()
+                        else None
+                    ),
+                    genre_concept_id=(
+                        _mut_gcid
+                        if isinstance(_mut_gcid, str) and _mut_gcid.strip()
+                        else None
+                    ),
+                )
             return matched or 0
 
         if op != "delete":

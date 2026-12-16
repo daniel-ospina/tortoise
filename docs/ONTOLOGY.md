@@ -79,7 +79,7 @@ The record is three layers, and confidence is derived, never stored on the state
 
 | Edge | Type | Confidence | Example |
 |------|------|-----------|---------|
-| performs / produces / uses / authoredBy / ownedBy / memberOf / managedBy | **Structural** (plain) | None (factual) | (:Subject "Daniel")-[performs]->(:Event), (:Object "Customer Profile")-[ownedBy]->(:Subject "Daniel") |
+| performs / produces / access (alias uses) / authoredBy / ownedBy / memberOf / managedBy | **Structural** (plain) | None (factual) | (:Subject "Daniel")-[performs]->(:Event), (:Object "Customer Profile")-[ownedBy]->(:Subject "Daniel") |
 | Any of `:Point`/`:Subject`/`:Object`/`:Event` ↔ same | **Epistemic** (operator) | EP confidence | (Event:deployFailed)-[NAND]->(Point:"deploy succeeded") · (Point:"argument for X")-[IMPL]->(Event:decision-on-X) |
 
 **Principle:** operators connect epistemic targets (any of the four labels); `:Subject`/`:Object` may **also** connect via plain structural edges. Evaluations of subjects (expertise, reliability) are Statements (Points) with EP confidence — not edges; reputation is derived at query time. **`confidence` is EP's OUTPUT, not an input** — EP seeds from its own priors (`ep_alpha`/`ep_beta`) and overwrites `n.confidence` on every run; a caller who writes `confidence` asserts nothing about belief.
@@ -180,13 +180,13 @@ Connector entities (GitHub/Linear/Slack) get Source nodes at the projection chok
 | Predicate | From → To | Direction | Cardinality | Standard alignment | Meaning |
 |-----------|-----------|-----------|-------------|--------------------|---------|
 | `performs` | Subject → Event | unidirectional | N-ary | **`schema:agent` inverse** (we go Agent→Activity) | X **did** this. |
-| `produces` | **any → Object or Point** | unidirectional | 1→many | `schema:result` / `prov:wasGeneratedBy` inverse | Output artifact the source created — an Object, or a decision Point (`humanApproval`, §3.8). Event→artifact is the encouraged pattern, not a restriction. |
-| `uses` | Event → Object | unidirectional | N-ary | **`prov:used`** (direction-identical) / `schema:instrument` | Input the event consumed — **including the mechanism** (skill/tool/workflow Object) that produced the output. The actor who performed the event is a Subject, not a mechanism Object. |
+| `produces` | **any → Object or Point** | unidirectional | 1→many | `schema:result` / `prov:wasGeneratedBy` inverse | Output artifact the source created — an Object, or a decision Point (`humanApproval`, §3.8). Event→artifact is the encouraged pattern, not a restriction. ⚠️ This STRUCTURAL Event→artifact row is a separate layer from the Layer-2 meaning `produces` (§8 records that meaning `<-`, target→source) — the two do not conflict (§8, `causes` row). |
+| `uses` (alias of `access(read)`) | Event → Object | unidirectional | N-ary | **`prov:used`** (direction-identical) / `schema:instrument` | Input the event consumed — **including the mechanism** (skill/tool/workflow Object) that produced the output. `uses` is an ALIAS of `access(read)`: writers normalise it to the `access` edge (with implicit `read`), never a separate `:uses` edge. The actor who performed the event is a Subject, not a mechanism Object. |
 | `wasDerivedFrom` | Object → Object | unidirectional | N-ary | `prov:wasDerivedFrom` | Entity derivation (distinct from Source provenance). |
 
-> **One edge, two names:** `uses` = `prov:used` (present tense in our vocabulary, past in PROV's). `produces` = `schema:result`; `prov:wasGeneratedBy` names the reverse.
+> **One edge, two names:** `uses` = `prov:used` (present tense in our vocabulary, past in PROV's); it is stored as the alias target `access(read)` (`(Event)-[:access]->(Object)`), never a second `:uses` edge. `produces` = `schema:result`; `prov:wasGeneratedBy` names the reverse.
 >
-> **Mechanism provenance ("how was it produced"):** the producing mechanism is a first-class Object linked via `uses` — `(Event)-[:uses]->(Object {objectKind: skill|tool|workflow})` — so it is searchable and shared. The **agent** that performed the event is the Subject on `performs`, the asserting identity. Mechanism *specifics* (version, model, config, pipeline hash) live in the immutable event-log record, reachable via the Event's `eventId`, and are not materialised as per-event nodes.
+> **Mechanism provenance ("how was it produced"):** the producing mechanism is a first-class Object linked via `access` (the `uses` alias maps to `access(read)`) — `(Event)-[:access]->(Object {objectKind: skill|tool|workflow})` — so it is searchable and shared. The **agent** that performed the event is the Subject on `performs`, the asserting identity. Mechanism *specifics* (version, model, config, pipeline hash) live in the immutable event-log record, reachable via the Event's `eventId`, and are not materialised as per-event nodes.
 
 ### §3.6 Subject ↔ Subject (Organisational)
 
@@ -210,24 +210,24 @@ Connector entities (GitHub/Linear/Slack) get Source nodes at the projection chok
 |-----------|-----------|-----------|-------------|--------------------|---------|
 | `performs` (in) | Subject → Event | unidirectional | N-ary | `schema:agent` inverse | Actor — who did it. |
 | `produces` | **any → Object or Point** | unidirectional | 1→many | `schema:result` | Output artifact — an Object, or a decision Point (§3.5). |
-| `uses` | Event → Object | unidirectional | N-ary | `prov:used` | Input consumed. |
+| `uses` (alias of `access(read)`) | Event → Object | unidirectional | N-ary | `prov:used` | Input consumed; stored as the `access` edge (alias), never a separate `:uses` edge. |
 | `nextEvent` | Event → Event | unidirectional | 1→1 | — | Sequencing (Graphiti NextEpisode equivalent). |
 | `IMPL`/`NAND` | `:Point`/`:Subject`/`:Object`/`:Event` → same | recorded per write | N-ary | Epistemic | Outcome influence on belief. |
 
-> **The canonical Event→Point pattern (`humanApproval`):** a human approval of a planning artifact is an Event (`eventKind: humanApproval`) plus a decision Point (`pointKind: humanApproval`). The Event carries occurrence provenance (approver `performs`, artifact `uses`, claim `aboutPoint`, decision `produces`); the decision Point seeds the grounding a-vector and receives an EP evidence prior `Beta(10,1)` so dependent claims strengthen. Fan-out is `-[:IMPL {direction: "unidirectional", label: "approvedBy"}]->` per approved claim — deliberately unidirectional so claim weakness never back-propagates into the approval. No stored `approved` status on Objects: approval is derived from the event stream at query time.
+> **The canonical Event→Point pattern (`humanApproval`):** a human approval of a planning artifact is an Event (`eventKind: humanApproval`) plus a decision Point (`pointKind: humanApproval`). The Event carries occurrence provenance (approver `performs`, artifact `access` — the `uses` alias, claim `aboutPoint`, decision `produces`); the decision Point seeds the grounding a-vector and receives an EP evidence prior `Beta(10,1)` so dependent claims strengthen. Fan-out is `-[:IMPL {direction: "unidirectional", label: "approvedBy"}]->` per approved claim — deliberately unidirectional so claim weakness never back-propagates into the approval. No stored `approved` status on Objects: approval is derived from the event stream at query time.
 
 ### §3.9 Valid Predicate Vocabulary (code)
 
 All structural edges must use one of (enforced in `_create_edge`):
 
 ```text
-performs, produces, uses, authoredBy, ownedBy, managedBy,
+performs, produces, access, authoredBy, ownedBy, managedBy,
 hasMember, holdsRole, memberOf, reportsTo,
 participatesIn, hasPart, related, dependsOn, references,
 wasDerivedFrom, consideredIn, selectedIn
 ```
 
-**Vocabulary-only edges** (valid predicates with zero producers): `reportsTo` (org hierarchy), `dependsOn` (pack-declared, used for kind expansion), and `related`. All remain valid for `create_edge()`.
+**Vocabulary-only edges** (valid predicates with zero producers): `reportsTo` (org hierarchy), `dependsOn` (pack-declared, used for kind expansion), and `related`. All remain valid for `create_edge()`. `uses` is accepted as an alias of `access(read)` and normalised to `access` on write (#15674).
 
 **`consideredIn` and `selectedIn` are the two decision predicates, and they are a PAIR.** `(entity)-[:consideredIn]->(:Event)` is the decision's MENU — one edge per option it weighed. `(entity)-[:selectedIn]->(:Event)` is its SELECTION — one edge per option it chose, so zero (concluded without choosing) and several (a pool that ratified more than one) are both ordinary. Both point AT the decision, both are plain edges with no properties, and neither carries a role: the role (`considered` / `selected` / `rejected`) is DERIVED from the two edges plus `endedAt`, never stored. A selection writes the menu edge when it is missing, and recording a selection CONCLUDES the decision, stamping `endedAt` when unset.
 
@@ -616,6 +616,14 @@ outcome                         # the REALISED end state — what actually chang
                                 # (one measurement: a number, not a change). You can move an
                                 # indicator WITHOUT an outcome, which is why business
                                 # architecture keeps the word.
+                                # Rule (#15674, owner decision 2026-12-10): an outcome may
+                                # match a goal or diverge widely from it (positive or negative).
+                                # When a pre-stated `goal` is reached, update its status
+                                # (`goalState: met`) AND record an `outcome` as the realised
+                                # result, linked to the goal or Event that brought it about when
+                                # applicable — a goal's status alone is not a substitute for an
+                                # outcome. Output is the direct thing produced (carried by the
+                                # `produces` edge), distinct from the realised outcome.
 rule                            # an atomic, durable operational directive or invariant
                                 # governing how people, teams, or systems act (distinct from
                                 # `core:standard`, which is a formalized specification or
@@ -820,7 +828,7 @@ Every epistemic relation between two beliefs is exactly one of three mechanisms.
 |---|---|---|
 | Support / contradict (IMPL/NAND) between epistemic nodes | **Yes** | EP over the IMPL/NAND edge |
 | Any edge needing mitigation (+/− relevance) | **Yes** — mitigations attach to the operator | EP over IMPL/NAND |
-| Structural edge without mitigation (about\*, performs/produces/uses, memberOf/ownedBy, provenance) | **No** — plain edge | confidence edge attribute |
+| Structural edge without mitigation (about\*, performs/produces/access, memberOf/ownedBy, provenance) | **No** — plain edge | confidence edge attribute |
 | `related` — the neutral association edge (§3.9) | **No** — plain edge | **none** — evidence-free by construction; no belief path may read it |
 | SKOS taxonomy edges (`HAS_KIND`, `HAS_GENRE`, `TAGGED`, `BROADER`, `RELATED`, `EXACT_MATCH`) | **No** — taxonomy edge | **none** — strictly EP-inert; classification and topic topology never emit or absorb belief confidence |
 
@@ -869,7 +877,7 @@ Operator:      (op-123)                                   ← mitigation anchor
 | `serves` | — | `->` | **Provision, ACTIVE → ACTIVE** — one doer PROVIDES something to another. ⛔ **DIRECTION IS PINNED: the edge is `provider -> consumer`, one edge.** The consumer's dependency is IMPLIED and never written — *"Y serves X"* and *"X dependsOn Y"* are the SAME fact, so `dependsOn` must not be used as the inverse spelling; the write planner refuses a stated `dependsOn` that is the inverse of a stated `serves` over one pair. |
 | `access` | — | `->` | **Use, ACTIVE → PASSIVE** — one doer READS or WRITES a thing, **and REQUIRES a qualifier**: `read` / `write` / `read-write`. The qualifier IS the point — it is the information `dependsOn` silently lost, and a read is a different fact from a write on the same pair. ⛔ An unqualified `access` is REFUSED, not written with a default. **Writable surfaces:** generic bare-edge doors (`link_entities`, `tortoise_create_edge`, onboarding seed surfaces) carry no qualifier slot and **refuse `access` outright**; qualified writes go through the relation record (extraction/narrative) or pack declarations. |
 
-**`realises`, `serves` and `access` are STRUCTURAL** — they say what a connection IS, not which way belief moves — so their Mechanism cell is `—` for the same reason `related`/`transacts`/`ownedBy`/`managedBy` are. That is a decision, not an omission: they describe the operating model (who does what for whom), and pricing them as evidence would make an org chart move beliefs. **The `access` qualifier vocabulary is CLOSED** — `read`, `write`, `read-write` — a second axis BESIDE the meaning, never merged into the predicate spelling; **a qualifier on a meaning that takes none is REFUSED rather than stored as decoration.** **Direction rule — one fact, one edge:** `"X dependsOn Y"` and `"Y serves X"` state the same reality from opposite ends; once both spellings exist, writing both counts the fact twice in retrieval AND in belief propagation.
+**`realises`, `serves` and `access` are STRUCTURAL** — they say what a connection IS, not which way belief moves — so their Mechanism cell is `—` for the same reason `related`/`transacts`/`ownedBy`/`managedBy` are. That is a decision, not an omission: they describe the operating model (who does what for whom), and pricing them as evidence would make an org chart move beliefs. **The `access` qualifier vocabulary is CLOSED** — `read`, `write`, `read-write` — a second axis BESIDE the meaning, never merged into the predicate spelling; **a qualifier on a meaning that takes none is REFUSED rather than stored as decoration.** **Direction rule — one fact, one edge:** `"X dependsOn Y"` and `"Y serves X"` state the same reality from opposite ends; once both spellings exist, writing both counts the fact twice in retrieval AND in belief propagation. **`realises` vs `produces` (`#15674`, owner decision 2026-12-10):** `realises` runs concrete thing → the capability it embodies (`->`), while `produces` runs target→source (`<-`, the target brought the source into existence); `"A realises B"` and `"B produces A"` are ONE fact from opposite ends, so only `realises` is written (when a stated `produces` is the inverse spelling of a planned `realises`, the planner drops it and names the reason). `uses` is an alias of `access(read)`, never a second edge on the same pair (legacy `:uses` records replay as `:access` and a re-upserted Event retires its old `:uses` edge for the pair; a stored graph never replayed or re-captured keeps its old `:uses` edges — no destructive in-place migration in this change).
 
 **Not adopted as core kinds (negative modeling boundaries):**
 
@@ -1063,7 +1071,7 @@ subject -[:performs]-> events → outcome operators (Event→Point IMPL/NAND)
 
 | Standard | Alignment |
 |----------|-----------|
-| **PROV-O** | Subject→Agent, Event→Activity, Object→Entity. `uses`=prov:used (direction-identical), `produces`=prov:wasGeneratedBy inverse, `wasDerivedFrom`=prov:wasDerivedFrom, `performs`=inverse of prov:wasAssociatedWith (PROV names Activity→Agent accountability; we name the Agent→Activity doing verb). **Temporal:** the valid-time window (`validFrom`/`validTo`) ≈ `prov:generatedAtTime`/`prov:invalidatedAtTime`; transaction time (`createdAt`/`expiredAt`, Source `ingestedAt`, Event `capturedAt`) is the graph-write clock — a record-reification clock, not a PROV time property. |
+| **PROV-O** | Subject→Agent, Event→Activity, Object→Entity. `uses` (alias of `access(read)`) = prov:used (direction-identical), `produces`=prov:wasGeneratedBy inverse, `wasDerivedFrom`=prov:wasDerivedFrom, `performs`=inverse of prov:wasAssociatedWith (PROV names Activity→Agent accountability; we name the Agent→Activity doing verb). **Temporal:** the valid-time window (`validFrom`/`validTo`) ≈ `prov:generatedAtTime`/`prov:invalidatedAtTime`; transaction time (`createdAt`/`expiredAt`, Source `ingestedAt`, Event `capturedAt`) is the graph-write clock — a record-reification clock, not a PROV time property. |
 | **Schema.org** | Event with startTime/endTime. Action pattern: `performs`=schema:agent inverse, `produces`=schema:result, `uses`=schema:instrument (mechanisms) / schema:input. |
 | **BIBO** | `documentKind` genre vocabulary (an axis over `sourceKind: document`, not an Object subclass). |
 | **OWL-Time** | Event is the temporal entity (`startedAt`/`endedAt` = the valid-time alias, §4.7). Non-event validity windows (`validFrom`/`validTo`) are intervals on the same axis. Transaction time is the record clock, not an OWL-Time interval. |

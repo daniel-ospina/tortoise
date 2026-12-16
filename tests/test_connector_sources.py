@@ -36,27 +36,30 @@ def fresh_sdk():
             pass
 
 
+def _rows(proj, cypher: str, **params):
+    return proj.g.ro_query(cypher, params=params or None).result_set
+
+
 def _count(proj, label: str, **props) -> int:
     """Count nodes with a label + optional property constraints."""
     if props:
         where = " AND ".join(f"n.{k} = ${k}" for k in props)
-        r = proj.g.query(
-            f"MATCH (n:{label}) WHERE {where} RETURN count(n)",
-            params={**props},
-        )
+        r = _rows(proj, f"MATCH (n:{label}) WHERE {where} RETURN count(n)", **props)
     else:
-        r = proj.g.query(f"MATCH (n:{label}) RETURN count(n)")
-    return int(r.result_set[0][0])
+        r = _rows(proj, f"MATCH (n:{label}) RETURN count(n)")
+    return int(r[0][0])
 
 
 def _edge_count(proj, a_label: str, a_prop: str, a_val: str,
                 rel: str, b_label: str, b_prop: str, b_val: str) -> int:
-    r = proj.g.query(
+    r = _rows(
+        proj,
         f"MATCH (a:{a_label} {{{a_prop}: $av}})-[:{rel}]->"
         f"(b:{b_label} {{{b_prop}: $bv}}) RETURN count(*)",
-        params={"av": a_val, "bv": b_val},
+        av=a_val,
+        bv=b_val,
     )
-    return int(r.result_set[0][0])
+    return int(r[0][0])
 
 
 # ── Connector-shaped EventRecorded builders ─────────────────────────
@@ -292,6 +295,312 @@ class TestChokePointMaterialization:
             assert _count(proj, "Source") == 2  # both permalinks, fallback gone
             for u in (PERMALINK_A, PERMALINK_B):
                 assert _count(proj, "Source", url=u) == 1
+
+            # An explicit classification stays with its channel, even when
+            # the custom Concept is unavailable and no other Event needs it.
+            event_id = "slack-msg-C02-1690000000-333333"
+            channel = "slack:C02"
+            url = "https://ws.slack.com/archives/C02/p1690000000.333333"
+            proj.apply(slack_event(eventId=event_id, source=channel, sourceUrl=None))
+            channel_id, = _rows(
+                proj, "MATCH (s:Source {url: $channel}) RETURN s.id", channel=channel,
+            )[0]
+            proj.apply({"type": "EntityKindSet", "entityLabel": "Source", "entityId": channel_id,
+                        "kindConceptId": "custom:unseeded"})
+            proj.apply(slack_event(eventId=event_id, source=channel, sourceUrl=url))
+            assert _count(proj, "Source", id=channel_id, kindConceptId="custom:unseeded") == 1
+            assert _rows(
+                proj,
+                "MATCH (s:Source)-[:references]->(:Event {eventId: $event}) RETURN s.url",
+                event=event_id,
+            ) == [[url]]
+
+            # Registering a channel adopts the existing fallback identity.
+            # Its trust and deletion state belong to the channel alone.
+            registered = "slack-msg-C03-1690000000-444444"
+            channel = "slack:C03"
+            url = "https://ws.slack.com/archives/C03/p1690000000.444444"
+            proj.apply(slack_event(eventId=registered, source=channel, sourceUrl=None))
+            sdk.register_source(channel, "slack_message", tier="T3", raw_state="deleted")
+            proj.apply(slack_event(eventId=registered, source=channel, sourceUrl=url))
+            assert _count(proj, "Source", url=channel, credibilityTier="T3", rawState="deleted") == 1
+            assert _rows(
+                proj,
+                "MATCH (s:Source)-[:references]->(:Event {eventId:$eid}) "
+                "RETURN s.url, s.credibilityTier, s.rawState",
+                eid=registered,
+            ) == [[url, None, None]]
+
+            # A trust update can predate registration metadata. The trust
+            # applies to the channel, never to a message posted there.
+            channel = "slack:C04"
+            url = "https://ws.slack.com/archives/C04/p1690000000.555555"
+            trusted = "slack-msg-C04-1690000000-555555"
+            proj.apply(slack_event(eventId=trusted, source=channel, sourceUrl=None))
+            sdk.manage_source_trust(channel, tier="T3")
+            proj.apply(slack_event(eventId=trusted, source=channel, sourceUrl=url))
+            assert _count(proj, "Source", url=channel, credibilityTier="T3") == 1
+            assert _rows(
+                proj,
+                "MATCH (s:Source)-[:references]->(:Event {eventId:$eid}) "
+                "RETURN s.url, s.credibilityTier",
+                eid=trusted,
+            ) == [[url, None]]
+
+    @pytest.mark.parametrize("original", ["slack:C01", slack_event()["sourceUrl"]])
+    def test_permalink_preserves_channel_ownership_on_replay(self, tmp_path, original):
+        """First registration adopts the connector Source, even with unchanged fields."""
+        import json
+
+        journal = tmp_path / "events.jsonl"
+        sdk = TortoiseSDK(str(tmp_path / "channel.db"), event_log_path=str(journal))
+        try:
+            proj = sdk._get_proj()
+            first = slack_event(sourceUrl=None) if original == "slack:C01" else slack_event()
+            later = slack_event(sourceUrl="https://example.org/new")
+            sdk._apply_and_journal(proj, first)
+            for _ in range(2):
+                sdk.register_source(original, "slack_message")
+                records = [json.loads(row) for row in journal.read_text().splitlines()]
+                assert [row["type"] for row in records if row["type"] in
+                        ("SourceCreated", "SourceVersioned")] == ["SourceCreated"]
+            sdk._apply_and_journal(proj, later)
+
+            def owners():
+                return _rows(
+                    proj,
+                    "MATCH (s:Source) WHERE s.url IN $urls "
+                    "OPTIONAL MATCH (s)-[:references]->(e:Event) "
+                    "RETURN s.url, s.id, e.eventId ORDER BY s.url",
+                    urls=[original, later["sourceUrl"]],
+                )
+
+            live = owners()
+            assert [(url, eid) for url, _, eid in live] == sorted([
+                (original, None), (later["sourceUrl"], later["eventId"]),
+            ])
+
+            # An unusable container must not interrupt permalink recovery or
+            # prevent restoration of subsequent records.
+            with journal.open("a") as stream:
+                for eid, channel in (("bad-container", "slack:" + chr(0xd800)), ("later", "slack:C02")):
+                    stream.write(json.dumps(slack_event(
+                        eventId=eid, source=channel, sourceUrl=f"https://example.com/{eid}",
+                    )) + "\n")
+            proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+            assert owners() == live
+            for eid in ("bad-container", "later"):
+                assert _edge_count(proj, "Source", "url", f"https://example.com/{eid}",
+                                   "references", "Event", "eventId", eid) == 1
+        finally:
+            sdk.close()
+
+    def test_registration_survives_permalink_during_classification(self, monkeypatch):
+        """A poll during registration must leave the untiered channel's state intact."""
+        with fresh_sdk() as sdk:
+            proj = sdk._get_proj()
+            proj.apply(slack_event(sourceUrl=None))
+            sync = proj._sync_entity_kind_concept_edges
+
+            def resolve(label, *args, **kwargs):
+                if label == "Source" and kwargs.get("supplied") is not None:
+                    monkeypatch.setattr(proj, "_sync_entity_kind_concept_edges", sync)
+                    proj.apply(slack_event())
+                return sync(label, *args, **kwargs)
+
+            monkeypatch.setattr(proj, "_sync_entity_kind_concept_edges", resolve)
+            sdk.register_source("slack:C01", "slack_message", raw_state="deleted")
+            assert _rows(
+                proj,
+                "MATCH (s:Source) OPTIONAL MATCH (s)-[:references]->(e:Event) "
+                "RETURN s.url, s.rawState, e.eventId ORDER BY s.url",
+            ) == [[slack_event()["sourceUrl"], None, slack_event()["eventId"]],
+                  ["slack:C01", "deleted", None]]
+
+    @pytest.mark.parametrize("scheme", ["https", "HTTPS", "HtTp"])
+    def test_legacy_web_duplicate_consolidates_trust(self, scheme):
+        """A legacy web spelling must not strand its tier or hash on a detached node."""
+        url = scheme.lower() + "://dup.example.com/a"
+        with fresh_sdk() as sdk:
+            proj = sdk._get_proj()
+            proj.g.query(
+                "CREATE (e:Event {eventId:'evt', id:'evt'}), "
+                "(:Source {id:'canon', url:$url, sourceKind:'document'}), "
+                "(d:Source {id:'dup', url:$old, sourceKind:'document', "
+                "credibilityTier:'T0', contentHash:'h1'}) CREATE (d)-[:references]->(e)",
+                params={"url": url, "old": scheme + "://dup.example.com/a/"},
+            )
+            proj.apply(gh_issue_event(eventId="evt", sourceUrl=url))
+            assert _rows(
+                proj,
+                "MATCH (s:Source) OPTIONAL MATCH (s)-[:references]->(e:Event) "
+                "RETURN s.id, s.url, s.credibilityTier, s.contentHash, e.eventId",
+            ) == [["canon", url, "T0", "h1", "evt"]]
+
+    @pytest.mark.parametrize(("history", "kind"), [
+        ("cited", "slack_message"),
+        ("citation-first", "document"),
+        ("omitted-channel", "slack_message"),
+        ("delete-before", "document"),
+        ("delete-after", "slack_message"),
+        ("two-readers", "slack_message"),
+    ])
+    def test_channel_classification_survives_deferred_point_links(self, tmp_path, history, kind):
+        """Only citations held when the permalink arrives protect the channel."""
+        from tortoise.ids import deterministic_concept_id
+        from tortoise.log import EventLog
+        from tortoise.skos_type_seeder import build_type_scheme_seed_events
+        from tortoise.source_identity import deterministic_source_id
+
+        with fresh_sdk() as sdk:
+            proj = sdk._get_proj()
+            log = EventLog(str(tmp_path / "events.jsonl"))
+            channel = "slack:C01"
+            expected = deterministic_concept_id("core:sourceTypes", "core:" + kind)
+
+            def apply(record):
+                log.append(record)
+                proj.apply(record)
+
+            def cite(pid, anchor):
+                apply({"type": "PointAdded", "point": {
+                    "id": pid, "kind": "statement", "content": pid,
+                    "extractedFrom": channel, "sourceVersionTransit": [[channel, anchor]],
+                }})
+
+            if history not in ("citation-first", "omitted-channel"):
+                for record in build_type_scheme_seed_events():
+                    if "core:sourceTypes" in (record.get("slug"), record.get("scheme_slug")):
+                        apply(record)
+
+            fallback = slack_event(sourceUrl=None)
+            permalink = slack_event()
+            deletion = {"type": "EntityMutated", "op": "delete", "label": "Point", "id": "a"}
+            if history == "omitted-channel":
+                permalink.pop("source")
+            if history != "citation-first":
+                apply(fallback)
+            cite("a", "a1")
+            if history == "citation-first":
+                apply(fallback)
+            if history == "two-readers":
+                cite("b", "b1")
+            if history in ("delete-before", "two-readers"):
+                apply(deletion)
+            apply(permalink)
+            if history == "delete-after":
+                apply(deletion)
+            if history in ("delete-before", "delete-after"):
+                cite("b", "b1")
+            if history == "two-readers":
+                # A new incarnation must not inherit the original citation.
+                apply({"type": "PointAdded", "point": {"id": "a", "content": "unrelated", "kind": "statement"}})
+
+            def links():
+                citations = _rows(
+                    proj,
+                    "MATCH (p:Point) WHERE p.id IN ['a','b'] "
+                    "OPTIONAL MATCH (p)-[r:extractedFrom]->(s:Source) "
+                    "OPTIONAL MATCH (s)-[:HAS_KIND]->(c:Concept) "
+                    "RETURN p.id, p.content, s.id, s.url, s.sourceKind, s.kindConceptId, c.id, "
+                    "r.sourceVersion ORDER BY p.id",
+                )
+                events = _rows(
+                    proj,
+                    "MATCH (s:Source)-[:references]->(e:Event) RETURN s.url, e.eventId",
+                )
+                return citations, events
+
+            pid = "b" if history in ("delete-before", "delete-after", "two-readers") else "a"
+            citations = [[pid, pid, deterministic_source_id(channel), channel, kind, expected, expected, pid + "1"]]
+            if history == "two-readers":
+                citations.insert(0, ["a", "unrelated", None, None, None, None, None, None])
+            live = links()
+            assert live == (
+                citations,
+                [[permalink["sourceUrl"], permalink["eventId"]]],
+            )
+            proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+            assert links() == live
+
+            # A second citation may arrive before its Point. Its default
+            # must not replace the existing Source's kind edge.
+            proj._link_source("late-point", channel)
+            assert links() == live
+
+    def test_snapshot_reader_retains_both_connector_owners(self, tmp_path):
+        """A graph-only citation has no journal position before its connector."""
+        from tortoise.log import EventLog
+
+        with fresh_sdk() as sdk:
+            proj = sdk._get_proj()
+            log = EventLog(str(tmp_path / "events.jsonl"))
+
+            def record(event):
+                log.append(event)
+                proj.apply(event)
+
+            channel = "slack:C01"
+            other = "https://example.org/other"
+            record(slack_event(eventId="other", sourceUrl=other))
+            # The real URL already owns "other". Its failed re-poll must
+            # not establish the channel before the next Event creates it.
+            record(slack_event(eventId="other", sourceUrl=None))
+            record(slack_event(sourceUrl=None))
+            # Only the snapshot can restore this Point. One Source will
+            # lose its Event, the other must retain its version and hash.
+            proj.apply({"type": "PointAdded", "point": {
+                "id": "reader", "kind": "statement", "content": "reader",
+                "extractedFrom": [channel, other],
+                "sourceVersionTransit": [[channel, "v1"], [other, "v2"]],
+            }})
+            record(slack_event())
+
+            def state():
+                return _rows(
+                    proj,
+                    "MATCH (:Point {id:'reader'})-[r:extractedFrom]->(s:Source) "
+                    "OPTIONAL MATCH (s)-[:references]->(e:Event) "
+                    "RETURN s.url, s.sourceKind, r.sourceVersion, e.eventId, "
+                    "s.id, s.kindConceptId, s.contentHash ORDER BY s.url",
+                )
+
+            live = state()
+            assert [row[:4] for row in live] == [
+                [other, "slack_message", "v2", "other"],
+                [channel, "slack_message", "v1", None],
+            ]
+            assert live[0][-1]
+            proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+            assert state() == live
+
+    def test_permalink_during_batch_preserves_point_provenance(self, monkeypatch):
+        """Resolving an Event's permalink cannot discard a Point's channel."""
+        from tortoise.projection import edges
+
+        with fresh_sdk() as sdk:
+            proj = sdk._get_proj()
+            proj.apply(slack_event(sourceUrl=None))
+            mint = edges._mint_source_identity
+
+            def resolve_permalink(*args, **kwargs):
+                identity = mint(*args, **kwargs)
+                monkeypatch.setattr(edges, "_mint_source_identity", mint)
+                proj.apply(slack_event())
+                return identity
+
+            monkeypatch.setattr(edges, "_mint_source_identity", resolve_permalink)
+            result = sdk.write_knowledge_batch({
+                "points": [{"ref": "p", "content": "Channel evidence", "kind": "statement"}],
+                "connections": [{"from": "p", "relation": "extractedFrom", "to": "slack:C01"}],
+            })
+            assert result["created"]["connections"] == 1
+            assert _rows(
+                proj, "MATCH (:Point)-[:extractedFrom]->(s:Source) RETURN s.url",
+            ) == [["slack:C01"]]
+            assert _rows(
+                proj, "MATCH (s:Source)-[:references]->(:Event) RETURN s.url",
+            ) == [[slack_event()["sourceUrl"]]]
 
     def test_real_url_source_survives_late_fallback(self):
         """conf-60 (reverse direction): a transient permalink failure —

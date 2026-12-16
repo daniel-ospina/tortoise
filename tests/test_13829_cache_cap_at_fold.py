@@ -2101,7 +2101,7 @@ def test_slice1_over_cap_doors_commit_to_record_and_skip_falkordb(
 
         # 8b. Protective case: record_decision with a `:Source` artifact fails
         #     closed BEFORE emitting an orphaned humanApproval Event (because
-        #     `(Event)-[:uses]->(Source)` is not record-addressable).
+        #     `(Event)-[:access]->(Source)` is not record-addressable).
         doc_src = sdk.register_source(
             "https://example.test/rfc-16385",
             "document",
@@ -2361,7 +2361,7 @@ def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
             params={"eid": rd["event_id"]},
         ).result_set == [["humanApproval"]]
         assert rebuilt.g.ro_query(
-            "MATCH (s:Subject {id:$sid})-[:performs]->(e:Event {id:$eid})-[:uses]->(a:Object {id:$aid}) "
+            "MATCH (s:Subject {id:$sid})-[:performs]->(e:Event {id:$eid})-[:access]->(a:Object {id:$aid}) "
             "RETURN count(*)",
             params={"sid": approver, "eid": rd["event_id"], "aid": artifact},
         ).result_set[0][0] == 1
@@ -3866,8 +3866,9 @@ def test_16404_over_cap_rank_roles_and_edge_cases(journal_sdk):
 
 def test_16404_armed_postgres_rank_options_reads_scoped_static_sql_and_closes(
         journal_sdk, monkeypatch):
-    """Armed Postgres path: static org/graph-scoped SQL, read_node hydration,
-    every pooled connection closed, and fail-closed on a transient DB error."""
+    """Armed Postgres path: static org/graph-scoped SQL, batched hydration on
+    ONE scoped connection, every pooled connection closed, and fail-closed on a
+    transient DB error."""
     from tortoise import record_serve, record_writer
 
     sdk, _events_path = journal_sdk
@@ -3934,28 +3935,45 @@ def test_16404_armed_postgres_rank_options_reads_scoped_static_sql_and_closes(
         opened.append(c)
         return c
 
-    def _read_node(conn, *, org_id, graph_id, label, key):
-        if label == "Object" and key in (opt_a, opt_b):
-            return {
+    def _read_nodes_batch(conn, *, org_id, graph_id, label, keys,
+                          cur=None, lifecycle_events=None):
+        if label != "Object":
+            return {}
+        return {
+            key: {
                 "id": key,
                 "name": "Option A" if key == opt_a else "Option B",
                 "status": "live" if key == opt_a else "draft",
                 "objectKind": "WorkItem",
             }
-        return None
+            for key in keys if key in (opt_a, opt_b)
+        }
 
     monkeypatch.setattr(sdk, "_record_tenant", (org_id, graph_id))
     monkeypatch.setattr(record_writer, "record_dsn",
                         lambda: "postgresql://fake")
     monkeypatch.setattr(record_serve, "open_record", _open_pg)
-    monkeypatch.setattr(record_serve, "read_node", _read_node)
+    monkeypatch.setattr(record_serve, "read_nodes_batch", _read_nodes_batch)
+    overlay_calls: list[list[str]] = []
+    _orig_overlay = sdk._record_scenario_overlay
+
+    def _counted_overlay(seed_ids):
+        overlay_calls.append(list(seed_ids))
+        return _orig_overlay(seed_ids)
+
+    monkeypatch.setattr(sdk, "_record_scenario_overlay", _counted_overlay)
 
     ranked = sdk._rank_options(decision_id)
+    assert len(overlay_calls) == 1, (
+        f"_rank_options hydrated the overlay {len(overlay_calls)} times; "
+        "it must reuse the menu overlay when interior == menu")
     assert ranked["decision_id"] == decision_id
     assert ranked["selected"] == [opt_a]
     assert {r["option_id"]: r["role"] for r in ranked["options"]} == {
         opt_a: "selected", opt_b: "rejected"}
-    assert opened and all(c.closed for c in opened), (
+    assert len(opened) == 1, (
+        f"_rank_options opened {len(opened)} record connections, expected 1")
+    assert all(c.closed for c in opened), (
         "a pooled Postgres record connection was left open")
     sqls = "\n".join(sql for sql, _p in executed)
     assert "public.event" in sqls and "public.relation" in sqls

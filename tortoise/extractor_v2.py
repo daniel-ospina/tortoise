@@ -2354,7 +2354,7 @@ except Exception:
 #: read. A missing one degrades the whole sentence rather than raising: this runs
 #: at IMPORT (it builds ``OUTPUT_CONTRACT``), so a ``KeyError`` here would take
 #: out every importer of this module over a prompt sentence.
-_NARROWED_MEANINGS = ("dependsOn", "serves", "access")
+_NARROWED_MEANINGS = ("dependsOn", "serves", "access", "realises", "produces")
 
 
 def _relation_narrowing_sentence() -> str:
@@ -2373,6 +2373,13 @@ def _relation_narrowing_sentence() -> str:
         return ""
     values = "|".join(sorted(getattr(_pack_registry, "RELATION_QUALIFIER_VALUES", ()) or ()))
     required = sorted(getattr(_pack_registry, "RELATION_QUALIFIER_REQUIRED", ()) or ())
+    rules = getattr(_pack_registry, "RELATION_DIRECTION_RULES", None) or {}
+    realises_endpoints = rules.get("realises")
+    produces_endpoints = rules.get("produces")
+    realises_rule = (f" — endpoints: {realises_endpoints}"
+                     if realises_endpoints else "")
+    produces_rule = (f" — endpoints: {produces_endpoints}"
+                     if produces_endpoints else "")
     qualifier_note = ""
     if values and required:
         qualifier_note = (
@@ -2385,8 +2392,10 @@ def _relation_narrowing_sentence() -> str:
         "\nRELATION CHOICE — pick the meaning by its own definition, not by "
         "what sounds closest (#15642):\n"
         f"  dependsOn = {gloss['dependsOn']}\n"
-        f"  serves = {gloss['serves']}\n"
-        f"  access = {gloss['access']}{qualifier_note}"
+        f"  serves = {gloss['serves']}{(' — endpoints: ' + rules['serves']) if rules.get('serves') else ''}\n"
+        f"  access = {gloss['access']}{(' — endpoints: ' + rules['access']) if rules.get('access') else ''}{qualifier_note}"
+        f"  realises = {gloss['realises']}{realises_rule}\n"
+        f"  produces = {gloss['produces']}{produces_rule}\n"
     )
 
 
@@ -4628,6 +4637,19 @@ def _current_entity_priors(sdk, rows: list[dict],
 _LEG_RESERVED = {"point": 10, "event": 3}
 _ENTITY_LEG_RESERVED = 6
 
+# #14691 — the WIDE reservation table for the raised default budget (budget >= 38).
+# Under ``_LEG_RESERVED`` a claim-heavy batch leaves the entity legs as little
+# as ``max_queries - 13`` queries to share (measured: 80 of 170 lookup
+# candidates skipped), so a re-capture could not retrieve the existing Goal /
+# Object rows and re-minted them. The wide table gives the ``object`` leg its
+# OWN reservation (separate from ``point`` and ``event``), and the second-pass
+# surplus rollover in ``search_graph`` spends whatever a leg left unused on the
+# remaining un-run queries in service order.
+# The LEGACY table is untouched: any caller with ``max_queries < 38`` (e.g.,
+# ``<= 15``) still gets the exact `#15700` Rung 2 behaviour the policy tests pin.
+_LEG_RESERVED_WIDE = {"point": 16, "event": 6, "object": 16}
+_ENTITY_LEG_RESERVED_WIDE = 14
+
 
 def _leg_order(queries: dict) -> list[tuple[str, list]]:
     """The retrieval legs in SERVICE order — claim first (#15700 Rung 2).
@@ -4646,7 +4668,7 @@ def _leg_order(queries: dict) -> list[tuple[str, list]]:
 
 
 def search_graph(sdk, embed_list: dict, story: str, *,
-                 max_queries: int = 15, limit: int = 3,
+                 max_queries: int = 40, limit: int = 3,
                  session_id: str | None = None) -> dict:
     """S3: search the REAL graph for existing entities/points/events.
 
@@ -4815,60 +4837,94 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     entity_labels: dict[str, str] = {}
     q_run = 0
     degraded: str | None = None
+    # #14691: the raised default budget (>= 38) switches to the WIDE reservation table
+    # AND a second-pass surplus rollover, so the entity legs get their own
+    # reservation and whatever a leg leaves unused flows to the remaining
+    # un-run queries in service order. ``budget < 38`` (including ``<= 15``) keeps
+    # the `#15700` Rung 2 behaviour byte-for-byte — the policy tests pin
+    # ``ran["point"] == _LEG_RESERVED["point"]`` on ``max_queries <= 15``.
+    wide = budget >= 38
+    reserved_table = _LEG_RESERVED_WIDE if wide else _LEG_RESERVED
+    default_reserved = _ENTITY_LEG_RESERVED_WIDE if wide else _ENTITY_LEG_RESERVED
+
+    def _run_one(entity_type: str, q: str) -> None:
+        nonlocal q_run, first
+        q_run += 1
+        # #14691: the POINT leg reads its own window — "is this claim
+        # already here" is a near-duplicate SEARCH over sentences, and a
+        # 3-row window returned the true prior in 3 of 30 measured
+        # cases (40 rows: 19 of 30).  See ``_POINT_PRIOR_WINDOW``.
+        leg_limit = (_POINT_PRIOR_WINDOW if entity_type == "point"
+                     else limit)
+        leg_point_ids: list[str] = []
+        if entity_type == "point":
+            # Registered BEFORE the query runs, so the group survives a
+            # mid-query failure carrying the rows that DID resolve —
+            # those rows are in the union, so the render must be able to
+            # see them (a group appended only on success would make them
+            # unrenderable while leaving them visible to the classifier).
+            point_groups.append(leg_point_ids)
+        try:
+            for row in _fts_rows(sdk, entity_type, q, limit=leg_limit,
+                                 session_id=session_id):
+                rid = row.get("id")
+                if not rid or rid in results[bucket[entity_type]]:
+                    continue
+                results[bucket[entity_type]][rid] = row
+                if entity_type == "point":
+                    leg_point_ids.append(str(rid))
+                if entity_type in _ENTITY_LABEL:
+                    entity_labels[str(rid)] = _ENTITY_LABEL[entity_type]
+        except Exception:
+            # FIRST-query failure = the backend is unreachable → the
+            # outer handler degrades the whole search. Later single-
+            # query failures are non-fatal (one bad query is not a
+            # dead graph).
+            if first:
+                raise
+            coverage["failed"][entity_type] += 1
+            key = _query_key(entity_type, q)
+            if key:
+                failed_keys.append(key)
+            return
+        coverage["ran"][entity_type] += 1
+        key = _query_key(entity_type, q)
+        if key:
+            ran_keys.append(key)
+        first = False
+
     try:
         first = True
+        leg_quota_map: dict[str, int] = {}
         for entity_type, qs in leg_order:
-            leg_quota = min(len(qs), _LEG_RESERVED.get(
-                entity_type, _ENTITY_LEG_RESERVED))
-            coverage.setdefault("reserved", {})[entity_type] = leg_quota
-            leg_ran = 0
+            leg_quota_map[entity_type] = min(
+                len(qs), reserved_table.get(entity_type, default_reserved))
+            coverage.setdefault("reserved", {})[entity_type] = \
+                leg_quota_map[entity_type]
+        leg_run: dict[str, int] = {}
+        # First pass — each leg up to its reservation, in service order.
+        for entity_type, qs in leg_order:
+            quota = leg_quota_map[entity_type]
+            ran = 0
             for q in qs:
-                if q_run >= budget or leg_ran >= leg_quota:
+                if q_run >= budget or ran >= quota:
                     break
-                q_run += 1
-                leg_ran += 1
-                # #14691: the POINT leg reads its own window — "is this claim
-                # already here" is a near-duplicate SEARCH over sentences, and a
-                # 3-row window returned the true prior in 3 of 30 measured
-                # cases (40 rows: 19 of 30).  See ``_POINT_PRIOR_WINDOW``.
-                leg_limit = (_POINT_PRIOR_WINDOW if entity_type == "point"
-                             else limit)
-                leg_point_ids: list[str] = []
-                if entity_type == "point":
-                    # Registered BEFORE the query runs, so the group survives a
-                    # mid-query failure carrying the rows that DID resolve —
-                    # those rows are in the union, so the render must be able to
-                    # see them (a group appended only on success would make them
-                    # unrenderable while leaving them visible to the classifier).
-                    point_groups.append(leg_point_ids)
-                try:
-                    for row in _fts_rows(sdk, entity_type, q, limit=leg_limit,
-                                         session_id=session_id):
-                        rid = row.get("id")
-                        if not rid or rid in results[bucket[entity_type]]:
-                            continue
-                        results[bucket[entity_type]][rid] = row
-                        if entity_type == "point":
-                            leg_point_ids.append(str(rid))
-                        if entity_type in _ENTITY_LABEL:
-                            entity_labels[str(rid)] = _ENTITY_LABEL[entity_type]
-                except Exception:
-                    # FIRST-query failure = the backend is unreachable → the
-                    # outer handler degrades the whole search. Later single-
-                    # query failures are non-fatal (one bad query is not a
-                    # dead graph).
-                    if first:
-                        raise
-                    coverage["failed"][entity_type] += 1
-                    key = _query_key(entity_type, q)
-                    if key:
-                        failed_keys.append(key)
-                    continue
-                coverage["ran"][entity_type] += 1
-                key = _query_key(entity_type, q)
-                if key:
-                    ran_keys.append(key)
-                first = False
+                ran += 1
+                _run_one(entity_type, q)
+            leg_run[entity_type] = ran
+        # Second pass — surplus rollover (wide budget only): the outer `budget`
+        # is still the cap, but a leg that did not use its reservation leaves
+        # headroom, and the remaining un-run queries keep executing in service
+        # order instead of the loop stopping early.
+        if wide and q_run < budget:
+            for entity_type, qs in leg_order:
+                if q_run >= budget:
+                    break
+                for q in qs[leg_run.get(entity_type, 0):]:
+                    if q_run >= budget:
+                        break
+                    leg_run[entity_type] += 1
+                    _run_one(entity_type, q)
     except Exception as e:  # backend unreachable — degrade, don't raise
         degraded = f"S3 degraded: graph search failed ({type(e).__name__}: {e})"
     _enrich_error = _enrich_point_priors(sdk, list(results["points"].values()))
@@ -5337,9 +5393,16 @@ def _render_search_results(search: dict) -> str:
         return note or "(graph search DEGRADED; the existing-item lookup did not run)"
     parts = []
     if search.get("entities"):
+        # #14691: the entity legs now have their own reservation (and the wide
+        # budget can retrieve up to limit × queries rows), so the
+        # S4 reviewer must SEE retrieved Goal/Object rows — a ``[:40]`` cut
+        # here hid rows the lookup had found and let the gap pass re-emit a Goal
+        # the graph already held (T2 duplicate Goal IDs). Raise the render
+        # ceiling to 120 rows (``[:120]``) so wide priors stay visible while
+        # bounding prompt size.
         parts.append("EXISTING ENTITIES (id | name | kind):\n" + "\n".join(
             f"- {e['id']} | {e.get('name', '')} | {e.get('kind', '')}"
-            for e in search["entities"][:40]))
+            for e in search["entities"][:120]))
     if search.get("points"):
         parts.append("EXISTING POINTS (id | content | kind):\n" + "\n".join(
             f"- {p['id']} | {p.get('content', '')[:120]} | {p.get('kind', '')}"
@@ -6702,6 +6765,11 @@ def _norm_kind(k: str) -> str:
     must resolve to the same key or link-before-create misses and a
     duplicate :Object is created server-side."""
     return str(k or "").strip().rsplit(":", 1)[-1].lower()
+
+
+def _full_kind(k: object) -> str:
+    """Full case-folded namespace:kind identifier preserving namespace separation."""
+    return str(k or "").strip().lower() or "core:other"
 
 
 #: The write path's identity content cap — the three sites ``execute_embed``
@@ -8164,7 +8232,10 @@ def _index_search(search: dict) -> dict:
     return idx
 
 
-def _find_existing_entity(entities: list[dict], name: str, kind: str) -> tuple[dict | None, str]:
+def _find_existing_entity(
+    entities: list[dict], name: str, kind: str,
+    *, allow_goal_value: bool = True,
+) -> tuple[dict | None, str]:
     """(existing, mode) — exact kind match first (namespace-preserved, case-
     folded); bare-form fallback ONLY when unambiguous; 'ambiguous' when
     multiple namespaces collide on the bare form (never guess which one).
@@ -8309,7 +8380,14 @@ def _find_existing_entity(entities: list[dict], name: str, kind: str) -> tuple[d
         return aliased_any[0], "alias"
     if len(aliased_any) > 1:
         return None, "ambiguous"
-    return _find_by_folded_key(entities, name, kind_folded, bare)
+    folded = _find_by_folded_key(entities, name, kind_folded, bare)
+    if folded[0] is not None or folded[1] != "none":
+        # A folded hit OR an ambiguity is the fold's answer — return it. Only a
+        # clean "none" falls through to the value-anchored goal rung.
+        return folded
+    if not allow_goal_value:
+        return None, "none"
+    return _find_by_goal_value(entities, name, kind_folded) or (None, "none")
 
 
 def _find_by_folded_key(entities: list[dict], name: str, kind_folded: str,
@@ -8351,6 +8429,112 @@ def _find_by_folded_key(entities: list[dict], name: str, kind_folded: str,
     if len(same_bare) > 1:
         return None, "ambiguous"
     return None, "none"
+
+
+#: The kinds whose identity IS a target quantity — the only kinds the
+#: value-anchored goal rung (`_find_by_goal_value`) is allowed to answer for.
+#: A ``core:goal`` / ``core:target`` entity is a quantified objective, so its
+#: value sequence is what survives a re-wording; a ``core:organization`` is not
+#: ("Acme 40" and "Beta 40" are different organisations, not one goal).
+_GOAL_VALUE_KINDS = frozenset({"goal", "target", "allocationtarget"})
+
+_GOAL_UNIT_WORD_FAMILIES = {
+    "percent": "percent", "pct": "percent",
+    "dollar": "usd", "dollars": "usd", "usd": "usd",
+    "pound": "gbp", "pounds": "gbp", "gbp": "gbp",
+    "euro": "eur", "euros": "eur", "eur": "eur",
+    "yen": "jpy", "jpy": "jpy",
+    "cad": "cad", "aud": "aud", "chf": "chf",
+    "rupee": "inr", "rupees": "inr", "inr": "inr",
+    "yuan": "cny", "rmb": "cny", "cny": "cny",
+    "peso": "mxn", "pesos": "mxn",
+    "kronor": "sek", "sek": "sek", "krona": "sek",
+    "krone": "nok", "nok": "nok", "kroner": "nok",
+    "dkk": "dkk", "kr": "kr",
+}
+
+
+def _goal_unit_families(text: str) -> frozenset[str]:
+    """Explicit currency/percent unit families mentioned in a quantified goal."""
+    out: set[str] = set()
+    raw_text = str(text or "")
+    for ch in raw_text:
+        if ch in ("%", "\uff05", "\ufe6a"):
+            out.add("percent")
+        elif ch == "$":
+            out.add("usd")
+        elif ch == "\u00a3":
+            out.add("gbp")
+        elif ch == "\u20ac":
+            out.add("eur")
+        elif ch == "\u00a5":
+            out.add("jpy")
+        elif ch == "\u20b9":
+            out.add("inr")
+    if re.search(r"\bper\s+cent\b", raw_text, re.IGNORECASE):
+        out.add("percent")
+    for tok in _guard_token_seq(raw_text):
+        for candidate in (tok, *_sub_tokens(tok)):
+            stripped = candidate.strip("0123456789.,-+").lower()
+            fam = _GOAL_UNIT_WORD_FAMILIES.get(stripped)
+            if fam is not None:
+                out.add(fam)
+    return frozenset(out)
+
+
+def _find_by_goal_value(entities: list[dict], name: str, kind_folded: str):
+    """#14691 T2 — the value-anchored GOAL rung, tried LAST and only for
+    goal-like kinds.
+
+    A restated goal keeps its quantities while re-wording the frame around them
+    ("reach 40 restaurant accounts by December" vs "forty accounts by the end of
+    December"): the ``_norm`` and folded-key rungs cannot see them, and a
+    similarity score is refused (`#2730` §6.7), so this rung is DETERMINISTIC
+    EQUALITY on the value sequence (``_fold_values``), at least one shared
+    content token, matching explicit currency/percent unit families, and
+    ``hard_never_across_difference`` passing (blocking month/date, currency,
+    negation, and proper-noun differences). Exact folded kind wins before bare
+    kind fallback.
+    """
+    bare_kind = _norm_kind(kind_folded)
+    if bare_kind not in _GOAL_VALUE_KINDS:
+        return None
+    values = _fold_values(name)
+    if not values:
+        return None
+    name_content = _content_tokens(name)
+    if not name_content:
+        return None
+    name_units = _goal_unit_families(name)
+
+    def _matches(e: dict) -> bool:
+        cand = str(e.get("name") or "")
+        return (
+            _fold_values(cand) == values
+            and bool(name_content & _content_tokens(cand))
+            and _goal_unit_families(cand) == name_units
+            and hard_never_across_difference(name, cand) is None
+        )
+
+    exact_kind = [
+        e for e in entities
+        if str(e.get("kind", "")).strip().lower() == kind_folded
+    ]
+    exact_hits = [e for e in exact_kind if _matches(e)]
+    if len(exact_hits) == 1:
+        return exact_hits[0], "goal_value"
+    if len(exact_hits) > 1:
+        return None, "ambiguous"
+    same_kind = [
+        e for e in entities
+        if _norm_kind(e.get("kind", "")) == bare_kind
+    ]
+    hits = [e for e in same_kind if _matches(e)]
+    if len(hits) == 1:
+        return hits[0], "goal_value"
+    if len(hits) > 1:
+        return None, "ambiguous"
+    return None
 
 
 def _verdict_facts(facts, node_id, mention_name: str = "") -> dict:
@@ -8675,18 +8859,36 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                 if isinstance(e, dict) and e.get("id")]
     warnings: list[str] = []
     resolved: dict[str, dict] = {}
+    resolved_by_kind: dict[tuple[str, str], dict] = {}
     records: list[dict] = []
     unmatched: list[dict] = []
+    _ref_kinds_per_norm: dict[str, set[str]] = {}
+    for _ref in entity_refs:
+        if isinstance(_ref, dict):
+            _rn = str(_ref.get("name") or "").strip()
+            if _rn:
+                _ref_kinds_per_norm.setdefault(_norm(_rn), set()).add(
+                    _full_kind(_ref.get("kind"))
+                )
+    _homonym_norms: set[str] = {
+        _n for _n, _ks in _ref_kinds_per_norm.items() if len(_ks) > 1
+    }
     #: Names the VERDICT refused (#12296): ``{name: (kind, [veto codes])}``. They
     #: are HELD (``HOLD_VETOED``) — never resolved, and never `new`, because a
     #: contradiction between two spellings says nothing about absence (§4.4 I1).
     vetoed: dict[str, tuple[str, list[str]]] = {}
+    vetoed_by_kind: dict[tuple[str, str], tuple[str, list[str]]] = {}
     for ref in entity_refs:
         name = str(ref.get("name") or "").strip()
         kind = str(ref.get("kind") or "").strip()
         if not name:
             continue
-        ex, mode = _find_existing_entity(existing, name, kind)
+        _name_norm = _norm(name)
+        _kind_key = _full_kind(kind)
+        supersedes_ref = str(ref.get("supersedes") or "").strip()
+        has_supersedes = bool(supersedes_ref and supersedes_ref not in ("null", "None", ""))
+        ex, mode = _find_existing_entity(
+            existing, name, kind, allow_goal_value=not has_supersedes)
         if ex is not None:
             # #12296: phase 1 binds on an exactly-equal folded name+kind OR on an
             # alias the merge recorded (`mode == "alias"`). On the ALIAS path the
@@ -8736,7 +8938,10 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                      normalize_entity_name(name)
                      == normalize_entity_name(str(ex.get("name") or "")))})
             if refusal:
-                vetoed[name] = (kind, refusal)
+                if _name_norm in _homonym_norms:
+                    vetoed_by_kind[(name, _kind_key)] = (kind, refusal)
+                else:
+                    vetoed[name] = (kind, refusal)
                 # The sentence names what actually fired: the veto codes carry the
                 # rule, and a message that hard-codes "RETIRED carrier" asserts a
                 # retirement on a row that is not retired (measured: an
@@ -8745,10 +8950,14 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                     f"entity '{name[:60]}' matches a candidate the verdict "
                     f"refused ({', '.join(refusal)}) — HELD, not bound (#12296)")
                 continue
-            resolved[name] = {"id": str(ex.get("id") or ""),
-                              "name": str(ex.get("name") or name)}
+            _res_entry = {"id": str(ex.get("id") or ""),
+                          "name": str(ex.get("name") or name)}
+            if _name_norm in _homonym_norms:
+                resolved_by_kind[(name, _kind_key)] = _res_entry
+            else:
+                resolved[name] = _res_entry
             records.append({"name": name,
-                            "resolves_to": resolved[name]["id"],
+                            "resolves_to": _res_entry["id"],
                             "mode": mode,
                             # The band the verdict reached. `exact` is the
                             # strongest evidence class, so it is a `merge` by
@@ -8823,6 +9032,51 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                 # the model is the only part of the path that can say "same" about
                 # two spellings that are not equal, and a groundless "same" is the
                 # expensive direction.
+                if _norm(cand) in _homonym_norms:
+                    _cand_us = [u for u in unmatched if _norm(u["name"]) == _norm(cand)]
+                    _verdicts = [
+                        (
+                            _u,
+                            _entity_verdict.judge(
+                                {"name": _u["name"], "kind": _u["kind"]},
+                                {"name": hit.get("name") or "",
+                                 "kind": hit.get("kind") or ""},
+                                _verdict_facts(facts, hit.get("id"), _u["name"]),
+                            ),
+                        )
+                        for _u in _cand_us
+                    ]
+                    _merged_us = [
+                        (_u, _v) for _u, _v in _verdicts
+                        if _v["band"] == _entity_verdict.BAND_MERGE
+                    ]
+                    if len(_merged_us) == 1:
+                        _mu, _mv = _merged_us[0]
+                        _mk = _full_kind(_mu["kind"])
+                        _entry = {"id": str(hit.get("id") or ""),
+                                  "name": str(hit.get("name") or _mu["name"])}
+                        resolved_by_kind[(_mu["name"], _mk)] = _entry
+                        records.append({"name": _mu["name"],
+                                        "resolves_to": _entry["id"],
+                                        "mode": "llm",
+                                        "band": _mv["band"]})
+                    elif len(_merged_us) > 1:
+                        for _u, _ in _verdicts:
+                            _u["mode"] = "ambiguous"
+                        warnings.append(
+                            f"resolution {cand!r} → {target!r} matches multiple "
+                            f"homonym kinds ({', '.join(_u['kind'] or 'core:other' for _u, _ in _merged_us)}) "
+                            "— HELD as ambiguous, never asserted new (#12296)")
+                    else:
+                        for _u, _v in _verdicts:
+                            _uk = _full_kind(_u["kind"])
+                            vetoed_by_kind[(_u["name"], _uk)] = (_u["kind"], _v["vetoes"])
+                        _v_codes = _verdicts[0][1]["vetoes"] if _verdicts else []
+                        warnings.append(
+                            f"resolution {cand!r} → {target!r} VETOED "
+                            f"({', '.join(_v_codes)}): HELD for review, "
+                            "never asserted new (#12296)")
+                    continue
                 verdict = _entity_verdict.judge(
                     {"name": cand, "kind": _kinds.get(cand, "")},
                     {"name": hit.get("name") or "",
@@ -8849,17 +9103,31 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                 "decide are HELD for a later run (§4.4 I1: held, not "
                 "asserted new)")
     # ── the disposition of every UNMATCHED candidate (#11653) ─────────────
+    _resolved_kind_norms = {
+        (_norm(k), _full_kind(kd)) for (k, kd) in resolved_by_kind
+    }
+    _vetoed_kind_norms = {
+        (_norm(k), _full_kind(kd)): v for (k, kd), v in vetoed_by_kind.items()
+    }
     held: list[dict] = []
     new: list[str] = []
+    _new_kinds: dict[str, list[str]] = {}
     for u in unmatched:
         name = u["name"]
-        if name in resolved:
+        _nn = _norm(name)
+        _uk = _full_kind(u["kind"])
+        if (_nn, _uk) in _resolved_kind_norms or (
+            _nn not in _homonym_norms and name in resolved
+        ):
             # ⛔ PHASE 2 MAY HAVE RESOLVED AN *UNMATCHED* NAME — that is its whole
             # job. Such a name belongs to neither population; labelling it `held`
             # would publish a hold that did not happen (measured: `Joe -> Joseph`
             # reported "identity UNRESOLVED" while the run created Joseph).
             continue
-        if name in vetoed:
+        _uv = _vetoed_kind_norms.get((_nn, _uk)) or (
+            vetoed.get(name) if _nn not in _homonym_norms else None
+        )
+        if _uv is not None:
             # ⛔ #12296: a VETO is a refusal to merge, so the candidate belongs to
             # neither `resolved` nor `new` — it is HELD. Checked BEFORE the
             # disambiguation reasons: an undecided verdict and a refused one are
@@ -8882,9 +9150,10 @@ def resolve_entities(entity_refs: list[dict], search: dict,
             # Phase 1 found no candidate of this name and no resolver that
             # answered said otherwise: the one measured absence.
             new.append(name)
+            _new_kinds.setdefault(name, []).append(u["kind"])
             continue
         held.append({"name": name, "kind": u["kind"], "reason": reason,
-                     "vetoes": vetoed.get(name, (None, []))[1]})
+                     "vetoes": _uv[1] if _uv is not None else []})
         warnings.append(
             f"entity '{name[:60]}' — identity UNRESOLVED ({reason}): HELD, not "
             "created (§4.4 I1, #11653)")
@@ -8895,14 +9164,24 @@ def resolve_entities(entity_refs: list[dict], search: dict,
             continue
         held.append({"name": name, "kind": kind, "reason": HOLD_VETOED,
                      "vetoes": codes})
+    for (name, _uk), (kind, codes) in vetoed_by_kind.items():
+        if (_norm(name), _uk) in _resolved_kind_norms or any(
+            _norm(h["name"]) == _norm(name) and _full_kind(h["kind"]) == _uk
+            for h in held
+        ):
+            continue
+        held.append({"name": name, "kind": kind, "reason": HOLD_VETOED,
+                     "vetoes": codes})
     # F4/F2: identity is `_norm` (F3). A raw-name subtraction licensed an alias of a
     # held identity; dropped from `new` alone it is in neither population → HOLD.
     _alias = {_norm(h["name"]): h["reason"] for h in held}
-    held += [{"name": n, "kind": _kinds.get(n, ""), "reason": _alias[_norm(n)],
-              "vetoes": vetoed.get(n, (None, []))[1]}
-             for n in new if _norm(n) in _alias]
-    return {"map": resolved, "records": records, "held": held,
-            "new": [n for n in new if _norm(n) not in _alias],
+    for n in new:
+        if _norm(n) in _alias:
+            _n_kind = (_new_kinds.get(n) or [""]).pop(0) if _new_kinds.get(n) else _kinds.get(n, "")
+            held.append({"name": n, "kind": _n_kind, "reason": _alias[_norm(n)],
+                         "vetoes": vetoed.get(n, (None, []))[1]})
+    return {"map": resolved, "kind_map": resolved_by_kind, "records": records,
+            "held": held, "new": [n for n in new if _norm(n) not in _alias],
             "warnings": warnings}
 
 
@@ -9090,7 +9369,13 @@ def _prune_alias_candidates(batch_norm: dict,
     batch_norm["reuse_aliases"] = reuse
 
 
-def _apply_entity_resolution(embed_list: dict, resolution_map: dict) -> dict:
+def _apply_entity_resolution(
+    embed_list: dict,
+    resolution_map: dict,
+    *,
+    kind_map: dict[tuple[str, str], dict] | None = None,
+    held_keys: set[tuple[str, str]] | frozenset[tuple[str, str]] | None = None,
+) -> dict:
     """D3: rewrite the embed list's entity names + about_entities/slot refs
     to the canonical existing name (deep copy — the caller keeps the raw
     S2/S4 list for provenance). Operator endpoints reference CONTENT, not
@@ -9107,24 +9392,167 @@ def _apply_entity_resolution(embed_list: dict, resolution_map: dict) -> dict:
     import copy
     out = copy.deepcopy(embed_list or {})
     name_map = {k: v.get("name", k) for k, v in (resolution_map or {}).items()}
-    if not name_map:
+    _stripped_name_map = {
+        k.strip(): v for k, v in name_map.items()
+        if isinstance(k, str) and k.strip()
+    }
+    kind_name_map = {
+        (k.strip(), _full_kind(kd)): v.get("name", k)
+        for (k, kd), v in (kind_map or {}).items()
+        if isinstance(k, str) and k.strip()
+    }
+    _kind_norm_map = {
+        (_norm(k), _full_kind(kd)): v.get("name", k)
+        for (k, kd), v in (kind_map or {}).items()
+        if isinstance(k, str) and _norm(k)
+    }
+    _held_key_norms = {
+        (_norm(k), _full_kind(kd))
+        for (k, kd) in (held_keys or ())
+        if isinstance(k, str) and _norm(k)
+    }
+
+    def _is_held_entity(ent: dict) -> bool:
+        return bool(_held_key_norms) and (
+            _norm(str(ent.get("name") or "")),
+            _full_kind(ent.get("kind")),
+        ) in _held_key_norms
+
+    _bare_candidates: dict[tuple[str, str], list[str]] = {}
+    for (k, kd), v in (kind_map or {}).items():
+        if isinstance(k, str) and _norm(k):
+            _bare_candidates.setdefault((_norm(k), _norm_kind(kd)), []).append(
+                v.get("name", k)
+            )
+    _kind_bare_fallback = {
+        bk: vals[0]
+        for bk, vals in _bare_candidates.items()
+        if len(vals) == 1
+    }
+    if not name_map and not kind_name_map:
         return out
+    _kind_targets_by_norm: dict[str, list[str]] = {}
+    for (_old_k, _), _new_v in kind_name_map.items():
+        _bucket = _kind_targets_by_norm.setdefault(_norm(_old_k), [])
+        if _new_v not in _bucket:
+            _bucket.append(_new_v)
+
+    def _lookup_kind_rename(raw_s: str, raw_kind: object) -> str | None:
+        _rs = raw_s.strip()
+        _rk_str = str(raw_kind or "").strip()
+        _fk = _full_kind(_rk_str)
+        hit = kind_name_map.get((_rs, _fk)) or _kind_norm_map.get((_norm(_rs), _fk))
+        if hit is not None:
+            return hit
+        if ":" not in _rk_str:
+            return _kind_bare_fallback.get((_norm(_rs), _norm_kind(_fk)))
+        return None
+
+    def _lookup_name_rename(raw_s: str) -> str | None:
+        if raw_s in name_map:
+            return name_map[raw_s]
+        return _stripped_name_map.get(raw_s.strip())
+
     for e in out.get("entities") or []:
-        if isinstance(e, dict) and e.get("name") in name_map:
-            e["name"] = name_map[e["name"]]
+        if not isinstance(e, dict):
+            continue
+        _en = e.get("name")
+        if not isinstance(_en, str):
+            continue
+        _nm = _lookup_name_rename(_en)
+        if _nm is not None:
+            e["name"] = _nm
+        elif kind_name_map:
+            _km = _lookup_kind_rename(_en, e.get("kind"))
+            if _km is not None:
+                e["name"] = _km
+    _surviving_stripped = {
+        str(e.get("name") or "").strip()
+        for e in out.get("entities") or []
+        if isinstance(e, dict)
+        and str(e.get("name") or "").strip()
+        and not _is_held_entity(e)
+    }
+    _surviving_by_norm = {
+        _norm(s): s for s in _surviving_stripped
+    }
     for section in ("points", "events"):
         for item in out.get(section) or []:
             if not isinstance(item, dict):
                 continue
-            about = item.get("about_entities") or []
-            item["about_entities"] = [name_map.get(a, a) for a in about
-                                       if isinstance(a, str)]
+            _item_slot_names: list[str] = []
             slots = item.get("slots")
             if isinstance(slots, dict):
                 for role in ("subject", "object"):
                     for s in slots.get(role) or []:
-                        if isinstance(s, dict) and s.get("name") in name_map:
-                            s["name"] = name_map[s["name"]]
+                        if not isinstance(s, dict):
+                            continue
+                        _sn = s.get("name")
+                        if not isinstance(_sn, str):
+                            continue
+                        _nm = _lookup_name_rename(_sn)
+                        if _nm is not None:
+                            s["name"] = _nm
+                        elif kind_name_map:
+                            _km = _lookup_kind_rename(_sn, s.get("kind"))
+                            if _km is not None:
+                                s["name"] = _km
+                            _sn_s = str(s["name"]).strip()
+                            if _sn_s and _sn_s not in _item_slot_names:
+                                _item_slot_names.append(_sn_s)
+            about = item.get("about_entities") or []
+            if not kind_name_map:
+                item["about_entities"] = [
+                    (_lookup_name_rename(a) if _lookup_name_rename(a) is not None else a)
+                    for a in about if isinstance(a, str)
+                ]
+            else:
+                _new_about: list[str] = []
+                _seen_about: set[str] = set()
+
+                def _emit_about(
+                    val: str,
+                    _seen: set[str] = _seen_about,
+                    _out: list[str] = _new_about,
+                ) -> None:
+                    if val not in _seen:
+                        _seen.add(val)
+                        _out.append(val)
+
+                for a in about:
+                    if not isinstance(a, str):
+                        continue
+                    _nm = _lookup_name_rename(a)
+                    if _nm is not None:
+                        _emit_about(_nm)
+                        continue
+                    _a_s = a.strip()
+                    _a_n = _norm(_a_s)
+                    if _a_n in _kind_targets_by_norm:
+                        _targets = set(_kind_targets_by_norm[_a_n])
+                        _surv_same = _surviving_by_norm.get(_a_n)
+                        _slot_hits = [
+                            sn for sn in _item_slot_names
+                            if (sn in _targets or _norm(sn) == _a_n)
+                            and sn in _surviving_stripped
+                        ]
+                        if a == _a_s and _a_s in _surviving_stripped:
+                            _emit_about(_a_s)
+                            for _sh in _slot_hits:
+                                if _sh in _targets:
+                                    _emit_about(_sh)
+                        elif _slot_hits:
+                            for _sh in _slot_hits:
+                                _emit_about(_sh)
+                        elif _surv_same is not None:
+                            _emit_about(_surv_same)
+                        else:
+                            for _t in _kind_targets_by_norm[_a_n]:
+                                if _t in _surviving_stripped:
+                                    _emit_about(_t)
+                        continue
+                    _emit_about(a)
+                item["about_entities"] = _new_about
     # #10999: the entity↔entity channel names its endpoints, so a renamed
     # entity must be renamed here too (see the docstring). The lookup answers
     # the SAME question `_resolve_relation_endpoint` asks — exact first, then a
@@ -9146,8 +9574,11 @@ def _apply_entity_resolution(embed_list: dict, resolution_map: dict) -> dict:
     # WRONG node and reporting it as `relations_dropped == 0` with no warning.
     # An exact key in `name_map` is stronger evidence than a fold against a
     # DIFFERENT entity.
-    emitted = {str(e.get("name")).strip() for e in out.get("entities") or []
-               if isinstance(e, dict) and e.get("name")}
+    emitted = {
+        str(e.get("name")).strip()
+        for e in out.get("entities") or []
+        if isinstance(e, dict) and e.get("name") and not _is_held_entity(e)
+    }
     # Keyed by BOTH folds — `_endpoint_fold_keys`, the same enumeration S5's
     # resolver probes, through the same `_endpoint_fold_index`/
     # `_endpoint_fold_hits` pair — so the rename stage and the resolver cannot
@@ -9162,9 +9593,14 @@ def _apply_entity_resolution(embed_list: dict, resolution_map: dict) -> dict:
     def _canonical_endpoint(ref: str) -> str:
         if ref in emitted:
             return ref
-        renamed_exact = name_map.get(ref)
+        renamed_exact = _lookup_name_rename(ref)
         if renamed_exact is not None and renamed_exact in emitted:
             return renamed_exact
+        _ref_n = _norm(ref)
+        if _ref_n in _kind_targets_by_norm:
+            _kt = {t for t in _kind_targets_by_norm[_ref_n] if t in emitted}
+            if len(_kt) == 1:
+                return _kt.pop()
         hits = _endpoint_fold_hits(ref, folded_emitted)
         if len(hits) == 1:
             return hits[0]
@@ -9174,7 +9610,12 @@ def _apply_entity_resolution(embed_list: dict, resolution_map: dict) -> dict:
         renamed = ({name_map[ref]} if ref in name_map else set()) | {
             new_name for old_name, new_name in name_map.items()
             if isinstance(old_name, str) and isinstance(new_name, str)
-            and ref_keys & set(_endpoint_fold_keys(old_name))}
+            and ref_keys & set(_endpoint_fold_keys(old_name))
+        } | {
+            new_name for old_name, new_name in kind_name_map.items()
+            if isinstance(old_name[0], str) and isinstance(new_name, str)
+            and ref_keys & set(_endpoint_fold_keys(old_name[0]))
+        }
         # A resolved name this emission never produced is not an endpoint —
         # keeping the original spelling lets S5 drop it, rather than minting a
         # name the emission does not carry.
@@ -13616,6 +14057,23 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                 f"({src!r}, {dst!r}, {predicate!r}) — dropped")
             dropped += 1
             continue
+        # #15674 (owner decision 2026-12-10): `uses` is an alias/synonym of
+        # `access(read)` at BOTH doors. Normalised BEFORE the declared-
+        # vocabulary gate below: `uses` is not a declared relation verb, so an
+        # alias block placed after that gate was unreachable and dropped every
+        # `uses` as invented (#15674 review P1). `semantics: uses` folds too.
+        _raw_semantics = item.get("semantics")
+        _sem_uses = (isinstance(_raw_semantics, str)
+                     and _raw_semantics.strip().casefold() == "uses")
+        _stated_predicate = predicate
+        _uses_alias = predicate.casefold() == "uses" or _sem_uses
+        if _uses_alias:
+            predicate = "access"
+            # A WRONG-TYPED semantics value is preserved for the warning arm
+            # below (`semantics is <type>, not a string — ignored`) instead of
+            # being silently rewritten to "access" (#15674 review P3).
+            if _raw_semantics is None or isinstance(_raw_semantics, str):
+                _raw_semantics = "access"
         r_src = _resolve_relation_endpoint(src, exact, folded)
         _src_store = None
         if r_src is None:
@@ -13731,6 +14189,11 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # from the RECORD and the relation is kept — the same accounting rule the
         # `semantics` arm below uses (that verb is still the story's assertion).
         qualifier = item.get("qualifier")
+        if _uses_alias and (
+            qualifier is None
+            or (isinstance(qualifier, str) and not qualifier.strip())
+        ):
+            qualifier = "read"
         # ⛔ THE SUBJECT IS THE MEANING, not the verb (#15737 review P2). This
         # arm asked about `predicate` while `plan_relation_edges` asks about the
         # record's declared MEANING — two legs of ONE rule answering different
@@ -13739,7 +14202,7 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # qualifier STRIPPED here and was then REFUSED one line later for
         # lacking the qualifier it had emitted: the relation vanished between
         # the two arms, and neither warning named the real cause.
-        _declared_meaning = item.get("semantics")
+        _declared_meaning = _raw_semantics
         if isinstance(_declared_meaning, str):
             _declared_meaning = _declared_meaning.strip()
         _qual_subject = qualifier_subject(_declared_meaning, predicate)
@@ -13758,6 +14221,10 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                      if _src_store is not None else kind_by_name.get(r_src, ""))
         _dst_kind = (str(_dst_store.get("kind") or "").strip()
                      if _dst_store is not None else kind_by_name.get(r_dst, ""))
+        # #15674: remember the STORY's endpoint order before orientation — the
+        # inverse-spelling guard at the write leg needs the stated order, not
+        # the re-oriented names this door emits.
+        _pre_orient_src, _pre_orient_dst = r_src, r_dst
         if _src_kind and _dst_kind:
             _orient_done = False
             _abstain_ownership = (
@@ -13767,7 +14234,8 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             if (not _abstain_ownership and _declared_pairs is not None
                     and _declared_orientation is not None):
                 _orient = _declared_orientation(
-                    predicate, _src_kind, _dst_kind, _declared_pairs)
+                    predicate, _src_kind, _dst_kind, _declared_pairs,
+                    semantics=_declared_meaning)
                 if _orient is not None:
                     r_src, r_dst = r_dst, r_src
                     _src_kind, _dst_kind = _dst_kind, _src_kind
@@ -13812,6 +14280,11 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         key = (r_src, r_dst, predicate.casefold(), _qual_value or "")
         if key in seen:
             _prev_rel = kept[seen[key]]
+            if _uses_alias and "stated_predicate" not in _prev_rel:
+                # Keep the story's own verb on the surviving record whichever
+                # order `uses` / explicit `access(read)` were listed in
+                # (#15674 review P3).
+                _prev_rel["stated_predicate"] = _stated_predicate
             if ("semantics" not in _prev_rel
                     and isinstance(_declared_meaning, str)
                     and _declared_meaning):
@@ -13835,9 +14308,17 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                     "endpoint is ambiguous until the write leg carries kind"
                 )
         rel = {"src": r_src, "dst": r_dst, "predicate": predicate}
+        if (r_src, r_dst) != (_pre_orient_src, _pre_orient_dst):
+            rel["stated_src"] = _pre_orient_src
+            rel["stated_dst"] = _pre_orient_dst
+        if _uses_alias:
+            # Carry the story's own verb to the planner, so the receipt's
+            # `stated_predicate` is `uses` rather than the normalised `access`
+            # (#15674 review P3).
+            rel["stated_predicate"] = _stated_predicate
         if _qual_value is not None:
             rel["qualifier"] = _qual_value
-        semantics = item.get("semantics")
+        semantics = _raw_semantics
         if semantics is not None and not isinstance(semantics, str):
             # The optional field's wrong TYPE failed silently, while its
             # out-of-vocabulary STRING case is named — same accounting rule.
@@ -13984,6 +14465,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                   merge_flagged: frozenset[str] | set[str] = frozenset(),
                   hold_store: object | None = None,
                   held_entities: Mapping[str, str] | object | None = None,
+                  held_entity_keys: Mapping[tuple[str, str], str] | None = None,
                   store_entities: Mapping | None = None) -> dict:
     """S5: deterministic embed EXECUTION (not a flash prompt).
 
@@ -14075,6 +14557,23 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             n: (r if not r or r in HOLD_REASONS
                 else HOLD_DISAMBIGUATION_UNDECIDED)
             for n, r in _entity_holds.items()}
+    _kind_holds: dict[tuple[str, str], str] = {
+        (_norm(_k[0]), _full_kind(_k[1])): str(_v or HOLD_DISAMBIGUATION_UNDECIDED)
+        for _k, _v in (held_entity_keys or {}).items()
+        if isinstance(_k, tuple) and len(_k) == 2 and _norm(_k[0])
+    }
+    _unknown_kh_reasons = sorted({r for r in _kind_holds.values()
+                                   if r and r not in HOLD_REASONS})
+    if _unknown_kh_reasons:
+        warnings.append(
+            "held_entity_keys carried "
+            + ", ".join(repr(r) for r in _unknown_kh_reasons)
+            + f" outside HOLD_REASONS {list(HOLD_REASONS)} — recorded as "
+            f"{HOLD_DISAMBIGUATION_UNDECIDED!r} (still HELD, never created)")
+        _kind_holds = {
+            nk: (r if not r or r in HOLD_REASONS
+                 else HOLD_DISAMBIGUATION_UNDECIDED)
+            for nk, r in _kind_holds.items()}
     # #10997: the run-level identity state the mint gate reads, and the two
     # populations it reports. `held` is what this run did NOT mint and did NOT
     # drop (I2). `held_drained` is this run's DRAIN of what a previous run held —
@@ -14096,14 +14595,29 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     entity_supersede_refs: list[dict] = []   # for the supersession recording
     supersessions: list[dict] = []           # conversation-driven supersession records
     seen_entities: set[tuple[str, str]] = set()
+    seen_held_keys: set[tuple[str, str]] = set()
+    goal_value_renames: dict[str, dict] = {}
+    homonym_goal_renames: dict[tuple[str, str], dict] = {}
+    homonym_held_keys: set[tuple[str, str]] = set()
+    emitted_payload_keys: set[tuple[str, str]] = set()
+    kinds_per_norm: dict[str, set[str]] = {}
+    for _e in embed_list.get("entities", []) or []:
+        if isinstance(_e, dict):
+            _n = str(_e.get("name", "")).strip()
+            if _n:
+                kinds_per_norm.setdefault(_norm(_n), set()).add(
+                    _full_kind(_e.get("kind"))
+                )
     for e in embed_list.get("entities", []) or []:
         if not isinstance(e, dict):
             warnings.append(f"non-dict entity entry {e!r} skipped")
             continue
-        name = str(e.get("name", "")).strip()
+        raw_name = e.get("name", "")
+        name = str(raw_name).strip()
         if not name:
             continue
-        kind = str(e.get("kind", "")).strip() or "core:other"
+        raw_kind = str(e.get("kind", "")).strip() or "core:other"
+        kind = raw_kind
         # FIX M candidate/write-gate alignment: the entity gate uses the
         # EXTENDED object vocabulary (master + pack object/document kinds —
         # the classifier's synthesized object kinds, e.g. dev:apiSpec,
@@ -14123,11 +14637,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             warnings.append(f"minted entity kind {kind!r} ('{name[:60]}') "
                             f"→ repaired to {_ENTITY_FALLBACK['kind']}")
             kind = _ENTITY_FALLBACK["kind"]
-        key = (name, kind)
-        if key in seen_entities:
-            continue
-        seen_entities.add(key)
         if _norm(name) in _entity_holds:  # F3: identity is `_norm`
+            key = (name, kind)
+            if key in seen_entities:
+                continue
+            seen_entities.add(key)
             # ⛔ #11653 — S3 could not identify this entity, so nothing here may
             # assert it is `new` (§4.4 I1). It is held (reported, with the
             # reason S3 gave) and NOT appended to the payload: `payload
@@ -14146,8 +14660,102 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "key": f"{_HELD_ENTITY_KIND}\0{name}",
             })
             continue
+        _matched_hold_kind = next(
+            (
+                _fk for _fk in (_full_kind(raw_kind), _full_kind(kind))
+                if (_norm(name), _fk) in _kind_holds
+            ),
+            None,
+        )
+        if _matched_hold_kind is not None:
+            _kh_key = (_norm(name), _matched_hold_kind)
+            _kh_reason = _kind_holds[_kh_key]
+            homonym_held_keys.add((_norm(name), _full_kind(raw_kind)))
+            homonym_held_keys.add(_kh_key)
+            if (name, _matched_hold_kind) in seen_held_keys:
+                continue
+            seen_held_keys.add((name, _matched_hold_kind))
+            held.append({
+                "kind": _HELD_ENTITY_KIND,
+                "content": name,
+                "ref": name,
+                "where": f"entity '{name}'",
+                "session_ref": session_id,
+                "reason": _kh_reason,
+                "persisted": False,
+                "key": f"{_HELD_ENTITY_KIND}\0{name}",
+            })
+            continue
+        key = (name, kind)
+        if key in seen_entities:
+            if name in goal_value_renames and isinstance(raw_name, str) and raw_name != name:
+                goal_value_renames[raw_name] = goal_value_renames[name]
+            continue
+        seen_entities.add(key)
+        supersedes_ref = str(e.get("supersedes") or "").strip()
+        supersedes_collected = bool(supersedes_ref and supersedes_ref
+                                    not in ("null", "None", ""))
         existing, match_mode = _find_existing_entity(
-            idx["entities"], name, kind)
+            idx["entities"], name, kind,
+            allow_goal_value=not supersedes_collected)
+        emit_name = name
+        if existing and match_mode == "goal_value":
+            canonical_name = str(existing.get("name") or "").strip()
+            if canonical_name:
+                emit_name = canonical_name
+        # If S3 held the resolved canonical name, hold this restated entry too
+        # before emitting payload entities, link records, or renames.
+        _canon_hold_kind = (
+            _full_kind(raw_kind)
+            if (_norm(emit_name), _full_kind(raw_kind)) in _kind_holds
+            else (
+                _full_kind(kind)
+                if (_norm(emit_name), _full_kind(kind)) in _kind_holds
+                else None
+            )
+        )
+        _canon_hold_reason = (
+            _entity_holds.get(_norm(emit_name))
+            or (
+                _kind_holds.get((_norm(emit_name), _canon_hold_kind))
+                if _canon_hold_kind is not None else None
+            )
+        )
+        if _canon_hold_reason is not None:
+            if (
+                _norm(emit_name) in _entity_holds
+                and len(kinds_per_norm.get(_norm(name), set())) <= 1
+            ):
+                if _norm(name) not in _entity_holds:
+                    _entity_holds[_norm(name)] = _canon_hold_reason
+            else:
+                homonym_held_keys.add((_norm(name), _full_kind(raw_kind)))
+                if _canon_hold_kind is not None:
+                    homonym_held_keys.add((_norm(name), _canon_hold_kind))
+                else:
+                    homonym_held_keys.add((_norm(name), _full_kind(kind)))
+            held.append({
+                "kind": _HELD_ENTITY_KIND,
+                "content": name,
+                "ref": name,
+                "where": f"entity '{name}'",
+                "session_ref": session_id,
+                "reason": _canon_hold_reason,
+                "persisted": False,
+                "key": f"{_HELD_ENTITY_KIND}\0{name}",
+            })
+            continue
+        if existing and match_mode == "goal_value" and emit_name != name:
+            _rename_entry = {
+                "id": str(existing.get("id") or ""),
+                "name": emit_name,
+            }
+            if len(kinds_per_norm.get(_norm(name), set())) <= 1:
+                goal_value_renames[name] = _rename_entry
+                if isinstance(raw_name, str) and raw_name != name:
+                    goal_value_renames[raw_name] = _rename_entry
+            else:
+                homonym_goal_renames[(name, _full_kind(kind))] = _rename_entry
         if existing:
             link_before_create.append({
                 "searched_for": f"entity '{name}'", "found": True,
@@ -14164,9 +14772,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 query_ran=_candidate_covered(
                     search, "object", _candidate_query_text("object", name))))
         lifecycle = str(e.get("lifecycle", "") or "").strip()
-        supersedes_ref = str(e.get("supersedes") or "").strip()
-        supersedes_collected = bool(supersedes_ref and supersedes_ref
-                                    not in ("null", "None", ""))
         # #2164 (final-review P2): the warning must not lie. The Layer-1
         # payload (entities merge by (name, kind) — there is no Object
         # lifecycle state to write) cannot express 'changed'-ness, and a
@@ -14201,10 +14806,36 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                             "payload — set supersedes=<existing id/name> for "
                             "the supersession to ride payload['supersessions']")
         if supersedes_collected and lifecycle != "superseded":
-            entity_supersede_refs.append({"name": name, "kind": kind,
+            entity_supersede_refs.append({"name": emit_name, "kind": kind,
                                           "supersedes": supersedes_ref})
-        payload_entities.append({
-            "name": name, "kind": kind, "passes_frequency_gate": True})
+        if (emit_name, kind) not in emitted_payload_keys:
+            emitted_payload_keys.add((emit_name, kind))
+            payload_entities.append({
+                "name": emit_name, "kind": kind, "passes_frequency_gate": True})
+
+    if homonym_held_keys:
+        homonym_held_keys -= {
+            (_norm(e["name"]), _full_kind(e["kind"]))
+            for e in payload_entities
+        }
+    if goal_value_renames or homonym_goal_renames:
+        _res_input = embed_list
+        if homonym_held_keys:
+            _res_input = {
+                **(embed_list or {}),
+                "entities": [
+                    _ent for _ent in (embed_list or {}).get("entities") or []
+                    if not (
+                        isinstance(_ent, dict)
+                        and (_norm(str(_ent.get("name") or "")), _full_kind(_ent.get("kind")))
+                        in homonym_held_keys
+                    )
+                ],
+            }
+        embed_list = _apply_entity_resolution(
+            _res_input, goal_value_renames,
+            kind_map=(homonym_goal_renames or None),
+        )
 
     # conversation-driven supersession: deterministic recording (the shared
     # resolver validates against S3 by id/kind-filtered name — never guesses)
@@ -14286,6 +14917,90 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 f"S3 HOLD (#11653): {held_refs_stripped} claim/event carrier(s) "
                 "had a held entity removed from about_entities/slots and "
                 f"{held_operators_dropped} operator(s) naming one were dropped "
+                "— the hold removes ONE node, never the session")
+    if homonym_held_keys:
+        import copy as _hcopy
+        _surviving_by_norm = {_norm(e["name"]): e["name"] for e in payload_entities}
+        _hom_held_norms = {n for n, _ in homonym_held_keys}
+        _surviving_bare_keys = {
+            (_norm(e["name"]), _norm_kind(e["kind"]))
+            for e in payload_entities
+        }
+        _bare_hom_held = {
+            (_hn, _norm_kind(_hk))
+            for _hn, _hk in homonym_held_keys
+            if (_hn, _norm_kind(_hk)) not in _surviving_bare_keys
+        }
+        _h_stripped = 0
+
+        def _clean_hom_items(items: list | None) -> list:
+            nonlocal _h_stripped
+            out_items: list = []
+            for item in (items or []):
+                if not isinstance(item, dict):
+                    out_items.append(item)
+                    continue
+                new_item = _hcopy.deepcopy(item)
+                changed = False
+                if isinstance(new_item.get("slots"), dict):
+                    new_slots: dict = {}
+                    for _role, _slist in new_item["slots"].items():
+                        _kept_s = []
+                        for _sl in (_slist or []):
+                            if isinstance(_sl, dict):
+                                _sl_n = _norm(str(_sl.get("name") or ""))
+                                _sl_rk = str(_sl.get("kind") or "").strip()
+                                _sl_fk = _full_kind(_sl_rk)
+                                if (
+                                    (":" in _sl_rk and (_sl_n, _sl_fk) in homonym_held_keys)
+                                    or (":" not in _sl_rk and (_sl_n, _norm_kind(_sl_fk)) in _bare_hom_held)
+                                ):
+                                    changed = True
+                                    continue
+                            _kept_s.append(_sl)
+                        if _kept_s:
+                            new_slots[_role] = _kept_s
+                    new_item["slots"] = new_slots or None
+                if isinstance(new_item.get("about_entities"), list):
+                    _kept_ab: list = []
+                    _seen_surv_ab: set[str] = set()
+                    for _a in new_item["about_entities"]:
+                        if isinstance(_a, str) and _norm(_a) in _hom_held_norms:
+                            _surv = _surviving_by_norm.get(_norm(_a))
+                            if _surv is not None:
+                                _sk = _norm(_surv)
+                                if _a != _surv or _sk in _seen_surv_ab:
+                                    changed = True
+                                if _sk not in _seen_surv_ab:
+                                    _seen_surv_ab.add(_sk)
+                                    _kept_ab.append(_surv)
+                            else:
+                                changed = True
+                        else:
+                            _kept_ab.append(_a)
+                    new_item["about_entities"] = _kept_ab
+                if changed:
+                    _h_stripped += 1
+                out_items.append(new_item)
+            return out_items
+
+        _hk_events = _clean_hom_items(embed_list.get("events"))
+        _hk_points = _clean_hom_items(embed_list.get("points"))
+        _drop_op_norms = {n for n in _hom_held_norms if n not in _surviving_by_norm}
+        if _drop_op_norms:
+            _hk_ops, _hk_op_dropped = _prune_held_operators(
+                embed_list.get("operators"), _drop_op_norms)
+        else:
+            _hk_ops, _hk_op_dropped = embed_list.get("operators"), 0
+        embed_list = {**embed_list, "events": _hk_events,
+                      "points": _hk_points, "operators": _hk_ops}
+        held_refs_stripped += _h_stripped
+        held_operators_dropped += _hk_op_dropped
+        if _h_stripped or _hk_op_dropped:
+            warnings.append(
+                f"S3 HOLD (#11653): {_h_stripped} claim/event carrier(s) "
+                "had a held homonym entity removed from about_entities/slots and "
+                f"{_hk_op_dropped} operator(s) naming one were dropped "
                 "— the hold removes ONE node, never the session")
 
     # ── events (dependency order 2) ───────────────────────────────────────
@@ -20206,10 +20921,38 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     _unresolved_names = [str(n).strip()
                          for n in (search or {}).get("entities_unresolved") or []
                          if str(n or "").strip()]
+    _unresolved_fold_holds: set[str] = set()
+
+    def _split_resolution_holds(
+        holds: list[dict],
+        kind_map_obj: object,
+        unresolved_folds: set[str],
+    ) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
+        rk_norms = (
+            {_norm(str(k)) for (k, _) in kind_map_obj}
+            if isinstance(kind_map_obj, Mapping) else set()
+        )
+        by_norm: dict[str, list[dict]] = {}
+        for _h in holds:
+            _hn = _norm(str(_h.get("name") or ""))
+            if _hn:
+                by_norm.setdefault(_hn, []).append(_h)
+        _bare: dict[str, str] = {}
+        _keyed: dict[tuple[str, str], str] = {}
+        for _hn, _hs in by_norm.items():
+            if _hn in rk_norms and _hn not in unresolved_folds:
+                for _h in _hs:
+                    _keyed[(_hn, _full_kind(_h.get("kind")))] = str(_h.get("reason") or "")
+            else:
+                for _h in _hs:
+                    _bare[_h["name"]] = _h.get("reason", "")
+        return _bare, _keyed
+
     if search and not search.get("degraded") and (
             (search.get("entities") or []) or _unresolved_names):
         ent_refs = [{"name": str(e.get("name", "")).strip(),
-                     "kind": str(e.get("kind", "")).strip()}
+                     "kind": str(e.get("kind", "")).strip(),
+                     "supersedes": str(e.get("supersedes") or "").strip()}
                     for e in (complete_list.get("entities") or [])
                     if isinstance(e, dict) and e.get("name")]
         if ent_refs:
@@ -20264,8 +21007,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 # fold-equal spelling is withheld — #12424 tracks that residual
                 # (widening this key alone would not close it either; the create
                 # gate at `execute_embed` keys on the same `_norm`).
-                _resolved_folds = {_norm(str(k))
-                                   for k in (res.get("map") or {})}
+                _resolved_folds = (
+                    {_norm(str(k)) for k in (res.get("map") or {})}
+                    | {_norm(str(k)) for k, _ in (res.get("kind_map") or {})}
+                )
                 _held_names = {_norm(str(h.get("name") or ""))
                                for h in resolution_held}
                 for _name in _unresolved_names:
@@ -20275,30 +21020,49 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         "name": _name, "kind": "",
                         "reason": HOLD_DISAMBIGUATION_UNDECIDED, "vetoes": []})
                     _held_names.add(_norm(_name))
+                    _unresolved_fold_holds.add(_norm(_name))
                 # (the `entity_identity_held` census class is bumped ONCE for the
                 # run, at the shared site after this try/except — §4.4's *"recorded
                 # loudly, never only in `warnings`"* — so a run that both resolved
                 # holds and had a withheld spelling is not counted twice)
-                if res.get("map"):
+                if res.get("map") or res.get("kind_map"):
+                    _, _res_held_keys = _split_resolution_holds(
+                        resolution_held, res.get("kind_map"), _unresolved_fold_holds,
+                    )
                     complete_list = _apply_entity_resolution(
-                        complete_list, res["map"])
+                        complete_list,
+                        res.get("map") or {},
+                        kind_map=res.get("kind_map"),
+                        held_keys=(set(_res_held_keys) or None),
+                    )
                     # ── #15708: RE-KEY the alias candidates through D3 ──
                     # Stage 1 renamed mention→canonical BEFORE D3 ran, so the keys
                     # here are Stage-1 spellings. D3 then decided which of them is
                     # an EXISTING node (`old_canon -> {id, name}`). A surviving
                     # alias must follow its node: keyed on the Stage-1 spelling it
-                    # would name a payload entity that no longer exists (the
+                    # Stage-1 spelling it would name a payload entity that no longer exists (the
                     # rename replaced it), so the alias would be silently lost —
                     # the exact `T-alias` defect this issue fixes, one stage later.
-                    _res_map = res["map"]
+                    _res_map = res.get("map") or {}
+                    _kind_target_by_norm: dict[str, set[str]] = {}
+                    for (_kk, _), _kv in (res.get("kind_map") or {}).items():
+                        _kind_target_by_norm.setdefault(_norm(str(_kk)), set()).add(
+                            str(_kv.get("name") or _kk)
+                        )
                     _held_folds = {_norm(str(h.get("name") or ""))
                                    for h in resolution_held}
                     _rekeyed: dict[str, list[str]] = {}
                     for _canon, _variants in (
                             batch_norm.get("entity_aliases") or {}).items():
                         _hit = _res_map.get(_canon) or {}
-                        _target = str(_hit.get("name") or _canon)
-                        if _norm(_target) in _held_folds:
+                        _k_targets = _kind_target_by_norm.get(_norm(str(_canon))) or set()
+                        if _hit:
+                            _target = str(_hit.get("name") or _canon)
+                        elif len(_k_targets) == 1:
+                            _target = next(iter(_k_targets))
+                        else:
+                            _target = _canon
+                        if _norm(_target) in _held_folds and _norm(str(_canon)) not in _kind_target_by_norm:
                             continue
                         _promoted = list(_variants or ())
                         # The Stage-1 spelling itself is a variant of the node D3
@@ -20355,6 +21119,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         "name": _name, "kind": "",
                         "reason": HOLD_DISAMBIGUATION_UNDECIDED, "vetoes": []})
                     _held_folds_on_failure.add(_norm(_name))
+                    _unresolved_fold_holds.add(_norm(_name))
                 # (the census class is bumped once, at the shared site below —
                 # not here: a second bump on the same run double-counts)
     # One census bump for the run, on BOTH arms: the resolver's own holds and the
@@ -20410,13 +21175,19 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         # D1 (#1746): deterministic class for the previously-uncensused
         # empty-embed-list path.
         _bump_census_class(error_census, "empty_embed_list")
+    _res_kind_map_obj = (
+        res.get("kind_map") if "res" in locals() and isinstance(res, Mapping) else None
+    )
+    _held_bare, _held_keyed = _split_resolution_holds(
+        resolution_held, _res_kind_map_obj, _unresolved_fold_holds,
+    )
     try:
         result = execute_embed(complete_list, search, session_id=session_id,
                                story_arc=story_arc, master=master,
                                session_date=session_date, edus=edus,
                                # #11653: S3's held verdict decides the create.
-                               held_entities={h["name"]: h.get("reason", "")
-                                              for h in resolution_held},
+                               held_entities=_held_bare,
+                               held_entity_keys=(_held_keyed or None),
                                merge_flagged=_merge_flagged_contents(
                                    vet_s2_stats, vet_union_stats),
                                # #15701: the read-only endpoints a

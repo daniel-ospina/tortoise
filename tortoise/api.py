@@ -9,6 +9,8 @@ attached) applies it incrementally, so the store never drifts from the log.
 """
 from __future__ import annotations
 
+import functools
+import inspect
 import logging
 
 # #13447/#13456: `derived_embedding` is the one derive-and-encode seam this door
@@ -29,7 +31,15 @@ from .kind_fallbacks import named_kind
 # door — the THIRD one onto an Event node, after `create_entity` and
 # `_update_entity` — runs the same guard, so the table holds here too. `live` is
 # the leaf status module and imports nothing from here, so this adds no cycle.
-from .live import label_names_an_event, refuse_event_lifecycle_state
+from .live import (
+    READING_MUTATION_FIELDS,
+    READING_VALUE_FIELDS,
+    ReadingValueImmutableError,
+    label_names_an_event,
+    reading_event_lock_for,
+    refuse_event_lifecycle_state,
+    refuse_reading_value_change,
+)
 
 # #2782: the money value's WRITE gate, at the one seam that bypasses
 # `_sanitize_props`. `money` imports only `numeric_domain` (no cycle).
@@ -47,9 +57,18 @@ from .percent import refuse_malformed_percent_in_payload
 # (#7951's reader spelling). Neither side's addition may be dropped, and both
 # are used in this module.
 from .projection import (
+    _CANONICAL_ENTITY_LABELS,
     _ENTITY_MUTATION_STATE_OPS,
     EVIDENCE_FOLD_KEY,
     fold,
+)
+
+# #15910: the quantity shape's gate at the same seam, same walk.
+from .quantity import (
+    QUANTITY_VALUE_FIELDS,
+    quantity_view_after_update,
+    refuse_malformed_quantity,
+    refuse_malformed_quantity_in_payload,
 )
 
 # #5140: the `documents` METER KEY's defender for THIS producer. `quota` is a
@@ -57,6 +76,355 @@ from .projection import (
 from .quota import refuse_document_writer_demotion
 
 logger = logging.getLogger(__name__)
+
+#: The reading-immutability probe's literal RETURN order (the stored Event's
+#: value/evidence fields plus its kind). One home so the row-to-dict zip cannot
+#: drift from the query below it.
+_READING_VALUE_PROBE_COLUMNS: tuple[str, ...] = (
+    "eventKind", "value", "unit", "amountMinor", "currency",
+    "minorUnitExponent", "verbatim", "basisPoints",
+    "quantityMinor", "quantityExponent",
+)
+_READING_VALUE_PROBE = (
+    "MATCH (e:Event) WHERE e.id = $id OR e.eventId = $id "
+    "RETURN e.eventKind, e.value, e.unit, e.amountMinor, e.currency, "
+    "e.minorUnitExponent, e.verbatim, e.basisPoints, e.quantityMinor, "
+    "e.quantityExponent"
+)
+#: The `:Point` reading-immutability probe — the SAME RETURN columns as the
+#: Event probe, one label over (#16297 review 3): a Point whose `eventKind` is
+#: `measurement` is a reading the same as an Event, so `PointRevised` and
+#: `EntityMutated(label="Point")` must grade the same in-place value edits the
+#: Event arms do.
+_POINT_READING_VALUE_PROBE = (
+    "MATCH (p:Point) WHERE p.id = $id "
+    "RETURN p.eventKind, p.value, p.unit, p.amountMinor, p.currency, "
+    "p.minorUnitExponent, p.verbatim, p.basisPoints, p.quantityMinor, "
+    "p.quantityExponent"
+)
+
+#: The value/evidence fields (everything but ``eventKind``) reconstructed from a
+#: journal when no live graph is attached to the EventAPI.
+_READING_PRIOR_VALUE_KEYS: tuple[str, ...] = _READING_VALUE_PROBE_COLUMNS[1:]
+
+
+def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
+    """The prior value state proven by the journal alone, for one label (#16297 R6).
+
+    The no-projection reopen case: an EventAPI reopened on an existing journal
+    attaches no projection, so the stored-state probe has no graph to grade.
+    The journal IS the reconstruction source, so mirror the folds that write
+    the value/reading fields for *label* — ``EventRecorded`` +
+    ``EntityMutated`` for ``:Event``; ``PointAdded`` / ``OperatorAdded`` /
+    ``PointPromoted`` / ``OperatorPromoted`` / ``PointRevised`` /
+    ``OperatorAnnotated`` / ``PointsMerged`` + ``EntityMutated`` for ``:Point``;
+    and ``ObjectRegistered`` / ``SubjectAdded`` / ``DocumentCreated`` /
+    ``SourceCreated`` / ``SourceVersioned`` + ``EntityMutated`` for the rest.
+
+    Returns ``None`` when the journal proves no such node ever materialised
+    under ``entity_id``. Raises :class:`ReadingValueImmutableError` when prior
+    state cannot be established (journal unreadable or lacks ``read_all``) so
+    the caller withholds an edit rather than guessing.
+    """
+    read_all = getattr(log, "read_all", None)
+    if read_all is None:
+        raise ReadingValueImmutableError(
+            "prior reading state cannot be established: the EventAPI holds no "
+            "projection and its log has no readable journal, so an edit cannot "
+            "be distinguished from a fresh creation — withholding the write"
+        )
+    try:
+        records = read_all()
+    except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
+        raise ReadingValueImmutableError(
+            "prior reading state cannot be established: the journal could not "
+            f"be read ({exc}) — withholding the write"
+        ) from exc
+
+    def _lbl_content(value) -> str | None:
+        return str.__str__(value) if isinstance(value, str) else None
+
+    state: dict | None = None
+    event_aliases: set[str] = {entity_id}
+    # #16297 review 9: slot-keyed Source replay. Each logical Source owns one
+    # slot and every id / url / canonical-url alias binds to that slot, so a
+    # partial SourceVersioned, a canonical/addressed mutate and a rename all
+    # resolve to the same prior state while distinct Sources stay isolated.
+    slots: dict[int, dict] = {}
+    key_to_slot: dict[str, int] = {}
+    _src_envelope = {
+        "event_id", "ts", "recorded_ts", "seq", "type", "initiated_by",
+        "projection_version", "actor_user_id", "recorded_by", "_skos_inferred",
+        "previousContentHash", "previousValidTo",
+    }
+    entity_canon: str | None = None
+    if label == "Source":
+        from tortoise.source_identity import normalize_source_url
+        if isinstance(entity_id, str) and entity_id:
+            entity_canon = normalize_source_url(entity_id)
+
+        def _merge_src_slots(hits: set[int]) -> int:
+            target = min(hits)
+            merged: dict = {}
+            for h in [target, *sorted(h for h in hits if h != target)]:
+                for _mk, _mv in slots.get(h, {}).items():
+                    merged[_mk] = _mv
+            for h in hits:
+                slots.pop(h, None)
+            slots[target] = merged
+            for k, sl in list(key_to_slot.items()):
+                if sl in hits:
+                    key_to_slot[k] = target
+            return target
+
+        def _new_src_slot() -> int:
+            slot = (max(slots) + 1) if slots else 0
+            slots[slot] = {}
+            return slot
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        # #16297 review 2: mirror `_norm` — a record whose `point` is a dict is
+        # read as the SPLICED map on replay (`{**ev, **ev["point"]}`), so the
+        # journal-only prior-state reconstruction must read the same map.
+        if isinstance(rec.get("point"), dict):
+            rec = {**rec, **rec["point"]}
+        rtype = rec.get("type")
+        if label == "Event":
+            if rtype == "EventRecorded":
+                inner = rec.get("event")
+                src = inner if isinstance(inner, dict) else rec
+                rid = src.get("id")
+                ev_eid = src.get("eventId")
+                rec_aliases = {k for k in (rid, ev_eid)
+                               if isinstance(k, str) and k}
+                if not rec_aliases or not (rec_aliases & event_aliases):
+                    continue
+                event_aliases |= rec_aliases
+                if state is None:
+                    state = {}
+                kind = src.get("eventKind")
+                if kind is not None:
+                    state["eventKind"] = kind
+                elif state.get("eventKind") != "measurement":
+                    # an EventRecorded re-emit omitting `eventKind` does NOT
+                    # clear a stored "measurement" (mirror `_upsert_event`'s
+                    # preserve-on-match). A fresh creation still defaults to "".
+                    state["eventKind"] = ""
+                for key in _READING_PRIOR_VALUE_KEYS:
+                    value = src.get(key)
+                    if value is not None:
+                        state[key] = value
+            elif rtype == "EntityMutated":
+                _ev_mid = rec.get("id")
+                if not isinstance(_ev_mid, str) or _ev_mid not in event_aliases:
+                    continue
+                op = rec.get("op")
+                if op == "delete":
+                    # #16297 review 6: a `cache_tier="record_only"` delete
+                    # evicts only the FalkorDB copy — the truth row survives.
+                    if rec.get("cache_tier") == "record_only":
+                        continue
+                    if (_lbl_content(rec.get("label")) == "Event"
+                            or _lbl_content(rec.get("label"))
+                            not in _CANONICAL_ENTITY_LABELS):
+                        state = None
+                        event_aliases = {entity_id}
+                    continue
+                if _lbl_content(rec.get("label")) != "Event":
+                    continue
+                if op not in _ENTITY_MUTATION_STATE_OPS or state is None:
+                    continue
+                patch = rec.get("state")
+                if not isinstance(patch, dict):
+                    continue
+                for key in _READING_VALUE_PROBE_COLUMNS:
+                    if key not in patch:
+                        continue
+                    if patch[key] is None:
+                        state.pop(key, None)
+                    else:
+                        state[key] = patch[key]
+        elif label == "Point":
+            if rtype in ("PointAdded", "OperatorAdded", "PointPromoted",
+                         "OperatorPromoted"):
+                pid = rec.get("id")
+                if pid != entity_id:
+                    continue
+                # #16297 review 7: a creation re-emit MERGEs non-null value
+                # columns onto the prior state (matching `_apply_one`), never
+                # overwriting unconditionally.
+                if state is None:
+                    state = {}
+                for k, v in rec.items():
+                    if k in _READING_VALUE_PROBE_COLUMNS and v is not None:
+                        state[k] = v
+            elif rtype in ("PointRevised", "OperatorAnnotated"):
+                if rec.get("id") != entity_id or state is None:
+                    continue
+                for key in _READING_VALUE_PROBE_COLUMNS:
+                    if key not in rec:
+                        continue
+                    if rec[key] is None:
+                        state.pop(key, None)
+                    else:
+                        state[key] = rec[key]
+            elif rtype == "PointsMerged":
+                if entity_id in (rec.get("merge_ids") or ()):
+                    state = None
+            elif rtype == "EntityMutated":
+                if rec.get("id") != entity_id:
+                    continue
+                op = rec.get("op")
+                if op == "delete":
+                    if rec.get("cache_tier") == "record_only":
+                        continue
+                    if (_lbl_content(rec.get("label")) == "Point"
+                            or _lbl_content(rec.get("label"))
+                            not in _CANONICAL_ENTITY_LABELS):
+                        state = None
+                    continue
+                if _lbl_content(rec.get("label")) != "Point":
+                    continue
+                if op not in _ENTITY_MUTATION_STATE_OPS or state is None:
+                    continue
+                patch = rec.get("state")
+                if not isinstance(patch, dict):
+                    continue
+                for key in _READING_VALUE_PROBE_COLUMNS:
+                    if key not in patch:
+                        continue
+                    if patch[key] is None:
+                        state.pop(key, None)
+                    else:
+                        state[key] = patch[key]
+        elif label == "Source":
+            if rtype in ("DocumentCreated", "SourceCreated", "SourceVersioned"):
+                rid = rec.get("id")
+                surl = rec.get("url") or (
+                    rid if rtype == "DocumentCreated" else None)
+                canon = (normalize_source_url(surl)
+                         if isinstance(surl, str) and surl else None)
+                ev_keys = {k for k in (rid, surl, canon)
+                           if isinstance(k, str) and k}
+                hits = {key_to_slot[k] for k in ev_keys
+                        if k in key_to_slot}
+                slot = _merge_src_slots(hits) if hits else _new_src_slot()
+                cur = dict(slots.get(slot, {}))
+                for k, v in rec.items():
+                    if k in _src_envelope or v is None:
+                        continue
+                    cur[k] = v
+                slots[slot] = cur
+                for k in ev_keys:
+                    key_to_slot[k] = slot
+            elif rtype == "EntityMutated":
+                nid = rec.get("id")
+                if not isinstance(nid, str) or not nid:
+                    continue
+                nid_canon = normalize_source_url(nid)
+                nid_keys = {k for k in (nid, nid_canon)
+                            if isinstance(k, str) and k}
+                hits = {key_to_slot[k] for k in nid_keys
+                        if k in key_to_slot}
+                op = rec.get("op")
+                if op == "delete":
+                    if rec.get("cache_tier") == "record_only":
+                        continue
+                    if (_lbl_content(rec.get("label")) == "Source"
+                            or _lbl_content(rec.get("label"))
+                            not in _CANONICAL_ENTITY_LABELS):
+                        for ds in hits:
+                            slots.pop(ds, None)
+                        if hits:
+                            for kk, ss in list(key_to_slot.items()):
+                                if ss in hits:
+                                    key_to_slot.pop(kk, None)
+                    continue
+                if _lbl_content(rec.get("label")) != "Source":
+                    continue
+                if op not in _ENTITY_MUTATION_STATE_OPS:
+                    continue
+                patch = rec.get("state")
+                if not isinstance(patch, dict) or not hits:
+                    continue
+                slot = _merge_src_slots(hits)
+                cur = dict(slots.get(slot, {}))
+                for sk, sv in patch.items():
+                    if sv is None:
+                        cur.pop(sk, None)
+                    else:
+                        cur[sk] = sv
+                slots[slot] = cur
+                surl = patch.get("url")
+                if isinstance(surl, str) and surl:
+                    _nc = normalize_source_url(surl)
+                    _keep = {k for k in (cur.get("id"), surl, _nc)
+                             if isinstance(k, str) and k}
+                    for kk, ss in list(key_to_slot.items()):
+                        if ss == slot and kk not in _keep:
+                            key_to_slot.pop(kk, None)
+                    for k in _keep:
+                        key_to_slot[k] = slot
+        else:
+            _creation_types = {
+                "Object": ("ObjectRegistered",),
+                "Subject": ("SubjectAdded",),
+            }.get(label, ())
+            if rtype in _creation_types:
+                rid = rec.get("id")
+                if rid != entity_id:
+                    continue
+                if state is None:
+                    state = {}
+                for k, v in rec.items():
+                    if k in _READING_VALUE_PROBE_COLUMNS and v is not None:
+                        state[k] = v
+            elif rtype == "EntityMutated":
+                if rec.get("id") != entity_id:
+                    continue
+                op = rec.get("op")
+                if op == "delete":
+                    if rec.get("cache_tier") == "record_only":
+                        continue
+                    if (_lbl_content(rec.get("label")) == label
+                            or _lbl_content(rec.get("label"))
+                            not in _CANONICAL_ENTITY_LABELS):
+                        state = None
+                    continue
+                if _lbl_content(rec.get("label")) != label:
+                    continue
+                if op not in _ENTITY_MUTATION_STATE_OPS or state is None:
+                    continue
+                patch = rec.get("state")
+                if not isinstance(patch, dict):
+                    continue
+                for key in _READING_VALUE_PROBE_COLUMNS:
+                    if key not in patch:
+                        continue
+                    if patch[key] is None:
+                        state.pop(key, None)
+                    else:
+                        state[key] = patch[key]
+    if label == "Source":
+        q_keys = {k for k in (entity_id, entity_canon)
+                  if isinstance(k, str) and k}
+        hits = {key_to_slot[k] for k in q_keys if k in key_to_slot}
+        if not hits:
+            return None
+        if len(hits) == 1:
+            return dict(slots[next(iter(hits))])
+        merged_state: dict = {}
+        for h in sorted(hits):
+            for _mk, _mv in slots.get(h, {}).items():
+                merged_state[_mk] = _mv
+        return merged_state
+    return state
+
+
+def _journal_event_value_state(log, event_id: str) -> dict | None:
+    """The prior ``:Event`` value state proven by the journal alone (thin wrapper)."""
+    return _journal_entity_value_state(log, event_id, "Event")
 
 #: The journal's SERVER-MANAGED embedding fields, in ONE spelling.
 #: #11835 review finding 1 (P2): `_emit` is a journal door in its own right, and
@@ -399,6 +767,22 @@ _ENVELOPE_KEYS_AT_PASSTHROUGH = _ENVELOPE_KEYS | {
 #: and the `int`-1-bypasses-the-context-strip case stays the stated trade-off.
 _RECORD_ENVELOPE_EXTRA = frozenset({"projection_version"})
 
+def _canonical_label_content(label) -> str | None:
+    """The label's CONTENT as an exact `str`, or ``None`` when it is not a `str`.
+
+    #16297 review 3: `label in _CANONICAL_ENTITY_LABELS` is a HASH-membership
+    test, so a `str` SUBCLASS that overrides `__hash__` is missed while its
+    CONTENT still names a canonical label — and the fold (after the journal's
+    JSON round-trip, which keeps the content) reads exactly that content, so
+    the guard must grade the same name the durable record keeps. `str.__str__`
+    is the content (never a `__str__` override); `type(label) is str` would
+    refuse a subclass the fold will fold.
+    """
+    if not isinstance(label, str):
+        return None
+    return str.__str__(label)
+
+
 def _refuse_non_str_keys(fields, channel: str) -> None:
     """Refuse a caller-supplied key that is not an EXACT `str`, with its own reason.
 
@@ -432,19 +816,38 @@ def _refuse_non_str_keys(fields, channel: str) -> None:
     whole difference, and it is why the message names the hash-membership arms
     rather than claiming the key would otherwise land.
     """
-    for key in fields:
-        if type(key) is not str:
-            raise ValueError(
-                f"{channel} carries a key that is not an exact `str` "
-                f"({type(key).__name__}): the journal writes a key by its STRING "
-                f"VALUE, while the HASH-membership arms here (`_forged_envelope`, "
-                f"`_forged_markers`, `add_point`'s `_forged_keys`) read it by hash "
-                f"and so cannot classify it. It is refused HERE, before them, so "
-                f"the reason given is the true one — deeper in it is still refused, "
-                f"but by whichever family guard reaches it first, which reports ANY "
-                f"non-`str` key as one of its own (measured: `myCustomProp` called a "
-                f"RECORD-SHAPED journal payload), misnaming the problem (#11948). "
-                f"Pass plain `str` keys.")
+    # #16297 review 2: recurse into NESTED mappings (`state`, `event`, `point`,
+    # `uses[]`, …) — a `str` subclass key nested one level down is written by its
+    # STRING VALUE while a hash-membership guard reads it by hash, the SAME
+    # two-reader split the top-level arm closes, so refusing it only at the
+    # envelope leaves the nested half open.
+    _seen: set[int] = set()
+
+    def _walk(node) -> None:
+        if isinstance(node, dict):
+            if id(node) in _seen:  # a self-referential payload cannot loop us
+                return
+            _seen.add(id(node))
+            for key in node:
+                if type(key) is not str:
+                    raise ValueError(
+                        f"{channel} carries a key that is not an exact `str` "
+                        f"({type(key).__name__}): the journal writes a key by its "
+                        f"STRING VALUE, while the HASH-membership arms here "
+                        f"(`_forged_envelope`, `_forged_markers`, `add_point`'s "
+                        f"`_forged_keys`) read it by hash and so cannot classify "
+                        f"it. It is refused HERE, before them, so the reason "
+                        f"given is the true one — deeper in it is still refused, "
+                        f"but by whichever family guard reaches it first, which "
+                        f"reports ANY non-`str` key as one of its own (measured: "
+                        f"`myCustomProp` called a RECORD-SHAPED journal payload), "
+                        f"misnaming the problem (#11948). Pass plain `str` keys.")
+                _walk(node[key])
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                _walk(item)
+
+    _walk(fields)
 
 
 def _named_from_caller(keys, forbidden) -> list[str]:
@@ -1483,6 +1886,115 @@ def _refuse_invisible_point_kinds_in_payload(payload: dict) -> None:
             _refuse_invisible_kind("pointKind", value, door="EventAPI")
 
 
+def _plain_str(value):
+    """``value``'s base-``str`` content when it is a ``str``, else unchanged.
+
+    #16297 review 4 (P1): a ``str`` subclass overriding ``__hash__``/``__eq__``
+    passes the ``type_``/``op`` comparisons while the journal's encoder writes
+    its BASE content — so the guard and the durable record grade two different
+    names. ``str.__str__`` is the content (never a ``__str__``/``__eq__``
+    override), so normalising here makes the guards grade the SAME name the
+    journal keeps.
+    """
+    return str.__str__(value) if isinstance(value, str) else value
+
+
+def _event_target_id(mapping) -> str | None:
+    """The ``:Event`` id a record addresses, matching ``_upsert_event``.
+
+    #16297 review 4 (P1): ``_upsert_event`` resolves ``inner.get("id") or
+    inner.get("eventId")`` — an EMPTY ``id`` is falsy, so the MERGE key falls
+    back to ``eventId``. The guards here read ``isinstance(_id, str)`` /
+    ``_id is None``, which treat ``""`` as a REAL id, so
+    ``id="", eventId=<reading_id>`` locked and probed ``""`` while the fold
+    overwrote ``<reading_id>`` — a reading-immutability bypass. Normalise to
+    the base-``str`` content (``str.__str__``) so a subclass whose
+    ``__hash__``/``__bool__`` lies resolves like the fold's ``or``.
+    """
+    if not isinstance(mapping, dict):
+        return None
+    _id = mapping.get("id")
+    if isinstance(_id, str):
+        _content = str.__str__(_id)
+        if _content:
+            return _content
+    _eid = mapping.get("eventId")
+    if isinstance(_eid, str):
+        return str.__str__(_eid)
+    return None
+
+
+def _serialized_event_api_reading_write(fn):
+    """#16297 review 3: hold the per-id lock across an EventAPI reading write.
+
+    `_emit`'s reading-value guard reads the stored row and the commit
+    (`live_write.write`) MERGEs it a moment later; the window between them is
+    the lookup→commit TOCTOU. Wrapping the WHOLE `_emit` body under
+    ``reading_event_lock_for(id)`` closes the within-process race for the
+    record types that address a node by id (EventRecorded / EntityMutated /
+    PointRevised, and any other id-carrying record). Re-entrant: when the SDK
+    holds the same lock for a nested `_emit_event`, this re-acquires on the same
+    thread and cannot deadlock.
+    """
+
+    @functools.wraps(fn)
+    def _locked(self, *args, **kwargs):
+        # #16297 review 5 (P1): resolve the reading target id from the WRAPPED
+        # method's OWN signature (`bind_partial`), never from a hand-written
+        # `(self, type_, *record, corrects=None, actor=None, **payload)` slot.
+        # The earlier signature bound `corrects`/`actor` as NAMED params, so a
+        # caller's `corrects=`/`actor=` filed under `**payload` was peeled off
+        # before `emit_belief`'s funnel-key refusal could see it — the same
+        # bypass the door itself carried one call earlier. `bind_partial`
+        # resolves `type_`/`record`/`payload` however they were supplied, and
+        # `fn(self, *args, **kwargs)` forwards them untouched.
+        _bound = inspect.signature(fn).bind_partial(self, *args, **kwargs)
+        _args = _bound.arguments
+        type_ = _plain_str(_args.get("type_"))
+        payload = _args.get("payload")
+        record = _args.get("record")
+        # Resolve the reading target id the SAME way the guard and the fold do:
+        # splice the positional record over the envelope, unwrap a nested
+        # `event` map ONLY for `EventRecorded` (the fold's own
+        # `event.get("event", event)` read), then read `id` / `eventId` through
+        # the `_event_target_id` fallback. A payload/record id conflict targets
+        # the SPLICED id (record wins), and a nested `event` record targets the
+        # inner id — neither may run the write with no lock (or the wrong one).
+        _merged = dict(payload) if isinstance(payload, dict) else {}
+        if record and type(record[0]) is dict:
+            _merged = {**_merged, **record[0]}
+        _target = _merged
+        # #16297 review 4 (P2) + review 5 (P2): unwrap a nested `event` map ONLY
+        # for `EventRecorded` — the one record type `_upsert_event` reads through
+        # `event.get("event", event)`. A `PointRevised` carrying
+        # `event={"id": "decoy"}` must lock the POINT, not the decoy. Use
+        # `isinstance` (not `type(...) is dict`) so an `OrderedDict` nested
+        # `event` — which `_emit`, `emit_belief`, `_journal_event_value_state`
+        # and `_upsert_event` all unwrap via `isinstance` / `.get("event", event)`
+        # — acquires the lock instead of skipping it.
+        if type_ == "EventRecorded":
+            _inner = _merged.get("event")
+            if isinstance(_inner, dict):
+                _target = _inner
+        _id = _event_target_id(_target)
+        if _id is None and isinstance(_target, dict):
+            # #16297 review 6: a record that DECLARES an id/eventId must declare
+            # a `str` one — a non-`str` id must reach a named refusal, never a
+            # silent skip-and-write (or an `unhashable` TypeError from the lock).
+            for _key in ("id", "eventId"):
+                _val = _target.get(_key)
+                if _val is not None and not isinstance(_val, str):
+                    raise ValueError(
+                        f"EventAPI: `{_key}` must be a str, got "
+                        f"{type(_val).__name__}")
+        if _id is not None:
+            with reading_event_lock_for(_id):
+                return fn(self, *args, **kwargs)
+        return fn(self, *args, **kwargs)
+
+    return _locked
+
+
 class EventAPI:
     def __init__(self, log, *, initiated_by: str, agent_id: str | None = None,
                  projection=None):
@@ -1554,9 +2066,7 @@ class EventAPI:
         # `emit_belief` can still say the graph is read once per record.
         _stored = None
         if declares_event_state_key(props):
-            _id = record_map.get("id")
-            if _id is None:
-                _id = record_map.get("eventId")
+            _id = _event_target_id(record_map)
             try:
                 _stored = stored_event_lifecycle(
                     getattr(self.projection, "g", None), _id)
@@ -1595,6 +2105,291 @@ class EventAPI:
         refuse_event_lifecycle_state(
             props, door=door, event_kind=record_map.get("eventKind"),
             stored=_stored, selected_count=_selected)
+
+    def _refuse_reading_value_write(self, props: dict, record_map: dict, *,
+                                    door: str,
+                                    degrade_read: bool = False) -> None:
+        """Refuse an in-place value edit on an existing reading Event.
+
+        The event-value half of the append-only reading contract (#7860 D3,
+        measurement design §4). Runs before the journal append / fold at both
+        the ``EventRecorded`` and ``EntityMutated`` arms; every matching stored
+        row is graded. A create (no row yet) is untouched, and a lifecycle /
+        metadata write names no reading-value field so it pays no read.
+        """
+        if not isinstance(props, dict) or not any(
+                key in props for key in READING_MUTATION_FIELDS):
+            return
+        _id = _event_target_id(record_map)
+        if _id is None:
+            return
+        g = getattr(getattr(self, "projection", None), "g", None)
+        _log = self.log
+        _has_skipped = (
+            callable(getattr(_log, "has_cache_skipped", None))
+            and _log.has_cache_skipped()
+        )
+        stored_states: list[dict] = []
+        if g is None:
+            # No live graph: prior state comes from the journal (the real
+            # reconstruction source). An edit whose prior state cannot be
+            # established is withheld; an eventKind-only declaration writes no
+            # value, so an unreadable journal cannot hide a value edit there.
+            try:
+                prior = _journal_entity_value_state(_log, _id, "Event")
+            except ReadingValueImmutableError:
+                # #16297 review 2: the eventKind-only exception is STRICTLY for
+                # a fresh EventRecorded creation — a STATE OP (EntityMutated)
+                # can reclassify a reading away from `measurement`, which is a
+                # value-adjacent mutation an unreadable journal must NOT admit
+                # (it would unlock a later ordinary-Event value overwrite).
+                is_state_op = (
+                    isinstance(record_map, dict)
+                    and _plain_str(record_map.get("op")) in _ENTITY_MUTATION_STATE_OPS)
+                if not is_state_op and not any(
+                        key in props for key in READING_VALUE_FIELDS):
+                    return
+                raise
+            if prior is not None:
+                stored_states.append(prior)
+        else:
+            try:
+                rows = g.ro_query(_READING_VALUE_PROBE,
+                                  params={"id": _id}).result_set
+            except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
+                if not degrade_read:
+                    raise
+                # #16297 review 2: fail CLOSED, not open — a transient graph
+                # read failure must not admit an in-place reading edit. Fall
+                # back to the journal (the reconstruction source); if it too
+                # cannot establish prior state, raise the SAME refusal the
+                # `g is None` arm does instead of returning None into `_emit`'s
+                # best-effort warning catch (which would silently admit it).
+                try:
+                    prior = _journal_entity_value_state(_log, _id, "Event")
+                except ReadingValueImmutableError:
+                    raise
+                if prior is None:
+                    raise ReadingValueImmutableError(
+                        "prior reading state cannot be established: the stored "
+                        f"row was unreadable at `{door}` ({exc}) and the journal "
+                        "proves no prior value — withholding the edit"
+                    ) from exc
+                stored_states.append(prior)
+            else:
+                for row in rows:
+                    if len(row) != len(_READING_VALUE_PROBE_COLUMNS):
+                        raise ValueError(
+                            "reading value probe returned an unexpected column "
+                            "count — refusing the edit rather than grading a "
+                            "mis-mapped row")
+                    stored_states.append({
+                        name: value for name, value in zip(
+                            _READING_VALUE_PROBE_COLUMNS, row, strict=True)
+                        if value is not None
+                    })
+                # #16297 review 6: when the graph has no row (or holds a stale
+                # one because the journal carries cache-skipped writes), the
+                # journal is the reconstruction source — consult it and
+                # supersede the graph rows when the cache was skipped.
+                if (((not stored_states) or _has_skipped)
+                        and (_has_skipped
+                             or getattr(_log, "read_all", None) is not None)):
+                    prior = _journal_entity_value_state(_log, _id, "Event")
+                    if prior is not None:
+                        if _has_skipped:
+                            stored_states = [prior]
+                        else:
+                            stored_states.append(prior)
+        for stored in stored_states:
+            refuse_reading_value_change(stored, props, door=door)
+            if any(key in props for key in QUANTITY_VALUE_FIELDS):
+                # The merged-state quantity gate also holds on this seam for an
+                # ordinary Event: a one-sided patch that would strip a member of
+                # a well-formed value is refused before the journal append.
+                refuse_malformed_quantity(
+                    quantity_view_after_update(stored, props), door=door)
+
+    def _refuse_point_reading_value_write(self, props: dict, record_map: dict, *,
+                                          door: str,
+                                          degrade_read: bool = False) -> None:
+        """Refuse an in-place value edit on a `:Point` reading (#16297 review 3).
+
+        A Point whose stored `eventKind` is `measurement` is a reading the same
+        as an Event, so `PointRevised` (and an `EntityMutated` state op naming
+        `label="Point"`) must refuse the same in-place value edits — and the
+        same bare `unit=None` quantity strip — the Event arms do. Probes the
+        `:Point` row by id; a create (no row yet) is untouched.
+        """
+        if not isinstance(props, dict) or not any(
+                key in props
+                for key in READING_MUTATION_FIELDS | frozenset(QUANTITY_VALUE_FIELDS)):
+            return
+        _id = _plain_str(record_map.get("id")) if isinstance(record_map, dict) else None
+        if not isinstance(_id, str):
+            return
+        g = getattr(getattr(self, "projection", None), "g", None)
+        _log = self.log
+        _has_skipped = (
+            callable(getattr(_log, "has_cache_skipped", None))
+            and _log.has_cache_skipped()
+        )
+        stored_states: list[dict] = []
+        if g is None:
+            # No live graph to probe; the journal reconstructs the `:Point`
+            # reading state too (#16297 review 6 — no silent bypass).
+            prior = _journal_entity_value_state(_log, _id, "Point")
+            if prior is not None:
+                stored_states.append(prior)
+        else:
+            try:
+                rows = g.ro_query(_POINT_READING_VALUE_PROBE,
+                                  params={"id": _id}).result_set
+            except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
+                if not degrade_read:
+                    raise
+                # Fail CLOSED: an unreadable stored Point state must not admit
+                # an in-place reading edit — fall back to the journal.
+                try:
+                    prior = _journal_entity_value_state(_log, _id, "Point")
+                except ReadingValueImmutableError:
+                    raise
+                if prior is None:
+                    raise ReadingValueImmutableError(
+                        f"prior Point reading state cannot be established at `{door}` "
+                        f"({exc}) — withholding the edit"
+                    ) from exc
+                stored_states.append(prior)
+            else:
+                for row in rows:
+                    if len(row) != len(_READING_VALUE_PROBE_COLUMNS):
+                        raise ValueError(
+                            "point reading probe returned an unexpected column "
+                            "count — refusing the edit rather than grading a "
+                            "mis-mapped row")
+                    stored_states.append({
+                        name: value for name, value in zip(
+                            _READING_VALUE_PROBE_COLUMNS, row, strict=True)
+                        if value is not None
+                    })
+                # #16297 review 6: journal reconstruction when the graph has no
+                # row or holds a stale one after cache-skipped writes.
+                if (((not stored_states) or _has_skipped)
+                        and (_has_skipped
+                             or getattr(_log, "read_all", None) is not None)):
+                    prior = _journal_entity_value_state(_log, _id, "Point")
+                    if prior is not None:
+                        if _has_skipped:
+                            stored_states = [prior]
+                        else:
+                            stored_states.append(prior)
+        for stored in stored_states:
+            refuse_reading_value_change(stored, props, door=door)
+            if any(key in props for key in QUANTITY_VALUE_FIELDS):
+                refuse_malformed_quantity(
+                    quantity_view_after_update(stored, props), door=door)
+
+    def _refuse_entity_quantity_state_op(self, state: dict, record_map: dict, *,
+                                         door: str,
+                                         degrade_read: bool = False) -> None:
+        """Refuse a state op that would leave a malformed quantity on a node.
+
+        The reading-value gate covers `:Event`; this covers the OTHER canonical
+        labels an `EntityMutated` state op can address (`Object`/`Point`/
+        `Subject`/`Source`). A bare `unit=None` (or any one-sided quantity
+        member) on a node carrying a well-formed quantity strips one third of
+        the value, so the RESULTING node state is graded (stored ∪ patch)
+        through the same `quantity_view_after_update` predicate the SDK doors
+        use. A non-canonical label folds as a miss (no node write). A
+        graph-less seam reconstructs the stored quantity from the journal
+        (``_journal_entity_value_state``), never abstains silently.
+
+        ``degrade_read`` is the eager ``emit_belief`` posture: on a transient
+        graph-read failure it falls back to the journal before withholding,
+        matching ``_refuse_reading_value_write``.
+        """
+        if not isinstance(state, dict) or not any(
+                key in state for key in QUANTITY_VALUE_FIELDS):
+            return
+        if not isinstance(record_map, dict):
+            return
+        rid = _plain_str(record_map.get("id"))
+        label = record_map.get("label")
+        if not isinstance(rid, str) or not isinstance(label, str):
+            return
+        node_label = _canonical_label_content(label)
+        if node_label is None or node_label not in _CANONICAL_ENTITY_LABELS:
+            return
+        g = getattr(getattr(self, "projection", None), "g", None)
+        _log = self.log
+        _has_skipped = (
+            callable(getattr(_log, "has_cache_skipped", None))
+            and _log.has_cache_skipped()
+        )
+        stored_states: list[dict] = []
+        if g is None:
+            # #16297 review 6: no silent bypass — the journal reconstructs the
+            # stored quantity state for every canonical label.
+            prior = _journal_entity_value_state(_log, rid, node_label)
+            if prior is not None:
+                stored_states.append(prior)
+        else:
+            try:
+                if node_label == "Source":
+                    from tortoise.source_identity import normalize_source_url
+                    rows = g.ro_query(
+                        "MATCH (n:Source) WHERE n.id=$id OR n.url=$id "
+                        "OR n.canonicalUrl=$canon "
+                        "RETURN n.quantityMinor, n.quantityExponent, n.unit",
+                        params={"id": rid,
+                                "canon": normalize_source_url(rid)},
+                    ).result_set
+                else:
+                    rows = g.ro_query(
+                        f"MATCH (n:{node_label} {{id:$id}}) "
+                        "RETURN n.quantityMinor, n.quantityExponent, n.unit",
+                        params={"id": rid}).result_set
+            except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
+                prior = None
+                if degrade_read:
+                    # #16297 review 7: `degrade_read` is the eager `emit_belief`
+                    # posture — fall back to the journal (the reconstruction
+                    # source) before withholding.
+                    try:
+                        prior = _journal_entity_value_state(_log, rid, node_label)
+                    except ReadingValueImmutableError:
+                        raise
+                if prior is None:
+                    # Fail CLOSED, matching the reading-value gate: an unreadable
+                    # stored quantity state must not admit a one-sided strip.
+                    raise ReadingValueImmutableError(
+                        f"prior quantity state cannot be established at `{door}` "
+                        f"({exc}) — withholding the edit"
+                    ) from exc
+                stored_states.append(prior)
+            else:
+                for row in rows:
+                    stored = {
+                        key: value for key, value in zip(
+                            ("quantityMinor", "quantityExponent", "unit"),
+                            row, strict=True)
+                        if value is not None
+                    }
+                    stored_states.append(stored)
+                # #16297 review 6: journal reconstruction when the graph has no
+                # row or holds a stale one after cache-skipped writes.
+                if (((not stored_states) or _has_skipped)
+                        and (_has_skipped
+                             or getattr(_log, "read_all", None) is not None)):
+                    prior = _journal_entity_value_state(_log, rid, node_label)
+                    if prior is not None:
+                        if _has_skipped:
+                            stored_states = [prior]
+                        else:
+                            stored_states.append(prior)
+        for stored in stored_states:
+            refuse_malformed_quantity(
+                quantity_view_after_update(stored, state), door=door)
 
     def _refuse_unapproved_kinds(self, payload: dict, *,
                                 graph_reads: bool = True) -> None:
@@ -1705,9 +2500,15 @@ class EventAPI:
     # ⛔ ONE ENCODE PER WRITE (#13447): the record write and the fold below both
     # encode this row's text; the decorator binds one memo across the pair, so the
     # second encode is free (`derived_embedding.one_encode_scope`).
+    @_serialized_event_api_reading_write
     @derived_embedding.one_encode_scope
     def _emit(self, type_: str, *record: dict, corrects=None,
               actor: str | None = None, **payload) -> dict:
+        # #16297 review 4 (P1): normalise `type_` to its base-`str` content
+        # BEFORE any `== "EventRecorded"` / `== "PointRevised"` / … comparison
+        # or journal write — a `str` subclass overriding `__eq__`/`__hash__`
+        # bypasses the guards while the encoder writes the base content.
+        type_ = _plain_str(type_)
         # ⛔ THE RECORD PAYLOAD IS POSITIONAL (`*record`), and only
         # `add_point` / `add_operator` pass one. See `_NESTED_RECORD_KEYS` for
         # why: a kwargs splat cannot bind the positional SLOT, so a caller's
@@ -1763,6 +2564,22 @@ class EventAPI:
         #     refuses a caller's version of it is `add_point`.
         _refuse_non_str_keys(payload, f"the `{type_}` envelope")
         _refuse_caller_named_record_keys(payload, f"the `{type_}` envelope")
+        # #16297 review 3: validate the POSITIONAL record's structure and refuse
+        # non-str keys BEFORE the guard loops below splice `{**payload, **record[0]}`
+        # and probe the graph — the payload arm above runs before those loops; this
+        # arm did not, so a record with a `str`-subclass key (or a non-mapping
+        # record) was PROBED against the graph before it was refused.
+        if record:
+            if len(record) > 1:
+                raise TypeError(
+                    f"_emit takes at most ONE record payload, got {len(record)}")
+            if type(record[0]) is not dict:
+                raise ValueError(
+                    f"_emit's record payload must be an exact `dict`, got "
+                    f"{type(record[0]).__name__}: a mapping SUBCLASS can show the "
+                    f"guards one set of keys while the journal's encoder writes "
+                    f"another, so no key refusal can cover it (#11948).")
+            _refuse_non_str_keys(record[0], f"the `{type_}` record door")
         # ── #11825: the `EventRecorded` CHOKEPOINT ──
         # A record-gated guard on the ONE seam every record must pass. The three
         # tenant doors each call `refuse_event_lifecycle_state` as well, for a
@@ -1780,7 +2597,17 @@ class EventAPI:
         # channels are swept: the kwargs payload and a positional record, since
         # `_emit` accepts either.
         if type_ == "EventRecorded":
-            for _map in (payload, *record):
+            # #16297 review 2: the SPLIT shape — a record that puts `id`/`event`
+            # positionally and the reading-value fields in the kwargs (or vice
+            # versa) presents every field the refusal needs while neither map
+            # does, exactly as the `EntityMutated` arm below splices. The splice
+            # is built only for a MAPPING record (the `EntityMutated` arm's
+            # rationale), and the `event` unwrap still applies to the spliced
+            # map so a nested `event` dict cannot slip past it.
+            _er_guards = [payload, *record]
+            if record and isinstance(record[0], dict):
+                _er_guards.append({**payload, **record[0]})
+            for _map in _er_guards:
                 if not isinstance(_map, dict):
                     continue
                 _inner = _map.get("event")
@@ -1795,6 +2622,23 @@ class EventAPI:
                 # the state-op arms stored).
                 self._refuse_event_state(_record_map, _record_map,
                                          door=f"the `{type_}` envelope")
+                self._refuse_reading_value_write(
+                    _record_map, _record_map,
+                    door=f"the `{type_}` envelope")
+        if type_ == "PointRevised":
+            # #16297 review 3: a `PointRevised` can edit a `:Point` reading's
+            # value in place (or strip one third of a stored quantity) — the
+            # same refusal the SDK's `_update_point` runs, at this journal-first
+            # seam. Both channels are swept (kwargs payload and a positional
+            # record), plus the splice, mirroring the `EventRecorded` arm above.
+            _pr_guards = [payload, *record]
+            if record and isinstance(record[0], dict):
+                _pr_guards.append({**payload, **record[0]})
+            for _map in _pr_guards:
+                if not isinstance(_map, dict):
+                    continue
+                self._refuse_point_reading_value_write(
+                    _map, _map, door=f"the `{type_}` envelope")
         # ── #11825 (review cycle 3, P1; moved to this chokepoint in cycle 6) ──
         # The FIFTH shape — a STATE OP on an `:Event`. Gating on
         # `type_ == "EventRecorded"` left the seam open one record type over. A
@@ -1874,7 +2718,7 @@ class EventAPI:
             # folding it stored `status='superseded'`). `live.label_names_an_event`
             # is that union, shared with the Phase-1 arm in `sdk._validate_bundle`
             # so the two cannot disagree.
-            _op = _map.get("op")
+            _op = _plain_str(_map.get("op"))
             if (isinstance(_op, str)
                     and label_names_an_event(_map.get("label"))
                     and _op in _ENTITY_MUTATION_STATE_OPS):
@@ -1887,31 +2731,30 @@ class EventAPI:
                 self._refuse_event_state(
                     _state if isinstance(_state, dict) else {}, _map,
                     door=f"the `{type_}` envelope")
+                self._refuse_reading_value_write(
+                    _state if isinstance(_state, dict) else {}, _map,
+                    door=f"the `{type_}` envelope")
+            elif (isinstance(_op, str)
+                    and _op in _ENTITY_MUTATION_STATE_OPS
+                    and _canonical_label_content(_map.get("label"))
+                    in _CANONICAL_ENTITY_LABELS):
+                # #16297 review 2: a NON-Event state op still writes quantity
+                # members — grade the resulting node state (a bare `unit=None`
+                # on a quantity-bearing Object/Point/Subject/Source strips one
+                # third of the value).
+                _state = _map.get("state")
+                _state = _state if isinstance(_state, dict) else {}
+                if _canonical_label_content(_map.get("label")) == "Point":
+                    # #16297 review 6: a `:Point` target is probed ONCE — the
+                    # reading-value gate enforces both reading immutability AND
+                    # the quantity view in a single `:Point` probe, so the
+                    # generic quantity gate must not re-probe it.
+                    self._refuse_point_reading_value_write(
+                        _state, _map, door=f"the `{type_}` envelope")
+                else:
+                    self._refuse_entity_quantity_state_op(
+                        _state, _map, door=f"the `{type_}` envelope")
         if record:
-            if len(record) > 1:
-                raise TypeError(
-                    f"_emit takes at most ONE record payload, got {len(record)}")
-            # ⛔ AN EXACT `dict`, because the guard and the ENCODER read it by
-            # different paths (#11996 review round 8, measured): a `dict` SUBCLASS
-            # can answer `__iter__` with one set of keys while `json.dumps` writes
-            # the ones it actually holds, so every guard below inspects fewer keys
-            # than the record carries:
-            #
-            #     _emit("PointAdded", Hidden({"id": "p1", "content": "c",
-            #                                 "evidence_fold": True},
-            #                                shown={"id", "content"}))
-            #       -> LANDED, and `record_is_evidence_fold` read it as a fold
-            #
-            # A caller-built container whose iteration is not its contents is the
-            # same "two readers disagree" class as a lying vector element, and no
-            # producer here passes one, so it is refused rather than copied.
-            if type(record[0]) is not dict:
-                raise ValueError(
-                    f"_emit's record payload must be an exact `dict`, got "
-                    f"{type(record[0]).__name__}: a mapping SUBCLASS can show the "
-                    f"guards one set of keys while the journal's encoder writes "
-                    f"another, so no key refusal can cover it (#11948).")
-            _refuse_non_str_keys(record[0], f"the `{type_}` record door")
             _refuse_caller_named_record_keys(
                 record[0], f"the `{type_}` record door")
             # ⛔ NOT a payload field on this channel either: see
@@ -2296,6 +3139,8 @@ class EventAPI:
         # basisPoints=20000)` must not land a 200% ratio on a node, for the same
         # reason `amountMinor` without a currency must not land.
         refuse_malformed_percent_in_payload(event, door=f"EventAPI.{type_}")
+        # #15910: …and the quantity family, same walk, same seam.
+        refuse_malformed_quantity_in_payload(event, door=f"EventAPI.{type_}")
         # #9190: the append REPORTS the record's journal position, and that
         # number is the record's `journal_event.seq`.
         #
@@ -2322,6 +3167,7 @@ class EventAPI:
             projection=self.projection, scope_label="event_api._emit")
         return event
 
+    @_serialized_event_api_reading_write
     def emit_belief(self, type_: str, **payload) -> None:
         """#2884 A6: best-effort journal append for the EP/dream belief write-back.
 
@@ -2377,6 +3223,11 @@ class EventAPI:
         because the flat claim "every payload-shape refusal is raised here"
         stopped being true the moment the pure-only call landed.
         """
+        # #16297 review 4 (P1): normalise `type_`/`op` to their base-`str`
+        # content before the eager comparisons below — a `str` subclass
+        # overriding `__eq__`/`__hash__` passes them while the journal's encoder
+        # writes the base content (the guard and the record grade two names).
+        type_ = _plain_str(type_)
         _refuse_caller_named_funnel_keys(payload, "`emit_belief`")
         # …and the MONEY family, which is the other gate `_emit` runs and this
         # arm would otherwise swallow the same way. Found by the review of the
@@ -2395,6 +3246,12 @@ class EventAPI:
         # raised `PercentValueError` on the identical payload. Pure walk of the
         # same shape as the money one, so it belongs on this side of the arm.
         refuse_malformed_percent_in_payload(
+            payload, door="EventAPI.emit_belief")
+        # …and the QUANTITY family, the fourth time this divergence class was
+        # found one family over (#15910): `emit_belief(..., quantityMinor=10)`
+        # must not be swallowed while `add_point` raises on the identical
+        # payload.
+        refuse_malformed_quantity_in_payload(
             payload, door="EventAPI.emit_belief")
         # …and the KIND family, the last gate `_emit` runs before its commit
         # point. Found by the review of the money fix one family over AGAIN,
@@ -2433,6 +3290,9 @@ class EventAPI:
             self._refuse_event_state(_record_map, _record_map,
                                      door="EventAPI.emit_belief",
                                      degrade_read=True)
+            self._refuse_reading_value_write(
+                _record_map, _record_map, door="EventAPI.emit_belief",
+                degrade_read=True)
         # ── #11825 (review cycle 3, P1): the FIFTH shape — a STATE OP on an `:Event` ──
         # Gating on `type_ == "EventRecorded"` left the seam open one record type
         # over. A caller can hand this door the canonical state-op record for ANY
@@ -2481,9 +3341,10 @@ class EventAPI:
         # The eager check is what gives the caller a refusal NAMING the door they used;
         # making it unconditional is also what keeps the two predicates identical rather
         # than one being shadowed for a record type both accept.
+        _op = _plain_str(payload.get("op"))
         if label_names_an_event(payload.get("label")) \
-                and isinstance(payload.get("op"), str) \
-                and payload.get("op") in _ENTITY_MUTATION_STATE_OPS:
+                and isinstance(_op, str) \
+                and _op in _ENTITY_MUTATION_STATE_OPS:
             # ── #15179 review P1: the STORED half, at this door too ───────
             # The same read, merge and table as `_emit`'s state-op arm — this
             # call exists to answer with a refusal that NAMES the door the caller
@@ -2494,6 +3355,42 @@ class EventAPI:
             self._refuse_event_state(
                 payload.get("state") if isinstance(payload.get("state"), dict)
                 else {}, payload, door="EventAPI.emit_belief",
+                degrade_read=True)
+            self._refuse_reading_value_write(
+                payload.get("state") if isinstance(payload.get("state"), dict)
+                else {}, payload, door="EventAPI.emit_belief",
+                degrade_read=True)
+        elif (isinstance(_op, str)
+                and _op in _ENTITY_MUTATION_STATE_OPS
+                and _canonical_label_content(payload.get("label"))
+                in _CANONICAL_ENTITY_LABELS):
+            # #16297 review 2: a NON-Event state op still writes quantity
+            # members — grade the resulting node state (a bare `unit=None` on a
+            # quantity-bearing Object/Point/Subject/Source strips one third of
+            # the value). The refusal NAMES the door before the best-effort
+            # `except` below can swallow it.
+            _state = payload.get("state")
+            _state = _state if isinstance(_state, dict) else {}
+            if _canonical_label_content(payload.get("label")) == "Point":
+                # #16297 review 6: a `:Point` target is probed ONCE — the
+                # reading-value gate enforces both reading immutability AND the
+                # quantity view in a single `:Point` probe.
+                self._refuse_point_reading_value_write(
+                    _state, payload, door="EventAPI.emit_belief",
+                    degrade_read=True)
+            else:
+                self._refuse_entity_quantity_state_op(
+                    _state, payload, door="EventAPI.emit_belief",
+                    degrade_read=True)
+        # #16297 review 3: a `PointRevised` through this door can edit a
+        # `:Point` reading's value in place (or strip one third of a stored
+        # quantity) — refuse it eagerly, before the best-effort `except` below
+        # can swallow a `QuantityValueError` (a `ReadingValueImmutableError`
+        # already re-raises there, but a bare `unit=None` quantity strip raises
+        # `QuantityValueError` and would otherwise be logged-and-dropped).
+        if type_ == "PointRevised":
+            self._refuse_point_reading_value_write(
+                payload, payload, door="EventAPI.emit_belief",
                 degrade_read=True)
         try:
             self._emit(type_, **payload)
@@ -2513,7 +3410,8 @@ class EventAPI:
             # raises OSError, not this, so an outage keeps its best-effort
             # posture and the graph is still read once, inside `_emit`.
             from .sdk import UnapprovedKindNamespace
-            if isinstance(exc, UnapprovedKindNamespace):
+            if isinstance(exc, (UnapprovedKindNamespace,
+                                ReadingValueImmutableError)):
                 raise
             logger.warning(
                 "failed to append %s event to ingest log: %s", type_, exc)

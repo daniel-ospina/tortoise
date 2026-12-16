@@ -73,6 +73,10 @@ from tortoise.money import (
     PAYLOAD_MAX_DEPTH,
     VERBATIM,
 )
+from tortoise.quantity import (
+    QUANTITY_EXPONENT,
+    QUANTITY_MINOR,
+)
 
 __all__ = [
     "BASIS_POINTS",
@@ -106,6 +110,13 @@ PERCENT_VALUE_FIELDS: tuple[str, ...] = (BASIS_POINTS, VERBATIM)
 #: a renamed member cannot leave this list silently stale.
 _MONEY_MEMBERS: tuple[str, ...] = (
     AMOUNT_MINOR, CURRENCY, MINOR_UNIT_EXPONENT)
+
+#: A quantity's two SCALE members (#15910). ``unit`` is deliberately EXCLUDED:
+#: a bare ``unit`` belongs to a legacy ``value`` + ``unit`` reading and is not a
+#: quantity value, so naming it here would make the shared-evidence rule fire on
+#: ordinary metadata. Read from ``quantity``'s own constants for the same
+#: no-stale-list reason as ``_MONEY_MEMBERS``.
+_QUANTITY_MEMBERS: tuple[str, ...] = (QUANTITY_MINOR, QUANTITY_EXPONENT)
 
 
 class PercentValueError(ValueError):
@@ -297,6 +308,7 @@ def refuse_shared_evidence(named: Mapping[str, Any], *,
     """
     named_money = bool(set(named) & set(_MONEY_MEMBERS))
     named_percent = BASIS_POINTS in named
+    named_quantity = bool(set(named) & set(_QUANTITY_MEMBERS))
     supplied = named.get(VERBATIM)
     if supplied is None:
         return
@@ -309,19 +321,27 @@ def refuse_shared_evidence(named: Mapping[str, Any], *,
             f"{reason}. `{VERBATIM}` is ONE property on the carrier, so it can "
             "be the source text of ONE value — write each value's evidence on "
             "its own carrier, or drop the evidence from this bag (#11915, "
-            "#11827)."
+            "#11827, #15910)."
         )
 
-    if named_money and named_percent:
-        refuse("this bag names a money value and a percent value AND supplies a "
-               "single 'verbatim' for both")
-    if named_percent and "money" in held:
-        refuse("this write would overwrite the source text of the money value "
-               "already on this carrier, whose 'verbatim' quotes the amount's "
-               "own prose")
-    if named_money and "percent" in held:
-        refuse("this write would overwrite the source text of the percent value "
-               "already on this carrier")
+    named_shapes = [
+        name for name, present in (
+            ("money", named_money),
+            ("percent", named_percent),
+            ("quantity", named_quantity),
+        ) if present
+    ]
+    if len(named_shapes) > 1:
+        refuse("this bag names " + " and ".join(named_shapes) + " values AND "
+               "supplies a single 'verbatim' for all of them")
+    for shape in named_shapes:
+        for other in ("money", "percent", "quantity"):
+            if shape == other or other not in held:
+                continue
+            refuse(
+                f"this write would overwrite the source text of the {other} "
+                "value already on this carrier, whose 'verbatim' quotes that "
+                "value's own prose")
 
 
 def refuse_malformed_percent_in_payload(payload, *, door: str = "") -> None:
