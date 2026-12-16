@@ -310,10 +310,8 @@ def _edge_mitigation_candidates(
     registry: Any,
     visibility: ReadVisibilityPolicy | None,
 ) -> dict[str, Any]:
-    if not _admit_node(visibility, target_operator_id) or not _admit_node(visibility, from_id):
+    if not _admit_node(visibility, target_operator_id):
         raise SenseMakingNotFoundError(f"Operator or endpoint not accessible: {target_operator_id!r}")
-    if to_id is not None and not _admit_node(visibility, to_id):
-        raise SenseMakingNotFoundError(f"Endpoint not accessible: {to_id!r}")
 
     op_rows = g.ro_query(
         "MATCH (op:Point {id: $opid}) "
@@ -457,8 +455,6 @@ def legal_relation_candidates(
             visibility=visibility,
         )
 
-    if not _admit_node(visibility, from_id):
-        raise SenseMakingNotFoundError(f"Entity not found: {from_id!r}")
     from_res = _ro_resolve_entity(g, from_id)
     if from_res is None:
         raise SenseMakingNotFoundError(f"Entity not found: {from_id!r}")
@@ -470,8 +466,6 @@ def legal_relation_candidates(
 
     canonical_to: str | None = None
     if to_id is not None:
-        if not _admit_node(visibility, to_id):
-            raise SenseMakingNotFoundError(f"Entity not found: {to_id!r}")
         to_res = _ro_resolve_entity(g, to_id)
         if to_res is None:
             raise SenseMakingNotFoundError(f"Entity not found: {to_id!r}")

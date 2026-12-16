@@ -1286,7 +1286,7 @@ def assemble_why_blocks(
             #    to the label that actually failed. A batch where NOTHING resolves
             #    still yields `{}`, through the empty `existing_ids` in the final
             #    loop (never by discarding other labels' work).
-            _g_query = g.query
+            _g_query = g.ro_query
             if labels_by_id:
                 hinted: dict[str, list[str]] = {}
                 unhinted: list[str] = []
@@ -1384,7 +1384,7 @@ def assemble_why_blocks(
                 _rank_snap = dict(_rank)
                 try:
                     _assemble_supports(
-                        g.query(_for_label(_template, _label),
+                        g.ro_query(_for_label(_template, _label),
                                 params={"ids": _ids}).result_set,
                         blocks,
                         operator_leg=_operator,
@@ -1403,7 +1403,7 @@ def assemble_why_blocks(
         for _label, _ids in resolved.items():
             try:
                 _assemble_conflicts(
-                    g.query(_for_label(_CONFLICTS_CYPHER, _label),
+                    g.ro_query(_for_label(_CONFLICTS_CYPHER, _label),
                             params={"ids": _ids}).result_set,
                     blocks,
                 )
@@ -1426,7 +1426,7 @@ def assemble_why_blocks(
                 continue
             try:
                 _assemble_tradeoffs(
-                    g.query(_for_label(_TRADEOFFS_CYPHER, _label),
+                    g.ro_query(_for_label(_TRADEOFFS_CYPHER, _label),
                             params={"ids": _ids}).result_set,
                     blocks,
                 )
@@ -1440,7 +1440,7 @@ def assemble_why_blocks(
                 continue
             try:
                 _assemble_assessments(
-                    g.query(_for_label(_ASSESSMENTS_CYPHER, _label),
+                    g.ro_query(_for_label(_ASSESSMENTS_CYPHER, _label),
                             params={"ids": _ids}).result_set,
                     blocks,
                 )

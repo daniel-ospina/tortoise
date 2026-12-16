@@ -1318,11 +1318,11 @@ def latest_readings(
     # a truncated page set that reported nothing, and `tools/turn_parity_census.py`
     # names the consequence ("silence, not an error"). One row, so a result-set
     # cap cannot truncate it to a lie.
-    expected = int(g.query(f"{where} RETURN count(e)", params=params).result_set[0][0])
+    expected = int(g.ro_query(f"{where} RETURN count(e)", params=params).result_set[0][0])
     rows: list[Any] = []
     cursor = 0
     while True:
-        page = g.query(
+        page = g.ro_query(
             cypher, params={**params, "cursor": cursor, "batch": batch}
         ).result_set
         # `if not page` FIRST (the order `_paged_rows` uses): an empty tail must
@@ -1444,7 +1444,7 @@ def live_judgements(
         " RETURN properties(p) ORDER BY coalesce(p.evaluatedAt, p.createdAt, '') DESC,"
         " p.id DESC LIMIT $lim"
     )
-    rows = sdk._get_proj().g.query(cypher, params=params).result_set
+    rows = sdk._get_proj().g.ro_query(cypher, params=params).result_set
     return [row[0] for row in rows]
 
 
@@ -1698,7 +1698,7 @@ def _ensure_judgement_edge(sdk: Any, point_id: str, goal_id: str) -> str | None:
     empty). The result names the operator the goal's belief actually flows
     through.
     """
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (p:Point {id:$i})-[:INPUT]->(op:Point)-[:IMPL]->(g) "
         "WHERE g.id = $goal RETURN op.id LIMIT 5",
         params={"i": point_id, "goal": goal_id},
@@ -1764,7 +1764,7 @@ def _extra_operators(
     sdk: Any, point_id: str, goal_id: str, chosen: str | None
 ) -> list[str]:
     """The other IMPL operators this judgement has into ``goal_id``, if any."""
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (p:Point {id:$i})-[:INPUT]->(op:Point)-[:IMPL]->(g) "
         "WHERE g.id = $goal RETURN op.id",
         params={"i": point_id, "goal": goal_id},
@@ -1865,7 +1865,7 @@ def _supersession_evidence(
         return None if guard_class else reason
 
     try:
-        edges = sdk._get_proj().g.query(
+        edges = sdk._get_proj().g.ro_query(
             "MATCH (p:Point {id:$i})-[r]-() "
             "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
             "RETURN type(r) LIMIT 1",

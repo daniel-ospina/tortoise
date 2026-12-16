@@ -1371,6 +1371,7 @@ async def post_goal_target(
         ind_snapshot: dict[str, Any] = {}
         created_measured_edge = False
         created_has_target_edge = False
+        judgement: Any = None
         try:
             # Create/validate the target first: a duplicate-name refusal must not
             # leave a measuredBy edge or indicator behind.
@@ -1458,6 +1459,13 @@ async def post_goal_target(
                     sdk.update_knowledge(ind_id, **ind_snapshot)
                 except Exception:
                     logger.warning("failed to restore indicator props for %s", ind_id)
+            if isinstance(judgement, Mapping) and judgement.get("written"):
+                for jid in (judgement.get("operator_id"), judgement.get("point_id")):
+                    if jid:
+                        try:
+                            sdk.delete_knowledge(str(jid))
+                        except Exception:
+                            logger.warning("failed to roll back judgement node %s", jid)
             raise
         nodes_written = created_nodes + _judgement_nodes_written(judgement)
         return (
@@ -1525,122 +1533,130 @@ async def patch_sense_making_entity(
                 explicit_goal, _ = _resolve_admitted_entity(g, visibility, req.goal_id, label="Goal")
             if req.indicator_id:
                 explicit_ind, _ = _resolve_admitted_entity(g, visibility, req.indicator_id, label="Indicator")
-        sdk.update_knowledge(canonical_id, **updates_for_sdk)
+        update_snapshot = {k: orig_props.get(k) for k in updates_for_sdk}
+        try:
+            sdk.update_knowledge(canonical_id, **updates_for_sdk)
 
-        # Target edits trigger stale invalidation and re-judgement when goal/indicator pair is known
-        judgement = None
-        nodes_written = 0
-        if target_touched:
-            pairs: list[tuple[str | None, str | None]] = []
-            if explicit_goal and explicit_ind:
-                pairs.append((explicit_goal, explicit_ind))
-            else:
-                rows = g.ro_query(
-                    "MATCH (g)-[rm]->(ind)-[rt]->(t {id:$tid}) "
-                    "WHERE (type(rm) = 'measuredBy' OR (type(rm) = 'IMPL' AND rm.label = 'measuredBy')) "
-                    "AND (type(rt) = 'hasTarget' OR (type(rt) = 'IMPL' AND rt.label = 'hasTarget')) "
-                    "AND coalesce(g.is_operator, false) = false "
-                    "AND coalesce(ind.is_operator, false) = false "
-                    "AND coalesce(g.status, 'live') <> 'archived' "
-                    "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) "
-                    "UNION ALL "
-                    "MATCH (g)-[rm]->(ind)-[:INPUT {idx:0}]->(op2:Point {is_operator:true})-[rt]->(t {id:$tid}) "
-                    "WHERE (type(rm) = 'measuredBy' OR (type(rm) = 'IMPL' AND rm.label = 'measuredBy')) "
-                    "AND coalesce(op2.label, rt.label, '') = 'hasTarget' "
-                    "AND coalesce(op2.status, 'live') = 'live' AND coalesce(op2.outdated, false) = false "
-                    "AND coalesce(op2.direction, rt.direction, '->') <> '-' "
-                    "AND coalesce(rt.idx, 1) >= 1 "
-                    "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
-                    "AND coalesce(g.status, 'live') <> 'archived' "
-                    "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) "
-                    "UNION ALL "
-                    "MATCH (g)-[:INPUT {idx:0}]->(op1:Point {is_operator:true})-[rm]->(ind)-[rt]->(t {id:$tid}) "
-                    "WHERE coalesce(op1.label, rm.label, '') = 'measuredBy' "
-                    "AND coalesce(op1.status, 'live') = 'live' AND coalesce(op1.outdated, false) = false "
-                    "AND coalesce(op1.direction, rm.direction, '->') <> '-' "
-                    "AND coalesce(rm.idx, 1) >= 1 "
-                    "AND (type(rt) = 'hasTarget' OR (type(rt) = 'IMPL' AND rt.label = 'hasTarget')) "
-                    "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
-                    "AND coalesce(g.status, 'live') <> 'archived' "
-                    "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) "
-                    "UNION ALL "
-                    "MATCH (g)-[:INPUT {idx:0}]->(op1:Point {is_operator:true})-[rm]->(ind)"
-                    "-[:INPUT {idx:0}]->(op2:Point {is_operator:true})-[rt]->(t {id:$tid}) "
-                    "WHERE coalesce(op1.label, rm.label, '') = 'measuredBy' "
-                    "AND coalesce(op1.status, 'live') = 'live' AND coalesce(op1.outdated, false) = false "
-                    "AND coalesce(op1.direction, rm.direction, '->') <> '-' AND coalesce(rm.idx, 1) >= 1 "
-                    "AND coalesce(op2.label, rt.label, '') = 'hasTarget' "
-                    "AND coalesce(op2.status, 'live') = 'live' AND coalesce(op2.outdated, false) = false "
-                    "AND coalesce(op2.direction, rt.direction, '->') <> '-' AND coalesce(rt.idx, 1) >= 1 "
-                    "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
-                    "AND coalesce(g.status, 'live') <> 'archived' "
-                    "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId)",
-                    params={"tid": canonical_id},
-                ).result_set
-                for row_goal, row_ind in rows:
-                    gid = explicit_goal or (row_goal if row_goal and _admit_node(visibility, row_goal) else None)
-                    iid = explicit_ind or (row_ind if row_ind and _admit_node(visibility, row_ind) else None)
-                    if (gid or iid) and (gid, iid) not in pairs:
-                        pairs.append((gid, iid))
-                if not pairs and (explicit_goal or explicit_ind):
+            # Target edits trigger stale invalidation and re-judgement when goal/indicator pair is known
+            judgement = None
+            nodes_written = 0
+            if target_touched:
+                pairs: list[tuple[str | None, str | None]] = []
+                if explicit_goal and explicit_ind:
                     pairs.append((explicit_goal, explicit_ind))
-            comp_val = str(updates_for_sdk.get("comparator") or orig_props.get("comparator") or "<=")
-            thr_val = float(
-                updates_for_sdk.get("threshold")
-                if "threshold" in updates_for_sdk
-                else orig_props.get("threshold", 0.0)
-            )
-            dwell_val = int(
-                updates_for_sdk.get("dwell")
-                if "dwell" in updates_for_sdk
-                else orig_props.get("dwell", 1)
-            )
-            if not pairs:
-                derived_invalidation.invalidate_stale(
-                    sdk, goal_id=explicit_goal, indicator_id=explicit_ind, target_id=canonical_id
+                else:
+                    rows = g.ro_query(
+                        "MATCH (g)-[rm]->(ind)-[rt]->(t {id:$tid}) "
+                        "WHERE (type(rm) = 'measuredBy' OR (type(rm) = 'IMPL' AND rm.label = 'measuredBy')) "
+                        "AND (type(rt) = 'hasTarget' OR (type(rt) = 'IMPL' AND rt.label = 'hasTarget')) "
+                        "AND coalesce(g.is_operator, false) = false "
+                        "AND coalesce(ind.is_operator, false) = false "
+                        "AND coalesce(g.status, 'live') <> 'archived' "
+                        "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) "
+                        "UNION ALL "
+                        "MATCH (g)-[rm]->(ind)-[:INPUT {idx:0}]->(op2:Point {is_operator:true})-[rt]->(t {id:$tid}) "
+                        "WHERE (type(rm) = 'measuredBy' OR (type(rm) = 'IMPL' AND rm.label = 'measuredBy')) "
+                        "AND coalesce(op2.label, rt.label, '') = 'hasTarget' "
+                        "AND coalesce(op2.status, 'live') = 'live' AND coalesce(op2.outdated, false) = false "
+                        "AND coalesce(op2.direction, rt.direction, '->') <> '-' "
+                        "AND coalesce(rt.idx, 1) >= 1 "
+                        "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
+                        "AND coalesce(g.status, 'live') <> 'archived' "
+                        "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) "
+                        "UNION ALL "
+                        "MATCH (g)-[:INPUT {idx:0}]->(op1:Point {is_operator:true})-[rm]->(ind)-[rt]->(t {id:$tid}) "
+                        "WHERE coalesce(op1.label, rm.label, '') = 'measuredBy' "
+                        "AND coalesce(op1.status, 'live') = 'live' AND coalesce(op1.outdated, false) = false "
+                        "AND coalesce(op1.direction, rm.direction, '->') <> '-' "
+                        "AND coalesce(rm.idx, 1) >= 1 "
+                        "AND (type(rt) = 'hasTarget' OR (type(rt) = 'IMPL' AND rt.label = 'hasTarget')) "
+                        "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
+                        "AND coalesce(g.status, 'live') <> 'archived' "
+                        "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) "
+                        "UNION ALL "
+                        "MATCH (g)-[:INPUT {idx:0}]->(op1:Point {is_operator:true})-[rm]->(ind)"
+                        "-[:INPUT {idx:0}]->(op2:Point {is_operator:true})-[rt]->(t {id:$tid}) "
+                        "WHERE coalesce(op1.label, rm.label, '') = 'measuredBy' "
+                        "AND coalesce(op1.status, 'live') = 'live' AND coalesce(op1.outdated, false) = false "
+                        "AND coalesce(op1.direction, rm.direction, '->') <> '-' AND coalesce(rm.idx, 1) >= 1 "
+                        "AND coalesce(op2.label, rt.label, '') = 'hasTarget' "
+                        "AND coalesce(op2.status, 'live') = 'live' AND coalesce(op2.outdated, false) = false "
+                        "AND coalesce(op2.direction, rt.direction, '->') <> '-' AND coalesce(rt.idx, 1) >= 1 "
+                        "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
+                        "AND coalesce(g.status, 'live') <> 'archived' "
+                        "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId)",
+                        params={"tid": canonical_id},
+                    ).result_set
+                    for row_goal, row_ind in rows:
+                        gid = explicit_goal or (row_goal if row_goal and _admit_node(visibility, row_goal) else None)
+                        iid = explicit_ind or (row_ind if row_ind and _admit_node(visibility, row_ind) else None)
+                        if (gid or iid) and (gid, iid) not in pairs:
+                            pairs.append((gid, iid))
+                    if not pairs and (explicit_goal or explicit_ind):
+                        pairs.append((explicit_goal, explicit_ind))
+                comp_val = str(updates_for_sdk.get("comparator") or orig_props.get("comparator") or "<=")
+                thr_val = float(
+                    updates_for_sdk.get("threshold")
+                    if "threshold" in updates_for_sdk
+                    else orig_props.get("threshold", 0.0)
                 )
-            for pair_goal, pair_ind in pairs:
-                derived_invalidation.invalidate_stale(
-                    sdk, goal_id=pair_goal, indicator_id=pair_ind, target_id=canonical_id
+                dwell_val = int(
+                    updates_for_sdk.get("dwell")
+                    if "dwell" in updates_for_sdk
+                    else orig_props.get("dwell", 1)
                 )
-                if pair_goal and pair_ind:
-                    target_obj = goal_judgement.Target(
-                        target_id=canonical_id,
-                        comparator=goal_judgement.canonical_comparator(comp_val),
-                        threshold=thr_val,
-                        dwell=dwell_val,
+                if not pairs:
+                    derived_invalidation.invalidate_stale(
+                        sdk, goal_id=explicit_goal, indicator_id=explicit_ind, target_id=canonical_id
                     )
-                    if visibility is None:
-                        has_readings = bool(goal_judgement.latest_readings(sdk, pair_ind, limit=1))
-                    else:
-                        has_readings = _visible_judgement_exists(sdk, pair_ind, target_obj, visibility)
-                    if has_readings:
-                        result = _judge_and_record_visible(
-                            sdk,
-                            goal_id=pair_goal,
-                            indicator_id=pair_ind,
-                            target=target_obj,
-                            visibility=visibility,
+                for pair_goal, pair_ind in pairs:
+                    derived_invalidation.invalidate_stale(
+                        sdk, goal_id=pair_goal, indicator_id=pair_ind, target_id=canonical_id
+                    )
+                    if pair_goal and pair_ind:
+                        target_obj = goal_judgement.Target(
+                            target_id=canonical_id,
+                            comparator=goal_judgement.canonical_comparator(comp_val),
+                            threshold=thr_val,
+                            dwell=dwell_val,
                         )
-                        if result is not None:
-                            nodes_written += _judgement_nodes_written(result)
-                            if judgement is None:
-                                judgement = result
+                        if visibility is None:
+                            has_readings = bool(goal_judgement.latest_readings(sdk, pair_ind, limit=1))
+                        else:
+                            has_readings = _visible_judgement_exists(sdk, pair_ind, target_obj, visibility)
+                        if has_readings:
+                            result = _judge_and_record_visible(
+                                sdk,
+                                goal_id=pair_goal,
+                                indicator_id=pair_ind,
+                                target=target_obj,
+                                visibility=visibility,
+                            )
+                            if result is not None:
+                                nodes_written += _judgement_nodes_written(result)
+                                if judgement is None:
+                                    judgement = result
 
-        hist = entity_history_and_sources(sdk, canonical_id, limit=5, visibility=visibility)
-        return (
-            {
-                "entity": hist["entity"],
-                "judgement": _strip_denied_ids(judgement, visibility),
-                "workspace_url": build_workspace_url(
-                    "entity", canonical_id, graph_id=scoped_org.get("graph_id"), hosted=True
-                ),
-            },
-            nodes_written,
-            "entity",
-            canonical_id,
-            {"fields": sorted(updates_for_sdk.keys())},
-        )
+            hist = entity_history_and_sources(sdk, canonical_id, limit=5, visibility=visibility)
+            return (
+                {
+                    "entity": hist["entity"],
+                    "judgement": _strip_denied_ids(judgement, visibility),
+                    "workspace_url": build_workspace_url(
+                        "entity", canonical_id, graph_id=scoped_org.get("graph_id"), hosted=True
+                    ),
+                },
+                nodes_written,
+                "entity",
+                canonical_id,
+                {"fields": sorted(updates_for_sdk.keys())},
+            )
+        except Exception:
+            try:
+                sdk.update_knowledge(canonical_id, **update_snapshot)
+            except Exception:
+                logger.warning("failed to restore patched fields for %s", canonical_id)
+            raise
 
     return await _run_write(request, scoped_org, _do, op="sense_making.entity_patch", check_limit=True)
 
