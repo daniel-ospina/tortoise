@@ -3126,6 +3126,7 @@ def resolve_active_graph(source, org_id: str, graph_id: str) -> dict[str, Any]:
     client error, not a control-plane failure).
     """
     invalid_seen = False
+    invalid_reason = None
     for row in _sweep_graph_list(source, org_id):
         if row.get("_invalid"):
             # #15138: an `_invalid` row is a ROW DEFECT (an id-shaped namespace),
@@ -3134,10 +3135,16 @@ def resolve_active_graph(source, org_id: str, graph_id: str) -> dict[str, Any]:
             # sent the operator looking for a tombstone instead of the column.
             if row.get("graph_id") == graph_id:
                 invalid_seen = True
+                invalid_reason = row.get("_invalid_reason")
             continue
         if row["graph_id"] == graph_id or graph_id in (row.get("alias_ids") or ()):
             return row
     if invalid_seen:
+        if invalid_reason:
+            raise ValueError(
+                f"graph {graph_id!r} is ACTIVE but its row is invalid "
+                f"({invalid_reason}) -- so the sweep cannot dump or measure it; "
+                f"repair that row first (#15138)")
         raise ValueError(
             f"graph {graph_id!r} is ACTIVE but its `public.graphs.namespace` is "
             f"not a storage name for THIS graph -- the row is id-shaped, it embeds "

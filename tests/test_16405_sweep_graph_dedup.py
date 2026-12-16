@@ -345,6 +345,8 @@ def test_cleanly_promoted_twice_drifted_and_pre_graphs_fallback_shapes():
     assert len(bad) == 1 and bad[0]["namespace"] == "" and bad[0]["graph_name"] == ""
     assert "Duplicate active graph namespace" in bad[0]["_invalid_reason"]
     with pytest.raises(ValueError, match="Duplicate active graph namespace"):
+        resolve_active_graph(dup_src, ORG, SIB2_GID)
+    with pytest.raises(ValueError, match="Duplicate active graph namespace"):
         _active_graph_names(dup_src, ORG)
     with pytest.raises(ValueError, match="Duplicate active graph namespace"):
         _active_graph_names(dup_src, ORG, active_rows=[
