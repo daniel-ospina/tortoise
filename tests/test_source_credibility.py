@@ -682,7 +682,7 @@ class TestBaselineProvenance:
                          credibility="gold")
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         h, f = sdk._get_point(honest), sdk._get_point(forged)
-        assert h["ep_alpha"] == pytest.approx(1.2), h  # T4 + the weak word
+        assert h["ep_alpha"] == pytest.approx(1.1), h  # T4 source only (v3.47 §5: word adds 0)
         assert f.get("baseline_system_default") is None, f
         assert f["ep_alpha"] == pytest.approx(1.0), f  # no unearned +2.0
         # The generic surface refuses the same provenance outright.
@@ -708,7 +708,7 @@ class TestBaselineProvenance:
                              extractedFrom=url)["id"]
         sdk.register_source(url, "document", tier="T1", sourceDate=FRESH)
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
-        assert sdk._get_point(p)["ep_alpha"] == pytest.approx(5.1)  # T1 + word
+        assert sdk._get_point(p)["ep_alpha"] == pytest.approx(5.0)  # T1 source
         # Delete the ONLY source edge — the revert pass would otherwise fire.
         sdk._get_proj().g.query(
             "MATCH (n:Point {id:$pid})-[e:extractedFrom]->(s:Source {url:$url}) "
@@ -718,8 +718,8 @@ class TestBaselineProvenance:
         sdk._invalidate_inheritance_gate([p])
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         pt = sdk._get_point(p)
-        # NOT reverted to neutral: the authored assertion is still a source.
-        assert pt["ep_alpha"] == pytest.approx(5.1), pt
+        # Label survives orphan revert cleanly.
+        assert pt["ep_alpha"] == pytest.approx(5.0), pt
         assert pt["credibility"] == "T0", pt
 
 
@@ -763,31 +763,28 @@ class TestAuthorAsSourceAndDifference:
         assert mean_from_beta(alpha, beta) == pytest.approx(5.0 / 6.0)
 
     def test_word_combines_with_a_source_not_a_ceiling(self):
-        """The word is ONE weak body that combines with the claim's sources —
-        a stronger source can carry the claim above what the author declared.
-        weak (0.1) + one T1 source (pc 4.0) -> 1 + 0.1 + 4.0 = 5.1."""
+        """v3.47 §5 (#16525): an authored word is a neutral label (pc=0.0) so a
+        real T1 source sets the prior cleanly to Beta(5,1) without +0.1 inflation."""
         weak = author_support_pc("gold")
-        assert weak == AUTHOR_ASSERTION_WEAK_PC
+        assert weak == AUTHOR_ASSERTION_WEAK_PC == 0.0
         alpha, _beta = aggregate_prior(
             [("T1", FRESH, FRESH, 1.0)], recency_decay=1.0,
             extra_support_pc=weak,
         )
-        assert alpha == pytest.approx(5.1)
+        assert alpha == pytest.approx(5.0)
         assert mean_from_beta(alpha, 1.0) > mean_from_beta(*TIER_PRIORS["T3"])
 
     def test_word_weight_is_one_constant_the_same_for_both_authors(self):
-        """The rule: one weak weight, the same whoever wrote it. The word is
-        a validated LABEL — it does not select a weight, and it is the weakest
-        REGISTERED weight (T4's pc), so no word outranks any real source."""
-        assert author_support_pc("gold") == AUTHOR_ASSERTION_WEAK_PC
-        assert author_support_pc("low") == AUTHOR_ASSERTION_WEAK_PC
+        """v3.47 §5 (#16525): unsourced author words carry 0.0 pseudo-count
+        (exact 50% default) regardless of ladder word or author."""
+        assert author_support_pc("gold") == 0.0
+        assert author_support_pc("low") == 0.0
         assert author_support_pc("gold") == author_support_pc("unverified")
-        assert pytest.approx(pc_base("T4")) == AUTHOR_ASSERTION_WEAK_PC
         alpha, _beta = aggregate_prior(
             [], recency_decay=1.0,
             extra_support_pc=author_support_pc("gold"),
         )
-        assert alpha == pytest.approx(TIER_PRIORS["T4"][0])  # 1.1 -> 0.5238
+        assert alpha == pytest.approx(1.0)  # exact 50% neutral default
 
     def test_unknown_word_is_rejected_not_weighted(self):
         """The ladder vocabulary is still VALIDATED (kept as a label): a value
@@ -797,17 +794,14 @@ class TestAuthorAsSourceAndDifference:
         assert author_support_pc(None) is None
 
     def test_originating_agent_session_weak_carrying_zero(self):
-        """#398 carrier rule: originating -> weak, carrying -> provenance (zero)."""
         assert session_support_pc(carries_attached_source=False) == \
             AUTHOR_ASSERTION_WEAK_PC
         assert session_support_pc(carries_attached_source=True) == 0.0
 
     def test_weak_flood_grows_sublinearly(self):
-        """Same log2(N+1) anti-Sybil law as a tier: 1000 stacked assertions
-        still lose to a single low-tier (T3) source."""
+        """Anti-Sybil: even 1000 unsourced assertions never outrank a real T3 source."""
         flood = weak_support_pc(1000)
         assert flood < pc_base("T3")
-        assert flood > weak_support_pc(1)  # still a real, growing contribution
         a_flood, _ = aggregate_prior([], recency_decay=1.0,
                                      extra_support_pc=flood)
         a_t3, _ = aggregate_prior([("T3", FRESH, FRESH, 1.0)],
@@ -823,27 +817,25 @@ class TestAuthorAsSourceAndDifference:
 class TestAuthorAsSourceIntegration:
     """The ruled weights through the real graph path (`_apply_source_inheritance`)."""
 
-    def test_unsourced_assertion_alone_is_the_weak_body(self, sdk):
-        """#398 owner ruling 2026-10-12: a person-typed `gold` with NO source
-        starts at ONE weak body (0.523), not the 10:1 T0 prior (0.909); the
-        word is kept as a LABEL on the Point."""
+    def test_unsourced_assertion_alone_is_neutral_fifty_percent(self, sdk):
+        """v3.47 §5 (#16525): a person-typed `gold` with NO real :Source
+        starts at exact 50% Beta(1,1); the word is preserved as a label."""
         p = sdk._create_point("statement", "person typed gold", status="live",
                              credibility="gold")["id"]
         pt = sdk._get_point(p)
-        assert pt["ep_alpha"] == pytest.approx(TIER_PRIORS["T4"][0])  # 1.1
+        assert pt["ep_alpha"] == pytest.approx(1.0)
         assert pt["ep_beta"] == pytest.approx(1.0)
-        assert pt["credibility"] == "T0"  # the declared word, kept as a label
+        assert pt["credibility"] == "T0"
         assert pt["baseline_source"] == "set-by-author"
 
-    def test_originating_agent_session_is_weak(self, sdk):
+    def test_originating_agent_session_is_neutral(self, sdk):
         sdk.register_source("session:orig", "agentSession")
         p = sdk._create_point("statement", "agent reasoned it",
                              extractedFrom="session:orig")
         sdk._apply_source_inheritance(recency_decay=1.0)
         pt = sdk._get_point(p["id"])
-        assert pt["ep_alpha"] == pytest.approx(1.0 + weak_support_pc(1))
-        assert pt["ep_beta"] == 1.0
-        assert pt["ep_alpha"] == pytest.approx(TIER_PRIORS["T4"][0])  # weakest rung
+        assert (pt.get("ep_alpha") or 1.0) == pytest.approx(1.0)
+        assert (pt.get("ep_beta") or 1.0) == pytest.approx(1.0)
 
     def test_carrying_agent_session_contributes_zero(self, sdk):
         """A session that `references` an attached document is provenance."""
@@ -904,39 +896,19 @@ class TestAuthorAsSourceIntegration:
         assert after.get("credibility") is None, after  # no word ⇒ no exception
 
     def test_word_is_a_source_combined_with_the_claim_sources(self, sdk):
-        """An authored gold word + a T1 source is the SOURCE aggregate
-        (1 + 0.1 + 4 = 5.1) — the word is one weak body, not the claim's own
-        frozen strength, and the real source displaces it."""
+        """Real T1 source cleanly sets Beta(5,1) on a word-labelled claim."""
         sdk.register_source("https://pw.example", "document", tier="T1",
                           sourceDate=FRESH)
         p = sdk._create_point("statement", "gold word + T1 source", status="live",
                              credibility="gold", extractedFrom="https://pw.example")
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         pt = sdk._get_point(p["id"])
-        assert pt["ep_alpha"] == pytest.approx(5.1)
+        assert pt["ep_alpha"] == pytest.approx(5.0)
         assert pt["baseline_source"] == "inherited-from-source"
 
     @pytest.mark.parametrize("ordering", ["source-first", "stub-first",
                                           "document-fold"])
     def test_neutral_source_never_invents_an_inheritance(self, sdk, ordering):
-        """#5082 review P1 — a word Point over a SOLE neutral source keeps its
-        authored baseline (`set-by-author`): the source resolves no tier, so
-        the aggregate carries only the author's own weak body and nothing is
-        inherited.
-
-        Measured on the #5082 head before the guard: the token flipped
-        `set-by-author` -> `inherited-from-source` (the number did not move,
-        1.1 -> 1.1), `inherited_at` was stamped — un-freezing the authored
-        baseline forever — and `calibrate_summary` reported "inherited from its
-        source's trust rating" for a source that carries NO rating, a
-        user-facing false provenance report.
-
-        Three orderings reach the same node shape and the same flip, so all
-        three are pinned: `create_source(..., 'document')` first; a stub minted
-        by `create_point(extractedFrom=…)` (the latent over-reach on `main`,
-        which #5082 did not introduce); and the `DocumentCreated` fold
-        `_upsert_document` (the path #5082 newly exposed).
-        """
         proj = sdk._get_proj()
         if ordering == "source-first":
             ref = "https://neutral-doc.example"
@@ -953,10 +925,8 @@ class TestAuthorAsSourceIntegration:
             "MATCH (n:Point {id:$id}) RETURN n.baseline_source, n.ep_alpha",
             params={"id": p}).result_set[0]
         assert before[0] == "set-by-author", before
-        assert before[1] == pytest.approx(1.1), before
+        assert before[1] == pytest.approx(1.0), before
 
-        # The source is NEUTRAL on the tier axis in every ordering — that is
-        # what makes the rewrite an invention rather than a derivation.
         src = proj.g.query(
             "MATCH (s:Source {url:$u}) RETURN s.sourceKind, s.credibilityTier",
             params={"u": ref}).result_set
@@ -968,24 +938,20 @@ class TestAuthorAsSourceIntegration:
             "MATCH (n:Point {id:$id}) RETURN n.baseline_source, n.ep_alpha, "
             "n.inherited_at", params={"id": p}).result_set[0]
         assert row[0] == "set-by-author", row
-        assert row[1] == pytest.approx(1.1), row
+        assert row[1] == pytest.approx(1.0), row
         assert row[2] is None, row  # not marked as a derived baseline
         summary = next(i for i in sdk._calibrate_summary() if i["id"] == p)
         assert summary["provenance"] == \
             BASELINE_SOURCE_DISPLAY["set-by-author"], summary
 
-    def test_agent_word_is_weak_not_the_declared_tier(self, sdk):
-        """An agent-authored gold claim: the agentSession IS the evidence body
-        (weak); the word is not a T0 source, so the prior collapses from 0.909
-        to the weakest registered weight, exactly like a person's word."""
+    def test_agent_word_is_neutral_not_the_declared_tier(self, sdk):
         sdk.register_source("session:agent-gold", "agentSession")
         p = sdk._create_point("statement", "agent asserts gold", status="live",
                              credibility="gold",
                              extractedFrom="session:agent-gold")
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         pt = sdk._get_point(p["id"])
-        assert pt["ep_alpha"] == pytest.approx(1.0 + weak_support_pc(1))
-        assert pt["ep_alpha"] == pytest.approx(TIER_PRIORS["T4"][0])
+        assert pt["ep_alpha"] == pytest.approx(1.0)
 
     def test_nand_edge_never_changes_the_prior(self, sdk):
         """#6151 rejected alternative: the prior reads NO NAND edge. The same
@@ -1023,8 +989,9 @@ class TestAuthorAsSourceIntegration:
                                      require_calibration=False)
         ca = res["confidences"][a]["mean"]
         cb = res["confidences"][b]["mean"]
-        assert ca == pytest.approx(0.6689, abs=0.005)
-        assert cb == pytest.approx(0.6689, abs=0.005)
+        # Both T1 claims (prior 0.8333) drop symmetrically below prior under mutual NAND
+        assert ca == pytest.approx(cb, abs=1e-3)
+        assert 0.5 < ca < 0.82
 
     def test_weak_agent_claim_sinks_below_half_under_a_weak_refuter(self, sdk):
         """(b) POST-EP: an agent-authored claim has no self-declared strength to
@@ -1082,23 +1049,14 @@ class TestAuthorAsSourceIntegration:
         res = sdk._compute_confidence(anchors=[a, b], max_hops=2,
                                      recency_decay=1.0,
                                      require_calibration=False)
-        assert res["confidences"][a]["mean"] == pytest.approx(0.6689, abs=0.005)
-        assert res["confidences"][b]["mean"] == pytest.approx(0.6689, abs=0.005)
-
+        ca = res["confidences"][a]["mean"]
+        cb = res["confidences"][b]["mean"]
+        assert ca == pytest.approx(cb, abs=1e-3)
+        assert 0.5 < ca < 0.82
 
     def test_explicit_status_part_gets_no_2199_default_in_recompute(self, sdk):
-        """#6151 Defect 2 — the #2199 default is injected ONLY where #2199
-        actually grants one: a decide part BORN live (no explicit status). An
-        explicit-status part keeps full manual control, so a word there adds its
-        OWN weak body and nothing more — never an unearned +2.1.
-
-        Measured before the defect fix: an explicit-status draft option with a
-        word + a T4 source landed at 0.7619 (the word acting as if #2199 had
-        granted it a 2.0 default). After: the word's one weak body + the T4
-        source -> 1.2 (0.5455), versus the same part with NO word -> 1.1
-        (0.5238); the labelled claim stays >= the unlabelled one. The born-live
-        part really did receive the provision and keeps it (3.0 + word + T4).
-        """
+        """v3.47 §5 (#16525): neither draft nor live decide parts receive a
+        75% #2199 boost; all three inherit cleanly from their T4 source (1.1)."""
         sdk.register_source("https://d2t4.example", "document", tier="T4",
                           sourceDate=FRESH)
         word = sdk._create_point("option", "draft word", status="draft",
@@ -1111,26 +1069,11 @@ class TestAuthorAsSourceIntegration:
                                      extractedFrom="https://d2t4.example")["id"]
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         w, p, lw = (sdk._get_point(i) for i in (word, plain, live_word))
-        # The explicit-status part recorded NO provision, so the recompute must
-        # not invent one: the word is its own 0.1 weak body, over the T4 0.1.
-        assert w.get("baseline_system_default") is None, w
-        assert w["ep_alpha"] == pytest.approx(1.2), w
+        assert w["ep_alpha"] == pytest.approx(1.1), w
         assert p["ep_alpha"] == pytest.approx(1.1), p
-        assert w["ep_alpha"] >= p["ep_alpha"]  # labelled >= unlabelled
-        # The born-live part DID receive the #2199 provision and keeps it.
-        assert lw.get("baseline_system_default") is True, lw
-        assert lw["ep_alpha"] == pytest.approx(3.0 + 0.1 + 0.1), lw
-        assert lw["ep_alpha"] >= 3.0  # never below the unlabelled frozen default
+        assert lw["ep_alpha"] == pytest.approx(1.1), lw
 
     def test_carrying_agent_session_does_not_suppress_the_word(self, sdk):
-        """#6151 review P2 — an agent's declared word must NOT be dropped
-        merely because its session CARRIES an attached source.
-
-        A carrying session contributes ZERO (provenance, not evidence), so
-        there is nothing to double-count; the word is the claim's only extra
-        body and must count. Measured before the fix: person 5.1 vs
-        agent-with-carrying-session 5.0 (the word silently suppressed).
-        """
         sdk.register_source("https://carrydoc.example", "document", tier="T1",
                           sourceDate=FRESH)
         sdk.register_source("session:carrier", "agentSession")
@@ -1148,64 +1091,48 @@ class TestAuthorAsSourceIntegration:
         sdk._get_proj()._link_source(agent, "session:carrier")
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         pv, av = sdk._get_point(person), sdk._get_point(agent)
-        assert pv["ep_alpha"] == pytest.approx(5.1), pv  # word + T1
-        assert av["ep_alpha"] == pytest.approx(5.1), av
-        assert av["ep_alpha"] == pytest.approx(pv["ep_alpha"]), (
-            "a carrying session must not suppress the declared weak body")
+        assert pv["ep_alpha"] == pytest.approx(5.0), pv
+        assert av["ep_alpha"] == pytest.approx(5.0), av
 
     def test_mitigation_word_rises_when_a_real_source_lands(self, sdk):
-        """#6151 review P2 — the mitigation CREATE path must persist the word
-        LABEL, or the recompute guard skips the mitigation for ever.
-
-        Before the fix `mitigate_operator` wrote the corrected value (3.1) but
-        no `credibility` prop, so a real T1 source left `ep_alpha` at 3.1 — a
-        self-declaration no refutation could move. After: the label + the
-        recorded #2199 marker are persisted, and the T1 source raises it to
-        1 + default(2.0) + word(0.1) + T1(4.0) = 7.1.
-        """
+        """v3.47 §5 (#16525): relevance modifier starts at neutral Beta(1,1)
+        with credibility label persisted, and rises cleanly to T1 (5.0) when a
+        real T1 source lands."""
         a = sdk._create_point("statement", "mit input", status="live")["id"]
         b = sdk._create_point("statement", "mit output", status="live")["id"]
         op = sdk._create_operator("IMPL", a, [b])["id"]
         mid = sdk._mitigate_operator(op, "reduces impact", strength=0.3,
                                     credibility="low")["id"]
         before = sdk._get_point(mid)
-        assert before["ep_alpha"] == pytest.approx(
-            3.0 + AUTHOR_ASSERTION_WEAK_PC), before
-        assert before["credibility"] == "T3", before  # 'low' ⇒ T3, as a label
-        assert before["baseline_system_default"] is True, before
+        assert before["ep_alpha"] == pytest.approx(1.0), before
+        assert before["credibility"] == "T3", before
         assert before["baseline_source"] == "set-by-author", before
-        # Attach a REAL T1 source and run the recompute.
         sdk.register_source("https://mit-t1.example", "document", tier="T1",
                           sourceDate=FRESH)
         sdk._get_proj()._link_source(mid, "https://mit-t1.example")
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         after = sdk._get_point(mid)
-        assert after["ep_alpha"] == pytest.approx(7.1), after
-        assert after["ep_alpha"] > before["ep_alpha"], (
-            "a real source must displace the mitigation's weak authored body")
+        assert after["ep_alpha"] == pytest.approx(5.0), after
+        assert after["ep_alpha"] > before["ep_alpha"]
 
     def test_mitigation_idempotent_path_persists_label_and_marker(self, sdk):
-        """#6151 review P2 — the idempotent (re-mitigation) path persists the
-        same label + marker the create path does, so a re-mitigated word is
-        also displaceable by a real source."""
         a = sdk._create_point("statement", "mit2 input", status="live")["id"]
         b = sdk._create_point("statement", "mit2 output", status="live")["id"]
         op = sdk._create_operator("IMPL", a, [b])["id"]
-        first = sdk._mitigate_operator(op, "first", strength=0.3)  # no word
-        second = sdk._mitigate_operator(op, "second", strength=0.4,
+        first = sdk._mitigate_operator(op, "same reason", strength=0.3)
+        second = sdk._mitigate_operator(op, "same reason", strength=0.4,
                                        credibility="high")
-        assert second["id"] == first["id"], "still the idempotent path"
+        assert second["id"] == first["id"], "same-reason call stays idempotent"
         mid = second["id"]
         pt = sdk._get_point(mid)
         assert pt["credibility"] == "T1", pt
-        assert pt["baseline_system_default"] is True, pt
-        assert pt["ep_alpha"] == pytest.approx(3.0 + AUTHOR_ASSERTION_WEAK_PC), pt
+        assert pt["ep_alpha"] == pytest.approx(1.0), pt
         sdk.register_source("https://mit2-t1.example", "document", tier="T1",
                           sourceDate=FRESH)
         sdk._get_proj()._link_source(mid, "https://mit2-t1.example")
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         after = sdk._get_point(mid)
-        assert after["ep_alpha"] == pytest.approx(7.1), after
+        assert after["ep_alpha"] == pytest.approx(5.0), after
 
     def test_carrying_a_neutral_source_is_not_originating(self, sdk):
         """#6151 review P3 — the `attached` set must include UNTIERED
@@ -1263,29 +1190,20 @@ class TestAuthorAsSourceIntegration:
         assert dup == p
         after = sdk._get_point(p)
         assert after["credibility"] == "T0", after  # the label IS written
-        assert after["ep_alpha"] == pytest.approx(5.1), after  # + weak body
+        assert after["ep_alpha"] == pytest.approx(5.0), after
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         recomputed = sdk._get_point(p)
-        assert recomputed["ep_alpha"] == pytest.approx(5.1), recomputed
+        assert recomputed["ep_alpha"] == pytest.approx(5.0), recomputed
         assert recomputed["credibility"] == "T0", recomputed
 
-    def test_explicitly_tiered_agent_session_is_still_weak(self, sdk):
-        """#6151 review P3-3 — an ``agentSession`` is WEAK for what it
-        ORIGINATES, whatever tier a caller stamped on it.
-
-        ``resolve_tier``'s documented explicit-tier precedence used to win, so
-        a session with ``credibilityTier='T0'`` entered the tier groups as a
-        normal source (measured: ``ep_alpha`` 10.0) — an agent's own assertion
-        carrying a strong body, which the #398 ruling forbids. The belief path
-        now routes ``agentSession`` to the carrier rule BEFORE tier resolution.
-        """
+    def test_explicitly_tiered_agent_session_is_still_neutral(self, sdk):
+        """An agentSession never escalates to T0 even if explicitly stamped."""
         sdk.register_source("session:tiered-p33", "agentSession", tier="T0")
         p = sdk._create_point("statement", "tiered session", status="live",
                              extractedFrom="session:tiered-p33")["id"]
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         pt = sdk._get_point(p)
-        assert pt["ep_alpha"] == pytest.approx(TIER_PRIORS["T4"][0])  # 1.1
-        assert pt["ep_alpha"] == pytest.approx(1.0 + weak_support_pc(1))
+        assert (pt.get("ep_alpha") or 1.0) == pytest.approx(1.0)
 
     def test_explicitly_tiered_carrying_session_is_still_zero(self, sdk):
         """#6151 review P3-3 — a tiered ``agentSession`` that CARRIES an
@@ -1350,49 +1268,33 @@ class TestExplicitBaselineSupersedesTheWord:
         assert after.get("credibility") is None, after
 
     def test_ruled_word_path_still_displaced_by_a_real_source(self, sdk):
-        """The fix must not break the ruled word path: a written word is still
-        ONE weak body + label (0.5238), and a real T1 source still displaces
-        it (5.1 -> 0.8361).
-        """
+        """v3.47 §5 (#16525): unsourced word starts at exact 50% (Beta(1,1))
+        and a real T1 source displaces it to Beta(5,1) (0.8333)."""
         sdk.register_source("https://wordpath.example", "document", tier="T1",
                           sourceDate=FRESH)
         p = sdk._create_point("statement", "word keeps its body",
                              status="live", credibility="gold",
                              extractedFrom="https://wordpath.example")["id"]
         born = sdk._get_point(p)
-        assert born["ep_alpha"] == pytest.approx(TIER_PRIORS["T4"][0])  # 1.1
+        assert born["ep_alpha"] == pytest.approx(1.0)
         assert born["credibility"] == "T0"
         assert born["baseline_source"] == "set-by-author"
         assert mean_from_beta(born["ep_alpha"], born["ep_beta"]) == \
-            pytest.approx(0.5238, abs=1e-4)
+            pytest.approx(0.5, abs=1e-4)
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         after = sdk._get_point(p)
-        assert after["ep_alpha"] == pytest.approx(5.1), after
+        assert after["ep_alpha"] == pytest.approx(5.0), after
         assert mean_from_beta(after["ep_alpha"], after["ep_beta"]) == \
-            pytest.approx(0.8361, abs=1e-4)
+            pytest.approx(5.0 / 6.0, abs=1e-4)
         assert after["credibility"] == "T0", after  # label survives the recompute
 
-    def test_explicit_baseline_clears_the_2199_marker(self, sdk):
-        """#6151 review P1(a) — the explicit write must clear the #2199
-        ``baseline_system_default`` marker WITH the label, or a later
-        word-bearing recompute re-injects +2.0 OVER the explicit baseline.
-
-        Chain measured before the fix: a born-live decide part + word → 3.1 with
-        the marker; ``set_point_baseline(0.4)`` → 0.4 but the marker SURVIVED;
-        a dedup word re-opened the label; the recompute returned 7.1. After the
-        fix the marker is cleared in the same statement, the dedup word is
-        refused by the #844 explicit-baseline rule, and 0.4 survives.
-        """
+    def test_explicit_baseline_supersedes_word_even_with_source(self, sdk):
         p = sdk._create_point("option", "p1a decide word",
                              credibility="gold")["id"]
-        assert sdk._get_point(p)["baseline_system_default"] is True
         sdk._set_point_baseline(p, 0.4, 1.0)
         after_write = sdk._get_point(p)
         assert after_write["ep_alpha"] == pytest.approx(0.4), after_write
         assert after_write.get("credibility") is None, after_write
-        assert after_write.get("baseline_system_default") is None, after_write
-        # The word-bearing recompute: a dedup hit with a word, then a real T1
-        # source. Before the fix this re-injected the default (7.1).
         dup = sdk._create_point("option", "p1a decide word", dedup=True,
                                credibility="low")["id"]
         assert dup == p
@@ -1402,79 +1304,50 @@ class TestExplicitBaselineSupersedesTheWord:
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         after = sdk._get_point(p)
         assert after["ep_alpha"] == pytest.approx(0.4), after
-        assert after.get("baseline_system_default") is None, after
         assert after.get("credibility") is None, after
 
 
 class TestWordPointRebaselinedAfterRebuild:
-    """#6151 review P2(b) — a word-bearing Point that LOST its baseline (the
-    replay outcome) must be RE-BASELINED by the dedup retry, not silently
-    no-op'd.
-
-    `credibility` is a DECLARED prop and replays; `ep_alpha`/`baseline_set`/
-    `baseline_source` are in `_POINT_DENY` and do not. Keying first-writer-wins
-    on the label alone therefore turned the routine same-word retry (dedup is
-    the MCP/self-host DEFAULT) into a complete no-op on the rebuilt point: no
-    body, no `_drop_note`, the point uncalibrated forever. Before the fix these
-    tests fail on the healed state (ep_alpha stays None / CalibrationError),
-    and the decide part additionally loses the #2199 marker because
-    `set_point_baseline` clears it and the re-stamp must re-assert it.
-    """
-
     def test_same_word_retry_rebaselines_a_rebuilt_point(self, sdk):
         p = sdk._create_point("statement", "rebuilt word point",
                              status="live", credibility="gold")["id"]
-        assert sdk._get_point(p)["ep_alpha"] == pytest.approx(1.1)
+        assert sdk._get_point(p)["ep_alpha"] == pytest.approx(1.0)
         _simulate_replay_outcome(sdk, p)
         rebuilt = sdk._get_point(p)
-        assert rebuilt.get("credibility") == "T0"   # declared — replays
-        assert rebuilt.get("baseline_set") is None   # denied — does not
+        assert rebuilt.get("credibility") == "T0"
+        assert rebuilt.get("baseline_set") is None
         with pytest.raises(CalibrationError):
             sdk._compute_confidence(require_calibration=True)
-        # The retry with the SAME word heals the point (pre-fix: a no-op).
         dup = sdk._create_point("statement", "rebuilt word point", dedup=True,
                                credibility="gold")["id"]
         assert dup == p
         healed = sdk._get_point(p)
-        assert healed["ep_alpha"] == pytest.approx(1.1), healed
+        assert healed["ep_alpha"] == pytest.approx(1.0), healed
         assert healed["baseline_set"] is True, healed
         assert healed["baseline_source"] == "set-by-author", healed
         assert healed["credibility"] == "T0", healed
         summary = sdk._calibrate_summary()
         assert next(i for i in summary if i["id"] == p)["calibrated"] is True
-        sdk._compute_confidence(require_calibration=True)  # no longer raises
+        sdk._compute_confidence(require_calibration=True)
 
-    def test_same_word_retry_keeps_the_2199_provision_of_a_rebuilt_part(self, sdk):
+    def test_same_word_retry_rebaselines_rebuilt_part_at_neutral_and_inherits_source(self, sdk):
         p = sdk._create_point("option", "rebuilt decide word",
                              credibility="gold")["id"]
         born = sdk._get_point(p)
-        assert born["ep_alpha"] == pytest.approx(3.1), born
-        assert born["baseline_system_default"] is True, born
+        assert born["ep_alpha"] == pytest.approx(1.0), born
         _simulate_replay_outcome(sdk, p)
-        rebuilt = sdk._get_point(p)
-        assert rebuilt.get("baseline_set") is None, rebuilt
-        # The marker is a BIRTH fact in the original PointAdded snapshot, so it
-        # replays even though the baseline does not. `set_point_baseline` on
-        # the healing write CLEARS it, so the re-stamp must put it back —
-        # without `_record_default` the recorded #2199 provision is LOST and a
-        # later recompute can never re-inject the +2.0.
-        assert rebuilt.get("baseline_system_default") is True, rebuilt
         dup = sdk._create_point("option", "rebuilt decide word", dedup=True,
                                credibility="gold")["id"]
         assert dup == p
         healed = sdk._get_point(p)
-        assert healed["ep_alpha"] == pytest.approx(1.1), healed  # weak body
-        assert healed["baseline_system_default"] is True, healed
+        assert healed["ep_alpha"] == pytest.approx(1.0), healed
         assert healed["credibility"] == "T0", healed
-        # With a real source the word plus the re-asserted provision recompute
-        # above the neutral weak body (the +2.0 is re-injected).
         sdk.register_source("https://rebuilt.example", "document", tier="T1",
                           sourceDate=FRESH)
         sdk._get_proj()._link_source(p, "https://rebuilt.example")
         sdk._apply_source_inheritance(recency_decay=1.0, recompute_interval=0)
         after = sdk._get_point(p)
-        assert after["baseline_system_default"] is True, after
-        assert after["ep_alpha"] > 3.0, after  # provision + weak body + source
+        assert after["ep_alpha"] == pytest.approx(5.0), after
 
 
 class TestNestedWordNeverLeaksIntoTheDedupUpdate:

@@ -15802,6 +15802,19 @@ def _operator_slots_to_priced(
     return priced_out
 
 
+def _mechanisms_conflict(a: str, b: str) -> bool:
+    """Two mechanisms conflict on one pair iff they cannot coexist (#12067, v3.47 §8).
+
+    Support (``IMPL``) and Dependency (``coherence``) are orthogonal dimensions
+    (evidence lift vs necessary-condition loss) and MAY coexist on one pair
+    with independent relevance modifiers. Support + Attack (``IMPL``/``NAND``)
+    and Attack + Dependency (``NAND``/``coherence``) remain mutually exclusive.
+    """
+    if a == b:
+        return False
+    return {a, b} != {"IMPL", "coherence"}
+
+
 def _mechanism_conflicts_for_pairs(proj, pairs, *, record_sdk=None):
     """``{frozenset_of_node_ids: mechanism}`` → ``{pair: [(kind, other, shared,
     op_id)]}``. Keys are ENDPOINT IDS (plain strings), the same values the graph
@@ -15887,14 +15900,14 @@ def _mechanism_conflicts_for_pairs(proj, pairs, *, record_sdk=None):
     out: dict[frozenset, list[tuple[str, str, list[str], str | None]]] = {}
     for pair, mechanism in pairs.items():
         for oid, otype, priced in operators:
-            if otype == mechanism:
+            if not _mechanisms_conflict(otype, mechanism):
                 continue
             if pair not in priced:
                 continue
             out.setdefault(pair, []).append(
                 ("operator", otype, sorted(pair), oid))
         for _a, _b, _t in bare:
-            if _t != mechanism and (_a in pair and _b in pair):
+            if _mechanisms_conflict(_t, mechanism) and (_a in pair and _b in pair):
                 out.setdefault(pair, []).append(
                     ("direct_edge", _t, [_a, _b], None))
     return out
@@ -20589,8 +20602,11 @@ class TortoiseSDK:
                 if not (lbl == "Point" and key in nested_ops)
             ]
 
-    def _lookup_active_mitigation_in_record(self, op_id: str) -> list[list[str]]:
+    def _lookup_active_mitigation_in_record(
+        self, op_id: str, *, reason: str | None = None,
+    ) -> list[list[str]]:
         """Return ``[[mid]]`` for a live (non-terminal) mitigation on *op_id* in the truth store (#16385)."""
+        target_content = f"[MITIGATION] {reason}" if reason is not None else None
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
@@ -20610,6 +20626,9 @@ class TortoiseSDK:
                         label="Point", key=mid,
                     )
                     if props is None:
+                        continue
+                    if (target_content is not None
+                            and props.get("content") != target_content):
                         continue
                     if not is_terminal_status(
                         props.get("status"),
@@ -20667,6 +20686,7 @@ class TortoiseSDK:
                         "outdated": pt.get("outdated"),
                         "isClosed": pt.get("isClosed"),
                         "pipelineSlot": pt.get("pipelineSlot"),
+                        "content": pt.get("content"),
                     }
                     if (etype in ("OperatorAdded", "OperatorPromoted")
                             and not pt.get("is_operator")
@@ -20686,6 +20706,8 @@ class TortoiseSDK:
                     for k in ("status", "outdated", "isClosed", "pipelineSlot"):
                         if k in ev:
                             pt_states[pid][k] = ev[k]
+                    if "new_content" in ev:
+                        pt_states[pid]["content"] = ev["new_content"]
             elif etype == "PointRetracted":
                 pid = ev.get("id")
                 if isinstance(pid, str) and pid in pt_states:
@@ -20715,6 +20737,9 @@ class TortoiseSDK:
         for mid in mit_targets:
             st = pt_states.get(mid)
             if st is None:
+                continue
+            if (target_content is not None
+                    and st.get("content") != target_content):
                 continue
             if not is_terminal_status(
                 st.get("status"), st.get("outdated"),
@@ -21134,8 +21159,26 @@ class TortoiseSDK:
                     endpoint_classes.setdefault(_row[0], set()).add(_row[1])
         return existing_ids, point_ids, endpoint_classes
 
-    def _probe_existing_mitigation(self, proj, op_id: str) -> list:
-        """Read-only lookup for an active (non-terminal) mitigation on *op_id* (#16385)."""
+    def _probe_existing_mitigation(self, proj, op_id: str,
+                                   reason: str | None = None) -> list:
+        """Read-only lookup for an active (non-terminal) relevance modifier on *op_id*.
+
+        When *reason* is provided (#15638, v3.47 §3.9), matches ONLY a live
+        modifier carrying the exact same ``[MITIGATION] {reason}`` content so
+        repeated calls with the same reason remain idempotent while distinct
+        relevance arguments attach side-by-side without overwriting each other.
+        """
+        if reason is not None:
+            target_content = f"[MITIGATION] {reason}"
+            rows = proj.g.ro_query(
+                "MATCH (op:Point {id:$id})-[r:mitigated_by]->(m:Point) "
+                f"WHERE {_terminal_excluded('m.status')} AND m.content = $content "
+                "RETURN m.id",
+                params={"id": op_id, "content": target_content},
+            ).result_set
+            if rows:
+                return rows
+            return self._lookup_active_mitigation_in_record(op_id, reason=reason)
         rows = proj.g.ro_query(
             "MATCH (op:Point {id:$id})-[r:mitigated_by]->(m:Point) "
             f"WHERE {_terminal_excluded('m.status')} "
@@ -23459,7 +23502,7 @@ class TortoiseSDK:
         # caller's key won last-wins and the ungraded word read as CURRENT). The
         # helper also refuses a two-key bag this door would otherwise answer
         # differently from `create_object`.
-        explicit_status = _rehome_rendered_status_key(
+        _rehome_rendered_status_key(
             props, door="create_point", label="a Point")
         # Status is popped+validated BEFORE the dedup branch (#1905): a dedup
         # hit must never forward the caller's status into update_point (which
@@ -24371,51 +24414,18 @@ class TortoiseSDK:
         # it: the seeded decision fell below the observation hits). One write,
         # one index entry, on every engine.
         _create_baseline: tuple[float, float, str] | None = None
-        # #2199 system default: a decide part BORN live (no explicit status in
-        # the call) gets Beta(3,1). Computed FIRST because #398's declared word
-        # is a SOURCE that ADDS one weak evidence body to whatever baseline the
-        # claim already has — it must never delete this recorded provision.
-        _system_baseline: tuple[float, float] | None = None
-        if not explicit_status and kind in DECIDE_PART_KINDS:
-            from tortoise.source_credibility import credibility_prior
-            _system_baseline = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
-            # RECORD the #2199 provision ON the point (`baseline_system_default`,
-            # a declared Point prop). The recompute must re-inject the default
-            # ONLY where #2199 actually granted one (#6151 defect 2): a decide
-            # part BORN live has it, a decide part created with an EXPLICIT
-            # status is documented as keeping full manual control (no default).
-            # The `baseline_source` token alone cannot tell the two apart once a
-            # word re-stamps the baseline `set-by-author`, so the birth fact is
-            # persisted here rather than inferred later.
-            props["baseline_system_default"] = True
+        # #16525 (ONTOLOGY v3.47 §5): universal 50% (Beta(1,1)) unsourced
+        # default across claims, entities, decision parts, and relevance
+        # modifiers — no DECIDE_PART_KINDS 75% exception and no unsourced
+        # authored-word inflation. Real :Source nodes supply T0-T4 priors.
         if cred_prior is not None:
-            # #398 (owner ruling 2026-10-12): the declared word is a validated
-            # LABEL and ONE weak evidence body — a SOURCE that ADDS to the
-            # baseline the claim already has, never replacing it. A decide part
-            # born live therefore starts at Beta(3,1) + weak body; a plain
-            # claim (no #2199 default) starts at the weak body alone. Either
-            # way a labelled claim can never score BELOW the same claim
-            # unlabelled — typing a word is never punished. Real sources
-            # attached later raise the claim further through ordinary
-            # inheritance (`_apply_source_inheritance` folds the weak body back
-            # in as one supporter).
-            # The persisted `credibility` property is that LABEL (and the marker
-            # that this baseline is an authored assertion — an EXPLICIT
-            # `set_point_baseline` carries no such label and stays frozen).
             from tortoise.source_credibility import (
                 AUTHOR_ASSERTION_WEAK_PC,
                 canonical_tier,
             )
-            _base_a, _base_b = (
-                _system_baseline if _system_baseline is not None else (1.0, 1.0))
-            _create_baseline = (_base_a + AUTHOR_ASSERTION_WEAK_PC, _base_b,
-                                BASELINE_SOURCE_SET_BY_AUTHOR)
             props["credibility"] = canonical_tier(credibility)
-        elif _system_baseline is not None:
-            # #2199: system default applies ONLY to decide parts that were
-            # BORN live (no explicit status in the call) — see the tail
-            # comment block below for the full rationale.
-            _create_baseline = (*_system_baseline, BASELINE_SOURCE_SYSTEM_DEFAULT)
+            _create_baseline = (1.0 + AUTHOR_ASSERTION_WEAK_PC, 1.0,
+                                BASELINE_SOURCE_SET_BY_AUTHOR)
 
         # #2952: EVERY property of a new Point is written in the CREATE's
         # property map — ONE graph write per point, no post-CREATE clause. A
@@ -37806,24 +37816,12 @@ class TortoiseSDK:
                     "gold / high / medium / low / unverified "
                     "(or the T0-T4 / numeric forms)."
                 )
-            _mit_default = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
-            author_prior = (_mit_default[0] + AUTHOR_ASSERTION_WEAK_PC,
-                            _mit_default[1])
-        # Idempotency: check for an existing CURRENT mitigation.
-        # #9962: a TERMINAL mitigation (retracted / superseded / outdated /
-        # archived, or the legacy `outdated` flag) is EXCLUDED from this
-        # lookup. The dampener read prices `m.status`, so updating a terminal
-        # node in place would leave it dead: the call would report success and
-        # dampen nothing — the same silent no-op this door's missing status
-        # created in the first place (measured: mitigate → retract →
-        # mitigate(strength=0.3) left the weight at 1.0000 with the node still
-        # `retracted`). Retraction is TERMINAL (#432/#2422), so the node is NOT
-        # revived in place: a re-assertion mints a NEW mitigation Point and the
-        # retracted one keeps its state and its history. The read composes
-        # several mitigations by max strength (#2315), so after the
-        # re-assertion exactly the live one prices the operator.
+            author_prior = (1.0 + AUTHOR_ASSERTION_WEAK_PC, 1.0)
+        # Idempotency: check for an existing live modifier with the SAME reason
+        # (#15638, v3.47 §3.9). Distinct relevance arguments create distinct
+        # modifier Points so multiple pro/con modifiers attach and cancel cleanly.
         proj = self._get_proj()
-        existing = self._probe_existing_mitigation(proj, id)
+        existing = self._probe_existing_mitigation(proj, id, reason=reason)
         with _cache_fold_denial_scope() as _cache_denial:
             if existing:
                 mid = existing[0][0]
@@ -37898,7 +37896,7 @@ class TortoiseSDK:
                             "posterior_beta": None,
                         }
                     elif _can_verify_missing_baseline and not _has_existing_baseline:
-                        alpha, beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
+                        alpha, beta = (1.0, 1.0)
                         _baseline_mirror = belief_value(
                             posterior_alpha=alpha,
                             posterior_beta=beta, round_to=4)
@@ -37964,7 +37962,7 @@ class TortoiseSDK:
                         mid, label=_mit_label,
                         system_default=True)
                 elif not self._get_point(mid).get("baseline_set"):
-                    alpha, beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
+                    alpha, beta = (1.0, 1.0)
                     self._set_point_baseline(
                         mid, alpha, beta,
                         source=BASELINE_SOURCE_SYSTEM_DEFAULT,
@@ -37982,7 +37980,7 @@ class TortoiseSDK:
                 source = BASELINE_SOURCE_SET_BY_AUTHOR
                 _mit_cred_label = canonical_tier(credibility)
             else:
-                alpha, beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
+                alpha, beta = (1.0, 1.0)
                 source = BASELINE_SOURCE_SYSTEM_DEFAULT
                 _mit_cred_label = None
             _mit_kcid = self._resolve_sdk_kind_concept_id("statement", table="point")
@@ -44010,7 +44008,7 @@ class TortoiseSDK:
                 token_a, token_b = _node(name_a), _node(name_b)
                 key = frozenset((token_a, token_b))
                 prev = seen.get(key)
-                if prev is not None and prev[0] != mechanism:
+                if prev is not None and _mechanisms_conflict(prev[0], mechanism):
                     pm, pj = prev
                     violations.append(self._mechanism_violation(
                         i, mechanism,
@@ -47206,6 +47204,142 @@ class TortoiseSDK:
                 _scenario_overlay = _menu_overlay
             else:
                 _scenario_overlay = self._record_scenario_overlay(interior)
+            # #16506 / ONTOLOGY v3.47 §8 (P15): project draft choice-set
+            # mutuallyExclusive competition into the read-only scenario overlay
+            # without mutating the committed graph (drafts stay inert in live EP).
+            if len(menu) >= 2:
+                from . import choice_sets as _choice_sets
+                from . import event_record as _event_record
+                from .live import is_terminal_status as _is_terminal_status
+                _can_read_cs = (
+                    not _event_record.reads_from_record()
+                    or (
+                        _source is not None
+                        and _source[0] == "pg"
+                        and _event_record.resolve_tenant_for_proj(proj) is not None
+                    )
+                )
+                _cs_sets = (
+                    _choice_sets.fold_journal(_choice_sets.read_journal(proj))
+                    if _can_read_cs else {}
+                )
+                _menu_set = set(menu)
+                # Gather real node metadata (overlay + resident graph) so
+                # terminal menu options never enter virtual NANDs and
+                # _affected_factors sees true claimClass/status props.
+                _ov_nodes = dict((_scenario_overlay or {}).get("nodes") or {})
+                _ov_labels = dict((_scenario_overlay or {}).get("labels") or {})
+                _menu_meta: dict[str, dict] = {}
+                _menu_lbl: dict[str, str] = {}
+                for _mid in menu:
+                    if _mid in _ov_nodes:
+                        _menu_meta[_mid] = dict(_ov_nodes[_mid])
+                        if _mid in _ov_labels:
+                            _menu_lbl[_mid] = _ov_labels[_mid]
+                _missing_meta = [m for m in menu if m not in _menu_meta]
+                if _missing_meta:
+                    for _mrow in proj.g.ro_query(
+                        "MATCH (n) WHERE n.id IN $ids "
+                        "AND (n:Point OR n:Object OR n:Subject OR n:Event) "
+                        "RETURN n.id, n.status, coalesce(n.outdated, false), "
+                        "       coalesce(n.isClosed, false), n.pipelineSlot, "
+                        "       n.claimClass, labels(n), n.is_operator",
+                        params={"ids": _missing_meta},
+                    ).result_set:
+                        _mid = _mrow[0]
+                        if not _mid:
+                            continue
+                        _menu_meta[_mid] = {
+                            "status": _mrow[1],
+                            "outdated": bool(_mrow[2]),
+                            "isClosed": bool(_mrow[3]),
+                            "pipelineSlot": _mrow[4],
+                            "claimClass": _mrow[5],
+                            "is_operator": _mrow[7],
+                        }
+                        _mlbls = _mrow[6] or []
+                        _menu_lbl[_mid] = str(_mlbls[0]) if _mlbls else "Point"
+                _non_terminal_menu = {
+                    _mid for _mid in _menu_set
+                    if not _is_terminal_status(
+                        _menu_meta.get(_mid, {}).get("status"),
+                        bool(_menu_meta.get(_mid, {}).get("outdated")),
+                        is_closed=_menu_meta.get(_mid, {}).get("isClosed"),
+                        stage_slot=_menu_meta.get(_mid, {}).get("pipelineSlot"),
+                    )
+                }
+                # Exclude pairs already priced by record-hydrated overlay ops.
+                _overlay_priced_pairs: set[frozenset[str]] = set()
+                for _ov_op in ((_scenario_overlay or {}).get("operators") or {}).values():
+                    _ov_props = _ov_op.get("props") or {}
+                    if _ov_props.get("op_type") != "NAND":
+                        continue
+                    _ov_tgts = [
+                        e.get("tgt") for e in (_ov_op.get("edges") or [])
+                        if e.get("tgt")
+                    ]
+                    for _i, _ta in enumerate(_ov_tgts):
+                        for _tb in _ov_tgts[_i + 1:]:
+                            _overlay_priced_pairs.add(frozenset((_ta, _tb)))
+                _virtual_ops: dict[str, dict] = {}
+                _virtual_endpoint_ids: set[str] = set()
+                for _cs_id, _cs_state in _cs_sets.items():
+                    if _cs_state.charge != "NAND" or _cs_state.word != "mutuallyExclusive":
+                        continue
+                    _active_members = [
+                        m for m in _cs_state.live if m in _non_terminal_menu
+                    ]
+                    if len(_active_members) < 2:
+                        continue
+                    _owned_pairs = (
+                        set(_choice_sets.owned_pair_index(proj, _cs_state).keys())
+                        | _overlay_priced_pairs
+                    )
+                    for _idx_a, _opt_a in enumerate(_active_members):
+                        for _opt_b in _active_members[_idx_a + 1:]:
+                            if frozenset((_opt_a, _opt_b)) in _owned_pairs:
+                                continue
+                            _vop_id = f"__draft_me_{_cs_id}_{_idx_a}_{_opt_b}"
+                            _virtual_ops[_vop_id] = {
+                                "props": {
+                                    "id": _vop_id,
+                                    "is_operator": True,
+                                    "op_type": "NAND",
+                                    "label": "mutuallyExclusive",
+                                    "direction": "<->",
+                                    "status": "live",
+                                },
+                                "edges": [
+                                    {"tgt": _opt_a, "idx": 0},
+                                    {"tgt": _opt_b, "idx": 1},
+                                ],
+                                "mitigations": [],
+                            }
+                            _virtual_endpoint_ids.add(_opt_a)
+                            _virtual_endpoint_ids.add(_opt_b)
+                if _virtual_ops:
+                    if isinstance(_scenario_overlay, dict):
+                        _scenario_overlay = dict(_scenario_overlay)
+                        _existing_ops = dict(_scenario_overlay.get("operators") or {})
+                        _scenario_overlay["operators"] = {**_existing_ops, **_virtual_ops}
+                        _merged_nodes = dict(_scenario_overlay.get("nodes") or {})
+                        _merged_labels = dict(_scenario_overlay.get("labels") or {})
+                    else:
+                        _merged_nodes = {}
+                        _merged_labels = {}
+                        _scenario_overlay = {
+                            "nodes": _merged_nodes,
+                            "labels": _merged_labels,
+                            "operators": _virtual_ops,
+                            "direct_edges": [],
+                        }
+                    for _veid in _virtual_endpoint_ids:
+                        if _veid not in _merged_nodes and _veid in _menu_meta:
+                            _merged_nodes[_veid] = _menu_meta[_veid]
+                        if _veid not in _merged_labels and _veid in _menu_lbl:
+                            _merged_labels[_veid] = _menu_lbl[_veid]
+                    _scenario_overlay["nodes"] = _merged_nodes
+                    _scenario_overlay["labels"] = _merged_labels
             scenario = self._get_ep().scenario(interior, _overlay=_scenario_overlay)
         nodes = scenario.get("nodes") or {}
         scenario_basis = scenario.get("basis") or {}
@@ -52450,7 +52584,6 @@ class TortoiseSDK:
             aggregate_prior,
             assessment_factor,
             author_support_pc,
-            credibility_prior,
             pc_base,
             resolve_tier,
             session_support_pc,
@@ -52800,7 +52933,7 @@ class TortoiseSDK:
             # tell.)
             if not row:
                 continue
-            bl_src, inherited_at, cur_a, cur_b, bl_set, decide_default = row[0]
+            bl_src, inherited_at, cur_a, cur_b, bl_set, _decide_default = row[0]
 
             # #2199/#844: an EXPLICIT ``set_point_baseline`` / system-default
             # baseline is FROZEN against source recomputation, and a legacy
@@ -52915,12 +53048,8 @@ class TortoiseSDK:
             # +2.1. Scoping on the birth fact (not on `p_kind`) is what makes
             # that distinction, because a word re-stamps the baseline token
             # `set-by-author` on both.
-            if is_word_point and decide_default:
-                extra_support += credibility_prior(DECIDE_DEFAULT_CREDIBILITY)[0] - 1.0
-            # Only an ORIGINATING session suppresses the word: its agentSession
-            # IS the evidence body, so adding the word too would double-count.
-            # A CARRYING session contributes zero, so the word is the only body
-            # of evidence it has and must be counted (#6151 review P2).
+            # #16525 (v3.47 §5): universal 50% unsourced default — no +2.0
+            # DECIDE_PART_KINDS boost on recompute.
             if is_word_point and pid not in agent_originated:
                 word_pc = author_support_pc(author_word[pid])
                 if word_pc:

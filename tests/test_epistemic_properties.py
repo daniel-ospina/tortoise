@@ -110,7 +110,6 @@ def _prior_mean(sdk: TortoiseSDK, pid: str) -> float:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P1 (#16525): remove 75% DECIDE_PART_KINDS/modifier default and 52.4% unsourced author bump")
 def test_p1_neutral_unsourced_default(sdk):
     """P1: Any claim, entity, decision part, authored claim, or relevance
     modifier with no real :Source starts at exact 50% (no 75% or 52.4%
@@ -220,7 +219,6 @@ def test_p3_strong_prior_resists_weak_argument(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P4 (#16507): symmetric IMPL/NAND cancellation across 1-10+ balanced pairs")
 def test_p4_exact_symmetric_cancellation(sdk):
     """P4: Equal pro and con arguments cancel cleanly back to the starting
     confidence — for 1 pair, 10 pairs, at 50% prior and at a non-neutral prior."""
@@ -261,7 +259,6 @@ def test_p4_exact_symmetric_cancellation(sdk):
     assert abs(confs[o75] - 0.75) < 0.01, f"P4 violated (1 pair @ 75%): got {confs[o75]:.6f}"
 
 
-@pytest.mark.xfail(strict=True, reason="P5 (#16507): support only lifts and disproven support never attacks")
 def test_p5_support_only_lifts_and_disproven_removes_lift(sdk):
     """P5: Any supporter > 0% (including 50%) lifts a 50% target > 50%; stronger
     supporters lift more; a disproven (~0%) supporter contributes ~0 and never
@@ -338,7 +335,6 @@ def test_p6_attack_only_lowers_and_disproven_removes_penalty(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P7 (#16507): diminishing returns with no artificial cap at supporter level")
 def test_p7_diminishing_returns_no_artificial_ceiling(sdk):
     """P7: Stacking 1, 3, 5, 10 unargued 50% supporters climbs well above 50%
     with diminishing marginal returns and stays strictly inside (0, 1)."""
@@ -367,7 +363,6 @@ def test_p7_diminishing_returns_no_artificial_ceiling(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P8 (#16507): unargued 50% supporter produces noticeable lift")
 def test_p8_qualitative_single_argument_magnitude(sdk):
     """P8: Noticeable single-argument movement, stronger argument moves further,
     and gold-vs-gold contradiction lowers meaningfully without collapsing."""
@@ -404,7 +399,6 @@ def test_p8_qualitative_single_argument_magnitude(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P9 (#16507): defeated supporter removes lift without inverting into an attack")
 def test_p9_attack_on_supporter_removes_lift_never_attacks(sdk):
     """P9: In B attacks A, A supports O (with independent C supporting O),
     disproving A removes A's lift cleanly and leaves O at or above C-only
@@ -466,7 +460,6 @@ def test_p10_dung_reinstatement(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P11 (#16507): bidirectional support moves both neutral claims without runaway")
 def test_p11_direction_and_neutral_edges(sdk):
     """P11: One-way links move only the receiving end; neutral/structural edges
     move neither; two-way links move both without blowing up to 1.0."""
@@ -494,7 +487,7 @@ def test_p11_direction_and_neutral_edges(sdk):
     r2 = _claim(sdk, "related 2")
     _set_prior(sdk, r1, 10.0, 1.0)
     _set_prior(sdk, r2, 1.0, 1.0)
-    sdk.link_entities(r1, r2, "related")
+    sdk.link_entities("related", r1, r2)
 
     # Bidirectional <->
     m1 = _claim(sdk, "mutual 1")
@@ -516,7 +509,6 @@ def test_p11_direction_and_neutral_edges(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P12 (#16507): 3-node support and attack cycles converge cleanly to bounded, symmetric outcomes")
 def test_p12_cycle_and_heavy_debate_stability(sdk):
     """P12: 3-node support cycle and 3-node opposing (attack) cycle converge
     cleanly to bounded, symmetric outcomes."""
@@ -549,7 +541,6 @@ def test_p12_cycle_and_heavy_debate_stability(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P13a (#12067): default 50% dependency must stay neutral with no documentation penalty")
 def test_p13a_default_dependency_is_neutral(sdk):
     """P13a: Wiring a default 50% dependency (dependsOn or hasPart) does NOT
     penalize or inflate the target — no documentation penalty."""
@@ -579,7 +570,6 @@ def test_p13a_default_dependency_is_neutral(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P13b (#12067, #15195): dependsOn/hasPart route to coherence (<-) and pull down only below 50%")
 def test_p13b_one_way_prerequisite_and_part_downside(sdk):
     """P13b: For `A dependsOn B` and `Whole hasPart Part`:
       - Attacking/weakening B (or Part) below 50% pulls A (or Whole) down
@@ -630,7 +620,6 @@ def test_p13b_one_way_prerequisite_and_part_downside(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P13c (#12067): mutual dependency (coherence <->) converges neutrally from 50% <-> 50%")
 def test_p13c_mutual_dependency_converges_from_neutral(sdk):
     """P13c: Mutual dependency (`coherence <->`) stays neutral at 50% <-> 50%,
     pulls UP when one rises above the other, and pulls DOWN when one drops."""
@@ -668,7 +657,6 @@ def test_p13c_mutual_dependency_converges_from_neutral(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P13d (#12067): Support and Dependency coexist on one pair with independent relevance modifiers")
 def test_p13d_support_and_dependency_coexist_and_mitigate_separately(sdk):
     """P13d: Support and Dependency can coexist on one pair and be mitigated
     independently, while Support + Attack on the exact same pair is refused."""
@@ -734,7 +722,6 @@ def test_p13d_support_and_dependency_coexist_and_mitigate_separately(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P14 (#15638): multiple relevance modifiers per operator, exact cancellation, and [0,1] confidence scaling")
 def test_p14_relevance_modulators_cancel_and_scale(sdk):
     """P14: Multiple relevance arguments attach without overwriting; equal
     pro/con cancel to neutral (1.0x); proven (90%) beats unargued (50%);
@@ -825,7 +812,6 @@ def test_p14_relevance_modulators_cancel_and_scale(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P15 (#15195, #16506): scale-safe N-option mutuallyExclusive competition and draft ranking")
 def test_p15_choice_sets_fair_scaling_and_draft_ranking(sdk):
     """P15:
       - 10-option mutuallyExclusive set with 9 unargued fillers never crushes
@@ -898,7 +884,6 @@ def test_p15_choice_sets_fair_scaling_and_draft_ranking(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P16 (#16507): active opposing debate at 50% surfaced as contested on retrieval without flagging fresh 50% claims")
 def test_p16_conflict_vs_ignorance_surfaced_on_retrieval(sdk, monkeypatch):
     """P16: An unargued 50% claim is NOT flagged contested on retrieval, while
     a heavily debated 50% claim (5 strong pro + 5 strong con) IS explicitly
@@ -948,3 +933,181 @@ def test_p16_conflict_vs_ignorance_surfaced_on_retrieval(sdk, monkeypatch):
     assert by_id[debated].get("conflicts"), (
         f"P16 violated: conflicts section missing on retrieval item: {by_id[debated]}"
     )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 8. ENGINE REVIEW REGRESSION INVARIANTS (scenario, retrieval, rebuild, n-ary)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def test_scenario_boundary_cavity_parity_and_coherence_recovery(sdk):
+    """Scenario boundary clamping must subtract cut-edge own_msg (no echo on
+    bidirectional cut edges) and mark cleared non-zero messages touched so a
+    recovered dependency restores a penalized target back to 50%."""
+    a = _claim(sdk, "bidir A")
+    b = _claim(sdk, "bidir B")
+    sdk._create_operator("IMPL", a, [b], direction="<->")
+
+    whole = _claim(sdk, "dependent whole")
+    req = _claim(sdk, "failing prerequisite")
+    _set_prior(sdk, req, 1.0, 20.0)
+    sdk._create_operator("coherence", whole, [req], direction="<-")
+
+    confs, conv = _run_all(sdk)
+    assert conv
+    committed_a = confs[a]
+    assert confs[whole] < 0.30, f"failing req should pull whole down, got {confs[whole]:.4f}"
+
+    ep = sdk._get_ep()
+    # 1) Bidirectional cut edge: B on boundary must not double-count A->B tilt
+    sc_cut = ep.scenario([a])
+    sc_a = sc_cut["nodes"][a]["confidence"]
+    assert abs(sc_a - committed_a) < 2e-3, (
+        f"scenario cut-edge echo: committed A={committed_a:.4f}, scenario([A])={sc_a:.4f}"
+    )
+
+    # 2) What-if refuting A on bidirectional A<->B: boundary B's cavity stays
+    # frozen at its committed cavity (0.5), never echoing A's old belief back
+    a_hi = _claim(sdk, "whatif strong A")
+    b_neu = _claim(sdk, "whatif neutral B")
+    _set_prior(sdk, a_hi, 20.0, 1.0)
+    sdk._create_operator("IMPL", a_hi, [b_neu], direction="<->")
+    _confs2, conv2 = _run_all(sdk)
+    assert conv2
+    ep_refute = TortoiseEP(sdk._get_proj(), evidence={a_hi: (1.0, 20.0)})
+    sc_refute = ep_refute.scenario([a_hi])
+    # Exact cavity of B is 0.5 -> tilt on A is +4.0 * 0.5 = +2.0 (NOT +3.0 from echo)
+    from tortoise.quadrature import tilted_beta_moments
+    expected_a, _ = tilted_beta_moments(1.0, 20.0, 2.0)
+    assert abs(sc_refute["nodes"][a_hi]["confidence"] - expected_a) < 2e-3, (
+        f"what-if boundary echo: got {sc_refute['nodes'][a_hi]['confidence']:.4f}, expected {expected_a:.4f}"
+    )
+
+    # 3) Coherence recovery: lifting req from 0.05 -> 0.91 clears persisted pull
+    ep_rec = TortoiseEP(sdk._get_proj(), evidence={req: (10.0, 1.0)})
+    sc_rec = ep_rec.scenario([whole, req])
+    rec_whole = sc_rec["nodes"][whole]["confidence"]
+    assert abs(rec_whole - 0.5) < 1e-2, (
+        f"coherence recovery stuck at {rec_whole:.4f} instead of 0.50"
+    )
+
+
+def test_p16_retrieval_surfaces_agree_across_search_why_and_ep(sdk, monkeypatch):
+    """annotate_ep_batch, why.enrich_items (with item['ep'] populated), and
+    ep.get_contested_claims must all agree on P16 conflict semantics:
+    measured conflict-free 50% claim = NOT contested; debated high-prior T0
+    claim = CONTESTED."""
+    monkeypatch.setenv("TORTOISE_W4_ENRICHMENT", "1")
+    from dataclasses import asdict
+
+    from tortoise.search_engine import annotate_ep_batch
+    from tortoise.why import enrich_items
+
+    # Measured conflict-free 50% claim (wired to neutral 50% dependency)
+    neutral = _claim(sdk, "measured neutral claim")
+    neutral_req = _claim(sdk, "unattacked 50% dependency")
+    sdk._create_operator("coherence", neutral, [neutral_req], direction="<-")
+
+    # Debated high-prior T0 claim (low variance, high opposing conflict)
+    t0_debated = _claim(sdk, "debated high-prior T0 claim")
+    _set_prior(sdk, t0_debated, 10.0, 1.0)
+    for i in range(4):
+        p = _claim(sdk, f"t0 pro {i}")
+        c = _claim(sdk, f"t0 con {i}")
+        _set_prior(sdk, p, 10.0, 1.0)
+        _set_prior(sdk, c, 10.0, 1.0)
+        sdk._create_operator("IMPL", p, [t0_debated], direction="->")
+        sdk._create_operator("NAND", c, [t0_debated], direction="->")
+
+    _confs, conv = _run_all(sdk)
+    assert conv
+
+    proj = sdk._get_proj()
+    ann = annotate_ep_batch(proj.g, [neutral, t0_debated])
+    assert not ann[neutral].contested, f"annotate_ep_batch false-alarmed neutral: {ann[neutral]}"
+    assert ann[t0_debated].contested, f"annotate_ep_batch missed debated T0: {ann[t0_debated]}"
+
+    enriched = enrich_items(
+        proj,
+        [
+            {"id": neutral, "content": "measured neutral claim", "ep": asdict(ann[neutral])},
+            {"id": t0_debated, "content": "debated high-prior T0 claim", "ep": asdict(ann[t0_debated])},
+        ],
+    )
+    by_id = {item["id"]: item for item in enriched}
+    assert "contested" not in (by_id[neutral].get("warnings") or []), by_id[neutral]
+    assert "contested" in (by_id[t0_debated].get("warnings") or []), by_id[t0_debated]
+
+    contested_ids = {r["id"] for r in sdk._get_ep().get_contested_claims()}
+    assert neutral not in contested_ids, f"get_contested_claims false-alarmed neutral: {contested_ids}"
+    assert t0_debated in contested_ids, f"get_contested_claims missed debated T0: {contested_ids}"
+
+
+def test_nary_mutual_coherence_is_symmetric_clique_and_order_invariant(sdk):
+    """3-node mutual coherence (<->) must behave as an order-invariant clique,
+    not a hub-star keyed on input_ids[0]."""
+    a1, b1, c1 = _claim(sdk, "coh1 A"), _claim(sdk, "coh1 B"), _claim(sdk, "coh1 C")
+    _set_prior(sdk, b1, 10.0, 1.0)
+    sdk._create_operator("coherence", a1, [b1, c1], direction="<->")
+
+    a2, b2, c2 = _claim(sdk, "coh2 A"), _claim(sdk, "coh2 B"), _claim(sdk, "coh2 C")
+    _set_prior(sdk, b2, 10.0, 1.0)
+    sdk._create_operator("coherence", b2, [a2, c2], direction="<->")
+
+    confs, conv = _run_all(sdk)
+    assert conv
+    assert confs[c1] > 0.53 and confs[a1] > 0.53, (
+        f"strong partner B must lift both A and C in mutual clique: A={confs[a1]:.4f}, C={confs[c1]:.4f}"
+    )
+    assert abs(confs[c1] - confs[c2]) < 1e-3, (
+        f"mutual coherence depended on input ordering: {confs[c1]:.4f} vs {confs[c2]:.4f}"
+    )
+
+
+def test_rank_options_draft_choice_set_excludes_terminal_option(sdk):
+    """A terminal (cancelled/closed) option in a decision menu + choice set must
+    not compete as a live rival in _rank_options' draft choice-set projection."""
+    dec_id = sdk._create_event("Decision with terminal option", "decision")["id"]
+    opt_live = sdk._create_object("Live option", objectKind="WorkItem", status="draft")["id"]
+    opt_dead = sdk._create_object("Dead option", objectKind="WorkItem", status="draft")["id"]
+    sdk.link_entities("consideredIn", opt_live, dec_id)
+    sdk.link_entities("consideredIn", opt_dead, dec_id)
+    assert sdk._choice_set_write(
+        word="mutuallyExclusive", source=dec_id, members=[opt_live, opt_dead],
+    ).get("ok")
+    # Terminalize opt_dead after recording the choice set (as happens when an
+    # option is abandoned/cancelled while the decision stays open).
+    sdk.update_knowledge(opt_dead, status="deprecated")
+
+    ranked = sdk._rank_options(dec_id)
+    by_id = {o["option_id"]: o for o in ranked["options"]}
+    live_conf = by_id[opt_live]["confidence"]
+    assert abs(live_conf - 0.5) < 1e-2, (
+        f"terminal option penalized live option in _rank_options: got {live_conf:.4f}"
+    )
+
+
+def test_tilted_beta_moments_handles_nan_and_extreme_tilts():
+    """tilted_beta_moments must stay finite on NaN/inf and avoid top-node
+    quadrature saturation at extreme fan-in tilts (lam=1000)."""
+    import math
+
+    from tortoise.quadrature import moments_to_beta, tilted_beta_moments
+
+    m1_nan, m2_nan = tilted_beta_moments(1.0, 1.0, float("nan"))
+    assert math.isfinite(m1_nan) and abs(m1_nan - 0.5) < 1e-9
+    assert math.isfinite(m2_nan) and abs(m2_nan - 1.0 / 3.0) < 1e-9
+
+    m1_hi, m2_hi = tilted_beta_moments(1.0, 1.0, 1000.0)
+    assert m1_hi > 0.998 and m1_hi < 1.0
+    a, b = moments_to_beta(m1_hi, m2_hi)
+    assert math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0 and a < 1e7
+
+    # High-concentration prior continuity across lam=200 -> 201 (no premature asymptote)
+    m_200, _ = tilted_beta_moments(1.0, 500.0, 200.0)
+    m_201, _ = tilted_beta_moments(1.0, 500.0, 201.0)
+    assert abs(m_201 - m_200) < 1e-4, f"discontinuity at (1,500): {m_200} -> {m_201}"
+
+    # Non-finite alpha/beta guard
+    m1_bad, m2_bad = tilted_beta_moments(float("nan"), 1.0, 2.0)
+    assert math.isfinite(m1_bad) and math.isfinite(m2_bad)

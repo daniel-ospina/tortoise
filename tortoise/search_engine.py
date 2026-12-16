@@ -6403,9 +6403,12 @@ def degradation_chain(
 
 # ── EP annotation ────────────────────────────────────────────────────────────
 
-# Variance threshold above which a claim's posterior is considered contested.
-# Must match TortoiseEP.get_contested_claims (tortoise/ep.py).
+# Variance threshold above which a claim's posterior is considered contested
+# (legacy fallback when n.ep_conflict is absent). Must match TortoiseEP.get_contested_claims.
 CONTESTED_VARIANCE_THRESHOLD = 0.04
+# Opposing-evidence conflict threshold (ONTOLOGY v3.47 P16): when n.ep_conflict
+# is present from Tilted-Beta EP, contested iff ep_conflict >= 0.5.
+CONTESTED_CONFLICT_THRESHOLD = 0.5
 
 # Driver-level timeout for decoration queries (ms). The decoration runs OUTSIDE
 # the per-strategy circuit breakers (those guard degradation_chain); a server-side
@@ -7210,7 +7213,10 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
             # `is_terminal_status` every input it takes. Appended, never
             # inserted, so the documented 0..14 index map keeps its meaning
             # under the len guards that tolerate the pre-#14796 row shape.
-            "  coalesce(n.isClosed, false), n.pipelineSlot "
+            "  coalesce(n.isClosed, false), n.pipelineSlot, "
+            # ONTOLOGY v3.47 P16: opposing-evidence conflict rides the tail
+            # (index 17), appended so pre-v3.47 row shapes keep 0..16 intact.
+            "  n.ep_conflict "
         )
         cypher += _point_signal_return(columns, snapshots)
         rows = graph.query(cypher, params={"ids": point_ids}).result_set
@@ -7302,6 +7308,18 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
             variance = (_beta_variance(alpha, beta)
                         if (pair_stored and alpha_num is not None
                             and beta_num is not None) else 0.0)
+            ep_conflict = _f(row[17]) if len(row) > 17 else None
+            if ep_conflict is not None:
+                is_contested = (
+                    measured and state != EP_STATE_ABSENT
+                    and ep_conflict >= CONTESTED_CONFLICT_THRESHOLD
+                )
+            else:
+                is_contested = (
+                    measured and state != EP_STATE_ABSENT
+                    and pair_stored
+                    and variance > CONTESTED_VARIANCE_THRESHOLD
+                )
             breakdowns[pid] = EpBreakdown(
                 # #11702: `None` exactly when R1 yields no value — no READABLE
                 # mirror, and no α/β pair this process can read as a belief (both
@@ -7314,19 +7332,7 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
                 evidence=EpEvidence(impl_count=impl, nand_count=nand, total=total),
                 contention=contention,
                 variance=round(variance, 6),
-                # Contested only when EP actually ran: an uncalibrated point
-                # (no persisted α/β → defaults to 1/1 → v=1/12) is NOT
-                # contested, it's unmeasured. (#2490: terminal claims are
-                # gated above, so their decayed (1,1) posterior never reads
-                # contested either.)
-                #
-                # #11702: and never when the state is ABSENT — "no belief
-                # exists" beside "its posterior is maximally uncertain" is the
-                # contradiction this issue is about, and an α-only half pair
-                # reached `contested: True` through the coalesced 1.0 default.
-                contested=(measured and state != EP_STATE_ABSENT
-                           and pair_stored
-                           and variance > CONTESTED_VARIANCE_THRESHOLD),
+                contested=is_contested,
                 has_ep=measured,
                 measured=measured,
                 # prior-only: a declared #2199 baseline on a LIVE claim with

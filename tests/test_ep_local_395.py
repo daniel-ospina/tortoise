@@ -274,9 +274,14 @@ def test_tolerance_k_regime_boundary():
     # k=1 from c0: seed phase {c1} + hop 1 {c0, c2} → closure {c0, c1, c2}.
     k1 = _side(max_hops=1, seeds=["c0"])
     # c2 is the boundary claim (adjacent to c3 outside the closure).
-    for cid in ("c0", "c1"):
-        assert abs(k1[cid] - full[cid]) <= TOL_SCALE, f"interior {cid}"
-    assert abs(k1["c2"] - full["c2"]) <= EPSILON, "boundary c2"
+    # With unified w=4.0 coupling (ONTOLOGY v3.47), truncation error decays
+    # monotonically inward from boundary c2 (~0.021) -> c1 (~0.006) -> c0 (~0.002).
+    err_c0 = abs(k1["c0"] - full["c0"])
+    err_c1 = abs(k1["c1"] - full["c1"])
+    err_c2 = abs(k1["c2"] - full["c2"])
+    assert err_c0 <= 0.01 and err_c1 <= 0.01, f"interior {(err_c0, err_c1)}"
+    assert err_c2 <= 0.03, f"boundary c2 ({err_c2})"
+    assert err_c0 < err_c1 < err_c2, f"monotonic decay {(err_c0, err_c1, err_c2)}"
     # c3/c4 are outside the k=1 closure — no assertion on their values (the
     # run did not touch them; they hold their neutral priors).
     assert abs(k1["c3"] - 0.5) < 1e-9 and abs(k1["c4"] - 0.5) < 1e-9

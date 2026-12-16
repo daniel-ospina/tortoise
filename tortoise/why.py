@@ -96,6 +96,7 @@ from .live import (
     status_as_reported,  # #11928 r6: the ONE status-rendering rule (per label)
 )
 from .search_engine import (  # type: ignore[import-not-found]
+    CONTESTED_CONFLICT_THRESHOLD,
     CONTESTED_VARIANCE_THRESHOLD,
     # #11702: the ONE presence vocabulary. The canonical ``ep`` block is the
     # block `/v1/context`, the volunteer reflex and the pushed webhook all
@@ -650,23 +651,18 @@ def _assemble_ep_rows(rows: list, by_id: dict[str, dict]) -> None:
                                          ep_beta=row[12]))
         if not pair_stored:
             variance = 0.0
-        by_id[pid]["ep"] = {
-            # #11702: `None` when nothing YIELDS a mean AND no readable
-            # mirror supplies one (nothing persisted, a half pair, a 0/0
-            # pair, a negative operand, an unreadable operand) — never the
-            # Beta(1,1) mean. This is the block a caller reads to decide
-            # whether to surface/notify, so a fabricated 0.5 here admitted a
-            # never-measured claim through every `min_confidence <= 0.5`
-            # floor (volunteer.py, why_snapshot.py) as if it carried neutral
-            # evidence.
-            #
-            # The VALUE follows the same precedence every other read uses —
-            # the `n.confidence` mirror first (index 10, the served belief),
-            # the coerced α/β mean as the fallback for a node the flush never
-            # reached. α/β-only here made a mirror-only node (what
-            # `compute_confidence` / `dream` write, and what a pre-#852 node
-            # carries) report 0.5 on this one surface while annotate, all
-            # three rankers and the subgraph read its real 0.95.
+        ep_conflict = numeric_operand(row[15]) if len(row) > 15 else None
+        if ep_conflict is not None:
+            is_contested = (
+                measured and state != EP_STATE_ABSENT
+                and ep_conflict >= CONTESTED_CONFLICT_THRESHOLD
+            )
+        else:
+            is_contested = (
+                measured and state != EP_STATE_ABSENT
+                and variance > CONTESTED_VARIANCE_THRESHOLD
+            )
+        ep_dict = {
             "confidence_mean": (
                 None if state == EP_STATE_ABSENT
                 else round(belief_mirror(mirror), 4)
@@ -674,26 +670,15 @@ def _assemble_ep_rows(rows: list, by_id: dict[str, dict]) -> None:
                 else round(_beta_mean(a, b), 4)),
             "ep_state": state,
             "variance": round(variance, 6),
-            # #11702: an ABSENT state is never contested — there is no
-            # posterior width to be wide (see the `pair_stored` guard above;
-            # this is the belt to that brace, so a future row shape cannot
-            # reintroduce "no belief, but maximally uncertain").
-            "contested": (measured and state != EP_STATE_ABSENT
-                          and variance > CONTESTED_VARIANCE_THRESHOLD),
+            "contested": is_contested,
             "has_ep": measured,
             "measured": measured,
-            # #11702 cycle 30: the flag follows the RESOLVED state, not
-            # `baseline_set` alone — the same rule `annotate_ep_batch` applies.
-            # A DECLARED but DEGENERATE prior (`set_point_baseline(claim, 0, 0)`)
-            # has no mean (0/0) and reads `absent` here, so claiming prior-only
-            # would contradict `ep_state` beside it AND disagree with the `ep`
-            # block for the same claim. `baseline` is documented as
-            # "confidence_mean IS the declared prior mean — or the readable
-            # `n.confidence` mirror's value, which LEADS it"; a consumer
-            # branching on the unqualified form got `None`.
             "baseline": (baseline_set and not measured and not terminal
                          and state == EP_STATE_BASELINE),
         }
+        if ep_conflict is not None:
+            ep_dict["conflict"] = round(ep_conflict, 4)
+        by_id[pid]["ep"] = ep_dict
 
 
 def _materialize_conflicts(by_id: dict[str, dict]) -> None:
@@ -1018,7 +1003,7 @@ _EP_CYPHER = (
     # claim as current is wrong*. Appended, never inserted, so the 0..12 index
     # map documented in `_assemble_ep_rows` keeps its meaning under the len
     # guards that tolerate the pre-#14796 row shape.
-    "  coalesce(n.isClosed, false), n.pipelineSlot"
+    "  coalesce(n.isClosed, false), n.pipelineSlot, n.ep_conflict"
 )
 # Tradeoffs (decision points): the point is the operator SOURCE (INPUT idx 0)
 # and the alternatives are the operator's IMPL TARGETS at idx > 0 (the
@@ -1470,23 +1455,27 @@ def assemble_why_blocks(
 # ── Enriched-item projection (§3.1.1 / §6.1 — search/recall surfaces) ─────
 
 def _contested_from_item(item: dict, block: dict | None) -> bool:
-    """Derive the item's contestation signal: the item's own ``ep`` wins
-    (annotate_ep_batch already computed it), else the canonical block's.
-    Tolerant coercion: a non-float variance on a rogue item is treated as
-    unmeasured (False) — never raises into the recall turn."""
+    """Derive the item's contestation signal: opposing-evidence ``conflict``
+    (ONTOLOGY v3.47 P16) takes precedence when present on either the item or
+    its canonical block; otherwise fall back to ``item["ep"]`` / ``block["ep"]``.
+    Tolerant coercion: non-numeric values never raise into the recall turn."""
     ep = item.get("ep")
+    block_ep = block.get("ep") if isinstance(block, dict) else None
     if isinstance(ep, dict):
+        if ep.get("conflict") is not None:
+            c = numeric_operand(ep.get("conflict"))
+            if c is not None:
+                return c >= CONTESTED_CONFLICT_THRESHOLD
+        if isinstance(block_ep, dict) and block_ep.get("conflict") is not None:
+            return bool(block_ep.get("contested"))
         if ep.get("contested"):
             return True
         if ep.get("has_ep"):
-            try:
-                variance = float(ep.get("variance") or 0.0)
-            except (TypeError, ValueError):
-                variance = 0.0
+            variance = numeric_operand(ep.get("variance")) or 0.0
             if variance > CONTESTED_VARIANCE_THRESHOLD:
                 return True
-    if block and isinstance(block.get("ep"), dict):
-        return bool(block["ep"].get("contested"))
+    if isinstance(block_ep, dict):
+        return bool(block_ep.get("contested"))
     return False
 
 

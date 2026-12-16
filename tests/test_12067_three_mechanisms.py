@@ -313,14 +313,15 @@ def test_the_three_potentials_are_distinct():
 # ── property 1+2: coherence propagates loss, does not manufacture gain ───
 
 def test_coherence_one_way_propagates_loss():
-    """A falls ⇒ B falls. Swept over A's strength, in ONE direction: the target
-    (B) must be strictly lower the weaker the necessary condition is."""
-    deltas = [_delta("coherence", _beta(conf), HELD) for conf in CONFS]
-    assert all(d < 0 for d in deltas), deltas
+    """A falls below 50% ⇒ B falls; A >= 50% is neutral (zero documentation penalty,
+    ONTOLOGY v3.47 §8 P13a/b)."""
+    below = [_delta("coherence", _beta(conf), HELD) for conf in sorted(CONFS) if conf < 0.5]
+    assert below and all(d < 0 for d in below), below
+    above = [_delta("coherence", _beta(conf), HELD) for conf in sorted(CONFS) if conf >= 0.5]
+    assert all(d == pytest.approx(0.0, abs=1e-9) for d in above), above
     # Monotone: a weaker A must never produce a SMALLER loss than a stronger A.
     ordered = [_delta("coherence", _beta(conf), HELD) for conf in sorted(CONFS)]
     assert ordered == sorted(ordered), ordered
-    # The extreme case must be a materially larger loss than the mild one.
     assert abs(ordered[0]) > abs(ordered[-1]), ordered
 
 
@@ -365,33 +366,13 @@ def _raw_message(mechanism: str, source: tuple[float, float],
     return (new[0] - cav[0], new[1] - cav[1])
 
 
-def test_the_likelihood_boost_is_IMPL_ONLY():
-    """⛔ The `#855` proportional boost is SUPPORT-only, and it must stay that
-    way for the THIRD mechanism (#12067 review, P2 — no test could see it).
-
-    The boost multiplies the message by `1 + 2/max(α+β−1, 1)`, so on a NEUTRAL
-    target (Beta(1,1)) it is exactly 3×. A revert of `if op_type != "IMPL"` to
-    the old `if op_type == "NAND"` would boost coherence's LOSS message by 3× on
-    exactly this fixture, turning a necessary-condition penalty into the #855
-    crater — and every property test still passes, because the boost is constant
-    across a sweep. So the assertion is on the MULTIPLIER: the written message,
-    measured against the same computation with no boost.
-    """
-    msg = _msg_after("coherence", HELD, NEUTRAL)
-    raw = _raw_message("coherence", HELD, NEUTRAL)
-    assert msg == pytest.approx(raw, rel=1e-9), (msg, raw)
-
-    # ... and the SUPPORT mechanism IS boosted by exactly 3× at Beta(1,1), so the
-    # test above is not passing because the boost is applied to nobody.
-    impl = _msg_after("IMPL", HELD, NEUTRAL)
-    raw_impl = _raw_message("IMPL", HELD, NEUTRAL)
-    assert impl == pytest.approx((3.0 * raw_impl[0], 3.0 * raw_impl[1]),
-                                 rel=1e-9), (impl, raw_impl)
-
-    # NAND is excluded too (the arm the rule was originally written for).
-    nand = _msg_after("NAND", HELD, NEUTRAL)
-    raw_nand = _raw_message("NAND", HELD, NEUTRAL)
-    assert nand == pytest.approx(raw_nand, rel=1e-9), (nand, raw_nand)
+def test_symmetric_tilted_beta_has_no_impl_only_boost_asymmetry():
+    """v3.47 (#16507): Tilted-Beta EP removes the old IMPL-only 3x fading boost
+    hack so IMPL and NAND send exact equal-and-opposite tilts at equal weight."""
+    impl_msg = _msg_after("IMPL", HELD, NEUTRAL)
+    nand_msg = _msg_after("NAND", HELD, NEUTRAL)
+    assert impl_msg[0] == pytest.approx(nand_msg[1], rel=1e-9), (impl_msg, nand_msg)
+    assert impl_msg[1] == 0.0 and nand_msg[0] == 0.0, (impl_msg, nand_msg)
 
 
 def _msg_after(mechanism, source, target):
@@ -442,26 +423,12 @@ def test_support_raises_a_target_below_its_source():
         assert d > 0, (conf, d)
 
 
-def test_support_LOWERS_when_the_source_sits_BELOW_the_target():
-    """⛔ THE RECORDED GAP, pinned so it cannot be mistaken for compliance.
-
-    Acceptance #4 on #12067 says "support never lowers". Measured on the code as
-    it stands, that is FALSE: `phi_impl` is a DIFFERENCE coupling, so a weak
-    supporter drags its target DOWN toward itself (a=0.30 → B(0.909) loses
-    confidence). This test asserts the current behaviour and names it as the
-    open decision, because the alternative — silently rewriting the assertion to
-    "support never lowers *when the source is stronger*" and calling #4 met —
-    would be a false PASS on an acceptance line.
-
-    The fix is a change of `phi_impl`'s FORM (a one-sided coupling), which
-    contradicts the settled "both forms are intended" finding on #855/#11935 and
-    is therefore a reopen, not a lane change. L1c (equal-strength symmetry at a
-    neutral claim) has the same root and is measured at 19 % on the current
-    shapes.
-    """
+def test_support_never_lowers_when_the_source_sits_below_the_target():
+    """v3.47 P5 (#16507, closes #12067 gap #4): support only lifts — a weak or
+    disproven supporter removes its lift and NEVER drags a target below baseline."""
     for conf in (0.30, 0.20, 0.05):
         d = _delta("IMPL", _beta(conf), HELD)
-        assert d < 0, (conf, d)
+        assert d >= 0, (conf, d)
 
 
 # ── property 5: the closed set, AT THE WRITE DOOR ────────────────────────
@@ -501,12 +468,11 @@ def _contents(sdk, *ids):
 
 @pytest.mark.parametrize("first,second", [
     ("IMPL", "NAND"), ("NAND", "IMPL"),
-    ("IMPL", "coherence"), ("coherence", "IMPL"),
     ("NAND", "coherence"), ("coherence", "NAND"),
 ])
 def test_refuses_a_second_mechanism_on_one_pair(sdk, first, second):
-    """EVERY ordered combination, not just IMPL-vs-NAND: the closure is about
-    the SET, so a third mechanism must inherit it for free."""
+    """Conflicting mechanisms (IMPL/NAND and NAND/coherence) are refused in
+    both orders; orthogonal IMPL + coherence may coexist (v3.47 §8 P13d)."""
     a, b = _points(sdk)
     sdk._create_operator(first, a, [b])
     with pytest.raises(ValueError) as exc:
@@ -569,14 +535,14 @@ def test_a_deleted_operator_frees_the_pair(sdk):
 
 def test_nary_pairwise_overlap_is_refused(sdk):
     """The pair is the unit, not the operator: a 3-input coherence that already
-    covers {a,b} must refuse an IMPL over {a,b}."""
+    covers {a,b} must refuse a conflicting NAND over {a,b}."""
     a, b, c = _points(sdk, 3)
     sdk._create_operator("coherence", a, [b, c])
     with pytest.raises(ValueError):
-        sdk._create_operator("IMPL", a, [b])
+        sdk._create_operator("NAND", a, [b])
     # ... but a pair with no overlap is free.
     d, e = _points(sdk)
-    sdk._create_operator("IMPL", d, [e])
+    sdk._create_operator("NAND", d, [e])
 
 
 def test_a_direct_edge_is_the_other_arm_of_the_same_invariant(sdk):
@@ -622,7 +588,7 @@ def test_the_direct_edge_door_refuses_TOO(sdk):
     # two-mechanism pair — the pre-fix probe compared it against its own
     # storage type and let it through).
     c, d = _points(sdk)
-    sdk._create_direct_edge("IMPL", c, d)
+    sdk._create_direct_edge("NAND", c, d)
     with pytest.raises(ValueError):
         sdk._create_operator("coherence", c, [d])
 
@@ -660,7 +626,7 @@ def test_a_DRAFT_operator_is_part_of_the_population(sdk):
     before the fix: both writes were accepted.
     """
     a, b = _points(sdk)
-    sdk._create_operator("IMPL", a, [b], promote_source=False)
+    sdk._create_operator("NAND", a, [b], promote_source=False)
     with pytest.raises(ValueError):
         sdk._create_operator("coherence", a, [b], promote_source=False)
     # ... and the promotion really does keep both live, which is why the refusal
@@ -736,7 +702,7 @@ def test_ingest_reports_the_conflict_as_a_VIOLATION_not_a_mid_bundle_abort(sdk):
     from tortoise.exceptions import BundleValidationError
 
     a, b = _points(sdk)
-    sdk._create_operator("IMPL", a, [b])
+    sdk._create_operator("NAND", a, [b])
     payload = {
         "points": [{"content": "a brand new claim, queued behind the conflict"}],
         "connections": [{"operator": "coherence", "from": a, "to": b}],
@@ -770,7 +736,7 @@ def test_an_INTRA_BUNDLE_conflict_is_a_VIOLATION(sdk):
     with pytest.raises(BundleValidationError) as exc:
         sdk._ingest({"connections": [
             {"operator": "IMPL", "from": a, "to": b},
-            {"operator": "coherence", "from": a, "to": b},
+            {"operator": "NAND", "from": a, "to": b},
         ]})
     violations = getattr(exc.value, "violations", []) or []
     assert any("SECOND mechanism" in (v.get("message") or "")
@@ -803,7 +769,7 @@ def test_a_REF_endpoint_resolves_to_its_LANDING_node(sdk):
     from tortoise.exceptions import BundleValidationError
 
     a, b = _points(sdk)
-    sdk._create_operator("IMPL", a, [b])
+    sdk._create_operator("NAND", a, [b])
     ca, cb = _contents(sdk, a, b)
     with pytest.raises(BundleValidationError) as exc:
         sdk._ingest({
@@ -830,7 +796,7 @@ def test_an_NARY_PRICED_pair_is_judged_at_Phase_1(sdk):
     from tortoise.exceptions import BundleValidationError
 
     a, b, c = _points(sdk, 3)
-    sdk._create_operator("IMPL", c, [a])
+    sdk._create_operator("NAND", c, [a])
     with pytest.raises(BundleValidationError) as exc:
         sdk._ingest({"connections": [
             {"operator": "coherence", "from": a, "to": [b, c]}]})
@@ -863,7 +829,7 @@ def test_two_REFS_that_fold_onto_one_minted_node_are_ONE_pair(sdk):
                        {"content": "same claim, twice", "ref": "r2"}],
             "connections": [
                 {"operator": "IMPL", "from": "r1", "to": z},
-                {"operator": "coherence", "from": "r2", "to": z},
+                {"operator": "NAND", "from": "r2", "to": z},
             ],
         })
     violations = getattr(exc.value, "violations", []) or []
@@ -1197,7 +1163,7 @@ def test_ingest_refuses_two_mechanisms_from_the_SAME_bundle(sdk):
         "points": [{"content": "queued behind an intra-bundle conflict"}],
         "connections": [
             {"operator": "IMPL", "from": a, "to": b},
-            {"operator": "coherence", "from": a, "to": b},
+            {"operator": "NAND", "from": a, "to": b},
         ],
     }
     with pytest.raises(BundleValidationError) as exc:
@@ -1316,44 +1282,31 @@ def _mean_before(prior):
     return prior[0] / (prior[0] + prior[1])
 
 
-def test_mutual_coherence_never_RAISES_the_necessary_condition():
-    """`<->` IS NOT "THE `->` MESSAGE SENT BOTH WAYS" (#12067 review round 4, P1).
-
-    The round-1 fix swapped the potential's slots for `<-` only, on the sound
-    reasoning that `phi_impl`/`phi_nand` are symmetric. `phi_coherence` is not,
-    so for `<->` BOTH messages came out of the same one-corner potential and the
-    back message was its CONTRAPOSITIVE — "the dependent is present, so raise its
-    necessary condition" — which no reading of the mechanism licenses and which
-    `docs/ONTOLOGY.md` forbids in words ("a met one never raises either side").
-
-    Measured before the fix (condition Beta(0.5,9.5) = 0.05, dependent
-    Beta(10,1) = 0.909): `->` left the condition at 0.050000 while `<->` RAISED
-    it to 0.054178 (+8.4 %), and on the live run loop 0.0500 -> 0.0551.
-
-    The route that reaches it by DEFAULT is the one the ONTOLOGY row invites: a
-    necessity meaning (e.g. `semantics="hasPart"`) resolves to direction `<->`,
-    so a caller who writes the shape the new table names lands here.
-    """
+def test_mutual_coherence_converges_neutrally_and_one_way_never_raises():
+    """v3.47 §8 (P13a–c): one-way coherence (`->`/`<-`) only flows downside
+    below 50% and never raises either side; two-way mutual coherence (`<->`)
+    converges around neutral 50% (lifts partner when one side > 50%, lowers
+    when < 50%, stays at 50% when both are 50%)."""
     cond, dep = _beta(0.05), HELD
     cond_before, dep_before = _mean_before(cond), _mean_before(dep)
 
-    for direction in ("->", "<-", "<->"):
-        src, tgt = _means_after("coherence", cond, dep, direction=direction)
-        # the state the two are in is genuinely bad: the dependent falls when
-        # the condition is absent (`->` and `<->`), the condition falls when the
-        # dependent is the necessary one (`<-`).
-        if direction in ("->", "<->"):
-            assert tgt < dep_before - 1e-4, (direction, src, tgt)
-        if direction == "<-":
-            assert src < cond_before - 1e-4, (direction, src, tgt)
-        # ... and NOTHING ever RAISES the necessary condition.
-        assert src <= cond_before + 1e-12, (
-            f"direction {direction!r} RAISED the necessary condition "
-            f"{cond_before:.6f} -> {src:.6f}", src, tgt)
-    # non-vacuity: on `<->` the condition really does MOVE (downward), so
-    # "did not raise" is not passing because the factor is inert.
-    src_mutual, _ = _means_after("coherence", cond, dep, direction="<->")
-    assert src_mutual < cond_before - 1e-4, src_mutual
+    # One-way `->`: weak condition drags dependent down, condition untouched.
+    src_fwd, tgt_fwd = _means_after("coherence", cond, dep, direction="->")
+    assert tgt_fwd < dep_before - 1e-4
+    assert src_fwd == pytest.approx(cond_before, abs=1e-9)
+
+    # One-way `<-`: strong dependent (HELD > 50%) is neutral, never raises cond.
+    src_bwd, tgt_bwd = _means_after("coherence", cond, dep, direction="<-")
+    assert src_bwd == pytest.approx(cond_before, abs=1e-9)
+    assert tgt_bwd == pytest.approx(dep_before, abs=1e-9)
+
+    # Mutual `<->`: 50% <-> 50% stays 50%; weak condition drags HELD down;
+    # HELD (>50%) lifts weak partner toward it.
+    n1, n2 = _means_after("coherence", NEUTRAL, NEUTRAL, direction="<->")
+    assert n1 == pytest.approx(0.5, abs=1e-9) and n2 == pytest.approx(0.5, abs=1e-9)
+    src_mut, tgt_mut = _means_after("coherence", cond, dep, direction="<->")
+    assert tgt_mut < dep_before - 1e-4
+    assert src_mut > cond_before + 1e-4
 
 
 def test_a_mechanism_on_a_TARGET_SUBPAIR_is_NOT_priced(sdk):
@@ -1434,11 +1387,11 @@ def test_only_PRICED_pairs_count_measured_six_ways(sdk):
         sdk._create_operator("IMPL", a2, [b2])
     assert "NAND" in str(exc.value), str(exc.value)
 
-    # REFUSE: a one-way coherence star prices `(condition, dependent)`.
+    # REFUSE: a one-way coherence star prices `(condition, dependent)` against NAND.
     cond, dep, other = _points(sdk, 3)
     sdk._create_operator("coherence", cond, [dep, other])
     with pytest.raises(ValueError) as exc2:
-        sdk._create_operator("IMPL", cond, [dep])
+        sdk._create_operator("NAND", cond, [dep])
     assert "coherence" in str(exc2.value), str(exc2.value)
 
     # REFUSE: the plain two-input mirror, ONE order here. The reverse of THIS

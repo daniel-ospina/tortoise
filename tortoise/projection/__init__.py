@@ -5303,11 +5303,6 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     triple. What remains is a row materialised BEFORE the writer recorded it
     (and not yet re-replayed), where no on-record witness exists to gate on.
     """
-    # Local imports (#13207): `sdk` imports this module, so the constant is read
-    # at CALL time rather than binding an import cycle at module load.
-    from tortoise.sdk import DECIDE_DEFAULT_CREDIBILITY
-    from tortoise.source_credibility import credibility_prior
-
     author_rows = graph._query(
         "MATCH (n:Point) WHERE n.baseline_source = 'set-by-author' "
         "AND n.baseline_alpha IS NOT NULL AND n.baseline_beta IS NOT NULL "
@@ -5316,7 +5311,9 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
         "RETURN count(n)",
         params={},
     ).result_set
-    default_alpha, default_beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
+    # ONTOLOGY v3.47 §5 (P1, #16525): universal 50% neutral Beta(1,1) default
+    # for unsourced system-default points (matches point_prior_from_record_props).
+    default_alpha, default_beta = 1.0, 1.0
     # ⛔ GATED ON NO SOURCE EVIDENCE, and the gate is load-bearing rather than
     # defensive: `_set_point_baseline` KEEPS `baseline_system_default` across an
     # `inherited-from-source` write (it clears the marker only for the two
