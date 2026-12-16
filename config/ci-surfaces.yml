@@ -34,10 +34,11 @@ version: 1
 #     label POLARITY (`shard_labels(2)` ⊂ `shard_labels(9)`), which is what the
 #     merge rail subtracts `main`'s published job names against.
 #
-# S=12 is also what the lane-parity contract permits: `main` publishes
-# `test (a)`…`test (l)` at `fast_shards: 12`, this map publishes the same twelve, and
+# S=16 at #16443 is also what the lane-parity contract permits: `main` publishes
+# `test (a)`…`test (l)` at `fast_shards: 12` through this base, this map publishes
+# those plus `test (m)`…`test (p)` (a SUPERSET, never a removal), and
 # `.github/workflows/python-ci.yml`
-# names the job `test (${{ matrix.half }})`, so twelve halves are twelve published
+# names the job `test (${{ matrix.half }})`, so sixteen halves are sixteen published
 # names — and a PR may only ADD to that set, never remove from it
 # (`test_shard_labels_are_a_superset_when_s_changes` pins the polarity; the
 # merge rail refuses a removal). #11602 raised S 9 -> 10 because the 2026-11-09
@@ -71,6 +72,11 @@ version: 1
 # did NOT move: S is the lever that bought the room, so `#3239`'s stale-head exposure and
 # `#6792`'s SLOW-leg ceiling are both exactly where they were. ⛔ S=11 is NOT retained and is not a
 # viable spelling on this map: it is the number the sweep's own weights break.
+# #16443 raised S 12 -> 16 for the SAME reason a FOURTH time: the 2026-12-14 sweep
+# repacked the fast pool so 12 shards emitted a 42 m worst-shard watchdog (arm-2 SUM
+# 68.64 m x 1.5 = 102.96 m against the 90 m cap); S=16 packs ~927.5 s -> 31 m (SUM
+# 57.64 m x 1.5 = 86.46 m, 3.54 m headroom). The 90 m `test` cap (#3239) and the 10 m
+# slow-leg ceiling did not move; the matrix caps were re-derived 4 / 3 / 2.
 # ⛔ THAT IS A PER-TREE MEASUREMENT, not a constant — re-measured on the tree this block MERGES
 # INTO, never carried from the branch that first wrote it, and never spliced from BOTH parents: a
 # fold that keeps two re-derivations makes the guard read the clause twice, which is a red no
@@ -236,7 +242,7 @@ version: 1
 # at this head it sits in BOTH pools (measured
 # `set(fast_pool(head)) - set(fast_pool(main))` -> `[]`), so the "this delta's own" this
 # sentence used to claim for it was the writing fold's possessive and is re-attributed here.
-# ⛔ The re-emit VERB packs the pool into twelve shards whose weights sit within a tenth of a
+# ⛔ The re-emit VERB packs the pool into 16 shards whose weights sit within a tenth of a
 # second of each other,
 # so `ceil(max_shard_est/60 x 2)` = 31 m governs (a shard's job-level wall clock is the SLOWEST
 # shard's) — and the same emission prints `watchdog_minutes: 31` with a `watchdog_headroom` above
@@ -1277,10 +1283,11 @@ carve_shards: 3
 # moves only on a MEMBERSHIP change (a fold into `slow_files` / `carve_out` / `on_demand`),
 # never on a weight. ⛔ This block states that split itself — "a `durations` WEIGHT IS NOT A
 # MEMBERSHIP" — and an earlier cut of THIS paragraph ran the two together, so its figures
-# were stale on both counts at once. **5 IS DELIBERATELY KEPT**: `SLOW_LEG_WALL_TARGET_MIN`
-# is the constraint this key exists to satisfy, and fewer legs concentrate the same
-# committed weight onto fewer, longer legs. ⛔ CHANGING it is its own decision that belongs
-# with #9539's objective and a fresh measurement, not with this comment.
+# were stale on both counts at once. **6 legs at #16443**: `SLOW_LEG_WALL_TARGET_MIN`
+# is the constraint this key exists to satisfy (the 43.31 m pool packed into 5 legs
+# projected 10.67 m > 10 m, so the re-derived remedy named the [6, 11] window and 6 is
+# the lower bound); ⛔ CHANGING it is its own decision that belongs with #9539's
+# objective and a fresh measurement, not with this comment.
 #
 # The current derived shape (any date), read from CODE and never from this comment:
 # `python3 tools/ci_selection.py --non-gating-report` prints the LEG COUNT and the

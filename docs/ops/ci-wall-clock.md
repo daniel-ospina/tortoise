@@ -246,7 +246,9 @@ write the same 3.6 GB archive on a cold key — it is whether the shipped cap al
 SUM. `test` cleared it with room to spare until the 2026-11-09 refresh — the refresh's
 map took it over, and #11602 bought the room back by raising `fast_shards` 9 → 10; #11576 then
 raised it 10 → 11 for the same reason one merge later (the history is at the end of this
-parenthetical). At **`fast_shards: 12`** — the shipped shape — the row reads: 5 m
+parenthetical). At **`fast_shards: 16`** — the shipped shape at #16443, re-packed from
+12 after the 2026-12-14 sweep grew the map (~927.5 s per shard, the emitted watchdog
+stays **31 m**) — the row reads: 5 m
 last-failed pre-phase + the emitted **31 m** per-shard
 watchdog (`origin/main` at `69dcc57e1fa` — the base this branch was rebased onto — reading; THIS head emits **30 m** — see below) + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
@@ -775,6 +777,9 @@ The monopolisation row is the one that names the queue: it is not that jobs are 
 one run owns the pool, so every other PR waits for that run's shard set to drain.
 
 **The cap is `3` on all three matrices, and it is pinned from both sides rather than chosen:**
+⛔ **Re-derived at #16443 (16 / 6 / 3 shards): the shipped caps are 4 / 3 / 2** — fast needs
+`C >= 4` at 16 shards, slow needs `C >= 3` for its 2-wave capped wall, and the sum stays
+`9 = pool - 3`. The `3 / 3 / 3` derivation below is #6744's measurement at the 10-shard shape.
 
 1. **Do not invent waves the pool already creates.** `ceil(fast_shards / C) <= 4` — the measured
    stagger (4.0–23.9 m against a p50 10.5 m wall) says the pool already runs these shards in 2–4
@@ -878,7 +883,7 @@ exemption's scope in its own words — "A fold gets priority on the nine legs th
 the fast matrix's 10 shards minus the `canary_producer` row, which stays on the hosted label for the
 streak. Those nine are legs this cap bounds, so while the class seam is engaged (it is OFF by
 default: with `CI_FOLD_RUNNER_LABELS` unset every row resolves to its own runner) a fold with
-dedicated capacity for all 9 still runs them **3 at a time**, and its own validation run carries the
+dedicated capacity for all 9 still runs them **4 at a time** (the fast matrix cap), and its own validation run carries the
 matrix-band delta above (+17.9 m p50 / +23.2 m max). This is recorded as a KNOWN COST of #6744, not
 as a decision that a fold run should be capped — the cap's justification ("no single PR may hold the
 pool") is a fairness bound between concurrent PRs, and a fold is not competing with them that way.
