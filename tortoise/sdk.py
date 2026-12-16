@@ -20069,17 +20069,17 @@ class TortoiseSDK:
                 )
 
                 t_names = sorted({
-                    p.get("name")
+                    name
                     for (_lbl, _cid), p in event_fold_nodes.items()
-                    if isinstance(p.get("name"), str) and p.get("name")
+                    if isinstance((name := p.get("name")), str) and name
                 })
                 t_ids = sorted({
                     cid for (_lbl, cid) in event_fold_nodes
                     if isinstance(cid, str) and cid
                 } | {
-                    p.get("id")
+                    pid
                     for (_lbl, _cid), p in event_fold_nodes.items()
-                    if isinstance(p.get("id"), str) and p.get("id")
+                    if isinstance((pid := p.get("id")), str) and pid
                 })
                 events = _lifecycle_events(
                     cur, org_id=org_id, graph_id=graph_id,
@@ -62277,7 +62277,6 @@ class TortoiseSDK:
             RESIDENCY_FIELD,
             combine_residency,
         )
-
         from .search_engine import QueryCapExceededError
 
         if limit < 1 or limit > 10000:
