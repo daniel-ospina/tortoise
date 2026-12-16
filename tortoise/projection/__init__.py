@@ -30,6 +30,7 @@ import tempfile
 import threading
 import weakref
 from collections import defaultdict
+from collections.abc import Iterator
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -7615,6 +7616,7 @@ _POINT_RANGE_INDEX_PROPS: tuple[str, ...] = (
 )
 
 _RANGE_INDEX_LABEL_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Meta", ("key",)),  # Explicit type assignments are checked on every typed write.
     # #12047 review N5: ``canonical_name`` is the FOLDED key entity resolution
     # queries on every create (`entity_identity._live_holders_same_entity`, the
     # folded arm), and it was un-indexed — so that arm was a FULL LABEL SCAN
@@ -10774,13 +10776,56 @@ def _apply_belief_props(dest: dict, ev: dict) -> None:
         dest[key] = value
 
 
+def _pack_concept_cache():
+    """Read the same pack vocabulary as the live projection, scoped to this fold."""
+    try:
+        from tortoise.domain_loader import _get_registry
+
+        registry = _get_registry()
+        return registry.concept_cache if registry is not None else None
+    except Exception:
+        # As in _active_concept_cache, the built-in kind maps remain usable.
+        return None
+
+
+class _FoldPacks:
+    """Load one registry snapshot per batch, only if a raw kind needs it."""
+
+    @functools.cached_property
+    def concepts(self):
+        return _pack_concept_cache()
+
+
+_CURRENT_PACKS = object()
+
+
+def _fold_point_kind(raw: object, concept_cache) -> str | None:
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    # Incremental apply has no batch snapshot. Never replace a supplied
+    # cache (including a batch where the registry was unavailable).
+    if concept_cache is _CURRENT_PACKS:
+        concept_cache = _pack_concept_cache()
+    elif isinstance(concept_cache, _FoldPacks):
+        concept_cache = concept_cache.concepts
+    return resolve_kind_concept_id(
+        raw, table="point", concept_cache=concept_cache, fallback_to_other=False,
+    )
+
+
 def _apply_one(points: dict[str, dict], ev: dict,
                journal_first_materialized: dict[tuple[str, str], int]
                | None = None,
                journal_seq: int | None = None,
                journal_existence: dict | None = None,
                entities: dict | None = None,
-               journal_recreate: bool = False) -> None:
+               journal_recreate: bool = False,
+               pinned_kinds: set[str] | None = None,
+               derived_kcid_ids: set[str] | None = None,
+               concept_cache=_CURRENT_PACKS,
+               resolve_added_kind: bool = False) -> None:
     """Fold ONE normalized journal record into the pure point index.
 
     ``journal_first_materialized`` / ``journal_seq`` are the whole-journal
@@ -10995,6 +11040,36 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 # storable scalar, so the ENCODER is the arbiter for this key
                 # (`stated_json_record_prop`, review P1 on PR #11795).
                 p = {**p, _jk: _prev_mentions[_jk]}
+        if pinned_kinds is not None:
+            from tortoise.skos_kind_resolver import _normalize_type_ids, explicit_type_ids
+
+            pid = p["id"]
+            p = dict(p)
+            _normalize_type_ids(p)
+            raw = p.get("pointKind")
+            previous = {} if journal_recreate else points.get(pid, {})
+            if p.get("pointKind") is None and previous.get("pointKind") is not None:
+                p["pointKind"] = previous["pointKind"]
+            if journal_recreate or pid not in points:
+                pinned_kinds.discard(pid)
+            if derived_kcid_ids is not None and (
+                    journal_recreate or pid not in points or p.get("kindConceptId")):
+                derived_kcid_ids.discard(pid)
+            explicit = explicit_type_ids(p, ev.get("_skos_inferred")).get("kind")
+            if explicit:
+                pinned_kinds.add(pid)
+                p = {**p, "kindConceptId": explicit}
+            elif pid in pinned_kinds and points[pid].get("kindConceptId"):
+                p = {**p, "kindConceptId": points[pid]["kindConceptId"]}
+            elif resolve_added_kind and not p.get("kindConceptId"):
+                # A snapshot that omitted the raw kind did not resolve a
+                # new mapping. An unknown raw kind also preserves the ID.
+                resolved = _fold_point_kind(raw, concept_cache)
+                if resolved and derived_kcid_ids is not None:
+                    derived_kcid_ids.add(pid)
+                resolved = resolved or previous.get("kindConceptId")
+                if resolved:
+                    p = {**p, "kindConceptId": resolved}
         points[p["id"]] = p
         # Flatten speaker from point's provenance into node data
         # #331: non-dict provenance (null/string) must not crash flattening.
@@ -11253,32 +11328,51 @@ def _apply_one(points: dict[str, dict], ev: dict,
             if _content_edit or _caller_vector_clear:
                 p.pop("embeddingText", None)
             _rev_pk = ev.get("pointKind")
-            _rev_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
+            from tortoise.skos_kind_resolver import explicit_type_ids
+
+            _rev_kcid = explicit_type_ids(ev).get("kind")
             _pk_changed = False
             if (isinstance(_rev_pk, str) and _rev_pk.strip()
                     and _store_holds_prop_value(_rev_pk)):
                 p["pointKind"] = _rev_pk
                 _pk_changed = True
+            if pinned_kinds is not None:
+                if "kind" in explicit_type_ids(ev, ev.get("_skos_inferred")):
+                    pinned_kinds.add(rid)
+                elif rid in pinned_kinds:
+                    return
             if (isinstance(_rev_kcid, str) and _rev_kcid.strip()
                     and _store_holds_prop_value(_rev_kcid)):
                 p["kindConceptId"] = _rev_kcid
+                if derived_kcid_ids is not None:
+                    derived_kcid_ids.discard(rid)
             elif _pk_changed:
-                from tortoise.skos_kind_resolver import resolve_kind_concept_id
-
-                _cc = None
-                try:
-                    from tortoise.domain_loader import _get_registry
-
-                    _reg = _get_registry()
-                    if _reg is not None:
-                        _cc = _reg.concept_cache
-                except Exception:
-                    _cc = None
-                _resolved_kcid = resolve_kind_concept_id(
-                    _rev_pk, table="point", concept_cache=_cc, fallback_to_other=False,
-                )
+                _resolved_kcid = _fold_point_kind(_rev_pk, concept_cache)
                 if _resolved_kcid:
                     p["kindConceptId"] = _resolved_kcid
+                    if derived_kcid_ids is not None:
+                        derived_kcid_ids.discard(rid)
+    elif t == "EntityKindSet":
+        from tortoise.skos_kind_resolver import explicit_type_ids
+
+        label = ev.get("entity_label") or ev.get("entityLabel") or ev.get("label")
+        rid = ev.get("entity_id") or ev.get("entityId") or ev.get("id") or ev.get("key")
+        if label != "Point" or not _writable_id(rid) or rid not in points:
+            return
+        explicit = explicit_type_ids(ev).get("kind")
+        if explicit:
+            if derived_kcid_ids is not None:
+                derived_kcid_ids.discard(rid)
+            points[rid]["kindConceptId"] = explicit
+            if pinned_kinds is not None:
+                pinned_kinds.add(rid)
+        elif pinned_kinds is None or rid not in pinned_kinds:
+            raw = ev.get("kind") or ev.get("pointKind")
+            resolved = _fold_point_kind(raw, concept_cache)
+            if resolved:
+                points[rid]["kindConceptId"] = resolved
+                if derived_kcid_ids is not None:
+                    derived_kcid_ids.discard(rid)
     elif t == "OperatorAnnotated":
         # #3689: the explicit annotation record — parity with apply() /
         # rebuild_all pass-1b. A plain property write on the operator's
@@ -11358,6 +11452,8 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # #331 (review r4): str-only — dict.pop(unhashable) raises.
             if isinstance(mid, str):
                 points.pop(mid, None)
+                if pinned_kinds is not None:
+                    pinned_kinds.discard(mid)
     elif t == "EntityMutated":
         # #3299/#3860: the write-surface mutation record. In-memory points are
         # keyed by id, so `op=delete` drops the point. A STATE op
@@ -11372,6 +11468,8 @@ def _apply_one(points: dict[str, dict], ev: dict,
             rid = ev.get("id")
             if isinstance(rid, str) and _owns_point(ev.get("label")):
                 points.pop(rid, None)
+                if pinned_kinds is not None:
+                    pinned_kinds.discard(rid)
         elif ev.get("op") in _ENTITY_MUTATION_STATE_OPS:
             # Explicit no-op for the non-Point labels: this projection indexes
             # POINTS only, so the five canonical labels these ops mutate are
@@ -11434,7 +11532,26 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 # the key, a present one writes it. Reached only for a
                 # well-formed `label="Point"` state op whose target this index
                 # HOLDS — every malformed/absent case is the `if` above.
-                for _k, _v in ev["state"].items():
+                from tortoise.skos_kind_resolver import (
+                    _normalize_type_ids,
+                    explicit_type_ids,
+                )
+
+                patch = dict(ev["state"])
+                _normalize_type_ids(patch)
+                if pinned_kinds is not None:
+                    if "kind" in explicit_type_ids(patch, ev.get("_skos_inferred")):
+                        pinned_kinds.add(_srid)
+                    elif _srid in pinned_kinds:
+                        patch.pop("kindConceptId", None)
+                    elif "kindConceptId" not in patch:
+                        cid = _fold_point_kind(
+                            patch.get("pointKind", patch.get("point_kind")), concept_cache)
+                        if cid:
+                            patch["kindConceptId"] = cid
+                if derived_kcid_ids is not None and "kindConceptId" in patch:
+                    derived_kcid_ids.discard(_srid)
+                for _k, _v in patch.items():
                     if _v is None:
                         points[_srid].pop(_k, None)
                     else:
@@ -11655,7 +11772,8 @@ def _apply_one(points: dict[str, dict], ev: dict,
         logger.warning("unrecognized event type %r — not folded by this index", t)
 
 
-def fold_with_entities(events: list[dict]) -> tuple[dict[str, dict], dict]:
+def fold_with_entities(events: list[dict], *,
+                       _pinned_kinds: set[str] | None = None) -> tuple[dict[str, dict], dict]:
     """``fold`` PLUS the non-Point belief index — ``(points, entities)``.
 
     ``entities`` is keyed ``(label, id)`` and holds the belief properties a
@@ -11692,13 +11810,16 @@ def fold_with_entities(events: list[dict]) -> tuple[dict[str, dict], dict]:
     # prop (`tags`) the payload states no WRITABLE value for on a bare re-emit,
     # and drops it on a real delete→recreate — exactly as the graph writer does.
     recreate_seqs = journal_recreate_seqs(events)
+    pinned_kinds = set() if _pinned_kinds is None else _pinned_kinds
+    concept_cache = _FoldPacks()
     for seq, ev in enumerate(events):
         _apply_one(points, ev,
                    journal_first_materialized=first_materialized,
                    journal_seq=seq,
                    journal_existence=existence,
                    entities=entities,
-                   journal_recreate=seq in recreate_seqs)
+                   journal_recreate=seq in recreate_seqs, pinned_kinds=pinned_kinds,
+                   resolve_added_kind=True, concept_cache=concept_cache)
     return points, entities
 
 
@@ -11755,6 +11876,7 @@ class Projection(Protocol):
 class InMemoryProjection:
     def __init__(self):
         self.points: dict[str, dict] = {}
+        self._pinned_kinds: set[str] = set()
         # #7936: the non-Point belief index, keyed ``(label, id)`` — the
         # ``:Subject`` / ``:Object`` / ``:Event`` half of the fold that the
         # ``{id: point}`` index cannot hold. ``rebuild`` fills it from the
@@ -11789,7 +11911,8 @@ class InMemoryProjection:
         # re-keyed to ``(label, id)`` (the CHANGE its consumers were re-keyed
         # for in #7936 shipped in ``consistency._graph_view``; this fold's
         # index is deliberately unchanged, so ``apply`` stays bounded).
-        _apply_one(self.points, event, entities=self.entities)
+        _apply_one(self.points, event, entities=self.entities, pinned_kinds=self._pinned_kinds,
+                   resolve_added_kind=True)
 
     def rebuild(self, log, *, confirm_destructive: bool = False) -> None:
         """Fold the log into memory.
@@ -11815,7 +11938,8 @@ class InMemoryProjection:
         # #7936: the BATCH fold, so the non-Point belief index is filled too —
         # a rebuilt in-memory projection must not silently lack a belief the
         # graph fold wrote.
-        self.points, self.entities = fold_with_entities(events)
+        self._pinned_kinds.clear()
+        self.points, self.entities = fold_with_entities(events, _pinned_kinds=self._pinned_kinds)
 
 
 def _validate_uri_scheme(scheme: str) -> str:
@@ -14290,7 +14414,7 @@ class FalkorProjection(
                     where="FalkorProjection.apply")
             return _skip()
         if t in (
-            "PointAdded", "OperatorAdded", "ObjectRegistered", "SubjectAdded",
+            *_JOURNAL_POINT_MATERIALIZATION_TYPES, "ObjectRegistered", "SubjectAdded",
             "EventRecorded", "SourceCreated", "DocumentCreated",
             "EntityMutated", "EntityKindSet",
         ):
@@ -14383,7 +14507,7 @@ class FalkorProjection(
             # source (the #548 snapshot handles graph-only Points), and its
             # derivation from `synthetic_events` is what keeps the proof from
             # claiming coverage the replay does not stage.
-            self._upsert(p, contains_session=contains_session)
+            self._upsert(p, contains_session=contains_session, inferred=ev.get("_skos_inferred"))
         elif t == "PointRevised":
             # Phase 1: discard new_context for v2+ events (#49)
             if ev.get("projection_version", 0) >= 2:
@@ -14500,7 +14624,7 @@ class FalkorProjection(
                 _skip()
             elif _writable_id(p.get("id")):
                 self._upsert(gated_promote_payload(
-                    p, self._point_status(p["id"])))
+                    p, self._point_status(p["id"])), inferred=ev.get("_skos_inferred"))
             else:
                 # #7369: a truthy-but-unwritable id is skipped, not MERGEd —
                 # the skip must be observable (see `_log_identity_skip`).
@@ -14533,7 +14657,7 @@ class FalkorProjection(
             # R16 emitter shape (promote_point, since #785) too.
             p = ev.get("point")
             if isinstance(p, dict) and _writable_id(p.get("id")):
-                self._upsert(_promotion_point_with_operator(p))
+                self._upsert(_promotion_point_with_operator(p), inferred=ev.get("_skos_inferred"))
             else:
                 oid = ev.get("id") or ev.get("event_id")
                 if oid is not None:
@@ -15187,6 +15311,8 @@ class FalkorProjection(
         with _replay_write_scope():
             self._invalidate_graph_concept_cache()
             self._replay_log(log, confirm_destructive=confirm_destructive)
+        if hasattr(log, "clear_cache_skipped"):
+            log.clear_cache_skipped()
 
     @_clears_replay_anchors
     def _replay_log(self, log, *, confirm_destructive: bool = False) -> None:
@@ -15624,6 +15750,36 @@ class FalkorProjection(
             ensure_graph_type_schemes_seeded(self, only_if_entities=True)
             self._materialize_rebuild_kind_concept_edges()
 
+    def _prewipe_point_rows(self) -> Iterator[tuple[dict, str | None]]:
+        """Read each Point and its explicit assignment together, even under RESULTSET_SIZE."""
+        remaining = int(self.g.ro_query("MATCH (n:Point) RETURN count(n)").result_set[0][0])
+        cursor = 0
+        while remaining:
+            rows = self.g.ro_query(
+                "MATCH (n:Point) WHERE id(n) >= $cursor "
+                "WITH n ORDER BY id(n) LIMIT 1000 "
+                f"OPTIONAL MATCH (pin:Meta {{key:{self._type_pin_key('Point')}}}) "
+                # Group before the server clips replies. A second pin for
+                # the last Point on a page must never be silently skipped.
+                "WITH n, count(pin) AS assignments, collect(pin.kind) AS kinds "
+                "RETURN id(n), properties(n), assignments, kinds[0] ORDER BY id(n)",
+                params={"cursor": cursor},
+            ).result_set
+            # A short page can just be the server cap. Only the independent
+            # count proves completion before the destructive wipe.
+            if not rows or len(rows) > remaining:
+                raise RuntimeError("inconsistent pre-wipe Point count")
+            for node_id, props, assignments, pin in rows:
+                if node_id < cursor:
+                    raise RuntimeError("duplicate or out-of-order pre-wipe Point")
+                if assignments:
+                    if assignments != 1 or not isinstance(pin, str) or not pin.strip():
+                        raise RuntimeError("invalid explicit Point type assignment")
+                    pin = pin.strip()
+                cursor = node_id + 1
+                yield props, pin
+            remaining -= len(rows)
+
     def _prewipe_graph_identity(self) -> dict:
         """The graph a pre-wipe sidecar describes, stamped into its payload.
 
@@ -15820,11 +15976,14 @@ class FalkorProjection(
         """
         with _replay_write_scope():
             self._invalidate_graph_concept_cache()
-            return self._rebuild_all_replay(
+            res = self._rebuild_all_replay(
                 log_dir,
                 confirm_destructive=confirm_destructive,
                 require_empty=require_empty,
             )
+        from tortoise.log import EventLog
+        EventLog.clear_cache_skipped_dir(log_dir)
+        return res
 
     def _rebuild_all_replay(self, log_dir: str, *,
                             confirm_destructive: bool = False,
@@ -15896,6 +16055,7 @@ class FalkorProjection(
         self._rebuild_wiped = False
         import os  # noqa: I001
         from tortoise.log import EventLog, read_for_replay
+        from tortoise.skos_kind_resolver import explicit_type_ids
 
         # L1 (#2944): fail the structural precondition FIRST — a caller that
         # did not opt in must not reach the #548 snapshot, the log parse, or
@@ -15944,16 +16104,15 @@ class FalkorProjection(
         synthetic_events: list[dict] = []
         capture_failed: list[str] = []
         try:
-            rows = self.g.query(
-                "MATCH (n:Point) RETURN properties(n)"
-            ).result_set
             existing_points = {}
+            kind_pins = {}
             non_str_ids = []
-            for r in rows:
-                props = r[0]
+            for props, pin in self._prewipe_point_rows():
                 pid = props.get("id")
                 if isinstance(pid, str):
                     existing_points[pid] = props
+                    if pin is not None:
+                        kind_pins[pid] = pin
                 elif pid is not None:
                     # A non-str id cannot round-trip the sidecar (the replay
                     # indexes by str, #331 r4) — pass 1a would skip the entry,
@@ -15968,8 +16127,8 @@ class FalkorProjection(
                     f"non-string Point id(s) that cannot survive a JSONL "
                     f"replay: {', '.join(sorted(non_str_ids)[:5])}")
             if existing_points:
-                # Collect all JSONL events to find which IDs are already
-                # represented in the log.
+                # A dedup fold restates a survivor's resolved type but cannot
+                # replace the original creation or its explicit assignment.
                 log_point_ids: set[str] = set()
                 for fname in sorted(os.listdir(log_dir)):
                     if fname.endswith('.jsonl'):
@@ -15979,7 +16138,9 @@ class FalkorProjection(
                                 log_dir, fname))):
                             if ev.get("type") in ("PointAdded", "OperatorAdded"):
                                 p = ev.get("point", {})
-                                if isinstance(p, dict) and p.get("id"):
+                                if isinstance(p, dict) and _writable_id(p.get("id")):
+                                    if record_is_evidence_fold(ev):
+                                        continue
                                     log_point_ids.add(p["id"])
                 # Generate synthetic events for graph-only points
                 for pid, props in existing_points.items():
@@ -16051,10 +16212,15 @@ class FalkorProjection(
                     # Ensure pointKind is present (operators often lack it)
                     if "pointKind" not in clean:
                         clean["pointKind"] = ""
+                    # kindConceptId is a resolved value. Only the Meta pin
+                    # records an assignment, even when a promotion copied it.
+                    if pid in kind_pins:
+                        clean["kindConceptId"] = kind_pins[pid]
                     synthetic_events.append({
                         "type": ev_type,
                         "point": clean,
                         "projection_version": 2,
+                        "_skos_inferred": [] if pid in kind_pins else ["kind"],
                     })
         except Exception as e:
             # Graph may be corrupt — see the capture_failed gate below.
@@ -16959,6 +17125,12 @@ class FalkorProjection(
         #     ``PointRevised``.
         last_create_seq_by_source: dict[tuple[tuple[str, str], int], int] = {}
         last_recreate_seq_by_source: dict[tuple[tuple[str, str], int], int] = {}
+        # A hoisted snapshot supersedes an explicit assignment only if it
+        # explicitly assigns a kind itself. Repeating an inferred ID cannot
+        # erase the pin, even when the snapshot replaces the content.
+        last_kind_pin_by_source: dict[tuple[tuple[str, str], int], int] = {}
+        last_kind_id_by_source: dict[tuple[tuple[str, str], int], int] = {}
+        last_raw_kind_by_source: dict[tuple[tuple[str, str], int], int] = {}
         last_embed_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
         last_hash_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
         last_ms_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
@@ -17068,9 +17240,17 @@ class FalkorProjection(
         # incarnation), not a bare upsert. #3860: keyed by (kind, id), so a
         # foreign-kind delete cannot advance the POINT annotator boundary.
         pending_deleted: set[tuple[str, str]] = set()
+        first_journal_point: dict[str, int] = {}
+        journal_fold_ids: set[str] = set()
         for seq, ev in enumerate(events):
             ev = self._norm(ev)
             t = ev.get("type")
+            # A pre-wipe copy preserves properties but cannot establish that
+            # a Point already existed before its first journal snapshot.
+            if synthetic_events and event_source[seq] is not None and t in _JOURNAL_POINT_MATERIALIZATION_TYPES:
+                snapshot = ev.get("point")
+                if isinstance(snapshot, dict) and _writable_id(snapshot.get("id")):
+                    first_journal_point.setdefault(snapshot["id"], seq)
             # #3689 review P2: observe hard deletes in the same ordered scan
             # (EntityMutated delete is the #3299 record; PointsMerged deletes
             # every merge_id in pass-1b) so a following creation can be told
@@ -17134,6 +17314,8 @@ class FalkorProjection(
                 # the two engines still read one record two ways (the #4042
                 # wipe and ``last_ann_drop_seq`` are recreate-shaped too).
                 _is_evidence_fold = record_is_evidence_fold(ev)
+                if _is_evidence_fold and event_source[seq] is not None:
+                    journal_fold_ids.add(p["id"])
                 # (No second type test here: the enclosing block is already
                 # ``t in ("PointAdded", "OperatorAdded")``, so a re-test would
                 # be always-true and would read as if a third type could reach
@@ -17282,7 +17464,10 @@ class FalkorProjection(
                     # dropped") is that a dropped item must not silently RETURN.
                     self.g.query(
                         "MATCH (n:Point {id:$id}) "
-                        "SET n.embedding = NULL, n.content_hash = NULL, "
+                        "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + $id}) "
+                        "OPTIONAL MATCH (n)-[r:HAS_KIND]->(:Concept) DELETE pin, r "
+                        "SET n.pointKind = NULL, n.kindConceptId = NULL, "
+                        "    n.embedding = NULL, n.content_hash = NULL, "
                         "    n.embedding_verbatim = NULL, "
                         "    n.sourceVersionTransit = NULL, "
                         "    n.extractedFromAll = NULL, "
@@ -17318,7 +17503,7 @@ class FalkorProjection(
                 # event — one built from the #548 pre-wipe GRAPH snapshot rather
                 # than from a journal record (the capture above emits these for
                 # ids `log_point_ids` did not see: it counts only
-                # PointAdded/OperatorAdded, so a promote-only id gets one too,
+                # non-fold PointAdded/OperatorAdded, so promote-only ids qualify,
                 # and the persisted-sidecar union is not re-checked against it)
                 # — so the writer's deny report names the payload's source
                 # instead of denying the journal. #8018 review round 3: it does
@@ -17332,7 +17517,8 @@ class FalkorProjection(
                 with _fold_lane_for_event(seq, event_source):
                     wrote_embedding, wrote_content_hash, persisted_extras = (
                         self._upsert_point_props(
-                            p, from_prewipe_snapshot=event_source[seq] is None))
+                            p, from_prewipe_snapshot=event_source[seq] is None,
+                            inferred=ev.get("_skos_inferred")))
                 # #4042: record this creation's per-source-file chronology
                 # anchors (see their declaration above). A synthetic event
                 # has `src is None` and never forms a boundary. #3860
@@ -17344,6 +17530,12 @@ class FalkorProjection(
                 if src is not None:
                     key = (("Point", p["id"]), src)
                     last_create_seq_by_source[key] = seq
+                    if "pointKind" in persisted_extras:
+                        last_raw_kind_by_source[key] = seq
+                    if "kindConceptId" in persisted_extras:
+                        last_kind_id_by_source[key] = seq
+                    if "kind" in explicit_type_ids(p, ev.get("_skos_inferred")):
+                        last_kind_pin_by_source[key] = seq
                     if is_recreate:
                         last_recreate_seq_by_source[key] = seq
                     if wrote_embedding:
@@ -17586,6 +17778,51 @@ class FalkorProjection(
         # sweep's edge staleness rule and the EntityLinked tail) — compute it
         # once, here.
         hard_delete_seqs = journal_hard_delete_seqs(events)
+        # The source map is the pre-wipe `:Point` capture (so LOG-COVERED ids
+        # are reachable), with the MERGED `synthetic_events` entries filling
+        # only the fields the capture leaves ABSENT. The capture is the
+        # PRIMARY source: it is the newer state, and for an id carried by BOTH
+        # a leftover sidecar and a live node that has since become log-covered
+        # there is no `_merge_entry` collision to resolve it — a GRAPH-ONLY live
+        # node does get a fresh synthetic entry, which `_merge_entry` already
+        # fresh-wins, but a log-covered one does not, so the pure-leftover entry
+        # would otherwise beat the newer live value. The synthetic half is what
+        # makes the #2943 sidecar-recovery
+        # path work: there the live capture is a partial replay whose
+        # `content_hash` the replay's CONDITIONAL writer left absent (falsy
+        # content), so only the sidecar has it.
+        restore_sources: dict[str, dict] = {
+            pid: dict(props) for pid, props in existing_points.items()}
+        synthetic_ids: set[str] = set()
+        for ev in synthetic_events:
+            sp = ev.get("point") if isinstance(ev, dict) else None
+            if not (isinstance(sp, dict) and isinstance(sp.get("id"), str)):
+                continue
+            synthetic_ids.add(sp["id"])
+            dst = restore_sources.get(sp["id"])
+            if dst is None:
+                restore_sources[sp["id"]] = dict(sp)
+                continue
+            for k, v in sp.items():
+                if v is not None and dst.get(k) is None:
+                    dst[k] = v
+
+        # A dedup fold restates an existing Point. Restore its snapshot as
+        # the starting state before pass 1b so journaled invalidations,
+        # belief updates and explicit clears take precedence on every retry.
+        for pid in synthetic_ids & journal_fold_ids:
+            if _hard_delete_suppresses(hard_delete_seqs, pid, "Point", -1):
+                continue
+            source = restore_sources[pid]
+            prior = {k: source[k] for k in _REPLAY_GAP_PROPS
+                     if k != "content_hash" and source.get(k) is not None}
+            if prior:
+                self._restore_write(
+                    "MATCH (n:Point {id:$pid}) SET n += $props",
+                    params={"pid": pid, "props": prior},
+                    reason="Point state before journaled evidence folds",
+                )
+
         from tortoise.skos_type_seeder import (
             ensure_graph_type_schemes_seeded,
             journal_needs_shipped_type_schemes,
@@ -17595,6 +17832,54 @@ class FalkorProjection(
         if _needs_shipped:
             self._preload_replay_types(events)
         self._replay_tag_concept_hints = self._build_replay_tag_concept_hints(events)
+
+        def kind_boundaries(rid: str, seq: int, props: dict, inferred: object) -> tuple[bool, bool]:
+            """Which of the raw kind and the mapping did a later snapshot write?"""
+            # A forward reference in this journal had no live target. File
+            # order alone cannot establish that for a cross-file revision.
+            identity = ("Point", rid)
+            src = event_source[seq]
+            first = first_journal_point.get(rid, first_materialized.get(identity))
+            if first is not None and seq < first and event_source[first] == src:
+                return True, True
+            if seq < last_ann_drop_seq.get(identity, -1):
+                # A promotion can materialize a new Point *before* the
+                # next hoisted Add. Only its surviving lifetime can write.
+                creates, deletes = epistemic_existence.get(identity, ((), ()))
+                if (_hard_delete_suppresses(hard_delete_seqs, rid, "Point", seq)
+                        or _existence_state(creates, deletes, seq) != _EXISTENCE_EXISTS):
+                    return True, True
+            if src is None:
+                return False, False
+            key = (identity, src)
+            # An inferred ID can be replaced by any later successful
+            # resolution. Only a new explicit assignment replaces a pin.
+            writes = (last_kind_pin_by_source if "kind" in explicit_type_ids(props, inferred)
+                      else last_kind_id_by_source)
+            return seq < last_raw_kind_by_source.get(key, -1), seq < writes.get(key, -1)
+
+        def replay_kind_fields(
+            rid: str, seq: int, props: dict, inferred: object, *, state_patch: bool = False,
+        ) -> tuple[dict, object, bool]:
+            # Pass 1a has already installed the later creation. A promotion
+            # or state patch can still write other fields, but must respect
+            # independent boundaries for the raw kind and its Concept.
+            skip_raw, skip_id = kind_boundaries(rid, seq, props, inferred)
+            patch = dict(props)
+            if skip_id:
+                patch.pop("kindConceptId", None)
+                patch.pop("kind_concept_id", None)
+            if skip_raw:
+                # Only state patches resolve the raw snake_case alias.
+                alias = patch.pop("point_kind", None) if state_patch else None
+                raw = patch.pop("pointKind", alias)
+                if not skip_id and "kind" not in explicit_type_ids(patch):
+                    resolved = self._resolve_live_kind_concept_id(raw, table="point")
+                    if resolved:
+                        patch["kindConceptId"] = resolved
+                        inferred = ["kind"]
+            return patch, inferred, skip_id
+
         # Pass 1b: apply revisions + other non-edge events AFTER all nodes exist
         for seq, ev in enumerate(events):
             # #7951 R2-P1: the Source-mint observer records the seq of the
@@ -17686,8 +17971,10 @@ class FalkorProjection(
                         _promote_folds.setdefault(p["id"], []).append((seq, p))
                     _prom_props = gated_promote_payload(
                         _prom_props, self._point_status(p["id"]))
+                    _prom_props, inferred, skip_id = replay_kind_fields(
+                        p["id"], seq, _prom_props, ev.get("_skos_inferred"))
                     wrote_embedding, wrote_content_hash, _prom_extras = (
-                        self._upsert_point_props(_prom_props))
+                        self._upsert_point_props(_prom_props, inferred=inferred, skip_kind_resolution=skip_id))
                     # #4305: id-wide journal-owned derived marks. #5004: the
                     # payload carrying the key is itself ownership, even when
                     # the fold refused to write it (wrong width, or an owned
@@ -17718,9 +18005,10 @@ class FalkorProjection(
                 if isinstance(p, dict) and _writable_id(p.get("id")):
                     if ev.get("projection_version", 0) >= 2:
                         p.pop("context", None)
-                    op_p = _promotion_point_with_operator(p)
+                    op_p, inferred, skip_id = replay_kind_fields(
+                        p["id"], seq, _promotion_point_with_operator(p), ev.get("_skos_inferred"))
                     wrote_embedding, wrote_content_hash, _prom_extras = (
-                        self._upsert_point_props(op_p))
+                        self._upsert_point_props(op_p, inferred=inferred, skip_kind_resolution=skip_id))
                     # #4305: id-wide journal-owned derived marks. #5004: the
                     # payload carrying the key is itself ownership, even when
                     # the fold refused to write it (wrong width, or an owned
@@ -17745,7 +18033,10 @@ class FalkorProjection(
                         # the snapshot's derived must not be restored onto a
                         # node a later re-creation brings back.
                         journal_deleted.add(mid)
-                        self._delete(mid)
+                        # Pass 1a already reset and populated a later incarnation.
+                        # The merge removed only its predecessor.
+                        if seq > last_ann_drop_seq.get(("Point", mid), -1):
+                            self._delete(mid)
             elif t == "EntityMutated":
                 # #3299 pass-1b rebuild parity: apply() folds the
                 # write-surface mutation record; the rebuild chain needs the
@@ -17819,12 +18110,23 @@ class FalkorProjection(
                         # silent-drop divergence.
                         anchor = last_recreate_seq_any.get(rid)
                 if anchor is not None and seq <= anchor:
-                    continue
+                    # Point snapshots supersede ordinary state, but a type
+                    # assignment has its own lifetime. Only pass those fields
+                    # through to the per-field boundaries below.
+                    if not (_del_label == "Point" and ev.get("op") in _ENTITY_MUTATION_STATE_OPS
+                            and isinstance(ev.get("state"), dict)):
+                        continue
+                    type_state = {k: v for k, v in ev["state"].items()
+                                  if k in ("pointKind", "point_kind", "kindConceptId", "kind_concept_id")}
+                    if not type_state:
+                        continue
+                    ev = {**ev, "state": type_state}
                 # #3585 review: the delete's KIND is tagged by
                 # `hard_deleted_pairs` (hoisted above) and only AFTER this
                 # anchor gate — a delete that a same-kind re-creation already
                 # superseded live never removed the node, so it must not exempt
                 # a later supersede miss.
+                skip_id = False
                 if ev.get("op") in _ENTITY_MUTATION_STATE_OPS and isinstance(rid, str):
                     # #3585 (P1-1): a state op whose target the journal
                     # materializes only LATER is a forward reference — the
@@ -17836,11 +18138,26 @@ class FalkorProjection(
                     if _journal_forward_reference(
                             first_materialized, seq, ev.get("label"), rid):
                         continue
-                    _state_folds.setdefault((ev.get("label"), rid), []).append(
-                        (seq, ev))
+                    if ev.get("label") == "Point" and isinstance(ev.get("state"), dict):
+                        patch, inferred, skip_id = replay_kind_fields(
+                            rid, seq, ev["state"], ev.get("_skos_inferred"), state_patch=True)
+                        if not patch and ev["state"]:
+                            continue
+                        ev = {**ev, "state": patch}
+                        if inferred is not None:
+                            ev["_skos_inferred"] = inferred
+                    # A supersession pass may reapply ordinary state later.
+                    # Reapplying its type would undo subsequent revisions.
+                    restamp = ev
+                    if ev.get("label") == "Point" and isinstance(ev.get("state"), dict):
+                        restamp = {**ev, "state": {k: v for k, v in ev["state"].items()
+                                  if k not in ("pointKind", "point_kind", "kindConceptId", "kind_concept_id")}}
+                    if restamp.get("state"):
+                        _state_folds.setdefault((ev.get("label"), rid), []).append(
+                            (seq, restamp))
                 matched = self._fold_entity_mutation(
                     ev, journal_first_materialized=first_materialized,
-                    journal_seq=seq)
+                    journal_seq=seq, skip_kind_resolution=skip_id)
                 if matched == 0 and ev.get("op") == "delete":
                     # Fold-miss signal (the journal claims a delete whose
                     # entity never re-existed on this replay — mirrors the
@@ -17893,6 +18210,9 @@ class FalkorProjection(
                 # OWN boundary above (a bare re-emit never clears a dim).
                 src = event_source[seq]
                 superseded = False
+                skip_raw_kind, skip_kind_concept = (
+                    kind_boundaries(rid, seq, ev, ev.get("_skos_inferred"))
+                    if isinstance(rid, str) else (False, False))
                 skip_embedding = False
                 skip_hash = False
                 skip_mitigation_strength = False
@@ -17998,6 +18318,8 @@ class FalkorProjection(
                     skip_belief_props=(
                         ann_anchor is not None and seq <= ann_anchor),
                     skip_content=superseded,
+                    skip_raw_kind=skip_raw_kind,
+                    skip_kind_concept=skip_kind_concept,
                     skip_embedding=skip_embedding,
                     skip_hash=skip_hash,
                     skip_mitigation_strength=skip_mitigation_strength,
@@ -18285,6 +18607,11 @@ class FalkorProjection(
             elif t == "ConceptLinked":
                 concept_link_events.append((seq, ev))
             elif t == "EntityKindSet":
+                label = ev.get("entity_label") or ev.get("entityLabel") or ev.get("label")
+                rid = ev.get("entity_id") or ev.get("entityId") or ev.get("id") or ev.get("key")
+                if (label == "Point" and isinstance(rid, str)
+                        and kind_boundaries(rid, seq, ev, None)[1]):
+                    continue
                 self._fold_entity_kind_set(ev)
             elif t == "EntityTagged":
                 concept_tag_timeline.append((seq, "tag", ev))
@@ -18796,34 +19123,6 @@ class FalkorProjection(
         #     (`delete_then_falsy_recreate` — restoring it would be STRICTLY
         #     worse than the pre-fix behaviour, which is why the delete is a
         #     barrier rather than just another writer).
-        # The source map is the pre-wipe `:Point` capture (so LOG-COVERED ids
-        # are reachable), with the MERGED `synthetic_events` entries filling
-        # only the fields the capture leaves ABSENT. The capture is the
-        # PRIMARY source: it is the newer state, and for an id carried by BOTH
-        # a leftover sidecar and a live node that has since become log-covered
-        # there is no `_merge_entry` collision to resolve it — a GRAPH-ONLY live
-        # node does get a fresh synthetic entry, which `_merge_entry` already
-        # fresh-wins, but a log-covered one does not, so the pure-leftover entry
-        # would otherwise beat the newer live value. The synthetic half is what
-        # makes the #2943 sidecar-recovery
-        # path work: there the live capture is a partial replay whose
-        # `content_hash` the replay's CONDITIONAL writer left absent (falsy
-        # content), so only the sidecar has it.
-        restore_sources: dict[str, dict] = {
-            pid: dict(props) for pid, props in existing_points.items()}
-        synthetic_ids: set[str] = set()
-        for ev in synthetic_events:
-            sp = ev.get("point") if isinstance(ev, dict) else None
-            if not (isinstance(sp, dict) and isinstance(sp.get("id"), str)):
-                continue
-            synthetic_ids.add(sp["id"])
-            dst = restore_sources.get(sp["id"])
-            if dst is None:
-                restore_sources[sp["id"]] = dict(sp)
-                continue
-            for k, v in sp.items():
-                if v is not None and dst.get(k) is None:
-                    dst[k] = v
         restore_failures = 0
         # ⛔ `#14552`: WHICH RESTORED IDS THE RECORD ALREADY ANSWERS WITH A VECTOR. One
         # bounded read, taken only where the answer can change anything — an unarmed or
@@ -18850,7 +19149,8 @@ class FalkorProjection(
             if pid in journal_deleted:
                 continue
             gap: dict = {}
-            if pid in synthetic_ids:
+            if pid in synthetic_ids and pid not in journal_fold_ids:
+                # Fold survivors already received these fields before pass 1b.
                 # The non-derived _REPLAY_GAP_PROPS keep their ORIGINAL scope:
                 # only a graph-only (synthetic) id. Widening them would let a
                 # pre-wipe value overwrite a journaled invalidate/supersede
@@ -21612,6 +21912,16 @@ class FalkorProjection(
             self._ensure_indexes()
             self._materialize_skos_nodes(view)
             statements = project_records(self.g, plan)
+            # Pin only ordinary nodes selected by this restore. Concept targets
+            # can be created before these entities on a compatible reader.
+            type_pins = getattr(view, "skos_pins", {})
+            if type_pins:
+                from tortoise.cache_projection import KEY_PROPERTY
+
+                for node in nodes:
+                    pins = type_pins.get((node.label, node.key))
+                    if pins:
+                        self._apply_type_pins(node.label, KEY_PROPERTY[node.label], node.key, pins)
             # #13207: the record's baseline triple is PRIMARY and the EP pair is
             # DERIVED, so the pair is re-derived here — after the fold, inside
             # the rebuild's own `_replay_write_scope()`. See the helper's
@@ -22775,6 +23085,7 @@ class FalkorProjection(
     #: graph — making the fast path dead code (measured: the whole #4465 guard
     #: was inert until these two entries were removed).
     _REQUIRED_RANGE_INDEXES = (
+        ("Meta", "key", "RANGE"),
         ("Point", "id", "RANGE"),
         ("Point", "pointKind", "RANGE"),
         ("Point", "content_hash", "RANGE"),
@@ -23960,9 +24271,8 @@ class FalkorProjection(
 
           * RANGE indexes on canonical entity keys — ``Point``
             (``_POINT_RANGE_INDEX_PROPS``, plus the plain ``Point.lastDreamedAt``
-            staleness index, epic 903-C2, #1240); the entity and SKOS labels
-            ``_RANGE_INDEX_LABEL_PROPS`` names — ``Subject``, ``Object``,
-            ``Event``, ``Source``, ``Concept``, ``ConceptScheme`` (#327, #15781);
+            staleness index, epic 903-C2, #1240), the entity, SKOS and
+            metadata keys declared in ``_RANGE_INDEX_LABEL_PROPS``,
             and two ``Session`` keys (``actor_user_id``, #2600; ``id``, #3947);
           * FULL-TEXT indexes on the FIVE labels ``_FULLTEXT_INDEX_LABEL_FIELDS``
             names — ``Point``, ``Event``, ``Subject``, ``Object``, ``Source``;
@@ -25257,7 +25567,9 @@ class FalkorProjection(
                       skip_quantity_fields: frozenset[str] = frozenset(),
                       skip_valid_from_precision: bool = False,
                       skip_valid_to_precision: bool = False,
-                      skip_provenance: frozenset[str] = frozenset()
+                      skip_provenance: frozenset[str] = frozenset(),
+                      skip_raw_kind: bool = False,
+                      skip_kind_concept: bool = False,
                       ) -> tuple[bool, bool]:
         """Apply PointRevised event — update content, context, and re-compute embedding.
 
@@ -25779,12 +26091,17 @@ class FalkorProjection(
                 set_clauses.append(
                     "n.baseline_system_default = $baseline_system_default")
                 params["baseline_system_default"] = ev["baseline_system_default"]
-        if not skip_content:
-            _rev_pk = ev.get("pointKind")
-            _rev_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
+        # An explicit ID can outlive the revision's content and raw kind.
+        _rev_kcid = None
+        _rev_pk = ev.get("pointKind")
+        if not skip_raw_kind and isinstance(_rev_pk, str) and _rev_pk.strip():
+            set_clauses.append("n.pointKind = $pointKind")
+            params["pointKind"] = _rev_pk
+        if not skip_kind_concept:
+            from tortoise.skos_kind_resolver import explicit_type_ids
+
+            _rev_kcid = explicit_type_ids(ev).get("kind")
             if isinstance(_rev_pk, str) and _rev_pk.strip():
-                set_clauses.append("n.pointKind = $pointKind")
-                params["pointKind"] = _rev_pk
                 _rev_kcid = self._resolve_live_kind_concept_id(
                     _rev_pk,
                     table="point",
@@ -25808,9 +26125,10 @@ class FalkorProjection(
             f"SET {', '.join(set_clauses)}",
             params=params,
         )
-        if not skip_content and isinstance(_rev_kcid, str) and _rev_kcid.strip():
+        if isinstance(_rev_kcid, str) and _rev_kcid.strip():
             self._sync_entity_kind_concept_edges(
                 "Point", "id", pid, kind_concept_id=_rev_kcid,
+                supplied=ev, inferred=ev.get("_skos_inferred"),
             )
         # #2897: reconcile the `:Tag`/`TAGGED` half for a tag EDIT — AFTER the
         # property write, so the edges match what the node now holds (the live
@@ -25873,11 +26191,7 @@ class FalkorProjection(
             # url-only :Source (no `id`; minted by `_link_source`) folds to a
             # MISS and `rebuild_all` resurrects it from the creation record.
             for match_prop in (prop, *secondary_entity_id_props(label)):
-                r = self.g.query(
-                    f"MATCH (n:{label} {{{match_prop}:$id}}) DETACH DELETE n "
-                    f"RETURN count(n)",
-                    params={"id": id_val},
-                )
+                r = self._delete_typed_entity(label, match_prop, id_val, delete_missing=True)
                 deleted = (r.result_set[0][0] or 0) if r.result_set else 0
                 if deleted:
                     break
@@ -25886,7 +26200,8 @@ class FalkorProjection(
 
     def _fold_entity_mutation(self, ev: dict,
                               journal_first_materialized=None,
-                              journal_seq: int | None = None) -> int:
+                              journal_seq: int | None = None, *,
+                              skip_kind_resolution: bool = False) -> int:
         """Replay an ``EntityMutated`` write-surface record (#3299).
 
         ONE record type, dispatching on the ``op`` discriminator so replay
@@ -25966,6 +26281,13 @@ class FalkorProjection(
             # value escape into the journal view `fold()` compares against, which
             # is the #331 parity rule this fold exists to keep.
             state = dict(state)
+            if label in ("Point", "Subject", "Object", "Source", "Event"):
+                # Prior SDK journals can contain null or blank type IDs.
+                # They supplied no assignment and must not clear an existing
+                # mapping through SET += while leaving its edge behind.
+                from tortoise.skos_kind_resolver import _normalize_type_ids
+
+                _normalize_type_ids(state)
             # ``aliases[]`` and its derived flat mirror. A record written before
             # #15708 (an `#12047` merge journal, say) carries the array and no
             # mirror, so the DERIVATION here is what makes an existing graph's
@@ -25989,6 +26311,19 @@ class FalkorProjection(
                     journal_first_materialized, journal_seq, label, rid):
                 return 0
             prop = _ENTITY_ID_PROP[label]
+            # The trust door records a resolved ID. Never reinterpret it as
+            # another Source's URL. During rebuild this patch can precede the
+            # pass that mints extractedFrom stubs. Live edits supply no seed
+            # so an intervening eviction cannot recreate a partial node.
+            seed = ev.get("source_trust") if label == "Source" and op == "revise" else None
+            match_props = (prop,) if seed is not None else (prop, *secondary_entity_id_props(label))
+            if seed:
+                from tortoise.source_identity import _trust_source_stub
+
+                self.g.query(
+                    "MERGE (s:Source {id:$id}) ON CREATE SET s += $stub",
+                    params={"id": rid, "stub": _trust_source_stub(seed)},
+                )
             # #10389 review P2 — the #3860 ONE-TABLE rule, applied to the
             # server-managed sets. ONE table names them per label and BOTH arms
             # consume it: this replay fold and the live tenant route
@@ -26004,6 +26339,7 @@ class FalkorProjection(
             # cannot retire them.
             from .entities import (  # local: #2662 cycle
                 _SERVER_MANAGED_PROPS_BY_LABEL,
+                _source_revision_props,
                 filter_source_props,
             )
 
@@ -26019,6 +26355,7 @@ class FalkorProjection(
                 # the bytes are already in the journal on any deployment that
                 # ran one. Denied keys are DROPPED and WARNED, never silently.
                 state, _denied = filter_source_props(state)
+                state = _source_revision_props(state)
             # The SERVER-MANAGED keys are dropped on EVERY label the table names
             # (#3998 review round 5 for `:Source`; #10389 review P2 for the
             # `:Event` half, whose deny set is `_EVENT_SERVER_MANAGED_PROPS`).
@@ -26030,18 +26367,8 @@ class FalkorProjection(
             # deleted raw on every rebuild. That is the silent loss this
             # issue exists to prevent, on the one path whose comment already
             # says a live-writer fix cannot retire the bytes.
-            # NOTE: `_SOURCE_IDENTITY_PROPS` is NOT dropped here. (This NOTE
-            # used to continue "although `entities._SOURCE_IDENTITY_PROPS`'
-            # docstring says it is" — #5196 removed that claim from the
-            # docstring, so the NOTE was citing text that no longer exists. It
-            # is corrected rather than left pointing at a vanished claim.)
-            # Making
-            # the code match that comment would change what an
-            # `EntityMutated` replay does with `url`/`canonicalUrl`/
-            # `urlAliases`, and `test_5026_b1_aboutdocument_replay_key_is_url_
-            # never_title` (a main-side pin) is exactly about the url replay
-            # key — so the change is deferred until it can be run against the
-            # docker lane rather than guessed at.
+            # URL edits are replayable identity changes, including when
+            # older writers recorded only the raw URL.
             _managed = _SERVER_MANAGED_PROPS_BY_LABEL.get(label)
             if _managed:
                 _sm = sorted(k for k in state if k in _managed)
@@ -26064,7 +26391,9 @@ class FalkorProjection(
                 else (state.get(_lk_snake) if (_lk_snake and _lk_snake in state) else None)
             )
             _existing_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
-            if isinstance(_rk, str) and not (isinstance(_existing_kcid, str) and _existing_kcid.strip()):
+            # A credibility edit is not an assignment of a new Concept.
+            if (seed is None and not skip_kind_resolution and isinstance(_rk, str)
+                    and not (isinstance(_existing_kcid, str) and _existing_kcid.strip())):
                 _rk_cid = self._resolve_live_kind_concept_id(
                     _rk, entity_label=label, fallback_to_other=False,
                 )
@@ -26103,7 +26432,7 @@ class FalkorProjection(
                 # report a false fold-miss for a record that DID match —
                 # and #3998's filter arm is reachable by exactly that shape.
                 matched = 0
-                for match_prop in (prop, *secondary_entity_id_props(label)):
+                for match_prop in match_props:
                     r = self.g.query(
                         f"MATCH (n:{label} {{{match_prop}:$id}}) "
                         "RETURN count(n)",
@@ -26121,16 +26450,24 @@ class FalkorProjection(
             # live producer performed. #3998's :Source filter above feeds this
             # SAME loop — the two fixes are orthogonal, not alternatives.
             matched = 0
-            matched_prop = prop
-            for match_prop in (prop, *secondary_entity_id_props(label)):
+            targets = [(prop, rid)]
+            for match_prop in match_props:
+                # Older journals address Sources by their former URL. Once
+                # SET lands, only the IDs from this match reliably identify
+                # the renamed Sources. Aggregate so a reply cap loses none.
+                by_url = label == "Source" and match_prop == "url"
                 r = self.g.query(
                     f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $s "
-                    "RETURN count(n)",
+                    "RETURN count(n)" + (", collect(n.id)" if by_url else ""),
                     params={"id": rid, "s": state},
                 )
                 matched = (r.result_set[0][0] or 0) if r.result_set else 0
                 if matched:
-                    matched_prop = match_prop
+                    targets = [(match_prop, rid)]
+                    if by_url:
+                        targets = [("id", sid) for sid in r.result_set[0][1] if sid]
+                        if not targets and state.get("url", rid):
+                            targets = [("url", state.get("url", rid))]
                     break
             if not matched:
                 _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
@@ -26141,21 +26478,23 @@ class FalkorProjection(
                     if label == "Source"
                     else None
                 )
-                self._sync_entity_kind_concept_edges(
-                    label,
-                    matched_prop,
-                    rid,
-                    kind_concept_id=(
-                        _mut_kcid
-                        if isinstance(_mut_kcid, str) and _mut_kcid.strip()
-                        else None
-                    ),
-                    genre_concept_id=(
-                        _mut_gcid
-                        if isinstance(_mut_gcid, str) and _mut_gcid.strip()
-                        else None
-                    ),
-                )
+                for matched_prop, matched_id in targets:
+                    self._sync_entity_kind_concept_edges(
+                        label,
+                        matched_prop,
+                        matched_id,
+                        supplied=ev["state"], inferred=ev.get("_skos_inferred"),
+                        kind_concept_id=(
+                            _mut_kcid
+                            if isinstance(_mut_kcid, str) and _mut_kcid.strip()
+                            else None
+                        ),
+                        genre_concept_id=(
+                            _mut_gcid
+                            if isinstance(_mut_gcid, str) and _mut_gcid.strip()
+                            else None
+                        ),
+                    )
             return matched or 0
 
         if op != "delete":

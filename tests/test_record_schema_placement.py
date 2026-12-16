@@ -108,7 +108,7 @@ MIGRATIONS = sorted(
         "20261212000001_record_source_id_key.sql",
         # #15783 (#15705 Phase 3) — adds `kind_concept_id` across the 5 entity
         # tables and `genre_concept_id` on `source`.
-        "20261213000010_record_skos_type_schemes.sql",
+        "20261214022242_record_skos_columns.sql",
     )
 )
 

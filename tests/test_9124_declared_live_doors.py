@@ -259,7 +259,7 @@ _APPLY_FIRST_DOORS = {
     # ⛔ #12901 privatised these four; the inventory is keyed on the census's
     # FUNCTION name, which is the `def` in `sdk.py`.
     "_compute_confidence",    # SET n.confidence per row, then ConfidenceChanged
-    "_mitigate_operator",     # CREATE the mitigation, then its records
+    # #16385: `_mitigate_operator` inverted to record-first (`_live_write_scope`)
     "_promote_point",         # CAS SET status='live', then PointPromoted
     "_set_point_baseline",    # SET the baseline, then its record
 }
@@ -371,10 +371,6 @@ _NO_JOURNAL = {
     # `test_the_inventories_hold_no_stale_entry` reds on. A door that no longer
     # exists has no lane to name.
     "_ingest",   # #12901: the door moved to the private spelling
-    # ⛔ #12948 renamed the public `set_source_tier` to `_set_source_tier` (the container
-    # `manage_source_trust` is the door now), so the entry moves with the rename for the
-    # same measured reason as `_assess_source` above.
-    "_set_source_tier",
 }
 
 #: A statement the enumerator cannot PROVE read-only, in a function that appends
@@ -1060,6 +1056,14 @@ def enumerate_handle_surface(source: str, filename: str = "<src>") -> dict:
                     # ContextVar for the REST of this context (it is not released
                     # until an outer scope resets it), so it covers to the end.
                     fact["scope_spans"].append((node.lineno, fact["end_lineno"]))
+            elif (isinstance(node.func, ast.Attribute)
+                  and isinstance(node.func.value, ast.Name)
+                  and node.func.value.id == "proj"
+                  and node.func.attr in {"_delete", "_delete_typed_entity"}):
+                # These projection calls delete the entity and its type assignment
+                # together. Count the caller's write at the same control depth
+                # as a direct handle call, including inside a retry callback.
+                fact["writes"].append((node.lineno, node.func.attr, "DETACH DELETE", cond))
             elif isinstance(node.func, ast.Attribute) \
                     and node.func.attr in _HANDLE_MUTATING_VERBS \
                     and _is_handle_ref(node.func.value, fact["aliases"],
@@ -3965,8 +3969,8 @@ _APPLY_FIRST_DECLARED_DOORS = {
     # The mechanical apply-first doors (#9206): their record is built from the
     # node they just wrote, so the append cannot precede the write without
     # changing the door's commit contract (#9124 part 2).
-    "_create_operator",
-    "_create_direct_edge",
+    # #16385: `_create_operator` and `_create_direct_edge` inverted to
+    # record-first (`@_declares_live_write_lane`) and left this set.
     "_update_entity",
     "_delete_entity",
     "_write_capture_turns",
@@ -4304,6 +4308,8 @@ _DECLARED_DOOR_NESTED_INVENTORIED = {
     "_invalidate_point": {"_mark_dirty"},
     "_retract_point": {"_mark_dirty"},
     "_supersede_point": {"_mark_dirty"},
+    "_create_operator": {"_mark_dirty"},
+    "_create_direct_edge": {"_mark_dirty"},
     # #9206 (apply-first doors, + the capture writer whose turn store is the
     # nested apply-first claim). MEASURED, not assumed: every one of these
     # reaches `_mark_dirty`, which is inventoried `_NO_JOURNAL` — so the lane
@@ -4313,8 +4319,6 @@ _DECLARED_DOOR_NESTED_INVENTORIED = {
     # inventoried rather than journaled.
     "_update_point": {"_mark_dirty"},
     "_delete_point": {"_mark_dirty"},
-    "_create_operator": {"_mark_dirty"},
-    "_create_direct_edge": {"_mark_dirty"},
     # #15691: the props door now reaches `_mark_dirty` too, so a content
     # correction through `update_knowledge`/`_update_entity` marks the belief
     # network instead of leaving it believing the old content. Reviewed line:
@@ -5049,6 +5053,15 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # clauses themselves are `_dedup_match_clauses`', the one identity predicate
     # the fold and the probe share.
     ("tortoise/sdk.py", "TortoiseSDK._claim_candidate_rows"),
+    # #16385 Slice 1: read-only pre-write probes extracted out of journal-first
+    # doors (`_create_operator`, `_mitigate_operator`, `_create_direct_edge`,
+    # `_create_structural_edge_with_denial`). Each issues `ro_query` MATCH…RETURN
+    # statements only, with no SET/CREATE/MERGE/DELETE/REMOVE and no record emit.
+    ("tortoise/sdk.py", "TortoiseSDK._probe_operator_endpoints"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_endpoints"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_exists"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_owned_by_cycle"),
 }
 
 #: WHAT WAS PROVEN, not only whose statement was — keyed like `_PROVEN_READS`,
@@ -5117,6 +5130,12 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     # Rung 2). The verb is `ro_query` for the same reason `_belief_timeline`'s
     # is: a READ must not reach the write handle (§17.1's own subject).
     ("tortoise/sdk.py", "TortoiseSDK._claim_candidate_rows"): ("ro_query",),
+    # #16385 Slice 1 read-only probes (all `ro_query` MATCH…RETURN):
+    ("tortoise/sdk.py", "TortoiseSDK._probe_operator_endpoints"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_endpoints"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_exists"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_owned_by_cycle"): ("ro_query",),
 }
 
 
@@ -5384,13 +5403,13 @@ def test_a_proven_read_entry_must_be_unproven_and_undeclared(monkeypatch):
     # unproven read.
     declared = sorted(key for key, fact in sdk.items() if fact["scopes"])
     assert declared, "the census found no declared SDK door — the probe is stale"
-    monkeypatch.setattr("test_9124_declared_live_doors._PROVEN_READS",
+    monkeypatch.setattr(f"{__name__}._PROVEN_READS",
                         {("tortoise/sdk.py", declared[0])})
     with pytest.raises(AssertionError, match="is not an UNPROVEN, undeclared"):
         test_every_proven_read_names_a_real_census_entry()
     # ...and the FORM clause still refuses a bare name.
     monkeypatch.setattr(
-        "test_9124_declared_live_doors._PROVEN_READS",
+        f"{__name__}._PROVEN_READS",
         {("tortoise/sdk.py", declared[0].split(".")[-1])})
     with pytest.raises(AssertionError, match="names no census entry"):
         test_every_proven_read_names_a_real_census_entry()
@@ -5399,18 +5418,18 @@ def test_a_proven_read_entry_must_be_unproven_and_undeclared(monkeypatch):
     assert real_register, (
         "`_PROVEN_READS` is empty, so the extent probe below would pass "
         "vacuously — it is only meaningful while a verdict spans statements")
-    monkeypatch.setattr("test_9124_declared_live_doors._PROVEN_READS", real_register)
+    monkeypatch.setattr(f"{__name__}._PROVEN_READS", real_register)
     grown = dict(real_statements)
     first = sorted(grown)[0]
     # A SECOND statement appeared in a function blessed as read-only: the verdict
     # no longer covers it, and the pin must say so.
     grown[first] = grown[first] + ("query",)
-    monkeypatch.setattr("test_9124_declared_live_doors._PROVEN_READ_STATEMENTS", grown)
+    monkeypatch.setattr(f"{__name__}._PROVEN_READ_STATEMENTS", grown)
     with pytest.raises(AssertionError, match="read-only verdict no longer covers"):
         test_every_proven_read_names_a_real_census_entry()
     # A registered name with NO pinned extent is refused the other way round.
     monkeypatch.setattr(
-        "test_9124_declared_live_doors._PROVEN_READ_STATEMENTS",
+        f"{__name__}._PROVEN_READ_STATEMENTS",
         {key: value for key, value in real_statements.items() if key != first})
     with pytest.raises(AssertionError, match="every proven read must pin its statements"):
         test_every_proven_read_names_a_real_census_entry()
