@@ -9,6 +9,7 @@ durable effect.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -115,6 +116,12 @@ def _components(sdk, label, key, value):
     node = _node(sdk, label, key, value)
     return (node.get("quantityMinor"), node.get("quantityExponent"),
             node.get("unit"))
+
+
+def _node_count(sdk, label, key, value):
+    return sdk._get_proj().g.ro_query(
+        f"MATCH (n:{label} {{{key}:$v}}) RETURN count(n)",
+        params={"v": value}).result_set[0][0]
 
 
 def _reading(sdk, indicator_id, minor, *, at, name="reading"):
@@ -367,8 +374,8 @@ def test_legacy_eventid_only_target_refused_without_writing(q_env):
     # Seed a real journal record, then shape ONLY the disposable projection into
     # the pre-#15734 legacy identity (eventId present, id absent).
     with _replay_write_scope():
-        proj.g.query("MATCH (e:Event {id:$id}) SET e.id = NULL",
-                     params={"id": ev_id})
+        proj.apply({"type": "EntityMutated", "id": ev_id, "label": "Event",
+                    "op": "revise", "state": {"id": None}})
     rows = proj.g.ro_query(
         "MATCH (e:Event {eventId:$eid}) RETURN e.id, e.eventId, "
         "e.quantityMinor, e.unit", params={"eid": ev_id}).result_set
@@ -403,8 +410,8 @@ def test_legacy_eventid_only_target_refused_without_writing(q_env):
                                  **quantity_props(15, unit="orgs"))
     ordinary_id = ordinary["id"]
     with _replay_write_scope():
-        proj.g.query("MATCH (e:Event {id:$id}) SET e.id = NULL",
-                     params={"id": ordinary_id})
+        proj.apply({"type": "EntityMutated", "id": ordinary_id,
+                    "label": "Event", "op": "revise", "state": {"id": None}})
     before = len(_journal(journal))
     with pytest.raises(QuantityValueError):
         sdk.update_knowledge(ordinary_id, unit=None)
@@ -1509,6 +1516,36 @@ def test_source_non_event_quantity_and_rebuild_parity(q_env, tmp_path):
     assert _components(sdk, "Point", "id", pid) == (None, None, None)
     assert _node(sdk, "Point", "id", pid).get("verbatim") is None
 
+    # Multi-Source journal isolation: src_a is quantity-bearing and src_b is
+    # not, so a one-sided strip on src_b must not inherit src_a's quantity.
+    src_a = sdk._create_source("https://x.example/iso-a", "document",
+                               **quantity_props(42, unit="orgs"))
+    src_b = sdk._create_source("https://x.example/iso-b", "document")
+    iso_api = EventAPI(EventLog(str(journal)), initiated_by="extractor")
+    with pytest.raises(QuantityValueError):
+        iso_api.emit_belief("EntityMutated", id=src_a["url"], label="Source",
+                            op="revise", state={"unit": None})
+    iso_api.emit_belief("EntityMutated", id=src_b["url"], label="Source",
+                        op="revise", state={"unit": None})
+
+    # Partial SourceVersioned links across id↔url: a url-only SourceCreated
+    # plus an id-only SourceVersioned carrying the quantity still grades a
+    # url-keyed one-sided strip.
+    partial_log = tmp_path / "partial-source.jsonl"
+    partial_url = "https://x.example/partial"
+    partial_sid = "src-partial-iso"
+    plog = EventLog(str(partial_log))
+    plog.append({"type": "SourceCreated", "id": partial_sid,
+                 "url": partial_url, "content": "partial"})
+    plog.append({"type": "SourceVersioned", "id": partial_sid,
+                 **quantity_props(25, unit="orgs")})
+    partial_api = EventAPI(EventLog(str(partial_log)),
+                           initiated_by="extractor")
+    with pytest.raises(QuantityValueError):
+        partial_api.emit_belief("EntityMutated", id=partial_url,
+                                label="Source", op="revise",
+                                state={"unit": None})
+
 
 def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path):
     sdk, events, journal = q_env
@@ -1517,9 +1554,7 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
     qp = quantity_props(19, unit="orgs")
 
     def _count0(label, key, value):
-        return sdk._get_proj().g.ro_query(
-            f"MATCH (n:{label} {{{key}:$v}}) RETURN count(n)",
-            params={"v": value}).result_set[0][0] == 0
+        return _node_count(sdk, label, key, value) == 0
 
     # A reading Event created under CacheFoldDenial lands in the truth store
     # (the journal), NOT the derived graph — then every subsequent value edit,
@@ -1694,17 +1729,45 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
     sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
     assert _components(sdk, "Point", "id", pt2_id) == (25, 0, "orgs")
 
-    # Stale FalkorDB supersession: a cache-skipped write leaves the graph row
-    # stale; `_has_skipped` makes the truth store supersede it in value guards.
+    # Real FalkorDB-vs-truth disagreement: the graph row is unquantified while
+    # the truth holds (19, 0, "orgs"), so a one-sided `unit=None` strip must
+    # refuse from the truth rather than grade the stale graph as empty.
+    stale_unq = sdk._create_point("statement", "Stale unquantified")
+    _publish_cache_fold_denial()
+    sdk.update_knowledge(stale_unq["id"],
+                         **quantity_props(19, unit="orgs"))
+    assert _components(sdk, "Point", "id", stale_unq["id"]) == (
+        None, None, None)
+    _publish_cache_fold_denial()
+    with pytest.raises(QuantityValueError):
+        sdk.update_knowledge(stale_unq["id"], unit=None)
+    rec_unq = sdk._lookup_nodes_in_record(
+        [stale_unq["id"]], labels=("Point",)).get(stale_unq["id"])
+    assert rec_unq is not None and rec_unq[1]["quantityMinor"] == 19
+
+    # Stale graph row (15, 0, "orgs") with a truth 3-key delete: the stored
+    # quantity is gone, so a money + verbatim write is admitted and survives
+    # rebuild.
     stale_pt = sdk._create_point("statement", "Stale point",
                                  **quantity_props(15, unit="orgs"))
     _publish_cache_fold_denial()
-    sdk.update_knowledge(stale_pt["id"], **quantity_props(19, unit="orgs"))
+    sdk.update_knowledge(stale_pt["id"], quantityMinor=None,
+                         quantityExponent=None, unit=None)
     assert _components(sdk, "Point", "id", stale_pt["id"]) == (15, 0, "orgs")
-    with pytest.raises(QuantityValueError):
-        sdk.update_knowledge(stale_pt["id"], unit=None)
+    rec_stale = sdk._lookup_nodes_in_record(
+        [stale_pt["id"]], labels=("Point",)).get(stale_pt["id"])
+    assert rec_stale is not None
+    assert "quantityMinor" not in rec_stale[1]
+    assert "quantityExponent" not in rec_stale[1]
+    assert "unit" not in rec_stale[1]
+    _publish_cache_fold_denial()
+    sdk.update_knowledge(
+        stale_pt["id"], **money_props(1900, "USD", minor_unit_exponent=2,
+                                      verbatim="$19"))
     sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
-    assert _components(sdk, "Point", "id", stale_pt["id"]) == (19, 0, "orgs")
+    assert _components(sdk, "Point", "id", stale_pt["id"]) == (
+        None, None, None)
+    assert _node(sdk, "Point", "id", stale_pt["id"]).get("verbatim") == "$19"
 
     # Multi-label shared-id lookup preservation: separate labels sharing one id
     # are reconstructed independently from the journal (an `ObjectRegistered`
@@ -1734,7 +1797,15 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
     khash_obj = sdk._create_object("KHash obj", "indicator",
                                    **quantity_props(15, unit="orgs"))
     _publish_cache_fold_denial()
-    sdk.update_knowledge(khash_obj["id"], **{_KHash("quantityMinor"): 19})
+    khash_out = sdk.update_knowledge(
+        khash_obj["id"], **{_KHash("quantityMinor"): 19})
+    assert isinstance(khash_out, dict)
+    assert khash_out.get("quantityMinor") == 19
+    _publish_cache_fold_denial()
+    khash_kind = sdk.update_knowledge(
+        khash_obj["id"], **{_KHash("objectKind"): "indicator"})
+    assert isinstance(khash_kind, dict)
+    assert khash_kind.get("objectKind") == "indicator"
     sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
     assert _components(sdk, "Object", "id", khash_obj["id"]) == (19, 0, "orgs")
 
@@ -1764,5 +1835,243 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
             degrade_api.emit_belief(
                 "EntityMutated", id=src["url"], label="Source",
                 op="revise", state={"unit": None})
+        # A non-canonical label folds as a miss even when the graph read
+        # fails, and an id absent from the journal has no prior state to
+        # establish (fail closed).
+        degrade_api.emit_belief(
+            "EntityMutated", id=khash_obj["id"], label="NotALabel",
+            op="revise", state={"unit": None})
+        with pytest.raises(ReadingValueImmutableError):
+            degrade_api.emit_belief(
+                "EntityMutated", id="absent-from-journal", label="Object",
+                op="revise", state={"unit": None})
     finally:
         sdk._get_proj().g = real_g
+
+    # Fresh SDK (no skipped writes yet): direct private doors keep the
+    # CacheFoldDenial scope across their value guards, and inline provenance
+    # stays unwired while the fold is denied.
+    def _fresh(name):
+        evdir = tmp_path / f"{name}-events"
+        evdir.mkdir()
+        jpath = evdir / "events.jsonl"
+        fresh = TortoiseSDK(str(tmp_path / f"{name}.db"),
+                            event_log_path=str(jpath))
+        assert not fresh._get_event_log().has_cache_skipped()
+        return fresh, jpath
+
+    fs_pt, j_pt = _fresh("fresh-pt")
+    try:
+        pt_id = "fresh-journal-point"
+        EventLog(str(j_pt)).append({
+            "type": "PointAdded",
+            "point": {"id": pt_id, "content": "Fresh journal point",
+                      **quantity_props(15, unit="orgs")}})
+        _publish_cache_fold_denial()
+        with pytest.raises(QuantityValueError):
+            fs_pt._update_point(pt_id, unit=None)
+        _publish_cache_fold_denial()
+        fs_pt._update_point(pt_id, quantityMinor=19)
+        assert _node_count(fs_pt, "Point", "id", pt_id) == 0
+        assert [r for r in _journal(j_pt)
+                if r.get("type") == "PointRevised"
+                and r.get("id") == pt_id
+                and r.get("quantityMinor") == 19]
+    finally:
+        fs_pt.close()
+
+    fs_ue, j_ue = _fresh("fresh-ue")
+    try:
+        obj_id = "fresh-journal-object"
+        EventLog(str(j_ue)).append({
+            "type": "ObjectRegistered", "id": obj_id, "name": "Fresh obj",
+            **quantity_props(15, unit="orgs")})
+        _publish_cache_fold_denial()
+        with pytest.raises(QuantityValueError):
+            fs_ue._update_entity(obj_id, unit=None)
+        _publish_cache_fold_denial()
+        ue_out = fs_ue._update_entity(obj_id, quantityMinor=19)
+        assert isinstance(ue_out, dict)
+        assert _node_count(fs_ue, "Object", "id", obj_id) == 0
+        assert [r for r in _journal(j_ue)
+                if r.get("type") == "EntityMutated"
+                and r.get("id") == obj_id
+                and (r.get("state") or {}).get("quantityMinor") == 19]
+    finally:
+        fs_ue.close()
+
+    fs_ce, j_ce = _fresh("fresh-ce")
+    try:
+        _publish_cache_fold_denial()
+        fs_ce._create_entity(
+            "Object", "fresh-direct-object",
+            {"name": "Fresh direct", "objectKind": "indicator"},
+            "ObjectRegistered")
+        assert _node_count(fs_ce, "Object", "id", "fresh-direct-object") == 0
+        assert [r for r in _journal(j_ce)
+                if r.get("type") == "ObjectRegistered"
+                and r.get("id") == "fresh-direct-object"]
+    finally:
+        fs_ce.close()
+
+    fs_src, _j_src = _fresh("fresh-src")
+    try:
+        _publish_cache_fold_denial()
+        inline = fs_src.create_entity(
+            "object", "Inline sourced", objectKind="indicator",
+            source={"url": "https://x.example/inline-src"})
+        assert inline["provenance"]["gap"]["code"] == "source_unwired"
+        assert _node_count(fs_src, "Object", "id",
+                           inline["node"]["id"]) == 0
+        assert _node_count(fs_src, "Source", "url",
+                           "https://x.example/inline-src") == 0
+    finally:
+        fs_src.close()
+
+    # JSONL replay: creation re-emits merge non-null props (preserving a
+    # prior value and measurement kind), EntityMutated state ops are
+    # canonical-label scoped on a shared id, and Source id/url/canonical
+    # aliases stay isolated per Source across a partial SourceVersioned and a
+    # delete that clears the alias.
+    lookup_events = tmp_path / "lookup-events"
+    lookup_events.mkdir()
+    lookup_journal = lookup_events / "events.jsonl"
+    lookup_sdk = TortoiseSDK(str(tmp_path / "lookup.db"),
+                             event_log_path=str(lookup_journal))
+    # Mocked Postgres record scope: consulted even with no unprojected writes,
+    # and a shared id resolves ALL labels (no early break) so update_knowledge
+    # sees both the Point quantity and the measurement Event.
+    from tortoise import record_serve
+
+    shared_pg = "shared-pg-id"
+    pg_nodes = {
+        ("Point", shared_pg): {
+            "id": shared_pg, "quantityMinor": 15,
+            "quantityExponent": 0, "unit": "orgs"},
+        ("Event", shared_pg): {
+            "id": shared_pg, "eventId": shared_pg,
+            "eventKind": "measurement", "quantityMinor": 15,
+            "quantityExponent": 0, "unit": "orgs"},
+    }
+
+    class _FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, *a, **k):
+            return None
+
+        def fetchone(self):
+            return None
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCursor()
+
+    @contextlib.contextmanager
+    def _fake_open_record():
+        yield _FakeConn()
+
+    def _fake_read_node(_conn, *, org_id, graph_id, label, key):
+        assert org_id == "team-pg" and graph_id == "graph-pg"
+        return pg_nodes.get((label, key))
+
+    with mock.patch.object(TortoiseSDK, "_pg_record_scope",
+                           return_value=("team-pg", "graph-pg")), \
+         mock.patch.object(TortoiseSDK, "_open_pg_record",
+                           staticmethod(_fake_open_record)), \
+         mock.patch.object(record_serve, "read_node", _fake_read_node):
+        assert not lookup_sdk._has_unprojected_jsonl_writes()
+        pg_rows = lookup_sdk._truth_store_value_rows(
+            shared_pg, labels=("Point", "Event"),
+            graph_rows_empty=False)
+        assert set(pg_rows) == {":Point", ":Event"}
+        assert pg_rows[":Point"]["quantityMinor"] == 15
+        assert pg_rows[":Event"]["eventKind"] == "measurement"
+        with pytest.raises(ReadingValueImmutableError):
+            lookup_sdk.update_knowledge(
+                shared_pg, **quantity_props(19, unit="orgs"))
+
+    try:
+        def _append(rec):
+            with lookup_journal.open("a") as f:
+                f.write(json.dumps(rec) + "\n")
+
+        reemit_id = "reemit-shared"
+        _append({"type": "PointAdded", "point": {
+            "id": reemit_id, "content": "pt",
+            "quantityMinor": 15, "quantityExponent": 0, "unit": "orgs",
+            "verbatim": "15 orgs"}})
+        _append({"type": "PointAdded", "point": {
+            "id": reemit_id, "content": "pt re-emitted"}})
+        _append({"type": "EventRecorded", "id": reemit_id,
+                 "eventKind": "measurement", "quantityMinor": 15,
+                 "quantityExponent": 0, "unit": "orgs"})
+        _append({"type": "EventRecorded", "id": reemit_id,
+                 "content": "event re-emitted"})
+        reemit = lookup_sdk._lookup_nodes_by_label_in_record(
+            [reemit_id], labels=("Point", "Event"))
+        assert reemit[("Point", reemit_id)]["quantityMinor"] == 15
+        assert reemit[("Point", reemit_id)]["verbatim"] == "15 orgs"
+        assert reemit[("Event", reemit_id)]["eventKind"] == "measurement"
+        assert reemit[("Event", reemit_id)]["quantityMinor"] == 15
+
+        shared2 = "shared-mutate"
+        _append({"type": "PointAdded", "point": {
+            "id": shared2, "content": "pt", "quantityMinor": 15,
+            "quantityExponent": 0, "unit": "orgs"}})
+        _append({"type": "ObjectRegistered", "id": shared2, "name": "obj",
+                 "quantityMinor": 42, "quantityExponent": 0,
+                 "unit": "orgs"})
+        _append({"type": "EventRecorded", "id": shared2,
+                 "eventKind": "measurement", "quantityMinor": 15,
+                 "quantityExponent": 0, "unit": "orgs"})
+        _append({"type": "EntityMutated", "id": shared2, "label": "Object",
+                 "op": "revise", "state": {"quantityMinor": 7}})
+        _append({"type": "EntityMutated", "id": shared2, "label": "Bogus",
+                 "op": "revise", "state": {"quantityMinor": 99}})
+        mut = lookup_sdk._lookup_nodes_by_label_in_record(
+            [shared2], labels=("Point", "Object", "Event"))
+        assert mut[("Point", shared2)]["quantityMinor"] == 15
+        assert mut[("Object", shared2)]["quantityMinor"] == 7
+        assert mut[("Event", shared2)]["eventKind"] == "measurement"
+        _append({"type": "EntityMutated", "id": shared2, "label": "Object",
+                 "op": "delete"})
+        after_del = lookup_sdk._lookup_nodes_by_label_in_record(
+            [shared2], labels=("Point", "Object", "Event"))
+        assert ("Object", shared2) not in after_del
+        assert after_del[("Point", shared2)]["quantityMinor"] == 15
+        assert after_del[("Event", shared2)]["eventKind"] == "measurement"
+
+        from tortoise.source_identity import normalize_source_url
+
+        sid_a, sid_b = "src-iso-a", "src-iso-b"
+        url_a = "https://x.example/iso-a?utm_source=1"
+        canon_a = normalize_source_url(url_a)
+        url_b = "https://x.example/iso-b"
+        _append({"type": "SourceCreated", "id": sid_a, "url": url_a,
+                 "quantityMinor": 15, "quantityExponent": 0,
+                 "unit": "orgs"})
+        _append({"type": "SourceCreated", "id": sid_b, "url": url_b,
+                 "quantityMinor": 42, "quantityExponent": 0,
+                 "unit": "orgs"})
+        _append({"type": "SourceVersioned", "id": sid_a,
+                 "quantityMinor": 25})
+        src_a = lookup_sdk._lookup_nodes_by_label_in_record(
+            [canon_a], labels=("Source",))
+        assert src_a[("Source", canon_a)]["quantityMinor"] == 25
+        src_b = lookup_sdk._lookup_nodes_by_label_in_record(
+            [url_b], labels=("Source",))
+        assert src_b[("Source", url_b)]["quantityMinor"] == 42
+        _append({"type": "EntityMutated", "id": sid_a, "label": "Source",
+                 "op": "delete"})
+        _append({"type": "SourceVersioned", "id": sid_a,
+                 "quantityMinor": 99})
+        gone = lookup_sdk._lookup_nodes_by_label_in_record(
+            [canon_a], labels=("Source",))
+        assert ("Source", canon_a) not in gone
+    finally:
+        lookup_sdk.close()

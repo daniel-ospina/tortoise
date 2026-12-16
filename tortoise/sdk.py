@@ -18583,6 +18583,10 @@ class TortoiseSDK:
             "_skos_inferred",
         }
         replayed: dict[tuple[str, str], dict] = {}
+        # #16297 review 8: id/url/canonical-url aliases for a Source once it
+        # matched `want`, so a partial `SourceVersioned` (carrying only one of
+        # id/url) still links back to the same Source entry.
+        _src_alias: dict[str, set[str]] = {}
         for raw_bytes in self._iter_journal_lines():
             raw_b = raw_bytes.strip()
             if not raw_b:
@@ -18715,7 +18719,15 @@ class TortoiseSDK:
             elif etype in ("DocumentCreated", "SourceCreated", "SourceVersioned"):
                 sid = ev.get("id")
                 surl = ev.get("url")
-                matched = [k for k in (sid, surl) if isinstance(k, str) and k in want]
+                from .source_identity import normalize_source_url
+                canon = (normalize_source_url(surl)
+                         if isinstance(surl, str) and surl else None)
+                aliases = {k for k in (sid, surl, canon)
+                           if isinstance(k, str) and k}
+                matched = {k for k in aliases if k in want}
+                for _alias in aliases:
+                    if _alias in _src_alias:
+                        matched |= (_src_alias[_alias] & want)
                 if matched:
                     _props = {k: v for k, v in ev.items()
                               if k not in _envelope and v is not None}
@@ -18725,6 +18737,9 @@ class TortoiseSDK:
                             {**replayed[_key], **_props}
                             if _key in replayed else dict(_props)
                         )
+                    for _alias in aliases:
+                        _alias_keys = _src_alias.setdefault(_alias, set())
+                        _alias_keys |= matched
             elif etype == "EntityMutated":
                 nid = ev.get("id")
                 if isinstance(nid, str) and nid:
@@ -18745,11 +18760,18 @@ class TortoiseSDK:
                         # an absent / non-canonical label deletes id-wide.
                         _is_canonical = _canonical_lbl in (
                             "Point", "Object", "Subject", "Event", "Source")
+                        _drop_source_targets: set[str] = set()
+                        if (not _is_canonical or _canonical_lbl == "Source"):
+                            from .source_identity import normalize_source_url
+                            for _nk in {nid, normalize_source_url(nid)}:
+                                _drop_source_targets |= _src_alias.get(_nk, set())
                         _drop_keys = [
                             rk for rk, _rprops in replayed.items()
                             if (
                                 (not _is_canonical or rk[0] == _canonical_lbl)
                                 and (rk[1] == nid
+                                     or (rk[0] == "Source"
+                                         and rk[1] in _drop_source_targets)
                                      or _rprops.get("id") == nid
                                      or _rprops.get("eventId") == nid
                                      or _rprops.get("url") == nid)
@@ -18757,6 +18779,15 @@ class TortoiseSDK:
                         ]
                         for _dk in _drop_keys:
                             replayed.pop(_dk, None)
+                        _dropped_src_keys = {
+                            _dk[1] for _dk in _drop_keys if _dk[0] == "Source"}
+                        if _dropped_src_keys:
+                            for _ak in list(_src_alias):
+                                _remaining = _src_alias[_ak] - _dropped_src_keys
+                                if _remaining:
+                                    _src_alias[_ak] = _remaining
+                                else:
+                                    _src_alias.pop(_ak, None)
                     elif (op in _ENTITY_MUTATION_STATE_OPS
                           and isinstance(ev.get("state"), dict)):
                         _lbl = ev.get("label")

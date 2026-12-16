@@ -149,6 +149,11 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
     # later `SourceVersioned` / `EntityMutated` addressed by url links back to
     # the same Source (matching `sdk._lookup_source_by_url_in_record`).
     _src_keys: set[str] = set()
+    entity_canon: str | None = None
+    if label == "Source":
+        from tortoise.source_identity import normalize_source_url
+        if isinstance(entity_id, str) and entity_id:
+            entity_canon = normalize_source_url(entity_id)
     for rec in records:
         if not isinstance(rec, dict):
             continue
@@ -265,24 +270,19 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                          "SourceCreated", "SourceVersioned"):
                 rid = rec.get("id")
                 if label == "Source":
-                    from tortoise.source_identity import normalize_source_url
                     surl = rec.get("url") or (
                         rid if rtype == "DocumentCreated" else None)
                     canon = (normalize_source_url(surl)
                              if isinstance(surl, str) and surl else None)
-                    entity_canon = (normalize_source_url(entity_id)
-                                    if isinstance(entity_id, str) and entity_id
-                                    else None)
                     ev_keys = {k for k in (rid, surl, canon)
                                if isinstance(k, str) and k}
-                    # #16297 review 7: resolve a Source across id / url /
+                    # #16297 review 8: resolve a Source across id / url /
                     # canonical url, with id↔url linkage — matching
                     # `sdk._lookup_source_by_url_in_record`.
                     is_match = (
                         entity_id in ev_keys
                         or (entity_canon is not None and entity_canon in ev_keys)
-                        or entity_id in _src_keys
-                        or (entity_canon is not None and entity_canon in _src_keys)
+                        or bool(_src_keys & ev_keys)
                     )
                     if not is_match:
                         continue
@@ -299,7 +299,15 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                     nid = rec.get("id")
                     if not isinstance(nid, str) or not nid:
                         continue
-                    if nid != entity_id and nid not in _src_keys:
+                    nid_canon = normalize_source_url(nid)
+                    nid_keys = {k for k in (nid, nid_canon)
+                                if isinstance(k, str) and k}
+                    match_keys = (
+                        {entity_id}
+                        | ({entity_canon} if entity_canon else set())
+                        | _src_keys
+                    )
+                    if not (nid_keys & match_keys):
                         continue
                 elif rec.get("id") != entity_id:
                     continue
