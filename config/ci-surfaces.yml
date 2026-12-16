@@ -4305,9 +4305,11 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_15664_kind_identity.py
   - test_16154_empty_issue_lookup.py
   - test_15444_list_points_wire_shape.py
   - test_16155_issue_insight_repo_objects.py
+  - test_16405_sweep_graph_dedup.py
   - test_business_mapping_extractor.py
   - test_fix_python_runpath.py
   # #16025: the hosted provider credit-balance monitor. `core` because EVERY
