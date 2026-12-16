@@ -562,10 +562,10 @@ recorded noise band, so this compares to that band; a connectivity-specific nois
 **Kind agreement with the `likely kind` column — no comparable baseline; current level is inside noise.** The
 per-run counts are gated (of 25): **3, 2, 2, 1, 1** (min 1, median 2, max 3; median 2/25 = 8.0 %) and all (of 45):
 **3, 3, 3, 2, 2** (min 2, median 3, max 3; median 3/45 = 6.7 %). ⚠️ The baseline artifacts record `kind_match: 0` in
-both runs, but that was the pre-#15960 exact-string comparison that §7 records as 0 **by construction** (backticked
-gold cells can never equal an emission); it is **not** a comparable baseline. Against that 0 the movement is
-0.067–0.08 — also **inside** the 0.08–0.24 band — and it is confounded by the instrument fix, so it cannot be
-attributed to the ontology fixes.
+both runs, but that was the pre-#15960 exact-string comparison against backticked gold cells (which can never equal
+an emission); §7 item 1 separately records the namespace mismatch that also forced it to 0. It is **not** a
+comparable baseline. Against that 0 the movement is 0.067–0.08 — at or below the band's 0.08 floor — and it is
+confounded by the instrument fix, so it cannot be attributed to the ontology fixes.
 
 **Matched-and-linked** (the probe's end-goal number): gated baseline 8/25 (run A) and 11/25 (run B); new gated
 10, 1, 3, 4, 0 → min 0, median 3, max 10. All baseline 15/45 and 16/45; new all 14, 3, 8, 5, 2 → min 2, median 5,
@@ -574,7 +574,8 @@ max 14. Also down at the median, with the same instrument caveat.
 ### Confounds between the baseline and this run
 
 Current `main` is not `baseline + the six ontology fixes` only. Between the baseline artifacts' commit
-(`0415665f5e`, 2026-12-10) and this run (`d2840308f2`, 2026-12-15), the tree also took **#15995** (typed bucket
+(`0415665f5e`, 2026-12-10) and this run's main (`d2840308f2`, committed 2026-12-15; run 2026-12-16), the tree
+also took **#15995** (typed bucket
 routing in S2: rules/standards/targets/risks routed to `entities[]`, `points[]` reserved for rationales; landed
 2026-12-13), **#16058** (`rule` promoted to `core:rule`), **#16068** (SKOS type schemes), and other extractor
 changes. The point count fell from 31/33 to 6–26 (median 12), consistent with typed bucket routing; connectivity

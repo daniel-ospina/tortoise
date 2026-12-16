@@ -83,7 +83,8 @@ model that produced it.
 
 **`kind agreement` is agreement with the ladder's `likely kind` column — an estimate, not a correctness label.**
 The pre-2026-12-16 baseline figures record `kind_match: 0`, but that was produced by the pre-#15960 exact-string
-comparison that `learnings.md` §7 records as 0 by construction; it is not a comparable kind number.
+comparison against backticked gold cells (`learnings.md` §7 item 1 separately records the namespace mismatch); it is
+not a comparable kind number.
 
 ## How to re-derive a figure
 
