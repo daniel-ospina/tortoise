@@ -4733,8 +4733,8 @@ test("an UNREADABLE meta is kept and retried, never quarantined or unlinked (#11
   // quarantine/unlink.
   const spool = tmpSpool();
   mkdirSync(join(spool, "entries"), { recursive: true });
-  const metaPath = join(spool, "entries", "locked.meta.json");
-  const logPath = join(spool, "entries", "locked.turns.jsonl");
+  const metaPath = join(spool, "entries", `${entryKey("sess-locked")}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey("sess-locked")}.turns.jsonl`);
   const meta = JSON.stringify({ version: 1, session_id: "sess-locked", harness: "pi" });
   writeFileSync(metaPath, meta);
   const turns = '{"role":"user","content":"keep me"}\n';
@@ -4808,15 +4808,16 @@ test("a repeatedly unreadable meta records ONCE, not once per turn (#11802)", ()
   // key the dedupe on `entriesDirStamp` instead of the unreadable stem set.
   const spool = tmpSpool();
   mkdirSync(join(spool, "entries"), { recursive: true });
-  const metaPath = join(spool, "entries", "locked.meta.json");
+  const metaPath = join(spool, "entries", `${entryKey("s")}.meta.json`);
   writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: "s" }));
   chmodSync(metaPath, 0o000);
   try {
     for (let turn = 0; turn < 5; turn++) {
       // a new session spooled this turn — readable, exactly as in production
+      const live = `live${turn}`;
       writeFileSync(
-        join(spool, "entries", `live${turn}.meta.json`),
-        JSON.stringify({ version: 1, session_id: `live${turn}` }),
+        join(spool, "entries", `${entryKey(live)}.meta.json`),
+        JSON.stringify({ version: 1, session_id: live }),
       );
       listSpoolEntries(spool);
     }
@@ -10981,4 +10982,110 @@ test("#14374: the write-failure record states what actually remains on disk", ()
       "the extra link could not be removed, so the record says it stayed",
     );
   }
+});
+
+test("#14359 shape 2: a disagreeing meta is unusable, not a second entry", async () => {
+  // A hand-placed second meta naming the same session_id must not move the
+  // ceilings off what is on disk. `spoolEntryBytes` keys off the meta's own
+  // `session_id`, while the cheap scan sums each file once. Every reader/writer
+  // addresses entries by `entryKey(session_id)`, so a meta whose file stem
+  // disagrees with its `session_id` is an UNUSABLE meta — counted through the
+  // unreadable class and repaired — never a second entry for that session.
+  // Treating it as a duplicate entry discounted its bytes and inflated the
+  // count, so `pruneSpool` could evict a real FILED entry for a phantom slot.
+  //
+  // MUTATION THAT REDS THIS: treat a meta whose file stem disagrees with its
+  // `session_id` as a readable meta, or drop its bytes from the ceiling.
+  const saturatedSpool = tmpSpool();
+  const unfiled = "sess-duplicate-meta";
+  writeSpoolEntry(saturatedSpool, snapshot(unfiled));
+  const unfiledMeta = join(saturatedSpool, "entries", `${entryKey(unfiled)}.meta.json`);
+  const dupUnfiled = join(saturatedSpool, "entries", `${entryKey(unfiled)}-duplicate.meta.json`);
+  writeFileSync(dupUnfiled, readFileSync(unfiledMeta, "utf8"));
+  const unfiledSize = spoolEntryBytes(saturatedSpool, unfiled);
+  const entriesDir = join(saturatedSpool, "entries");
+  const diskBytes = readdirSync(entriesDir).reduce(
+    (sum, n) => sum + statSync(join(entriesDir, n)).size,
+    0,
+  );
+  assert.equal(
+    spoolSaturated(
+      saturatedSpool,
+      { maxEntries: 10, maxTotalBytes: diskBytes - 1 },
+      {},
+      { repair: false },
+    ),
+    true,
+    "the health read must see the disagreeing meta's bytes on disk",
+  );
+  assert.equal(
+    countPendingEntries(saturatedSpool),
+    2,
+    "the pending-count surface must count the unusable meta as pending",
+  );
+  assert.equal(
+    captureHealthLine(saturatedSpool).queued,
+    countPendingEntries(saturatedSpool),
+    "the two pending-count surfaces must agree on the unusable meta",
+  );
+  assert.equal(
+    spoolSaturated(saturatedSpool, { maxEntries: 10, maxTotalBytes: unfiledSize + 1 }),
+    false,
+  );
+  assert.equal(
+    existsSync(dupUnfiled),
+    false,
+    "the repairing scan must treat the disagreeing meta as unusable and remove it",
+  );
+  assert.ok(readSpoolEntry(saturatedSpool, unfiled));
+  assert.equal(
+    entryKey("a\ud800b"),
+    "45e334b6c74ca5db8d8f8fcd1157fb31",
+    "entryKey must encode a lone surrogate like Python's surrogatepass (cross-leg stem parity)",
+  );
+
+  // (2) prune with the disagreeing meta still present must not evict a FILED
+  // entry to pay for bytes the duplicate meta does not own.
+  const prunedSpool = tmpSpool();
+  const filed = "sess-duplicate-meta-filed";
+  writeSpoolEntry(prunedSpool, snapshot(filed));
+  const server = recordingServer();
+  await flushSpool(TEST_CFG, { dir: prunedSpool, fetchImpl: server.fetchImpl, now: 1 });
+  assert.ok(readSpoolEntry(prunedSpool, filed)?.filed_key, "fixture must be a FILED entry");
+  const filedMeta = join(prunedSpool, "entries", `${entryKey(filed)}.meta.json`);
+  writeFileSync(
+    join(prunedSpool, "entries", `${entryKey(filed)}-duplicate.meta.json`),
+    readFileSync(filedMeta, "utf8"),
+  );
+  const filedSize = spoolEntryBytes(prunedSpool, filed);
+  const pruned = pruneSpool(prunedSpool, null, {
+    maxEntries: 10,
+    maxTotalBytes: filedSize + 1,
+  });
+  assert.deepEqual(
+    pruned,
+    [],
+    "a duplicate meta must not make prune evict a FILED entry for a copy that is not on disk",
+  );
+  assert.ok(readSpoolEntry(prunedSpool, filed));
+
+  // (3) the COUNT axis: the disagreeing meta must not add a phantom slot that
+  // evicts a second real FILED entry at maxEntries=1.
+  const evictSpool = tmpSpool();
+  const olderSid = "sess-dup-evict-a";
+  const newerSid = "sess-dup-evict-b";
+  writeSpoolEntry(evictSpool, snapshot(olderSid));
+  await flushSpool(TEST_CFG, { dir: evictSpool, fetchImpl: recordingServer().fetchImpl, now: 1 });
+  writeSpoolEntry(evictSpool, snapshot(newerSid));
+  await flushSpool(TEST_CFG, { dir: evictSpool, fetchImpl: recordingServer().fetchImpl, now: 2 });
+  const newerMeta = join(evictSpool, "entries", `${entryKey(newerSid)}.meta.json`);
+  writeFileSync(
+    join(evictSpool, "entries", `${entryKey(newerSid)}-duplicate.meta.json`),
+    readFileSync(newerMeta, "utf8"),
+  );
+  pruneSpool(evictSpool, null, { maxEntries: 1, maxTotalBytes: 1 << 30 });
+  assert.ok(
+    readSpoolEntry(evictSpool, newerSid),
+    "the disagreeing meta added a count slot and evicted a real filed entry",
+  );
 });

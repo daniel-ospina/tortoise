@@ -206,7 +206,7 @@ LABEL_SERVED: dict[str, tuple[str, str, str,
         # statement raise on every `subject` read, so the expression is `name`
         # alone and the migration's GIN index matches it exactly.
         "coalesce(t.name, '') || ' ' || coalesce(t.props->>'_aliasText', '')",
-        (None, None),
+        ("t.created_at", None),
         None,
     ),
     # ``:Event`` is indexed on `subject` + `name` by the graph leg
@@ -479,6 +479,143 @@ def _resolve_scope(carried: tuple[str, str] | None = None):
     return _one_resolver(carried)
 
 
+# Keep the winning row alongside its search key. Event and Source search
+# keys can differ from node_key (#15734/5), so looking up a URL as an id
+# can silently return a different row. Never fetch a vector for hydration.
+_POINT_FIELDS = {
+    "content": "t.content",
+    "pointKind": "t.point_kind",
+    "kindConceptId": "t.kind_concept_id",
+    "status": "t.status",
+    "outdated": "t.outdated",
+    "isClosed": "t.props->'isClosed'",
+    "pipelineSlot": "t.props->>'pipelineSlot'",
+    "superseded_by": "t.props->>'superseded_by'",
+    "claimClass": "t.props->'claimClass'",
+    "sessionId": "t.props->'sessionId'",
+    "session_id": "t.props->'session_id'",
+    "quote": "t.quote",
+    "source_turn_id": "t.source_turn_id",
+    "span_start": "t.span_start",
+    "span_end": "t.span_end",
+    "validFrom": "t.valid_from",
+    "validTo": "t.valid_to",
+    "expiredAt": "t.expired_at",
+    "_start": "t.props->'validFrom'",
+    "_end": "t.props->'validTo'",
+    "_expiry": "t.props->'expiredAt'",
+    # Invalidation/supersession patches use snake case. An explicit null
+    # clears an earlier marker, so test membership before extracting text.
+    "validFromPrecision": "CASE WHEN t.props ? 'valid_from_precision' THEN t.props->>'valid_from_precision' "
+                          "ELSE t.props->>'validFromPrecision' END",
+    "validToPrecision": "CASE WHEN t.props ? 'valid_to_precision' THEN t.props->>'valid_to_precision' "
+                        "ELSE t.props->>'validToPrecision' END",
+}
+_HIT_FIELDS = {
+    "point": _POINT_FIELDS,
+    "event": {"name": "t.name", "subject": "t.subject", "eventKind": "t.event_kind",
+              "kindConceptId": "t.kind_concept_id",
+              "status": "t.props->>'status'", "supersededBy": "t.props->>'supersededBy'"},
+    "source": {"id": "t.node_key", "title": "t.title", "sourceKind": "t.source_kind",
+               "kindConceptId": "t.kind_concept_id",
+               "createdAt": "t.created_at", "updatedAt": "t.updated_at"},
+    "document": {"id": "t.node_key", "title": "t.title", "documentKind": "t.document_kind",
+                 "genreConceptId": "t.genre_concept_id",
+                 "topics": "t.topics", "summary": "t.summary", "sessionId": "t.session_id",
+                 "eventId": "t.event_id", "sourcePath": "t.source_path"},
+}
+
+
+def _hit_properties(entity_type: str, values: Sequence) -> dict:
+    fields = dict(zip(_HIT_FIELDS[entity_type], values, strict=True))
+    if entity_type == "point":
+        from .record_projection import _POINT_ADDRESSES, _point_address, _point_bound
+
+        for field in _POINT_ADDRESSES:
+            fields[field] = _point_address(fields[field])
+        for prop, key in (("validFrom", "_start"), ("validTo", "_end"), ("expiredAt", "_expiry")):
+            fields[prop] = _point_bound(fields[prop], fields.pop(key))
+    return fields
+
+
+def _search_rows(cur: Any, sql: str, params: tuple) -> list:
+    """Keep record read failures distinct from an answered empty search."""
+    try:
+        cur.execute(sql, params)
+        return cur.fetchall()
+    except Exception as e:  # noqa: BLE001, RUF100
+        raise RecordTextError(
+            f"the record's search statement failed ({type(e).__name__})") from e
+
+
+def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str] | None,
+                    timeout_ms: int) -> dict[str, dict]:
+    """Read the bounded set of cold candidates absent from the text response."""
+    from .record_projection import scope_connection
+    from .record_serve import open_record
+    from .search_engine import _leg_executor
+
+    # Resolve on the request thread. A worker has no ambient tenant.
+    scope = _resolve_scope(carried)
+    if scope is None:
+        raise RecordTextDeclined("No tenant for candidate lookup")
+    table, key, _, _, partition = LABEL_SERVED[entity_type]
+    if entity_type == "point":
+        key = "t.node_key"  # use the indexed primary key for the Point batch
+    predicate = f" AND {partition}" if partition else ""
+
+    def fetch() -> dict[str, dict]:
+        folded = entity_type in ("object", "subject")
+        with contextlib.closing(open_record(statement_timeout_ms=timeout_ms, consistent_read=folded)) as conn:
+            cur = scope_connection(conn, scope.org_id)
+            if folded:
+                # A vector-only nomination or a refill race has no lexical
+                # snapshot. Reuse the bounded, tenant-scoped lifecycle fold.
+                from .record_vector import _folded_terminal_keys
+
+                props: dict[str, dict] = {}
+                if _folded_terminal_keys(conn, cur, scope, entity_type, (), folded_props=props) is None:
+                    raise RecordTextDeclined("Lifecycle fold over budget")
+                return {pid: props[pid] for pid in ids if pid in props}
+            fields = _HIT_FIELDS[entity_type]
+            rows = _search_rows(
+                cur,
+                f"SELECT DISTINCT ON ({key}) {key}, {', '.join(fields.values())} "
+                f"FROM public.{table} AS t WHERE t.org_id = %s AND t.graph_id = %s "
+                f"AND {key} = ANY(%s){predicate} ORDER BY {key}, t.node_key",
+                (scope.org_id, scope.graph_id, ids))
+            return {row[0]: _hit_properties(entity_type, row[1:]) for row in rows}
+
+    # The statement timeout starts after connection setup. Bound the entire
+    # read so a late connection cannot hold up an already available page.
+    pending: dict = {}
+    with _leg_executor(1, pending) as pool:
+        future = pool.submit(fetch)
+        pending[future] = f"{entity_type}_content"
+        return future.result(timeout=timeout_ms / 1000)
+
+
+_KIND_COLUMNS = {
+    "point": "t.point_kind",
+    # Absent named kinds acquire the fold's ON CREATE default. Both
+    # candidate windows must agree with the hydrated spelling.
+    "object": "coalesce(t.object_kind, 'other')",
+    "subject": "coalesce(t.subject_kind, 'other')",
+    "event": "t.event_kind",
+    "source": "t.source_kind",
+    "document": "t.document_kind",
+}
+
+_KIND_CONCEPT_COLUMNS = {
+    "point": "t.kind_concept_id",
+    "object": "t.kind_concept_id",
+    "subject": "t.kind_concept_id",
+    "event": "t.kind_concept_id",
+    "source": "t.kind_concept_id",
+    "document": "t.genre_concept_id",
+}
+
+
 def text_statement(
     entity_type: str,
     scope: Any,
@@ -487,6 +624,10 @@ def text_statement(
     *,
     where: Sequence[str] | None = None,
     key_params: Sequence[Any] = (),
+    excluded_statuses: tuple | None = None,
+    kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
+    include_hit_props: bool = False,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
 ) -> tuple[str, tuple[Any, ...]] | None:
@@ -517,8 +658,30 @@ def text_statement(
     if where is None:
         from .record_vector import _status_predicates
 
-        where = list(_status_predicates(entity_type, None))
+        where = _status_predicates(entity_type, excluded_statuses)
         key_params = ()
+    if entity_type == "point" and excluded_statuses != ():
+        from .record_projection import _terminal_position_sql
+
+        where = [*where, f"NOT ({_terminal_position_sql('t')})"]
+    # A full window of other kinds can displace every matching row.
+    # Each side of the Source/Document partition contains multiple kinds.
+    kind_col = _KIND_COLUMNS.get(entity_type)
+    kcid_col = _KIND_CONCEPT_COLUMNS.get(entity_type)
+    if (kinds or kind_concept_ids) and (kind_col or kcid_col):
+        k_preds: list[str] = []
+        k_params: list[Any] = []
+        if kinds and kind_col:
+            k_preds.append(f"{kind_col} = ANY(%s)")
+            k_params.append(list(kinds))
+        if kind_concept_ids and kcid_col:
+            k_preds.append(f"{kcid_col} = ANY(%s)")
+            k_params.append(list(kind_concept_ids))
+        if len(k_preds) == 1:
+            where = [*where, k_preds[0]]
+        elif k_preds:
+            where = [*where, f"({' OR '.join(k_preds)})"]
+        key_params = (*key_params, *k_params)
     if extra:
         # The label's own fixed predicate (the D10 split). Appended to the
         # caller's list rather than replacing it: a label can need both.
@@ -599,8 +762,14 @@ def text_statement(
     elif created:
         tail.append(f"coalesce({created}, '') DESC")
     tail.append(f"coalesce({key_column}, '') DESC")
+    if entity_type in ("source", "document", "event"):
+        tail.append("t.node_key")
+    fields = _HIT_FIELDS.get(entity_type) if include_hit_props else None
+    detail = f", {', '.join(fields.values())}" if fields else ""
+    if include_hit_props and entity_type in ("object", "subject"):
+        detail = ", t.created_at"
     sql = (
-        f"SELECT {key_column} AS key, {score} AS score "
+        f"SELECT {key_column} AS key, {score} AS score{detail} "
         f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
         f"AND {match} "
@@ -626,6 +795,10 @@ def text_search(
     *,
     record_dsn: str | None = None,
     excluded_statuses: tuple | None = None,
+    kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
+    hit_props: dict[str, dict] | None = None,
+    nominate_resident_tiers: bool = False,
     timeout_ms: int | None = None,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
@@ -666,12 +839,17 @@ def text_search(
     where: list[str] | None = None
     key_params: Sequence[Any] = ()
     status_source = _rv._STATUS_COLUMN.get(entity_type)
+    # Event also folds lifecycle status, but uses its own projection and
+    # recency keys. Only Object and Subject need named-row hydration.
+    named = entity_type in ("object", "subject")
+    folded_props: dict[str, dict] = {}
     folded = (status_source is not None
               and status_source[0] == _rv._FOLDED_STATUS)
 
     try:
+        snapshot = {"consistent_read": True} if folded else {}
         if timeout_ms is None:
-            conn = open_record(record_dsn)
+            conn = open_record(record_dsn, **snapshot)
         else:
             # ⛔ THE DOOR TIGHTENS, NEVER LOOSENS (#11691): a caller's budget is
             # min'd against the door's ceiling inside `open_record`. A non-positive
@@ -679,7 +857,7 @@ def text_search(
             # TIMEOUT, so passing 0 through would grant the unbounded read the
             # constant exists to prevent.
             conn = open_record(
-                record_dsn,
+                record_dsn, **snapshot,
                 statement_timeout_ms=max(
                     1, min(int(timeout_ms), RECORD_STATEMENT_TIMEOUT_MS)))
     except Exception as e:  # noqa: BLE001, RUF100 — "the record did not answer"
@@ -697,7 +875,7 @@ def text_search(
             # every read rather than a repair.
             fold = _rv._folded_terminal_keys(
                 conn, cur, scope, entity_type,
-                excluded_statuses if excluded_statuses is not None else None)
+                excluded_statuses, folded_props=folded_props if named and hit_props is not None else None)
             if fold is None:
                 raise RecordTextDeclined(
                     f"the `{entity_type}` fold prefetch is over its row/event "
@@ -708,18 +886,61 @@ def text_search(
                 key_params = (terminal_keys,)
         statement = text_statement(entity_type, scope, query, limit,
                                   where=where, key_params=key_params,
+                                  excluded_statuses=excluded_statuses,
+                                  kinds=kinds,
+                                  kind_concept_ids=kind_concept_ids,
+                                  include_hit_props=hit_props is not None,
                                   keep_numeric=keep_numeric,
                                   expansion_terms=expansion_terms)
         if statement is None:  # unreachable — LABEL_SERVED was checked above
             return []
-        sql, params = statement
-        try:
-            cur.execute(sql, params)
-            rows = cur.fetchall()
-        except Exception as e:  # noqa: BLE001, RUF100
-            raise RecordTextError(
-                f"the record's lexical statement failed "
-                f"({type(e).__name__}) — the fault-in leg did not answer") from e
+        if (nominate_resident_tiers and (kinds or kind_concept_ids) and hit_props is not None
+                and entity_type in _KIND_COLUMNS and (named or entity_type == "source")):
+            # A resident can have a newer kind than the record. Give these
+            # candidates a separate bounded window so they cannot crowd out
+            # matching cold rows. The SDK verifies residency before fusion.
+            secondary = None
+            if named:
+                column = _KIND_COLUMNS[entity_type]
+                kcid_col = _KIND_CONCEPT_COLUMNS.get(entity_type)
+                neg_preds: list[str] = []
+                neg_params: list[Any] = []
+                if kinds:
+                    neg_preds.append(f"{column} <> ALL(%s)")
+                    neg_params.append(list(kinds))
+                if kind_concept_ids and kcid_col:
+                    neg_preds.append(f"({kcid_col} IS NULL OR {kcid_col} <> ALL(%s))")
+                    neg_params.append(list(kind_concept_ids))
+                if neg_preds:
+                    secondary = text_statement(
+                        entity_type, scope, query, limit,
+                        where=[*(where or []), *neg_preds],
+                        key_params=(*key_params, *neg_params), include_hit_props=True,
+                        keep_numeric=keep_numeric, expansion_terms=expansion_terms)
+                tie = "coalesce(created_at, '') DESC, key DESC"
+            elif kinds:
+                from .source_credibility import TIER_PRIORS
+
+                others = TIER_PRIORS.keys() - set(kinds)
+                if others and len(others) < len(TIER_PRIORS):
+                    secondary = text_statement(
+                        entity_type, scope, query, limit, kinds=sorted(others),
+                        excluded_statuses=excluded_statuses, include_hit_props=True,
+                        keep_numeric=keep_numeric, expansion_terms=expansion_terms)
+                tie = "coalesce(nullif(updated_at, ''), created_at, '') DESC, key DESC, node_key"
+            if secondary is not None:
+                sql, params = statement
+                # A retyped Object or Subject can be the only match.
+                # The SDK checks these IDs before deciding graph fallback.
+                require_hit = "" if named else "WHERE EXISTS (SELECT 1 FROM wanted)"
+                statement = (
+                    f"WITH wanted AS ({sql}) SELECT * FROM ("
+                    f"SELECT * FROM wanted UNION ALL SELECT * FROM ({secondary[0]}) AS prior "
+                    f"{require_hit}) AS hits "
+                    f"ORDER BY score DESC, {tie}",
+                    (*params, *secondary[1]),
+                )
+        rows = _search_rows(cur, *statement)
     finally:
         # a failed close is not a read failure
         with contextlib.suppress(Exception):
@@ -732,6 +953,11 @@ def text_search(
             continue
         if key is None:
             continue
+        if hit_props is not None and key in folded_props:
+            hit_props.setdefault(str(key), folded_props[key])
+        elif hit_props is not None and entity_type in _HIT_FIELDS:
+            # The first occurrence is the highest ranked for this search key.
+            hit_props.setdefault(str(key), _hit_properties(entity_type, row[2:]))
         out.append((str(key), float(score or 0.0)))
     return out
 
@@ -743,6 +969,10 @@ def searcher(
     record_dsn: str | None = None,
     carried: tuple[str, str] | None = None,
     timeout_ms: int | None = None,
+    kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
+    hit_props: dict[str, dict] | None = None,
+    nominate_resident_tiers: bool = False,
 ) -> TextSearcher | None:
     """A lexical searcher bound to this request's tenant, or ``None`` when unarmed.
 
@@ -779,6 +1009,11 @@ def searcher(
             scope, entity_type, query, limit,
             record_dsn=record_dsn,
             excluded_statuses=excluded_statuses,
+            kinds=kinds,
+            kind_concept_ids=kind_concept_ids,
+            # Only the SDK rechecks each candidate's resident or cold kind.
+            nominate_resident_tiers=nominate_resident_tiers,
+            hit_props=hit_props,
             timeout_ms=timeout_ms,
             keep_numeric=keep_numeric,
             expansion_terms=expansion_terms,

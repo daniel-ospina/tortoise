@@ -1514,6 +1514,45 @@ class TestSupabaseLaneSeam:
         assert body["node_count"] == 1, body
         assert cp.query_count > 0
 
+    def test_rebaseline_alias_id_writes_canonical_default_state(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#16405: a re-baseline naming the promoted custom row's real id
+        resolves to the synthesized default row — state must be keyed under the
+        canonical default, mirror the legacy org file, and resolve the bare-org
+        incident subject (never the alias id)."""
+        import tortoise.hosted_api as ha
+        from tortoise.backup_sweep import _graph_state_key
+
+        cp = self._fortify_supabase_lane(monkeypatch)
+        promoted_gid = "g_2b7e4c9d1a6f8035"
+        promoted_ns = f"org_team_s1_{promoted_gid}"
+        cp.tables["organizations"][0]["graph_name"] = promoted_ns
+        cp.seed("graphs", [
+            {"id": "g_0bcdb207ef7336c3", "org_id": "team_s1", "name": "default",
+             "kind": "default", "namespace": "team_team_s1", "status": "active"},
+            {"id": promoted_gid, "org_id": "team_s1", "name": "live-v4",
+             "kind": "custom", "namespace": promoted_ns, "status": "active"},
+        ])
+        db = ha._make_sdk(namespace=None)._get_proj().db
+        _reset_graph(db, promoted_ns)
+        g = db.select_graph(promoted_ns)
+        g.query("CREATE (p:Point {id:'p1', content:'c', pointKind:'claim'})")
+
+        fake = _FakeAlerts()
+        monkeypatch.setattr(ha_mod, "_incident_alert_store", lambda *a, **k: fake)
+        r = client.post("/v1/internal/backups/re-baseline",
+                        headers=INTERNAL_HEADERS,
+                        json={"org_id": "team_s1", "graph_id": promoted_gid})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["graph_id"] == "default", body
+        assert body["node_count"] == 1, body
+        keys = mem_storage.list("ops/")
+        assert _graph_state_key("team_s1", "default") in keys
+        assert "ops/teams/team_s1/state.json" in keys
+        assert _graph_state_key("team_s1", promoted_gid) not in keys
+        assert ("resolve", "DATA_LOSS_CANDIDATE", "team_s1") in fake.calls
+
     def test_drill_resolves_the_active_graph_via_the_supabase_seam(
             self, client, dr_env, mem_storage, monkeypatch):
         """The drill resolves its target graph through the seam AFTER the

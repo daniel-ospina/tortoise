@@ -1383,20 +1383,8 @@
       "note": "is a core Object kind (ONTOLOGY \u00a75's commitment-state family) and NO declared relation or hierarchy names it as an endpoint, in any pack \u2014 the graph can hold one but cannot connect it to the work that serves it or the person who owns it"
     },
     {
-      "kind": "competitor",
-      "namespace": "product-strategy",
-      "owner": null,
-      "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
-    },
-    {
       "kind": "competitorContent",
       "namespace": "marketing",
-      "owner": null,
-      "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
-    },
-    {
-      "kind": "customer",
-      "namespace": "product-strategy",
       "owner": null,
       "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
     },

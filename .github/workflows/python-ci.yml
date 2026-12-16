@@ -5227,6 +5227,7 @@ jobs:
           # the same reason every other entry is: D10's policy drill re-applies the
           # tenancy migration last.
           timeout -s INT -k 10 12m stdbuf -oL python -m pytest \
+            tests/test_16154_empty_issue_lookup.py \
             tests/test_14860_non_ulid_id_two_stores.py \
             tests/test_9078_record_written_by_production_path.py \
             tests/test_7879_record_chain.py \
@@ -5337,8 +5338,18 @@ jobs:
           SCRATCH="${RUNNER_TEMP:-/tmp}/record-postgres"
           mkdir -p "$SCRATCH"
           timeout -s INT -k 10 5m stdbuf -oL python -m pytest \
+            tests/test_13989_live_eviction_wiring.py::test_four_active_graphs_drain_using_only_their_own_postgres_rows \
             tests/test_13337_cache_graph_declaration.py \
             tests/test_record_reconcile_trigger.py::test_complete_never_creates_a_missing_graph \
+            tests/test_record_serve_live.py::test_fly_keyword_search_after_eviction \
+            tests/test_record_serve_live.py::test_event_eviction_requires_one_consistent_identity \
+            tests/test_record_serve_live.py::test_event_search_pages_over_current_matches \
+            tests/test_record_serve_live.py::test_kind_search_preserves_matches_across_eviction \
+            tests/test_record_serve_live.py::test_source_trust_search_survives_eviction \
+            tests/test_record_serve_live.py::test_source_version_search_survives_replay_and_trust \
+            tests/test_record_serve_live.py::test_source_trust_replays_on_the_provenance_source_only \
+            tests/test_record_serve_live.py::test_keyword_evidence_and_current_answer_survive_eviction \
+            tests/test_record_serve_live.py::test_keyword_windows_and_corrections_follow_the_selected_point \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit-13337.xml" -o junit_family=xunit1 \
             2>&1 | tee "$SCRATCH/pytest-13337.log"

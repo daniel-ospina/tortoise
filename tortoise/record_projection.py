@@ -4185,6 +4185,57 @@ def _normalize_point_baseline(props: Mapping[str, Any]) -> dict[str, Any]:
     return remainder
 
 
+_POINT_ADDRESSES = ("source_turn_id", "span_start", "span_end")
+
+
+def _point_address(value: Any) -> Any:
+    """Recover integer evidence addresses from TEXT, preserving opaque ids."""
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 19:
+        number = int(value)
+        # Graph integers are signed 64-bit. Do not turn an opaque id into
+        # an unwritable value or collapse a zero-padded identifier.
+        if number < 2**63 and str(number) == value:
+            return number
+    return value
+
+
+# #9202: a numeric epoch names an instant, the same digits supplied as a
+# string do not. Preserve the original numeric type beside a TEXT window
+# column (including bool as in validity._names_an_instant). Rows without
+# that evidence remain text.
+_POINT_BOUNDS = {"valid_from": "validFrom", "valid_to": "validTo", "expired_at": "expiredAt"}
+
+
+def _point_bound(value: Any, original: Any) -> Any:
+    """Restore the input type only when the authoritative column agrees."""
+    if isinstance(original, bool) and value == str(original).lower():
+        return original
+    if type(original) in (int, float) and isinstance(value, str):
+        from decimal import Decimal, InvalidOperation
+
+        try:
+            if Decimal(value) == Decimal(str(original)):
+                return original
+        except InvalidOperation:
+            pass
+    return value
+
+
+def _merged_props(table: str, base: str, columns: Mapping, tail: Mapping) -> str:
+    """Replacing or clearing a window field also replaces its old type evidence."""
+    if table != "point":
+        return base
+    stale = [prop for column, prop in _POINT_BOUNDS.items() if column in columns and prop not in tail]
+    # PointInvalidated/Superseded and PointRevised spell these differently.
+    for name in ("validFromPrecision", "validToPrecision"):
+        if name in tail:
+            stale.append(snake(name))
+        elif snake(name) in tail:
+            stale.append(name)
+    # PostgreSQL binds subtraction more tightly than JSONB concatenation.
+    return f"({base})" + "".join(f" - '{key}'" for key in stale) if stale else base
+
+
 def _split_properties(
     table: str,
     props: Mapping[str, Any],
@@ -4293,6 +4344,11 @@ def _split_properties(
             continue
         else:
             tail[prop] = value
+    if table == "point":
+        for column, name in _POINT_BOUNDS.items():
+            number = col_values.get(column)
+            if isinstance(number, int) or (isinstance(number, float) and math.isfinite(number)):
+                tail[name] = number
     return col_values, tail
 
 
@@ -4674,6 +4730,8 @@ def _upsert_statement(
     key: str | _SqlExpr,
     col_values: Mapping[str, Any],
     tail: Mapping[str, Any],
+    *,
+    insert_only: bool = False,
 ) -> Statement:
     columns = ["org_id", "graph_id", "node_label", "node_key", *col_values, "props"]
     # `key` and any column value may be a database-computed `_SqlExpr` (#9956);
@@ -4735,11 +4793,13 @@ def _upsert_statement(
     # live and replay would then disagree on the very property the record exists to
     # reproduce. The union lives in the writer (`projection.entities`), which sees
     # the stored array; this layer stores what it was given.
-    updates += f"props = {node.table}.props || EXCLUDED.props"
+    merged = _merged_props(node.table, f"{node.table}.props || EXCLUDED.props", col_values, tail)
+    updates += f"props = {merged}"
     sql = (
         f"INSERT INTO public.{node.table} ({', '.join(map(_node_column_sql, columns))}) "
         f"VALUES ({placeholders}) "
-        f"ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET {updates}"
+        "ON CONFLICT (org_id, graph_id, node_key) "
+        + ("DO NOTHING" if insert_only else f"DO UPDATE SET {updates}")
     )
     # An expression with its own bindings makes positional attribution
     # ambiguous (#10620). SQL literals like the inference flags consume no
@@ -4775,8 +4835,10 @@ def _patch_statement(
         sets.append(f"{_node_column_sql(column)} = {fragment}")
         params.extend(values)
         param_columns.extend([column] * len(values))
+    merged = _merged_props(node.table, "props || %s::jsonb" if tail else "props", col_values, tail)
+    if merged != "props":
+        sets.append(f"props = {merged}")
     if tail:
-        sets.append("props = props || %s::jsonb")
         params.append(json.dumps(tail))
         param_columns.append("props")
     if not sets:
@@ -5635,10 +5697,15 @@ def _terminal_point_sql(alias: str) -> str:
             # disagree.
             # `nullif(..., 'null'::jsonb)` is what keeps a JSON `null` (and an
             # absent prop) coalescing to `false`.
-            f"OR coalesce(nullif({alias}.props -> '{_POSITION_PROP_IS_CLOSED}', "
+            f"OR {_terminal_position_sql(alias)})")
+
+
+def _terminal_position_sql(alias: str) -> str:
+    """Position endings shared by the supersession walk and keyword reads."""
+    return (f"coalesce(nullif({alias}.props -> '{_POSITION_PROP_IS_CLOSED}', "
             f"'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
             f"OR coalesce({alias}.props ->> '{_POSITION_PROP_PIPELINE_SLOT}', '')"
-            f" = '{_TERMINAL_POINT_SLOT}')")
+            f" = '{_TERMINAL_POINT_SLOT}'")
 
 
 def _supersede_chain_cte(org_id: str, graph_id: str,
@@ -6156,7 +6223,10 @@ def _op_dispatch_statements(
             # `_record_column_value`).
             patch=True,
         )
-        _inject_kind_concept_columns(table, col_values, columns, payload)
+        # Mirror the graph: a trust edit keeps the existing type even
+        # when its explicit Concept equals the old tier's inferred one.
+        if not (table == "source" and op == "revise" and payload.get("source_trust")):
+            _inject_kind_concept_columns(table, col_values, columns, payload)
         # ⛔ A RENAME THAT APPLIES NO NAME IS THE SILENT-KEEP DEFECT (#9881).
         #
         # `_patch_statement`'s "a patch with nothing to write is a 0-row no-op by
@@ -6201,11 +6271,24 @@ def _op_dispatch_statements(
             f"WHERE org_id = %s AND graph_id = %s AND {predicate}"
         )
         src_params: tuple[Any, ...] = (org_id, graph_id, *([key] * len(match)))
+        # A typed provenance stub has no kind change in the patch, yet
+        # the inserted row needs its type edge. Constrain this to the
+        # stored assignment so a seed cannot replace a registration's pin.
+        if table == "source" and payload.get("source_trust") and not col_values.get("kind_concept_id"):
+            stub_kind = payload["source_trust"].get("kindConceptId")
+            if stub_kind and "kind_concept_id" in columns[table]:
+                src_key_select += " AND kind_concept_id = %s"
+                src_params = (*src_params, stub_kind)
+            else:
+                stub_kind = None
+        else:
+            stub_kind = None
+        rel_cols = {**col_values, "kind_concept_id": stub_kind} if stub_kind else col_values
         return [
             _patch_statement(org_id, graph_id, node, key, col_values, tail, match=match),
             *_kind_concept_relation_statements(
                 org_id, graph_id, node.table, node.label,
-                col_values=col_values,
+                col_values=rel_cols,
                 src_key_select=src_key_select,
                 src_params=src_params,
             ),
@@ -8164,6 +8247,48 @@ def _inject_kind_concept_columns(
             col_values[flag] = _SqlExpr("TRUE")
 
 
+def _bind_derived_columns(
+    node: Node,
+    col_values: dict[str, Any],
+    derived: Mapping[str, Any] | None,
+    columns: Mapping[str, frozenset[str]],
+) -> None:
+    """Bind the RECORD's own derived column values onto a node's column map.
+
+    #13220 — the values the RECORD computes that the JOURNAL does not carry
+    (`object`/`subject` fingerprints, an event's composed vector, a SOURCE
+    row's text vector, and since #15975 a `PointRevised` content edit's point
+    vector). Bound AFTER `_split_properties` and not merged into `props`, so one
+    name cannot behave differently depending on who supplied it in the same
+    dict — the rule nobody could read.
+
+    ⛔ NOT ONLY `DERIVED_COLUMNS` ANY MORE. `event`/`document`/`source` are
+    served from the record (`record_vector.LABEL_SERVED`) and their payloads DO
+    carry `embedding` (a caller's passthrough, e.g. `_SOURCE_EXTRA_PROPS`), so on
+    those three the payload may write the column through the ordinary split.
+    What is enforced here is "the record's derivation is the LAST writer WHERE IT
+    WRITES", not "the payload may not write it" (which is what the original
+    comment said, and it was false for three of the five labels) and not "a
+    carried value is always overwritten": `event`, `source` and `PointRevised`
+    derive NOTHING when the record carries a vector, so there the payload's own
+    value is the one that stands (see the `source` paragraph on
+    `DERIVED_COLUMNS`). `DERIVED_COLUMNS` still names the labels where a
+    payload value is REFUSED (`object`/`subject`).
+
+    ONE helper on BOTH the `NodeSnapshot` and the `NodePatch` arms — a second
+    copy of this rule is how the patch arm came to drop the derived column
+    altogether (#15975).
+    """
+    for column, value in (derived or {}).items():
+        if column in GENERATED_COLUMNS or column in _BOOKKEEPING_COLUMNS:
+            # Postgres computes it / the payload may not write it: the same two
+            # arms the split applies, restated here so a derived name cannot
+            # reach a column the schema refuses.
+            continue
+        if column in columns.get(node.table, frozenset()):
+            col_values[column] = value
+
+
 def _declared_mutations(
     record: Mapping[str, Any],
     *,
@@ -8188,8 +8313,28 @@ def _declared_mutations(
     if isinstance(effect, NoRecordEffect):
         return []
     if isinstance(effect, OpDispatch):
-        return _op_dispatch_statements(org_id, graph_id, effect, record,
-                                       columns, refused)
+        patches = _op_dispatch_statements(org_id, graph_id, effect, record, columns, refused)
+        if (record.get("label") == "Source" and record.get("op") == "revise"
+                and record.get("source_trust")):
+            # A Point can mint only a cache stub. Establish its exact key in
+            # this transaction before patching, even when another Source
+            # owns that ID as a URL. Never replace an existing snapshot.
+            from tortoise.source_identity import _trust_source_stub
+
+            key = record["id"]
+            node = Node("source", "Source", "id")
+            stub = _trust_source_stub(record["source_trust"])
+            values, tail = _split_properties("source", {"id": key, **stub},
+                                             columns=columns, refused=refused)
+            # Only a newly inserted placeholder gets this marker. A trust
+            # write cannot attest to the registration's contents or to
+            # earlier extractedFrom edges. Keep it out of automatic eviction
+            # even after a metadata edit, until the record is repaired.
+            tail["_sourceTrustSeed"] = True
+            return [_identity_statement(org_id, graph_id, node, key),
+                    _upsert_statement(org_id, graph_id, node, key, values, tail, insert_only=True),
+                    *patches]
+        return patches
     if isinstance(effect, SkosMutation):
         return _skos_mutation_statements(org_id, graph_id, effect.action, record, columns)
     if isinstance(effect, RelationUpsert):
@@ -8324,36 +8469,7 @@ def _declared_mutations(
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
         _inject_kind_concept_columns(node.table, col_values, columns, record)
-        if derived:
-            # #13220 — the values the RECORD computes that the JOURNAL does not
-            # carry (`object`/`subject` fingerprints, an event's composed vector,
-            # a SOURCE row's text vector — a document's `_searchText` and a
-            # plain `:Source`'s `_searchText`, `#13412`/`#13418`). Bound
-            # AFTER the split and not merged into `props`, so one name cannot
-            # behave differently depending on who supplied it in the same dict —
-            # the rule nobody could read.
-            #
-            # ⛔ NOT ONLY `DERIVED_COLUMNS` ANY MORE. `event`/`document`/`source`
-            # are served from the record (`record_vector.LABEL_SERVED`) and their
-            # payloads DO carry `embedding` (a caller's passthrough, e.g.
-            # `_SOURCE_EXTRA_PROPS`), so on those three the payload may write the
-            # column through the ordinary split. What is enforced here is "the
-            # record's derivation is the LAST writer WHERE IT WRITES", not "the
-            # payload may not write it" (which is what this comment said, and it
-            # was false for three of the five labels) and not "a carried value is
-            # always overwritten": `event` and `source` derive NOTHING when the
-            # record carries a vector, so there the payload's own value is the one
-            # that stands (see the `source` paragraph on `DERIVED_COLUMNS`).
-            # `DERIVED_COLUMNS` still names the two labels where a payload value is
-            # REFUSED (`object`/`subject`).
-            for column, value in derived.items():
-                if column in GENERATED_COLUMNS or column in _BOOKKEEPING_COLUMNS:
-                    # Postgres computes it / the payload may not write it: the
-                    # same two arms the split applies, restated here so a derived
-                    # name cannot reach a column the schema refuses.
-                    continue
-                if column in columns.get(node.table, frozenset()):
-                    col_values[column] = value
+        _bind_derived_columns(node, col_values, derived, columns)
         if node.key_column not in col_values or col_values[node.key_column] is None:
             col_values[node.key_column] = key
         # ⛔ `event_id` IS A MIRROR OF THE EVENT'S CANONICAL KEY, AND THE SCHEMA
@@ -8446,6 +8562,9 @@ def _declared_mutations(
         resolved_key: str | _SqlExpr = key
         _raw_url: Any = None
         if node.table == "source":
+            # Ordinary payloads cannot set or clear eviction evidence.
+            tail.pop("_sourceTrustSeed", None)
+            tail.pop("_preserveSearchText", None)
             _raw_url = col_values.get("url")
             if not (isinstance(_raw_url, str) and _raw_url):
                 _raw_url = key
@@ -8583,10 +8702,11 @@ def _declared_mutations(
                                             # property, so the column must
                                             # clear too (#11783, measured). ⛔ `OperatorAnnotated` ALSO rides this branch but folds annotator dims only — on it the column clears while the node keeps its value (round 27 P3).
                                             patch=True)
-        stmts = [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
+        _bind_derived_columns(node, col_values, derived, columns)
         if record_type == "PointRevised":
             _inject_kind_concept_columns(node.table, col_values, columns, record)
-            stmts = [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
+        stmts = [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
+        if record_type == "PointRevised":
             stmts.extend(_kind_concept_relation_statements(
                 org_id, graph_id, node.table, node.label,
                 col_values=col_values,

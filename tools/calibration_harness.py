@@ -225,9 +225,10 @@ CORE_VOCAB = {f"core:{k}" for k in CANONICAL_OBJECT_KINDS}
 # declared kinds with no `kindDef` — stored rows and relation endpoints name them. (`dev:api` is
 # the seventh such kind and the one exception: the prompt names it ONCE, in the CONFUSABLE GUARD,
 # as a label NOT to choose — never as its own offered label — so the coverage leg sees it and it
-# stays scoreable for the stored rows that carry it. ⛔ Not via `interface`'s description: that text
-# names the bare type word `api` (never the namespaced `dev:api`), and the coverage leg matches
-# `ns:kind` only, so the guard line is what keeps this entry.)
+# stays scoreable for the stored rows that carry it. `interface`'s manifest definition also names
+# the namespaced `dev:api` since #16428 (the SKOS `broader` sentence), but that definition is not
+# rendered into this prompt's per-pack semantics section, so the guard line is what keeps this
+# entry here.)
 VOCAB = CORE_VOCAB | {
          "product-strategy:product", "product-strategy:feature",
          "product-strategy:customer", "product-strategy:competitor",

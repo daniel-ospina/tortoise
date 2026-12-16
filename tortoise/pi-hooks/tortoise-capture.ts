@@ -1,4 +1,4 @@
-// tortoise-hook-version: 40
+// tortoise-hook-version: 41
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -2164,9 +2164,37 @@ export function captureKey(sessionId: string, turns: Turn[]): string {
     .digest("hex");
 }
 
+/** UTF-8 bytes with AN UNPAIRED SURROGATE encoded as its 3-byte sequence
+ *  (WTF-8), matching Python's ``str.encode("utf-8", "surrogatepass")`` in
+ *  ``capture_spool._utf8``. For every well-formed string this is identical to
+ *  Node's `"utf8"` encoding; it differs only for a lone surrogate, which Node
+ *  otherwise replaces with U+FFFD and the two legs would derive different entry
+ *  stems from the same `session_id` (#14359 shape 2 — the stem validation must
+ *  never misread the other leg's canonical meta as corrupt). */
+function wtf8(s: string): Buffer {
+  const bytes: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    const cp = s.codePointAt(i)!;
+    if (cp > 0xffff) i++;
+    if (cp < 0x80) bytes.push(cp);
+    else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    else if (cp < 0x10000) {
+      bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );
+    }
+  }
+  return Buffer.from(bytes);
+}
+
 /** Filesystem-safe, collision-resistant stem for a session id. */
 export function entryKey(sessionId: string): string {
-  return createHash("sha256").update(sessionId, "utf8").digest("hex").slice(0, 32);
+  return createHash("sha256").update(wtf8(sessionId)).digest("hex").slice(0, 32);
 }
 
 function entriesDir(dir: string): string {
@@ -2425,7 +2453,18 @@ export function listSpoolEntries(
       // Now this really IS a parse failure: the bytes were read and rejected.
       meta = undefined;
     }
-    if (!meta || typeof meta.session_id !== "string" || !meta.session_id) {
+    // #14359 shape 2: every reader/writer addresses an entry by
+    // `entryKey(session_id)`, so a meta whose file stem disagrees with its own
+    // `session_id` names an entry that is NOT the file on disk — treating it as
+    // a second meta for that session under-counted its bytes and inflated the
+    // entry count. It is an unusable meta, counted through the unreadable class
+    // like any other corrupt stem, never a duplicate entry.
+    if (
+      !meta ||
+      typeof meta.session_id !== "string" ||
+      !meta.session_id ||
+      name !== `${entryKey(meta.session_id)}.meta.json`
+    ) {
       const stem = name.replace(/\.meta\.json$/, "");
       // ⛔ COLLECTED WHATEVER `repair` IS — the same rule the read class above
       // follows. A corrupt meta is an entry that occupies disk and that
@@ -2436,11 +2475,17 @@ export function listSpoolEntries(
       // quarantine below are.
       corrupt.push(stem);
       if (!repair) continue;
+      const why =
+        meta && typeof meta.session_id === "string" && meta.session_id
+          ? `meta session_id disagrees with its file name: ${path}`
+          : meta
+            ? `meta has no usable session_id: ${path}`
+            : `meta is not valid JSON: ${path}`;
       discards.push(
         recordDiscard(dir, {
           session_id: `unreadable:${stem}`,
           reason: DISCARD_CORRUPT,
-          detail: meta ? `meta has no usable session_id: ${path}` : `meta is not valid JSON: ${path}`,
+          detail: why,
         }),
       );
       // Remove the corrupt META, but QUARANTINE the turn log, not delete it
@@ -7507,6 +7552,16 @@ export function countPendingEntries(dir: string): number | undefined {
     // A meta we cannot read is UNKNOWABLE, not absent: count it conservatively
     // (it may be waiting) and leave the repair to the drain's own scan.
     if (!meta || typeof meta !== "object") {
+      pending += 1;
+      continue;
+    }
+    if (
+      typeof meta.session_id !== "string" ||
+      !meta.session_id ||
+      name !== `${entryKey(meta.session_id)}.meta.json`
+    ) {
+      // A meta whose file name disagrees with its `session_id` is the same
+      // unknowable/corrupt class `listSpoolEntries` collects as pending (#14359).
       pending += 1;
       continue;
     }

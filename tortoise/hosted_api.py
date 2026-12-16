@@ -5482,21 +5482,28 @@ async def _dispatch_webhooks(org_id: str, graph_namespace: str | None = None,
 # owes a delivery right now, and dispatch only the graphs that do.
 #
 # COST (the indicator this had to be measured against). Per pass: ONE
-# `list_graphs()` + ONE `MATCH (m:GraphEventMeta) RETURN max(m.last_seq)` + ONE
-# `MATCH (s:ContextSubscription) WHERE <due> AND <behind> RETURN count(s)` per
-# EXISTING tenant graph, plus one SDK open ONLY for the graphs that answered
-# yes. A no-subscription graph therefore costs two node/label reads that create
-# NO node and NO index (`webhook_delivery.due_subscription_count` takes a raw
-# graph handle for exactly this reason — see its docstring), and a tenant that
-# has never registered a webhook never gets an SDK, a projection, a journal bind
-# or an embedder warm-up from this path at all.
+# `list_graphs()` + per EXISTING tenant graph ONE time-only
+# `MATCH (s:ContextSubscription) WHERE <due> RETURN count(s)` (the #16399
+# early-out) — and ONLY for a graph with something temporally due,
+# `MATCH (m:GraphEventMeta) RETURN max(m.last_seq)` (the head) plus the
+# two-clause `WHERE <due> AND <behind> RETURN count(s)`; plus one SDK open ONLY
+# for the graphs that answered yes. A no-subscription graph therefore costs ONE
+# label read (no head read at all) that creates NO node and NO index
+# (`webhook_delivery.due_subscription_count` takes a raw graph handle for
+# exactly this reason — see its docstring), and a tenant that has never
+# registered a webhook never gets an SDK, a projection, a journal bind or an
+# embedder warm-up from this path at all.
 #
-# ⚠️ ONE CONDITIONAL THIRD READ. A graph whose `:GraphEventMeta.last_seq` is
+# ⚠️ ONE CONDITIONAL EXTRA READ. A graph whose `:GraphEventMeta.last_seq` is
 # ABSENT or not a trustworthy position (a non-number — including a numeric
 # string, which `event_store.next_seq` refuses to coerce — a negative, a
-# `bool`, or a non-integral float) makes the head fall back to
-# `MATCH (e:GraphEvent) RETURN max(e.seq)` — the label aggregate the steady path
-# deliberately avoids — so a broken graph pays a scan per pass, and it keeps
+# `bool`, or a non-integral float) makes the head fall back — on the `graph` /
+# `mirror` rungs — to `MATCH (e:GraphEvent) RETURN max(e.seq)`, the label
+# aggregate the steady path deliberately avoids; on the record-reading rungs
+# (`record_read` / `record_only`) it is `_record_head_seq(tenant, graph)`
+# instead, which never scans `:GraphEvent` and can RAISE (#16399 — the
+# time-only early-out above skips that read when nothing is due). So a broken
+# graph pays a scan per pass, and it keeps
 # paying it, and the counter does not become trustworthy on its own:
 # `next_seq` REFUSES a non-number, a `bool`, a negative and one at/above
 # `event_store.MAX_SEQ`, and leaves them unchanged; only a non-integral float is
@@ -16569,7 +16576,8 @@ async def create_object(body: CreateObjectRequest, request: Request,
     # off-loop twin takes the same `sdk=` and forwards it to the count (a second
     # `_check_org_limit` beside it would count twice and open two 402 paths).
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=True)
     # #5475: the kind must not widen the graph's own approval set. #9572: only a
     # NAMED kind is checked — an absent one is not a kind, and the fold supplies
     # the ``'other'`` default ON CREATE. #9572 review P2: BLANK is not a kind
@@ -16580,6 +16588,9 @@ async def create_object(body: CreateObjectRequest, request: Request,
     _okind = named_kind(body.objectKind)
     if _okind is not None:
         await _require_approved_kind(sdk, _okind, door="create_object")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         props = {}
         if body.status:
@@ -16601,7 +16612,19 @@ async def create_object(body: CreateObjectRequest, request: Request,
         # worker thread so THIS pinned call cannot freeze the single event loop
         # while it runs. Same asyncio.to_thread pattern as /v1/search;
         # response and error semantics are unchanged.
-        node = await asyncio.to_thread(sdk._create_object, body.name, **props)
+        # #16385: thread the off-loop cache-fold verdict into the worker as data
+        # so the record-first writer skips FalkorDB on over-cap and fails closed
+        # with QuotaExceededError on journal-less deployments.
+        def _write_object() -> dict:
+            with cache_fold_denial_scope(cache_fold):
+                return sdk._create_object(body.name, **props)
+
+        node = await asyncio.to_thread(_write_object)
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_object failed")
@@ -16645,21 +16668,35 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
     # writes (`_check_org_limit`'s `sdk:` doc) — and the ONE gate is the
     # off-loop twin, forwarding that same `sdk=` to the count.
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=True)
     # #5475: the same input constraint as /v1/objects, on the subject door
     # (#9572: only a NAMED kind — see CreateObjectRequest; BLANK is not a kind,
     # per ``kind_fallbacks.named_kind``).
     _skind = named_kind(body.subjectKind)
     if _skind is not None:
         await _require_approved_kind(sdk, _skind, door="create_subject")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         # #3718: sync FalkorDB I/O — off-loaded off the event loop (see
         # create_object above for the pattern and rationale). #9572: forward the
         # kind ONLY when the caller named one, so a bare re-create cannot reset
         # a stored kind to the default.
+        # #16385: thread the off-loop cache-fold verdict into the worker as data.
         _kind = ({"subjectKind": _skind} if _skind is not None else {})
-        node = await asyncio.to_thread(
-            sdk._create_subject, body.name, **_kind)
+
+        def _write_subject() -> dict:
+            with cache_fold_denial_scope(cache_fold):
+                return sdk._create_subject(body.name, **_kind)
+
+        node = await asyncio.to_thread(_write_subject)
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_subject failed")
@@ -16690,7 +16727,15 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    # #16385: plain POST /v1/points is record-first (`PointAdded`); when
+    # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
+    # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
+    _point_truth_carried = not bool(body.about_object)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=_point_truth_carried)
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         # #3718: sdk.create_point + the about edge are SYNC FalkorDB socket
         # I/O — both run in ONE worker thread (a single hand-off keeps the
@@ -16719,13 +16764,14 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             # not clear; `update_knowledge` does.
             if body.goalState is not None:
                 _author_props["goalState"] = body.goalState
-            out = sdk._create_point(
-                content=body.content,
-                kind=body.kind,
-                tags=body.tags,
-                dedup=body.dedup,
-                **_author_props,
-            )
+            with cache_fold_denial_scope(cache_fold):
+                out = sdk._create_point(
+                    content=body.content,
+                    kind=body.kind,
+                    tags=body.tags,
+                    dedup=body.dedup,
+                    **_author_props,
+                )
             if body.about_object:
                 # #1643: ID-based edge (never the name-resolution path, which
                 # mints Subject stubs on miss — #334 class).
@@ -16742,6 +16788,11 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         result = await asyncio.to_thread(_write_point)
     except HTTPException:
         raise
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_point failed")
@@ -16770,24 +16821,25 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `_DREAM_DRAIN_GRAPHS`.)
     # (`_data_sdk` refuses the falsy-namespace org first with 403
     # GRAPH_NOT_FOUND, so that shape is latent rather than live.)
-    _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
-    _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
-                   # graph-bound key → ITS custom graph; org-wide/session →
-                   # the org-keyed drain, which opens the org's DEFAULT graph
-                   # — i.e. the same graph THIS request used, historical or
-                   # promoted
-                   graph_namespace=_dream_ns,
-                   # #9188: the record's tenant for the SAME graph, resolved
-                   # once from THIS request's credential. Nothing else in the
-                   # drain knows it (`_open_sdk` opens a namespace, not a
-                   # tenant), and an armed lane otherwise refuses every
-                   # dream-emitted record `no_tenant`.
-                   record_tenant=_dream_record_tenant(org, _dream_ns),
-                   # #10452 review P2: …and the GRAPH that tenant names, from
-                   # the SAME credential and the same instant, so the drain
-                   # cannot open a different one. I/O-FREE: this is the
-                   # resolver `_data_sdk` opened with on this very request.
-                   default_graph_name=_default_graph_name(org))
+    if cache_fold is None:
+        _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
+        _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
+                       # graph-bound key → ITS custom graph; org-wide/session →
+                       # the org-keyed drain, which opens the org's DEFAULT graph
+                       # — i.e. the same graph THIS request used, historical or
+                       # promoted
+                       graph_namespace=_dream_ns,
+                       # #9188: the record's tenant for the SAME graph, resolved
+                       # once from THIS request's credential. Nothing else in the
+                       # drain knows it (`_open_sdk` opens a namespace, not a
+                       # tenant), and an armed lane otherwise refuses every
+                       # dream-emitted record `no_tenant`.
+                       record_tenant=_dream_record_tenant(org, _dream_ns),
+                       # #10452 review P2: …and the GRAPH that tenant names, from
+                       # the SAME credential and the same instant, so the drain
+                       # cannot open a different one. I/O-FREE: this is the
+                       # resolver `_data_sdk` opened with on this very request.
+                       default_graph_name=_default_graph_name(org))
     # Log audit event
     await _async_audit(
         request, org["org_id"], "point_create",
@@ -16920,13 +16972,29 @@ async def list_points(
     # governs what is delivered, so the route's ``le=1000`` stays the caller's
     # ceiling and no cap VALUE changes here (only its marking).
     params: dict = {"limit": limit + 1}
-    if kind:
-        conditions.append("n.pointKind = $kind")
-        params["kind"] = kind
     def _fetch_rows() -> list:
         proj = sdk._get_proj()
         q_conditions = list(conditions)
         q_params = dict(params)
+        if kind:
+            _expanded = sdk._read_filter_kinds(kind)
+            _kcids = sdk._resolve_filter_kind_concept_ids(
+                proj, kind, entity_type="point",
+            )
+            if len(_expanded) == 1:
+                if _kcids:
+                    q_conditions.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
+                    q_params["kcids"] = _kcids
+                else:
+                    q_conditions.append("n.pointKind = $kind")
+                q_params["kind"] = _expanded[0]
+            else:
+                if _kcids:
+                    q_conditions.append("(n.pointKind IN $kinds OR n.kindConceptId IN $kcids)")
+                    q_params["kcids"] = _kcids
+                else:
+                    q_conditions.append("n.pointKind IN $kinds")
+                q_params["kinds"] = _expanded
         if tag:
             # Query via TAGGED edges to SKOS Topic :Concepts with downward
             # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
@@ -56394,6 +56462,10 @@ async def backups_rebaseline(request: Request):
         # seam" check passed VACUOUSLY here. Off-loaded, so the declaration is
         # true.
         graph_name = row["graph_name"]
+        # The resolved row is canonical: a promoted custom row's real id aliases
+        # the synthesized default row (#16405), so state/mirror/incident keys
+        # must use the row's id, not the requested alias.
+        canonical_id = row.get("graph_id") or graph_id
 
         def _current_counts() -> tuple[int, dict[str, int], int]:
             # #8595 review P1: BOTH reads — the total and the per-label
@@ -56425,8 +56497,8 @@ async def backups_rebaseline(request: Request):
         # half, where the guard was skipped for a run because one side was
         # empty).
         **(read_org_state(storage, org_id)
-          if graph_id == "default"
-          else read_graph_state(storage, org_id, graph_id)),
+          if canonical_id == "default"
+          else read_graph_state(storage, org_id, canonical_id)),
         "node_count": count,
         "label_counts": label_counts,
         # #8660: refresh the count window's reference alongside the label
@@ -56443,10 +56515,10 @@ async def backups_rebaseline(request: Request):
         _LABEL_COUNTS_PROVENANCE_KEY: _label_counts_provenance(),
         "updated_at": datetime.now(UTC).isoformat(),
     }
-    _write_json(storage, _graph_state_key(org_id, graph_id), state)
-    if graph_id == "default":
+    _write_json(storage, _graph_state_key(org_id, canonical_id), state)
+    if canonical_id == "default":
         _write_json(storage, f"ops/teams/{org_id}/state.json", state)
-    subject = f"{org_id}:{graph_id}" if graph_id != "default" else org_id
+    subject = f"{org_id}:{canonical_id}" if canonical_id != "default" else org_id
     # #4778/#4777: the ALERT-only policy seam, NEVER the sweep-gated chain.
     # Re-baseline is precisely the operator action that clears an incident FILED
     # WHILE THE SWEEP WAS ENABLED, so the channel must survive the sweep being
@@ -56508,7 +56580,7 @@ async def backups_rebaseline(request: Request):
 
     incidents_failed = await asyncio.to_thread(_resolve_incidents)
     out = {"status": "rebaselined", "org_id": org_id,
-           "graph_id": graph_id, "node_count": count}
+           "graph_id": canonical_id, "node_count": count}
     if incidents_failed:
         out["incidents_unresolved"] = incidents_failed
     return out
