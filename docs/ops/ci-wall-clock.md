@@ -825,13 +825,13 @@ fail invariant 2.
 **The accepted regression has two components, and only the run-level number judges it.** The slow
 matrix gained its second wave at #6744 (`ceil(5/3)` = 2); at #16443's 6 legs it is `ceil(6/3)` = 2:
 one wave of the slow-leg wall is 9.2367 m on the
-committed map's PROJECTION (`slow_wall_projection()`'s 7.24 m max leg + 2.0 m setup — ⛔ not the
+committed map's PROJECTION (`slow_wall_projection()`'s 7.2367 m max leg + 2.0 m setup = 9.2367 m/wave — ⛔ not the
 measured p50, which the row above puts at 8.9 m; a projection is not a measurement and this file does
 not conflate them), so its capped band is 2 × 9.2367 m ≈ 18.47 m, still narrower than
 the fast band at 16 shards (4 waves × ~15.46 m ≈ 61.8 m), so it does not become the run's widest leg. **The wall
 guard measures that band, not the per-leg share**: `slow_wall_projection()` takes the job's
-`max-parallel` and reports `waves x (max leg + setup)` — `7.24 m` max leg + `2.0 m` setup →
-**`18.47 m`** at cap 3 over 6 legs from the committed `durations` map (at #16443's 5-leg
+`max-parallel` and reports `waves x (max leg + setup)` — `7.2367 m` max leg + `2.0 m` setup =
+`9.2367 m`/wave → 2 × 9.2367 m ≈ **`18.47 m`** at cap 3 over 6 legs from the committed `durations` map (at #16443's 5-leg
 predecessor (`origin/main`) the `43.31 m` pool projected `8.67 m` max leg → `10.67 m`/wave
 (`21.34 m` capped at cap 3, over the 10 m per-leg / 20 m capped targets, forcing the 6-leg
 re-pack); the 2026-11-23 sweep's separate `32.93 m` 5-leg map read `6.59 m` max leg → `8.59 m` per
