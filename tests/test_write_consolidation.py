@@ -628,4 +628,6 @@ class TestMcpHandlers:
         r = tortoise_create_edge(p["id"], obj["node"]["id"], "uses")
         assert "edge" in r and "created" in r and "nudges" in r
         assert r["created"] is True
-        assert r["edge"]["relation"] == "uses"
+        # #15674: `uses` is an alias of `access(read)`; the stored edge and the
+        # receipt name the canonical predicate, not a competing `:uses` edge.
+        assert r["edge"]["relation"] == "access"

@@ -6921,7 +6921,8 @@ class _EntityHandlers:
         Auto-creates structural edges:
           - (Subject)-[:performs]->(Event) from event.subject
           - (Event)-[:produces]->(Object) from event.object
-          - (Event)-[:uses]->(Object) from event.uses (list or single)
+          - (Event)-[:access]->(Object) from event.uses (list or single; the
+            `uses` alias maps onto `access(read)`, #15674)
           - (Subject)-[:participatesIn]->(Event) from event.participants,
             falling back to event.subject when no explicit participants (#212)
 
@@ -7984,7 +7985,9 @@ class _EntityHandlers:
                 _obj_name, _wk, about_names=_about,
                 object_id=(None if object_type == "Document" else stub_id),
                 object_is_entity=(object_type != "Document"))
-        # Event -[:uses]-> Object (input entities, #122; #125 structured dicts)
+        # Event -[:access]-> Object (input entities, #122; #125 structured
+        # dicts). #15674: `uses` is an alias of `access(read)`, so the stored
+        # edge is `access` — never a separate `:uses` edge.
         uses = inner.get("uses")
         if uses:
             if isinstance(uses, str):
@@ -8026,7 +8029,15 @@ class _EntityHandlers:
                         )
                         self.g.query(
                             "MATCH (o:Object {id:$id}), (e:Event {eventId:$eid}) "
-                            "MERGE (e)-[:uses]->(o)",
+                            "MERGE (e)-[:access]->(o)",
+                            params={"id": stub_id, "eid": eid},
+                        )
+                        # #15674: one fact, one edge — retire a legacy `:uses`
+                        # edge for the same pair so a re-captured Event does not
+                        # hold both spellings.
+                        self.g.query(
+                            "MATCH (e:Event {eventId:$eid})-[old:uses]->(o:Object {id:$id}) "
+                            "DELETE old",
                             params={"id": stub_id, "eid": eid},
                         )
         # ── Auto-create participatesIn edges (#212) ──

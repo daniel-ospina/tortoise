@@ -3106,6 +3106,10 @@ def relation_from_row(row: Mapping[str, Any]) -> RecordRelation:
     rel_type = row.get("rel_type")
     if not isinstance(rel_type, str) or not rel_type:
         raise UnprojectableRecord("relation: no rel_type (the edge predicate)")
+    if rel_type == "uses":
+        # #15674: legacy record rows written before the alias still replay as
+        # the canonical `access` edge (same rule as DirectEdgeCreated replay).
+        rel_type = "access"
     src_label = row.get("src_label")
     tgt_label = row.get("tgt_label")
     if src_label not in NODE_TABLES or tgt_label not in NODE_TABLES:

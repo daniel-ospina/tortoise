@@ -4034,7 +4034,17 @@ def _hand_built_master() -> dict:
             # stops being a rendering of what the product actually offers.
             "core:outcome": "An outcome — the REALISED end state: what actually "
                             "changed and why, as distinct from the goal it was "
-                            "intended to reach and the indicator that measures it",
+                            "intended to reach and the indicator that measures "
+                            "it. An outcome may match a goal or diverge widely "
+                            "from it (it can be positive or negative). When a "
+                            "pre-stated goal is reached, update its status "
+                            "(goalState: met) AND record the outcome as the "
+                            "realised result, linked to the goal or Event that "
+                            "brought it about when applicable — a goal's status "
+                            "alone is not a substitute for an outcome. Output "
+                            "is the direct thing produced (carried by the "
+                            "`produces` edge), distinct from the realised "
+                            "outcome",
             # #14936 (owner ruling 2026-12-12): `rule` is a core Object kind —
             # an atomic, durable operational directive or invariant, distinct
             # from the `core:standard` it is most often confused with. Mirrored

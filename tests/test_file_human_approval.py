@@ -77,11 +77,12 @@ class TestFileHumanApproval:
         ).result_set
         assert r[0][0] == 0, "a decision Point was minted beside the approval Event"
 
-        # Provenance edges: approver performs, uses artifact. `produces` is GONE
-        # with the Point it pointed at.
+        # Provenance edges: approver performs, accesses artifact (the `uses`
+        # alias of `access(read)` is stored as `access`, #15674). `produces` is
+        # GONE with the Point it pointed at.
         for rel, tail, head in [  # noqa: B007
             ("performs", subj["id"], result["event_id"]),
-            ("uses", result["event_id"], doc["id"]),
+            ("access", result["event_id"], doc["id"]),
         ]:
             r = proj.g.query(
                 f"MATCH (a)-[:{rel}]->(b) WHERE a.id = $t OR a.eventId = $t "
