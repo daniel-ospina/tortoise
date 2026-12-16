@@ -518,14 +518,20 @@ def _is_session_uri_like(value: Any) -> bool:
 
 
 def _session_ref_identities(value: str) -> set[str]:
-    """Return a session ref plus its bare-id spelling."""
+    """Return a session ref plus its bare-id spelling (fragments stripped)."""
     v = value.strip()
     out = {v}
+    base = v.split("#", 1)[0]
+    if base and base != v:
+        out.add(base)
     for prefix in _EPISODIC_SESSION_URI_PREFIXES:
         if v.startswith(prefix):
             rest = v[len(prefix):].lstrip("/")
             if rest:
                 out.add(rest)
+                rest_base = rest.split("#", 1)[0]
+                if rest_base:
+                    out.add(rest_base)
             break
     return out
 
@@ -538,6 +544,21 @@ def _add_episodic_session_ref(refs: set[str], value: Any) -> None:
     if not v:
         return
     refs.update(_session_ref_identities(v))
+
+
+def _add_session_uri_fields(
+    refs: set[str], props: Mapping[str, Any]
+) -> None:
+    """Record only session-scheme URLs (never ordinary document citations)."""
+    for key in ("url", "canonicalUrl", "canonical_url"):
+        if _is_session_uri_like(props.get(key)):
+            _add_episodic_session_ref(refs, props.get(key))
+    for key in ("urlAliases", "url_aliases"):
+        aliases = props.get(key)
+        if isinstance(aliases, (list, tuple, set)):
+            for item in aliases:
+                if _is_session_uri_like(item):
+                    _add_episodic_session_ref(refs, item)
 
 
 def _collect_episodic_session_refs(
@@ -560,43 +581,35 @@ def _collect_episodic_session_refs(
         props = raw_node.get("props") or {}
         if not isinstance(props, Mapping):
             props = {}
-        label_set = set(labels)
-        episodic = _is_episodic_node(labels, props)
-        records.append((label_set, props, episodic))
-        if episodic:
-            for key in _EPISODIC_SESSION_IDENTITY_PROPS:
-                _add_episodic_session_ref(excluded, props.get(key))
-            if "Session" in label_set:
-                _add_episodic_session_ref(excluded, props.get("id"))
-            for key in ("url", "canonicalUrl", "canonical_url"):
-                if _is_session_uri_like(props.get(key)):
-                    _add_episodic_session_ref(excluded, props.get(key))
-            for key in ("urlAliases", "url_aliases"):
-                aliases = props.get(key)
-                if isinstance(aliases, (list, tuple, set)):
-                    for item in aliases:
-                        if _is_session_uri_like(item):
-                            _add_episodic_session_ref(excluded, item)
+        records.append((set(labels), props, _is_episodic_node(labels, props)))
+
+    # Pass 1: identities owned by excluded episodic nodes.
+    for label_set, props, episodic in records:
+        if not episodic:
+            continue
+        for key in _EPISODIC_SESSION_IDENTITY_PROPS:
+            _add_episodic_session_ref(excluded, props.get(key))
+        if "Session" in label_set:
+            _add_episodic_session_ref(excluded, props.get("id"))
+        _add_session_uri_fields(excluded, props)
+
+    # Pass 2: identities owned by surviving non-episodic Sessions/Sources.
+    for label_set, props, episodic in records:
+        if episodic or not (label_set & {"Session", "Source"}):
             continue
         if "Session" in label_set:
             _add_episodic_session_ref(kept, props.get("id"))
         if "Source" in label_set:
             # A surviving Source's ``sessionId`` is a legitimate DOCUMENT
-            # coordinate, not episodic provenance — keep it and any ref to it.
+            # coordinate, not episodic provenance.
             for key in _EPISODIC_SESSION_IDENTITY_PROPS:
                 _add_episodic_session_ref(kept, props.get(key))
-        for key in ("url", "canonicalUrl", "canonical_url"):
-            if _is_session_uri_like(props.get(key)):
-                _add_episodic_session_ref(kept, props.get(key))
-        for key in ("urlAliases", "url_aliases"):
-            aliases = props.get(key)
-            if isinstance(aliases, (list, tuple, set)):
-                for item in aliases:
-                    if _is_session_uri_like(item):
-                        _add_episodic_session_ref(kept, item)
+        _add_session_uri_fields(kept, props)
+    # An excluded identity wins if a surviving node happens to share its id.
+    kept -= excluded
 
-    # Second pass: session-scheme refs on surviving nodes identify episodic
-    # sessions unless a kept Session/Source owns that identity.
+    # Pass 3: session-scheme refs on surviving nodes identify episodic sessions
+    # unless a kept Session/Source owns that identity.
     for _label_set, props, episodic in records:
         if episodic:
             continue

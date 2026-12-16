@@ -1233,6 +1233,30 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
                     "extractedFrom": "session:sess-durable-1",
                 },
             },
+            {
+                "dump_id": 7,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-durable-ref-fragment",
+                    "pointKind": "statement",
+                    "status": "live",
+                    "content": "Durable claim referencing a kept session turn",
+                    "extractedFrom": "session:sess-durable-1#turn-2",
+                },
+            },
+            {
+                # A surviving Source that happens to carry the EXCLUDED session
+                # id must lose it (excluded identity wins over the survivor).
+                "dump_id": 8,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-colliding-doc",
+                    "url": "https://example.org/colliding-doc",
+                    "sourceKind": "document",
+                    "status": "live",
+                    "sessionId": session_id,
+                },
+            },
         ],
         "edges": [],
     }
@@ -1246,6 +1270,7 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
         assert citation in text, fmt
         assert "sess-doc-coord" in text, fmt
         assert "session:sess-durable-1" in text, fmt
+        assert "session:sess-durable-1#turn-2" in text, fmt
 
     jld_all = serialize_jsonld(snap, exclude_episodic=False, redact=False)
     assert session_id in jld_all
