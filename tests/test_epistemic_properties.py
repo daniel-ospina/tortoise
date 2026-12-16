@@ -52,14 +52,14 @@ def _run_all(sdk: TortoiseSDK) -> tuple[dict[str, float], bool]:
     sdk._apply_source_inheritance(recompute_interval=0)
     op_ids = [
         r[0]
-        for r in proj.g.query(
+        for r in proj.g.ro_query(
             "MATCH (o:Point) WHERE o.is_operator = true "
             "AND (o.status IS NULL OR o.status = 'live') RETURN o.id"
         ).result_set
     ]
     ev = {
         r[0]: (float(r[1]), float(r[2]))
-        for r in proj.g.query(
+        for r in proj.g.ro_query(
             "MATCH (n) WHERE (n:Point OR n:Object OR n:Subject OR n:Event) "
             "AND n.baseline_set = true AND n.ep_alpha IS NOT NULL "
             "AND n.ep_beta IS NOT NULL "
@@ -72,7 +72,7 @@ def _run_all(sdk: TortoiseSDK) -> tuple[dict[str, float], bool]:
     else:
         converged = True
     confs = {}
-    for row in proj.g.query(
+    for row in proj.g.ro_query(
         "MATCH (n) WHERE (n:Point OR n:Object OR n:Subject OR n:Event) "
         "AND (n.is_operator IS NULL OR n.is_operator = false) "
         "RETURN n.id, n.confidence, n.posterior_alpha, n.posterior_beta, "
@@ -92,7 +92,7 @@ def _run_all(sdk: TortoiseSDK) -> tuple[dict[str, float], bool]:
 
 def _prior_mean(sdk: TortoiseSDK, pid: str) -> float:
     """Read a newly created point's starting confidence before any arguments."""
-    row = sdk._get_proj().g.query(
+    row = sdk._get_proj().g.ro_query(
         "MATCH (n:Point {id:$id}) "
         "RETURN n.confidence, n.ep_alpha, n.ep_beta",
         params={"id": pid},
@@ -143,7 +143,7 @@ def test_p1_neutral_unsourced_default(sdk):
             f"P1 violated: unsourced {label} started at {start:.4f} instead of 0.50"
         )
 
-    ent_row = sdk._get_proj().g.query(
+    ent_row = sdk._get_proj().g.ro_query(
         "MATCH (o:Object {id:$id}) RETURN o.confidence, o.ep_alpha, o.ep_beta",
         params={"id": entity_obj},
     ).result_set[0]
@@ -494,7 +494,7 @@ def test_p11_direction_and_neutral_edges(sdk):
     r2 = _claim(sdk, "related 2")
     _set_prior(sdk, r1, 10.0, 1.0)
     _set_prior(sdk, r2, 1.0, 1.0)
-    sdk._get_proj().create_edge(r1, r2, "related")
+    sdk.link_entities(r1, r2, "related")
 
     # Bidirectional <->
     m1 = _claim(sdk, "mutual 1")
