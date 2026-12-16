@@ -711,6 +711,12 @@ def test_mode_off_uses_falkordb_with_zero_postgres_queries(
     sdk._record_tenant = TENANT
     try:
         pt = sdk._create_point("statement", "Falkor-only claim", tags=["LocalTag"])
+        # The write-side SKOS resolver wires a record connection whenever the DSN
+        # is armed, independent of TORTOISE_RECORD_SERVE (#16498 — pinned by
+        # test_15782's conn_factory test). MODE_OFF gates the record-serve READ
+        # doors, so measure zero Postgres opens/queries from this point on.
+        store.open_count = 0
+        store.query_count = 0
         _wire_hosted_list_points(monkeypatch, sdk=sdk, tenant=TENANT)
 
         tags = sdk._list_tags()
