@@ -2948,8 +2948,7 @@ def _scan_spool(
                 why = ("meta has no usable session_id" if meta is not None
                        else "meta is not valid JSON")
             else:
-                why = ("meta session_id disagrees with its file name "
-                       f"({meta['session_id']!r} != stem)")
+                why = "meta session_id disagrees with its file name"
             discards.append(record_discard(root, {
                 "session_id": f"unreadable:{stem}",
                 "reason": DISCARD_CORRUPT,

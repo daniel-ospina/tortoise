@@ -2477,7 +2477,7 @@ export function listSpoolEntries(
       if (!repair) continue;
       const why =
         meta && typeof meta.session_id === "string" && meta.session_id
-          ? `meta session_id disagrees with its file name (${JSON.stringify(meta.session_id)} != stem): ${path}`
+          ? `meta session_id disagrees with its file name: ${path}`
           : meta
             ? `meta has no usable session_id: ${path}`
             : `meta is not valid JSON: ${path}`;
