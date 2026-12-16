@@ -75979,16 +75979,19 @@ class TortoiseSDK:
                     f"{_svk!r} is a server-managed provenance field and cannot "
                     f"be set via props."
                 )
-        # #16527: the connector SOURCE reference coordinate is server-managed
-        # like the replay coordinates above; this door bypasses
-        # `_sanitize_props` (`_skip_sanitize=True`), so it needs its own reject.
-        # Read the key's underlying string so a `str` subclass cannot slip by.
-        if any(isinstance(k, str) and str.__str__(k) == "sourceObjectId"
-               for k in props):
-            raise ValueError(
-                "'sourceObjectId' is a server-managed connector replay "
-                "coordinate and cannot be set via props."
-            )
+        # #16527: the connector replay coordinates are server-managed like the
+        # provenance fields above; this door bypasses `_sanitize_props`
+        # (`_skip_sanitize=True`), so it needs its own reject. Read the key's
+        # underlying string so a `str` subclass cannot slip by, and reject the
+        # nested `event` map channel the Event fold unwraps too.
+        for _connector_coord in ("targetObjectId", "sourceObjectId"):
+            if any(isinstance(k, str) and str.__str__(k) == _connector_coord
+                   for k in props):
+                raise ValueError(
+                    f"'{_connector_coord}' is a server-managed connector "
+                    "replay coordinate and cannot be set via props."
+                )
+        _refuse_connector_coords_in_event_maps(props)
         # #3644 review (P2b) + PR #8016 code-review ISSUE 1: the version
         # window and the version-TRANSITION keys are server-minted/journalled,
         # never caller-asserted. Before this guard the passthrough silently

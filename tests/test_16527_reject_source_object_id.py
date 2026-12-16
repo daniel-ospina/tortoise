@@ -160,11 +160,17 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             sdk.register_source(
                 "https://example.test/source", "document",
                 sourceObjectId="github-issue-acme/repo1-1")
-        with pytest.raises(ValueError, match="sourceObjectId"):
-            sdk.register_source(
-                "https://example.test/source", "document",
-                **{_SneakyKey("sourceObjectId"):
-                   "github-issue-acme/repo1-1"})
+        for spoof in (_SneakyKey, _EqKey):
+            with pytest.raises(ValueError, match="sourceObjectId"):
+                sdk.register_source(
+                    "https://example.test/source", "document",
+                    **{spoof("sourceObjectId"):
+                       "github-issue-acme/repo1-1"})
+        for coord in ("sourceObjectId", "targetObjectId"):
+            with pytest.raises(ValueError, match=coord):
+                sdk.register_source(
+                    "https://example.test/source", "document",
+                    event={coord: "github-issue-acme/repo1-1"})
         with pytest.raises(BundleValidationError, match="sourceObjectId"):
             sdk._ingest({"points": [{
                 "content": "forged bundle point",
