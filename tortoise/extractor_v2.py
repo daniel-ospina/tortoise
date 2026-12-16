@@ -14069,7 +14069,11 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         _uses_alias = predicate.casefold() == "uses" or _sem_uses
         if _uses_alias:
             predicate = "access"
-            _raw_semantics = "access"
+            # A WRONG-TYPED semantics value is preserved for the warning arm
+            # below (`semantics is <type>, not a string — ignored`) instead of
+            # being silently rewritten to "access" (#15674 review P3).
+            if _raw_semantics is None or isinstance(_raw_semantics, str):
+                _raw_semantics = "access"
         r_src = _resolve_relation_endpoint(src, exact, folded)
         _src_store = None
         if r_src is None:

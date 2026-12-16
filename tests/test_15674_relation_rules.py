@@ -95,6 +95,18 @@ def test_uses_aliases_to_access_read_and_folds_without_double_counting():
     assert kept_solo[0]["qualifier"] == "read"
     assert kept_solo[0]["stated_predicate"] == "uses"
 
+    # A wrong-typed semantics value on an alias row is still REPORTED, not
+    # silently rewritten to access.
+    warnings_bad: list[str] = []
+    kept_bad, dropped_bad = _assemble_relations(
+        {"entities": entities,
+         "relations": [{"src": "Worker", "dst": "Cache",
+                        "predicate": "uses", "semantics": 42}]},
+        entities, warnings_bad)
+    assert dropped_bad == 0, warnings_bad
+    assert kept_bad and kept_bad[0]["predicate"] == "access"
+    assert any("semantics is int, not a string" in w for w in warnings_bad), warnings_bad
+
     # Generic structural doors no longer expose `uses` as a second edge type:
     # the writer's allow-list has only the canonical `access`, and `create_edge`
     # normalises the alias (#15674 review P2).
