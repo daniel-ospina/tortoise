@@ -3303,14 +3303,14 @@ async def _resolve_graph_argument(ref: str | None,
             plan = await asyncio.wrap_future(_plan_fut)
     except monitoring._WorkerBacklogFull:
         # The bounded auth pool refused the submission (saturated backlog):
-        # nothing ran, so the call was not executed. Reuse the REGISTERED
+        # nothing ran, so the call was not executed. Reuse a REGISTERED
         # graph-lookup refusal (listed in `mcp_auth.REFUSAL_PROSE_MESSAGES`)
         # so `mcp_client.refusal_message` keeps this a designed retryable
         # refusal rather than classifying brand-new prose as a server crash;
-        # the budget-breach wording is deliberately NOT used (it would claim
-        # work may still complete on the server).
+        # the message says POOL SATURATION, not a budget breach (the lookup
+        # was never submitted, so no time budget was exceeded).
         raise ToolError(
-            f"{_mcp_auth._REFUSAL_GRAPH_LOOKUP_MARGIN_MESSAGE}"
+            f"{_mcp_auth._REFUSAL_GRAPH_LOOKUP_POOL_SATURATED_MESSAGE}"
             f"Retry after {_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S}s."
         ) from None
     except TimeoutError:

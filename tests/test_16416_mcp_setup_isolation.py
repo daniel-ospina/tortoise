@@ -258,7 +258,7 @@ def test_graph_lookup_backlog_refusal_is_a_retryable_tool_error(monkeypatch):
             asyncio.run(_run())
         message = str(excinfo.value)
         assert message.startswith(
-            mcp_auth._REFUSAL_GRAPH_LOOKUP_MARGIN_MESSAGE), message
+            mcp_auth._REFUSAL_GRAPH_LOOKUP_POOL_SATURATED_MESSAGE), message
         assert "Retry after" in message and "not executed" in message, message
         assert "wait budget was exceeded" not in message, message
         assert mcp_client.refusal_message(message) == message, (

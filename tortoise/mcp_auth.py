@@ -883,6 +883,14 @@ _REFUSAL_GRAPH_LOOKUP_MARGIN_MESSAGE = (
     "left, so the call was not executed. "
 )
 
+#: #16416: the auth control-plane pool REFUSED the graph lookup (saturated
+#: backlog) — the lookup was never submitted, so no time budget was exceeded.
+#: Registered below so it stays a DESIGNED retryable refusal, not a crash.
+_REFUSAL_GRAPH_LOOKUP_POOL_SATURATED_MESSAGE = (
+    "The graph lookup for this request could not be started because the "
+    "server's lookup pool is saturated, so the call was not executed. "
+)
+
 #: The LEAD of the sensitive-op rate-limit refusal (429) — the last designed
 #: refusal a tool caller can receive as prose (the per-op detail is appended by
 #: `hosted_api._sensitive_op_budget`, the producer, which writes this constant).
@@ -1037,6 +1045,7 @@ REFUSAL_PROSE_MESSAGES = (
     _TRANSPORT_WAIT_BOUND_NOT_SENT_MESSAGE,
     _TRANSPORT_WAIT_BOUND_WRITE_MESSAGE,
     _REFUSAL_GRAPH_LOOKUP_MARGIN_MESSAGE,
+    _REFUSAL_GRAPH_LOOKUP_POOL_SATURATED_MESSAGE,
     _REFUSAL_RATE_LIMIT_LEAD,
     *_REFUSAL_GRAPH_TARGET_LEADS,
     *_REFUSAL_AUTHZ_LEADS,

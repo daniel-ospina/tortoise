@@ -23760,8 +23760,15 @@ class FalkorProjection(
         """
         return self._drop_fulltext_index_verdict(label) == "dropped"
 
-    def _retire_fulltext_indexes(self) -> None:
+    def _retire_fulltext_indexes(self):
         """Drop this store's graph fulltext indexes, once (#15597).
+
+        Returns the ``CALL db.indexes()`` rows the entry probe read, so the
+        caller's schema probe can reuse ONE catalogue read for the whole setup
+        (#16416). The three outcomes are: the rows (still describing the
+        catalogue); ``None`` (the probe could not answer — fail closed without
+        re-reading); or ``_CATALOGUE_INVALIDATED`` (a DROP issued — the caller
+        must re-read).
 
         WHY A DROP AND NOT MERELY "STOP CREATING THEM". An existing graph keeps
         the index it already built, and a graph-key restore re-emits the indexes
