@@ -1041,7 +1041,7 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     '(extraction_mode "no-provider"); '
                     "422 for an invalid harness. session_id is the idempotency key (re-filing "
                     "the same id mints zero new nodes). Only call this when the team has "
-                    "session recording enabled (the dashboard 'Memory sources > Agent sessions' "
+                    "session recording enabled (the dashboard 'Data sources > Agent sessions' "
                     "toggle); if the call fails, tell the user it wasn't filed and do NOT "
                     "retry. Consent: this tool runs server-side and cannot read the caller's "
                     "TORTOISE_CAPTURE, so calling it IS the agreement to record the session "

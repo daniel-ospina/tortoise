@@ -31,7 +31,7 @@ dashboard** (`website/apps/dashboard/src/wizardFlow.js`, `wizardPrompts.js`,
    `Re-check connection`, plus a non-blocking advance warning with a copyable
    diagnostic prompt.
 4. **Additional data sources** — optional integrations grid (`MemorySources`
-   component shared with `Settings → Memory sources`) for GitHub issues,
+   component shared with `Settings → Data sources`) for GitHub issues,
    GitHub documents, and upcoming connectors.
 5. **You're all set** — clean success screen. It hands over a **starter prompt
    switcher** (`DECIDE_PROMPT_OPTIONS` in `wizardPrompts.js`: *Product:
