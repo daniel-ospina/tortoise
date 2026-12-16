@@ -9869,6 +9869,32 @@ def _is_real_number(value) -> bool:
     return True
 
 
+def _refuse_connector_coords_in_event_maps(props: dict) -> None:
+    """#16527: reject connector replay coordinates nested in an `event` map.
+
+    The Event fold unwraps `event.get("event", event)`, so a nested `event`
+    map is a live channel for `targetObjectId` / `sourceObjectId` even on doors
+    whose top-level props are otherwise clean. Scan every key whose underlying
+    string is `event` (a `str` subclass must not hide the map from a plain
+    `.get("event")` lookup) and inspect the map's keys the same way.
+    """
+    if not isinstance(props, dict):
+        return
+    for _event_key, _nested in props.items():
+        if not (isinstance(_event_key, str)
+                and str.__str__(_event_key) == "event"):
+            continue
+        if not isinstance(_nested, dict):
+            continue
+        for _coord in ("targetObjectId", "sourceObjectId"):
+            if any(isinstance(_k, str) and str.__str__(_k) == _coord
+                   for _k in _nested):
+                raise ValueError(
+                    f"'{_coord}' is a server-managed connector replay "
+                    "coordinate and cannot be set via props."
+                )
+
+
 def _sanitize_props(props: dict, *, reject_id: bool = False,
                     reject_belief_props: bool = False,
                     reject_claim_class: bool = False,
@@ -10337,15 +10363,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
             )
     # The Event fold unwraps a nested `event` map too (`event.get("event",
     # event)`), so the same replay coordinates must stay refused there.
-    _nested_event = props.get("event")
-    if isinstance(_nested_event, dict):
-        for _connector_coord in ("targetObjectId", "sourceObjectId"):
-            if any(isinstance(k, str) and str.__str__(k) == _connector_coord
-                   for k in _nested_event):
-                raise ValueError(
-                    f"'{_connector_coord}' is a server-managed connector "
-                    "replay coordinate and cannot be set via props."
-                )
+    _refuse_connector_coords_in_event_maps(props)
     # #7951 (review round 5): `credibility` is NOT a generic prop — it is the
     # author's declared WORD, a documented input of `create_point` /
     # `mitigate_operator`, which validate it and run the authored-assertion
@@ -11303,6 +11321,19 @@ def _item_rendered_prop(scope: dict, key: str) -> tuple[bool, object]:
         if key in _event_state_key_names(raw):
             found, value = True, candidate
     return found, value
+
+
+def _item_nested_event_declares(item: dict, key: str, depth: int) -> bool:
+    """True when an item carries a nested `event` map declaring `key`.
+
+    Reads the map and its inner key the way the writer renders them, so a
+    `str`-subclass key cannot hide `sourceObjectId` from Phase 1 (#16527).
+    """
+    declares, event_map = _item_prop_at_depth(item, "event", depth)
+    if not declares or not isinstance(event_map, dict):
+        return False
+    found, _ = _item_rendered_prop(event_map, key)
+    return found
 
 
 def _item_effective_status(item: dict, depth: int = 1) -> object:
@@ -40481,7 +40512,12 @@ class TortoiseSDK:
         # #16527: `sourceObjectId` is a server-managed connector replay
         # coordinate; refuse it at Phase 1 (zero mutation) rather than letting
         # the source/point/entity writer raise after earlier items committed.
-        if _item_prop_at_depth(item, "sourceObjectId", _door_depth)[0]:
+        # Check the nested `event` map the Event fold unwraps as well, using the
+        # same rendered-key reader the writer uses (so a str-subclass key cannot
+        # hide it).
+        if (_item_prop_at_depth(item, "sourceObjectId", _door_depth)[0]
+                or _item_nested_event_declares(
+                    item, "sourceObjectId", _door_depth)):
             violations.append({
                 "section": section, "index": index,
                 "message": f"ingest: {section}[{index}] sourceObjectId is "
@@ -71751,7 +71787,18 @@ class TortoiseSDK:
             # documented alias) relays through this branch, and its own
             # ``_drop_reserved_emit_props`` relay strip is the matching guard
             # for the names that DO collide at a call.
-            _shadowing_event_prop = props.pop("event", None)
+            # Refuse connector replay coordinates hidden in a nested event map
+            # BEFORE stripping the map, so a caller cannot smuggle them past
+            # the SDK boundary through the door that pops `event` before
+            # `_sanitize_props` runs (#16527).
+            _refuse_connector_coords_in_event_maps(props)
+            _shadowing_event_prop = None
+            for _event_key in [
+                    k for k in props
+                    if isinstance(k, str) and str.__str__(k) == "event"]:
+                _value = props.pop(_event_key, None)
+                if _value is not None:
+                    _shadowing_event_prop = _value
             if _shadowing_event_prop is not None:
                 _logger.warning(
                     "ignoring client-supplied 'event' on create_entity("

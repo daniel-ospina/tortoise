@@ -5089,9 +5089,15 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
     # The Event fold unwraps a nested `event` map too, so the connector replay
     # coordinates stay refused there (only those two, not every entity-agnostic
     # managed name, to avoid over-blocking a legitimate nested event `id`).
-    _nested_event = (props or {}).get("event")
-    if isinstance(_nested_event, dict):
-        for k in _nested_event:
+    # Scan every key rendering as `event` — a str-subclass key must not hide the
+    # map from a plain `.get("event")` lookup.
+    for event_key, nested_event in (props or {}).items():
+        if not (isinstance(event_key, str)
+                and str.__str__(event_key) == "event"):
+            continue
+        if not isinstance(nested_event, dict):
+            continue
+        for k in nested_event:
             if not isinstance(k, str):
                 continue
             text = str.__str__(k)

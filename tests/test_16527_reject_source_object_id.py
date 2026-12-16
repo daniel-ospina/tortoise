@@ -79,6 +79,10 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
     for spoof in (_SneakyKey, _EqKey):
         with pytest.raises(ValueError, match="sourceObjectId"):
             _sanitize_props({spoof("sourceObjectId"): "github-issue-acme/repo1-7"})
+    for nested_key in ("event", _SneakyKey("event"), _EqKey("event")):
+        with pytest.raises(ValueError, match="sourceObjectId"):
+            _sanitize_props({nested_key: {
+                "sourceObjectId": "github-issue-acme/repo1-7"}})
 
     # ── MCP boundary: set membership + str-subclass spoofing + write doors ──
     assert _reject_server_managed_props(
@@ -86,8 +90,9 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
     for spoof in (_SneakyKey, _EqKey):
         assert _reject_server_managed_props(
             {spoof("sourceObjectId"): "github-issue-acme/repo1-7"})
-    assert _reject_server_managed_props(
-        {"event": {"sourceObjectId": "github-issue-acme/repo1-7"}})
+    for nested_key in ("event", _SneakyKey("event"), _EqKey("event")):
+        assert _reject_server_managed_props(
+            {nested_key: {"sourceObjectId": "github-issue-acme/repo1-7"}})
 
     from tortoise import mcp_server as mcp
     for result in (
@@ -96,6 +101,10 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
         mcp.tortoise_create_event(
             "probe", "github.issue.closed",
             props={"sourceObjectId": "github-issue-x-1"}),
+        mcp.tortoise_create_event(
+            "probe", "github.issue.closed",
+            props={_SneakyKey("event"): {
+                "sourceObjectId": "github-issue-x-1"}}),
         mcp.tortoise_create_object(
             "probe", "pm:issue", props={"sourceObjectId": "github-issue-x-1"}),
         mcp.tortoise_create_subject(
@@ -123,12 +132,24 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
         event_log_path=str(events / "events.jsonl"),
     )
     try:
-        # SDK create_event (the consolidated entity door) refuses through intake.
+        # SDK create_event (the consolidated entity door) refuses through intake,
+        # including a nested `event` map reached via a spoofed key.
         with pytest.raises(ValueError, match="sourceObjectId"):
             sdk.create_entity(
                 "event", "forge-sdk-event", eventKind="github.issue.closed",
                 subject="issue:repo#1", object="repo#1",
                 sourceObjectId="github-issue-acme/repo1-1")
+        with pytest.raises(ValueError, match="sourceObjectId"):
+            sdk.create_entity(
+                "event", "forge-sdk-event-nested",
+                eventKind="github.issue.closed",
+                event={"sourceObjectId": "github-issue-acme/repo1-1"})
+        with pytest.raises(ValueError, match="sourceObjectId"):
+            sdk.create_entity(
+                "event", "forge-sdk-event-spoofed",
+                eventKind="github.issue.closed",
+                **{_SneakyKey("event"): {
+                    "sourceObjectId": "github-issue-acme/repo1-1"}})
         # The one SDK props door that bypasses _sanitize_props (`_create_source`)
         # and the ingest bundle Phase-1 validator both refuse it too.
         with pytest.raises(ValueError, match="sourceObjectId"):
@@ -139,6 +160,12 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             sdk._ingest({"points": [{
                 "content": "forged bundle point",
                 "sourceObjectId": "github-issue-acme/repo1-1",
+            }]})
+        with pytest.raises(BundleValidationError, match="sourceObjectId"):
+            sdk._ingest({"entities": [{
+                "type": "event", "name": "E", "eventKind": "x",
+                "event": {"id": "e",
+                          "sourceObjectId": "github-issue-acme/repo1-1"},
             }]})
 
         # ── EventAPI boundary: add_event / add_object / emit_belief + nested ──
