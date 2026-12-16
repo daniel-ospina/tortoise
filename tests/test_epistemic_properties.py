@@ -966,7 +966,24 @@ def test_scenario_boundary_cavity_parity_and_coherence_recovery(sdk):
         f"scenario cut-edge echo: committed A={committed_a:.4f}, scenario([A])={sc_a:.4f}"
     )
 
-    # 2) Coherence recovery: lifting req from 0.05 -> 0.91 clears persisted pull
+    # 2) What-if refuting A on bidirectional A<->B: boundary B's cavity stays
+    # frozen at its committed cavity (0.5), never echoing A's old belief back
+    a_hi = _claim(sdk, "whatif strong A")
+    b_neu = _claim(sdk, "whatif neutral B")
+    _set_prior(sdk, a_hi, 20.0, 1.0)
+    sdk._create_operator("IMPL", a_hi, [b_neu], direction="<->")
+    _confs2, conv2 = _run_all(sdk)
+    assert conv2
+    ep_refute = TortoiseEP(sdk._get_proj(), evidence={a_hi: (1.0, 20.0)})
+    sc_refute = ep_refute.scenario([a_hi])
+    # Exact cavity of B is 0.5 -> tilt on A is +4.0 * 0.5 = +2.0 (NOT +3.0 from echo)
+    from tortoise.quadrature import tilted_beta_moments
+    expected_a, _ = tilted_beta_moments(1.0, 20.0, 2.0)
+    assert abs(sc_refute["nodes"][a_hi]["confidence"] - expected_a) < 2e-3, (
+        f"what-if boundary echo: got {sc_refute['nodes'][a_hi]['confidence']:.4f}, expected {expected_a:.4f}"
+    )
+
+    # 3) Coherence recovery: lifting req from 0.05 -> 0.91 clears persisted pull
     ep_rec = TortoiseEP(sdk._get_proj(), evidence={req: (10.0, 1.0)})
     sc_rec = ep_rec.scenario([whole, req])
     rec_whole = sc_rec["nodes"][whole]["confidence"]
@@ -1085,3 +1102,12 @@ def test_tilted_beta_moments_handles_nan_and_extreme_tilts():
     assert m1_hi > 0.998 and m1_hi < 1.0
     a, b = moments_to_beta(m1_hi, m2_hi)
     assert math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0 and a < 1e7
+
+    # High-concentration prior continuity across lam=200 -> 201 (no premature asymptote)
+    m_200, _ = tilted_beta_moments(1.0, 500.0, 200.0)
+    m_201, _ = tilted_beta_moments(1.0, 500.0, 201.0)
+    assert abs(m_201 - m_200) < 1e-4, f"discontinuity at (1,500): {m_200} -> {m_201}"
+
+    # Non-finite alpha/beta guard
+    m1_bad, m2_bad = tilted_beta_moments(float("nan"), 1.0, 2.0)
+    assert math.isfinite(m1_bad) and math.isfinite(m2_bad)

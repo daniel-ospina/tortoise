@@ -47213,7 +47213,11 @@ class TortoiseSDK:
                 from .live import is_terminal_status as _is_terminal_status
                 _can_read_cs = (
                     not _event_record.reads_from_record()
-                    or _source is not None
+                    or (
+                        _source is not None
+                        and _source[0] == "pg"
+                        and _event_record.resolve_tenant_for_proj(proj) is not None
+                    )
                 )
                 _cs_sets = (
                     _choice_sets.fold_journal(_choice_sets.read_journal(proj))

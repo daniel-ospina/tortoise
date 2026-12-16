@@ -100,8 +100,10 @@ def tilted_beta_moments(alpha_0: float, beta_0: float, lam: float, n_quad: int =
     quadrature endpoints, or suffer catastrophic m2 - m1^2 cancellation.
     At lam == 0 (or non-finite lam) returns exact analytical Beta moments.
     """
-    a0 = max(float(alpha_0), 0.01)
-    b0 = max(float(beta_0), 0.01)
+    _a_raw = float(alpha_0)
+    _b_raw = float(beta_0)
+    a0 = max(_a_raw, 0.01) if math.isfinite(_a_raw) else 1.0
+    b0 = max(_b_raw, 0.01) if math.isfinite(_b_raw) else 1.0
     lam_f = float(lam)
     if not math.isfinite(lam_f) or abs(lam_f) < 1e-12:
         total = a0 + b0
@@ -109,7 +111,7 @@ def tilted_beta_moments(alpha_0: float, beta_0: float, lam: float, n_quad: int =
         m2 = m1 * (a0 + 1.0) / (total + 1.0)
         return (m1, m2)
     abs_lam = abs(lam_f)
-    if abs_lam > 200.0:
+    if abs_lam > max(200.0, 10.0 * (a0 + b0)):
         # Asymptotic Gamma tail: for lam >> 1, (1 - c) ~ Gamma(b0, lam);
         # for lam << -1, c ~ Gamma(a0, |lam|). Avoids top-node quadrature pin.
         denom = abs_lam + a0 + b0

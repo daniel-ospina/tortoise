@@ -1148,6 +1148,12 @@ class TortoiseEP:
         # message at all, so key-membership counts a node nothing reached. A
         # WRITE is the event, and this is the only place a forward message is
         # written. `run()` never sets the attribute, so it is untouched.
+        _clamped = getattr(self, "_clamped_boundary", None)
+        if _clamped and claim_id in _clamped:
+            # Boundary nodes in scenario() are clamped to their committed
+            # marginal; keep their incoming messages and _tilt_cache frozen so
+            # cut-edge cavities stay anchored to the committed state.
+            return
         _touched = getattr(self, '_scenario_touched', None)
         _cache = getattr(self, '_msg_cache', None)
         _prev_msg = _cache.get(key, (0.0, 0.0)) if _cache is not None else (0.0, 0.0)
@@ -1235,6 +1241,9 @@ class TortoiseEP:
         # forward path, a null message is NOT a delivery. The SAME predicate,
         # deliberately: a separately-written guard is what let the forward path be
         # guarded while this one was not.
+        _clamped = getattr(self, "_clamped_boundary", None)
+        if _clamped and src_id in _clamped:
+            return
         _touched = getattr(self, '_scenario_touched', None)
         _cache = getattr(self, '_back_cache', None)
         _prev_msg = _cache.get(key, (0.0, 0.0)) if _cache is not None else (0.0, 0.0)
@@ -1408,6 +1417,13 @@ class TortoiseEP:
         # Untouched node with pinned committed belief (e.g. scenario fallback),
         # explicit run_evidence override, or direct graph-mode read:
         if pos_tot == 0.0 and neg_tot == 0.0 and abs(own_lam) < 1e-12:
+            _sc_touched = getattr(self, "_scenario_touched", None)
+            if (_sc_touched is not None and claim_id not in _sc_touched
+                    and nc is not None and claim_id in nc):
+                # #15199: untouched scenario node carries fallback[claim_id]
+                # (constructor_priors > committed posterior > ep) in _node_cache.
+                a, b = nc[claim_id]
+                return a / (a + b) if (a + b) > 0 else 0.5
             ev = (run_evidence if run_evidence is not None
                   else getattr(self, "_active_evidence", None))
             if ev and claim_id in ev:
