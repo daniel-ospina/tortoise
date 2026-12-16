@@ -3566,4 +3566,22 @@ def test_backfill_carries_stable_id_and_spares_a_same_named_manual_item(sdk):
         f"the backfilled close also closed the manual item: {manual!r}")
 
 
+def test_target_object_id_is_server_managed_at_the_sdk_and_mcp_boundaries():
+    """#16224 review 4: the replay coordinate stays caller-unsettable.
+
+    A tenant able to set `targetObjectId` could re-point a connector lifecycle
+    fold onto another Object. The graph/record skip sets keep it off nodes and
+    the props tails; the SDK and MCP boundaries must refuse the caller spelling
+    as well.
+    """
+    from tortoise.mcp_server import _reject_server_managed_props
+    from tortoise.sdk import _sanitize_props
+
+    with pytest.raises(ValueError, match="targetObjectId"):
+        _sanitize_props({"targetObjectId": "github-issue-repo-7"})
+    assert _reject_server_managed_props(
+        {"targetObjectId": "github-issue-repo-7"}), (
+        "MCP accepted a caller-supplied targetObjectId")
+
+
 

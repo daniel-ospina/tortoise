@@ -2011,7 +2011,12 @@ def _project_journal_rows(sql: str, rows, params):
     # ONLY when the statement actually carries the clause and selects the
     # column, so deleting either line reddens the door test instead of passing
     # on a fake that pre-computed the value the SQL never asked for.
-    _target_object_clause = "->> 'targetObjectId'" in sql
+    # Match the NARROWING clause, not the SELECT expression: the select list
+    # itself contains `->> 'targetObjectId' AS target_object_id`, so a bare
+    # substring test was always true and could not redden when the WHERE
+    # clause was deleted. The narrowing binds the value (`'targetObjectId') = …`).
+    _target_object_clause = ("'targetObjectId') = %s" in sql
+                              or "'targetObjectId') = ANY(%s" in sql)
     _selects_target_object_id = "AS target_object_id" in sql
     # #16472/#16224: the batched statement binds the three NAME arms then the
     # two ID arms: (org, graph, names, names, names, ids, target-object-ids).
@@ -2248,6 +2253,38 @@ class _FakeConn:
 
     def cursor(self):
         return _FakeCursor(self._rows, self._seen)
+
+
+class _FilteringFakeCursor(_FakeCursor):
+    """`_FakeCursor` that honours the `node_key` / `name` WHERE filters.
+
+    The base fake returns every row of the table regardless of the predicate;
+    that cannot model a two-carrier population where `read_node` requests ONE
+    key (the ambiguity case #16224 rejects). Only the two filters those doors
+    issue are emulated.
+    """
+
+    def execute(self, sql, params=None):
+        super().execute(sql, params)
+        if "FROM public.object" not in sql:
+            return
+        params = params or ()
+        if "node_key = %s" in sql and len(params) > 2:
+            self._current = [r for r in self._current
+                             if (r.get("node_key") or r.get("id")) == params[2]]
+        elif "node_key = ANY(%s)" in sql and len(params) > 2:
+            wanted = set(params[2] or [])
+            self._current = [r for r in self._current
+                             if (r.get("node_key") or r.get("id")) in wanted]
+        elif "name = ANY(%s)" in sql and len(params) > 2:
+            wanted = set(params[2] or [])
+            self._current = [r for r in self._current
+                             if r.get("name") in wanted]
+
+
+class _FilteringFakeConn(_FakeConn):
+    def cursor(self):
+        return _FilteringFakeCursor(self._rows, self._seen)
 
 
 def test_read_record_view_keys_by_the_contract_key():
@@ -3072,6 +3109,38 @@ def test_a_legacy_name_keyed_close_refuses_an_ambiguous_name_on_replay():
         assert "pipelineStageId" not in node.props, (
             f"{node.key}: a legacy ambiguous name was folded on replay "
             f"({node.props!r}) — the live fold refuses this name")
+    # …and the refusal must not depend on the caller passing BOTH carriers:
+    # every record door (single-row, batched, view) sees the same population.
+    from tortoise import record_serve as rs
+
+    imported_row = {"node_key": "github-issue-example/widgets-2-7",
+                    "id": "github-issue-example/widgets-2-7",
+                    "name": "example/widgets-2#7",
+                    "object_kind": "pm:issue", "props": {}}
+    manual_row = {"node_key": "manual-1", "id": "manual-1",
+                  "name": "example/widgets-2#7",
+                  "object_kind": "pm:issue", "props": {}}
+    conn = _FilteringFakeConn({
+        "object": [imported_row, manual_row],
+        "journal_event": [{
+            "seq": 1,
+            "payload": {"type": "EventRecorded",
+                        "eventKind": "github.issue.closed",
+                        "object": "example/widgets-2#7"},
+        }],
+    })
+    for oid in (imported_row["id"], manual_row["id"]):
+        props = rs.read_node(conn, org_id="o", graph_id="g",
+                             label="Object", key=oid)
+        assert props is not None and "pipelineStageId" not in props, (
+            f"read_node({oid}) folded a legacy ambiguous name: {props!r}")
+    batch = rs.read_nodes_batch(conn, org_id="o", graph_id="g",
+                                label="Object",
+                                keys=[imported_row["id"], manual_row["id"]])
+    assert all("pipelineStageId" not in p for p in batch.values()), batch
+    view = cp.read_record_view(conn, org_id="o", graph_id="g")
+    assert all("pipelineStageId" not in n.props
+               for n in view.nodes if n.label == "Object")
 
 
 def test_a_target_object_id_event_is_read_by_the_single_row_and_batched_narrowing():
