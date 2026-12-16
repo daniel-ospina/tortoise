@@ -58,7 +58,10 @@ const snapshot = JSON.parse(readFileSync(join(here, 'wizardRenderedCopy.snapshot
 // The reviewed population, as a census of (family, kind) — pinned by HAND, never
 // derived from the render. A new paragraph in ANY family changes its count here.
 const PROSE_CENSUS = {
-  'wizard-caption:data': 6,
+  // #16016 (owner decision 2026-12-13): 6 -> 7. The OAuth-FIRST connect step
+  // renders the OPTIONAL local lane's caption (`WIZARD_CAPTIONS.localSetup`),
+  // which is a data-backed caption like the others.
+  'wizard-caption:data': 7,
   // #14907 wave 3: the harness step's status strip replaced the fixed
   // Organization-wide success sentence with one derived from per-harness
   // evidence, so that node's kind moved `inline` → `expression` and the pair of
@@ -66,7 +69,12 @@ const PROSE_CENSUS = {
   // (both sentences, and the null-harness arm) are pinned in the snapshot.
   'wizard-caption:inline': 7,
   'wizard-caption:expression': 1,
-  'wizard-note:expression': 1,
+  // #16016: 1 -> 3. The two new notes are the OAuth facts (`ANTIGRAVITY_OAUTH_NOTE`,
+  // rendered inside the OAuth block) and the optional-lane trade
+  // (`ANTIGRAVITY_LOCAL_NOTE`, rendered inside the lane's toggle body). Both are
+  // imported constants, so their kind is `expression` and the rendered strings are
+  // pinned in the snapshot.
+  'wizard-note:expression': 3,
   // #15609: was 4. The plugin route added a SECOND static note to the keyless
   // connector branch (Claude Desktop / claude.ai): the plugin carries the three
   // SKILLS to a surface that keeps no local skills directory, and the connector
@@ -74,7 +82,7 @@ const PROSE_CENSUS = {
   // a note that ever needs an interpolation moves to `expression` and both
   // counts move with it.
   'wizard-note:inline': 5,
-  'wizard-note:local-const': 3,
+  'wizard-note:local-const': 4, // Includes the optional Antigravity key warning.
   // #4915: was 2. The second `snippet:expression` node was the Memory-sources
   // row's `<pre className="snippet">{HARNESS_CAPTURE_INSTALL[h]}</pre>`, which
   // moved with its row into `harnessStatusCard.jsx` — this census is the prose

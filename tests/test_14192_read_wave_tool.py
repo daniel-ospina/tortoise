@@ -21,6 +21,8 @@ from typing import NamedTuple
 
 import pytest
 
+from tests import _hosted_search_read as _hosted_reads
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _TOOL = _REPO_ROOT / "tools" / "read_wave_latency.py"
 
@@ -195,10 +197,11 @@ def test_a_door_diff_selects_this_pin():
     """The other half of the same guard: the door's own diff must select this pin.
 
     `_door_read_contract()` takes its ENTIRE right-hand side from
-    `tortoise/hosted_api.py::search` — `_HOSTED` above, the `door_calls` walk, and the
-    `assert len(door_calls) == 1` that says `hosted_api.py::search holds 1 read call`.
-    So this file makes a statement about `hosted_api.py`, and a `hosted_api.py`-only
-    diff is the one diff class able to red it.
+    `tortoise/hosted_api.py`'s `/v1/search` route — `_HOSTED` above, the
+    `door_calls` walk (which counts the route's single read, including a nested
+    local helper), and the `assert len(door_calls) == 1` that says the route holds
+    1 read call. So this file makes a statement about `hosted_api.py`, and a
+    `hosted_api.py`-only diff is the one diff class able to red it.
 
     ⛔ MEASURED before this row existed (#14281 review F1) — a `hosted_api.py`-only
     diff ran the pin NOWHERE:
@@ -212,10 +215,9 @@ def test_a_door_diff_selects_this_pin():
     not a `SHARED_MODULES` member either (that carries `tortoise/sdk.py`, the OTHER half
     of the same contract, which is why the `sdk` half was already covered).
 
-    The concrete shape this leaves open: hoisting the door's own `lambda` into a nested
-    `_do_search()` inside `search` changes what `_owner()` answers, reds
-    `assert len(door_calls) == 1`, and — without this row — merges green with the pin
-    unrun, so `main` goes red on the next unrelated PR. That is #14279's recurrence
+    The concrete shape this leaves open: a route that bypasses or adds a read to the
+    contracted route can red the pin, and — without this row — merges green with the
+    pin unrun, so `main` goes red on the next unrelated PR. That is #14279's recurrence
     shape, one layer out.
     """
     from tools import ci_selection
@@ -3844,13 +3846,14 @@ def _door_read_contract(
 
     ⛔ THE TWO SOURCES ARE PARAMETERS (#14326 review P1, measured: replacing each of the
     four assertions below with `True` left **27 passed**). Every clause here is a
-    fail-closed guard on the door — `len(door_calls) == 1` is what stops a hoisted
-    `_do_search()` from widening the allow-list, `allowed == _EXPECTED_DOOR_ARGS` is the
-    backstop for a lever the bool-lever intersection cannot see — and NONE of them could
-    be red by any row while the sources were hard-wired to the two real files: a row can
-    only mutate a file it is allowed to write. `test_every_door_contract_clause_reds`
-    therefore synthesises the mutation it needs from the REAL source text and passes it in,
-    so each clause now has a row that fails when the clause is deleted.
+    fail-closed guard on the door — `len(door_calls) == 1` is what stops a second or
+    disabled read in the route from widening the allow-list, and
+    `allowed == _EXPECTED_DOOR_ARGS` is the backstop for a lever the bool-lever
+    intersection cannot see — and NONE of them could be red by any row while the
+    sources were hard-wired to the two real files: a row can only mutate a file it is
+    allowed to write. `test_every_door_contract_clause_reds` therefore synthesises the
+    mutation it needs from the REAL source text and passes it in, so each clause now has
+    a row that fails when the clause is deleted.
     """
     sdk_tree = ast.parse(sdk_source if sdk_source is not None else _SDK.read_text())
     defs = [n for n in ast.walk(sdk_tree)
@@ -3868,15 +3871,13 @@ def _door_read_contract(
             "include_terminal"} <= bool_levers, sorted(bool_levers)
 
     hosted_tree = ast.parse(hosted_source if hosted_source is not None else _HOSTED.read_text())
-    hosted_parents: dict[int, ast.AST] = {}
-    for node in ast.walk(hosted_tree):
-        for child in ast.iter_child_nodes(node):
-            hosted_parents[id(child)] = node
-    door_calls = [c for c in _read_calls(hosted_tree)
-                  if _owner(c, hosted_parents) == "search"]
-    # ⛔ EXACTLY the `/v1/search` handler's call: a union over every read call in the file
-    # let an unrelated endpoint's `kind="statement"` widen the allow-list, after which the
-    # harness could name `kind` on the measured read and stay green (measured).
+    # ⛔ EXACTLY the `/v1/search` route's single read, including a nested local
+    # helper or lambda: selection is by the registered route's path, not a bare
+    # function name, and a second/disabled or missing read refuses here. A union
+    # over every read call in the file let an unrelated endpoint's
+    # `kind="statement"` widen the allow-list, after which the harness could name
+    # `kind` on the measured read and stay green (measured).
+    door_calls = _hosted_reads.search_route_reads(hosted_tree)
     assert len(door_calls) == 1, (
         f"`hosted_api.py::search` holds {len(door_calls)} read calls — this contract is "
         "derived from exactly one")
@@ -12330,6 +12331,55 @@ def test_the_ALIAS_axis_iterable_residuals_are_NAMED_and_pinned_GREEN() -> None:
                                  "edited", name, lever)
 
 
+def _hosted_source_offset(source: str, lineno: int, col_offset: int) -> int:
+    lines = source.splitlines(keepends=True)
+    prefix = lines[lineno - 1].encode("utf-8")[:col_offset].decode("utf-8")
+    return sum(len(line) for line in lines[:lineno - 1]) + len(prefix)
+
+
+def _mutated_hosted_source(*, add_kwarg: str | None = None,
+                           remove_read: bool = False,
+                           add_dead_read: bool = False) -> str:
+    """Mutate the selected `/v1/search` call structurally, never by punctuation."""
+    hosted = _HOSTED.read_text()
+    tree = ast.parse(hosted)
+    calls = _hosted_reads.search_route_reads(tree)
+    assert len(calls) == 1, (
+        f"expected one selected `/v1/search` read call to mutate, found {len(calls)}")
+    call = calls[0]
+    if add_kwarg is not None:
+        start = _hosted_source_offset(hosted, call.lineno, call.col_offset)
+        end = _hosted_source_offset(hosted, call.end_lineno, call.end_col_offset)
+        call_text = hosted[start:end]
+        assert call_text.endswith(")"), call_text
+        body = call_text[:-1].rstrip()
+        separator = " " if body.endswith(",") else ", "
+        mutated = hosted[:start] + body + separator + add_kwarg + ")" + hosted[end:]
+    elif remove_read:
+        start = _hosted_source_offset(hosted, call.lineno, call.col_offset)
+        end = _hosted_source_offset(hosted, call.end_lineno, call.end_col_offset)
+        mutated = hosted[:start] + "[]" + hosted[end:]
+    elif add_dead_read:
+        route = _hosted_reads.search_route(tree)
+        lines = hosted.splitlines(keepends=True)
+        insert_at = sum(len(line) for line in lines[:route.end_lineno])
+        indent = " " * route.body[0].col_offset
+        dead = (f"{indent}def _unused_extra_search_read():\n"
+                f"{indent}    return sdk._tortoise_fts_query(query='', limit=1)\n")
+        mutated = hosted[:insert_at] + dead + hosted[insert_at:]
+    else:
+        raise AssertionError("a hosted mutation shape is required")
+    after = _hosted_reads.search_route_reads(ast.parse(mutated))
+    if remove_read:
+        assert len(after) == 0, after
+    elif add_dead_read:
+        assert len(after) == 2, after
+    else:
+        assert len(after) == 1, after
+        assert mutated != hosted
+    return mutated
+
+
 def test_every_door_contract_clause_reds() -> None:
     """Each fail-closed clause of `_door_read_contract` must be RED by a row (#14326 P1).
 
@@ -12337,7 +12387,8 @@ def test_every_door_contract_clause_reds() -> None:
     `{"_rerank_candidates", …} <= bool_levers`, `not named_levers`, and the equality
     against `_EXPECTED_DOOR_ARGS` — replaced by `True` in turn left **27 passed**, because
     nothing in the file ever mutated `hosted_api.py` or `sdk.py`. Each row below mutates the
-    REAL source text, so deleting the clause makes the row fail by NOT raising.
+    REAL source text structurally (through the selected call expression, not a punctuation
+    anchor), so deleting the clause makes the row fail by NOT raising.
     """
     hosted = _HOSTED.read_text()
     sdk = _SDK.read_text()
@@ -12354,37 +12405,42 @@ def test_every_door_contract_clause_reds() -> None:
         assert needle in message, (needle, message)
         return message
 
-    # The anchor is the CALL'S tail, so it moves whenever the door's argument list does —
-    # which is why it was re-derived with `_EXPECTED_DOOR_ARGS` for `#14033` rather than
-    # being widened to something looser (a looser anchor would mutate a DIFFERENT call).
-    anchor = "_state_question_out=state_out),"
-    assert hosted.count(anchor) == 1
-
     # 1. the door itself names a BOOL lever -> `not named_levers`
     raised("the door itself already names",
-           hosted_source=hosted.replace(
-               anchor, "_state_question_out=state_out, _rerank_candidates=False),", 1))
+           hosted_source=_mutated_hosted_source(add_kwarg="_rerank_candidates=False"))
 
     # 2. the door names a lever the bool-lever intersection cannot see -> the equality
     raised("re-derive this contract and the harness's",
-           hosted_source=hosted.replace(anchor, "_state_question_out=state_out, "
-                                               'kind="statement"),', 1))
+           hosted_source=_mutated_hosted_source(add_kwarg='kind="statement"'))
 
-    # 3. a second read call inside `search` (a hoisted `_do_search`, an added arm) -> the
+    # 3. a second read call inside the route (even a dead nested definition) -> the
     #    cardinality clause, which is what stops the allow-list being a UNION
     raised("read calls — this contract is derived from exactly one",
-           hosted_source=hosted.replace(
-               anchor,
-               "_state_question_out=state_out),\n"
-               "                lambda: sdk._tortoise_fts_query(q, limit=limit),", 1))
+           hosted_source=_mutated_hosted_source(add_dead_read=True))
 
-    # 4. `_rerank_candidates` stops being a bool-defaulted parameter -> the bool-lever seed,
+    # 4. a missing read in the route -> the same cardinality clause
+    raised("read calls — this contract is derived from exactly one",
+           hosted_source=_mutated_hosted_source(remove_read=True))
+
+    # 5. an unrelated endpoint (even one defining a local `search`) cannot authorize a
+    #    lever or widen the allow-list
+    unrelated = hosted + (
+        "\n@app.get('/v1/unrelated-16028')\n"
+        "async def unrelated_16028():\n"
+        "    def search():\n"
+        "        return sdk._tortoise_fts_query(q, limit=1, kind='statement')\n"
+        "    return search()\n")
+    ast.parse(unrelated)
+    assert _door_read_contract(hosted_source=unrelated) == (
+        set(_EXPECTED_DOOR_ARGS) | {"leg_trace"})
+
+    # 6. `_rerank_candidates` stops being a bool-defaulted parameter -> the bool-lever seed,
     #    which every lever clause above is an intersection against
     assert sdk.count("_rerank_candidates: bool = True") == 1
     raised("", sdk_source=sdk.replace("_rerank_candidates: bool = True",
                                       "_rerank_candidates: bool | None = None", 1))
 
-    # 5. a SECOND `_tortoise_fts_query` definition in `sdk.py` (#14326 review P3, measured:
+    # 7. a SECOND `_tortoise_fts_query` definition in `sdk.py` (#14326 review P3, measured:
     #    replacing the cardinality assert with `assert defs` left 31 passed). Two
     #    definitions mean the door's parameter list may be derived from the wrong one —
     #    the constructor half of the same "exactly one authority" rule.
@@ -12392,6 +12448,112 @@ def test_every_door_contract_clause_reds() -> None:
                   '    return []\n')
     raised("_tortoise_fts_query` definitions",
            sdk_source=sdk + second_def)
+
+
+def test_the_registered_search_route_executes_the_selected_read_once(monkeypatch) -> None:
+    """GET /v1/search through the registered route runs its single read with
+    the caller's query/limit and only the five door parameters, and returns
+    that read's distinguishable rows in order.
+
+    A dead or bypassed read leaves the recording SDK with zero calls and fails
+    here even when the route returns a fixed page; ignoring the query or setting
+    another limit fails on the bound arguments.
+    """
+    import inspect
+
+    from fastapi.testclient import TestClient
+
+    from tortoise import hosted_api as ha
+    from tortoise.sdk import TortoiseSDK
+    from tortoise.truncation import mark_truncation
+
+    monkeypatch.delenv("TORTOISE_READ_STATUS", raising=False)
+    monkeypatch.delenv("TORTOISE_RESIDENCY", raising=False)
+    sent_q = "quokka coverage probe 16028"
+    sent_limit = 2
+    # Non-monotonic by id, kind and content so a route-side sort breaks the order.
+    rows = [
+        {"id": "row-zeta-16028", "content": "middle result",
+         "pointKind": "statement"},
+        {"id": "row-alpha-16028", "content": "zebra result",
+         "pointKind": "claim"},
+    ]
+    calls: list[tuple[tuple, dict]] = []
+
+    class _RecordingSDK:
+        def _tortoise_fts_query(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            status_out = kwargs.get("read_status_out")
+            if status_out is not None:
+                status_out["status"] = "available"
+            mark_truncation(kwargs.get("_truncation_out"),
+                            returned=len(rows), candidates=len(rows))
+            return [dict(row) for row in rows]
+
+        def close(self):
+            pass
+
+    fake_sdk = _RecordingSDK()
+
+    async def _local_data_sdk(org, *, attach_projection=False):
+        assert org.get("org_id") == "team-16028-local", org
+        return fake_sdk
+
+    org = {
+        "org_id": "team-16028-local",
+        "key_id": None,
+        "tier": "free",
+        "graph_id": None,
+        "scopes": [],
+        "legacy_full_access": True,
+        "delegation_depth": None,
+        "created_by_key_id": None,
+        "max_users": 1,
+        "max_graphs": 1,
+        "max_points": 10000,
+        "max_api_keys": 2,
+        "max_sessions": None,
+    }
+
+    missing = object()
+    prior_override = ha.app.dependency_overrides.get(ha.get_current_org, missing)
+    prior_offload = ha._data_sdk_offloaded
+    ha.app.dependency_overrides[ha.get_current_org] = lambda: dict(org)
+    ha._data_sdk_offloaded = _local_data_sdk
+    client = None
+    try:
+        client = TestClient(ha.app, raise_server_exceptions=False)
+        response = client.get("/v1/search", params={"q": sent_q, "limit": sent_limit})
+    finally:
+        try:
+            if client is not None:
+                client.close()
+        finally:
+            ha._data_sdk_offloaded = prior_offload
+            if prior_override is missing:
+                ha.app.dependency_overrides.pop(ha.get_current_org, None)
+            else:
+                ha.app.dependency_overrides[ha.get_current_org] = prior_override
+
+    assert response.status_code == 200, response.text
+    assert len(calls) == 1, (
+        "the registered GET /v1/search route must execute exactly one selected read; "
+        f"observed {len(calls)} call(s)")
+    raw_args, raw_kwargs = calls[0]
+    spec = inspect.signature(TortoiseSDK.__dict__["_tortoise_fts_query"])
+    params = list(spec.parameters.values())[1:]  # drop self
+    bound = inspect.Signature(params).bind(*raw_args, **raw_kwargs)
+    assert set(bound.arguments) == _EXPECTED_DOOR_ARGS, (
+        f"the route supplied {sorted(bound.arguments)} after binding, expected exactly "
+        f"{sorted(_EXPECTED_DOOR_ARGS)}")
+    assert bound.arguments["query"] == sent_q, bound.arguments["query"]
+    assert bound.arguments["limit"] == sent_limit, bound.arguments["limit"]
+
+    body = response.json()
+    assert body["count"] == len(rows), body
+    assert [row["id"] for row in body["results"]] == [row["id"] for row in rows], body
+    assert [row["content"] for row in body["results"]] == [
+        row["content"] for row in rows], body
 
 
 def test_the_artifact_generator_filter_clauses_red() -> None:

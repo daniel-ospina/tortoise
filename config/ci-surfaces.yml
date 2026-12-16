@@ -2318,8 +2318,9 @@ surfaces:
   # `tortoise/metering.py` + `tortoise/supabase_control.py` (both `api`
   # SOURCE_PATTERNS, and a named-surface match REPLACES the `core` fallback), so
   # a metering-only PR reaches the file only through here.
-  # Without this line `test_integrity_covers_all_test_files` fails (every
-  # tests/**/test_*.py must be classified — the scope-v5 drift trap).
+  # Without this line the file is derived into `core` at read time (#2876),
+  # where an `api`-only change would never select it (named-surface match
+  # replaces the `core` fallback).
   - test_4242_metering_period_end_refresh.py
   # #4488: embedding-encode measurement. Dual/triple-registered with `core` and
   # `eval`: the hook lives in tortoise/embeddings.py (an `eval`-owned module) and
@@ -2332,9 +2333,9 @@ surfaces:
   # tortoise/metering.py + tortoise/supabase_control.py and the /v1/team render
   # in tortoise/hosted_api.py — all `api` patterns — so `api` is the surface
   # that must run it when any of those moves; `core` covers the search_engine
-  # leg hooks and the migration-text contract. Without this line
-  # `test_integrity_covers_all_test_files` fails (every tests/**/test_*.py must
-  # be classified — the scope-v5 drift trap).
+  # leg hooks and the migration-text contract. Without this line the file is
+  # derived into `core` at read time (#2876), where an `api`-only change would
+  # never select it.
   - test_retrieval_metering.py
   # #12764: per-org Postgres bytes MEASURED from what we write. THREE of its four
   # subjects ARE `api` patterns — `tortoise/postgres_bytes.py` (the meter + audit
@@ -3034,9 +3035,8 @@ surfaces:
   # `api` because the step (`_reconcile_metering_periods`) and both call sites
   # live in `tortoise/hosted_api.py`, which SELECTS `api` — a named-surface match
   # REPLACES the `core` fallback (#2938), so a core-only registration would never
-  # run on an api-only PR. Without this line
-  # `test_integrity_covers_all_test_files` fails (every tests/**/test_*.py must
-  # be classified — the scope-v5 drift trap).
+  # run on an api-only PR. Without this line the file is derived into `core`
+  # at read time (#2876), where an `api`-only change would never select it.
   - test_4241_metering_period_reconciliation.py
   # #1890: the terminal-state invite-ghost sweep's live caller. Registered with
   # `api` because the step (`_sweep_invite_ghosts`) and both call sites
@@ -3935,6 +3935,13 @@ surfaces:
   # ⛔ An unregistered file is not merely an `--integrity` red — NO job selects it,
   # so the guard silently stops existing on the very change it pins.
   - test_14232_ingest_ack_split.py
+  # #14280: bounded capture completion/shutdown. DUAL-REGISTERED with `core` for the
+  # same reason as #14232: the completion boundary, shutdown drain, slot holds and
+  # REST ID resolution live in tortoise/hosted_api.py (an EXACT `api` SOURCE_PATTERNS
+  # match that REPLACES the `core` fallback), while the phase vocabulary/lookup lives
+  # in tortoise/session_projection.py (falls through to `core`).
+  - test_capture_shutdown.py
+  - test_capture_shutdown_process.py
   # #14219 F4 (PR #14415) — the batch-ingest WIRE suite. DUAL-REGISTERED with
   # `core` (below) for exactly the #2969/#14232 reason: it drives the `/v1/batches`
   # handlers in tortoise/hosted_api.py, which is an EXACT `api` SOURCE_PATTERNS
@@ -3952,6 +3959,16 @@ surfaces:
   # `hosted_api._batch_item_runner`, and `tortoise/hosted_api.py` is an exact
   # `api` SOURCE_PATTERNS match that replaces the `core` fallback.
   - test_14718_doc_parser_and_bulk_ingest.py
+  # #15444: DUAL-REGISTERED with `core` because this suite drives the hosted
+  # `GET /v1/points` handler in tortoise/hosted_api.py, which is an EXACT `api`
+  # SOURCE_PATTERNS match — and a named-surface match REPLACES the `core`
+  # fallback, so a hosted_api.py-only diff would select neither file otherwise.
+  - test_15444_list_points_wire_shape.py
+  # #16154: DUAL-REGISTERED with `core` because this suite drives the hosted
+  # REST/MCP issue-insight route through `tortoise/hosted_api.py` (and
+  # `mcp_server.py`), an exact `api` SOURCE_PATTERNS match that replaces the
+  # `core` fallback; an api-only diff would otherwise skip it.
+  - test_16154_empty_issue_lookup.py
   # #15853 (#15761 Slice 3): DUAL-REGISTERED with `core` because it exercises
   # `tortoise/mcp_auth.py::RequestBodySizeMiddleware.MAX_BODY`, which maps to
   # `api` (not `core`).
@@ -4288,7 +4305,11 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_16154_empty_issue_lookup.py
+  - test_15444_list_points_wire_shape.py
   - test_16155_issue_insight_repo_objects.py
+  - test_business_mapping_extractor.py
+  - test_fix_python_runpath.py
   # #16025: the hosted provider credit-balance monitor. `core` because EVERY
   # subject it pins is `core`-selecting — `tortoise/provider_balance.py` (the tier
   # ratchet, the balance parser, the stdlib R2/SigV4 driver), plus the two
@@ -8117,19 +8138,19 @@ surfaces:
   # readers stop answering it themselves. ⛔ REGISTERED LATE, and this row is the main-red
   # repair: the file landed on main with NO manifest row, so `ci_selection.py --integrity`
   # went red ('manifest drift') and `python-ci`'s manifest-integrity leg went with it —
-  # an unlisted file is a #1262 red AND runs in no leg (#1349/#2938). ⛔ FIVE legs, not one:
+  # an unlisted file WAS a #1262 red AND ran in no leg (#1349/#2938; under #2876
+  # existence is derived into `core` instead of redding). ⛔ FIVE legs, not one:
   # `manifest-integrity`; the FAST shard `test (c)` (run 44025094904, job 133859918441), where
   # `tests/test_ci_manifest.py::test_integrity_notices_unknown_and_still_fails_red` drives
   # `--integrity` over a copy of the committed manifest and reds `assert 1 == 0` (that job's
   # ONLY failure: 1 failed, 5160 passed); and the slow leg below, because
   # `tests/test_ci_selection.py` makes the same assertion and is a gating-slow file
   # (`slow_files`, not `carve_out`, not on-demand) — job `test-slow (c)` 133859918151, the
-  # shard that carries it, reds SIX of its tests from this one cause:
-  # `test_integrity_covers_all_test_files`,
+  # shard that carries it, reds several of its tests from this one cause:
   # `test_gh_read_cache_guard_is_REGISTERED_so_the_required_gate_can_see_it` and
   # `test_the_blank_session_id_guard_keeps_its_core_arm_too` assert the integrity result
-  # carrying this filename; `test_the_lane_is_a_classification_for_integrity_too` asserts the
-  # lane's file must not read as drift; and
+  # carrying this filename; `test_the_lane_stays_out_of_surfaces_until_its_lane_entry_is_removed`
+  # asserts the lane's file must never be derived into a surface; and
   # `test_integrity_still_notices_an_absent_stamp_and_exits_zero` plus
   # `test_null_or_non_mapping_durations_reports_instead_of_tracebacking` are exit-code arms
   # (`_integrity_with_stamp(...) == 0`, `main() == 0`) that this row's absence reds at exit 1
@@ -10064,8 +10085,8 @@ surfaces:
   - test_query_suggestions.py
   # #4299: the launchd schedule installer's guard (install-reaper-schedule.sh).
   # Registered here because it guards the same subsystem as test_reaper.py;
-  # without this line `test_integrity_covers_all_test_files` fails — every
-  # tests/**/test_*.py must be classified (the scope-v5 drift trap).
+  # without this line the file is derived into `core` at read time (#2876)
+  # instead of this lane.
   - test_install_reaper_schedule.py
   # #14559: the SCHEDULE for `tools/reap_empty_test_graphs.py` — a job that
   # DELETES graphs on the production instance. Registered `core` beside its
@@ -11157,6 +11178,11 @@ surfaces:
   # tortoise/session_projection.py, which matches no SOURCE_PATTERNS entry and so
   # selects `core` via the `tortoise/` fallback.
   - test_14232_ingest_ack_split.py
+  # #14280: the `core` half of the dual registration documented at the `api` entry —
+  # `tortoise/session_projection.py` and the shared capture seams fall through to
+  # `core` (`tortoise/ids.py` is an `sdk` pattern; its own suites cover ID rules).
+  - test_capture_shutdown.py
+  - test_capture_shutdown_process.py
   # #14219 F4 (PR #14415) — the `core` half of the dual registration documented at
   # the `api` entry above. `tortoise/batch_ingest.py` is a new product module that
   # matches NO `SOURCE_PATTERNS` entry, so a layer-only diff selects `core` via the
@@ -13164,9 +13190,8 @@ surfaces:
   # record (closed `_covers`, its shared-instant consequence, and the OPEN
   # closed-vs-half-open decision). Registered under `sdk` because `tortoise/sdk.py`
   # — a SHARED_MODULE that already forces the full matrix — carries the code half,
-  # and the doc half is `docs/ONTOLOGY.md`; without a registration
-  # test_integrity_covers_all_test_files reds (docker-lane; URI-less it needs
-  # TORTOISE_TEST_CARVE_OUT=1).
+  # and the doc half is `docs/ONTOLOGY.md`; without a registration the file
+  # falls into the derived `core` row rather than `sdk` (#2876).
   - test_7818_boundary_ambiguity_contract.py
   - test_log.py
   - test_5917_torn_tail_seal.py   # #5917: a torn tail is sealed by the next append + read byte-safely (the record after a tear used to be lost)
@@ -15048,6 +15073,10 @@ uri_requiring:
 # declaration reintroduces the #6884 collect-nothing leg: the file collects 0 items on
 # the URI-less pool and the leg passes green having run nothing.
 - test_cache_eviction_evictor.py
+# #14280: the real two-process SIGTERM suite spawns two uvicorn servers against
+# a shared configured database (TORTOISE_DB_URI) and is not a URI-less embedded
+# lane suite; its module-level skip lets the tier-2 PR selector subtract it.
+- test_capture_shutdown_process.py
 # #13123: same declaration, same reason — the file module-skips with
 # `allow_module_level=True` unless `TORTOISE_DB_URI` is set and docker is reachable
 # (it seeds real `:Point` nodes and evicts them through the engine). Registering it
@@ -15554,6 +15583,8 @@ durations:
   # floor — not because it currently clears a red. Refresh from the first
   # post-merge run that includes the file; do NOT drop it without re-deriving the
   # floor at that head.
+  test_capture_shutdown.py: 2.0  # new in #14280; flat DEFAULT_FAST_WEIGHT because a file this PR adds cannot have a push-to-main junit reading yet. The row must EXIST: the `api` + `core` registrations put the file in `fast_pool()`, and `--integrity` is a 0.90 RATIO check that stays green over an absent row. Named in tests/test_ci_selection.py::ROWED_BY_THIS_FOLD so the ENTRY-RULE pin sees it; tools/ci_timing.py --refresh-durations replaces it from the first push-to-main sweep.
+  test_capture_shutdown_process.py: 2.0  # new in #14280; flat DEFAULT_FAST_WEIGHT because a file this PR adds cannot have a push-to-main junit reading yet. The row must EXIST: the `api` + `core` registrations put the file in `fast_pool()`, and `--integrity` is a 0.90 RATIO check that stays green over an absent row. Named in tests/test_ci_selection.py::ROWED_BY_THIS_FOLD so the ENTRY-RULE pin sees it; tools/ci_timing.py --refresh-durations replaces it from the first push-to-main sweep.
   test_14232_ingest_ack_split.py: 62.2  # new in #14232; The row must EXIST, not merely default ("a default is not a reading"): the `api` + `core` registrations above put the file in `fast_pool()`, and `--integrity` is a 0.90 RATIO check that stays green over an absent row, so only this row records the weight. The file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`, because that ENTRY-RULE pin iterates an EXPLICIT tuple and cannot see a file nobody listed. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No local timing and no case count are quoted beside it on purpose — a seconds figure next to a shard-layout input re-stales against the run it came from, and the count moves with every review round (`tools/ci_selection.py --integrity` is the authority); Hermetic: the in-process handler over the embedded graph and a mock extractor — no DB, no docker, no network, no model call — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0 — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 61.6
   test_14219_batch_ingest.py: 0.5  # new in #14415; The row must EXIST, not merely default: the `api` + `core` registrations put the file in `fast_pool()`, and `--integrity` is a 0.90 RATIO check that stays green over an absent row, so only this row records the weight. The file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. Hermetic and cheap by construction: no DB, no docker, no network — the layer is exercised through `InMemoryBatchStore` and a stubbed runner, with the graph store reached only through a fake `query` callable — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.9
   test_14219_batches_api.py: 20.5  # new in #14415. The wire half of the same registration (see the row above for why the row must exist). FastAPI `TestClient` over the real handlers with the tenant store replaced by the in-memory one and the batch worker's `submit` stubbed, so acceptance is measured without touching a graph: no DB, no docker, no network, no model call. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 10.0
@@ -17563,6 +17594,7 @@ durations:
   test_document_source_ingested_at_5140.py: 8.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 3.5
   test_e2e_live_reconcile_scope_parity.py: 0.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.1
   test_epic903_scale.py: 2.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
+  test_fix_python_runpath.py: 2.0  # new in #16382 (this PR), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it — a file a PR ADDS cannot carry a CI reading yet (#3400/#4348). The row must EXIST, not merely default: the `core` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green over an absent row, so only this row records the weight; it is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. Hermetic — synthetic ELF64 bytes driven through the shipped `main()` plus two repo-file reads, no DB, no graph, no network, no model call. `tools/ci_timing.py --refresh-durations` replaces it from the first sweep that includes the file.
   test_fleet_state.py: 4.5  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.6
   test_fusion_formula_ab.py: 0.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.1
   test_graph_census_8882.py: 0.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.6

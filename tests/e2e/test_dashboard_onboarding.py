@@ -143,6 +143,7 @@ def _seed_cookie(page: Page, user_id: str) -> None:
 
 def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
           role: str | None = None, key_rows: list | None = None,
+          max_api_keys: int | None = None,
           minted_key: str = MINTED_KEY, mint_status: int = 200,
           mint_error_detail: str = "API key cap reached",
           onboarding_projection: dict | None = None,
@@ -192,7 +193,7 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
     seed_objects = seed_objects or [{"id": "obj-1", "name": "Onboarding Test", "objectKind": "project", "status": "in_progress"}]
     rows = key_rows if key_rows is not None else []
 
-    org_row = {"org_id": "team_o", "name": "Onboarding Test"}
+    org_row = {"org_id": (onboarding_projection or {}).get("org_id", "team_o"), "name": "Onboarding Test"}
     if role is not None:
         org_row["role"] = role
 
@@ -237,6 +238,7 @@ def _wire(page: Page, *, seed_objects: list = None,  # noqa: RUF013
             if path.endswith("/v1/team") or path.endswith("/v1/team/"):
                 route.fulfill(status=200, content_type="application/json",
                               body=json.dumps({**org_row, "tier": "free", "graph_ready": True,
+                                               **({"max_api_keys": max_api_keys} if max_api_keys is not None else {}),
                                                "point_count": 0,
                                                "subscription_status": "active",
                                                "checkout_price_ids": {"solo": "price_solo", "pro": "price_pro", "team": "price_team"},
@@ -1387,6 +1389,8 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     cards_text = " ".join(page.locator(".wizard-prompt-card").all_inner_texts())
     assert "tt_" not in cards_text, \
         f"a key-less prompt must not embed a key: {cards_text!r}"
+    assert not re.search(r"^Key:\s*$", cards_text, re.MULTILINE), "a missing key must not leave a blank credential"
+    assert "password manager" in cards_text
 
     # The promised path exists: the sentence AND its affordance.
     # #14907: the prompt renders WITHOUT a key now, so the sentence states what a
@@ -1407,6 +1411,8 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     assert "active" in (separate_pill.get_attribute("class") or ""), \
         "the 'separate' pill must become the selected mode (pure toggle, no modal)"
     assert "active" not in (included_pill.get_attribute("class") or "")
+    expect(page.locator(".wizard-prompt-card").first).to_contain_text("password manager")
+    expect(page.locator(".wizard-prompt-card").first).not_to_contain_text(MINTED_KEY)
     # back to the default mode so the prompt embeds the key (the mode labelled
     # "Fastest, puts the key in the prompt"); both pill states are pure toggles.
     included_pill.click()
@@ -1518,7 +1524,7 @@ def test_owner_connect_step_paste_toggle_reaches_prompt_card(page: Page) -> None
 
 @pytest.mark.parametrize("refusal,row,alert", [
     ("unknown", None, "does not match any key"),
-    ("expiring", _row(PASTED_KEY_2, expires_at="2027-01-01T00:00:00Z"), "It expires"),
+    ("expiring", _row(PASTED_KEY_2, expires_at="2099-01-01T00:00:00Z"), "It expires"),
     ("revoked", _row(PASTED_KEY_2, revoked_at="2026-01-01T00:00:00Z"), "revoked or disabled"),
     ("disabled", _row(PASTED_KEY_2, enabled=False), "revoked or disabled"),
     ("bootstrap-row", _row(PASTED_KEY_2, created_via="bootstrap"), "login session"),
@@ -1530,7 +1536,10 @@ def test_owner_connect_paste_refusals_never_advance(page: Page, refusal, row, al
     mint, no prompt card. Pre-fix (and for a regression that treats the paste
     as truth) the wizard would silently advance with an unusable key."""
     _seed_cookie(page, f"u-refuse-{refusal}")
-    cap = _wire(page, role="owner", key_rows=[row] if row else [])
+    # A different key takes the last slot. A failed paste must explain how
+    # to free a slot even if the rejected key itself didn't count toward it.
+    rows = [_row("tt_unrelated_slot")] + ([row] if row else [])
+    cap = _wire(page, role="owner", key_rows=rows, max_api_keys=1)
     _walk_to_connect(page)
     page.get_by_role("button", name="Paste a saved key").click()
     page.get_by_label("Paste an API key").fill(PASTED_KEY_2)
@@ -1543,6 +1552,7 @@ def test_owner_connect_paste_refusals_never_advance(page: Page, refusal, row, al
     expect(alert_el).to_be_visible(timeout=5_000)
     assert alert in alert_el.inner_text(), \
         f"the {refusal} refusal must explain itself: {alert_el.inner_text()!r}"
+    expect(alert_el).to_contain_text("revoke a key")
     # #14907 un-gated the instructions, so "no prompt card" is no longer the
     # signal — what a refusal must guarantee is that the REFUSED key is never
     # embedded in one (that would hand the user a prompt that cannot work).
@@ -1705,6 +1715,271 @@ def test_connect_prompt_card_has_no_nested_interactive_and_dragselect_is_safe(pa
     assert len(copied) > 200, "#2755: the copied prompt looks truncated"
 
 
+@pytest.mark.parametrize("signout_first", [False, True], ids=["newer-unavailable", "earlier-signout"])
+def test_account_switch_keeps_the_address_but_not_local_setup(page: Page, signout_first: bool) -> None:
+    """Changing accounts clears the old setup. Unavailable alone keeps the draft."""
+    _seed_cookie(page, "setup-a")
+    projection = dict(GRID_PROJECTION, org_id="abcdef0123456789abcdef0123")
+    calls = _wire(page, role="owner", onboarding_projection=projection)
+    page.route(re.compile(r".*/auth/?(?:[?].*)?$"),
+               lambda route: route.fulfill(content_type="text/html", body="<h1>Signed out</h1>"))
+    # A cold load must focus the original section after the session check.
+    # Later account changes must instead keep the current page.
+    page.goto(DASHBOARD_URL + "#settings-memory-heading", wait_until="domcontentloaded")
+    expect(page.locator("#settings-memory-heading")).to_be_focused(timeout=10_000)
+    expect(page).to_have_url(re.compile(r"#settings-memory-heading$"))
+    keys = page.get_by_role("heading", name="API Keys", exact=True)
+    setup = page.get_by_role("button", name="Setup", exact=True)
+    page.locator('button[data-tab="keys"]').click()
+    expect(keys).to_be_visible()
+    expect(page).to_have_url(re.compile(r"#/keys$"))
+
+    def open_instructions(*, delayed=None):
+        setup.click()
+        title = page.locator(".welcome-title")
+        expect(title).to_have_text(re.compile("Your Organization|Choose how you'll use Tortoise"))
+        if delayed is not None:
+            # Force the summary path by withholding the new account's state
+            # until Setup opens. The other path can go straight to the choice.
+            expect(title).to_have_text(re.compile("Your Organization"))
+            delayed()
+            expect(page.locator("body")).to_contain_text("You're set up in")
+        if title.inner_text().startswith("Your Organization"):
+            page.get_by_role("button", name="Continue →").click()
+        page.get_by_role("button", name="For my internal setup").click()
+        page.get_by_role("button", name="Antigravity", exact=True).click()
+
+    open_instructions()
+    local = page.get_by_role("switch", name=re.compile("local setup", re.I))
+    create = page.get_by_role("button", name="Create an API key", exact=True)
+    local.check()
+    expect(create).to_be_visible()
+
+    # Keep both checks outstanding so we control which response arrives first.
+    held = []
+
+    def hold_session(route):
+        held.append(route)
+
+    def focus():
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        _wait_until(lambda: bool(held), page=page, message="No session refresh on focus")
+        return held.pop()
+
+    def profile(user):
+        return {"user": {"id": user, "email": f"{user}@example.test"}}
+
+    def respond(route, status, user=None):
+        with page.expect_response(lambda r: r.request == route.request) as response:
+            route.fulfill(status=status, json=profile(user) if user else {})
+        response.value.finished()
+
+    delayed = []
+
+    def hold_onboarding(route):
+        req = route.request
+        if req.method == "GET" and _is_bff_api(req.url) and _bff_path(req.url).endswith("/v1/onboarding/state"):
+            delayed.append(route)
+        else:
+            route.fallback()
+
+    def finish_onboarding():
+        page.unroute("**/*", hold_onboarding)
+        for route in delayed:
+            route.fulfill(json={"onboarding": projection})
+
+    page.route("**/api/session", hold_session)
+    if signout_first:
+        page.route("**/*", hold_onboarding)
+        older = focus()
+        changed = focus()
+        respond(older, 401)
+        # Neither the old user's key controls nor the sign-in page belong
+        # here while the current identity is unresolved.
+        expect(page.get_by_text("Checking your session…", exact=True)).to_be_visible()
+        expect(local).to_have_count(0)
+        expect(create).to_have_count(0)
+        expect(page).to_have_url(re.compile(r"#/keys$"))
+    else:
+        older = focus()
+        respond(focus(), 200, "setup-a")
+        respond(older, 401)
+        expect(local).to_be_checked()
+        changed = focus()
+        respond(focus(), 503)
+        # Let the browser handle the delivered error and paint. Exercise the
+        # draft with the other request still blocked, before changing users.
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        expect(local).to_be_checked()
+        expect(create).to_be_visible()
+        local.uncheck()
+        expect(create).to_have_count(0)
+        local.check()
+        expect(create).to_be_visible()
+    page.unroute("**/api/session", hold_session)
+    # The same Organization serves both accounts. Any fresh confirmation
+    # must resolve as the current user, even if it was already in flight.
+    page.route("**/api/session", lambda route: route.fulfill(json=profile("setup-b")))
+    respond(changed, 200, "setup-b")
+    for pending in held:
+        respond(pending, 200, "setup-b")
+    expect(keys).to_be_visible(timeout=10_000)
+    expect(page).to_have_url(re.compile(r"#/keys$"))
+    menu = page.get_by_role("button", name=re.compile("^Account menu"))
+    menu.click()
+    expect(page.get_by_role("group", name="Account identity")).to_contain_text("setup-b@example.test")
+    menu.click()
+    if signout_first:
+        _wait_until(lambda: bool(delayed), page=page, message="No onboarding read for the new account")
+    open_instructions(delayed=finish_onboarding if signout_first else None)
+    expect(local).not_to_be_checked()
+    expect(create).to_have_count(0)
+    local.check()
+    expect(create).to_be_visible()
+    expect(page).to_have_url(re.compile(r"#/keys$"))
+    assert not calls["mint"]
+
+    # With no newer check in flight, a current 401 must still sign out.
+    page.route("**/api/session", lambda route: route.fulfill(status=401, json={}))
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(page.get_by_role("heading", name="Signed out")).to_be_visible()
+    auth = re.escape(DASHBOARD_URL.rstrip("/") + "/auth")
+    expect(page).to_have_url(re.compile(rf"^{auth}/?(?:[?][^#]*)?$"))
+
+
+@pytest.mark.parametrize("existing_key", [False, True])
+def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: Page, existing_key: bool) -> None:
+    """#16016. A key limit and a late local check cannot block hosted sign-in."""
+    _seed_cookie(page, "u-oauth")
+    projection = dict(GRID_PROJECTION, org_id="abcdef0123456789abcdef0123")
+    cap = _wire(page, role="owner", mint_status=402, onboarding_projection=projection,
+                key_rows=[DURABLE_ROW] if existing_key else [], max_api_keys=1)
+    _walk_to_connect(page)
+    _untick_all_harnesses(page)
+    page.get_by_role("button", name="Antigravity", exact=True).click()
+    local = page.get_by_role("switch", name=re.compile("local setup", re.I))
+    recording = page.get_by_role("switch", name="Extract agent sessions into memory")
+    recheck = page.get_by_role("button", name="Re-check connection")
+    create = page.get_by_role("button", name=re.compile("Create (an API key|a new key instead)"))
+    paste = page.get_by_label("Paste an API key")
+    expect(page.locator(".wizard-block-title").first).to_contain_text("Connect Tortoise over OAuth")
+    expect(local).not_to_be_checked()
+    expect(create).to_have_count(0)
+    expect(paste).to_have_count(0)
+    expect(page.get_by_role("button", name="Paste a saved key")).to_have_count(0)
+    expect(recording).to_have_count(0)
+    expect(recheck).to_have_count(0)
+    lede = page.locator(".welcome-lede")
+    expect(lede).to_contain_text("OAuth")
+    expect(lede).to_contain_text("no API key")
+    expect(lede).not_to_contain_text(re.compile("connector", re.I))
+    hosted = page.get_by_role("region", name="the connect prompt for Antigravity")
+    expect(hosted).to_contain_text("OAuth")
+    expect(hosted).to_contain_text("~/.gemini/config/mcp_config.json")
+    expect(hosted).to_contain_text("https://api.premiselabs.co/mcp")
+    expect(hosted).not_to_contain_text(re.compile(r"--api-key|uv tool install|tortoise install|install-tortoise-skills|^Key:", re.M))
+    verify = page.get_by_role("region", name="the verify prompt for Antigravity")
+    expect(verify).to_contain_text("org_" + projection["org_id"])
+    text = verify.inner_text()
+    assert text.index('section="graphs"') < text.index("stop without writing") < text.index("tortoise_create_entity")
+    local.check()
+    expect(recording).to_be_visible()
+    expect(recheck).to_be_visible()
+    page.get_by_role("button", name="← Back").click()
+    page.get_by_role("button", name="For my internal setup").click()
+    expect(local).to_be_checked()
+    expect(create).to_be_visible()
+
+    # The Keys tab has its own 402 state. Reopen setup with that state intact.
+    page.get_by_role("button", name="Open my dashboard").click()
+    page.locator('[data-tab="keys"]').click()
+    page.get_by_role("button", name="+ New key").click()
+    page.get_by_label("New key name").fill("test key")
+    page.get_by_role("button", name="Create key", exact=True).click()
+    expect(page.get_by_role("dialog")).to_contain_text(re.compile("reached.*limit", re.I))
+    page.get_by_role("button", name="Cancel").click()
+    page.get_by_role("button", name="Setup", exact=True).click()
+    page.get_by_role("button", name="For my internal setup").click()
+    expect(local).not_to_be_checked()
+    expect(recording).to_have_count(0)
+    expect(recheck).to_have_count(0)
+    expect(hosted).to_contain_text("https://api.premiselabs.co/mcp")
+    expect(paste).to_have_count(0)
+    local.press("Space")
+    expect(create).to_have_count(0)
+    expect(paste).to_be_visible()
+
+    # A mixed selection still has one usable key control. A keyed-only
+    # selection keeps both a recovery action and a way back to OAuth.
+    page.get_by_role("button", name="Claude", exact=True).click()
+    page.get_by_role("button", name="Claude Code").click()
+    expect(local).to_be_checked()
+    expect(paste).to_have_count(1)
+    expect(paste).to_be_editable()
+    page.get_by_role("button", name="Codex", exact=True).click()
+    desktop = page.get_by_role("button", name="Codex Desktop")
+    desktop.click()
+    expect(desktop).to_have_attribute("aria-pressed", "true")
+    cursor = page.get_by_role("button", name="Cursor", exact=True)
+    cursor.click()
+    expect(cursor).to_have_attribute("aria-pressed", "true")
+    # The Codex picker collapses when Cursor opens. Both sets of instructions remain.
+    expect(page.get_by_text("Codex Desktop", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name=re.compile("Set up Cursor"))).to_be_visible()
+    expect(lede).to_be_visible()
+    expect(lede).not_to_contain_text(re.compile("no API key", re.I))
+    expect(create).to_have_count(0)
+    expect(paste).to_have_count(1)
+    expect(paste).to_be_visible()
+    expect(paste).to_be_editable()
+    expect(recording).to_have_count(1)
+    local.uncheck()
+    expect(paste).to_be_visible()
+    expect(recording).to_have_count(1)
+    page.get_by_role("button", name="Antigravity", exact=True).click()
+    expect(paste).to_be_visible()
+    expect(page.get_by_role("button", name="Skip for now")).to_be_visible()
+    page.get_by_role("button", name="Choose another agent").click()
+    page.get_by_role("button", name="Antigravity", exact=True).click()
+    expect(paste).to_have_count(0)
+    expect(local).not_to_be_checked()
+
+    # Change setup while the hosted check is pending. Only the held response
+    # has a probe, so its visible receipt proves the old refresh was applied.
+    held = []
+
+    def defer_check(route):
+        req = route.request
+        if req.method == "GET" and _is_bff_api(req.url) and _bff_path(req.url).endswith("/v1/onboarding/state"):
+            held.append(route)
+        else:
+            route.fallback()
+
+    advance = page.get_by_role("button", name=re.compile("I've connected it"))
+    page.route("**/*", defer_check)
+    try:
+        advance.click()
+        _wait_until(lambda: bool(held), page=page, message="No connection check arrived")
+        local.press("Enter")
+        expect(local).to_be_checked()
+        expect(recording).to_be_visible()
+    finally:
+        page.unroute("**/*", defer_check)
+        for route in held:
+            route.fulfill(status=200, json={"onboarding": {**projection, "install_probe_antigravity": True}})
+
+    expect(page.get_by_role("status").filter(has_text="Antigravity just called Tortoise")).to_be_visible(timeout=5_000)
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(advance).to_be_enabled()
+    local.uncheck()
+    expect(recording).to_have_count(0)
+    expect(recheck).to_have_count(0)
+    expect(paste).to_have_count(0)
+    advance.click(timeout=5_000)
+    expect(page.get_by_role("heading", name="Data sources", exact=True)).to_be_visible()
+    assert len(cap["mint"]) == 1, "only the explicit Keys tab action should try to mint"
+
+
 def test_owner_connect_mint_failure_is_visible(page: Page) -> None:
     """#2710 (code-review P1): a NON-402 mint failure must be visible. The error
     is rendered inside the paste disclosure, but only the 402 cap opens it — so a
@@ -1828,6 +2103,7 @@ def test_member_without_key_reaches_keyless_claude_connectors(
     body = page.locator("body").inner_text()
 
     # (b) NO key affordance of any kind on the key-less OAuth leaf.
+    expect(page.locator(".welcome-lede")).to_contain_text(re.compile("connector.*no API key", re.I))
     assert page.get_by_role("button", name="Create an API key").count() == 0, \
         f"{surface}: a member must not see the owner/admin mint CTA"
     assert "Use this key" not in body, \

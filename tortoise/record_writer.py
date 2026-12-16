@@ -606,6 +606,13 @@ class RecordWrite:
     #: door actually returns (:func:`write_live_record`'s ``LIVE_WRITE_REFUSALS``
     #: declares them together, and that set is authoritative).
     refusal: str | None = None
+    #: The failing class (optionally ``ClassName/SQLSTATE``) this refusal
+    #: carried, when the arm held an exception (#12822). ``None`` for an arm
+    #: that holds no exception and states no class — the same measurement the
+    #: counter publishes. Carried on the outcome so the CALLER of a refused
+    #: write sees WHY its own write failed, not only the aggregate counters on
+    #: ``/health`` (which cannot attribute one failed operation, #15094).
+    cause: str | None = None
 
     @property
     def applied(self) -> bool:
@@ -689,7 +696,8 @@ class RecordWrite:
         return status_vocabulary.classify(configured=True, reached=True)
 
 
-def _refused(refusal: str, seq: int | None) -> RecordWrite:
+def _refused(refusal: str, seq: int | None, *,
+             cause: str | None = None) -> RecordWrite:
     """The LIVE door's refusal report for an ARMED call that did not write.
 
     ONE constructor for all eight refusal arms (#8447), for two reasons:
@@ -708,7 +716,7 @@ def _refused(refusal: str, seq: int | None) -> RecordWrite:
     """
     first = seq if seq is not None else 1
     return RecordWrite(outcome=RecordWriteOutcome.REFUSED, refusal=refusal,
-                       first_seq=first, last_seq=first - 1)
+                       cause=cause, first_seq=first, last_seq=first - 1)
 
 
 def dsn_fingerprint(dsn: str) -> str:
@@ -2035,6 +2043,7 @@ def derived_embedding_columns(
     inner = record.get("event") if record_type == "EventRecorded" else None
     payload: Mapping[str, Any] = inner if isinstance(inner, Mapping) else record
 
+    point_content_edit = False
     if record_type == "EventRecorded":
         if payload.get("embedding") is not None:
             return _DerivedEmbedding(skipped="the record carries a vector")
@@ -2067,6 +2076,43 @@ def derived_embedding_columns(
                 skipped="the record states no _searchText, so the row holds no "
                         "text for a vector to describe (the producer must carry "
                         "the composed text — #13474)")
+    elif record_type == "PointRevised":
+        # #15975: a CONTENT revision. The graph re-encodes the point from the
+        # raw `new_content` on the live door (`sdk._update_point`) and on the
+        # replay fold (`projection._revise_point`), and #4208 strips that
+        # derived vector from the journal — so the record row must derive it
+        # here or it keeps a NULL/stale vector while the graph holds a fresh
+        # one (the GRAPH-ONLY `[MITIGATION]` population of #15975, because
+        # `mitigate_operator`'s idempotent branch always revises the mitigation
+        # Point's content).
+        #
+        # Two arms derive NOTHING, mirroring the graph's own revise guard
+        # (`"content" in props and "embedding" not in props and
+        # _new_content is not None`): a caller-carried vector (the graph
+        # honours it and re-encodes nothing — the payload binds the column
+        # through the ordinary split), and a revision that states no content
+        # edit at all (mitigation_strength / tags / baseline arms leave BOTH
+        # stores' vectors alone).
+        if "embedding" in payload:
+            return _DerivedEmbedding(skipped="the record carries a vector")
+        if "new_content" not in payload or payload.get("new_content") is None:
+            return _DerivedEmbedding(
+                skipped="the revision states no content edit")
+        # ⛔ THE SAME WRITABILITY GATE THE REPLAY FOLD APPLIES
+        # (`projection/__init__.py::_revise_point`: a `new_content` that fails
+        # `_annotator_value_ok` — a NUL/lone-surrogate str, a map, a non-finite
+        # float — is dropped to `None`, so the graph keeps the stored content
+        # and its vector untouched). Deriving or clearing here for a value the
+        # fold refused would diverge the record from the node in the opposite
+        # direction of #15975, from a malformed/hand-edited journal line.
+        try:
+            from .projection import _annotator_value_ok
+        except Exception:  # noqa: BLE001, RUF100 — keep the conservative shape gate
+            _annotator_value_ok = lambda v: isinstance(v, str)  # noqa: E731
+        if not _annotator_value_ok(payload.get("new_content")):
+            return _DerivedEmbedding(
+                skipped="the revision's new_content is not a store-writable value")
+        point_content_edit = True
 
     # ⛔ THE TEXT RULE IS THE SEAM'S, NOT THIS FUNCTION'S (#13447). One copy of the
     # per-label composition serves the record's column, the graph fold and the
@@ -2079,8 +2125,24 @@ def derived_embedding_columns(
     # `compose()` when it changes (`#13447` review cycle 11, P3 — this comment
     # claimed the opposite, and no such translation exists).
     composed = _derived_embedding.compose(record_type, payload)
-    if not composed.text:
-        return _DerivedEmbedding(skipped=composed.skipped)
+    _text = composed.text
+    if not _text:
+        if not point_content_edit:
+            return _DerivedEmbedding(skipped=composed.skipped)
+        # The graph's revise arms wipe on EMPTY content (`if _new_content else
+        # None`) and still encode a whitespace-only string — so mirror it
+        # exactly: an empty value is a CLEAR bound into the column, a non-empty
+        # string is encoded even when `compose` would call it blank.
+        _raw = payload.get("new_content")
+        if not (isinstance(_raw, str) and _raw):
+            return _DerivedEmbedding(columns={"embedding": None})
+        _text = _raw
+    # ⛔ THE ONE POINT ARM WHOSE GRAPH WRITE IS UNBOUNDED. `sdk._update_point`
+    # calls `encode_for_row` with no bound (and `_revise_point` does too), so a
+    # bounded decline here would land the record column at NULL while the graph
+    # waits and stores the vector — the GRAPH-ONLY direction #15975 is about.
+    # Mirror the graph: this write is about to wait on the same model anyway.
+    _encode_bounded = False if record_type == "PointRevised" else bounded
     try:
         from .embeddings import BOUNDED_SCOPE_RECORD_DERIVATION
     except Exception:  # noqa: BLE001, RUF100 — an unimportable seam derives nothing
@@ -2125,12 +2187,19 @@ def derived_embedding_columns(
         # change in HOW MANY TIMES the text is encoded, never in whether a decline
         # may drop a vector — the `bounded` flag is exactly what it was.
         vec = _derived_embedding.encode(
-            composed.text, None, bounded=bounded,
+            _text, None, bounded=_encode_bounded,
             bounded_scope=BOUNDED_SCOPE_RECORD_DERIVATION,
         )
     except Exception:  # noqa: BLE001, RUF100 — every failure is "this row has no vector"
+        if point_content_edit:
+            # the graph's revise arm wipes on an encode failure (`except:
+            # params["embedding"] = None`, #19) — the record must clear too or
+            # it keeps a vector for text the node no longer holds.
+            return _DerivedEmbedding(columns={"embedding": None})
         return _DerivedEmbedding(skipped="the encode raised")
     if not vec:
+        if point_content_edit:
+            return _DerivedEmbedding(columns={"embedding": None})
         return _DerivedEmbedding(skipped="the embedder produced no vector")
     return _DerivedEmbedding(columns={"embedding": list(vec)})
 
@@ -5004,8 +5073,9 @@ def write_live_record(record: Mapping[str, Any], *,
             # the token is the bare class — which is what
             # `tests/test_14860_record_loss_vs_lag.py`'s allocator leg asserts.
             # Do not restore a wording that promises a `class/SQLSTATE` pair here.
+            allocator_cause = _failure_cause(exc)
             _count_write_failure("write_failed", lost=journal_skipped,
-                                 cause=_failure_cause(exc))
+                                 cause=allocator_cause)
             # ⛔ THE FIFTH COPY OF THE RECORD-ONLY CLAIM (#14002, round-4 review
             # F3). On a cut-over graph `journal_skipped` is set and the caller
             # did NOT append, so "the journal holds the record" is false here
@@ -5030,7 +5100,7 @@ def write_live_record(record: Mapping[str, Any], *,
                     allocator_state, "check record_allocator.metrics()"),
                 record.get("type"), _record_identity(record), exc,
             )
-            return _refused("write_failed", seq)
+            return _refused("write_failed", seq, cause=allocator_cause)
         if isinstance(exc, RecordConnectError):
             # Unreachable RIGHT NOW (not a refusal of this one record): bound the
             # cost of the rest of the capture. A totality or statement failure
@@ -5072,8 +5142,9 @@ def write_live_record(record: Mapping[str, Any], *,
             # `DatatypeMismatch` is a statement that RAN, which is `write_failed`
             # (runbook: "refused with `DatatypeMismatch` and counted" on that
             # token).
+            plan_cause = _failure_cause(exc)
             _count_write_failure("plan_refused", lost=journal_skipped,
-                                 cause=_failure_cause(exc))
+                                 cause=plan_cause)
             # ⛔ ON THE RECORD-ONLY ARM THERE IS NO LINE TO CLAIM (#14002, the
             # rule the sibling module states at `live_write.py:709`).
             # `journal_skipped` means the CALLER did not append — a cut-over
@@ -5137,15 +5208,16 @@ def write_live_record(record: Mapping[str, Any], *,
                 record.get("type"), _record_identity(record),
                 projection_cause,
             )
-            return _refused("plan_refused", seq)
+            return _refused("plan_refused", seq, cause=plan_cause)
         # ⛔ #12822: THE CLASS THIS COUNTER COULD NOT BE ASKED FOR. `write_failed`
         # covers a connect fault, a statement fault and a failed `commit()`, whose
         # remedies are three different things; the class was only ever in the
         # WARNING line below (the platform's log), which is where six turns of
         # this issue stalled. The `(TypeName: …)` tail of that line is unchanged
         # — this publishes the SAME fact on the surface an operator can curl.
+        write_cause = _failure_cause(exc)
         _count_write_failure("write_failed", lost=journal_skipped,
-                             cause=_failure_cause(exc))
+                             cause=write_cause)
         # ⛔ THE REMEDY MUST MATCH THE ARM (#12894 review). On the ALLOCATED arm
         # (`TORTOISE_RECORD_ALLOCATE=1`, which this change makes reachable in
         # production) a plain enumerated replay is REFUSED by
@@ -5404,7 +5476,7 @@ def write_live_record(record: Mapping[str, Any], *,
             journal_clause, remedy,
             record.get("type"), _record_identity(record), exc,
         )
-        return _refused("write_failed", seq)
+        return _refused("write_failed", seq, cause=write_cause)
     finally:
         if connection is not None:
             # Close AFTER the commit so an armed deployment does not leak one

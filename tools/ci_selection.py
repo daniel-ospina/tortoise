@@ -35,8 +35,11 @@ Selection rules (fail-closed, conservative):
   (docs-only PRs -> core set only — the always-on smoke)
 
 Also:
-- --integrity: fail if any tests/*.py is absent from the manifest
-  (unlisted test files would silently drop out of selection — the drift trap)
+- --integrity: fail if any tests/**/test_*.py is unclassified — but test-file
+  EXISTENCE is derived at read time (#1431 owner ruling, #2876): an existing
+  test file absent from every surface is included in `core` automatically.
+  Lane membership (`slow_files` / `carve_out` / `on_demand`) stays declared and
+  is never derived.
 - audit artifact: writes the selection record (pr_sha, changed_files, surfaces,
   selected tests, fn version) for the nightly recall audit (scope v5).
 """
@@ -1616,7 +1619,13 @@ SOURCE_PATTERNS = {
             # `--changed-files tools/graph_topology_census.py`. The suite is registered
             # on `api` AND `core` (its subject is one resolver six readers share), so
             # this entry is what makes the census half of it bite.
-            "tools/graph_topology_census.py"),
+            "tools/graph_topology_census.py",
+            # #16339: the shared child import-root filter consumed by the capture
+            # disclosure and shutdown tests. Without this exact entry a helper-only
+            # PR falls through to `core` and skips the API-registered disclosure
+            # test; the shutdown file stays URI-requiring on ordinary PRs under
+            # the existing selection rule.
+            "tests/_child_imports.py"),
     # eval (#1349): the probe, LongMemEval/mini-BEIR harnesses, threshold
     # tools, benchmark infra, and the backfill script all produce gate
     # evidence — their tests live in the eval surface (config/ci-surfaces.yml).
@@ -5093,7 +5102,148 @@ def parse_manifest_text(text: str) -> dict:
 _LOAD_MANIFEST_CACHE: tuple[tuple[str, int, int], bytes, dict] | None = None
 
 
-def load_manifest() -> dict:
+def existing_test_files(tests_dir: Path | None = None) -> list[str]:
+    """Every ``tests/**/test_*.py`` on disk, minus ``tests/e2e/**``.
+
+    Read-time existence (#1431 owner ruling, #2876): the machine may derive
+    WHICH TEST FILES EXIST. ``tests/e2e/`` is deliberately excluded (#1349 —
+    covered by welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES) and its
+    subtree is not walked. Uses ``os.walk`` rather than ``Path.rglob``: on the
+    current tree rglob costs ~67 ms a call against ~3 ms here, and this runs on
+    every manifest read.
+    """
+    root = Path(tests_dir) if tests_dir is not None else TESTS_DIR
+    if not root.is_dir():
+        return []
+    root_s = os.fspath(root)
+    out: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root_s):
+        rel_dir = os.path.relpath(dirpath, root_s).replace(os.sep, "/")
+        if rel_dir == "e2e" or rel_dir.startswith("e2e/"):
+            dirnames[:] = []
+            continue
+        for fn in filenames:
+            if fn.startswith("test_") and fn.endswith(".py"):
+                out.append(fn if rel_dir == "." else f"{rel_dir}/{fn}")
+    return sorted(out)
+
+
+def derived_unlisted_tests(manifest: dict, tests_dir: Path | None = None) -> list[str]:
+    """Existing test files no surface lists — derived at read time (#1431/#2876).
+
+    The owner ruling on #1431 (2026-10-31) made read-time derivation the
+    solution to the recurring manifest-drift class: the machine may derive
+    WHICH TEST FILES EXIST (they are included in the default ``core`` surface
+    by :func:`effective_manifest`), and it may NEVER derive LANE MEMBERSHIP
+    (``carve_out`` / ``on_demand`` / slow-vs-fast). Files already covered by
+    the ``on_demand`` lane — literal entries or a ``dir/**`` subtree — are
+    therefore NOT derived into a surface: the lane is a deliberate
+    declaration that keeps them off the merge gate, and a derived surface row
+    would merely classify them without overriding the lane.
+    """
+    surfaces = manifest.get("surfaces")
+    listed: set[str] = set()
+    if isinstance(surfaces, dict):
+        for members in surfaces.values():
+            listed |= set(_surface_members(members))
+    lane = set(manifest.get("on_demand") or [])
+    prefixes = on_demand_subtree_prefixes(manifest)
+    out: list[str] = []
+    for rel in existing_test_files(tests_dir):
+        base = rel.rsplit("/", 1)[-1]
+        if rel in lane or base in lane:
+            continue
+        if any(rel.startswith(p) for p in prefixes):
+            continue
+        if rel in listed or base in listed:
+            continue
+        out.append(rel)
+    return out
+
+
+def effective_manifest(manifest: dict, tests_dir: Path | None = None) -> dict:
+    """The manifest with unlisted existing test files derived into ``core``.
+
+    Returns the input unchanged when nothing is derived, so on a tree where
+    every test file is registered (the current tree) the derived selection is
+    bit-for-bit the declared one — zero selection change. The input manifest is
+    never mutated; when derivation adds members the returned dict carries a
+    fresh ``surfaces`` mapping (lane lists are shared read-only).
+
+    A broken declaration is NOT repaired: if ``surfaces`` is missing, null, a
+    list or empty, the manifest is returned unchanged so ``--integrity`` reports
+    it instead of synthesizing a valid-looking ``{"core": [...]}`` map (which
+    would turn a broken manifest into a green gate and silently drop coverage).
+    """
+    raw_surfaces = manifest.get("surfaces")
+    if not isinstance(raw_surfaces, dict) or not raw_surfaces:
+        return manifest
+    derived = derived_unlisted_tests(manifest, tests_dir)
+    if not derived:
+        return manifest
+    surfaces = {
+        s: list(_surface_members(v))
+        for s, v in raw_surfaces.items()
+    }
+    created_core = "core" not in surfaces
+    core = surfaces.setdefault("core", [])
+    present = set(core)
+    for rel in derived:
+        if rel not in present:
+            core.append(rel)
+            present.add(rel)
+    out = dict(manifest)
+    out["surfaces"] = surfaces
+    # Provenance for the declaration graders: lets them recover the declared
+    # view (so a deleted/emptied block is not masked by a derived row) without
+    # re-reading the manifest file.
+    out["_derived_tests"] = tuple(derived)
+    if created_core:
+        out["_derived_core_created"] = True
+    return out
+
+
+def _declared_view(manifest: dict) -> dict:
+    """The declaration behind an effective manifest (removes derived members).
+
+    A no-op for a manifest with no derivation provenance. Used by the
+    declaration-sanity checks (`integrity`, `leg_coverage_issues`) so that a
+    row synthesized by :func:`effective_manifest` cannot mask a broken or
+    missing declaration.
+    """
+    derived = manifest.get("_derived_tests")
+    if not derived:
+        return manifest
+    raw_surfaces = manifest.get("surfaces")
+    surfaces = {
+        s: [m for m in _surface_members(v) if m not in set(derived)]
+        for s, v in (raw_surfaces.items() if isinstance(raw_surfaces, dict) else ())
+    }
+    if manifest.get("_derived_core_created"):
+        surfaces.pop("core", None)
+    out = dict(manifest)
+    out["surfaces"] = surfaces
+    out.pop("_derived_tests", None)
+    out.pop("_derived_core_created", None)
+    return out
+
+
+def _raw_manifest() -> dict:
+    """The declared manifest as parsed — no read-time derivation."""
+    global _LOAD_MANIFEST_CACHE
+    raw = MANIFEST.read_bytes()
+    st = MANIFEST.stat()
+    key = (str(MANIFEST), st.st_mtime_ns, st.st_size)
+    cached = _LOAD_MANIFEST_CACHE
+    if cached is None or cached[0] != key or cached[1] != raw:
+        cached = (key, raw,
+                  _normalize_surfaces(
+                      parse_manifest_text(raw.decode("utf-8"))))
+        _LOAD_MANIFEST_CACHE = cached
+    return copy.deepcopy(cached[2])
+
+
+def load_manifest(*, derive: bool = True) -> dict:
     """Parse `config/ci-surfaces.yml` into the normalised manifest.
 
     CACHED on the file's identity and returned as a DEEP COPY.
@@ -5137,18 +5287,17 @@ def load_manifest() -> dict:
     the thing being compared. The expensive half — `parse_manifest_text` +
     `_normalize_surfaces`, ~0.73 s — still runs once. 1 ms of read against 730 ms
     of parse is the whole win, and it is a win with no freshness assumption in it.
+
+    READ-TIME DERIVATION (#1431 owner ruling, #2876): with ``derive=True`` (the
+    default) the result is passed through :func:`effective_manifest`, which
+    adds every existing test file no surface lists to ``core``. That is what
+    ends the manifest-drift class: a PR adding a test file no longer reds
+    ``manifest-integrity`` repo-wide or lands unselected. Pass ``derive=False``
+    to inspect the declaration exactly as written (``--register`` and tests of
+    the declared rows).
     """
-    global _LOAD_MANIFEST_CACHE
-    raw = MANIFEST.read_bytes()
-    st = MANIFEST.stat()
-    key = (str(MANIFEST), st.st_mtime_ns, st.st_size)
-    cached = _LOAD_MANIFEST_CACHE
-    if cached is None or cached[0] != key or cached[1] != raw:
-        cached = (key, raw,
-                  _normalize_surfaces(
-                      parse_manifest_text(raw.decode("utf-8"))))
-        _LOAD_MANIFEST_CACHE = cached
-    return copy.deepcopy(cached[2])
+    manifest = _raw_manifest()
+    return effective_manifest(manifest) if derive else manifest
 
 
 def classify_test_file(name: str, manifest: dict) -> str | None:
@@ -5629,30 +5778,52 @@ def select(changed_files: list[str], event: str, manifest: dict,
 
 
 def integrity(manifest: dict) -> list[str]:
-    """All tests/**/test_*.py must be in the manifest — the drift trap.
+    """The manifest-integrity gate: declaration sanity for the surfaces map.
 
-    Recursive (rglob) so subdir test files are drift-checked too; the
-    tests/e2e/ prefix is deliberately SKIPPED (#1349 — 4 direct + 13 hosted
-    files, covered by welcome-e2e-monitor + legal-e2e jobs + ENV_BROKEN_FILES).
-    Files are classified by their tests/-relative path so subdir files match
-    the manifest's subdir keys.
+    #1431 owner ruling / #2876: test-file EXISTENCE is derived at read time
+    (``effective_manifest`` places every existing non-lane test file in
+    ``core``), so an ordinary new test file no longer reds this gate or lands
+    unselected. What THIS function still asserts is the DECLARED ``surfaces``
+    block — on the declared view (``_declared_view``), so derivation cannot
+    mask a broken declaration:
+
+    * ``surfaces`` must be a non-empty mapping;
+    * every registerable surface block (``REGISTERABLE_SURFACES``, which
+      covers the ``SOURCE_PATTERNS`` keys plus ``core`` and ``classify``) must
+      be present, and its value a non-empty list — an emptied, null or scalar
+      block would otherwise be "repaired" by derivation into ``core``, while a
+      diff matching that surface selects no tests from it (the named-surface
+      match replaces the core fallback).
+
+    ``slow_file_issues`` / ``leg_coverage_issues`` / ``duration_issues`` / the
+    shard checks are separate legs of the same ``--integrity`` composition and
+    still red independently (they grade declarations, not derived membership).
     """
-    missing = []
-    on_demand = on_demand_files(manifest)
-    for f in sorted(TESTS_DIR.rglob("test_*.py")):
-        rel = f.relative_to(TESTS_DIR)
-        if rel.parts[0] == "e2e":
+    declared = _declared_view(manifest).get("surfaces")
+    if not isinstance(declared, dict) or not declared:
+        return [
+            f"surfaces is missing or not a mapping ({declared!r}) — a manifest "
+            "with no surface blocks cannot classify any test file"
+        ]
+    issues: list[str] = []
+    for surface in REGISTERABLE_SURFACES:
+        if surface not in declared:
+            issues.append(
+                f"manifest has no `{surface}:` surface block — a deleted surface "
+                "would silently drop its members from selection (derivation "
+                "classifies existing files into `core`, it does not repair the "
+                "declaration)"
+            )
             continue
-        # The on-demand lane is a CLASSIFICATION: the file is deliberately
-        # absent from every surface because it does not gate the merge, so
-        # asking "which surface owns it?" is the wrong question. Without this
-        # the lane reads as drift and `--integrity` reds on a correct manifest.
-        if str(rel) in on_demand or rel.name in on_demand:
-            continue
-        if classify_test_file(str(rel), manifest) is None:
-            missing.append(str(rel))
-    return missing
-
+        value = declared[surface]
+        if not isinstance(value, list) or not value:
+            issues.append(
+                f"`{surface}:` surface block is empty or malformed ({value!r}) — "
+                "an empty/null/scalar block would have its files derived into "
+                "`core`, so a diff matching this surface would select no tests "
+                "from it"
+            )
+    return issues
 
 def duplicate_entries(manifest: dict) -> list[str]:
     """#2913: names listed more than once WITHIN one surface.
@@ -5789,7 +5960,8 @@ def unlisted_tests(tests_dir: Path, manifest: dict) -> list[str]:
     """Top-level tests/test_*.py absent from every surface in the manifest.
 
     Kept from origin/main's refactor — callers (workflow matrix checks)
-    use the top-level glob; :func:`integrity` uses the recursive rglob form.
+    use the top-level glob; test-file existence is checked by
+    :func:`existing_test_files` / :func:`effective_manifest` at read time.
     """
     lane = on_demand_files(manifest)
     missing = []
@@ -7064,10 +7236,15 @@ def leg_coverage_issues(manifest: dict) -> list[str]:
         issues.append(f"on-demand/carve-out overlap: {sorted(on_demand & carve_out)}")
     if on_demand & ENV_BROKEN_FILES:
         issues.append(f"on-demand/env-broken overlap: {sorted(on_demand & ENV_BROKEN_FILES)}")
+    # Grade the "carve-out / env-broken / push_extra file is not classified"
+    # terms on the DECLARED view: derivation must not mask a dropped surface
+    # row by homing the file into `core` (that would also stop its owning
+    # surface from arming `carve_out_run`).
+    declared_view = _declared_view(manifest)
     classified = set()
-    for s, files in manifest["surfaces"].items():  # noqa: B007
-        classified.update(files)
-    classified.update(manifest.get("tier1", []))
+    for s, files in declared_view["surfaces"].items():  # noqa: B007
+        classified.update(_surface_members(files))
+    classified.update(declared_view.get("tier1", []))
     classified.update(slow)
     # DEAD-ENTRY check, mirroring the carve-out lane's. The membership test
     # that used to be here was VACUOUS: `classified` had just been updated with
@@ -7107,6 +7284,13 @@ def leg_coverage_issues(manifest: dict) -> list[str]:
             continue  # slow carve-out files (test_reaper et al.) are legit
         if not (TESTS_DIR / f).exists():
             issues.append(f"carve-out {f} has no tests/{f} (dead entry)")
+    # A uri_requiring file is subtracted from every pre-merge leg by select();
+    # if its surface row is dropped and derivation homes it into `core`, the
+    # declared-view classified set still exposes it as unclassified (otherwise
+    # it would run in NO leg while --integrity stayed green).
+    for f in sorted(uri_requiring_files(manifest)):
+        if f not in classified:
+            issues.append(f"uri_requiring {f} is not classified in any surface")
     return issues
 
 
@@ -8774,7 +8958,8 @@ def main() -> int:
         return 1
 
     if args.integrity:
-        missing = integrity(manifest)
+        declared = _raw_manifest()
+        missing = integrity(declared)
         # #3407 review P1: `duration_issues` must run BEFORE `leg_coverage_issues`
         # — the latter calls `push_legs()` -> `split_fast_gate()`, so a malformed
         # durations value used to raise inside the packer before the check that
@@ -8812,7 +8997,11 @@ def main() -> int:
         # `merge=union` produces on every replay, and the weekly
         # `--refresh-durations` then rewrites the FIRST copy in the text while
         # every reader loads the LAST.
-        problems = duplicate_mapping_key_issues() + missing + slow_file_issues(manifest) \
+        # `slow_file_issues` grades the DECLARED manifest: its "slow file is
+        # not in any surface" term must still red a hand-edit that adds a slow
+        # entry without a surface row (derivation would otherwise mask it).
+        problems = duplicate_mapping_key_issues() + missing \
+            + slow_file_issues(declared) \
             + _manifest_contract_issues(manifest) \
             + carve_shard_issues(manifest) \
             + slow_shard_issues(manifest) \
@@ -8847,12 +9036,18 @@ def main() -> int:
     if args.surface_audit:
         # #2938: report-only. Always exits 0 — a mismatch is a curation
         # decision, never a gate; `--integrity` keeps its own exit code.
-        print(render_surface_audit(surface_audit(manifest)))
+        # Runs on the DECLARED manifest: `no_surface` must keep reporting an
+        # unlisted test file rather than reading empty over the derived map.
+        print(render_surface_audit(surface_audit(_raw_manifest())))
         return 0
 
     if args.register:
+        # `--register` is the OPTIONAL convenience writer, so the dry-run must
+        # see the declared manifest (not the derived one): with derivation the
+        # missing entries are already classified at read time, and a dry-run
+        # over the effective manifest would always report "nothing to register".
         if args.dry_run:
-            missing = unlisted_tests(TESTS_DIR, manifest)
+            missing = unlisted_tests(TESTS_DIR, _raw_manifest())
             if missing:
                 print(f"ℹ️  would register under {args.surface}: {missing}")
             else:

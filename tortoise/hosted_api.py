@@ -268,6 +268,7 @@ from tortoise.sdk import (
     _capture_turn_id,  # #3551: the ONE offset-aware turn-id derivation
     _capture_turn_role_text,  # #4675: the inverse of the stored turn format
     _capture_turn_window,  # #1532 D1: shared stored-window truncation
+    _drop_vector_props,  # #15444: the wire shape of a served Point row (no stored vector)
     _emit_capture_observation,  # #2335 WI-1d: observation leg (hosted lane tag)
     _journal_write_failure_warning,  # #4240 F1: the shared "a journal append failed" receipt warning
     _refuse_inconsistent_goal_ending,  # #13065: the status/goalState AGREEMENT refusal, ONE home
@@ -463,6 +464,18 @@ else:  # pragma: no cover — Python < 3.9
 # The wait-bound refusal's log line and its analytics prop both read ONE closed
 # vocabulary (`read_stages`), so the capture path marks into THAT timeline
 # rather than growing a second instrument that could not publish at all.
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    QueryOmitted as _QueryOmitted,
+)
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    bind_read_refusal as _bind_read_refusal,
+)
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    bind_transport_refusal as _bind_transport_refusal,
+)
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    new_refusal_signal as _new_refusal_signal,
+)
 from tortoise.read_stages import (  # noqa: E402 — grouped with the capture seam
     STAGE_CAPTURE_EXTRACT,
     STAGE_CAPTURE_GATES,
@@ -759,6 +772,126 @@ _NO_JOIN = object()
 #: able to name what it is dropping. Membership is the only strong reference.
 _CAPTURE_TAIL_TASKS: set = set()
 
+# ── #14280: capture work owned by an event loop ────────────────────────────
+# A capture's status writes (phase/terminal), its completion producer and its
+# cleanup writes can outlive the request. The registry below keeps each item
+# attached to the loop that owns it so lifespan shutdown can wait on this
+# loop's work without breathing on a foreign loop, and without cancelling any
+# capture task or worker. Items are removed by their own done callbacks; the
+# callbacks are thread-safe (worker threads finish concurrent futures) and
+# never require a running loop.
+_CAPTURE_WORK_LOCK = threading.Lock()
+_CAPTURE_WORK: dict = {}
+#: The shared shutdown budget for capture work and detached telemetry. At most
+#: five seconds, inside the existing 20 s graceful-shutdown wait.
+_CAPTURE_SHUTDOWN_BUDGET_S = 5.0
+
+
+def _capture_register_work(loop, item) -> None:
+    """Attach one pending capture-work item to its owning loop."""
+    if loop is None:
+        return
+    try:
+        if loop.is_closed():
+            return
+    except Exception:
+        return
+    with _CAPTURE_WORK_LOCK:
+        bucket = _CAPTURE_WORK.get(loop)
+        if bucket is None:
+            bucket = {"items": set(), "waiters": []}
+            _CAPTURE_WORK[loop] = bucket
+        bucket["items"].add(item)
+
+
+def _capture_unregister_work(loop, item) -> None:
+    """Detach a finished item and wake this loop's shutdown waiter."""
+    waiters = []
+    with _CAPTURE_WORK_LOCK:
+        bucket = _CAPTURE_WORK.get(loop)
+        if bucket is None:
+            return
+        bucket["items"].discard(item)
+        if bucket["waiters"]:
+            waiters = bucket["waiters"]
+            bucket["waiters"] = []
+        if not bucket["items"] and not bucket["waiters"]:
+            _CAPTURE_WORK.pop(loop, None)
+    if not waiters or loop is None:
+        return
+    try:
+        if loop.is_closed():
+            return
+    except Exception:
+        return
+
+    def _wake() -> None:
+        for fut in waiters:
+            if not fut.done():
+                fut.set_result(None)
+
+    with suppress(RuntimeError):
+        loop.call_soon_threadsafe(_wake)
+
+
+def _capture_work_waiter(loop):
+    """Register (and return) a loop-side future resolved on work change."""
+    with _CAPTURE_WORK_LOCK:
+        bucket = _CAPTURE_WORK.get(loop)
+        if bucket is None:
+            bucket = {"items": set(), "waiters": []}
+            _CAPTURE_WORK[loop] = bucket
+        waiter = loop.create_future()
+        bucket["waiters"].append(waiter)
+        return waiter
+
+
+def _capture_remove_waiter(loop, waiter) -> None:
+    with _CAPTURE_WORK_LOCK:
+        bucket = _CAPTURE_WORK.get(loop)
+        if bucket is None:
+            return
+        with suppress(ValueError):
+            bucket["waiters"].remove(waiter)
+        if not bucket["items"] and not bucket["waiters"]:
+            _CAPTURE_WORK.pop(loop, None)
+
+
+def _capture_pending_for_loop(loop) -> list:
+    """Live capture-work items owned by ``loop`` (closed loops pruned)."""
+    with _CAPTURE_WORK_LOCK:
+        for lp in list(_CAPTURE_WORK):
+            try:
+                closed = lp.is_closed()
+            except Exception:
+                closed = True
+            if closed:
+                _CAPTURE_WORK.pop(lp, None)
+        bucket = _CAPTURE_WORK.get(loop)
+        items = list(bucket["items"]) if bucket else []
+    active = []
+    for item in items:
+        try:
+            if item.done():
+                _capture_unregister_work(loop, item)
+                continue
+        except Exception:
+            _capture_unregister_work(loop, item)
+            continue
+        active.append(item)
+    return active
+
+
+def _capture_track_future(loop, cfut) -> None:
+    _capture_register_work(loop, cfut)
+    cfut.add_done_callback(lambda f: _capture_unregister_work(loop, f))
+
+
+def _capture_track_task(task) -> None:
+    loop = task.get_loop()
+    _capture_register_work(loop, task)
+    task.add_done_callback(lambda t: _capture_unregister_work(loop, t))
+
 
 def _capture_ack_ceiling_s() -> float:
     """The join's ceiling: the ACK window, CLAMPED to half the transport bound.
@@ -827,22 +960,83 @@ def _write_capture_phase(proj, session_id: str, phase: str, at: str) -> None:
     )
 
 
+def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
+                                diag, sdk, diag_text, attempt) -> None:
+    """Write the terminal capture outcome, then finalize and journal it (#14280).
+
+    Runs on the capture pool as a tracked concurrent future. If the request
+    awaiter is cancelled while this is in flight, the worker still records the
+    successful outcome and emits the diagnostic journal event exactly once; the
+    attempt's completion callback observes that before deciding cleanup.
+    """
+    proj.g.query(
+        "MATCH (s:Session {id:$sid}) "
+        "SET s.capture_ok=$ok, "
+        "    s.capture_extractor=$extractor, "
+        # #14232: the TERMINAL record clears the in-flight phase in
+        # the SAME statement, so there is no instant at which a
+        # session carries a terminal outcome AND a phase (a reader
+        # would have to guess which one is current). FalkorDB deletes
+        # a property SET to null, which is exactly the "in flight no
+        # longer" state — no third sentinel value to interpret.
+        "    s.capture_extraction_phase=NULL, "
+        "    s.capture_extraction_phase_at=NULL, "
+        # #15541: the diagnostic, in the SAME statement as the
+        # outcome it describes — one write, so a crash cannot
+        # leave a session whose outcome is recorded and whose
+        # diagnostic is lost. ``coalesce`` (the SDK lane's own
+        # rule) keeps a previously persisted diagnostic when THIS
+        # attempt collected none; a session that never had one
+        # stays absent, because FalkorDB deletes on ``SET null``.
+        "    s.capture_diagnostics=coalesce($diag, "
+        "s.capture_diagnostics)",
+        params={"sid": session_id, "ok": ok,
+                "extractor": extractor, "diag": diag})
+    if attempt is not None:
+        attempt.mark_finalized()
+    if attempt is not None and diag_text is not None:
+        # #15541: the journal carrier for the property the SET above
+        # wrote. Required, not optional: a raw graph SET on the capture
+        # path with no trailing `SessionRecorded` leaves a journal-only
+        # rebuild with the field absent, mirroring the live coalesce.
+        # Emitted only when a value was collected.
+        try:
+            sdk._emit_event(
+                "SessionRecorded", id=session_id,
+                capture_diagnostics=diag_text)
+        except Exception:  # pragma: no cover - graph hiccup
+            _logger.exception(
+                "capture diagnostic journal append failed (session "
+                "%s) — a journal-only rebuild loses it", session_id)
+
+
 async def _mark_capture_extraction_phase(proj, session_id: str, phase: str,
-                                         now: str) -> None:
-    """Best-effort phase write: a phase must never fail a committed capture."""
+                                         now: str, attempt=None) -> None:
+    """Best-effort phase write: a phase must never fail a committed capture.
+
+    #14280: when the attempt owns this write, its concurrent future is submitted
+    and tracked BEFORE the awaiter yields, so cancelling the awaiter cannot lose
+    the write or let a later cleanup outrun it.
+    """
     try:
         from tortoise.session_projection import SESSION_EXTRACTION_PHASES
         if phase not in SESSION_EXTRACTION_PHASES:
             return
-        await _run_off_loop(_CAPTURE_EXECUTOR, _write_capture_phase,
-                            proj, session_id, phase, now)
+        if attempt is not None:
+            cfut = attempt.submit_status(
+                _CAPTURE_EXECUTOR, _write_capture_phase,
+                proj, session_id, phase, now)
+            await asyncio.wrap_future(cfut)
+        else:
+            await _run_off_loop(_CAPTURE_EXECUTOR, _write_capture_phase,
+                                proj, session_id, phase, now)
     except Exception:  # bookkeeping on a committed record
         _logger.debug("capture phase write failed (session %s)", session_id,
                       exc_info=True)
 
 
 async def _capture_extraction_started(proj, session_id: str, view: dict,
-                                      now: str) -> None:
+                                      now: str, attempt=None) -> None:
     """Say that the worker is now INSIDE the model call (#14232).
 
     No-op unless this request took the deferred lane (``view["armed"]``): the
@@ -868,12 +1062,17 @@ async def _capture_extraction_started(proj, session_id: str, view: dict,
     """
     if not view.get("armed"):
         return
-    await _mark_capture_extraction_phase(proj, session_id, "extracting", now)
+    if attempt is not None:
+        await _mark_capture_extraction_phase(
+            proj, session_id, "extracting", now, attempt=attempt)
+    else:
+        await _mark_capture_extraction_phase(
+            proj, session_id, "extracting", now)
     view["phase"] = "extracting"
 
 
 def _schedule_capture_completion(task, report, slot, proj, session_id,
-                                 state) -> None:
+                                 state, attempt=None) -> None:
     """Finish the capture behind the ACK (#14232).
 
     The ACK has already been sent, so this continuation owns the rest: it awaits
@@ -888,17 +1087,29 @@ def _schedule_capture_completion(task, report, slot, proj, session_id,
     the #3129 window this whole gate exists to close. One owner per phase: the
     request while it can still answer, this continuation after it has.
     """
-    async def _finish() -> None:
-        try:
+    if attempt is None:
+        async def _finish() -> None:
+            try:
+                await report(await task)
+            finally:
+                _capture_slot_finished(slot)
+    else:
+        async def _finish() -> None:
+            # #14280: the attempt's completion callback owns slot completion,
+            # cleanup ordering and pre-start cancellation; the coroutine only
+            # performs the work.
             await report(await task)
-        finally:
-            _capture_slot_finished(slot)
 
     follow = asyncio.create_task(_finish())
     _CAPTURE_TAIL_TASKS.add(follow)
     follow.add_done_callback(_CAPTURE_TAIL_TASKS.discard)
-    follow.add_done_callback(lambda f: _capture_tail_failed(
-        f, proj, session_id, state))
+    _capture_track_task(follow)
+    if attempt is None:
+        follow.add_done_callback(lambda f: _capture_tail_failed(
+            f, proj, session_id, state))
+    else:
+        attempt.bind_task(follow, role="follow")
+        attempt.mark_handed_off()
 
 
 def _capture_slot_finished(slot) -> None:
@@ -1023,6 +1234,333 @@ def _capture_tail_failed(task, proj, session_id, state) -> None:
             "(session %s) — shutdown in the middle of an extraction", session_id)
 
 
+class _CaptureAttempt:
+    """One capture attempt's completion boundary (#14280).
+
+    Every status write (phase and terminal) is submitted through this object and
+    its CONCURRENT future is held until settlement. The attempt stays alive
+    until its producer(s) can submit no more work AND those writes have
+    settled; then it either finalizes (terminal outcome landed) or submits ONE
+    cleanup write (abandoned marker for cancellation, phase clear for an
+    exception / no-outcome exit) once those writers have settled (#16274: the
+    cleanup is scheduled by the last settlement callback instead of blocking
+    the shared marker worker on another session's write). The slot's session
+    key is held across every transition by attaching ``hold_until`` to each
+    submitted future and reserving a counted transition hold before the tail
+    completes the slot.
+    """
+
+    def __init__(self, loop, slot, proj, session_id, state):
+        self.loop = loop
+        self.slot = slot
+        self.proj = proj
+        self.session_id = session_id
+        self.state = state
+        self.lock = threading.RLock()
+        self.status_futures: set = set()
+        self.producer_tasks: set = set()
+        self.producer_open = True
+        self.cancelled = False
+        self.raised = False
+        self.exception: BaseException | None = None
+        self.finalized = False
+        self._finalizer_scheduled = False
+        self._finalizer_future = None
+        self._finalizer_done = False
+        self._finalizer_failure_handled = False
+        self._slot_completed = False
+        self._closed = False
+        self._work_done = False
+        self._logged = False
+        self._handed_off = False
+        self._request_context = contextvars.copy_context()
+        self._transition_hold = False
+        self._deferred_continuation = None
+        self._extraction_task = None
+        _capture_register_work(loop, self)
+
+    # ── registry protocol ────────────────────────────────────────────────
+    def done(self) -> bool:
+        with self.lock:
+            return self._work_done
+
+    def mark_finalized(self) -> None:
+        with self.lock:
+            self.finalized = True
+            self.state["finalized"] = True
+
+    def mark_cancelled(self) -> None:
+        with self.lock:
+            self.cancelled = True
+
+    def mark_raised(self, exc: BaseException | None = None) -> None:
+        with self.lock:
+            self.raised = True
+            if self.exception is None:
+                self.exception = exc
+
+    # ── status writes ────────────────────────────────────────────────────
+    def submit_status(self, executor, fn, *args, **kwargs):
+        with self.lock:
+            if self._closed:
+                raise RuntimeError("capture attempt is closed")
+            cfut = _submit_off_loop(executor, fn, *args, **kwargs)
+            self.status_futures.add(cfut)
+        if self.slot is not None:
+            self.slot.hold_until(cfut)
+        _capture_track_future(self.loop, cfut)
+        cfut.add_done_callback(self._status_done)
+        return cfut
+
+    def _status_done(self, cfut) -> None:
+        continuation = None
+        with self.lock:
+            self.status_futures.discard(cfut)
+            if (not self.status_futures
+                    and self._deferred_continuation is not None):
+                continuation = self._deferred_continuation
+                self._deferred_continuation = None
+        _capture_unregister_work(self.loop, cfut)
+        if not cfut.cancelled():
+            with suppress(Exception):
+                cfut.exception()
+        if continuation is not None:
+            continuation()
+
+    # ── producer tasks ───────────────────────────────────────────────────
+    def bind_task(self, task, *, role: str = "task") -> None:
+        with self.lock:
+            if role == "extraction":
+                self._extraction_task = task
+            self.producer_tasks.add(task)
+        _capture_track_task(task)
+        task.add_done_callback(
+            lambda t, r=role: self._on_producer_done(t, r))
+
+    def mark_handed_off(self) -> None:
+        with self.lock:
+            self.producer_open = False
+            self._handed_off = True
+        self._maybe_schedule_finalizer()
+
+    def finish_inline(self) -> None:
+        with self.lock:
+            self.producer_open = False
+        self._maybe_schedule_finalizer()
+
+    def _on_producer_done(self, task, role: str) -> None:
+        cancelled = task.cancelled()
+        exc: BaseException | None = None
+        if not cancelled:
+            try:
+                exc = task.exception()
+            except asyncio.CancelledError:
+                cancelled = True
+            except BaseException as e:
+                exc = e
+        other = None
+        with self.lock:
+            self.producer_tasks.discard(task)
+            if cancelled:
+                self.cancelled = True
+                if role == "follow":
+                    other = self._extraction_task
+            elif exc is not None:
+                self.raised = True
+                if self.exception is None:
+                    self.exception = exc
+            if (other is not None and other is not task
+                    and not other.done()):
+                with suppress(Exception):
+                    other.cancel()
+        _capture_unregister_work(self.loop, task)
+        self._maybe_schedule_finalizer()
+
+    # ── final completion boundary ────────────────────────────────────────
+    def _maybe_schedule_finalizer(self) -> None:
+        with self.lock:
+            if (self._finalizer_scheduled or self.producer_open
+                    or self.producer_tasks):
+                return
+            self._finalizer_scheduled = True
+            self._closed = True
+            pending_status = bool(self.status_futures)
+            attempted = bool(self.state.get("attempted"))
+            finalized = self.finalized or bool(self.state.get("finalized"))
+            need_cleanup = attempted and not finalized
+            cancelled = self.cancelled
+            kind = "abandon" if cancelled else "clear"
+            lane = self.state.get("lane") or _capture_lane()
+            immediate = not pending_status and not need_cleanup
+            if immediate:
+                self._finalizer_done = True
+                self._work_done = True
+            elif pending_status:
+                # Reserve one counted hold BEFORE exposing the continuation and
+                # before the tail completes, so the session key cannot fall in
+                # the gap between the last status hold and the cleanup hold.
+                if self.slot is not None:
+                    self.slot.reserve_hold()
+                    self._transition_hold = True
+                self._deferred_continuation = (
+                    lambda k=kind, ln=lane: self._submit_finalizer(k, ln))
+        if immediate:
+            self._log_completion_problem(attempted, finalized)
+            _capture_unregister_work(self.loop, self)
+            self._complete_slot_once()
+            return
+        if pending_status:
+            # Complete the tail and any unbound capacity at the original close,
+            # without waiting on the writes; the transition hold keeps the key
+            # and the attempt stays registered until cleanup settles.
+            self._complete_slot_once()
+            return
+        self._submit_finalizer(kind, lane)
+
+    def _log_completion_problem(self, attempted: bool,
+                                finalized: bool) -> None:
+        """Log a completion warning/error only when the outcome warrants it."""
+        with self.lock:
+            if self._logged or not attempted:
+                return
+            cancelled = self.cancelled
+            raised = self.raised
+            exc = self.exception
+            if not (cancelled or raised):
+                return
+            self._logged = True
+        handed_off = self._handed_off
+        if cancelled and not finalized:
+            if handed_off:
+                _logger.warning(
+                    "capture completion CANCELLED before its terminal record "
+                    "(session %s) — shutdown in the middle of an extraction",
+                    self.session_id)
+            else:
+                _logger.warning(
+                    "capture attempt CANCELLED before its terminal record "
+                    "(session %s)", self.session_id)
+        elif raised:
+            if finalized:
+                _logger.error(
+                    "capture completion failed after its terminal record "
+                    "landed (session %s)",
+                    self.session_id, exc_info=exc)
+            elif handed_off:
+                _logger.error(
+                    "capture completion failed after its record landed "
+                    "(session %s) — the client holds an `accepted` receipt; "
+                    "the session's terminal state is the abandoned marker or "
+                    "`capture_ok` is unrecorded",
+                    self.session_id, exc_info=exc)
+            else:
+                _logger.error(
+                    "capture attempt failed before its terminal record "
+                    "(session %s)", self.session_id, exc_info=exc)
+
+    def _submit_finalizer(self, kind: str, lane: str) -> None:
+        # Run the delayed submission and every completion decision under the
+        # original request context, never whichever worker context happened to
+        # complete the last status future.
+        try:
+            self._request_context.run(
+                self._submit_finalizer_in_context, kind, lane)
+        except Exception:
+            _logger.exception(
+                "capture cleanup submit failed (session %s)",
+                self.session_id)
+            self._handle_finalizer_submit_failure()
+
+    def _submit_finalizer_in_context(self, kind: str, lane: str) -> None:
+        def _finalize():
+            # All previously pending status writes have already settled; re-read
+            # the attempt under the lock at execution and never marker a
+            # success.
+            with self.lock:
+                finalized = self.finalized or bool(
+                    self.state.get("finalized"))
+                attempted = bool(self.state.get("attempted"))
+            self._log_completion_problem(attempted, finalized)
+            if finalized or not attempted:
+                return None
+            if kind == "abandon":
+                _capture_abandoned_marker(
+                    self.proj, self.session_id, lane)
+            else:
+                _clear_capture_phase(self.proj, self.session_id)
+            return None
+
+        try:
+            cfut = _submit_off_loop(_CAPTURE_MARKER_EXECUTOR, _finalize)
+        except Exception:
+            _logger.exception(
+                "capture cleanup submit failed (session %s)",
+                self.session_id)
+            self._handle_finalizer_submit_failure()
+            return
+        with self.lock:
+            self._finalizer_future = cfut
+        if self.slot is not None:
+            self.slot.hold_until(cfut)
+        _capture_track_future(self.loop, cfut)
+        # Complete the tail/capacity before registering the finalizer callback:
+        # an immediately-finished finalizer must not unregister the attempt
+        # while its slot transition is still open.
+        self._complete_slot_once()
+        self._release_transition_hold()
+        cfut.add_done_callback(self._on_finalizer_done)
+
+    def _handle_finalizer_submit_failure(self) -> None:
+        with self.lock:
+            if self._finalizer_failure_handled:
+                return
+            self._finalizer_failure_handled = True
+            attempted = bool(self.state.get("attempted"))
+            finalized = self.finalized or bool(
+                self.state.get("finalized"))
+        self._log_completion_problem(attempted, finalized)
+        self._complete_slot_once()
+        self._release_transition_hold()
+        with self.lock:
+            self._finalizer_done = True
+            self._work_done = True
+        _capture_unregister_work(self.loop, self)
+
+    def _release_transition_hold(self) -> None:
+        with self.lock:
+            if not self._transition_hold:
+                return
+            self._transition_hold = False
+            slot = self.slot
+        if slot is not None:
+            slot.release_hold()
+
+    def _on_finalizer_done(self, cfut) -> None:
+        _capture_unregister_work(self.loop, cfut)
+        if not cfut.cancelled():
+            try:
+                exc = cfut.exception()
+            except Exception:
+                exc = None
+            if exc is not None:
+                _logger.error(
+                    "capture cleanup failed (session %s)",
+                    self.session_id, exc_info=exc)
+        with self.lock:
+            self._finalizer_done = True
+            self._work_done = True
+        _capture_unregister_work(self.loop, self)
+
+    def _complete_slot_once(self) -> None:
+        with self.lock:
+            if self._slot_completed:
+                return
+            self._slot_completed = True
+            slot = self.slot
+        if slot is not None:
+            _capture_slot_finished(slot)
+
+
 class _CaptureSlot:
     """One reserved capture slot (#3060).
 
@@ -1050,9 +1588,9 @@ class _CaptureSlot:
     """
 
     __slots__ = (
-        "_cleanup_done",
         "_done",
         "_handed_off",
+        "_pending_holds",
         "_release_lock",
         "_request_done",
         "_session_key",
@@ -1083,8 +1621,9 @@ class _CaptureSlot:
         # Nothing to release, so both sides are trivially satisfied.
         self._session_released = session_key is None
         self._request_done = False
-        # #3129: False while an abandonment-marker write is in flight.
-        self._cleanup_done = True
+        # #3129/#14280: number of submitted status/cleanup futures still in
+        # flight. The key stays held until EVERY one of them settles.
+        self._pending_holds = 0
         self._worker_bound = False
         # #14232: True unless a deferred completion owns the capture; see
         # ``tail_pending``. Default True so every non-deferred lane (and every
@@ -1152,19 +1691,36 @@ class _CaptureSlot:
             self._tail_done = True
             self._release_session()
 
+    def reserve_hold(self) -> None:
+        """Reserve one counted session-key hold without a future (#16274).
+
+        Used to bridge the transition between the last status write settling
+        and the cleanup future's own hold being installed. Under the lock only
+        the counter changes; no callback runs here.
+        """
+        with self._release_lock:
+            self._pending_holds += 1
+
+    def release_hold(self) -> None:
+        """Release one counted hold and re-check the session key."""
+        with self._release_lock:
+            if self._pending_holds > 0:
+                self._pending_holds -= 1
+        self._release_session()
+
     def hold_until(self, cfut) -> None:
         """Keep the session key until this concurrent future lands (#3129).
 
-        Used for the abandonment-marker write: if the key were released first,
-        a same-session retry could be admitted and served the NULL→replay
-        payload the marker exists to prevent.
+        Used for status and cleanup writes: if the key were released first, a
+        same-session retry could be admitted while an older write is still
+        pending. Multiple outstanding futures are counted, so one completing
+        cannot release the key while another can still land (#14280).
         """
-        self._cleanup_done = False
+        self.reserve_hold()
         cfut.add_done_callback(self._cleanup_finished)
 
     def _cleanup_finished(self, _fut=None) -> None:
-        self._cleanup_done = True
-        self._release_session()
+        self.release_hold()
 
     def _release_session(self) -> None:
         """Pop the session key once BOTH the worker and the request are done.
@@ -1183,11 +1739,13 @@ class _CaptureSlot:
         with self._release_lock:
             if self._session_released:
                 return
-            if not self._cleanup_done:
+            if not self._request_done:
+                return
+            if self._pending_holds > 0:
                 return
             if not self._tail_done:
                 return
-            if self._handed_off and not (self._done and self._request_done):
+            if self._handed_off and not self._done:
                 return
             self._session_released = True
         _capture_session_release(self._session_key)
@@ -4224,50 +4782,16 @@ async def _lifespan(app):
         # `submit()` with "cannot schedule new futures after shutdown".
         with suppress(Exception):
             await _stop_liveness(app)
-        # #10893: drain the detached telemetry writes. They are NOT awaited by
-        # the request that scheduled them, so a still-pending one would be
-        # destroyed with the loop — losing the last ``last_used_at`` bump before
-        # a deploy, which is the #1854 class (a live credential that looks
-        # never-used gets rotated first). A wedged write must not hold the
-        # shutdown open, and a telemetry drain must never become a shutdown
+        # #10893/#14280: drain THIS loop's remaining capture work AND detached
+        # telemetry writes inside ONE shared bounded deadline. They are NOT
+        # awaited by the request that scheduled them, so a still-pending one
+        # would be destroyed with the loop — losing the last ``last_used_at``
+        # bump (#1854) or a capture's terminal outcome (#14280). A wedged write
+        # must not hold shutdown open, and neither drain may become a shutdown
         # FAILURE — hence the suppression, matching the step above.
         with suppress(Exception):
-            # ⛔ ONLY THIS LOOP'S TASKS, RE-FILTERED INSIDE THE SUPPRESSION. A
-            # lifespan may run more than once in a process (this repo's own
-            # suite does), and a task from a closed loop makes ``asyncio.wait``
-            # raise "Event loop is closed" or pay its full timeout on every
-            # later shutdown. An entry on a CLOSED loop can never settle, so
-            # only that one is dropped; an entry on a LIVE foreign loop is left
-            # alone (see below) — this set is its only strong reference. The
-            # filter is applied here, immediately before the wait, because
-            # another thread's loop can add one between any earlier snapshot and
-            # this call.
             _loop = asyncio.get_running_loop()
-            # ⛔ DROP ONLY UNFINISHABLE ENTRIES, AND BUILD THE WAIT LIST rather
-            # than filtering the SET: a foreign loop that is still RUNNING in
-            # another thread will settle on its own, and this set is the only
-            # strong reference keeping it from being collected before it runs —
-            # removing it would be exactly the silent drop the set exists to
-            # prevent. Only a task whose loop is CLOSED can never settle, so only
-            # that one lingers and only that one is discarded.
-            for _task in list(_DETACHED_TELEMETRY):
-                if _task.get_loop().is_closed():
-                    _DETACHED_TELEMETRY.discard(_task)
-            _waiting = [t for t in _DETACHED_TELEMETRY if t.get_loop() is _loop]
-            if _waiting:
-                _settled, pending = await asyncio.wait(_waiting, timeout=5.0)
-                if pending:
-                    _telemetry_logger.warning(
-                        "shutdown: %d detached telemetry write(s) still pending "
-                        "after 5 s — those last_used_at bumps may be lost. The "
-                        "window is NOT released here (a cancelled submission "
-                        "may still be running in its worker, so a release could "
-                        "double-submit): a CONTINUING process waits out the "
-                        "window, while a restarted one starts with an empty "
-                        "window and bumps on its first request",
-                        len(pending))
-                    for task in pending:
-                        task.cancel()
+            await _drain_shutdown_work(_loop)
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
@@ -6565,6 +7089,17 @@ app.add_middleware(InFlightMiddleware)
 #: its record.
 _TRANSPORT_WAIT_BOUND_EXEMPT = frozenset({("POST", "/v1/context")})
 
+#: #16154 — the two exact GET REST reads whose already-finally-refused
+#: queued query input may be omitted. Every other route keeps its work.
+_QUERY_REFUSAL_REST_ROUTES = frozenset({
+    ("GET", "/v1/search"), ("GET", "/v1/issue-insight"),
+})
+
+#: Private sentinel returned by an eligible read callable when it consumed a
+#: final-refusal omission; it distinguishes omitted work from a real offload
+#: domain_error without growing the published offload outcome vocabulary.
+_READ_QUERY_OMITTED = object()
+
 #: The PREFIX exemption — a CLASS, not another instance of the one above, and
 #: deliberately kept separate so the two readings stay distinguishable.
 #:
@@ -7535,11 +8070,24 @@ class WaitBoundMiddleware:
         # only for a load THIS request owns — never a concurrent request's.
         from tortoise.embeddings import request_load_owner
         from tortoise.read_stages import request_stages as _bind_read_stages
+        # #16154: bind a data-free per-exchange refusal marker while creating
+        # the app task, only on the two exact GET REST reads and the mounted MCP
+        # surface. On MCP the parent stays inactive until a recognized dispatch
+        # creates its child; REST reads are eligible directly.
+        _refusal_method = str(scope.get("method", "")).upper()
+        _rest_refusal_route = (_refusal_method, route_path) in _QUERY_REFUSAL_REST_ROUTES
+        refusal_signal = None
+        if _rest_refusal_route or _is_jsonrpc_surface(route_path):
+            refusal_signal = _new_refusal_signal()
         owner = object()
         with contextlib.ExitStack() as _bindings:
             _bindings.enter_context(request_load_owner(owner))
             if request_stages is not None:
                 _bindings.enter_context(_bind_read_stages(request_stages))
+            if refusal_signal is not None:
+                _bindings.enter_context(_bind_transport_refusal(refusal_signal))
+                if _rest_refusal_route:
+                    _bindings.enter_context(_bind_read_refusal(refusal_signal))
             task = asyncio.ensure_future(self.app(scope, receive, _guarded_send))
             # #10893 second cycle: the first boundary of the `pre_handler`
             # decomposition — arrival → the handler task EXISTS. After this line
@@ -7768,6 +8316,12 @@ class WaitBoundMiddleware:
                        if request_stages is not None else None)
         wire_stages = (request_stages.wire_snapshot()
                        if request_stages is not None else None)
+        # #16154: both diagnostic views are now preserved. Publish the final
+        # outer refusal on this committed pre-start branch BEFORE handing off
+        # the refusal; streaming continuations, task-done recovery and caller
+        # cancellation never reach this line.
+        if refusal_signal is not None:
+            refusal_signal.publish()
         _emit_wait_bound_breach(org_id or "", safe_route_path,
                                 scope.get("method", ""),
                                 int((time.monotonic() - t0) * 1000),
@@ -14557,6 +15111,80 @@ _DETACHED_TELEMETRY: set[asyncio.Task] = set()
 _telemetry_logger = logging.getLogger("tortoise.api")
 
 
+async def _drain_shutdown_work(loop) -> None:
+    """Wait for this loop's capture work and detached telemetry (#14280).
+
+    ONE monotonic deadline (at most five seconds) is shared from the start, so
+    a slow telemetry write cannot starve capture work or buy a second five
+    seconds. Only work owned by ``loop`` is waited on; foreign live loops are
+    never driven, and closed-loop residue is pruned. Capture work is NEVER
+    cancelled to enforce the wait — the deadline only bounds how long shutdown
+    waits; telemetry keeps its own cancellation/warning policy.
+    """
+    deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
+
+    def _telemetry_pending() -> list:
+        # Drop only unfinishable entries: a task on a closed loop can never
+        # settle. Foreign live-loop tasks stay in the set (it is their only
+        # strong reference) and are simply not waited on here.
+        for _task in list(_DETACHED_TELEMETRY):
+            if _task.get_loop().is_closed():
+                _DETACHED_TELEMETRY.discard(_task)
+        return [t for t in list(_DETACHED_TELEMETRY)
+                if t.get_loop() is loop and not t.done()]
+
+    while True:
+        _telemetry = _telemetry_pending()
+        _capture = _capture_pending_for_loop(loop)
+        if not _telemetry and not _capture:
+            return
+        _remaining = deadline - time.monotonic()
+        if _remaining <= 0:
+            break
+        _waiter = _capture_work_waiter(loop)
+        try:
+            # Re-snapshot AFTER registering the waiter and BEFORE suspending.
+            _telemetry = _telemetry_pending()
+            _capture = _capture_pending_for_loop(loop)
+            if not _telemetry and not _capture:
+                return
+            _awaitables = list(_telemetry)
+            if _waiter is not None:
+                _awaitables.append(_waiter)
+            if _awaitables:
+                await asyncio.wait(
+                    _awaitables, timeout=_remaining,
+                    return_when=asyncio.FIRST_COMPLETED)
+            else:  # pragma: no cover - waiter always exists on a live loop
+                await asyncio.sleep(_remaining)
+        finally:
+            _capture_remove_waiter(loop, _waiter)
+        # Let completion callbacks run before re-checking: a finished task must
+        # not conceal a cleanup submitted by its done callback.
+        await asyncio.sleep(0)
+
+    _telemetry = _telemetry_pending()
+    if _telemetry:
+        _telemetry_logger.warning(
+            "shutdown: %d detached telemetry write(s) still pending "
+            "after 5 s — those last_used_at bumps may be lost. The "
+            "window is NOT released here (a cancelled submission "
+            "may still be running in its worker, so a release could "
+            "double-submit): a CONTINUING process waits out the "
+            "window, while a restarted one starts with an empty "
+            "window and bumps on its first request",
+            len(_telemetry))
+        for task in _telemetry:
+            task.cancel()
+    _capture = _capture_pending_for_loop(loop)
+    if _capture:
+        _logger.warning(
+            "shutdown: %d capture work item(s) still pending after %.1f s — "
+            "incomplete capture drain; remaining capture work was NOT "
+            "cancelled (a stuck writer or failed submit is not a successful "
+            "save)", len(_capture), _CAPTURE_SHUTDOWN_BUDGET_S)
+
+
 def _detach_telemetry(task: asyncio.Task, *, op: str = "telemetry",
                       key_id: str | None = None) -> None:
     """Keep a scheduled telemetry task alive until it settles (#10893).
@@ -15941,7 +16569,8 @@ async def create_object(body: CreateObjectRequest, request: Request,
     # off-loop twin takes the same `sdk=` and forwards it to the count (a second
     # `_check_org_limit` beside it would count twice and open two 402 paths).
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=True)
     # #5475: the kind must not widen the graph's own approval set. #9572: only a
     # NAMED kind is checked — an absent one is not a kind, and the fold supplies
     # the ``'other'`` default ON CREATE. #9572 review P2: BLANK is not a kind
@@ -15952,6 +16581,9 @@ async def create_object(body: CreateObjectRequest, request: Request,
     _okind = named_kind(body.objectKind)
     if _okind is not None:
         await _require_approved_kind(sdk, _okind, door="create_object")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         props = {}
         if body.status:
@@ -15973,7 +16605,19 @@ async def create_object(body: CreateObjectRequest, request: Request,
         # worker thread so THIS pinned call cannot freeze the single event loop
         # while it runs. Same asyncio.to_thread pattern as /v1/search;
         # response and error semantics are unchanged.
-        node = await asyncio.to_thread(sdk._create_object, body.name, **props)
+        # #16385: thread the off-loop cache-fold verdict into the worker as data
+        # so the record-first writer skips FalkorDB on over-cap and fails closed
+        # with QuotaExceededError on journal-less deployments.
+        def _write_object() -> dict:
+            with cache_fold_denial_scope(cache_fold):
+                return sdk._create_object(body.name, **props)
+
+        node = await asyncio.to_thread(_write_object)
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_object failed")
@@ -16017,21 +16661,35 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
     # writes (`_check_org_limit`'s `sdk:` doc) — and the ONE gate is the
     # off-loop twin, forwarding that same `sdk=` to the count.
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=True)
     # #5475: the same input constraint as /v1/objects, on the subject door
     # (#9572: only a NAMED kind — see CreateObjectRequest; BLANK is not a kind,
     # per ``kind_fallbacks.named_kind``).
     _skind = named_kind(body.subjectKind)
     if _skind is not None:
         await _require_approved_kind(sdk, _skind, door="create_subject")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         # #3718: sync FalkorDB I/O — off-loaded off the event loop (see
         # create_object above for the pattern and rationale). #9572: forward the
         # kind ONLY when the caller named one, so a bare re-create cannot reset
         # a stored kind to the default.
+        # #16385: thread the off-loop cache-fold verdict into the worker as data.
         _kind = ({"subjectKind": _skind} if _skind is not None else {})
-        node = await asyncio.to_thread(
-            sdk._create_subject, body.name, **_kind)
+
+        def _write_subject() -> dict:
+            with cache_fold_denial_scope(cache_fold):
+                return sdk._create_subject(body.name, **_kind)
+
+        node = await asyncio.to_thread(_write_subject)
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_subject failed")
@@ -16062,7 +16720,15 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    # #16385: plain POST /v1/points is record-first (`PointAdded`); when
+    # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
+    # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
+    _point_truth_carried = not bool(body.about_object)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=_point_truth_carried)
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         # #3718: sdk.create_point + the about edge are SYNC FalkorDB socket
         # I/O — both run in ONE worker thread (a single hand-off keeps the
@@ -16091,13 +16757,14 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             # not clear; `update_knowledge` does.
             if body.goalState is not None:
                 _author_props["goalState"] = body.goalState
-            out = sdk._create_point(
-                content=body.content,
-                kind=body.kind,
-                tags=body.tags,
-                dedup=body.dedup,
-                **_author_props,
-            )
+            with cache_fold_denial_scope(cache_fold):
+                out = sdk._create_point(
+                    content=body.content,
+                    kind=body.kind,
+                    tags=body.tags,
+                    dedup=body.dedup,
+                    **_author_props,
+                )
             if body.about_object:
                 # #1643: ID-based edge (never the name-resolution path, which
                 # mints Subject stubs on miss — #334 class).
@@ -16114,6 +16781,11 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         result = await asyncio.to_thread(_write_point)
     except HTTPException:
         raise
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_point failed")
@@ -16142,24 +16814,25 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `_DREAM_DRAIN_GRAPHS`.)
     # (`_data_sdk` refuses the falsy-namespace org first with 403
     # GRAPH_NOT_FOUND, so that shape is latent rather than live.)
-    _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
-    _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
-                   # graph-bound key → ITS custom graph; org-wide/session →
-                   # the org-keyed drain, which opens the org's DEFAULT graph
-                   # — i.e. the same graph THIS request used, historical or
-                   # promoted
-                   graph_namespace=_dream_ns,
-                   # #9188: the record's tenant for the SAME graph, resolved
-                   # once from THIS request's credential. Nothing else in the
-                   # drain knows it (`_open_sdk` opens a namespace, not a
-                   # tenant), and an armed lane otherwise refuses every
-                   # dream-emitted record `no_tenant`.
-                   record_tenant=_dream_record_tenant(org, _dream_ns),
-                   # #10452 review P2: …and the GRAPH that tenant names, from
-                   # the SAME credential and the same instant, so the drain
-                   # cannot open a different one. I/O-FREE: this is the
-                   # resolver `_data_sdk` opened with on this very request.
-                   default_graph_name=_default_graph_name(org))
+    if cache_fold is None:
+        _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
+        _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
+                       # graph-bound key → ITS custom graph; org-wide/session →
+                       # the org-keyed drain, which opens the org's DEFAULT graph
+                       # — i.e. the same graph THIS request used, historical or
+                       # promoted
+                       graph_namespace=_dream_ns,
+                       # #9188: the record's tenant for the SAME graph, resolved
+                       # once from THIS request's credential. Nothing else in the
+                       # drain knows it (`_open_sdk` opens a namespace, not a
+                       # tenant), and an armed lane otherwise refuses every
+                       # dream-emitted record `no_tenant`.
+                       record_tenant=_dream_record_tenant(org, _dream_ns),
+                       # #10452 review P2: …and the GRAPH that tenant names, from
+                       # the SAME credential and the same instant, so the drain
+                       # cannot open a different one. I/O-FREE: this is the
+                       # resolver `_data_sdk` opened with on this very request.
+                       default_graph_name=_default_graph_name(org))
     # Log audit event
     await _async_audit(
         request, org["org_id"], "point_create",
@@ -16355,7 +17028,11 @@ async def list_points(
     candidates = len(rows)
     results = []
     for r in rows[:limit]:
-        d = r[0]
+        # #15444: `properties(n)` is the STORAGE shape, not the wire shape —
+        # a :Point row carries its stored vector whenever the embedder was
+        # armed. Project through the same rule as the search door (#15429)
+        # so an embedding (and its bookkeeping) never leaves this list route.
+        d = _drop_vector_props(r[0])
         if "pointKind" in d:
             d["kind"] = d.pop("pointKind")
         results.append(d)
@@ -18195,12 +18872,27 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
             # executor, where this 40–80 ms round trip sat behind other tenants'
             # stalls and became a 3.7–14.6 s answer. Same callable, same result;
             # only WHERE it runs changes.
-            results = await _read_offload(
-                lambda: sdk._tortoise_fts_query(
-                    q, limit=limit, read_status_out=status_out,
-                    _truncation_out=trunc_out,
-                    _state_question_out=state_out),
-                op="search")
+            def _search_call():
+                try:
+                    return sdk._tortoise_fts_query(
+                        q, limit=limit, read_status_out=status_out,
+                        _truncation_out=trunc_out,
+                        _state_question_out=state_out)
+                except _QueryOmitted:
+                    # #16154: a private omission is not a failure of the
+                    # offload; return the private sentinel so the seam records
+                    # a completed call, then end this refused branch normally.
+                    return _READ_QUERY_OMITTED
+
+            results = await _read_offload(_search_call, op="search")
+            if results is _READ_QUERY_OMITTED:
+                # Consume the discarded outcome BEFORE iterating results or
+                # reading status/residency fields; the caller already has its
+                # final refusal.
+                return None
+        except _QueryOmitted:
+            # Defensive: the wrapper above consumes it; keep the branch normal.
+            return None
         except HTTPException:
             # #10602 review P1: the read lane's capacity refusal is an
             # ``HTTPException`` (503 ``graph_unavailable``) and it is raised
@@ -24302,22 +24994,37 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
     harness — only the capture itself is observed.
     """
     _require_scope(org, "graphs:write", "capture_session")
+    # #14280: resolve the validated REST ID ONCE after scope and BEFORE the
+    # slot reservation, so admission, probe, write, receipt and cancellation all
+    # use the same value — including for server-minted ids. Omission, JSON null
+    # and the empty string mint; a real id (including a padded one) is used
+    # verbatim; the model boundary already refused invalid input. Nothing is
+    # written before admission.
+    from tortoise.ids import mint_session_id
+    _resolved_session_id = body.session_id or mint_session_id()
     try:
         # #3060: reserve ADMISSION before ANY state is written. Reserving (not
         # merely checking) bounds the queue under a concurrent burst, and a
         # 429 here cannot leave a half-created Session behind.
-        slot = _reserve_capture_slot(_capture_session_key(org, body.session_id))
+        slot = _reserve_capture_slot(
+            _capture_session_key(org, _resolved_session_id))
         # #3129: the impl records whether an ATTEMPT started and whether it
         # FINALIZED (recorded its outcome). If the request is cancelled between
         # the two, the Session would be left at `capture_ok=NULL`, which the
         # replay rule reads as "presumed captured" — a later same-session retry
         # would then be served 200 + a receipt with 0 turns extracted, forever.
-        _state: dict = {}
+        _state: dict = {"resolved_session_id": _resolved_session_id}
         try:
-            return await _capture_session_impl(body, request, org, slot=slot,
-                                               state=_state)
+            return await _capture_session_impl(
+                body, request, org, slot=slot, state=_state)
         except asyncio.CancelledError:
-            if _state.get("attempted") and not _state.get("finalized"):
+            _attempt = _state.get("attempt")
+            if _attempt is not None:
+                # The attempt's own completion boundary sequences any pending
+                # status write before the cleanup choice and holds the key.
+                _attempt.mark_cancelled()
+                _attempt.finish_inline()
+            elif _state.get("attempted") and not _state.get("finalized"):
                 # Off the loop (a dead graph socket would otherwise stall the
                 # liveness path), with the session key HELD until it lands:
                 # `hold_until` gates `slot.release()` in the finally below, so
@@ -24326,7 +25033,7 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                 try:
                     slot.hold_until(_submit_off_loop(
                         _CAPTURE_MARKER_EXECUTOR, _capture_abandoned_marker,
-                        _state.get("proj"), body.session_id,
+                        _state.get("proj"), _resolved_session_id,
                         _state.get("lane") or _capture_lane()))
                 except Exception:  # pragma: no cover - pool shut down
                     _logger.exception("abandoned-capture marker submit failed")
@@ -24351,7 +25058,7 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                     _observed_capture_harness(
                         org, body.harness,
                         await _stored_session_harness(
-                            org, body.session_id)),
+                            org, _resolved_session_id)),
                     e.detail)
             except Exception:
                 logging.getLogger("tortoise.api").exception(
@@ -24368,14 +25075,15 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
 
         _ref = record_hosted_fault(
             surface="session_capture_unexpected", raw=e,
-            org_id=org.get("org_id"), session_id=body.session_id,
+            org_id=org.get("org_id"), session_id=_resolved_session_id,
             exc_info=True)
         try:
             _record_capture_last_error(
                 org["org_id"],
                 _observed_capture_harness(
                     org, body.harness,
-                    await _stored_session_harness(org, body.session_id)),
+                    await _stored_session_harness(
+                        org, _resolved_session_id)),
                 f"internal capture error ({_ref}) — quote this reference if "
                 f"you report this")
         except Exception:
@@ -24398,7 +25106,9 @@ _SWEEP_EVENT_DELETE_CYPHER = (
     "WITH count(s) AS present "
     "WHERE present = 0 "
     "MATCH (e:Event) WHERE e.eventId = $eid DETACH DELETE e "
-    "RETURN count(e)"
+    "WITH e, e.eventId AS eid "
+    "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DELETE pin "
+    "RETURN count(DISTINCT e)"
 )
 
 
@@ -24909,9 +25619,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # site and `extractor_v2`'s were the two hand-copies the ids.py helper
     # subsumes. A blank `body.session_id` never reaches here: `SessionRequest`
     # refuses it at the boundary (`_non_blank_session_id`).
-    from tortoise.ids import mint_session_id
+    resolved_session_id = (
+        state.get("resolved_session_id") if state is not None else None)
+    if resolved_session_id is not None:
+        session_id = resolved_session_id
+    else:
+        from tortoise.ids import mint_session_id
 
-    session_id = body.session_id or mint_session_id()
+        session_id = body.session_id or mint_session_id()
     now = datetime.now(UTC).isoformat()
     sdk, proj, session_row = await _capture_session_probe_off_loop(
         org, session_id)
@@ -25725,6 +26440,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # happened: the inline lanes finish before any reader could observe one, and
     # two extra graph round trips they cannot observe would be pure cost.
     _capture_phase_view = {"phase": "queued", "armed": False}
+    attempt = None
 
     async def _extract_capture() -> dict:  # the extraction lane
         """The post-record half of a capture: extract, then report what happened.
@@ -25865,7 +26581,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # #14232: the worker is entering the model call — say so on the
                 # record (no-op for the inline lanes; see the helper).
                 await _capture_extraction_started(
-                    proj, session_id, _capture_phase_view, now)
+                    proj, session_id, _capture_phase_view, now,
+                    attempt=attempt)
                 # #3060: same invariant as the v2 branch below — this extractor is
                 # synchronous (model calls included), so it must never run on the
                 # event loop, and never on the shared default pool either.
@@ -25964,7 +26681,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # See tests/test_capture_loop_responsiveness.py.
                 # #14232: seen as `extracting` from any reader's side from here on.
                 await _capture_extraction_started(
-                    proj, session_id, _capture_phase_view, now)
+                    proj, session_id, _capture_phase_view, now,
+                    attempt=attempt)
                 extracted, meta = await _run_capture_bounded(
                     slot, sdk._extract_session_v2,
                     extraction, session_id, now, master=tenant_master)
@@ -26542,7 +27260,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                         "WITH count(s) AS present "
                         "WHERE present = 0 "
                         "MATCH (p:Point) WHERE p.id IN $ids DETACH DELETE p "
-                        "RETURN count(p)",
+                        # A nonempty sweep journals the full set below, including
+                        # record-only turns. The guard must also gate their pins.
+                        "WITH count(p) AS removed WHERE removed > 0 "
+                        "UNWIND $ids AS pid "
+                        "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + pid}) DELETE pin "
+                        "RETURN coalesce(max(removed), 0)",
                         params={"sid": session_id, "ids": point_ids},
                     )
                     # #7951: journal the sweep ONLY when the guarded delete
@@ -26611,7 +27334,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     "WITH count(s) AS present "
                     "WHERE present = 0 "
                     "MATCH (src:Source {url:$url}) DETACH DELETE src "
-                    "RETURN count(src)",
+                    "WITH src, coalesce(src.id, src.url) AS srcId "
+                    "OPTIONAL MATCH (pin:Meta {key:'skos:Source:' + srcId}) DELETE pin "
+                    "RETURN count(DISTINCT src)",
                     params={"sid": session_id, "url": f"session:{session_id}"},
                 )
                 source_removed = bool(
@@ -27251,6 +27976,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # legacy-replay instead of re-attempting. Additive warning names the
             # residue.
             _terminal_written = True
+            _diag_text = None
             try:
                 # ⛔ #10893 (second cycle): a graph round trip INLINE on the single
                 # uvicorn worker until now — the LAST one on this handler's tail.
@@ -27258,37 +27984,28 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # same non-fatal arm.
                 _diag_text = _capture_diagnostics_stored(
                     _diagnostics_collected)
-                await _run_off_loop(
-                    _CAPTURE_EXECUTOR,
-                    lambda: proj.g.query(
-                        "MATCH (s:Session {id:$sid}) "
-                        "SET s.capture_ok=$ok, "
-                        "    s.capture_extractor=$extractor, "
-                        # #14232: the TERMINAL record clears the in-flight phase in
-                        # the SAME statement, so there is no instant at which a
-                        # session carries a terminal outcome AND a phase (a reader
-                        # would have to guess which one is current). FalkorDB deletes
-                        # a property SET to null, which is exactly the "in flight no
-                        # longer" state — no third sentinel value to interpret.
-                        "    s.capture_extraction_phase=NULL, "
-                        "    s.capture_extraction_phase_at=NULL, "
-                        # #15541: the diagnostic, in the SAME statement as the
-                        # outcome it describes — one write, so a crash cannot
-                        # leave a session whose outcome is recorded and whose
-                        # diagnostic is lost. ``coalesce`` (the SDK lane's own
-                        # rule) keeps a previously persisted diagnostic when THIS
-                        # attempt collected none; a session that never had one
-                        # stays absent, because FalkorDB deletes on ``SET null``.
-                        "    s.capture_diagnostics=coalesce($diag, "
-                        "s.capture_diagnostics)",
-                        params={"sid": session_id, "ok": _capture_ok_record,
-                                "extractor": _capture_extractor_record,
-                                "diag": _diag_text}))
+                if attempt is not None:
+                    cfut = attempt.submit_status(
+                        _CAPTURE_EXECUTOR, _run_capture_terminal_write,
+                        proj, session_id, _capture_ok_record,
+                        _capture_extractor_record, _diag_text, sdk,
+                        _diag_text, attempt)
+                    await asyncio.wrap_future(cfut)
+                else:
+                    # Direct/MCP callers without an attempt keep the legacy
+                    # inline path unchanged, sharing the one terminal-write
+                    # statement (and its Cypher census site).
+                    await _run_off_loop(
+                        _CAPTURE_EXECUTOR, _run_capture_terminal_write,
+                        proj, session_id, _capture_ok_record,
+                        _capture_extractor_record, _diag_text, sdk,
+                        _diag_text, None)
             except Exception as exc:  # pragma: no cover - graph hiccup
                 _terminal_written = False
                 extraction_warnings.append(
                     f"capture_ok state write failed: {type(exc).__name__}")
-            if _terminal_written and _diag_text is not None:
+            if (attempt is None and _terminal_written
+                    and _diag_text is not None):
                 # #15541: the journal carrier for the property the SET above
                 # wrote. ⛔ REQUIRED, not optional: a raw graph SET on the capture
                 # path with no trailing `SessionRecorded` leaves a journal-only
@@ -27540,142 +28257,176 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # zero-write replay (#1727) never call the model, so their tail is already
     # inside the budget and deferring them would be pure churn — and a replay
     # must not arm anything at all (#3129's guard, cited below).
-    if request is None or store_only or (session_existed and not retry_failed_capture):
-        return await _report_capture(await _extract_capture())
-
-    # ⛔ #3129 — ARM THE ABANDONED-CAPTURE MARKER, and arm it HERE, where the
-    # attempt is KNOWN to be genuine (`not store_only` and fresh-or-retry, the
-    # same predicate the lane branches use). Hoisting this unconditionally
-    # above the branch chain would arm it for a REPLAY too, whose `finalized` is
-    # never set (`_record_session_state` is False there) — so a cancelled task
-    # would write `capture_ok=false` over an already-PROCESSED session, and the
-    # next re-POST would take the #2335 TRUE-retry and re-extract on top of it.
-    # The lane is recorded so the marker names the extractor that really ran.
     if state is not None:
-        state["attempted"] = True
-        state["proj"] = proj
-        state["lane"] = _capture_lane()
+        try:
+            _attempt_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            _attempt_loop = None
+        attempt = _CaptureAttempt(
+            _attempt_loop, slot, proj, session_id, state)
+        state["attempt"] = attempt
 
-    # The phase the RECORD carries while the tail runs: `queued` from here until
-    # the worker picks the job up, `extracting` once it is inside the model call.
-    # Persisted (not just returned) because the read surfaces serve it to a
-    # caller polling `GET /v1/sessions/{id}` — a receipt alone would tell only
-    # the client that asked, and #2952's rule is that a queued/extracting session
-    # SAYS SO wherever it is read. Best-effort: a phase write must never fail a
-    # capture whose record already landed.
-    _capture_phase_view["armed"] = True
-    await _mark_capture_extraction_phase(proj, session_id, "queued", now)
-
-    # ⛔ ONE OWNER for capacity from here on. `hand_off()` before the task is
-    # created, because the endpoint's teardown runs `slot.release()` when the
-    # ack returns: without the hand-off that release decrements a slot the
-    # worker has not finished with, and the later `worker_done` decrements a
-    # SECOND time — a capacity UNDER-count, i.e. more captures admitted than
-    # `_CAPTURE_MAX_IN_FLIGHT` allows (#3060's ceiling is what makes this lane
-    # refuse instead of queueing without bound).
-    slot.hand_off()
-    slot.tail_pending()
-
-    task = asyncio.create_task(_extract_capture())
-    # A `create_task` future that nothing references can be garbage-collected
-    # mid-flight; the registry is the only thing that keeps it alive, and it is
-    # how a shutdown can name what it is waiting on.
-    _CAPTURE_TAIL_TASKS.add(task)
-    task.add_done_callback(_CAPTURE_TAIL_TASKS.discard)
-    # ⛔ THE TASK OWNS THE SLOT, not merely the extraction future. `hand_off()`
-    # above already told the request side to stop accounting, so if this task
-    # dies BEFORE `_run_capture_bounded` submits — a cancel at the first await,
-    # a dispatch failure (`_submit_off_loop` raises on a shut-down / broken
-    # pool), an exception on the lane — nothing else would ever run
-    # `worker_done`, and the leak would be SILENT in the one direction nobody
-    # can see: capacity ratchets to `_CAPTURE_MAX_IN_FLIGHT` (every later
-    # capture 429s) and this session id 409s forever. Both callbacks are
-    # idempotent, so binding them here is safe whether or not the extraction
-    # future also reports.
-
-    # ⛔ THE WINDOW IS ANCHORED ON ARRIVAL (`_capture_ack_grace_s`, which owns the
-    # arithmetic): the ack deadline is `arrival + _CAPTURE_ACK_DEADLINE_S`, so a
-    # slow RECORD phase SHRINKS the join instead of being paid twice. Measuring
-    # from here was the first implementation and it measured p95 ack 1.95 s
-    # against this issue's 1 s target — the record phase plus a full window that
-    # could never land. The transport bound is still a ceiling this cannot
-    # approach.
-    _grace = _capture_ack_grace_s(request)
-    _joined = _NO_JOIN
-    # ⛔ WHO RELEASES THE SLOT is decided ONCE, below, and the `finally` here is
-    # what makes it true on every exit — including the two the happy path never
-    # reaches. The extraction can RAISE inside the window (a provider that blew up,
-    # measured: `test_raise_shape_repost_replays_keeps_actor`, where the pre-change
-    # inline call raised into the same 500), and the caller's await can be
-    # CANCELLED (client gone, shutdown). In both cases the endpoint's own
-    # `slot.release()` no longer decrements anything — `hand_off()` moved the slot
-    # to the completion — so releasing only there would leave the session's
-    # in-flight key set forever and the next re-POST of that session getting a 409
-    # in place of the documented replay.
-    _handed_over = False
-    #: True when the REQUEST went away mid-join. The worker keeps the capacity
-    #: then (#3060's own contract, pinned by
-    #: `test_capture_loop_responsiveness.py::test_capture_slot_is_held_until_the_worker_finishes`):
-    #: the slot tracks REAL pool work, not the awaiting task, so releasing here
-    #: would let the cap be exceeded while the thread is still parked.
-    _abandoned = False
+    _handed_off_attempt = False
     try:
-        if _grace > 0.0:
-            try:
-                # `shield`, because a timeout must NOT cancel the work: the
-                # extraction is real, the record already landed, and cancelling it
-                # would be the one thing worse than answering late (the #2988
-                # doctrine — the bound abandons the AWAIT, never the worker).
-                _joined = await asyncio.wait_for(asyncio.shield(task), _grace)
-            except TimeoutError:
-                _joined = _NO_JOIN
-            except asyncio.CancelledError:
-                # The REQUEST went away mid-join. Today that abandoned the
-                # extraction, and the shape is preserved exactly: drop the
-                # coroutine, leave CAPACITY to the worker's own future (it cannot
-                # be cancelled), end the tail claim, and let the endpoint's
-                # `CancelledError` arm write the abandoned marker (it keys on
-                # `attempted and not finalized`, which is this state). Continuing
-                # the extraction under a cancelled request would race that marker
-                # against the terminal write, and the marker would land second.
-                _abandoned = True
-                task.cancel()
-                # ⛔ The task now has NOBODY else: the request is raising and the
-                # completion continuation is never created. Without this the slot
-                # was never released when the cancellation landed before the
-                # submit (measured: `_CAPTURE_IN_FLIGHT` stayed at 1 with the
-                # session key still held, forever). The helper is safe here
-                # precisely because it checks `worker_bound`: if the worker WAS
-                # submitted, its own future still owns the capacity.
-                task.add_done_callback(lambda _t: _capture_slot_finished(slot))
-                raise
+        if request is None or store_only or (session_existed and not retry_failed_capture):
+            return await _report_capture(await _extract_capture())
 
-        if _joined is not _NO_JOIN:
-            # Completion arrived inside the window: the caller gets today's
-            # receipt, built by today's code, on the same coroutine — the half that
-            # keeps this change additive for every client that reads the body. The
-            # REQUEST owns the slot here, exactly as it does on the non-extracting
-            # lanes.
-            return await _report_capture(_joined)
+        # ⛔ #3129 — ARM THE ABANDONED-CAPTURE MARKER, and arm it HERE, where the
+        # attempt is KNOWN to be genuine (`not store_only` and fresh-or-retry, the
+        # same predicate the lane branches use). Hoisting this unconditionally
+        # above the branch chain would arm it for a REPLAY too, whose `finalized` is
+        # never set (`_record_session_state` is False there) — so a cancelled task
+        # would write `capture_ok=false` over an already-PROCESSED session, and the
+        # next re-POST would take the #2335 TRUE-retry and re-extract on top of it.
+        # The lane is recorded so the marker names the extractor that really ran.
+        if state is not None:
+            state["attempted"] = True
+            state["proj"] = proj
+            state["lane"] = _capture_lane()
 
-        # Completion did not arrive (or the window was already spent): answer, and
-        # finish behind the answer.
-        _schedule_capture_completion(task, _report_capture, slot,
-                                     proj, session_id, state)
-        _handed_over = True
+        # The phase the RECORD carries while the tail runs: `queued` from here until
+        # the worker picks the job up, `extracting` once it is inside the model call.
+        # Persisted (not just returned) because the read surfaces serve it to a
+        # caller polling `GET /v1/sessions/{id}` — a receipt alone would tell only
+        # the client that asked, and #2952's rule is that a queued/extracting session
+        # SAYS SO wherever it is read. Best-effort: a phase write must never fail a
+        # capture whose record already landed.
+        _capture_phase_view["armed"] = True
+        if attempt is not None:
+            await _mark_capture_extraction_phase(
+                proj, session_id, "queued", now, attempt=attempt)
+        else:
+            await _mark_capture_extraction_phase(
+                proj, session_id, "queued", now)
+
+        # ⛔ ONE OWNER for capacity from here on. `hand_off()` before the task is
+        # created, because the endpoint's teardown runs `slot.release()` when the
+        # ack returns: without the hand-off that release decrements a slot the
+        # worker has not finished with, and the later `worker_done` decrements a
+        # SECOND time — a capacity UNDER-count, i.e. more captures admitted than
+        # `_CAPTURE_MAX_IN_FLIGHT` allows (#3060's ceiling is what makes this lane
+        # refuse instead of queueing without bound).
+        slot.hand_off()
+        slot.tail_pending()
+
+        task = asyncio.create_task(_extract_capture())
+        # A `create_task` future that nothing references can be garbage-collected
+        # mid-flight; the registry is the only thing that keeps it alive, and it is
+        # how a shutdown can name what it is waiting on.
+        _CAPTURE_TAIL_TASKS.add(task)
+        task.add_done_callback(_CAPTURE_TAIL_TASKS.discard)
+        _capture_track_task(task)
+        if attempt is not None:
+            attempt.bind_task(task, role="extraction")
+
+        # ⛔ THE TASK OWNS THE SLOT, not merely the extraction future. `hand_off()`
+        # above already told the request side to stop accounting, so if this task
+        # dies BEFORE `_run_capture_bounded` submits — a cancel at the first await,
+        # a dispatch failure (`_submit_off_loop` raises on a shut-down / broken
+        # pool), an exception on the lane — nothing else would ever run
+        # `worker_done`, and the leak would be SILENT in the one direction nobody
+        # can see: capacity ratchets to `_CAPTURE_MAX_IN_FLIGHT` (every later
+        # capture 429s) and this session id 409s forever. Both callbacks are
+        # idempotent, so binding them here is safe whether or not the extraction
+        # future also reports.
+
+        # ⛔ THE WINDOW IS ANCHORED ON ARRIVAL (`_capture_ack_grace_s`, which owns the
+        # arithmetic): the ack deadline is `arrival + _CAPTURE_ACK_DEADLINE_S`, so a
+        # slow RECORD phase SHRINKS the join instead of being paid twice. Measuring
+        # from here was the first implementation and it measured p95 ack 1.95 s
+        # against this issue's 1 s target — the record phase plus a full window that
+        # could never land. The transport bound is still a ceiling this cannot
+        # approach.
+        _grace = _capture_ack_grace_s(request)
+        _joined = _NO_JOIN
+        # ⛔ WHO RELEASES THE SLOT is decided ONCE, below, and the `finally` here is
+        # what makes it true on every exit — including the two the happy path never
+        # reaches. The extraction can RAISE inside the window (a provider that blew up,
+        # measured: `test_raise_shape_repost_replays_keeps_actor`, where the pre-change
+        # inline call raised into the same 500), and the caller's await can be
+        # CANCELLED (client gone, shutdown). In both cases the endpoint's own
+        # `slot.release()` no longer decrements anything — `hand_off()` moved the slot
+        # to the completion — so releasing only there would leave the session's
+        # in-flight key set forever and the next re-POST of that session getting a 409
+        # in place of the documented replay.
+        _handed_over = False
+        #: True when the REQUEST went away mid-join. The worker keeps the capacity
+        #: then (#3060's own contract, pinned by
+        #: `test_capture_loop_responsiveness.py::test_capture_slot_is_held_until_the_worker_finishes`):
+        #: the slot tracks REAL pool work, not the awaiting task, so releasing here
+        #: would let the cap be exceeded while the thread is still parked.
+        _abandoned = False
+        try:
+            if _grace > 0.0:
+                try:
+                    # `shield`, because a timeout must NOT cancel the work: the
+                    # extraction is real, the record already landed, and cancelling it
+                    # would be the one thing worse than answering late (the #2988
+                    # doctrine — the bound abandons the AWAIT, never the worker).
+                    _joined = await asyncio.wait_for(asyncio.shield(task), _grace)
+                except TimeoutError:
+                    _joined = _NO_JOIN
+                except asyncio.CancelledError:
+                    # The REQUEST went away mid-join. Cancel the extraction
+                    # coroutine so it cannot submit further status writes; the
+                    # attempt's completion boundary waits for its tracked writes
+                    # and its worker before choosing the abandonment marker.
+                    _abandoned = True
+                    task.cancel()
+                    if attempt is not None:
+                        attempt.mark_cancelled()
+                    else:
+                        # The task now has NOBODY else: the request is raising and the
+                        # completion continuation is never created. Without this the slot
+                        # was never released when the cancellation landed before the
+                        # submit (measured: `_CAPTURE_IN_FLIGHT` stayed at 1 with the
+                        # session key still held, forever). The helper is safe here
+                        # precisely because it checks `worker_bound`: if the worker WAS
+                        # submitted, its own future still owns the capacity.
+                        task.add_done_callback(
+                            lambda _t: _capture_slot_finished(slot))
+                    raise
+
+            if _joined is not _NO_JOIN:
+                # Completion arrived inside the window: the caller gets today's
+                # receipt, built by today's code, on the same coroutine — the half that
+                # keeps this change additive for every client that reads the body. The
+                # REQUEST owns the slot here, exactly as it does on the non-extracting
+                # lanes.
+                return await _report_capture(_joined)
+
+            # Completion did not arrive (or the window was already spent): answer, and
+            # finish behind the answer.
+            _schedule_capture_completion(
+                task, _report_capture, slot, proj, session_id, state,
+                attempt=attempt)
+            _handed_over = True
+            if attempt is not None:
+                _handed_off_attempt = True
+        finally:
+            if not _handed_over and attempt is None:
+                # The tail claim ends HERE whatever happened — with the request gone
+                # there is nothing left that would ever call `complete_tail`, and the
+                # key would then be held for the life of the process (a permanent 409
+                # for that session). `worker_done` is the other half and is NOT
+                # unconditional: when the worker still runs, its own future releases
+                # capacity (`_run_capture_bounded` binds it), and on the raising arm
+                # the call is idempotent with that binding — but on the ABANDONED arm
+                # calling it would free a slot the parked thread still occupies.
+                slot.complete_tail()
+                if not _abandoned:
+                    slot.worker_done()
+    except asyncio.CancelledError:
+        if attempt is not None:
+            attempt.mark_cancelled()
+        raise
+    except BaseException as exc:
+        if attempt is not None:
+            attempt.mark_raised(exc)
+        raise
     finally:
-        if not _handed_over:
-            # The tail claim ends HERE whatever happened — with the request gone
-            # there is nothing left that would ever call `complete_tail`, and the
-            # key would then be held for the life of the process (a permanent 409
-            # for that session). `worker_done` is the other half and is NOT
-            # unconditional: when the worker still runs, its own future releases
-            # capacity (`_run_capture_bounded` binds it), and on the raising arm
-            # the call is idempotent with that binding — but on the ABANDONED arm
-            # calling it would free a slot the parked thread still occupies.
-            slot.complete_tail()
-            if not _abandoned:
-                slot.worker_done()
+        if attempt is not None and not _handed_off_attempt:
+            attempt.finish_inline()
 
     # ── THE ACK ───────────────────────────────────────────────────────────
     # Built from the RECORD-phase facts only. ⛔ `extracted: 0` here is not a
@@ -32578,7 +33329,8 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         #    never deletes the issue/entity it referenced).
         deleted_point_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
-            "DETACH DELETE p RETURN p.id",
+            "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + p.id}) "
+            "DETACH DELETE p, pin RETURN DISTINCT p.id",
             params={"sid": session_id},
         ).result_set
         # #7951: journal each removed Point FROM THE DELETE'S OWN RESULT
@@ -32642,16 +33394,23 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
             _named = {r[0] for r in deleted_point_rows if r and r[0]}
             _record_turn_ids = _record_session_turn_ids(session_id,
                                                         _record_tenant)
-            for _tid in _record_turn_ids or ():
-                if _tid in _named:
-                    continue
-                _named.add(_tid)
-                sdk._journal_entity_mutation("Point", _tid, "delete")
+            # A record-only turn can retain an explicit type after eviction.
+            # End it only on this hard delete, using the tenant's own turn IDs.
+            _record_only = [tid for tid in dict.fromkeys(_record_turn_ids or ())
+                            if tid not in _named]
+            if _record_only:
+                proj.g.query(
+                    "UNWIND $ids AS tid MATCH (pin:Meta {key:'skos:Point:' + tid}) DELETE pin",
+                    params={"ids": _record_only},
+                )
+                for _tid in _record_only:
+                    sdk._journal_entity_mutation("Point", _tid, "delete")
 
         # 4) the sessionCaptured provenance Event(s) by the collected ids.
         if event_ids:
             proj.g.query(
-                "MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e",
+                "UNWIND $ids AS eid OPTIONAL MATCH (e:Event {eventId:eid}) "
+                "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DETACH DELETE e, pin",
                 params={"ids": event_ids},
             )
             # #7951: journal each removed Event (fold keys on `eventId`).
@@ -32659,10 +33418,7 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
                 sdk._journal_entity_mutation("Event", _eid, "delete")
 
         # 5) the agentSession Source stub (url = session:{id}) + the Session.
-        proj.g.query(
-            "MATCH (src:Source {url:$url}) DETACH DELETE src",
-            params={"url": url},
-        )
+        proj._delete_typed_entity("Source", "url", url, delete_missing=True)
         proj.g.query(
             "MATCH (s:Session {id:$sid}) DETACH DELETE s",
             params={"sid": session_id},
@@ -40009,7 +40765,7 @@ def _filter_tortoise_export_snapshot(
     live_only: bool = False,
     exclude_episodic: bool = False,
 ) -> tuple[list[dict], list[dict], list[dict], list[dict], dict[str, int]]:
-    from tortoise.export_formats import _is_episodic_node, _is_non_live_node
+    from tortoise.export_formats import _is_episodic_node, _is_non_live_node, _is_type_pin
 
     #: One accumulator for the whole export, so the count the caller is told is the
     #: number of credential spans this response actually rewrote (see
@@ -40018,14 +40774,19 @@ def _filter_tortoise_export_snapshot(
     redaction_counts: dict[str, int] = {}
 
     def _keep_node(labels: list[str], props: dict) -> bool:
+        if (live_only or exclude_episodic) and _is_type_pin(labels, props):
+            return False
         if live_only and _is_non_live_node(props):
             return False
         return not (exclude_episodic and _is_episodic_node(labels, props))
 
-    kept_points = [
-        _redact_export_value(p, counts=redaction_counts) for p in points
-        if _keep_node(["Point"], p)
-    ]
+    kept_points = []
+    excluded_ids: set[str] = set()
+    for point in points:
+        if _keep_node(["Point"], point):
+            kept_points.append(_redact_export_value(point, counts=redaction_counts))
+        elif point.get("id"):
+            excluded_ids.add(str(point["id"]))
     kept_entities = [
         _redact_export_value(e, counts=redaction_counts) for e in entities
         if _keep_node(list(e.get("labels") or []), e)
@@ -40039,10 +40800,24 @@ def _filter_tortoise_export_snapshot(
     # `format=jsonld`/`turtle` kept the non-episodic ones — one endpoint, two
     # answers. `live_only` had the symmetric gap (no non-live test on events at all),
     # and `_keep_node` already applies both.
-    kept_events = [
-        _redact_export_value(ev, counts=redaction_counts) for ev in events
-        if _keep_node(["Event"], ev)
-    ]
+    # Revisions carry edited content and assignments without repeating the
+    # original kind. The feed may be newest first and the owner already cold.
+    if exclude_episodic:
+        for ev in events:
+            payload = ev.get("payload")
+            if (str(ev.get("type")).startswith("Point") and isinstance(payload, dict)
+                    and payload.get("id") and _is_episodic_node(["Event"], ev)):
+                excluded_ids.add(str(payload["id"]))
+    kept_events = []
+    for ev in events:
+        if not _keep_node(["Event"], ev):
+            continue
+        payload = ev.get("payload")
+        if (excluded_ids and str(ev.get("type")).startswith("Point") and isinstance(payload, dict)
+                and any(str(payload[k]) in excluded_ids for k in ("id", "new_id", "corrected_by")
+                        if payload.get(k))):
+            continue
+        kept_events.append(_redact_export_value(ev, counts=redaction_counts))
 
     kept_ids: set[str] = set()
     for p in kept_points:
@@ -45983,6 +46758,11 @@ async def issue_insight(title: str, body: str | None = None,
     try:
         return await asyncio.to_thread(
             sdk._issue_insight, title=title, body=body, repo=repo, limit=limit)
+    except _QueryOmitted:
+        # #16154: consume the private omission only inside the already
+        # finally-refused REST exchange; end this abandoned branch normally
+        # before the broad error arm could log a false failure.
+        return None
     except Exception:
         logging.getLogger("tortoise.api").exception("issue_insight failed")
         raise HTTPException(status_code=500, detail="Insight unavailable")  # noqa: B904

@@ -15,12 +15,12 @@ import { errorMessage, headerUpgradeEligible, nudgeRoute, shouldNudgeUpgrade } f
 // unit-tested (nodeUsage.test.js).
 import { nextUpgradePlan, nodeBarColor, nodeNudge, nodeUsage, nodeUsageText } from './nodeUsage.js'
 import {
-  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, nextWizardFamilyOpen, skillArchiveUrl,
+  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, allMcpKeyless, canObserveHarness, connectKeyBlockLeaf, groupOwnsKeyAffordance, harnessDisplayName, harnessFamilyOf, harnessMcpKeyless, localLaneSelected, nextWizardFamilyOpen, recordingBlockLeaf, skillArchiveUrl,
 } from './harnesses.js'
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
 // it as source is the mechanism that produced five false greens.
-import { COPY_PROMPT_LABEL, DECIDE_PAYOFF_NOTE, DECIDE_PROMPT_OPTIONS, HARNESS_DIAGNOSTIC_PROMPT, WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
+import { ANTIGRAVITY_LOCAL_NOTE, ANTIGRAVITY_OAUTH_NOTE, COPY_PROMPT_LABEL, DECIDE_PAYOFF_NOTE, DECIDE_PROMPT_OPTIONS, HARNESS_DIAGNOSTIC_PROMPT, WIZARD_CAPTIONS, WIZARD_LEDE, antigravityLocalSetupText, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
 // #1728 Slice 3 (Tasks 16-17): the SHARED 4-state capture-status derivation
 // (off → install-pending → waiting → active, probe-driven) — pure, node --test
 // unit-tested (captureStatus.test.js). #1927: the re-ask gate predicate was
@@ -1590,6 +1590,16 @@ function teamHasUpgrade(team) {
 }
 
 function App() {
+  // A different account needs a fresh dashboard, even in the same Organization.
+  // Remount to discard the old setup, its keys and any pending UI updates.
+  const [sessionVersion, onAccountChange] = React.useReducer(version => version + 1, 0)
+  // Only the initial load needs the fragment captured before OAuth cleanup.
+  // A new account starts at the address the user is looking at now.
+  const initialHash = sessionVersion === 0 ? landingHash : window.location.hash
+  return <Dashboard key={sessionVersion} initialHash={initialHash} onAccountChange={onAccountChange} />
+}
+
+function Dashboard({ initialHash, onAccountChange }) {
   // #1280 (P0, mirrored from fix/1280): banner state MUST live inside the
   // component — a module-top-level useState crashes the whole bundle.
   const [banner, setBanner] = React.useState('')
@@ -1895,7 +1905,7 @@ function claimIntentInFlight() {
   const [editingKeyId, setEditingKeyId] = React.useState(null)
   const [editingKeyName, setEditingKeyName] = React.useState('')
   const renameCancelRef = React.useRef(false) // key-label: Escape-in-edit suppresses the blur-save
-  const [capNotice, setCapNotice] = React.useState('') // #1147: tier-cap upgrade prompt (keys tab)
+  const [keysTabCapNotice, setCapNotice] = React.useState('') // #1147: tier-cap upgrade prompt (keys tab)
   // #4330 (review P2): the create-key dialog's OWN cap notice. `capNotice` is
   // shared with the rotate path, whose 402 message is rotate-specific ("revoke
   // an unused key first") — advice that is false inside the create dialog. A
@@ -1991,7 +2001,13 @@ function claimIntentInFlight() {
   // at all, which is the pre-existing rule). Derived at COMPONENT scope because
   // `renderHarnessGroup` (also component scope) needs it and the picker branch
   // cannot pass it down without a second source of truth.
-  const recordingBlockLeaf = wizardHarnesses.find((lh) => HARNESS_RECORDER[lh]) || null
+  //
+  // #16016 (owner decision 2026-12-13): the owner is now derived in the GROUP
+  // (`recordingBlockLeaf(wizardHarnesses, wizardLocalLaneOn)`), because an
+  // OAuth-FIRST leaf only writes a recorder once its OPTIONAL local lane is
+  // selected. It cannot be declared here: it reads the local-lane state, which
+  // is declared after `onboarding` (below) so the closure never touches a
+  // later-declared binding (#2426 TDZ class).
   // #15764 (#14907 wave 3 residual): the Organization-wide durable API key is ONE
   // org-wide resource — rendering `wizardKeyAffordance` (and `#wizard-paste-row`)
   // inside every ticked keyed group duplicated `id="wizard-paste-row"`, broke
@@ -2000,7 +2016,10 @@ function claimIntentInFlight() {
   // exactly ONE keyed group (the first ticked keyed leaf); subsequent keyed
   // groups without an in-memory key point to that shared block above, and once
   // the key is created or pasted every keyed group immediately receives it.
-  const keyBlockLeaf = wizardHarnesses.find((lh) => !HARNESS_OAUTH.includes(lh)) || null
+  // #16016: OAuth-FIRST leaves are keyless for the MCP connection, so they do
+  // not own the key block — that is the whole change. One derivation, in
+  // harnesses.js, so "does this connection need a key" has one answer.
+  const keyBlockLeaf = connectKeyBlockLeaf(wizardHarnesses)
   // #14907: which family's surfaces are REVEALED — deliberately separate from
   // the selection, because a family click opens its surfaces without picking
   // one, and single-surface families are selected by their own click. It is
@@ -2368,6 +2387,11 @@ function claimIntentInFlight() {
   // completion lock key on THIS.
   const forkAnswered = wizardFork === 'self' || wizardFork === 'build'
   const isBuildFork = wizardFork === 'build'
+  // A key limit is relevant to key setup. Keep the chooser and hosted OAuth
+  // instructions available, including a mixed selection. For a keyed-only
+  // selection keep the existing paste/skip remedy (#14907).
+  const capNotice = !welcomeMode || isBuildFork || (wizardHarness && wizardHarnesses.every(h => !harnessMcpKeyless(h)))
+    ? keysTabCapNotice : ''
   const wizardConnectPollRef = React.useRef(null)
   const wizardConnectPollFailsRef = React.useRef(0)
   const wizardConnectPollSuccessesRef = React.useRef(0)
@@ -2611,13 +2635,17 @@ function claimIntentInFlight() {
   // the branch did not offer" guarantee still holds: no picker, no
   // `wizardHarness`, no name.
   const harnessPickEstablished = !isBuildFork && !capNotice && !!wizardHarness
-  // #14907 wave 3: is EVERY ticked leaf a key-less OAuth surface? Two readers — the
-  // connect step's lede and its advance label — and both must read the WHOLE set:
-  // with Claude Web ticked first and Cursor second, the PRIMARY pick alone told the
-  // user "no API key is needed" above a group that opens with "Get your API key"
-  // (code-review P2). Declared once, here, so the two cannot drift.
-  const allKeyless = wizardHarnesses.length > 0
+  // #14907 wave 3: is EVERY ticked leaf key-less for its MCP connection? Two
+  // readers — the connect step's lede and its advance label — and both must read
+  // the WHOLE set: with Claude Web ticked first and Cursor second, the PRIMARY
+  // pick alone told the user "no API key is needed" above a group that opens with
+  // "Get your API key" (code-review P2). Declared once, here, so the two cannot
+  // drift. #16016: the predicate moved to harnesses.js (`allMcpKeyless`) because
+  // an OAuth-FIRST leaf is keyless for the connection while its local lane is
+  // not; the ANSWER is still one value read by both.
+  const allOauthConnectors = wizardHarnesses.length > 0
     && wizardHarnesses.every((h) => HARNESS_OAUTH.includes(h))
+  const allKeyless = allMcpKeyless(wizardHarnesses)
   // ⛔ #14907 WAVE 3: `doneHarnessName` and `doneHarnessHeadingName` lived here.
   // Both named a harness ON THE LAST PAGE (its body and its not-connected <h1>),
   // and both are deleted with that arm: the page names no harness at all now —
@@ -2852,9 +2880,7 @@ function claimIntentInFlight() {
   }
 
   const initialTab = (() => {
-    // #2509: read tab from landingHash (captured at module scope before
-    // supabase.js init, so OAuth fragment stripping doesn't interfere).
-    const h = landingHash
+    const h = initialHash
     if (h.startsWith('#/')) {
       const candidate = h.slice(2)
       if (KNOWN_TABS.includes(candidate)) return candidate
@@ -2870,7 +2896,7 @@ function claimIntentInFlight() {
   // #3890: the section a deep link is waiting to focus, seeded from the
   // landing hash so a new-tab deep link focuses too (the effect below runs
   // once the section's tab has rendered).
-  const deepLinkRef = React.useRef(resolveSectionHash(landingHash))
+  const deepLinkRef = React.useRef(resolveSectionHash(initialHash))
   // #3890: a re-run trigger for the focus effect. A hash change that targets
   // the tab we are ALREADY on does not change `tab`, so state alone would
   // never re-run the effect (address-bar paste / forward-nav onto the section).
@@ -3054,6 +3080,15 @@ function claimIntentInFlight() {
   // declared here any more (see the note on the hoisted state).
   const [graphs, setGraphs] = React.useState([])
   const [currentOrgId, setCurrentOrgId] = React.useState(null)
+
+  // #16016: remember a local opt-in across steps of this setup only. Scope
+  // the render too, so a team switch cannot flash the previous team's key row.
+  const [wizardLocalLanes, setWizardLocalLanes] = React.useState({})
+  const wizardLocalLaneOn = (leaf) => localLaneSelected(wizardLocalLanes[leaf], leaf, currentOrgId)
+  React.useEffect(() => {
+    setWizardLocalLanes({})
+  }, [welcomeMode, authed, currentOrgId])
+
   // #1893 one-shot hydration: reconcile the persisted scope against the
   // live org repo list, exactly once per team session. Gated on the pure
   // shouldHydrate predicate (reposLoaded && onboarding && !reposLoadFailed
@@ -4500,6 +4535,15 @@ function claimIntentInFlight() {
   // heading is stable while the user reads it even if the projection moves under
   // them (a live-updating dialog heading is a thrash nobody asked for).
   const [wizardAdvanceWarn, setWizardAdvanceWarn] = React.useState(null)
+  // The projection request can outlive the choices it was checking. Drop
+  // the old answer even if the person exits and reopens the same setup.
+  const wizardCheckEpoch = React.useRef(0)
+  React.useLayoutEffect(() => {
+    wizardCheckEpoch.current += 1
+    setWizardConnectBusy(false)
+    setWizardAdvanceWarn(null)
+  }, [welcomeMode, authed, currentOrgId, wizardStep, isBuildFork, capNotice,
+    wizardHarnessesKey, wizardLocalLanes])
   const wizardAdvanceWarnRef = React.useRef(null)
   // #2392 a11y: the trigger the dialog must return focus to. Declared beside the
   // refs above for the same TDZ reason the effect is.
@@ -5837,15 +5881,36 @@ function claimIntentInFlight() {
   // the only remaining signal that the session may have changed underneath this
   // tab (a sign-out in another tab, an expired/revoked session) is window
   // focus. Re-read `/api/session` then, and mirror the outcome:
-  //   signed-in      → nothing to do (the cookie is the source of truth)
-  //   signed-out 401 → mirror logout() state and bounce to /auth
+  //   signed-in      → start fresh only if the account changed in another tab
+  //   signed-out 401 → clear this account, confirm any overlapping sign-in
   //   unavailable 503 → DO NOTHING. A store fault must never sign the user out
   //                     (#3485) — the next focus/action retries.
   React.useEffect(() => {
+    let nextRead = 0
+    let latestConfirmed = 0
+    let disposed = false
     const onFocus = async () => {
       if (!sessionTokenRef.current) return  // nothing established to re-validate
+      const read = ++nextRead
       const outcome = await readSession()
-      if (sessionGateAction(outcome) !== 'bounce') return
+      if (disposed || read < latestConfirmed || !sessionTokenRef.current) return
+      const action = sessionGateAction(outcome)
+      // A later unavailable check says nothing about who is signed in. Only
+      // a confirmed identity or sign-out supersedes an earlier focus check.
+      if (action === 'error') return
+      latestConfirmed = read
+      const mountedId = sessionMetaRef.current?.id
+      const changedAccount = action === 'render' && mountedId && outcome.user.id !== mountedId
+      // An older 401 can arrive during a new sign-in. Discard the old
+      // account now, then let the initial session check decide whether to
+      // redirect, keeping the current address if the new login succeeded.
+      const recheckSignOut = action === 'bounce' && read < nextRead
+      if (changedAccount || recheckSignOut) {
+        sessionTokenRef.current = null
+        onAccountChange()
+        return
+      }
+      if (action !== 'bounce') return
       // A 401 confirmed signed-out: mirror logout()'s local teardown and leave.
       sessionTokenRef.current = null
       setTeams([])
@@ -5853,8 +5918,11 @@ function claimIntentInFlight() {
       bounceToAuth()
     }
     window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
-  }, [])
+    return () => {
+      disposed = true
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [onAccountChange])
 
   async function refreshTeam(key, expectedOrgId, seq) {
     // P1 (code-review): extracted team refetch — the success-return poll loop
@@ -6890,11 +6958,13 @@ function claimIntentInFlight() {
   // reason: for a leaf nothing can observe, a line could only ever assert an
   // absence the projection cannot express.
   async function wizardHarnessContinue() {
+    const epoch = wizardCheckEpoch.current
     setWizardConnectBusy(true)
     // Best-effort, matching every other refreshOnboarding call site: it only
     // sharpens the reading of the server projection, and the write that used to
     // justify a blocking error is gone.
     await refreshOnboarding().catch(() => {})
+    if (epoch !== wizardCheckEpoch.current) return
     setWizardConnectBusy(false)
     // ⛔ #14907 wave 3 (code-review P2): only an arm that RENDERS the picker may
     // name a harness. The fork answer is changeable while setup is open and
@@ -6930,7 +7000,7 @@ function claimIntentInFlight() {
       return
     }
     const unseen = selected
-      .filter((h) => Boolean(HARNESS_RECORDER[h]))
+      .filter(h => canObserveHarness(h, wizardLocalLaneOn))
       .filter((h) => !harnessConnectionEvidence(read, h))
     if (unseen.length > 0) {
       // #2392 a11y: remember what had focus BEFORE the dialog opens, so dismissing
@@ -6950,9 +7020,10 @@ function claimIntentInFlight() {
   // can never both be mid-flight.
   async function wizardRecheckConnection() {
     if (wizardConnectBusy) return
+    const epoch = wizardCheckEpoch.current
     setWizardConnectBusy(true)
     await refreshOnboarding().catch(() => {})
-    setWizardConnectBusy(false)
+    if (epoch === wizardCheckEpoch.current) setWizardConnectBusy(false)
   }
   // "Let me try again" — closes the dialog and STAYS on the step, re-reading the
   // server so the strip beside the blocks updates with the answer. ⛔ code-review
@@ -6963,9 +7034,7 @@ function claimIntentInFlight() {
     // arm that does nothing else, which reads as a dead button.
     if (wizardConnectBusy) return
     setWizardAdvanceWarn(null)
-    setWizardConnectBusy(true)
-    await refreshOnboarding().catch(() => {})
-    setWizardConnectBusy(false)
+    await wizardRecheckConnection()
   }
   // "Continue anyway" — closes the dialog and advances. Deliberately the same
   // three statements the clean path runs, so the two arms cannot drift.
@@ -9870,7 +9939,11 @@ function claimIntentInFlight() {
                       // `tortoise install codex`'s recorder files its sessions. The
                       // three teach-human leaves have no recorder at all, so a switch
                       // there would promise an install that cannot happen.
-                      const recordingCapable = Boolean(HARNESS_RECORDER[leaf]) && leaf === recordingBlockLeaf
+                      // #16016: the owner is the derivation, so an OAuth-FIRST
+                      // leaf whose local lane is off never owns the switch, and a
+                      // later recorder leaf still does.
+                      const recordingCapable = Boolean(HARNESS_RECORDER[leaf])
+                        && leaf === recordingBlockLeaf(wizardHarnesses, wizardLocalLaneOn)
                       // #14907: the recording switch's state. One switch, so it
                       // reads ON only when BOTH halves it writes are on — a user
                       // who left extraction off in Settings sees the switch off,
@@ -9927,6 +10000,27 @@ function claimIntentInFlight() {
                       // never queue the shared create modal (it renders only in
                       // the dashboard tree, so it would pop after exit).
                       const keyModeToggleable = agentDriven2Step.includes(leaf)
+                      // #16016 (PROVE round 2): ONE pills block, rendered wherever a
+                      // key mode can be chosen. It used to live only in the KEYED
+                      // arm, which an OAuth-FIRST leaf no longer reaches — that took
+                      // the "Key separate from prompt" (password-manager) choice away
+                      // from Antigravity, which the owner decision explicitly keeps.
+                      const keyModePills = (
+                        <div className="key-pills">
+                          <button type="button" className={wizardKeyMode === 'included' ? 'active' : ''}
+                            aria-pressed={wizardKeyMode === 'included'}
+                            onClick={() => setWizardKeyMode('included')}>
+                            <strong>Key included in prompt</strong>
+                            <span>Fastest, puts the key in the prompt</span>
+                          </button>
+                          <button type="button" className={wizardKeyMode === 'separate' ? 'active' : ''}
+                            aria-pressed={wizardKeyMode === 'separate'}
+                            onClick={() => setWizardKeyMode('separate')}>
+                            <strong>Key separate from prompt</strong>
+                            <span>More secure, store in your password manager</span>
+                          </button>
+                        </div>
+                      )
                       /* #2756 (code-review P1): the Codex DESKTOP surface embeds
                          the key in the config block by construction, so there is
                          no separate key row there. Manual harnesses (no mode
@@ -9958,10 +10052,19 @@ function claimIntentInFlight() {
                       let procedureTailTitle = ''
                       let procedureTail = null
                       if (agentDriven2Step.includes(leaf)) {
+                        // #16016: Antigravity's hosted step is OAuth-FIRST, so the
+                        // title says so and the card is composed with NO key and
+                        // the keyless mode — the prompt ignores both by
+                        // construction, and passing them explicitly keeps the
+                        // call site honest for the next reader.
+                        if (leaf === 'antigravity') procedureTitle = 'Connect Tortoise over OAuth (no API key)'
+                        const connectText = leaf === 'antigravity'
+                          ? wizardPromptText(leaf, 1, '', 'separate')
+                          : wizardPromptText(leaf, 1, harnessKey, promptKeyMode)
                         procedure = (
                           <>
                             <p className="wizard-caption">{WIZARD_CAPTIONS.connect}</p>
-                            <WizardPromptCard text={wizardPromptText(leaf, 1, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.connectLabel} region={displayName}
+                            <WizardPromptCard text={connectText} label={WIZARD_CAPTIONS.connectLabel} region={displayName}
                               onCopied={() => wizardBeacon(leaf, 'both')} />
                           </>
                         )
@@ -9969,7 +10072,7 @@ function claimIntentInFlight() {
                         procedureTail = (
                           <>
                             <p className="wizard-caption">{WIZARD_CAPTIONS.verify}</p>
-                            <WizardPromptCard text={wizardPromptText(leaf, 2, harnessKey, promptKeyMode)} label={WIZARD_CAPTIONS.verifyLabel} region={displayName}
+                            <WizardPromptCard text={wizardPromptText(leaf, 2, harnessKey, promptKeyMode, currentOrgId)} label={WIZARD_CAPTIONS.verifyLabel} region={displayName}
                               onCopied={() => wizardBeacon(leaf, 'prompt')} />
                           </>
                         )
@@ -10145,6 +10248,83 @@ function claimIntentInFlight() {
                                 </WizardBlock>
                               )}
                             </>
+                          ) : leaf === 'antigravity' ? (
+                            /* #16016 (owner decision 2026-12-13). The hosted
+                               half renders NO key block: the connection is
+                               OAuth, so a mint/paste step here would ask for a
+                               credential that is never used. The local half is
+                               optional. Only a choice in this setup session
+                               for this organization can enable it. A teammate's
+                               install report says nothing about this machine. */
+                            <>
+                              <WizardBlock step={nextBlockStep()} title={procedureTitle}>
+                                {procedure}
+                                <p className="wizard-note">{ANTIGRAVITY_OAUTH_NOTE}</p>
+                              </WizardBlock>
+                              {procedureTail && (
+                                <WizardBlock step={nextBlockStep()} title={procedureTailTitle}>
+                                  {procedureTail}
+                                </WizardBlock>
+                              )}
+                              <WizardBlock step={nextBlockStep()} title="Optional: local CLI, skills and session capture">
+                                <div className="toggle-row">
+                                  <button
+                                    type="button"
+                                    className="switch"
+                                    role="switch"
+                                    aria-checked={wizardLocalLaneOn(leaf)}
+                                    data-on={wizardLocalLaneOn(leaf) ? 'true' : 'false'}
+                                    aria-label="Show local setup instructions for the Tortoise CLI, skills and session capture"
+                                    onClick={() => setWizardLocalLanes((cur) => ({
+                                      ...cur,
+                                      [leaf]: cur[leaf]?.orgId === currentOrgId ? null : { orgId: currentOrgId },
+                                    }))}
+                                  />
+                                  <div className="toggle-body">
+                                    <p className="wizard-note">{ANTIGRAVITY_LOCAL_NOTE}</p>
+                                  </div>
+                                </div>
+                                {wizardLocalLaneOn(leaf) && (
+                                  harnessKey ? (
+                                    <>
+                                      {keyModeToggleable && keyModePills}
+                                      {keyDisplayRow}
+                                      <p className="wizard-note">{KEY_VISIBILITY_NOTE}</p>
+                                      <p className="wizard-caption">{WIZARD_CAPTIONS.localSetup}</p>
+                                      <WizardPromptCard
+                                        text={antigravityLocalSetupText(harnessKey, wizardKeyMode)}
+                                        label={WIZARD_CAPTIONS.localSetupLabel} region={displayName}
+                                        onCopied={() => wizardBeacon(leaf, 'prompt')} />
+                                    </>
+                                  ) : groupOwnsKeyAffordance(leaf, keyBlockLeaf, wizardLocalLaneOn(leaf)) ? (
+                                    /* #16016: this group renders the page's ONE key
+                                       affordance either because a keyed leaf also
+                                       ticked and this is it, or because NO ticked
+                                       leaf needs a key and this lane is ON — the
+                                       second case is the Antigravity-only page,
+                                       where the test is vacuously false against
+                                       `keyBlockLeaf === null` and the lane was a
+                                       dead end (three PROVE reviewers found it). */
+                                    wizardKeyAffordance
+                                  ) : (
+                                    /* With a keyed leaf ticked and owned elsewhere,
+                                       point at it. Neutral wording (no "above"):
+                                       this group may render BELOW it, depending
+                                       on tick order. The null case renders NOTHING
+                                       rather than "…as .": it cannot happen while
+                                       the lane gate holds (groupOwnsKeyAffordance
+                                       answers TRUE when no leaf owns the block), and
+                                       a defensive null keeps the broken sentence
+                                       unreachable if the gate is ever removed. */
+                                    keyBlockLeaf === null ? null : (
+                                      <p className="dim small">
+                                        This uses the same organization API key as {harnessDisplayName(keyBlockLeaf)}.
+                                      </p>
+                                    )
+                                  )
+                                )}
+                              </WizardBlock>
+                            </>
                           ) : leaf === 'codexDesktop' ? (
                             <WizardBlock step={nextBlockStep()} title={harnessKey ? procedureTitle : 'Get your API key'}>
                               {harnessKey ? (
@@ -10176,22 +10356,7 @@ function claimIntentInFlight() {
                                     <p className="wizard-caption">
                                       This key connects {displayName} to {shownOrgName || 'your Organization'}. Keep it private.
                                     </p>
-                                    {keyModeToggleable && (
-                                      <div className="key-pills">
-                                        <button type="button" className={wizardKeyMode === 'included' ? 'active' : ''}
-                                          aria-pressed={wizardKeyMode === 'included'}
-                                          onClick={() => setWizardKeyMode('included')}>
-                                          <strong>Key included in prompt</strong>
-                                          <span>Fastest, puts the key in the prompt</span>
-                                        </button>
-                                        <button type="button" className={wizardKeyMode === 'separate' ? 'active' : ''}
-                                          aria-pressed={wizardKeyMode === 'separate'}
-                                          onClick={() => setWizardKeyMode('separate')}>
-                                          <strong>Key separate from prompt</strong>
-                                          <span>More secure, store in your password manager</span>
-                                        </button>
-                                      </div>
-                                    )}
+                                    {keyModeToggleable && keyModePills}
                                     {keyDisplayRow}
                                     {/* #3218: the visibility window + the
                                         recovery path — the parenthetical that
@@ -10382,7 +10547,7 @@ function claimIntentInFlight() {
             writes. Silence invents no observation, so that is the arm. The
             wording (and why "just called" is the owner's copy over a PAST
             observation) lives in `connectionObservation.js`. */}
-        {onboarding && HARNESS_RECORDER[leaf] && (
+        {onboarding && canObserveHarness(leaf, wizardLocalLaneOn) && (
                                 <div className="harness-connect-status">
                                   <div role="status">
                                     <p className="wizard-caption">
@@ -10493,7 +10658,13 @@ function claimIntentInFlight() {
   // #2865: the mint is owner/admin-only (POST /v1/team/keys is
   // _require_owner_admin), so members get the paste row alone — their keyed-leaf
   // no-key branch never offers a button that would 403.
-  const wizardNoKeyAffordance = (
+  const showCapRecovery = Boolean(keysTabCapNotice) && !isBuildFork
+  const wizardNoKeyAffordance = showCapRecovery ? (
+    <>
+      <p className="dim">{keysTabCapNotice}</p>
+      {wizardPasteRow}
+    </>
+  ) : (
     <>
       <p className="dim small">{isBuildFork
         ? 'Create an API key to call the SDK from your application.'
@@ -10548,20 +10719,26 @@ function claimIntentInFlight() {
           onClick={() => { setWelcomeMode(false); setWizardDurableKey(''); setWizardDurablePaste(''); setWizardDurableError(''); setWizardDurableCapped(false); setWizardShowPaste(false); setTab('keys') }}>
           Use an existing key →
         </button>
-        <button type="button" className="ghost small" aria-expanded={wizardShowPaste}
-          aria-controls={wizardShowPaste ? 'wizard-paste-row' : undefined}
-          onClick={() => setWizardShowPaste((v) => !v)}>
-          Paste a saved key
-        </button>
-        <button type="button" className="ghost small" onClick={wizardMintDurableKey} disabled={wizardDurableBusy}>
-          {wizardDurableBusy ? 'Creating…' : 'Create a new key instead'}
-        </button>
+        {!showCapRecovery && (
+          <>
+            <button type="button" className="ghost small" aria-expanded={wizardShowPaste}
+              aria-controls={wizardShowPaste ? 'wizard-paste-row' : undefined}
+              onClick={() => setWizardShowPaste((v) => !v)}>
+              Paste a saved key
+            </button>
+            <button type="button" className="ghost small" onClick={wizardMintDurableKey} disabled={wizardDurableBusy}>
+              {wizardDurableBusy ? 'Creating…' : 'Create a new key instead'}
+            </button>
+          </>
+        )}
       </div>
-      <p className="wizard-note">
-        {existingKeyNoteFrom(team, keys)}
-      </p>
-      {wizardShowPaste && wizardPasteRow}
-      {!wizardShowPaste && wizardDurableError && (
+      {showCapRecovery ? (
+        <p className="dim">{keysTabCapNotice}</p>
+      ) : (
+        <p className="wizard-note">{existingKeyNoteFrom(team, keys)}</p>
+      )}
+      {(showCapRecovery || wizardShowPaste) && wizardPasteRow}
+      {!showCapRecovery && !wizardShowPaste && wizardDurableError && (
         <p className="error" role="alert" style={{ margin: '0.6rem 0 0', fontSize: 13 }}>{wizardDurableError}</p>
       )}
     </>
@@ -10828,8 +11005,18 @@ function claimIntentInFlight() {
                       // is needed" above a group that opens with "Get your API
                       // key" — the heading-vs-body contradiction class #2912/#3725
                       // exist to prevent.
+                      // #16016: two sentences, chosen from the WHOLE set. The
+                      // connector sentence only for the unconditionally key-less
+                      // leaves; an OAuth-FIRST leaf is NOT a connector (owner
+                      // decision 2026-12-13), so it gets its own sentence. A
+                      // mixed selection where SOME leaf needs a key falls through
+                      // to the key-centric arms below — the same rule the advance
+                      // label reads through `allKeyless`.
+                      if (!isBuildFork && allOauthConnectors) {
+                        return <p className="welcome-lede">{WIZARD_LEDE.oauthConnector}</p>
+                      }
                       if (!isBuildFork && allKeyless) {
-                        return <p className="welcome-lede">Add Tortoise as a custom connector — the connector signs in to Tortoise, so no API key is needed.</p>
+                        return <p className="welcome-lede">{WIZARD_LEDE.oauthFirst}</p>
                       }
                       if (!isOwnerAdmin) {
                         return <p className="welcome-lede">{isBuildFork
@@ -11386,6 +11573,9 @@ function claimIntentInFlight() {
                       <p className="dim" style={{ margin: '0.9rem 0 0', lineHeight: 1.6 }}>
                         {capNotice}
                       </p>
+                      <button type="button" className="ghost" onClick={() => setWizardHarnesses([])}>
+                        Choose another agent
+                      </button>
                       {wizardPasteRow}
                       <div className="wizard-nav" style={{ marginTop: '0.75rem' }}>
                         <button type="button" className="ghost" onClick={() => setWizardStep(1)}>← Back</button>

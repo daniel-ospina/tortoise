@@ -95,6 +95,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -502,6 +503,7 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
     concurrent construction to the open — which is exactly what reddened `main`
     at 5aa5ea49506e.
     """
+    import redis
     import redis.connection as rc
 
     from tortoise.projection import FalkorProjection
@@ -523,7 +525,30 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
         conn.__dict__[_POOL_ATTR] = self
         return conn
 
+    measuring_thread = threading.current_thread()
+    operation = threading.local()
+    execute = redis.Redis.execute_command
+
+    def attributed(self, *args, **kwargs):
+        # Attribute before checkout so a new worker socket's handshake
+        # travels with its query. Count every caller command and every
+        # worker read of this graph, including retries.
+        previous = getattr(operation, "foreign", False)
+        operation.foreign = (
+            threading.current_thread() is not measuring_thread
+            and len(args) >= 3
+            and args[0] in ("GRAPH.QUERY", "GRAPH.RO_QUERY", b"GRAPH.QUERY", b"GRAPH.RO_QUERY")
+            and isinstance(args[1], (str, bytes))
+            and args[1] not in (_GRAPH, _GRAPH.encode())
+        )
+        try:
+            return execute(self, *args, **kwargs)
+        finally:
+            operation.foreign = previous
+
     def counting(self, *args, **kwargs):
+        if getattr(operation, "foreign", False):
+            return real(self, *args, **kwargs)
         name = args[0] if args else ""
         if isinstance(name, bytes):
             name = name.decode("utf-8", "replace")
@@ -531,6 +556,7 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
                      self.__dict__.get(_POOL_ATTR)))
         return real(self, *args, **kwargs)
 
+    monkeypatch.setattr(redis.Redis, "execute_command", attributed)
     monkeypatch.setattr(rc.ConnectionPool, "make_connection", make_connection)
     monkeypatch.setattr(rc.Connection, "send_command", counting)
 

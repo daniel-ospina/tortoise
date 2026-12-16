@@ -528,8 +528,9 @@ jobs:
         # dependency would make an upstream release a repo-wide merge blocker.
         run: pip install pyyaml==6.0.2
       - name: "Manifest integrity (drift gate, #1262)"
-        # Fail-closed, ~2s. rglob (recursive) since #1349 so subdir test files
-        # are drift-checked; tests/e2e/ is deliberately exempt
+        # Fail-closed, ~2s. Grades the declared surface blocks (non-empty,
+        # well-formed); test-file existence is derived into `core` at read
+        # time (#1431 ruling / #2876). tests/e2e/ is deliberately exempt
         # (welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES cover those 17).
         run: python3 tools/ci_selection.py --integrity
       - name: "pip constraints agree with the lock (#15284)"
@@ -1089,7 +1090,7 @@ jobs:
           # `dist-info` in the shared `setup-python` tool cache — every later install in that
           # prefix then dies `uninstall-no-record-file`, which no retry can clear. See
           # `.github/scripts/pip-wedge.sh` (sibling of `npm-global-wedge.sh`, #10523).
-          bash .github/scripts/pip-wedge.sh clear tortoise-graph
+          bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
           pip install -c .github/ci-constraints.txt -e '.[test,embeddings]' uv==0.12.3
           # #1917 (CI unblock): some ubuntu-latest runner images ship a stale
           # workspace .venv that uv refuses to touch (uv #13986 / #9423 —
@@ -2393,7 +2394,7 @@ jobs:
             pip-${{ runner.os }}-
       - uses: ./.github/actions/install-cpu-torch
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
-        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
+        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
       - name: Install package + test extras
         run: pip install -c .github/ci-constraints.txt -e '.[test,embeddings]' build==1.6.0
         # build pinned (#1929 code-review P2): test_pack_shipping_wheel.py's
@@ -2951,7 +2952,7 @@ jobs:
             pip-${{ runner.os }}-
       - uses: ./.github/actions/install-cpu-torch
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
-        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
+        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
       - name: Install package + test extras
         # [test,embeddings] — NOT just [test]: the pre-cache step imports
         # sentence_transformers (embeddings extra), and create_point calls
@@ -3152,7 +3153,7 @@ jobs:
         with:
           python-version: '3.12'   # pyproject requires-python >= 3.12
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
-        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
+        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
       - name: Install package
         run: pip install -c .github/ci-constraints.txt -e .
       - name: Whole-registry compile (all packs, zero validation errors)
@@ -3238,7 +3239,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
-        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
+        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
       - name: Install
         run: pip install -c .github/ci-constraints.txt -e '.[test]' falkordblite 2>&1 | tail -2
       - name: Provision FalkorDB services on ephemeral host ports (#6673)
@@ -3517,7 +3518,7 @@ jobs:
             pip-${{ runner.os }}-
       - uses: ./.github/actions/install-cpu-torch
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
-        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
+        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
       - name: Install package + test extras
         run: pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'
       - name: Reap ABANDONED redislite litter (#1005 / #3653)
@@ -3992,7 +3993,7 @@ jobs:
             pip-${{ runner.os }}-
       - uses: ./.github/actions/install-cpu-torch
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
-        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
+        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
       - name: Install package + test extras
         run: pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'
       - name: Run the embedded_only marker selection (URI unset — #4164)
@@ -4272,7 +4273,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
-        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
+        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
       - name: Install
         run: pip install -c .github/ci-constraints.txt -e .
       # ── THE RECORDED CUT COMMIT MUST RESOLVE AND SURVIVE (#11057) ───────────────
@@ -4838,7 +4839,7 @@ jobs:
           restore-keys: |
             pip-${{ runner.os }}-
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
-        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
+        run: bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
       - name: Install package + the postgres extra
         # `[postgres]` is one of the TWO skip causes (the other is the DSN).
         # `[embeddings]`/torch are deliberately absent: this file needs neither
@@ -5226,6 +5227,7 @@ jobs:
           # the same reason every other entry is: D10's policy drill re-applies the
           # tenancy migration last.
           timeout -s INT -k 10 12m stdbuf -oL python -m pytest \
+            tests/test_16154_empty_issue_lookup.py \
             tests/test_14860_non_ulid_id_two_stores.py \
             tests/test_9078_record_written_by_production_path.py \
             tests/test_7879_record_chain.py \
@@ -5336,8 +5338,18 @@ jobs:
           SCRATCH="${RUNNER_TEMP:-/tmp}/record-postgres"
           mkdir -p "$SCRATCH"
           timeout -s INT -k 10 5m stdbuf -oL python -m pytest \
+            tests/test_13989_live_eviction_wiring.py::test_four_active_graphs_drain_using_only_their_own_postgres_rows \
             tests/test_13337_cache_graph_declaration.py \
             tests/test_record_reconcile_trigger.py::test_complete_never_creates_a_missing_graph \
+            tests/test_record_serve_live.py::test_fly_keyword_search_after_eviction \
+            tests/test_record_serve_live.py::test_event_eviction_requires_one_consistent_identity \
+            tests/test_record_serve_live.py::test_event_search_pages_over_current_matches \
+            tests/test_record_serve_live.py::test_kind_search_preserves_matches_across_eviction \
+            tests/test_record_serve_live.py::test_source_trust_search_survives_eviction \
+            tests/test_record_serve_live.py::test_source_version_search_survives_replay_and_trust \
+            tests/test_record_serve_live.py::test_source_trust_replays_on_the_provenance_source_only \
+            tests/test_record_serve_live.py::test_keyword_evidence_and_current_answer_survive_eviction \
+            tests/test_record_serve_live.py::test_keyword_windows_and_corrections_follow_the_selected_point \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit-13337.xml" -o junit_family=xunit1 \
             2>&1 | tee "$SCRATCH/pytest-13337.log"

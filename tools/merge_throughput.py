@@ -1067,20 +1067,19 @@ def collect_conflicts(bound=None):
 
 
 def collect_fast_files_unclassified():
-    """Files in no manifest classification. Mirrors `ci_selection.integrity()`.
+    """Declared test files in no manifest classification (#5215, #5961).
 
-    Files are classified by their tests/-relative path (not basename), and both
-    the `tests/e2e/` prefix and the `on_demand:` lane are skipped, exactly as
-    the drift trap does (#5215, #5961). Skipping the on-demand lane is not
-    optional: it is a CLASSIFICATION — the file is deliberately absent from
-    every surface because it does not gate the merge — so it is not drift, and
-    counting it here makes this collector disagree with the trap it mirrors.
+    Grades the DECLARED manifest (`derive=False`): read-time derivation
+    (#1431/#2876) classifies every existing non-lane file into `core`, so a
+    derived manifest would make this predicate unsatisfiable. Files are
+    classified by their tests/-relative path (not basename), and both the
+    `tests/e2e/` prefix and the `on_demand:` lane are skipped.
     """
     try:
         sys.path.insert(0, str(REPO / "tools"))
         import ci_selection as cs
 
-        manifest = cs.load_manifest()
+        manifest = cs.load_manifest(derive=False)
         on_demand = cs.on_demand_files(manifest)
         tests_dir = REPO / "tests"
         unclassified = []

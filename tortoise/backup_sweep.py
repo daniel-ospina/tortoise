@@ -73,7 +73,14 @@ per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
   ``overall_drop_pct`` and ``label_breaches``, while the overall >50% / >0 → 0
   paths emit ``drop_pct`` and no ``label_breaches`` key at all — so a detail
   carrying ``label_breaches`` is a label-path incident whatever its headline
-  percentage, and one without that key is not.
+  percentage, and one without that key is not. Both overall triggers DO
+  consult the stamp for DIAGNOSIS (#14951), without weakening the guard: when
+  the baseline's definition digest differs from this sweep's, the fire is
+  kept (the total-wipe line stays absolute; there is no reprieve to launder a
+  coincident real wipe into the baseline) and its detail carries
+  ``definition_changed: {baseline, now}`` so an operator can tell a
+  definition-change drop from real loss without reading the app log. An
+  unstamped baseline (or a matching digest) carries no such key.
 - Enumeration-delta guard: a prior org count > 0 → 0 fires an incident (a
   wiped enumeration source must not degrade silently to chronic NO_ORGS).
 - Per-org serialization via the caller's lock factory.
@@ -1770,7 +1777,8 @@ def _delete_uploaded(storage, org_id: str, backup_id: str) -> None:
     _delete_backup_objects(storage, backup_id)
 
 
-def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
+def _sweep_graph_list(source, org_id: str, *,
+                      active_rows: list[dict] | None = None) -> list[dict[str, Any]]:
     """Per-org ACTIVE sweep target list — default graph always first (#2313).
 
     The default graph is synthesized from the authoritative graph-name seam
@@ -1789,7 +1797,9 @@ def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
     RuntimeError (the caller's resolution-failure isolation).
     """
     default_name = org_graph_name(source, org_id)  # raises → per-org resolution failure
-    rows = enumerate_org_graphs(source, org_id)  # raises RuntimeError fail-closed
+    # A quota read supplies the complete, counted active set. Use the same
+    # legacy default resolution and custom locator checks for both callers.
+    rows = enumerate_org_graphs(source, org_id) if active_rows is None else active_rows
     graphs: list[dict[str, Any]] = [{
         "graph_id": "default", "kind": "default",
         "namespace": default_name, "graph_name": default_name,
@@ -2325,6 +2335,16 @@ def _backup_graph(
         bool(baseline_provenance)
         and baseline_provenance.get("digest") != provenance["digest"]
     )
+    # #14951: the overall >50% / >0 → 0 guards keep firing across a definition
+    # change (they are the total-wipe line, so no reprieve), but when the
+    # baseline is stamped with a DIFFERENT definition they NAME it in the
+    # incident detail and response — otherwise a definition-change drop is
+    # indistinguishable from a real loss at the consumer.
+    definition_change_detail = (
+        {"baseline": baseline_provenance.get("digest"),
+         "now": provenance["digest"]}
+        if definition_changed else None
+    )
 
     # ── Query per-label counts (before dump — same snapshot window). ──
     label_counts: dict[str, int] = {}
@@ -2440,6 +2460,18 @@ def _backup_graph(
             }
             if prior_total_unknown:
                 transition["previous_unreadable"] = True
+            if definition_change_detail is not None:
+                # #14951: keep the fire (total-wipe line) but make the
+                # definition change distinguishable from a real loss.
+                transition["definition_changed"] = definition_change_detail
+                logger.warning(
+                    "overall loss guard on %s/%s (>0 -> 0) fired across a "
+                    "content definition change (baseline %s, now %s) — the "
+                    "census is not comparable across definitions, so this may "
+                    "be the definition change itself rather than a loss "
+                    "#14951", org_id, graph_id,
+                    definition_change_detail["baseline"],
+                    definition_change_detail["now"])
             # A >0 → 0 transition is the #101-empty class: incident, not signal.
             incidents.append(
                 {
@@ -2450,7 +2482,9 @@ def _backup_graph(
                 }
             )
             return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
-                    "graph_id": graph_id, "node_count": 0}
+                    "graph_id": graph_id, "node_count": 0,
+                    **({"definition_changed": definition_change_detail}
+                       if definition_change_detail is not None else {})}
         # Steady-0 (chronic empty org) is a signal, never an incident. This is
         # the ONLY place the `Meta` trade can be stated truthfully: the 0-node
         # arm did not fire, and the per-label guard is not reached (this return
@@ -2473,21 +2507,35 @@ def _backup_graph(
             org_id, graph_id, retired_graph_events, effective_prev_count)
     if effective_prev_count > 0 and node_count < effective_prev_count * 0.5:
         _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
+        overall_detail: dict[str, Any] = {
+            "previous": effective_prev_count,
+            "now": node_count,
+            "drop_pct": round(
+                (1 - node_count / effective_prev_count) * 100, 1),
+        }
+        if definition_change_detail is not None:
+            # #14951: keep the fire (total-wipe line) but make the definition
+            # change distinguishable from a real loss.
+            overall_detail["definition_changed"] = definition_change_detail
+            logger.warning(
+                "overall loss guard on %s/%s (>50%% drop) fired across a "
+                "content definition change (baseline %s, now %s) — the "
+                "census is not comparable across definitions, so this may be "
+                "the definition change itself rather than a loss #14951",
+                org_id, graph_id, definition_change_detail["baseline"],
+                definition_change_detail["now"])
         incidents.append(
             {
                 "kind": KIND_DATA_LOSS_CANDIDATE,
                 "org_id": org_id,
                 "graph_id": graph_id,
-                "detail": {
-                    "previous": effective_prev_count,
-                    "now": node_count,
-                    "drop_pct": round(
-                        (1 - node_count / effective_prev_count) * 100, 1),
-                },
+                "detail": overall_detail,
             }
         )
         return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
-                "graph_id": graph_id, "node_count": node_count}
+                "graph_id": graph_id, "node_count": node_count,
+                **({"definition_changed": definition_change_detail}
+                   if definition_change_detail is not None else {})}
 
     # ── Per-label drift guard (#661): fires when the overall >50% ratio is
     # quiet but a low-count label took a hit (e.g. invitations). ──

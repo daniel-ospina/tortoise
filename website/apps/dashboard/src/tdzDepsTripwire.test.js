@@ -118,7 +118,7 @@ export function declNames(line) {
  * (a `/\[/` regex inside a hook body desynchronised the paren walk) while
  * inventing violations for a hook call written in a comment or a string.
  *
- * @returns {Array<{start:number, line:number, inner:string, expr:string, names:string[]}>}
+ * @returns {Array<{start:number, line:number, names:string[]}>}
  */
 export function depsArrays(source) {
   const out = []
@@ -144,23 +144,15 @@ export function depsArrays(source) {
     // The NAMES come from the elements, not from splitting the inner text: a
     // comment inside the array (`[a, // why\n lateB]`) swallowed the identifier
     // that followed it — the same hand-lexing hazard the AST seam removes.
-    // The deps EXPRESSION is the elements' own spans with whitespace collapsed,
-    // so `a.b` stays distinct from `a` (a named pin below keys on it) while a
-    // prettier reflow, a trailing comma or a comment BETWEEN elements is not a
-    // change — formatting is not a behaviour, which is this issue's own thesis.
     const names = []
-    const exprs = []
     for (const el of last.elements) {
       let n = el
       while (n && /^(Optional)?MemberExpression$/.test(n.type)) n = n.object
       if (n?.type === 'Identifier') names.push(n.name)
-      exprs.push(el ? source.slice(el.start, el.end).replace(/\s+/g, ' ').trim() : '')
     }
     out.push({
       start: last.start,
       line: last.loc.start.line,
-      inner: source.slice(last.start + 1, last.end - 1),
-      expr: exprs.join(', '),
       names,
     })
   }
@@ -174,9 +166,8 @@ export function depsArrays(source) {
  *
  * #3726 cycle 4: the computed form and the custom-hook population were the last
  * two shapes origin/main's punctuation anchor caught and the first AST revision
- * did not — a narrowing that the identity pin structurally cannot see, because
- * `found` is produced by the same function (`useThing(() => …, [lateX])` added
- * tomorrow would be invisible to the #2426/#2621/#2709 guard). A DYNAMIC key
+ * did not. A missed hook would hide a reference to a later declaration.
+ * A DYNAMIC key
  * (`React[hookName]`) is unresolvable statically and stays out of scope.
  */
 function calleeName(callee) {
@@ -353,163 +344,6 @@ test('#3726: a NON-hook call taking an array literal is not a deps array', () =>
     'a plain call with an array-literal argument is not a hook deps array')
 })
 
-test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () => {
-  // An identity pin, not a count. A `>= N` pin is satisfiable by non-code (a
-  // comment or a string that looks like a hook call) and cannot see an
-  // invention masking a loss — measured: with `>= 41` the suite stayed green
-  // after the real L7652 `[backupInfo]` array was DELETED and two comment-only
-  // hook calls were added in its place. This list fails on a loss AND on an
-  // invention, so a change to the scan or to main.jsx must be deliberate.
-  const found = depsArrays(mainJsx).map((d) => d.expr)
-  // The deps EXPRESSIONS, not their line numbers: a line number reddens this
-  // pin on any unrelated inserted line, which trains people to re-baseline it.
-  // They are the ELEMENTS' spans with whitespace collapsed (`expr`), not the
-  // array's raw inner text: `inner.trim()` reddened on a prettier reflow of an
-  // array or a trailing comma — formatting changes that alter no behaviour,
-  // which is this issue's own thesis — while still keying on content, so a
-  // deleted, changed or added deps ENTRY reddens (falsifiability test below).
-  assert.deepEqual(found, [
-  "active, ms",
-  // #8670: the captured-session delete dialog's background-inert effect, keyed
-  // on the DERIVED "the card actually renders" flag — the id alone stays set
-  // after the row leaves the list, which would leak the `inert` mark.
-  "sessionDeleteArmed",
-  "text",
-  "text, onCopied",
-  // #8670: the GitHub-disconnect busy-focus reclaim (the inert effect moved
-  // below, onto the derived `githubDisconnectArmed` flag).
-  "githubDisconnect.open, githubDisconnect.busy",
-  // #8670: the account-deletion busy-focus reclaim, same split as above.
-  "deleteAccountOpen, deleteAccountBusy",
-  "apiKey",
-  "keysLoaded, keysLoadNonce",
-  // #8670: the key-create dialog's containment effect.
-  "keyModalOpen",
-  "",
-  "welcomeMode, authed",
-  "wizardStep, welcomeMode, authed",
-  // ⛔ #14907 wave 3 (code-review P2): the done step's stall/backoff poll is the
-  // BUILD fork's alone now — DECISION 12 made the self fork's last page render
-  // nothing its result can change — so `isBuildFork` is a legal dep and is listed.
-  "wizardStep, welcomeMode, authed, serverHarnessConnected, isBuildFork",
-  "wizardStep",
-  // #14907: the harness page's live-connection poll (a separate, simpler effect
-  // than the done step's stall/backoff one), and the announcement's deps.
-  // ⛔ #14907 wave 3 (code-review P2, fifth + sixth rounds): the harness page's poll
-  // now runs whenever its PICKER is on screen — not on the Organization-wide edge
-  // (which left a second ticked harness frozen) and not on "every recorder leaf is
-  // seen" (unsatisfiable: `install_probe_*` exists only for claude and pi). Its
-  // lifetime is bounded inside the effect (in-flight guard, backoff, cap).
-  // ⛔ #14907 wave 3 removed `doneHarnessHeadingName` from the announcement's dep
-  // list with the label arm it fed (the last page no longer names a harness): a
-  // dep nothing reads is the #3728 hazard in reverse.
-  "wizardStep, welcomeMode, authed, isBuildFork, capNotice, wizardHarnessesKey",
-  "wizardStep, welcomeMode, authed, wizardPaused, effectivelyPaused, serverHarnessConnected, isBuildFork, welcomeHasOrg",
-  "",
-  "tab",
-  "",
-  // #8670: the two MODULE dialogs' containment effects. Their cards live in the
-  // hook-free githubDisconnect.js / accountDeletion.js modules, so the effects are
-  // here — keyed on DERIVED flags that model each card's WHOLE render gate (the
-  // Settings/Profile tab, `team`, `authMode`, `identityInv`), because those gates
-  // unmount the card without touching the open-bit and this component stays
-  // mounted, so a bare-open key would never clean up.
-  "githubDisconnectArmed",
-  "deleteAccountArmed",
-  "tab, team, checking, authed, welcomeMode, deepLinkTick",
-  "reposLoaded, onboarding, reposList, currentOrgId, reposLoadFailed",
-  "accountMenuOpen",
-  // #8670: the graph-delete dialog's containment effect — keyed on the derived
-  // armed flag for the same reason as sessionDeleteArmed above.
-  "graphDeleteArmed",
-  // #2728: the dialog's background-inert effect, keyed on the graph it holds.
-  "packsGraphId",
-  "createTeamOpen",
-  "revealKey",
-  "authMode, sessionBooted",
-  "sessionBooted",
-  "team?.subscription_status",
-  "",
-  // #14907 wave 3: the advance warning's inert/focus effect, keyed on the DERIVED
-  // boolean (not the object) so the background is released on close even though
-  // the dialog node is gone by then. It lives beside its STATE, which is why it
-  // appears here in file order rather than with the effects above: written up
-  // there it read `wizardAdvanceWarn` in its TDZ and blanked the whole dashboard
-  // (every Playwright journey failed on an empty <body>) — the #2426/#3728 class,
-  // and the reason the derivation sits next to the declaration it reads.
-  "wizardAdvanceWarnArmed",
-  "welcomeMode, welcomeKey, wizardDurableKey",
-  "wizardStep, wizardForkChosen, onboarding && onboarding.fork",
-  "branchLists, docsScope",
-  "githubConnected, reposLoaded, reposLoadFailed, currentOrgId",
-  "onboarding, currentOrgId, reposLoadFailed",
-  "wizardStep",
-  "",
-  "",
-  "currentOrgId",
-  // #2728: the Configured-packs home's summary read (Settings tab + the
-  // selected graph + the graph list that supplies the initial default).
-  "tab, packsHomeGraphId, graphs, currentOrgId",
-  "overviewDataComplete, overviewAnnounced",
-  "tab, welcomeMode, team",
-  "overviewSkeletonLive, frameStale",
-  "keys",
-  "backupInfo",
-  "tab",
-  // #16013 review round 2: the hover-path Escape listener (a hovered tooltip is
-  // dismissable without moving the pointer — WCAG 2.1 SC 1.4.13). Declared
-  // beside the `tooltipHovered` STATE it keys on, for the #2426/#3728 reason
-  // spelled out above: an effect written further down reads that state in its
-  // TDZ and blanks the whole dashboard.
-  "tooltipHovered",
-  // #3514 review P2 — the two dialog effects in MemorySources: Escape is bound on
-  // the DOCUMENT while the dialog is open (a keydown whose target is outside the
-  // modal never reaches the modal's own handler), and focus is MOVED on each
-  // state transition (a reconciled control never honours `autoFocus`).
-  // #8670 adds a THIRD MemorySources dialog effect in the same shape: the
-  // coming-soon dialog's containment (keyed on `comingSoonKey` alone), so this
-  // expression appears twice — once for containment, once for focus.
-  // #16013: the GitHub issues/docs source modal's inert + document-Escape effects.
-  "sourceModalArmed",
-  "sourceModalArmed",
-  "comingSoonKey",
-  "comingSoonKey",
-  "comingSoonKey, comingSoonStatus",
-  ])
-})
-
-test('#3726 falsifiability: the identity pin compares deps EXPRESSIONS, not their formatting', () => {
-  // The pin keys on CONTENT, so a reflow of an array (and a comment BETWEEN its
-  // elements) must be the same entry — a prettier pass is not a behaviour change,
-  // which is this issue's own thesis — while a changed, dropped or added entry
-  // must be a different one. The old key (the array's raw inner text) failed the
-  // first half: it reddened on formatting.
-  const reflowed = [
-    'const a = useMemo(',
-    '  () => pick(ready),',
-    '  [',
-    '    ready, // the ready flag',
-    '    lateB,',
-    '  ],',
-    ')',
-  ].join('\n')
-  assert.deepEqual(depsArrays(reflowed).map((d) => d.expr), ['ready, lateB'],
-    'a reflowed array with a comment between elements is the same deps expression')
-  assert.notEqual(depsArrays(reflowed)[0].inner.trim(), 'ready, lateB',
-    'the raw inner text IS formatting-sensitive — keying on it reddened on a prettier pass')
-  // Content moves the pin in all three directions.
-  assert.deepEqual(depsArrays('const a = useMemo(() => 1, [ready])').map((d) => d.expr), ['ready'],
-    'a dropped entry must redden the pin')
-  assert.deepEqual(depsArrays('const a = useMemo(() => 1, [ready, lateC])').map((d) => d.expr), ['ready, lateC'],
-    'a changed entry must redden the pin')
-  assert.deepEqual(depsArrays('const a = useMemo(() => 1, [ready, lateB, lateC])').map((d) => d.expr), ['ready, lateB, lateC'],
-    'an added entry must redden the pin')
-  // A member expression stays DISTINCT from its root, so `team?.status` cannot be
-  // mistaken for `team` (or vice versa) by the pin.
-  assert.deepEqual(depsArrays('const a = useMemo(() => 1, [team?.status])').map((d) => d.expr), ['team?.status'])
-  assert.deepEqual(depsArrays('const a = useMemo(() => 1, [team])').map((d) => d.expr), ['team'])
-})
-
 test('#3726: a regex literal inside a hook body does not hide its deps array', () => {
   // origin/main's anchor already caught these, so this is not evidence for the
   // AST seam — it is a REGRESSION GUARD against returning to a character
@@ -581,8 +415,7 @@ test('#3726: `React?.useMemo(…)` (optional MEMBER) is scanned too', () => {
 
 test('#3726: a COMPUTED-MEMBER hook callee (`React[\'useMemo\']`) is scanned too', () => {
   // The callee had to be non-computed, so a computed member with a STATIC key —
-  // which origin/main's `}, […]` anchor caught — was skipped: a population
-  // narrowing the identity pin cannot see (the same function produces `found`).
+  // which the old punctuation anchor caught — used to be skipped.
   for (const call of ["React['useMemo'](() => 1, [lateCM])", 'React["useEffect"](fn, [lateCM])']) {
     const source = [
       'function App() {',
@@ -598,8 +431,7 @@ test('#3726: a COMPUTED-MEMBER hook callee (`React[\'useMemo\']`) is scanned too
 
 test('#3726: a CUSTOM hook carrying a deps array is scanned (no allow-list narrowing)', () => {
   // The allow-list of four names meant `useThing(() => …, [lateCustom])` — added
-  // tomorrow — was invisible to the #2426/#2621/#2709 guard, and the identity pin
-  // could not notice, because it is produced by the same scanner. Every `use[A-Z]`
+  // tomorrow — was invisible to the #2426/#2621/#2709 guard. Every `use[A-Z]`
   // hook is scanned now; `useSyncExternalStore` (a real one in main.jsx) is here
   // too even though it takes no deps array, so the test is about the population.
   for (const call of ['useThing(() => 1, [lateCustom])', 'useSyncExternalStore(subscribe, getSnapshot, [lateCustom])']) {

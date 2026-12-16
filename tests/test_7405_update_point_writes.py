@@ -2918,9 +2918,9 @@ def test_an_absent_id_is_not_embedded_at_all(tmp_path, monkeypatch):
         calls: list[str] = []
         real = embeddings.encode_for_row
 
-        def _spy(content, expected_dim):
+        def _spy(content, expected_dim, **kwargs):
             calls.append(content)
-            return real(content, expected_dim)
+            return real(content, expected_dim, **kwargs)
 
         monkeypatch.setattr(embeddings, "encode_for_row", _spy)
 

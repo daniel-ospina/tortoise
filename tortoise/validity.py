@@ -669,6 +669,16 @@ def window_read_fields(
     "unknown"`` (#9202 — the end is not dated, so it is neither ``known`` nor
     ``open``; see ``end_state``).
     """
+    # Writes validate strictly. On read, one malformed legacy marker
+    # must not discard the other end or subsequent rows in the batch.
+    def stored_precision(token: object) -> str | None:
+        try:
+            return normalize_precision(token)
+        except ValueError:
+            return None
+
+    valid_from_precision = stored_precision(valid_from_precision)
+    valid_to_precision = stored_precision(valid_to_precision)
     return {
         "valid_from_precision": effective_precision(valid_from, valid_from_precision),
         "valid_to_precision": effective_precision(valid_to, valid_to_precision),

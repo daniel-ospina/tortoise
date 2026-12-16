@@ -15,6 +15,7 @@
 // A plain module with no JSX and no side effects makes all of that a
 // rendered-value assertion instead (#4365 review, cycle 11).
 import {
+  CANONICAL_MCP_URL,
   HARNESS_NAMES,
   MCP_URL,
   ONBOARDING_INSTRUCTIONS_URL,
@@ -23,6 +24,11 @@ import {
   SKILLS_LIST,
   WORKFLOWS_PROMPT,
 } from './harnesses.js'
+
+// The docs pointer every live prompt ends with. ONE literal, because the
+// optional local prompt below needs it too and a second copy is the drift class
+// this module exists to prevent (#4880).
+const DOCS_LINE = 'Docs: https://premiselabs.co/tortoise/docs'
 
 // The ONE onboarding sentence. Every live delivery surface interpolates this
 // exact constant: the four config-writing prompts below, and the two
@@ -45,6 +51,63 @@ export const ONBOARDING_INSTRUCTIONS = `Read and follow the one-time setup instr
 // specific user instruction outranks the doc's generic step.
 export const SEPARATE_KEY_GUIDANCE =
   'Keep my API key out of this chat. Ask me to save my Tortoise API key in my password manager (like 1Password) or preferred secret store, and let you know once the tool can read it as TORTOISE_API_KEY (for example by starting the tool through your password manager\'s environment injection), or read it directly if you already have access to my secret store. Do not add the key to my shell profile; it belongs in my password manager.'
+
+// ── #16016 (owner decision 2026-12-13): Antigravity is OAuth-FIRST ───────
+//
+// The hosted MCP connection needs no key, no CLI and no hooks, so its step-1
+// prompt is key-free by construction and the local half is its own prompt below.
+// The global config path is the one the served onboarding document documents
+// (`tortoise/onboarding/SKILL.md`, "MCP-only setup"), and the canonical
+// no-trailing-slash URL is the string the OAuth Protected Resource `resource`
+// matches. The prompt writes the entry with `url`, the alias the vendor page and
+// the served doc accept ("serverUrl (url also works)"); the installer writes the
+// `serverUrl` equivalent, and `antigravity_config._entry_is_ours` accepts BOTH,
+// so the two never collide. (A review caught an earlier comment claiming the
+// prompt writes what the installer writes; it does not, and it need not.)
+export const ANTIGRAVITY_CONFIG_PATH = '~/.gemini/config/mcp_config.json'
+
+// Human-facing note for the OAuth block. Two facts are load-bearing and both
+// come from the vendor page (antigravity.google/docs/mcp, "Authenticate a
+// server"): re-authenticating is the `Authenticate` action on the existing
+// entry, and Antigravity may hand the user an authorization code to paste back
+// into Antigravity. ⛔ Never claim a single browser redirect: the paste IS
+// Antigravity's own documented step, and the repeated-authorization-code report
+// on #16016 stays open until it is independently reproduced.
+export const ANTIGRAVITY_OAUTH_NOTE =
+  'This connection signs in with OAuth, so no API key is created or stored. If Antigravity marks the server as needing authentication, choose Authenticate in Customizations → Installed → MCP Servers (or /mcp in the Antigravity CLI), sign in to Tortoise, pick your Organization, then Authorize. Antigravity may ask you to paste the authorization code back into Antigravity. To disconnect, remove the tortoise entry from that file.'
+
+// Human-facing note for the optional local block. It states the trade in the
+// user's terms: the hosted connection needs nothing installed, and the local
+// lane is the only part that asks for a key. It does NOT mention a shell profile
+// (the owner's decision) and does not claim the recorder is already installed.
+export const ANTIGRAVITY_LOCAL_NOTE =
+  'Off by default. Show instructions to install the Tortoise CLI, three skills and session capture hooks on this machine. Local setup needs a Tortoise API key. Hiding these instructions leaves existing installations and capture settings unchanged. The hosted connection uses OAuth.'
+
+// The connect step's lede, as DATA so the two sentences cannot be confused. Both
+// are chosen from the WHOLE ticked set (never the primary pick): the connector
+// sentence only when every leaf is unconditionally key-less, the OAuth sentence
+// when every leaf's MCP connection is keyless but one of them is OAuth-FIRST.
+// ⛔ Antigravity is not a connector. Saying so is the owner's explicit decision.
+export const WIZARD_LEDE = {
+  oauthConnector: 'Add Tortoise as a custom connector — the connector signs in to Tortoise, so no API key is needed.',
+  oauthFirst: 'Connect Tortoise over OAuth. The MCP connection needs no API key.',
+}
+
+// The optional local half for an OAuth-FIRST leaf. THIS is the only agent prompt
+// in the Antigravity journey that carries a key, and only the `included` mode
+// does: the point of `separate` is that the human keeps the key in their own
+// store. The key is persisted with `tortoise init --api-key … --global`, NOT with
+// `tortoise install antigravity --api-key`: that installer writes the credential
+// into the MCP entry when it CREATES the entry, which would silently flip the
+// working OAuth entry back to a static token (the #16038 silent no-op, from the
+// other side). The MCP entry stays OAuth; the key exists for the CLI and hooks.
+export function antigravityLocalSetupText(key, mode) {
+  const keyIncluded = mode === 'included'
+  const credential = keyIncluded
+    ? `Skip this save if the same credentials are already stored. Otherwise save my Tortoise API key for the local CLI and the capture hooks: TORTOISE_API_URL=${new URL(CANONICAL_MCP_URL).origin} tortoise init --api-key ${key} --global (it writes ~/.tortoise/credentials.json with 0600 permissions).`
+    : SEPARATE_KEY_GUIDANCE
+  return `Add the local Tortoise CLI, skills and session capture to this machine. First verify the hosted OAuth connection works and the global tortoise entry is key-free. If not, stop and finish hosted setup first.\nBefore using a key or enabling capture, check both the setup shell and the environment that launches Antigravity. TORTOISE_API_URL must be unset or exactly ${new URL(CANONICAL_MCP_URL).origin}. Privately check any existing ~/.tortoise/credentials.json and TORTOISE_API_KEY for the same service and intended credential. Never display secrets. On a mismatch, unreadable setting or uncertainty, stop and ask me before making changes.\nInstall the CLI: uv tool install tortoise-graph\n${credential}\nVerify the effective key and hosted address again in the launch environment before installing hooks. Stop if they do not match.\nInstall the global capture hooks: tortoise install antigravity --scope global (the tortoise MCP entry is already there, so this leaves it on OAuth and writes only the Stop and SessionStart hooks).\nInstall the Tortoise skills (${SKILLS_LIST}): curl -fsSL ${SKILLS_INSTALL_URL} | bash -s -- --harness antigravity\nTurn filing on for this machine: set TORTOISE_CAPTURE=1 in the environment that launches Antigravity. A credential alone never enables capture.\nRestart Antigravity (or start a new conversation).\n${DOCS_LINE}`
+}
 
 // #5439 / #15764: EVERY harness (grant-based and local-config alike) verifies
 // and files its first memory through the ADVERTISED tools in `tools/list`:
@@ -113,12 +176,12 @@ export const CLAUDE_PLUGIN_ROUTE =
   + `Capture (filing sessions to Tortoise) is OFF until this machine opts in: it needs the tortoise CLI (\`uv tool install tortoise-graph\`), a Tortoise credential for that CLI, and \`export TORTOISE_CAPTURE=1\`. A credential alone never enables capture, and until then the hooks file nothing.\n`
   + 'The Tortoise tools may appear under a plugin prefix (mcp__plugin_tortoise_tortoise__...); that is the same server, so use whichever names Claude Code shows.'
 
-export function wizardPromptText(harness, step, key, mode) {
+export function wizardPromptText(harness, step, key, mode, orgId) {
   // #2865: the keyed URL comes from harnesses.js — a third hardcoded copy
   // here would re-create exactly the drift the MCP_URL/CANONICAL_MCP_URL
   // split exists to prevent.
   const url = MCP_URL
-  const docs = 'Docs: https://premiselabs.co/tortoise/docs'
+  const docs = DOCS_LINE
   const keyIncluded = mode === 'included'
   const twoStepNote = 'Tell me when to restart'
   // #3232: the M1 restart cue. ONE authored sentence for every config-writing
@@ -210,25 +273,38 @@ export function wizardPromptText(harness, step, key, mode) {
   // verify/file step in the conversation; the workflows body rides
   // wizardWorkflowsText below.
   if (harness === 'antigravity') {
-    // #15607 / #16022 / #16016: Antigravity supports OAuth for remote MCP
-    // (global config: ~/.gemini/config/mcp_config.json) without an API key,
-    // and uses the same password-manager-safe separate-key guidance whenever
-    // local CLI/hook setup needs a key.
+    // #16016 (OWNER DECISION 2026-12-13, comment 7682671435): the hosted MCP
+    // connection starts on OAuth. No key, no CLI install, no skills install and
+    // no capture hooks on this step; the local half is `antigravityLocalSetupText`
+    // below and is offered only when the user selects it.
     //
-    // ⛔ #16038 review (cycle 7): in INCLUDED mode the installer must be the ONE
-    // entry-creating step. Antigravity documents no `${VAR}` indirection for
-    // `headers`, so a shell-profile export never reaches the server, and
-    // `install_mcp_entry` writes `api_key` only on its FIRST creation
-    // (tortoise/antigravity_config.py: the "left unchanged" early return). So
-    // telling the agent to add the entry first and then pass `--api-key` was a
-    // silent no-op: the entry existed, the key was dropped, and the only auth
-    // left was an OAuth leg nobody has exercised. Measured both directions.
-    const configPath = '~/.gemini/config/mcp_config.json'
-    const antigravityKeyBlock = keyIncluded
-      ? `Add Tortoise MCP at ${url} with the key in one step: tortoise install antigravity --api-key ${key} --scope global (writes the global config at ${configPath}; if the tortoise CLI is missing, run uv tool install tortoise-graph first).\nIf a Tortoise entry is already there, remove it first with tortoise install antigravity --uninstall --dir <the folder Antigravity opens for that project>: that deletes the entry from the global config and from that project's .agents/mcp_config.json, leaves every other server untouched, and also removes the Antigravity capture hooks. Then re-run the install command above so the key is written to the new entry. The entry can live in either file, Antigravity documents no precedence between them, and the installer will not add the key to an entry that already exists.`
-      : `Add Tortoise MCP at ${url} (global config: ${configPath}).\nAntigravity supports OAuth without an API key.\nIf local CLI or hook setup needs my Tortoise API key:\n${SEPARATE_KEY_GUIDANCE}`
-    if (step === 1) return `${antigravityKeyBlock}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('antigravity')}\n${docs}`
-    if (step === 2) return WIZARD_STEP2_TEXT
+    // ⛔ `key` and `mode` are deliberately NOT read here. The strongest property
+    // this prompt can have is that it is key-free BY CONSTRUCTION: whatever the
+    // caller passes (`included`, a real token, a stale key), the render is the
+    // same. `tests` assert exactly that across both modes and a non-empty key.
+    //
+    // Why OAuth works at all: our authorization server advertises CIMD and DCR
+    // (`tortoise/oauth.py` AS metadata) and accepts Antigravity's https callback,
+    // which is the documented pair Antigravity needs for a credential-free entry
+    // (antigravity.google/docs/mcp, "OAuth"). The live leg is recorded in
+    // `tortoise/__main__.py` (#16011 / #16022).
+    //
+    // Why the scope-out sentence is here: the prompt points at the served
+    // onboarding document, whose capture section ASKS the agent to install the
+    // recorder. For this leaf that is the optional local lane, so the user's own
+    // instruction says to skip it; a specific user instruction outranks the
+    // doc's generic step (the #16038 reasoning, applied in the other direction).
+    const entry = `{\n  "mcpServers": {\n    "tortoise": {\n      "url": "${CANONICAL_MCP_URL}"\n    }\n  }\n}`
+    if (step === 1) return `Connect Tortoise to Antigravity over OAuth. This needs no API key and installs nothing on this machine.\nBefore editing, privately inspect the current project’s .agents/mcp_config.json and the global ${ANTIGRAVITY_CONFIG_PATH}. Never display credentials or change the project file. If a project tortoise entry exists or you cannot safely rule out a conflict, stop without editing and ask me. Apply the following only to the global file. If the tortoise entry is absent, add just this server, creating the file if needed and preserving everything else.\n${entry}\nLeave out headers on purpose: Antigravity runs the OAuth sign-in itself for a remote server that supports CIMD or DCR. If mcpServers.tortoise exists, verify it has exactly one field (url or serverUrl) matching the exact URL above. The only allowed extra field is headers with a single Bearer token in Authorization. Leave a matching key-free entry unchanged. For that exact keyed entry, remove only the Authorization header and its empty headers block. For any other configuration, name collision, duplicate field or unreadable file, stop without editing and ask me how to proceed.\nRestart Antigravity (or start a new conversation), then connect the server once: in Antigravity App open Customizations → Installed → MCP Servers and choose Authenticate (in the Antigravity CLI, run /mcp and choose Authenticate). Sign in to Tortoise, pick the Organization I am onboarding, then Authorize. If Antigravity shows me an authorization code to paste back into Antigravity, I will paste it.\nFor this MCP-only connection, skip API-key reads and checkpoint requests even if a key is already set. After OAuth, verify the selected Organization via MCP before filing any memory. Do not install the tortoise CLI, the Tortoise skills or the session-capture hooks, and skip the capture setup in the onboarding instructions. I choose those separately in the dashboard.\n${onboardingInstructions}\n${restartCue('antigravity')}\n${docs}`
+    if (step === 2) {
+      // A restart can lose the first prompt's context. Health checks reachability
+      // only. Compare exact tenant names, never a prefix or a free-text name.
+      // Hosted IDs are 26 hex digits. Legacy or unavailable IDs need confirmation.
+      const expected = typeof orgId === 'string' && /^[0-9a-f]{26}$/.test(orgId)
+        ? `Look for an exact match for org_${orgId} or team_${orgId}. If neither appears, stop without writing and ask me to check which Organization I signed into.`
+        : 'Stop without writing and ask me to confirm that the result belongs to the Organization I chose for setup.'
+      return `First call tortoise_graph_overview(section="graphs") in this signed-in session. If the call fails, stop without writing. ${expected}\nOnly after confirming the Organization, follow these steps. Stop if the health check fails.\n${WIZARD_STEP2_TEXT}`
+    }
   }
   if (harness === 'claude-desktop' || harness === 'claude-web') {
     if (step === 2) return WIZARD_STEP2_TEXT
@@ -286,6 +362,14 @@ export const WIZARD_CAPTIONS = {
   // humanizer pass must not rename the only accurate noun: "block below".
   keyPrivate: 'Your API key is inside the block below, so keep it private.',
   connectLabel: 'Copy the connect prompt',
+  // #16016: the OPTIONAL local lane's prompt. It is a setup prompt for the same
+  // agent, but calling it the "connect prompt" would imply the connection needs
+  // it, which is exactly what the OAuth-first change removes. Both the caption
+  // and the COPY LABEL are distinct for the same reason (found in review: the
+  // card first borrowed `connectLabel`, so one group showed two buttons reading
+  // "Copy the connect prompt").
+  localSetup: 'Paste this into your agent to add the local setup:',
+  localSetupLabel: 'Copy the local setup prompt',
   verifyLabel: 'Copy the verify prompt',
   workflowsLabel: 'Copy the workflows prompt',
 }

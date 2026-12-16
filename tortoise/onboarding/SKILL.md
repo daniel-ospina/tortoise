@@ -44,6 +44,25 @@ follows after you run or paste it — nothing is installed into a skills dir.
 - You are a fresh agent pointed at a Tortoise organization and need to know
   how to reach its graph.
 
+### Hosted Antigravity with OAuth
+
+For the dashboard's MCP-only setup in Antigravity App, IDE or CLI, follow
+the Antigravity MCP-only instructions in §3b. Skip the installer, local
+hooks and all API-key steps, including the §1 REST read and the §3b and §4
+checkpoint requests. Never look up, use or request an API key for this
+connection. A key already present on the machine may belong to another
+Organization.
+
+After restart, have the user authenticate in Antigravity and select the
+intended Organization. Use authenticated MCP for the checks in §4. Health
+confirms reachability. Check the hosted `graphs` section for the selected
+Organization before saving anything. If the Organization is unclear or
+wrong, stop and have the user confirm it or sign in again. For any onboarding
+state read, use the connected MCP tool in §1 if authorized. If it is
+unavailable, report that limitation and keep the connection on OAuth. The
+server records `harness-connected` when the user's first memory is saved
+successfully through MCP.
+
 ## 1. Read OnboardingState first (resume, never restart)
 
 Before installing anything, read the organization's onboarding state so you
@@ -66,7 +85,7 @@ serves the read — install first, see the self-hosted bullet below.)
   serves the literal string `'unavailable'` during a graph outage — it is
   `true` ONLY as the boolean `true`. Never truthiness-test it: a non-empty
   sentinel would read as "the config is already written".
-- **Hosted, CLI agents (no MCP tool listed yet):** `curl -s
+- **Hosted CLI agents using an API key (no MCP tool listed yet):** `curl -s
   https://api.premiselabs.co/v1/onboarding/state -H "Authorization: Bearer
   $TORTOISE_API_KEY"` (same projection). If the org is grandfathered (node
   absent) the FLOW keys serve defaults — treat them as read-only. **CLI agents
@@ -321,7 +340,9 @@ skipped); Cursor and Pi infer the transport from `url` and carry **no** `type`
 — that is also the tested shape in `tortoise/__main__.py::_harness_mcp_config`
 and the dashboard wizard (`website/apps/dashboard/src/harnesses.js`).
 
-> **After the config WRITE, and before you hand the restart to the user,
+> **Hosted Antigravity OAuth skips this checkpoint.** Continue with the
+> MCP-only instructions below. For configurations using an API key,
+> **after the config WRITE, and before you hand the restart to the user,
 > checkpoint `connection-written`.** The write is the one step no server can
 > verify — the config file is on the user's disk and the server cannot see it
 > — so it is the CLIENT's act to record, with an AGENT credential (a
@@ -508,7 +529,7 @@ projects for the current OS user only; note that older Antigravity builds used
 
 - **Global config file (all surfaces — App, IDE, CLI):** `~/.gemini/config/mcp_config.json`
 - **Workspace config file:** `<workspace>/.agents/mcp_config.json` — Antigravity's customization-discovery page defines the two scopes (`.agents/` and `~/.gemini/config/`) with the same layout, `mcp_config.json` under either; the MCP page names the workspace file for the CLI and for the IDE. The App's Customizations UI and its built-in `agy-customizations` docs surface the global file plus plugin `plugins/<name>/mcp_config.json`, and neither says the App ignores a workspace file
-- **Antigravity App UI:** **Customizations → Installed → MCP Servers** (use **Copy Config File Path** in the section header; per-server **More actions (`⋮`)** offers restart, disable, and delete)
+- **Antigravity App UI:** **Customizations → Installed → MCP Servers** (use **Copy Config File Path** in the section header; per-server **More actions (`⋮`)** offers restart, disable, and delete). A server that needs OAuth also shows **Authenticate**: choose it, complete the sign-in in the browser, then paste the authorization code into the **Enter authorization code** field. Tokens are stored under `~/.gemini/antigravity/mcp_oauth_tokens.json`, refreshed automatically, and invalid ones are removed, so a dropped connection is repaired by authenticating the existing entry again.
 - **Antigravity IDE UI:** **`…`** (top of agent side panel) → **MCP Servers → Manage MCP Servers → View raw config**
 - **Antigravity CLI:** `/mcp` (interactive MCP manager) or `agy mcp add --type http tortoise https://api.premiselabs.co/mcp`
 
@@ -536,6 +557,8 @@ Add Tortoise to `~/.gemini/config/mcp_config.json` (no API key required — Anti
   }
 }
 ```
+
+The dashboard's Antigravity connection starts on this MCP-only path. The CLI, the skills and the capture hooks below are an opt-in the user selects separately, so a setup that chose the MCP-only path stops here: do not run the capture install in §5 unless the user asked for the local lane.
 
 **Full setup with CLI + optional session capture hooks:**
 Both MCP config and hooks can be written by the product's own installer (`TORTOISE_API_KEY` is only needed for the local `tortoise` CLI / capture hooks, not for Antigravity's OAuth MCP connection):
@@ -983,7 +1006,9 @@ Never hand-edit inside markers you did not write; the next refresh discards it.
 3. On success — **write the harness-connected checkpoint** (idempotent
    first-write-wins keyed-MERGE; replay is a no-op, so re-running this write
    is safe):
-   - Hosted CLI agents: `curl -s -X POST
+   - Hosted Antigravity OAuth, including the CLI, uses the server's first-memory
+     signal described above. Skip the REST request.
+   - Hosted CLI agents using an API key: `curl -s -X POST
      https://api.premiselabs.co/v1/onboarding/state/checkpoint -H
      "Authorization: Bearer $TORTOISE_API_KEY" -H "Content-Type:
      application/json" -d '{"step":"harness-connected"}'`

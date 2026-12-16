@@ -182,6 +182,18 @@ LEGACY_BLOCK = f"""{START}
 """
 
 
+ALLOWED_TOOLS = {
+    "how-to-use-tortoise": "read write edit bash grep find",
+    "tortoise-decide": "read write bash grep",
+    "tortoise-file-finding": (
+        "mcp__tortoise__tortoise_create_entity, "
+        "mcp__tortoise__tortoise_register_source, "
+        "mcp__tortoise__tortoise_link_entities, "
+        "mcp__tortoise__tortoise_search_knowledge, "
+        "mcp__tortoise__tortoise_graph_overview"),
+}
+
+
 def _payload(name: str) -> str:
     return (
         "---\n"
@@ -191,7 +203,7 @@ def _payload(name: str) -> str:
         "type: Workflow\n"
         "status: live\n"
         "updated: 2026-10-18\n"
-        "allowed-tools: read write bash grep\n"
+        f"allowed-tools: {ALLOWED_TOOLS[name]}\n"
         "---\n"
         f"\n# {name}\n\nFixture body for {name}.\n"
     )
@@ -765,17 +777,26 @@ def test_a_failing_sed_cannot_read_as_already_current(tmp_path):
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    (bindir / "sed").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (bindir / "sed").write_text(
+        "#!/bin/sh\n"
+        "last=''\n"
+        "for a in \"$@\"; do last=\"$a\"; done\n"
+        "case \"$last\" in */window|*/block) exit 1 ;; esac\n"
+        f"exec {shutil.which('sed')} \"$@\"\n", encoding="utf-8")
     (bindir / "sed").chmod(0o755)
     env = dict(os.environ)
     env["HOME"] = str(home)
     env["PATH"] = f"{bindir}:{env['PATH']}"
+    before = target.read_bytes()
     done = subprocess.run(["bash", str(installer), "--harness", "codex"],
                           cwd=str(project), env=env, capture_output=True, text=True, timeout=300)
 
-    assert done.returncode != 0, f"a failed normalisation must not report success:\n{done.stdout}"
+    assert done.returncode == 3, (
+        "a failed normalisation must not report success:\n" + done.stdout + done.stderr)
     # Scope to the AGENTS line: the SKILLS lines legitimately say "(already current)".
     assert "✓ AGENTS.md" not in done.stdout, done.stdout
+    assert (project / ".agents" / "skills" / ".tortoise-skills-version").exists()
+    assert target.read_bytes() == before, "the instructions must stay unchanged"
 
 
 @pytest.mark.parametrize("hardlinked", [False, True], ids=["single-link", "hardlinked"])
@@ -852,12 +873,16 @@ def test_a_non_numeric_version_is_reported_as_such(tmp_path):
 def test_an_unparsed_state_fails_instead_of_claiming_an_upgrade(tmp_path):
     """If the state awk prints nothing (crash), nothing must be written and no
     claim may be made — the earlier failure mode was `upgraded` at exit 0."""
-    done, agents = _install_with_stub(tmp_path, "awk", "#!/bin/sh\nexit 0\n", LEGACY_BLOCK)
+    real_awk = shutil.which("awk")
+    stub = ("#!/bin/sh\n"
+            "for a in \"$@\"; do case \"$a\" in msre=*) exit 0 ;; esac; done\n"
+            f"exec {real_awk} \"$@\"\n")
+    done, agents = _install_with_stub(tmp_path, "awk", stub, LEGACY_BLOCK)
 
-    assert done.returncode != 0, f"an unparsed state must fail:\n{done.stdout}"
+    assert done.returncode == 3, f"an unparsed state must fail:\n{done.stdout}{done.stderr}"
     assert "✓ AGENTS.md" not in done.stdout, done.stdout
-    if agents.exists():
-        assert agents.read_text(encoding="utf-8") == LEGACY_BLOCK
+    assert (tmp_path / "project" / ".agents" / "skills" / ".tortoise-skills-version").exists()
+    assert agents.read_text(encoding="utf-8") == LEGACY_BLOCK
 
 
 def test_the_fence_classifier_installs_on_a_host_whose_awk_is_mawk(tmp_path):
@@ -1030,14 +1055,18 @@ def test_a_failing_tr_fails_closed(tmp_path):
     was `command not found` because it ran BEFORE `_emit_fail` was defined."""
     mangled = ("<!--  tortoise:start  -->\nstale body\n"
                + END.replace("<!-- ", "<!--  ").replace(" -->", "  -->") + "\n")
-    done, agents = _install_with_stub(tmp_path, "tr", "#!/bin/sh\nexit 1\n", mangled)
+    real_tr = shutil.which("tr")
+    stub = ("#!/bin/sh\n"
+            "for a in \"$@\"; do case \"$a\" in *:space:*) exit 1 ;; esac; done\n"
+            f"exec {real_tr} \"$@\"\n")
+    done, agents = _install_with_stub(tmp_path, "tr", stub, mangled)
 
-    assert done.returncode != 0, f"a broken tr must fail closed:\n{done.stdout}"
+    assert done.returncode == 3, f"a broken tr must fail closed:\n{done.stdout}{done.stderr}"
     assert "✓ AGENTS.md" not in done.stdout, done.stdout
     assert "_emit_fail: command not found" not in done.stderr, (
         "the guard called a function that was not defined yet")
-    if agents.exists():
-        assert agents.read_text(encoding="utf-8") == mangled
+    assert (tmp_path / "project" / ".agents" / "skills" / ".tortoise-skills-version").exists()
+    assert agents.read_text(encoding="utf-8") == mangled
 
 
 def test_a_fenced_verbatim_copy_of_the_block_does_not_mask_a_stale_one(tmp_path):
@@ -1198,7 +1227,16 @@ def test_a_file_that_changes_mid_rewrite_is_not_half_written(tmp_path):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "cmp").write_text(
-        "#!/bin/sh\nperl -pi -e 's/tortoise:end/tortoise:ENDED/' AGENTS.md\nexit 1\n", encoding="utf-8")
+        "#!/bin/sh\n"
+        "# Narrow to the AGENTS.md phase by the FILES it compares: skill delivery\n"
+        "# never `cmp`s window/block/orig-agents.md/pre-state-agents.md — those\n"
+        "# are the AGENTS.md rewrite's own scratch and backup files.\n"
+        "case \"$*\" in\n"
+        "  */window*|*/block*|*/orig-agents.md*|*/pre-state-agents.md*) ;;\n"
+        "  *) exec " + str(shutil.which("cmp")) + " \"$@\" ;;\n"
+        "esac\n"
+        "perl -pi -e 's/tortoise:end/tortoise:ENDED/' AGENTS.md\n"
+        "exit 1\n", encoding="utf-8")
     (bindir / "cmp").chmod(0o755)
     env = dict(os.environ)
     env["HOME"] = str(home)
@@ -1499,11 +1537,15 @@ def test_an_unreadable_mode_refuses_rather_than_loosening_permissions(
                 else "# House\n")
     target.write_text(original, encoding="utf-8")
     target.chmod(0o444)
-    # A `stat` that always fails: both the GNU and the BSD form must be defeated.
+    # A `stat` that fails for AGENTS.md: both the GNU and BSD form are defeated
+    # in the AGENTS.md phase; skill delivery still needs stat for its own files.
     shim = tmp_path / "shim"
     shim.mkdir()
     fake = shim / "stat"
-    fake.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fake.write_text(
+        "#!/bin/sh\n"
+        "case \"$*\" in *AGENTS.md*) exit 1 ;; esac\n"
+        f"exec {shutil.which('stat')} \"$@\"\n", encoding="utf-8")
     fake.chmod(0o755)
 
     env_path = f"{shim}:{os.environ.get('PATH', '')}"

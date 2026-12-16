@@ -351,6 +351,7 @@ _ENVELOPE_KEYS = frozenset({
     # reservation closed that intake only, and `EventAPI._emit` is the second
     # live journal door.
     "seq",
+    "_skos_inferred",  # SDK-owned type provenance, never a caller property.
     "initiated_by",
     "agent_id",
     "actor_user_id",

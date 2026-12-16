@@ -57,11 +57,18 @@ import {
   WIZARD_CAPTIONS,
   wizardPromptText,
   wizardWorkflowsText,
+  ANTIGRAVITY_CONFIG_PATH,
+  ANTIGRAVITY_LOCAL_NOTE,
+  ANTIGRAVITY_OAUTH_NOTE,
+  WIZARD_LEDE,
+  antigravityLocalSetupText,
 } from './wizardPrompts.js'
 import {
+  CANONICAL_MCP_URL,
   HARNESS_CAPTURE_INSTALL,
   HARNESS_INTRO,
   HARNESS_NAMES,
+  HARNESS_OAUTH_FIRST,
   HARNESS_SELF_INSTALL,
   HARNESS_STEPS,
   PI_CAPTURE_INSTALL,
@@ -160,6 +167,24 @@ test('#4880: the rendered wizard copy matches the committed snapshot', () => {
     'the rendered capture-install copy drifted from the snapshot')
   assert.equal(snapshot.piCaptureInstall, PI_CAPTURE_INSTALL,
     'the rendered Pi capture-install block drifted from the snapshot')
+  // #16016: the optional Antigravity local lane, both modes, and the notes and
+  // ledes the connect step renders. `separate` is rendered WITH a key so the pin
+  // proves the mode ignores it.
+  assert.deepEqual(snapshot.antigravityLocalSetup, {
+    included: antigravityLocalSetupText(KEY, 'included'),
+    separate: antigravityLocalSetupText(KEY, 'separate'),
+  }, 'the optional Antigravity local prompt drifted from the snapshot')
+  // The ordinary prompts above cover the manual confirmation fallback.
+  const org = 'abcdef0123456789abcdef0123'
+  assert.deepEqual(snapshot.antigravityOrganizationCheck, {
+    included: wizardPromptText('antigravity', 2, KEY, 'included', org),
+    separate: wizardPromptText('antigravity', 2, KEY, 'separate', org),
+  }, 'the signed-in Organization check drifted from the snapshot')
+  assert.deepEqual(snapshot.antigravityNotes,
+    { oauth: ANTIGRAVITY_OAUTH_NOTE, local: ANTIGRAVITY_LOCAL_NOTE },
+    'the Antigravity notes drifted from the snapshot')
+  assert.deepEqual(snapshot.wizardLede, WIZARD_LEDE,
+    'the connect-step lede copy drifted from the snapshot')
 })
 
 // ── 2. The surface set ─────────────────────────────────────────────────────
@@ -214,6 +239,13 @@ test('#16016: separate-key mode never emits a Key: placeholder or forces shell p
   // to grow with a new self-install leaf, which is how the Antigravity prompt
   // shipped unpinned. A new leaf must be asserted against these properties.
   for (const harness of HARNESS_SELF_INSTALL) {
+    // #16016 (owner decision 2026-12-13): an OAuth-FIRST leaf's hosted step-1
+    // prompt is key-free by construction, so its key-bearing prompt is the
+    // OPTIONAL local one. The case MOVES there (it is re-asserted, all ten
+    // properties, on `antigravityLocalSetupText(KEY, 'separate')` in the #16016
+    // test below) rather than being deleted: deleting it would leave the
+    // password-manager decisions unpinned for this leaf.
+    if (HARNESS_OAUTH_FIRST.includes(harness)) continue
     const prompt = wizardPromptText(harness, 1, KEY, 'separate')
     assert.ok(!prompt.includes(`Key: ${KEY}`), `${harness}: separate mode must not embed the key`)
     assert.ok(!/^Key:/m.test(prompt), `${harness}: separate mode must not leave a Key: paste placeholder`)
@@ -234,50 +266,161 @@ test('#16016: separate-key mode never emits a Key: placeholder or forces shell p
   }
 })
 
-// #16038 review (cycle 8): the INCLUDED arm's one-step mechanism had no
-// assertion at all — reverting it to add-then-install left every suite green
-// because the only guard was the snapshot byte-diff, whose documented repair is
-// regenerating that snapshot. Antigravity has no `${VAR}` indirection and the
-// installer writes `api_key` only when it CREATES the entry, so add-then-install
-// silently drops the key; this pins the one command that actually writes it.
-test('#16038: Antigravity included mode creates the entry WITH the key in one step', () => {
-  const prompt = wizardPromptText('antigravity', 1, KEY, 'included')
-  assert.match(prompt,
-    new RegExp(`tortoise install antigravity --api-key ${KEY} --scope global`),
-    'the key must ride inside the installer command that creates the entry')
-  // #16038 review (cycle 10): the assertions above only prove the installer is
-  // CALLED somewhere. A prompt that adds the entry first and then runs the
-  // installer (the silent no-op: an existing entry swallows the key) passed
-  // them, and regenerating the snapshot - the documented repair for a red
-  // copy snapshot - put it back green. So the line that NAMES the server must BE
-  // the installer command, and there must be exactly one such line.
-  const urlLines = prompt.split('\n').filter((l) => l.includes('api.premiselabs.co/mcp/'))
-  assert.equal(urlLines.length, 1, 'the MCP url must be named exactly once')
-  assert.match(urlLines[0], /tortoise install antigravity --api-key .* --scope global/,
-    'the url line must BE the one-step installer, never a separate add-the-entry step')
-  // #16038 review (cycle 11): the two assertions above still passed a single-line
-  // "Add Tortoise MCP at <url> first, then run the installer" (measured) — which
-  // is the same silent no-op. One step is a one-step instruction, so no ordering
-  // conjunction may appear in this arm at all; if a future edit genuinely needs
-  // one, that red is the review it should get.
-  assert.doesNotMatch(urlLines[0], /\bthen\b/i,
-    'the url line is ONE step: no "add it first, then install" sequencing on that line, ' +
-    'which would create the entry first and let the installer drop the key')
-  assert.match(prompt, /remove it first with tortoise install antigravity --uninstall/,
-    'an existing entry keeps its form and would swallow the key, so the prompt must say to remove it')
-  // #16038 review (cycle 14): "remove it first" without a re-install leaves a user
-  // who already had an entry with NO entry at all, because the uninstall also
-  // removes the capture hooks (measured). The sequence must close.
-  assert.match(prompt, /Then re-run the install command above/,
-    'the removal must be followed by the re-install, or it deletes the entry it exists to refresh')
-  assert.doesNotMatch(prompt, /--uninstall --scope global/,
-    'the uninstall must keep its default scope so it covers BOTH config files: removing ' +
-    'only the global one leaves a project entry the installer will NOT correct (it accepts ' +
-    '--scope global --api-key alongside it and writes a divergent pair, and Antigravity ' +
-    'documents no precedence), so the key can be inert with nothing on screen saying so')
-  assert.match(prompt, /--uninstall --dir/,
-    'the uninstall resolves the project file from --dir (default: the cwd), so the copy ' +
-    'must name the project folder or the remedy silently misses that entry')
+// #16038 review (cycle 8) → #16016 relocation (owner decision 2026-12-13).
+// The guard's POPULATION moved; its point did not. #16038 pinned the ONE command
+// that persists Antigravity's key, because an "add the entry, then install"
+// sequence let an existing entry swallow the key silently
+// (`install_mcp_entry`'s "left unchanged" early return; measured both
+// directions). #16016 makes the hosted entry credential-free, so the key now
+// exists ONLY for the optional local lane — and the way it can be lost changed:
+// handing `--api-key` to `tortoise install antigravity` writes a static token
+// into an entry it CREATES, quietly replacing the working OAuth connection. So
+// all nine assertions live on the local prompt, re-expressed: the key rides in
+// the credential writer (`tortoise init --api-key … --global`), never in the
+// MCP-entry writer, and nothing is written "first, then" patched.
+test('#16038/#16016: Antigravity persists the key in one step, and the MCP entry stays on OAuth', () => {
+  const prompt = antigravityLocalSetupText(KEY, 'included')
+  const keyLines = prompt.split('\n').filter((line) => line.includes(KEY))
+  assert.equal(keyLines.length, 1,
+    'the key must appear on exactly one line — a second copy is another place to leak it')
+  assert.match(keyLines[0], new RegExp(`tortoise init --api-key ${KEY} --global`),
+    'the key rides in the credential writer, which stores it (0600) for the CLI and hooks')
+  assert.ok(prompt.indexOf('stop and ask me') >= 0 && prompt.indexOf('stop and ask me') < prompt.indexOf('tortoise init'))
+  // The MCP-entry writer must never receive the key: it is the ONE command that
+  // can put a static token into the entry, and the entry has to stay OAuth.
+  assert.doesNotMatch(prompt, /tortoise install antigravity[^\n]*--api-key/,
+    'the MCP-entry writer must not take the key — an entry it creates would carry a static token')
+  const installLines = prompt.split('\n').filter((line) => line.includes('tortoise install antigravity'))
+  assert.equal(installLines.length, 1, 'one hooks-install line, and it is the hooks-only form')
+  assert.match(installLines[0], /--scope global/,
+    'the hooks are global, so the lane does not write a project-level entry')
+  assert.match(installLines[0], /leaves it on OAuth/,
+    'the copy must say what the install does to the existing entry')
   assert.ok(!/^Key:/m.test(prompt),
     'never a bare Key: line the agent pastes into a file Antigravity does not read it from')
+  assert.ok(!/[–—]/.test(prompt), 'the local prompt must contain no em/en dashes')
+})
+
+// #16016: the core outcome, as a RENDERED string. Both key modes and both key
+// values, because the property is "key-free by construction": whatever the
+// caller passes, the hosted prompt cannot carry it.
+test('#16016: the hosted Antigravity prompt is OAuth-first and carries no key', () => {
+  for (const mode of ['included', 'separate']) {
+    for (const key of [KEY, '']) {
+      const prompt = wizardPromptText('antigravity', 1, key, mode)
+      assert.ok(!prompt.includes(KEY),
+        `${mode}: the hosted prompt must never embed a key`)
+      assert.doesNotMatch(prompt, /^Key:/m, `${mode}: never a paste placeholder`)
+      assert.doesNotMatch(prompt, /--api-key/, `${mode}: no key argument on the hosted path`)
+      // No local install on the hosted path — that is the optional lane below.
+      assert.doesNotMatch(prompt, /uv tool install/, `${mode}: no CLI install`)
+      assert.doesNotMatch(prompt, /tortoise install antigravity/, `${mode}: no installer run`)
+      assert.doesNotMatch(prompt, /install-tortoise-skills/, `${mode}: no skills install`)
+      // The entry itself: named once, credential-free, at the canonical URL.
+      assert.ok(prompt.includes(ANTIGRAVITY_CONFIG_PATH),
+        `${mode}: the prompt names the global config file`)
+      const urlLines = prompt.split('\n').filter((line) => line.includes(CANONICAL_MCP_URL))
+      assert.equal(urlLines.length, 1, `${mode}: the MCP url must be named exactly once`)
+      assert.match(urlLines[0], new RegExp(`"url": "${CANONICAL_MCP_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`),
+        `${mode}: the entry carries the canonical url and no headers block`)
+      // The entry itself must carry no headers block. (An earlier revision wrote a
+      // ternary whose two branches were the SAME regex — dead code in a mutation
+      // guard; the assertion below is what it evaluated to.)
+      assert.doesNotMatch(prompt, /"headers"/,
+        `${mode}: the entry itself must not carry a headers block`)
+      // The OAuth handshake, honestly: sign-in, org choice, Authorize, and the
+      // code paste Antigravity's own docs document. Never "one redirect".
+      assert.match(prompt, /OAuth/, `${mode}: it says OAuth`)
+      assert.match(prompt, /authorization code/i, `${mode}: the code-paste step stays honest`)
+      assert.doesNotMatch(prompt, /one redirect|single redirect|no code to paste/i,
+        `${mode}: must not promise a single redirect; the paste is Antigravity's own step`)
+      // An existing hosted entry must lose its static credential, or that
+      // entry keeps sending a token while the note says no key is stored. This is
+      // the one surviving #16038 "remedy" property (the other three described a
+      // refresh path this design removes).
+      assert.match(prompt, /remove only the Authorization header/i,
+        `${mode}: the prompt must say what to do with an existing keyed entry`)
+      assert.match(prompt, /name collision[^.\n]*stop without editing/i, `${mode}: preserve an unknown server`)
+      assert.match(prompt, /project.*[.]agents[/]mcp_config[.]json.*stop without editing/)
+      // And the local lane is scoped OUT, so the served doc's capture section
+      // cannot pull an MCP-only user into an install.
+      assert.match(prompt, /skip the capture setup/i,
+        `${mode}: the prompt tells the agent to skip the served doc's capture install`)
+      assert.ok(!/[–—]/.test(prompt), `${mode}: the OAuth prompt must contain no em/en dashes`)
+    }
+  }
+  // The two modes render IDENTICALLY: the mode is not an input to this prompt.
+  assert.equal(wizardPromptText('antigravity', 1, KEY, 'included'),
+    wizardPromptText('antigravity', 1, '', 'separate'),
+    'the hosted prompt must not vary with the key mode')
+})
+
+test('#16016: the optional Antigravity local lane is separate, and only it carries a key', () => {
+  const included = antigravityLocalSetupText(KEY, 'included')
+  const separate = antigravityLocalSetupText(KEY, 'separate')
+  assert.ok(included.includes(KEY))
+  assert.ok(!separate.includes(KEY), 'separate mode must ignore a key handed to it')
+  for (const prompt of [included, separate]) {
+    assert.ok(prompt.includes('TORTOISE_API_URL must be unset or exactly ' + new URL(CANONICAL_MCP_URL).origin))
+    assert.match(prompt, /uv tool install tortoise-graph/, 'the CLI is installed here, not on the hosted path')
+    const installer = prompt.split('\n').filter(line => line.includes('tortoise install antigravity'))
+    assert.equal(installer.length, 1, 'install the capture hooks in either key mode')
+    assert.match(installer[0], /tortoise install antigravity --scope global\b/)
+    assert.doesNotMatch(installer[0], /--api-key\b/, 'keep the hosted entry on OAuth')
+    assert.match(prompt, /--harness antigravity/, 'the skills install names the harness')
+    assert.match(prompt, /TORTOISE_CAPTURE/, 'the capture opt-in is named')
+    const restart = 'Restart Antigravity (or start a new conversation).'
+    assert.deepEqual(prompt.slice(prompt.indexOf(restart)).split('\n').filter(line => line.trim()),
+      [restart, 'Docs: https://premiselabs.co/tortoise/docs'],
+      'the restart ends the actions in either mode, including on the same line')
+  }
+  // ORDER (#3218's property, re-asserted here because the hosted prompt no longer
+  // carries the installer): the CLI must exist before the credential is stored
+  // and before the hooks are installed, the skills before the restart, and
+  // nothing actionable may follow the restart line.
+  const iCli = included.indexOf('uv tool install tortoise-graph')
+  const iInit = included.indexOf('tortoise init --api-key')
+  const iHooks = included.indexOf('tortoise install antigravity --scope global')
+  const iSkills = included.indexOf('install-tortoise-skills.sh')
+  const iRestart = included.indexOf('Restart Antigravity (or start a new conversation).')
+  assert.ok(iCli > -1 && iInit > -1 && iHooks > -1 && iSkills > -1 && iRestart > -1,
+    'every local-setup step renders')
+  assert.ok(iCli < iInit, 'install the CLI before storing a credential for it')
+  assert.ok(iCli < iHooks, 'install the CLI before the hooks that shell out to it')
+  assert.ok(iSkills < iRestart, 'install the skills before restarting the harness')
+  // The TEN properties the #16016 loop used to assert on the hosted prompt now
+  // hold on the local one (see the loop above, which skips OAuth-FIRST leaves).
+  assert.ok(!/^Key:/m.test(separate), 'never a paste placeholder')
+  assert.equal((separate.match(/shell profile/gi) || []).length, 1,
+    'the only shell-profile mention may be the prohibition')
+  assert.match(separate, /Do not add the key to my shell profile/)
+  assert.ok(!/export TORTOISE_API_KEY|>>\s*~\/|echo ['"]export/.test(separate),
+    'no profile-write command')
+  assert.ok(!/~\/\.zshrc/.test(separate), 'no ~/.zshrc')
+  assert.ok(!/~\/\.bashrc/.test(separate), 'no ~/.bashrc')
+  assert.match(separate, /password manager/i)
+  assert.match(separate, /already have access/i)
+  assert.ok(!/[–—]/.test(separate), 'no em/en dashes')
+  // The two user-facing notes carry the facts the prompts rely on.
+  assert.match(ANTIGRAVITY_OAUTH_NOTE, /no API key is created or stored/)
+  assert.match(ANTIGRAVITY_OAUTH_NOTE, /Authenticate/)
+  assert.match(ANTIGRAVITY_OAUTH_NOTE, /authorization code/)
+  assert.match(ANTIGRAVITY_LOCAL_NOTE, /Off by default/)
+  assert.match(ANTIGRAVITY_LOCAL_NOTE, /needs a Tortoise API key/)
+  for (const copy of [ANTIGRAVITY_OAUTH_NOTE, ANTIGRAVITY_LOCAL_NOTE]) {
+    assert.ok(!/[–—]/.test(copy), 'notes must contain no em/en dashes')
+  }
+})
+
+// #16016 (cycle-1 review finding): a keyless page may say "no key", but
+// Antigravity is not a connector. Two sentences exist so the wrong one cannot be
+// chosen for it, and this pins the one the owner's decision forbids.
+test('#16016: the connect-step lede never calls Antigravity a connector', () => {
+  assert.match(WIZARD_LEDE.oauthConnector, /the connector signs in to Tortoise/,
+    'the connector sentence is kept verbatim for the unconditionally key-less leaves')
+  assert.doesNotMatch(WIZARD_LEDE.oauthFirst, /connector/i,
+    'the OAuth-FIRST sentence must not call the leaf a connector (owner decision 2026-12-13)')
+  assert.match(WIZARD_LEDE.oauthFirst, /no API key/i,
+    'it still carries the fact that matters to a new user')
+  assert.ok(!/[–—]/.test(WIZARD_LEDE.oauthFirst), 'the new sentence uses no em dash')
 })

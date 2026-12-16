@@ -160,6 +160,16 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
     ],
 
+    # #16154: the authenticated HTTP/MCP/REST shortcut test forces the embedded
+    # lane because it exercises the registry/API-key auth path over a throwaway
+    # store at `TORTOISE_DB_PATH` (`tmp_path`-bound): an ambient URI would fold
+    # that store onto the shared server graph and the 401/403 and whole-reply
+    # parity assertions would grade somebody else's data. The delenv IS the
+    # lane switch; `monkeypatch`-scoped, so no lane state leaks.
+    "test_16154_empty_issue_lookup.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
+
     # #15546: the fault-in file's END-TO-END pair (`test_an_armed_leg_stood_down_...`,
     # `test_a_query_less_full_scan_...`) needs a REAL read, so its `sdk` fixture
     # builds an embedded store at `TORTOISE_DB_PATH`: an ambient URI would fold

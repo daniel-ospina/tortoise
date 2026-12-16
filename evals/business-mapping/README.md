@@ -100,3 +100,51 @@ with the constraint **in prose** it is no better (19–21/25) and additionally o
 non-conflict twins (`C-17` twice, `C-14` once over four passes). On B, letting the model decide the
 direction of a relation scores **2–3/14** where resolving it from the declaration scores **14/14**,
 taking the product metric (relation *and* direction right) from 50–53% to 93–97%.
+
+## Production document extraction
+
+Run from the repository root with the configured extractor provider and a new output folder.
+The first invocation sends the 98 synthetic cases to the model and incurs usage charges.
+Replay uses only saved outputs, the current fixtures and the local relation registry.
+
+```bash
+PYTHONPATH=. python evals/business-mapping/run_extractor.py --out .worktree-report/business-live
+PYTHONPATH=. python evals/business-mapping/run_extractor.py --out .worktree-report/business-live --replay
+```
+
+Each case starts a fresh document with only its source sentences. The runner records the
+final payload, validated relations, warnings, errors and usage. This isolates extraction
+from existing graph context. It makes no claim about persistence or search. The summary
+keeps all cases in the totals, separates explicit errors and lists expected predicates
+missing from the current registry. An empty registry means every expected predicate is
+missing. If the registry is unreadable, the runner marks that comparison incomplete and
+still reports scores and metered cost. `positive hits` counts only scorable positive
+labels — undeclared entity labels, value labels and `replace` are permanently unscored
+and excluded from the denominator, while an errored scorable positive stays in it.
+`metered USD` discloses when any case is unpriced (missing, null, or invalid `cost_usd`) or
+partial (`cost_complete: false`), so the printed total is then a floor rather than a full
+bill. Execution errors and incomplete comparisons cause a nonzero exit. A miss alone is
+a measurement. Replay shows each result without changing
+the saved files.
+
+- Entity matches require the named span and its primary kind. Name matching folds case,
+  whitespace and an initial “the”. The kind must match exactly, either bare or with its
+  declared namespace. For a product, `product` and `product-strategy:product` both count.
+  `core:product` is a miss. Values and the undeclared budget commitment are unscored.
+  Alternate labels and paraphrases can miss. A negative hit means no matching named
+  entity was emitted.
+- Relation matches require the expected predicate between the named endpoints in the
+  labeled direction. Symmetric and direction-inapplicable cases accept either order.
+  A hit measures recall even if extra edges occur. Cardinality is declaration metadata
+  and is outside this score. Negative hits measure absence of the tested edge.
+- For constraints and weakening, a quote that exactly matches a full statement in the
+  case after normalization identifies that point. Otherwise, the same point's claim
+  content must match a full statement. A fragment alone earns no credit.
+  A NAND between the two claims is evidence of conflict. For weakening,
+  distinguish an attack on a premise or conclusion from MITIGATES on the inference.
+  Replacement and absence of an anchored attack remain unscored. These measurements
+  exclude injected rules, labels and gold facts. They do not certify the arithmetic
+  or demonstrate that two claims are compatible.
+
+For example, the sentence “Priya is a member of the platform team” can yield
+two correct entities joined by a generic `related` edge. That is a relation miss.

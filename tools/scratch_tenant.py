@@ -108,6 +108,7 @@ import argparse
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -233,6 +234,14 @@ AMBIENT_NAMES: tuple[str, ...] = (
 
 #: The project-local store (`mcp_client._credential_paths`, vetted there as repo-controlled).
 SCRATCH_STORE = Path(".tortoise")
+
+#: The BOX-shared store path the docs' own recipe names (`export SCRATCH_TENANT_STORE="$HOME/
+#: .tortoise-scratch"`, `AGENTS.md`). Read ONLY by `_box_shared_store_notice` — `_store_target()`
+#: never falls back to it: the default stays project-local because that is what bounds `down`'s
+#: blast radius to one checkout. The notice exists because `SCRATCH_TENANT_STORE` is a PER-SHELL
+#: setting and every pi bash tool call is a fresh shell (measured 2026-12-15 on the `cmux` box:
+#: `~/keys.env` exports no such name, so the export dies with the call that made it).
+BOX_STORE = ".tortoise-scratch"
 
 #: Opt-in override for WHERE the scratch credential lives, so ONE mint can serve a whole box.
 #: The default stays the project-local `./.tortoise` — it is what bounds `down`'s blast radius to one
@@ -831,7 +840,14 @@ def _plant(minted: dict, *, ambient: dict, target: Path) -> int:
         print(f"✔ disposable tenant planted at {target} "
               f"(org {minted.get('org_name') or minted.get('org_id')})")
         print("  It is stored only here and is never printed. Exercise the write path with:")
-        print("    uv run python tools/scratch_tenant.py run -- python your_probe.py")
+        # ⛔ The override is a PER-SHELL setting and the command printed here is run in ANOTHER
+        # shell (every pi bash tool call is fresh): `run` there would resolve the project-local
+        # `./.tortoise`, find it absent, and advise `init` — spending a second of the 2/IP/24h
+        # mints. Carry the override on the command so the printed line works as printed —
+        # `shlex.quote`, because an unquoted path with a space splits into two shell words.
+        prefix = (f"{STORE_ENV}={shlex.quote(str(target))} "
+                  if _store_is_explicit() else "")
+        print(f"    {prefix}uv run python tools/scratch_tenant.py run -- python your_probe.py")
     return 0
 
 
@@ -898,6 +914,16 @@ def cmd_init(args: argparse.Namespace) -> int:
         raise Refused(
             f"{target} holds a credential that is NOT a disposable target — {conflict}. Nothing "
             "was minted. Run `init --force` to replace it with a throwaway tenant.")
+    # ⛔ A BOX-shared store already exists and this shell is resolving the project-local default.
+    # Minting here spends one of the 2-teams/IP/24h signups that the destination exists to conserve
+    # — and a lane that has just done that is one 429 away from the ambient production credential
+    # (#15446). Refuse BEFORE the mint; `--force` is the deliberate override.
+    if state == "absent" and not args.force and _box_shared_store_notice() is not None:
+        shared = _home() / BOX_STORE
+        raise Refused(
+            f"a box-shared scratch store is already planted at {shared} — use it and spend no "
+            f"mint. Put `{STORE_ENV}={shared}` on the command, or pass --force to mint another "
+            "tenant for this checkout.")
     rc = _mint(["--force"], target=target)
     if rc == 0:
         _note_cwd_store_gap()
@@ -968,6 +994,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"scratch target ({target}):")
     if state != "keys":
         print(_NON_KEY_STATE_LINE[state])
+        # ⛔ `absent` is the state whose printed remedy is `init` — the one that can spend a mint.
+        # Name an already-planted box-shared store before the lane mints a second tenant.
+        if state == "absent" and (notice := _box_shared_store_notice()):
+            print(notice, file=sys.stderr)
         # ⛔ Named on EVERY early return, not only the success path: "absent, run `init`" printed
         # from a subdirectory is advice to mint at a store the caller's own cwd cannot resolve.
         _note_cwd_store_gap()
@@ -990,6 +1020,41 @@ def cmd_status(args: argparse.Namespace) -> int:
           "(that is what `run` removes).")
     _note_cwd_store_gap()
     return 0
+
+
+def _box_shared_store_notice() -> str | None:
+    """Name a planted BOX-shared store when this shell is resolving the project-local default.
+
+    ⛔ `SCRATCH_TENANT_STORE` is a PER-SHELL override and every pi bash tool call is a fresh shell,
+    and (measured 2026-12-15 on the `cmux` box) nothing puts it in the box's environment: `~/keys.env`
+    exports no such name and no profile sets one. So a lane that minted once into
+    `$HOME/.tortoise-scratch` and then runs `status`/`run` in its next tool call resolves the
+    project-local `./.tortoise`, is told "absent — run `init`", and mints a SECOND of the
+    2-teams-per-IP-per-24h signups (or hits 429) — the state that sends it back to the ambient
+    production credential, i.e. the `#15446` path this tool exists to close.
+
+    ⛔ This is a DIAGNOSTIC, never a fallback target: `_store_target()` is unchanged, because the
+    recorded decision keeps the default project-local so `down`'s blast radius stays one checkout
+    (`docs/ops/15492-credential-ambience.md`). Only a store that `_ambient_conflict` ACCEPTS is
+    named, so the notice never recommends a store whose credential `run` would reject as ambient or
+    non-disposable; `run` also applies its own committability guard (`_refuse_a_committable_store`),
+    which this diagnostic does not re-prove. The key is never printed.
+    """
+    if _store_is_explicit():
+        return None
+    home = _home()
+    if home is None:
+        return None
+    shared = home / BOX_STORE
+    state, store = _store_state(shared)
+    if state != "keys" or _ambient_conflict(store) is not None:
+        return None
+    return (
+        f"note: a box-shared scratch store is planted at {shared} "
+        f"(org {store.get('org_name') or store.get('org_id')}), and this shell does not inherit "
+        f"another one's `{STORE_ENV}` export — reuse it instead of minting:\n"
+        f"      {STORE_ENV}={shlex.quote(str(shared))} uv run python tools/scratch_tenant.py "
+        f"run -- <command>")
 
 
 def _note_cwd_store_gap() -> None:
@@ -1058,6 +1123,14 @@ def _guard_scratch_is_disposable() -> dict:
     scratch = store
     conflict = _ambient_conflict(scratch)
     if conflict == "no credential":
+        # ⛔ When a BOX-shared store is planted, "run `init` first" is advice to spend another of
+        # the 2/IP/24h mints — name the store that already exists instead of asking for a new one.
+        notice = _box_shared_store_notice()
+        if notice:
+            raise Refused(
+                f"no scratch credential at {target} — refusing to run against the ambient "
+                "credential: that is the production tenant, and reusing it for an experiment is "
+                f"the path #15446 closed.\n      {notice}")
         raise Refused(
             f"no scratch credential at {target} — run `init` first. "
             "Refusing to run against the ambient credential: that is the production tenant, and "

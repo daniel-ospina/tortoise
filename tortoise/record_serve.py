@@ -1018,7 +1018,7 @@ def reset_fallback_counts() -> None:
 
 
 def open_record(record_dsn: str | None = None,
-                statement_timeout_ms: int | None = None) -> Any:
+                statement_timeout_ms: int | None = None, *, consistent_read: bool = False) -> Any:
     """Open a BOUNDED record connection on the ONE declared arming surface.
 
     The DSN is resolved by :func:`tortoise.record_writer.record_dsn` — the module
@@ -1138,8 +1138,14 @@ def open_record(record_dsn: str | None = None,
         # borrower. `SET LOCAL` would do
         # the same; `set_config` is used because it takes a bind parameter, which
         # `SET` does not.
-        cur.execute("SELECT set_config('statement_timeout', %s, true)",
-                    (str(bound_ms),))
+        # A lifecycle fold and the ranked rows it qualifies must see the
+        # same snapshot. Set this before the first SELECT, for this read
+        # transaction only. The next pooled writer still uses READ COMMITTED.
+        if consistent_read:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; "
+                        "SELECT set_config('statement_timeout', %s, true)", (str(bound_ms),))
+        else:
+            cur.execute("SELECT set_config('statement_timeout', %s, true)", (str(bound_ms),))
         cur.close()
         return conn
     except Exception as e:
