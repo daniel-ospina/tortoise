@@ -231,11 +231,12 @@ def test_the_hot_path_stamp_buys_one_measurement_per_ttl(tmp_path, monkeypatch):
 
 def test_the_stamp_ages_from_the_measurement_start_not_its_finish(tmp_path,
                                                                  monkeypatch):
-    """The bound is ``STAMP_TTL_S``, NOT ``TTL + one sweep``.
+    """The stored entry's window is ``STAMP_TTL_S`` from the measurement start,
+    NOT ``TTL + one sweep``.
 
     Keying the cache on when the sweep FINISHED would let a reader just inside
     the TTL receive content that was already ``TTL + duration(check())`` old — a
-    wider promise than ``stamp``'s docstring makes, and the whole justification
+    wider window than the stored entry promises, and the whole justification
     for keying it on the start. Completion-keying is a one-line mutant, so this
     pins it with a fake clock rather than sleeping: the sweep is made to take 5 s
     of clock time, and the next call arrives just past the TTL measured from the
@@ -985,6 +986,127 @@ async def test_a_clean_process_states_fresh_so_absence_stays_unknown(served_tool
     assert stamp is not None, "a clean process must still state that it measured"
     assert stamp["stale"] is False
     assert stamp["hint"] is None
+
+
+@pytest.mark.asyncio
+async def test_stamp_never_blocks_event_loop_with_digest_or_slow_refresh(
+        served_tool, tmp_path, monkeypatch):
+    """#16398: a freshness sweep must never hash the package on the event loop.
+
+    ``check()`` reads source files synchronously — a stale process re-reads
+    drifted modules on the order of 2 MB each, measured 5.5 s -> a 504. The MCP
+    seam is ONE event loop, so an on-loop ``stamp()`` must answer from a reused
+    or stat-only report and hand the exact sweep to a single daemon thread. This
+    pins both halves:
+
+    1. the COLD call (no stamp yet) performs zero content hashes on the loop —
+       including for a DRIFTED module whose baseline digest is already
+       established (the branch that would otherwise re-read the module on the
+       loop) — while the worker it spawns settles the exact verdict off-loop;
+    2. a burst of EXPIRED stamps returns at once (never running the slow sweep on
+       the loop) and gates the refresh to exactly one worker.
+    """
+    import asyncio
+    import threading
+
+    module, path = _probe_module(tmp_path)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    # Establish a verified baseline digest for the probe module (what boot's
+    # `observe(deep=True)` does for the startup graph), THEN drift it — so the
+    # cold call exercises the drifted-baselined branch, not only the
+    # deferred-digest branch a shallow baseline would hit.
+    code_freshness.check()
+    _rewrite(path)
+
+    loop_thread = threading.get_ident()
+
+    async def _wait_for_refresh() -> None:
+        for _ in range(3000):  # up to ~30 s
+            with code_freshness._lock:
+                in_flight = code_freshness._refresh_in_flight
+            if not in_flight:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("background refresh did not finish")
+
+    # ── 1. the cold call never hashes on the loop ────────────────────────
+    real_digest = code_freshness._digest
+    digested_on_loop: list[str] = []
+
+    def _tracking_digest(target):
+        if threading.get_ident() == loop_thread:
+            digested_on_loop.append(target)
+        return real_digest(target)
+
+    monkeypatch.setattr(code_freshness, "_digest", _tracking_digest)
+
+    result = await served_tool.mcp.call_tool("probe_9494", {"note": "cold"})
+    stamp = _server_code_of(result)
+    assert stamp is not None, "a cold call still carries a stamp"
+    assert stamp["stale"] is True  # the drift is reported from stat alone
+    assert digested_on_loop == [], (
+        f"the event loop hashed {digested_on_loop} — a sweep ran on the loop")
+
+    await _wait_for_refresh()
+    with code_freshness._lock:
+        assert code_freshness._last_refresh_finished is not None
+
+    # ── 2. expired stamps return fast and gate to ONE slow worker ────────
+    monkeypatch.setattr(code_freshness, "STAMP_TTL_S", 0.0)  # every cache expired
+
+    total_checks: list[int] = []
+    checks_on_loop: list[int] = []
+    real_check = code_freshness.check
+
+    def _slow_check():
+        total_checks.append(1)
+        if threading.get_ident() == loop_thread:
+            checks_on_loop.append(1)
+        time.sleep(0.2)  # the worker's sweep is slow; the loop must not wait
+        return real_check()
+
+    monkeypatch.setattr(code_freshness, "check", _slow_check)
+
+    for _ in range(10):
+        assert code_freshness.stamp()["stale"] is True  # serves the cached report
+    assert checks_on_loop == [], "a stamp ran the sweep on the event loop"
+    with code_freshness._lock:
+        assert code_freshness._refresh_in_flight is True, (
+            "the burst did not leave exactly one worker in flight")
+
+    await _wait_for_refresh()
+    assert len(total_checks) == 1, (
+        f"10 expired stamps bought {len(total_checks)} sweeps — the single-flight "
+        "gate is gone from the dispatch path")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_worker_start_releases_the_single_flight_gate(
+        tmp_path, monkeypatch):
+    """#16398: a thread that cannot start must not strand ``_refresh_in_flight``.
+
+    ``_bg_refresh``'s ``finally`` is the only other clearer, and it never runs
+    when ``thread.start()`` raises — the gate would stay True forever and every
+    later on-loop ``stamp()`` would serve the cached report with no worker to
+    refresh it (and the exception would drop the reply's stamp).
+    """
+    import threading
+
+    module, _path = _probe_module(tmp_path)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    def _no_start(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", _no_start)
+
+    report = code_freshness.stamp()  # on the test's event loop -> cold path
+    assert report["stale"] is False
+    with code_freshness._lock:
+        assert code_freshness._refresh_in_flight is False, (
+            "the failed thread start left the single-flight gate locked — "
+            "every later stamp() would serve the cached report forever")
 
 
 @pytest.mark.asyncio
