@@ -1011,14 +1011,14 @@ def _collect_indicator_surface(
             "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
             "AND coalesce(r.direction, '->') <> '-' "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t) "
+            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t), null AS op_id "
             "UNION ALL "
             "MATCH (src)-[r:IMPL]->(t) "
             "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
             "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(t.is_operator, false) = false "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t) "
+            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t), null AS op_id "
             "UNION ALL "
             "MATCH (src)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
             "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
@@ -1027,13 +1027,13 @@ def _collect_indicator_surface(
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND coalesce(r.idx, 1) >= 1 AND src <> t "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t)",
+            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t), op.id AS op_id",
             params={"iid": iid, "gid": goal_id},
         ).result_set
         targets: list[dict[str, Any]] = []
         seen_tgt: set[str] = set()
-        for tid, tlbls, tprops in tgt_rows:
-            if not tid or tid in seen_tgt or not _admit_node(visibility, tid):
+        for tid, tlbls, tprops, op_id in tgt_rows:
+            if not tid or tid in seen_tgt or not _admit_edge(visibility, iid, tid, operator_id=op_id):
                 continue
             t_dict = dict(tprops or {})
             t_proj = _extract_target_payload(t_dict, list(tlbls or []), registry=registry)
@@ -1119,14 +1119,14 @@ def _collect_indicator_surface(
         "MATCH (g)-[r:hasTarget]->(t) "
         "WHERE (g.id = $gid OR g.eventId = $gid) AND coalesce(r.direction, '->') <> '-' "
         "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t) "
+        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t), null AS op_id "
         "UNION ALL "
         "MATCH (g)-[r:IMPL]->(t) "
         "WHERE (g.id = $gid OR g.eventId = $gid) "
         "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
         "AND coalesce(t.is_operator, false) = false "
         "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t) "
+        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t), null AS op_id "
         "UNION ALL "
         "MATCH (g)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
         "WHERE (g.id = $gid OR g.eventId = $gid) "
@@ -1135,12 +1135,12 @@ def _collect_indicator_surface(
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
         "AND coalesce(r.idx, 1) >= 1 AND g <> t "
         "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t)",
+        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t), op.id AS op_id",
         params={"gid": goal_id},
     ).result_set
     seen_attached = {t["id"] for ind in indicators for t in ind["targets"]}
-    for tid, tlbls, tprops in standalone_rows:
-        if not tid or tid in seen_attached or not _admit_node(visibility, tid):
+    for tid, tlbls, tprops, op_id in standalone_rows:
+        if not tid or tid in seen_attached or not _admit_edge(visibility, goal_id, tid, operator_id=op_id):
             continue
         t_proj = _extract_target_payload(dict(tprops or {}), list(tlbls or []), registry=registry)
         if not t_proj["is_terminal"]:
@@ -1341,13 +1341,15 @@ def _fetch_parent_contexts(
                 "AND coalesce(r.idx, 1) >= 1 AND c <> p "
                 "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
                 "RETURN coalesce(p.id, p.eventId), labels(p), properties(p), "
-                "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred",
+                "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, op.id AS op_id",
                 params={"nid": nid},
             ).result_set
-            for pid, plbls, pprops, pred in op_rows:
+            for pid, plbls, pprops, pred, op_id in op_rows:
                 if pred in ("measuredBy", "hasTarget") or pred in _SKOS_EXCLUDED_RELS:
                     continue
                 if pred not in structural_in and pred != "coherence":
+                    continue
+                if not _admit_edge(visibility, nid, pid, operator_id=op_id):
                     continue
                 candidates.append((pid, plbls, pprops))
             # 2. Mirror step 2: direct/IMPL incoming child->parent (structural_in).

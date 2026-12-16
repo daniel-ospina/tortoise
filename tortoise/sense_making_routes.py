@@ -248,6 +248,27 @@ def _judgement_nodes_written(result: Any) -> int:
     return 2 if result.get("operator_id") else 1
 
 
+def _create_object_or_conflict(sdk: Any, name: str, *, conflict_label: str, **kw: Any) -> str:
+    pre_id, pre_created = sdk._entity_identity_decision_for("Object", name)
+    if not pre_created:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{conflict_label} {name!r} already exists as {pre_id!r}; pass its id instead of creating a new one.",
+        )
+    result = sdk.create_entity("object", name, **kw)
+    node_id = str((result.get("node") or {}).get("id") or "")
+    if not node_id:
+        raise ValueError("Object creation returned no id")
+    identity = result.get("identity") or {}
+    outcome = identity.get("outcome")
+    if outcome is not None and outcome != "minted":
+        raise HTTPException(
+            status_code=409,
+            detail=f"{conflict_label} {name!r} resolved to an existing entity {node_id!r}.",
+        )
+    return node_id
+
+
 async def _data_sdk_for_route(scoped_org: dict, *, op: str):
     ha = _ha()
     try:
@@ -835,6 +856,29 @@ async def post_relations_link(
                 status_code=422,
                 detail="Epistemic support/refute relations do not accept confidence or weight.",
             )
+        if resolved_direction not in ("->", "<-"):
+            raise HTTPException(
+                status_code=422,
+                detail=f"{pred!r} requires a directed one-way direction ('->' or '<-'), got {resolved_direction!r}.",
+            )
+        if req.label:
+            label_canon = canonical_predicate(req.label) or req.label
+            label_plan = declared_write_plan(label_canon)
+            label_mechs = tuple(label_plan.get("mechanisms") or ()) if label_plan else ()
+            label_mech = label_mechs[0] if label_mechs else {
+                "supports": "IMPL",
+                "mutuallysupportive": "IMPL",
+                "refutes": "NAND",
+                "mutuallyexclusive": "NAND",
+                "impl": "IMPL",
+                "nand": "NAND",
+            }.get(str(req.label).strip().lower())
+            expected_mech = "NAND" if pred == "refutes" else "IMPL"
+            if label_mech and label_mech != expected_mech:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"label {req.label!r} conflicts with mechanism {expected_mech} of {pred!r}.",
+                )
     elif req.operator and (req.confidence is not None or req.weight is not None):
         raise HTTPException(
             status_code=422,
@@ -1025,21 +1069,24 @@ async def post_goal_target(
                     ind_kw["sourceType"] = req.source_type
                 if req.feed_slug is not None:
                     ind_kw["feedSlug"] = req.feed_slug
-                ind_id = sdk.create_entity("object", ind_name, **ind_kw)["node"]["id"]
+                ind_id = _create_object_or_conflict(
+                    sdk, ind_name, conflict_label="Indicator", **ind_kw
+                )
                 created_ids.append(ind_id)
                 created_nodes += 1
 
             sdk.link_entities("measuredBy", goal_cid, ind_id, direction="->")
 
             tgt_name = (req.target_name or "").strip() or f"Target {comp} {req.threshold}"
-            tgt_id = sdk.create_entity(
-                "object",
+            tgt_id = _create_object_or_conflict(
+                sdk,
                 tgt_name,
+                conflict_label="Target",
                 objectKind="core:target",
                 comparator=comp,
                 threshold=req.threshold,
                 dwell=req.dwell,
-            )["node"]["id"]
+            )
             created_ids.append(tgt_id)
             created_nodes += 1
             sdk.link_entities("hasTarget", ind_id, tgt_id, direction="->")
@@ -1507,6 +1554,8 @@ async def post_relations_mitigate(
         )
         if not op_id:
             raise ValueError(err or "Could not resolve or create carrying operator")
+        if reused and not _admit_node(visibility, op_id):
+            raise SenseMakingNotFoundError("Operator not accessible")
         mit_kw: dict[str, Any] = {}
         if req.charge is not None:
             mit_kw["charge"] = req.charge
@@ -1664,7 +1713,9 @@ async def post_promote_decision_option(
                 link_res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
             else:
                 init_title = (req.title or opt_props.get("content") or opt_props.get("name") or "Initiative").strip()
-                initiative_id = sdk.create_entity("object", init_title, objectKind=req.kind)["node"]["id"]
+                initiative_id = _create_object_or_conflict(
+                    sdk, init_title, conflict_label="Initiative", objectKind=req.kind
+                )
                 created_initiative_id = initiative_id
                 created_nodes += 1
                 sdk.link_entities("related", initiative_id, option_id)
@@ -1680,8 +1731,8 @@ async def post_promote_decision_option(
             elif original_status is not None:
                 try:
                     restore: dict[str, Any] = {"status": original_status}
-                    if req.title and original_name is not None:
-                        restore["name"] = original_name
+                    if req.title:
+                        restore["name"] = original_name or ""
                     sdk.update_knowledge(option_id, **restore)
                 except Exception:
                     logger.warning("failed to restore option fields for %s", option_id)
