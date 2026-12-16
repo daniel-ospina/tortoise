@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16501.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16501-hosted-tortoise-export-record"
+    },
+    {
+      "kind": "sha",
+      "value": "052bcc73e5f9a122d8e3ca73a160c6bb48d8bf87"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16501"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 978,
+  "ended_at": 1797442725,
+  "exit_code": 0,
+  "heartbeat_at": 1797442725,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-16501-1797441747-p892446-f8483caa",
+  "lease_until": 1797446925,
+  "pid": 892446,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797441747,
+  "state": "DONE",
+  "tag": "fix-16501",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16501"
+}
