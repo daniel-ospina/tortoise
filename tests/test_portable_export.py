@@ -1148,6 +1148,65 @@ def test_exclude_episodic_consults_the_flag_for_sessions():
     assert "sess-durable" in jld
 
 
+def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations():
+    """``--exclude-episodic`` drops dangling refs to the excluded capture session.
+
+    A durable Point extracted during a capture session still carries the session
+    id in ``sessionId``/``source_session`` and in the ``extractedFrom`` /
+    ``sourceVersionTransit`` provenance fields. Excluding episodic nodes must
+    scrub those references without discarding ordinary non-session citations
+    that share the same list fields (#16201).
+    """
+    session_id = "sess-regress-1"
+    citation = "https://example.org/spec"
+    snap = {
+        "format": "tortoise-logical-dump-v1",
+        "dump_revision": 2,
+        "graph_name": "org_exclude_episodic_provenance",
+        "nodes": [
+            {
+                "dump_id": 1,
+                "labels": ["Session"],
+                "props": {"id": session_id, "is_episodic": True},
+            },
+            {
+                "dump_id": 2,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-extracted",
+                    "pointKind": "statement",
+                    "status": "live",
+                    "content": "Extracted durable claim",
+                    "sessionId": session_id,
+                    "source_session": session_id,
+                    "extractedFrom": [
+                        f"agent-session://{session_id}",
+                        citation,
+                    ],
+                    "sourceVersionTransit": [
+                        [f"session:{session_id}", "sha256-session"],
+                        [citation, "sha256-spec"],
+                    ],
+                },
+            },
+        ],
+        "edges": [],
+    }
+
+    for fmt, serializer in (
+        ("jsonld", serialize_jsonld),
+        ("turtle", serialize_turtle_star),
+    ):
+        text = serializer(snap, exclude_episodic=True)
+        assert session_id not in text, fmt
+        assert citation in text, fmt
+
+    jld_all = serialize_jsonld(snap, exclude_episodic=False, redact=False)
+    assert session_id in jld_all
+    assert f"agent-session://{session_id}" in jld_all
+    assert citation in jld_all
+
+
 def test_the_heal_watermark_skip_uses_the_canonical_constant():
     """``_SKIP_META_KEYS`` names the key writers actually stamp.
 
