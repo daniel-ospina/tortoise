@@ -356,3 +356,4 @@ def test_cleanly_promoted_twice_drifted_and_pre_graphs_fallback_shapes():
         {"graph_id": "default", "kind": "default", "namespace": LEGACY_NS}])
     torn_bad = [x for x in torn if x.get("_invalid")]
     assert len(torn_bad) == 1 and torn_bad[0]["namespace"] == ""
+    assert len({x["graph_id"] for x in torn}) == len(torn)  # no graph_id collision

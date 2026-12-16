@@ -1812,8 +1812,12 @@ def _sweep_graph_list(source, org_id: str, *,
 
     Rows: ``[{graph_id, kind, namespace, graph_name}]`` where
     ``graph_name`` is the dump/select name (namespace for customs; the
-    seam-resolved default name). Fail-closed: any seam failure raises
-    RuntimeError (the caller's resolution-failure isolation).
+    seam-resolved default name). The synthesized default row may also carry
+    ``alias_ids`` — the real row id of the row its namespace aliases (read by
+    ``resolve_active_graph``). A distinct-namespace ``kind='default'`` row is
+    emitted with ``kind="custom"`` under its real row id. Fail-closed: any
+    seam failure raises RuntimeError (the caller's resolution-failure
+    isolation).
     """
     default_name = org_graph_name(source, org_id)  # raises → per-org resolution failure
     # A quota read supplies the complete, counted active set. Use the same
@@ -1886,7 +1890,7 @@ def _sweep_graph_list(source, org_id: str, *,
             # would carry graph_id="default" beside the synthesized default and
             # collide on the graph_results key. Fail it closed.
             graphs.append({
-                "graph_id": gid,
+                "graph_id": f"invalid_default_{len(graphs)}",
                 "kind": r.get("kind", "default"),
                 "namespace": "", "graph_name": "", "_invalid": True,
                 "_invalid_reason": (
