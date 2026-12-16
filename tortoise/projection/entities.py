@@ -7959,8 +7959,12 @@ class _EntityHandlers:
             # the produces edge and the status fold address that Object by id —
             # never by display name, which a same-named manual `pm:issue`
             # shares. The id wins ONLY when it names an existing Object; a stale
-            # or absent id falls back to the name resolve, which refuses an
-            # ambiguous name rather than guessing.
+            # or absent id falls back to `resolve_fold_name`, which refuses an
+            # ambiguous LIVE name (#3590 D9). Its known boundary: in the
+            # import-first order (the imported Object is terminal, a same-named
+            # manual one is live) only one live holder exists, so the fallback
+            # resolves to that manual item — the pre-existing name-resolution
+            # semantics, not changed by the id-pinned path.
             target_object_id = inner.get("targetObjectId")
             if (_writable_id(target_object_id)
                     and isinstance(target_object_id, str)

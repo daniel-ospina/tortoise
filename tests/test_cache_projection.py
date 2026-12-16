@@ -825,8 +825,12 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
         # NULL) cannot decide the name — the #9572/#7936 rule this table lives
         # by. ⛔ And not a bare `or` either (cycle 9, P3-2): `""` is falsy, so
         # `value or default` would coerce an explicit EMPTY enum value.
+        # ⚠️ #16465 hoisted `inner.get("eventKind")` into the local
+        # `_event_kind = inner.get("eventKind")` (no default — the same value),
+        # so the pin matches the hoisted spelling; the SEMANTICS it guards
+        # (`_or_absent`, not `inner.get(..., "")`) are unchanged.
         ("Event", "eventKind"): (
-            r'"eventKind":\s*_or_absent\(inner\.get\("eventKind"\),\s*""\)',),
+            r'"eventKind":\s*_or_absent\(_event_kind,\s*""\)',),
     }
     declared = {
         (label, prop): value
@@ -1996,7 +2000,7 @@ def _project_journal_rows(sql: str, rows, params):
     (`payload` absent) pass through unchanged.
     """
     unwrap = _UNWRAP_MARK in sql
-    narrow = "to_jsonb(" in sql
+    narrow = "to_jsonb(" in sql or "= ANY(%s" in sql
     # #9974: the narrowing now has TWO coordinates — the connector/pack fold's
     # `target` (a NAME, binds 1-3) and the `restatus` state op's stable `id`
     # (`target_id`, the trailing bind). Post-fix the statement always binds all
@@ -2009,15 +2013,19 @@ def _project_journal_rows(sql: str, rows, params):
     # on a fake that pre-computed the value the SQL never asked for.
     _target_object_clause = "->> 'targetObjectId'" in sql
     _selects_target_object_id = "AS target_object_id" in sql
-    _is_keys = "= ANY(%s)" in sql
+    # #16472/#16224: the batched statement binds the three NAME arms then the
+    # two ID arms: (org, graph, names, names, names, ids, target-object-ids).
+    _is_keys = "= ANY(%s" in sql
     if _is_keys:
         keys_names = params[2] if len(params) > 2 else ()
-        keys_tgt = params[3] if len(params) > 3 else ()
-        keys_ids = params[4] if len(params) > 4 else ()
-        keys_about = params[5] if len(params) > 5 else ()
+        keys_about_ent = params[3] if len(params) > 3 else ()
+        keys_about_camel = params[4] if len(params) > 4 else ()
+        keys_ids = params[5] if len(params) > 5 else ()
+        keys_tgt = params[6] if len(params) > 6 else ()
         name_target = id_target = tgt_target = None
     else:
-        keys_names = keys_tgt = keys_ids = keys_about = ()
+        keys_names = keys_about_ent = keys_about_camel = ()
+        keys_ids = keys_tgt = ()
         name_target = params[-4] if (narrow and len(params) >= 4) else None
         tgt_target = params[-2] if (narrow and len(params) >= 6) else None
         id_target = params[-1] if (narrow and len(params) >= 4) else None
@@ -2079,7 +2087,7 @@ def _project_journal_rows(sql: str, rows, params):
     # EXISTS clause AFTER the id narrowing, so split at the first `= ANY(%s)`
     # instead; otherwise the narrowing's `IN (...)` would be mis-read as a BASE
     # selection set and the id coordinate could never match.
-    _narrow_at = (sql.index("= ANY(%s)") if _is_keys
+    _narrow_at = (sql.index("= ANY(%s") if _is_keys
                   else sql.index("to_jsonb(") if "to_jsonb(" in sql
                   else len(sql))
     _base_sets = [m for m in _type_sets if m.start() < _narrow_at]
@@ -2128,9 +2136,18 @@ def _project_journal_rows(sql: str, rows, params):
             names = [row.get("object_name")]
             names.extend(about if isinstance(about, list) else [about])
             if _is_keys:
+                _etype = row.get("event_type")
+                _about_list = (about if isinstance(about, (list, tuple))
+                               else ([about] if about else []))
                 name_match = (
-                    row.get("object_name") in (keys_names or ())
-                    or any(w in names for w in (keys_about or ()))
+                    _etype == "EventRecorded"
+                    and row.get("object_name") in (keys_names or ())
+                )
+                about_match = (
+                    _etype == "EventRecorded"
+                    and (any(w in (keys_about_ent or ()) for w in _about_list)
+                         or any(w in (keys_about_camel or ())
+                                for w in _about_list))
                 )
                 # #9974: the id coordinate now covers the CREATION records
                 # too — the reader's single-row narrowing must select them, or
@@ -2139,13 +2156,17 @@ def _project_journal_rows(sql: str, rows, params):
                 # prevent).
                 id_match = (
                     id_key is not None
-                    and row.get("event_type") in id_event_types
+                    and ((_etype == "EntityMutated"
+                          and isinstance(row.get("restatus_status"), str))
+                         or _etype in ("ObjectRegistered", "SubjectAdded"))
                     and row.get("node_id") in (keys_ids or ())
                 )
                 tgt_match = (
                     _target_object_clause
+                    and _etype == "EventRecorded"
                     and row.get("target_object_id") in (keys_tgt or ())
                 )
+                matched = name_match or about_match or id_match or tgt_match
             else:
                 name_match = (name_target is not None
                               and name_target in names)
@@ -2160,7 +2181,7 @@ def _project_journal_rows(sql: str, rows, params):
                     and tgt_target is not None
                     and row.get("target_object_id") == tgt_target
                 )
-            matched = name_match or id_match or tgt_match
+                matched = name_match or id_match or tgt_match
             if not matched:
                 continue
         # The SELECTION half: a row whose type the statement cannot select must
