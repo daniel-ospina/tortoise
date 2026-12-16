@@ -1,0 +1,1644 @@
+// Adapted from XMihura/Kanvas (MIT license): layered slot routing, crossing
+// minimization (barycenter + transposition), Brandes-Köpf-style median chain
+// alignment, transitive implied-edge hiding, completed-leaf folding, readable
+// viewport framing, and headless layout clutter metrics.
+
+export const READABLE_ZOOM = 0.7
+export const MIN_ZOOM = 0.25
+export const MAX_ZOOM = 2.0
+
+const ARROW_GAP = 7
+const PAD = 40
+const GAP_X = 24
+const SLOT_W = 14
+const SLOT_GAP = 10
+
+const CASCADE_GEO = {
+  ROOT_W: 296,
+  NODE_W: 226,
+  RELATED_W: 204,
+  STUB_W: 226,
+  STUB_H: 44,
+  LEVEL_GAP: 84,
+}
+
+const DECISION_GEO = {
+  DEC_W: 344,
+  OPT_W: 280,
+  CLAIM_W: 220,
+  MIT_W: 204,
+  LEVEL_GAP: 88,
+}
+
+const CHILD_TO_PARENT_PREDS = new Set([
+  'addresses',
+  'serves',
+  'realises',
+  'supports',
+  'refutes',
+  'IMPL',
+  'Impl',
+  'NAND',
+  'Nand',
+  'coherence',
+  'consideredIn',
+  'selectedIn',
+])
+
+const COMPLETED_STATUSES = new Set(['delivered', 'done', 'completed'])
+
+export function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v))
+}
+
+function edgeKeyOf(edge, idx = 0) {
+  return String(edge?.id || edge?.operator_id || `${edge?.from_id || ''}:${edge?.predicate || ''}:${edge?.to_id || ''}:${idx}`)
+}
+
+function isCompletedNode(node) {
+  if (!node) return false
+  if (node.goal_state === 'achieved') return true
+  const st = String(node.status || '').toLowerCase()
+  const badge = String(node.lifecycle_badge || '').toLowerCase()
+  return COMPLETED_STATUSES.has(st) || COMPLETED_STATUSES.has(badge)
+}
+
+function estimateTitleLines(title, charsPerLine) {
+  const len = String(title || '').trim().length
+  return clamp(Math.ceil(len / charsPerLine), 1, 3)
+}
+
+function cascadeNodeSize(node, { isRoot = false, isRelated = false, zoomMode = 'Balanced', indicators = [] } = {}) {
+  if (isRoot) {
+    const titleLines = estimateTitleLines(node?.title, 26)
+    const indCount = zoomMode === 'Overview'
+      ? 0
+      : zoomMode === 'Detailed'
+        ? Math.min(indicators.length, 4)
+        : Math.min(indicators.length, 2)
+    const perInd = zoomMode === 'Detailed' ? 50 : 40
+    const base = zoomMode === 'Overview' ? 104 : 118
+    return {
+      w: CASCADE_GEO.ROOT_W,
+      h: base + titleLines * 20 + indCount * perInd,
+    }
+  }
+  if (isRelated) {
+    const lines = estimateTitleLines(node?.title, 22)
+    return {
+      w: CASCADE_GEO.RELATED_W,
+      h: 76 + lines * 18,
+    }
+  }
+  const lines = estimateTitleLines(node?.title, 23)
+  const extraDetail = zoomMode === 'Detailed' ? 18 : 0
+  const base = zoomMode === 'Overview' ? 68 : 88
+  return {
+    w: CASCADE_GEO.NODE_W,
+    h: base + lines * 18 + extraDetail,
+  }
+}
+
+function decisionNodeSize(node, role) {
+  const lines = estimateTitleLines(node?.title || node?.content || node?.reason, role === 'decision' ? 32 : 24)
+  if (role === 'decision') {
+    return { w: DECISION_GEO.DEC_W, h: 78 + lines * 20 }
+  }
+  if (role === 'option') {
+    return { w: DECISION_GEO.OPT_W, h: 112 + lines * 19 }
+  }
+  if (role === 'mitigation') {
+    const mLines = estimateTitleLines(node?.reason || node?.content || node?.title, 24)
+    return { w: DECISION_GEO.MIT_W, h: 66 + mLines * 17 }
+  }
+  return { w: DECISION_GEO.CLAIM_W, h: 76 + lines * 18 }
+}
+
+/**
+ * Classify directed edges so cycle edges and self-loops are marked `isBackEdge`
+ * without mutating the caller's edge objects.
+ */
+export function breakCycles(rootIds, nodeIds, directedEdges) {
+  const idSet = new Set(nodeIds)
+  const adj = new Map()
+  for (const id of idSet) adj.set(id, [])
+  directedEdges.forEach((e, idx) => {
+    const u = e.flowFrom ?? e.from_id
+    const v = e.flowTo ?? e.to_id
+    if (idSet.has(u) && idSet.has(v)) {
+      adj.get(u).push({ v, idx })
+    }
+  })
+
+  const state = new Map() // 0 = unvisited, 1 = visiting, 2 = done
+  const backIndices = new Set()
+
+  function dfsStart(start) {
+    if (state.get(start)) return
+    const stack = [{ node: start, i: 0 }]
+    state.set(start, 1)
+    while (stack.length) {
+      const top = stack[stack.length - 1]
+      const list = adj.get(top.node) || []
+      if (top.i < list.length) {
+        const { v, idx } = list[top.i++]
+        if (v === top.node) {
+          backIndices.add(idx)
+          continue
+        }
+        const st = state.get(v) || 0
+        if (st === 1) {
+          backIndices.add(idx)
+        } else if (st === 0) {
+          state.set(v, 1)
+          stack.push({ node: v, i: 0 })
+        }
+      } else {
+        state.set(top.node, 2)
+        stack.pop()
+      }
+    }
+  }
+
+  for (const r of rootIds) {
+    if (idSet.has(r)) dfsStart(r)
+  }
+  for (const id of idSet) dfsStart(id)
+
+  return directedEdges.map((e, idx) => ({
+    ...e,
+    isBackEdge: Boolean(e.isBackEdge || backIndices.has(idx) || (e.flowFrom ?? e.from_id) === (e.flowTo ?? e.to_id)),
+  }))
+}
+
+/**
+ * Hide redundant transitive edge A -> C when another path A -> ... -> C of length >= 2 exists.
+ * Never marks mitigated edges, NAND/refutation edges, Related edges, or direct unverified links
+ * as implied so epistemic tensions never vanish silently.
+ */
+export function computeTransitiveImplied(nodeIds, edges) {
+  const idSet = new Set(nodeIds)
+  const depsOf = new Map()
+  for (const id of idSet) depsOf.set(id, [])
+
+  const candidates = []
+  for (const e of edges) {
+    if (e.isBackEdge) continue
+    const from = e.flowFrom ?? e.from_id
+    const to = e.flowTo ?? e.to_id
+    if (!idSet.has(from) || !idSet.has(to) || from === to) continue
+    const list = depsOf.get(to)
+    if (!list.includes(from)) list.push(from)
+    candidates.push({ e, from, to })
+  }
+
+  const memo = new Map()
+  function ancestorsOf(k) {
+    if (memo.has(k)) return memo.get(k)
+    const seen = new Set()
+    const stack = [...(depsOf.get(k) || [])]
+    while (stack.length) {
+      const x = stack.pop()
+      if (seen.has(x)) continue
+      seen.add(x)
+      for (const prev of depsOf.get(x) || []) stack.push(prev)
+    }
+    memo.set(k, seen)
+    return seen
+  }
+
+  const implied = new Set()
+  for (const { e, from, to } of candidates) {
+    if (e.isRelated || e.predicate === 'related') continue
+    if (e.mechanism === 'NAND' || e.predicate === 'refutes') continue
+    if (e.edge_kind === 'direct') continue
+    if (Array.isArray(e.mitigations) && e.mitigations.length > 0) continue
+
+    const parents = depsOf.get(to) || []
+    if (parents.some((other) => other !== from && ancestorsOf(other).has(from))) {
+      implied.add(e._key || edgeKeyOf(e))
+    }
+  }
+  return implied
+}
+
+/**
+ * Fold >= `minFold` completed leaf items sharing the same parent into a compact stub card.
+ */
+export function foldCompletedNodes(
+  rootId,
+  nodes,
+  edges,
+  { expandedGroups = new Set(), keepId = null, minFold = 3 } = {},
+) {
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]))
+  const childMap = new Map()
+  const parentMap = new Map()
+
+  for (const e of edges) {
+    const a = e.from_id
+    const b = e.to_id
+    if (!nodeMap.has(a) && a !== rootId) continue
+    if (!nodeMap.has(b) && b !== rootId) continue
+    const reverse = CHILD_TO_PARENT_PREDS.has(e.predicate) || CHILD_TO_PARENT_PREDS.has(e.mechanism)
+    const parent = b === rootId ? rootId : a === rootId ? rootId : (reverse ? b : a)
+    const child = parent === a ? b : a
+    if (child === rootId || parent === child) continue
+    if (!childMap.has(parent)) childMap.set(parent, [])
+    if (!childMap.get(parent).includes(child)) childMap.get(parent).push(child)
+    if (!parentMap.has(child)) parentMap.set(child, parent)
+  }
+
+  const doneByParent = new Map()
+  for (const n of nodes) {
+    if (n.id === rootId) continue
+    if (!isCompletedNode(n)) continue
+    const kids = (childMap.get(n.id) || []).filter((cid) => nodeMap.has(cid))
+    if (kids.length > 0) continue
+    const pid = parentMap.get(n.id) || rootId
+    if (!doneByParent.has(pid)) doneByParent.set(pid, [])
+    doneByParent.get(pid).push(n.id)
+  }
+
+  const stubs = []
+  const foldedSet = new Set()
+  for (const [parentId, ids] of doneByParent) {
+    if (ids.length < minFold) continue
+    const isOpen = expandedGroups.has(parentId)
+    const foldedIds = isOpen ? [] : ids.filter((id) => id !== keepId)
+    for (const id of foldedIds) foldedSet.add(id)
+    stubs.push({
+      id: `stub:${parentId}`,
+      isStub: true,
+      parentId,
+      count: ids.length,
+      ids,
+      foldedIds,
+      open: isOpen,
+      label: isOpen ? `✓ ${ids.length} delivered · Fold` : `✓ ${ids.length} delivered · Show`,
+    })
+  }
+
+  return {
+    nodes: nodes.filter((n) => !foldedSet.has(n.id)),
+    stubs,
+    foldedIds: foldedSet,
+  }
+}
+
+export function cubicPointAt(t, p0, c1, c2, p3) {
+  const u = 1 - t
+  const a = u * u * u
+  const b = 3 * u * u * t
+  const c = 3 * u * t * t
+  const d = t * t * t
+  return {
+    x: a * p0.x + b * c1.x + c * c2.x + d * p3.x,
+    y: a * p0.y + b * c1.y + c * c2.y + d * p3.y,
+  }
+}
+
+export function segmentsToPathD(segs) {
+  if (!segs || segs.length === 0) return ''
+  let d = `M ${segs[0][0].x.toFixed(1)} ${segs[0][0].y.toFixed(1)}`
+  for (const [, c1, c2, q] of segs) {
+    d += ` C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${q.x.toFixed(1)} ${q.y.toFixed(1)}`
+  }
+  return d
+}
+
+function verticalCurve(a, b, bend = 34, endGapY = 0) {
+  const dy = b.y - a.y
+  const dir = dy >= 0 ? 1 : -1
+  const dist = Math.max(bend, Math.abs(dy) * 0.5)
+  const endY = b.y - dir * endGapY
+  return [
+    a,
+    { x: a.x, y: a.y + dir * dist },
+    { x: b.x, y: endY - dir * dist },
+    { x: b.x, y: endY },
+  ]
+}
+
+function lineSegment(a, b) {
+  return [
+    a,
+    { x: a.x + (b.x - a.x) / 3, y: a.y + (b.y - a.y) / 3 },
+    { x: a.x + ((b.x - a.x) * 2) / 3, y: a.y + ((b.y - a.y) * 2) / 3 },
+    b,
+  ]
+}
+
+export function computePillPoint(segs, tOverride = null) {
+  if (!segs || segs.length === 0) return { x: 0, y: 0 }
+  const midIdx = Math.floor(segs.length / 2)
+  const [p0, c1, c2, p3] = segs[midIdx]
+  const t = tOverride !== null ? tOverride : (segs.length === 1 ? 0.48 : 0.5)
+  return cubicPointAt(t, p0, c1, c2, p3)
+}
+
+function deoverlapPills(edges, placedBoxes = []) {
+  const visible = edges.filter((e) => !e.implied && Array.isArray(e.segs) && e.segs.length > 0)
+  const candidatesT = [0.48, 0.34, 0.62, 0.25, 0.72]
+  const placedPills = []
+
+  const hitsBox = (x, y) =>
+    placedBoxes.some(
+      (b) => x > b.x - 42 && x < b.x + b.w + 42 && y > b.y - 12 && y < b.y + b.h + 12,
+    )
+  const hitsPill = (x, y) =>
+    placedPills.some((p) => Math.abs(x - p.x) < 104 && Math.abs(y - p.y) < 25)
+
+  for (const edge of visible) {
+    let chosen = computePillPoint(edge.segs)
+    if (hitsPill(chosen.x, chosen.y) || hitsBox(chosen.x, chosen.y)) {
+      let found = null
+      for (const t of candidatesT) {
+        const pt = computePillPoint(edge.segs, t)
+        if (!hitsPill(pt.x, pt.y) && !hitsBox(pt.x, pt.y)) {
+          found = pt
+          break
+        }
+      }
+      if (!found) {
+        for (const shift of [26, -26, 48, -48]) {
+          const pt = { x: chosen.x, y: chosen.y + shift }
+          if (!hitsPill(pt.x, pt.y)) {
+            found = pt
+            break
+          }
+        }
+      }
+      if (found) chosen = found
+    }
+    edge.pillX = Math.round(chosen.x * 10) / 10
+    edge.pillY = Math.round(chosen.y * 10) / 10
+    placedPills.push({ x: edge.pillX, y: edge.pillY })
+  }
+}
+
+/**
+ * Core layered Kanvas-style DAG layout + slot router (top-down flow along Y, lanes along X).
+ * Preserves semantic edge direction (`from_id -> to_id`) for arrow markers while routing
+ * intermediate segments top-down through dedicated gap slots so arrows never cross behind cards.
+ */
+function routeLayeredGraph({ items, edges, fixedTierOrder = null, levelGap = 86 }) {
+  if (items.length === 0) {
+    return { placedItems: new Map(), routedEdges: [], width: PAD * 2, height: PAD * 2 }
+  }
+
+  const itemMap = new Map(items.map((it) => [it.id, it]))
+  const tierMap = new Map()
+  let maxTier = 0
+  for (const it of items) {
+    const t = Math.max(0, Number(it.tier) || 0)
+    tierMap.set(it.id, t)
+    if (t > maxTier) maxTier = t
+  }
+
+  // Classify edges into flow-downward, same-tier, back, and implied.
+  const prepared = edges.map((e, idx) => ({
+    ...e,
+    _key: edgeKeyOf(e, idx),
+    flowFrom: tierMap.get(e.from_id) <= tierMap.get(e.to_id) ? e.from_id : e.to_id,
+    flowTo: tierMap.get(e.from_id) <= tierMap.get(e.to_id) ? e.to_id : e.from_id,
+  }))
+
+  const sameTierOrBack = []
+  const hierarchical = []
+  for (const e of prepared) {
+    if (!itemMap.has(e.from_id) || !itemMap.has(e.to_id)) continue
+    if (e.isBackEdge || e.from_id === e.to_id) {
+      sameTierOrBack.push({ ...e, isBackEdge: true })
+      continue
+    }
+    const ta = tierMap.get(e.flowFrom)
+    const tb = tierMap.get(e.flowTo)
+    if (ta === tb) {
+      sameTierOrBack.push({ ...e, sameTier: true })
+    } else {
+      hierarchical.push(e)
+    }
+  }
+
+  const impliedSet = computeTransitiveImplied(items.map((i) => i.id), hierarchical)
+
+  // Node/slot structures per tier (X-axis ordering & alignment)
+  const nodesByTier = Array.from({ length: maxTier + 1 }, () => [])
+  const widthOf = new Map()
+  const heightOf = new Map()
+  const up = new Map()
+  const down = new Map()
+
+  const registerLayoutNode = (id, t, w, h) => {
+    widthOf.set(id, w)
+    heightOf.set(id, h)
+    tierMap.set(id, t)
+    up.set(id, [])
+    down.set(id, [])
+    nodesByTier[t].push(id)
+  }
+
+  for (const it of items) {
+    registerLayoutNode(it.id, tierMap.get(it.id), it.w, it.h)
+  }
+
+  // Respect fixed tier ordering hints (e.g. Support left, Refute right; Related at end of Tier 1)
+  if (fixedTierOrder) {
+    for (let t = 0; t <= maxTier; t++) {
+      const orderFn = fixedTierOrder(t)
+      if (orderFn) nodesByTier[t].sort(orderFn)
+    }
+  }
+
+  const drawnChains = []
+  for (const e of hierarchical) {
+    if (impliedSet.has(e._key)) continue
+    const tA = tierMap.get(e.flowFrom)
+    const tB = tierMap.get(e.flowTo)
+    const via = []
+    for (let t = tA + 1; t < tB; t++) {
+      const slotId = `slot:${e._key}@${t}`
+      registerLayoutNode(slotId, t, SLOT_W, 0)
+      via.push(slotId)
+    }
+    const chainNodes = [e.flowFrom, ...via, e.flowTo]
+    for (let i = 1; i < chainNodes.length; i++) {
+      down.get(chainNodes[i - 1]).push(chainNodes[i])
+      up.get(chainNodes[i]).push(chainNodes[i - 1])
+    }
+    drawnChains.push({ edge: e, flowFrom: e.flowFrom, flowTo: e.flowTo, via })
+  }
+
+  // Compute tier Y positions from actual max card height per tier
+  const tierTop = []
+  const tierHeight = []
+  let curY = PAD
+  for (let t = 0; t <= maxTier; t++) {
+    let mh = 0
+    for (const id of nodesByTier[t]) mh = Math.max(mh, heightOf.get(id) || 0)
+    if (mh === 0) mh = 80
+    tierTop.push(curY)
+    tierHeight.push(mh)
+    curY += mh + levelGap
+  }
+
+  const gapBetween = (a, b) =>
+    widthOf.get(a) === SLOT_W || widthOf.get(b) === SLOT_W ? SLOT_GAP : GAP_X
+
+  const center = new Map()
+  const leftPos = new Map()
+
+  const packSimple = () => {
+    let widest = 0
+    const rowWidths = []
+    for (let t = 0; t <= maxTier; t++) {
+      const ids = nodesByTier[t]
+      let x = 0
+      ids.forEach((id, i) => {
+        if (i) x += gapBetween(ids[i - 1], id)
+        leftPos.set(id, x)
+        x += widthOf.get(id)
+      })
+      rowWidths.push(x)
+      widest = Math.max(widest, x)
+    }
+    for (let t = 0; t <= maxTier; t++) {
+      const shift = PAD + (widest - rowWidths[t]) / 2
+      for (const id of nodesByTier[t]) {
+        const lx = leftPos.get(id) + shift
+        leftPos.set(id, lx)
+        center.set(id, lx + widthOf.get(id) / 2)
+      }
+    }
+  }
+  packSimple()
+
+  // Barycenter sweeps + transposition (Kanvas crossing minimization, skipped when tier is pinned)
+  const rank = new Map()
+  const refreshRank = () => {
+    for (let t = 0; t <= maxTier; t++) {
+      nodesByTier[t].forEach((id, i) => rank.set(id, i))
+    }
+  }
+  const inversions = (arr) => {
+    let inv = 0
+    for (let i = 0; i < arr.length; i++) {
+      for (let j = i + 1; j < arr.length; j++) {
+        if (arr[i] > arr[j]) inv++
+      }
+    }
+    return inv
+  }
+  const totalCrossings = () => {
+    refreshRank()
+    let c = 0
+    for (let t = 0; t < maxTier; t++) {
+      const segs = []
+      for (const u of nodesByTier[t]) {
+        for (const v of down.get(u) || []) segs.push([rank.get(u), rank.get(v)])
+      }
+      segs.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      c += inversions(segs.map((s) => s[1]))
+    }
+    return c
+  }
+
+  const bary = (id, nbrs) =>
+    nbrs.length
+      ? nbrs.reduce((s, n) => s + (center.get(n) ?? 0), 0) / nbrs.length
+      : (center.get(id) ?? 0)
+
+  const tierPinKey = (id, t) => (fixedTierOrder && !String(id).startsWith('slot:') ? t : null)
+  let bestSnap = nodesByTier.map((row) => [...row])
+  let bestCross = totalCrossings()
+
+  for (let pass = 0; pass < 8 && bestCross > 0; pass++) {
+    const forward = pass % 2 === 0
+    for (let i = 0; i <= maxTier; i++) {
+      const t = forward ? i : maxTier - i
+      const ids = nodesByTier[t]
+      if (ids.length < 2) continue
+      const scores = new Map(ids.map((id) => [id, bary(id, forward ? up.get(id) : down.get(id))]))
+      if (fixedTierOrder && fixedTierOrder(t)) {
+        // Keep card polarity groups intact; move slots freely around cards
+        const orderHint = fixedTierOrder(t)
+        ids.sort((a, b) => {
+          const sa = String(a).startsWith('slot:')
+          const sb = String(b).startsWith('slot:')
+          if (!sa && !sb) {
+            const cmp = orderHint(a, b)
+            if (cmp !== 0) return cmp
+          }
+          return scores.get(a) - scores.get(b)
+        })
+      } else {
+        ids.sort((a, b) => scores.get(a) - scores.get(b))
+      }
+      packSimple()
+    }
+    const c = totalCrossings()
+    if (c < bestCross) {
+      bestCross = c
+      bestSnap = nodesByTier.map((row) => [...row])
+    }
+  }
+  bestSnap.forEach((row, t) => {
+    nodesByTier[t] = row
+  })
+  packSimple()
+  refreshRank()
+
+  // Adjacent transposition within non-pinned pairs or slots
+  const pairCross = (u, v, sideMap) => {
+    let c = 0
+    for (const a of sideMap.get(u) || []) {
+      for (const b of sideMap.get(v) || []) if (rank.get(a) > rank.get(b)) c++
+    }
+    return c
+  }
+  for (let round = 0, improved = true; improved && round < 8; round++) {
+    improved = false
+    for (let t = 0; t <= maxTier; t++) {
+      const ids = nodesByTier[t]
+      const hint = fixedTierOrder ? fixedTierOrder(t) : null
+      for (let i = 0; i + 1 < ids.length; i++) {
+        const u = ids[i]
+        const v = ids[i + 1]
+        if (hint && !String(u).startsWith('slot:') && !String(v).startsWith('slot:')) {
+          if (hint(u, v) !== 0) continue
+        }
+        const before = pairCross(u, v, up) + pairCross(u, v, down)
+        const after = pairCross(v, u, up) + pairCross(v, u, down)
+        if (after < before) {
+          ids[i] = v
+          ids[i + 1] = u
+          refreshRank()
+          improved = true
+        }
+      }
+    }
+  }
+  void tierPinKey
+
+  // Port spreading along top/bottom of each card so arrowheads fan cleanly
+  const outOff = new Map()
+  const inOff = new Map()
+  const spreadPorts = (id, nbrs) => {
+    const w = widthOf.get(id) || SLOT_W
+    if (w === SLOT_W || nbrs.length <= 1) return new Map(nbrs.map((n) => [n, 0]))
+    const maxSpan = Math.max(0, w - 36)
+    const step = Math.min(26, maxSpan / Math.max(1, nbrs.length - 1))
+    const ordered = [...nbrs].sort((a, b) => (rank.get(a) ?? 0) - (rank.get(b) ?? 0))
+    return new Map(ordered.map((n, idx) => [n, (idx - (ordered.length - 1) / 2) * step]))
+  }
+  for (const id of widthOf.keys()) {
+    outOff.set(id, spreadPorts(id, down.get(id) || []))
+    inOff.set(id, spreadPorts(id, up.get(id) || []))
+  }
+
+  // Brandes-Köpf-style median alignment (two-pass pull to parent/child centers + push overlap resolution)
+  const alignAlong = (fromTop) => {
+    const xPos = new Map(leftPos)
+    const tiers = Array.from({ length: maxTier + 1 }, (_, i) => (fromTop ? i : maxTier - i))
+    for (const t of tiers) {
+      const ids = nodesByTier[t]
+      const ideal = new Map()
+      for (const id of ids) {
+        const nbrs = fromTop ? up.get(id) : down.get(id)
+        if (!nbrs || nbrs.length === 0) {
+          ideal.set(id, xPos.get(id))
+          continue
+        }
+        const sorted = [...nbrs].sort((a, b) => (xPos.get(a) + widthOf.get(a) / 2) - (xPos.get(b) + widthOf.get(b) / 2))
+        const ref = sorted[Math.floor(sorted.length / 2)]
+        const refCx = xPos.get(ref) + widthOf.get(ref) / 2
+        const offRef = fromTop ? (outOff.get(ref)?.get(id) || 0) : (inOff.get(ref)?.get(id) || 0)
+        const offSelf = fromTop ? (inOff.get(id)?.get(ref) || 0) : (outOff.get(id)?.get(ref) || 0)
+        ideal.set(id, refCx + offRef - offSelf - widthOf.get(id) / 2)
+      }
+      // Enforce non-overlapping order while staying centered near ideal positions
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i]
+        let lx = ideal.get(id)
+        if (i > 0) {
+          const prev = ids[i - 1]
+          lx = Math.max(lx, xPos.get(prev) + widthOf.get(prev) + gapBetween(prev, id))
+        }
+        xPos.set(id, lx)
+      }
+      // Pull earlier nodes backward toward median if slack opened on right
+      for (let i = ids.length - 2; i >= 0; i--) {
+        const id = ids[i]
+        const next = ids[i + 1]
+        const maxAllowed = xPos.get(next) - gapBetween(id, next) - widthOf.get(id)
+        if (ideal.get(id) > xPos.get(id) && xPos.get(id) < maxAllowed) {
+          xPos.set(id, Math.min(ideal.get(id), maxAllowed))
+        }
+      }
+    }
+    return xPos
+  }
+
+  const downAlign = alignAlong(true)
+  const upAlign = alignAlong(false)
+  const finalLeft = new Map()
+  for (const id of widthOf.keys()) {
+    finalLeft.set(id, Math.round(((downAlign.get(id) + upAlign.get(id)) / 2) * 10) / 10)
+  }
+
+  // Enforce strict intra-row separation & normalize horizontal origin to PAD
+  let minX = Infinity
+  let maxX = -Infinity
+  for (let t = 0; t <= maxTier; t++) {
+    const ids = nodesByTier[t]
+    for (let i = 1; i < ids.length; i++) {
+      const prev = ids[i - 1]
+      const cur = ids[i]
+      const minLeft = finalLeft.get(prev) + widthOf.get(prev) + gapBetween(prev, cur)
+      if (finalLeft.get(cur) < minLeft) finalLeft.set(cur, minLeft)
+    }
+    for (const id of ids) {
+      minX = Math.min(minX, finalLeft.get(id))
+      maxX = Math.max(maxX, finalLeft.get(id) + widthOf.get(id))
+    }
+  }
+  const shiftX = PAD - (Number.isFinite(minX) ? minX : 0)
+  for (const id of widthOf.keys()) {
+    const lx = Math.round((finalLeft.get(id) + shiftX) * 10) / 10
+    finalLeft.set(id, lx)
+    center.set(id, lx + widthOf.get(id) / 2)
+  }
+
+  const placedItems = new Map()
+  for (const it of items) {
+    const t = tierMap.get(it.id)
+    const x = finalLeft.get(it.id)
+    const y = tierTop[t]
+    placedItems.set(it.id, { ...it, x, y, cx: x + it.w / 2, bottom: y + it.h })
+  }
+
+  // Slot coordinates for skip-level routing
+  const slotCenter = new Map()
+  for (let t = 0; t <= maxTier; t++) {
+    for (const id of nodesByTier[t]) {
+      if (String(id).startsWith('slot:')) {
+        slotCenter.set(id, {
+          x: center.get(id),
+          top: tierTop[t],
+          bottom: tierTop[t] + tierHeight[t],
+        })
+      }
+    }
+  }
+
+  const totalWidth = Math.max(PAD * 2 + 240, maxX - minX + PAD * 2)
+  const totalHeight = curY - levelGap + PAD
+
+  // Build cubic Bézier segments preserving TRUE semantic direction (from_id -> to_id)!
+  const routedEdges = []
+  for (const { edge, flowFrom, flowTo, via } of drawnChains) {
+    const semUp = flowFrom !== edge.from_id
+    const startId = edge.from_id
+    const endId = edge.to_id
+    const arrowGapStart = edge.direction === '<->' ? ARROW_GAP : 0
+    const arrowGapEnd = ARROW_GAP
+
+    const pFrom = placedItems.get(flowFrom)
+    const pTo = placedItems.get(flowTo)
+    const firstFlow = via[0] || flowTo
+    const lastFlow = via[via.length - 1] || flowFrom
+
+    if (!semUp) {
+      // Semantic direction equals top-down flow (from_id is above to_id)
+      let prev = {
+        x: pFrom.cx + (outOff.get(flowFrom)?.get(firstFlow) || 0),
+        y: pFrom.bottom + arrowGapStart,
+      }
+      const segs = []
+      for (const sId of via) {
+        const sl = slotCenter.get(sId)
+        const entry = { x: sl.x, y: sl.top }
+        const exit = { x: sl.x, y: sl.bottom }
+        segs.push(verticalCurve(prev, entry, 30, 0), lineSegment(entry, exit))
+        prev = exit
+      }
+      const endPt = {
+        x: pTo.cx + (inOff.get(flowTo)?.get(lastFlow) || 0),
+        y: pTo.y,
+      }
+      segs.push(verticalCurve(prev, endPt, 30, arrowGapEnd))
+      routedEdges.push({
+        ...edge,
+        _key: edge._key,
+        implied: false,
+        segs,
+        d: segmentsToPathD(segs),
+      })
+    } else {
+      // Semantic direction goes UP (startId = lower tier -> endId = upper tier)
+      const revVia = [...via].reverse()
+      let prev = {
+        x: pTo.cx + (inOff.get(flowTo)?.get(lastFlow) || 0),
+        y: pTo.y - arrowGapStart,
+      }
+      const segs = []
+      for (const sId of revVia) {
+        const sl = slotCenter.get(sId)
+        const entry = { x: sl.x, y: sl.bottom }
+        const exit = { x: sl.x, y: sl.top }
+        segs.push(verticalCurve(prev, entry, 30, 0), lineSegment(entry, exit))
+        prev = exit
+      }
+      const endPt = {
+        x: pFrom.cx + (outOff.get(flowFrom)?.get(firstFlow) || 0),
+        y: pFrom.bottom,
+      }
+      segs.push(verticalCurve(prev, endPt, 30, arrowGapEnd))
+      void startId
+      void endId
+      routedEdges.push({
+        ...edge,
+        _key: edge._key,
+        implied: false,
+        segs,
+        d: segmentsToPathD(segs),
+      })
+    }
+  }
+
+  // Implied (hidden-until-focused) edges
+  for (const e of hierarchical) {
+    if (!impliedSet.has(e._key)) continue
+    const a = placedItems.get(e.from_id)
+    const b = placedItems.get(e.to_id)
+    if (!a || !b) continue
+    const goesDown = tierMap.get(e.from_id) < tierMap.get(e.to_id)
+    const pStart = { x: a.cx, y: goesDown ? a.bottom : a.y }
+    const pEnd = { x: b.cx, y: goesDown ? b.y : b.bottom }
+    const segs = [verticalCurve(pStart, pEnd, 36, ARROW_GAP)]
+    routedEdges.push({
+      ...e,
+      _key: e._key,
+      implied: true,
+      segs,
+      d: segmentsToPathD(segs),
+      pillX: Math.round(((pStart.x + pEnd.x) / 2) * 10) / 10,
+      pillY: Math.round(((pStart.y + pEnd.y) / 2) * 10) / 10,
+    })
+  }
+
+  // Same-tier or cycle back-edges routed cleanly outside cards so behind === 0
+  sameTierOrBack.forEach((e, idx) => {
+    const a = placedItems.get(e.from_id)
+    const b = placedItems.get(e.to_id)
+    if (!a || !b) return
+    if (e.from_id === e.to_id) {
+      const x = a.x + a.w
+      const y1 = a.y + a.h * 0.3
+      const y2 = a.y + a.h * 0.7
+      const segs = [[
+        { x, y: y1 },
+        { x: x + 46, y: y1 - 14 },
+        { x: x + 46, y: y2 + 14 },
+        { x: x + ARROW_GAP, y: y2 },
+      ]]
+      routedEdges.push({ ...e, _key: e._key, implied: false, segs, d: segmentsToPathD(segs) })
+      return
+    }
+    const ta = tierMap.get(e.from_id)
+    const tb = tierMap.get(e.to_id)
+    if (ta === tb) {
+      const idxA = nodesByTier[ta].indexOf(e.from_id)
+      const idxB = nodesByTier[ta].indexOf(e.to_id)
+      if (Math.abs(idxA - idxB) === 1) {
+        const leftRight = a.x < b.x
+        const pStart = { x: leftRight ? a.x + a.w : a.x, y: a.y + a.h * 0.5 }
+        const pEnd = { x: leftRight ? b.x - ARROW_GAP : b.x + b.w + ARROW_GAP, y: b.y + b.h * 0.5 }
+        const midX = (pStart.x + pEnd.x) / 2
+        const segs = [[pStart, { x: midX, y: pStart.y }, { x: midX, y: pEnd.y }, pEnd]]
+        routedEdges.push({ ...e, _key: e._key, implied: false, segs, d: segmentsToPathD(segs) })
+        return
+      }
+      // Arc below the row smoothly so it clears every card in the tier
+      const dip = a.y + Math.max(a.h, b.h) + 36 + idx * 14
+      const pStart = { x: a.cx, y: a.bottom }
+      const pEnd = { x: b.cx, y: b.bottom + ARROW_GAP }
+      const segs = [[pStart, { x: a.cx, y: dip }, { x: b.cx, y: dip }, pEnd]]
+      routedEdges.push({ ...e, _key: e._key, implied: false, segs, d: segmentsToPathD(segs) })
+      return
+    }
+    // Cycle back-edge between different tiers: route along outer right margin
+    const laneX = totalWidth - PAD + 18 + idx * 18
+    const pStart = { x: a.x + a.w, y: a.y + a.h * 0.5 }
+    const pEnd = { x: b.x + b.w + ARROW_GAP, y: b.y + b.h * 0.5 }
+    const segs = [[pStart, { x: laneX, y: pStart.y }, { x: laneX, y: pEnd.y }, pEnd]]
+    routedEdges.push({ ...e, _key: e._key, implied: false, segs, d: segmentsToPathD(segs) })
+  })
+
+  deoverlapPills(routedEdges, [...placedItems.values()])
+
+  // Expand width if outer cycle arcs extended right margin
+  let maxRightEdge = totalWidth
+  for (const e of routedEdges) {
+    for (const seg of e.segs || []) {
+      for (const pt of seg) maxRightEdge = Math.max(maxRightEdge, pt.x + PAD)
+    }
+  }
+
+  return {
+    placedItems,
+    routedEdges,
+    width: Math.ceil(maxRightEdge),
+    height: Math.ceil(totalHeight),
+  }
+}
+
+/**
+ * Spatial layout for GoalCascadeMap.
+ */
+export function layoutGoalCascade({
+  root,
+  nodes = [],
+  edges = [],
+  relatedNeighbors = [],
+  showRelated = false,
+  collapsedIds = new Set(),
+  expandedFoldGroups = new Set(),
+  keepId = null,
+  zoomMode = 'Balanced',
+  indicators = [],
+} = {}) {
+  if (!root || !root.id) {
+    return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 200, focalIds: [] }
+  }
+
+  // Collapse subtrees manually hidden by user (computing descendant counts for badges)
+  const rawNodeMap = new Map(nodes.map((n) => [n.id, n]))
+  const childrenByParent = new Map()
+  for (const e of edges) {
+    const rev = CHILD_TO_PARENT_PREDS.has(e.predicate) || CHILD_TO_PARENT_PREDS.has(e.mechanism)
+    const p = e.to_id === root.id ? root.id : e.from_id === root.id ? root.id : (rev ? e.to_id : e.from_id)
+    const c = p === e.from_id ? e.to_id : e.from_id
+    if (c === root.id || p === c) continue
+    if (!childrenByParent.has(p)) childrenByParent.set(p, [])
+    if (!childrenByParent.get(p).includes(c)) childrenByParent.get(p).push(c)
+  }
+
+  const hiddenByCollapse = new Set()
+  const hiddenCountOf = new Map()
+  for (const cid of collapsedIds) {
+    if (!rawNodeMap.has(cid)) continue
+    let count = 0
+    const stack = [...(childrenByParent.get(cid) || [])]
+    const seen = new Set()
+    while (stack.length) {
+      const k = stack.pop()
+      if (seen.has(k) || k === root.id || !rawNodeMap.has(k)) continue
+      seen.add(k)
+      hiddenByCollapse.add(k)
+      count++
+      for (const nxt of childrenByParent.get(k) || []) stack.push(nxt)
+    }
+    hiddenCountOf.set(cid, count)
+  }
+
+  const uncollapsedNodes = nodes.filter((n) => !hiddenByCollapse.has(n.id))
+  const visibleEdgesBase = edges.filter(
+    (e) => !hiddenByCollapse.has(e.from_id) && !hiddenByCollapse.has(e.to_id),
+  )
+
+  const folded = foldCompletedNodes(root.id, uncollapsedNodes, visibleEdgesBase, {
+    expandedGroups: expandedFoldGroups,
+    keepId,
+    minFold: 3,
+  })
+  const visibleNodes = folded.nodes
+  const visibleEdges = visibleEdgesBase.filter(
+    (e) => !folded.foldedIds.has(e.from_id) && !folded.foldedIds.has(e.to_id),
+  )
+
+  // Compute root-anchored hierarchy tiers (root = 0)
+  const visSet = new Set([root.id, ...visibleNodes.map((n) => n.id)])
+  const undir = new Map()
+  for (const id of visSet) undir.set(id, [])
+  for (const e of visibleEdges) {
+    if (!visSet.has(e.from_id) || !visSet.has(e.to_id)) continue
+    undir.get(e.from_id).push(e.to_id)
+    undir.get(e.to_id).push(e.from_id)
+  }
+
+  const bfsDist = new Map([[root.id, 0]])
+  const q = [root.id]
+  for (let i = 0; i < q.length; i++) {
+    const u = q[i]
+    for (const v of undir.get(u) || []) {
+      if (!bfsDist.has(v)) {
+        bfsDist.set(v, bfsDist.get(u) + 1)
+        q.push(v)
+      }
+    }
+  }
+
+  // Orient hierarchical pairs parent -> child to compute longest path depth
+  const hierEdges = []
+  for (const e of visibleEdges) {
+    if (!visSet.has(e.from_id) || !visSet.has(e.to_id) || e.from_id === e.to_id) continue
+    const rev = CHILD_TO_PARENT_PREDS.has(e.predicate) || CHILD_TO_PARENT_PREDS.has(e.mechanism)
+    let parent = rev ? e.to_id : e.from_id
+    let child = rev ? e.from_id : e.to_id
+    const da = bfsDist.get(parent) ?? 99
+    const db = bfsDist.get(child) ?? 99
+    if (da > db) [parent, child] = [child, parent]
+    hierEdges.push({ flowFrom: parent, flowTo: child })
+  }
+
+  const acyclicHier = breakCycles([root.id], visSet, hierEdges)
+  const tierOf = new Map([[root.id, 0]])
+  for (const n of visibleNodes) {
+    const explicit = Number.isInteger(n.tier) && n.tier >= 1 ? n.tier : (Number.isInteger(n.depth) && n.depth >= 1 ? n.depth : null)
+    tierOf.set(n.id, explicit ?? bfsDist.get(n.id) ?? 1)
+  }
+
+  // Relax along acyclic hierarchy so indirect paths place grandchild >= child + 1
+  for (let i = 0; i < visibleNodes.length; i++) {
+    let changed = false
+    for (const he of acyclicHier) {
+      if (he.isBackEdge || he.flowTo === root.id) continue
+      const need = (tierOf.get(he.flowFrom) ?? 0) + 1
+      if ((tierOf.get(he.flowTo) ?? 1) < need) {
+        tierOf.set(he.flowTo, need)
+        changed = true
+      }
+    }
+    if (!changed) break
+  }
+
+  // Assemble items + synthetic stub/related edges
+  const rootSz = cascadeNodeSize(root, { isRoot: true, zoomMode, indicators })
+  const items = [
+    {
+      ...root,
+      isRoot: true,
+      tier: 0,
+      w: rootSz.w,
+      h: rootSz.h,
+      collapsibleCount: (childrenByParent.get(root.id) || []).length,
+      hiddenDescendantCount: 0,
+    },
+  ]
+
+  for (const n of visibleNodes) {
+    const sz = cascadeNodeSize(n, { zoomMode })
+    const kids = (childrenByParent.get(n.id) || []).filter((cid) => rawNodeMap.has(cid))
+    items.push({
+      ...n,
+      tier: Math.max(1, tierOf.get(n.id) ?? 1),
+      w: sz.w,
+      h: sz.h,
+      collapsibleCount: kids.length,
+      hiddenDescendantCount: hiddenCountOf.get(n.id) || 0,
+    })
+  }
+
+  const allEdges = [...visibleEdges]
+  for (const s of folded.stubs) {
+    const pTier = tierOf.get(s.parentId) ?? 0
+    items.push({
+      ...s,
+      tier: pTier + 1,
+      w: CASCADE_GEO.STUB_W,
+      h: CASCADE_GEO.STUB_H,
+    })
+    allEdges.push({
+      id: `edge:${s.id}`,
+      from_id: s.parentId,
+      to_id: s.id,
+      predicate: 'hasPart',
+      display_label: s.open ? `${s.count} delivered` : `${s.count} delivered`,
+      edge_kind: 'stub',
+      epistemic: false,
+      direction: '->',
+      isStubEdge: true,
+    })
+  }
+
+  const relatedSet = new Set()
+  if (showRelated && Array.isArray(relatedNeighbors)) {
+    for (const rel of relatedNeighbors) {
+      if (!rel?.id || visSet.has(rel.id) || relatedSet.has(rel.id)) continue
+      relatedSet.add(rel.id)
+      const sz = cascadeNodeSize(rel, { isRelated: true, zoomMode })
+      items.push({
+        ...rel,
+        isRelated: true,
+        tier: 1,
+        w: sz.w,
+        h: sz.h,
+      })
+      allEdges.push({
+        id: `rel:${root.id}:${rel.id}`,
+        from_id: root.id,
+        to_id: rel.id,
+        predicate: 'related',
+        display_label: rel.edge_label || 'Related',
+        epistemic: false,
+        edge_kind: 'structural',
+        direction: '<->',
+        isRelated: true,
+      })
+    }
+  }
+
+  // Keep stubs and related cards neatly grouped on the right side of their tier
+  const stubIds = new Set(folded.stubs.map((s) => s.id))
+  const fixedTierOrder = (t) => {
+    if (t === 1) {
+      return (a, b) => {
+        const ra = relatedSet.has(a) ? 2 : stubIds.has(a) ? 1 : 0
+        const rb = relatedSet.has(b) ? 2 : stubIds.has(b) ? 1 : 0
+        return ra - rb
+      }
+    }
+    return (a, b) => (stubIds.has(a) ? 1 : 0) - (stubIds.has(b) ? 1 : 0)
+  }
+
+  const allNodeIds = items.map((i) => i.id)
+  const acyclicAll = breakCycles(
+    [root.id],
+    allNodeIds,
+    allEdges.map((e) => {
+      const ta = items.find((i) => i.id === e.from_id)?.tier ?? 0
+      const tb = items.find((i) => i.id === e.to_id)?.tier ?? 0
+      return {
+        ...e,
+        flowFrom: ta <= tb ? e.from_id : e.to_id,
+        flowTo: ta <= tb ? e.to_id : e.from_id,
+      }
+    }),
+  )
+
+  const { placedItems, routedEdges, width, height } = routeLayeredGraph({
+    items,
+    edges: acyclicAll,
+    fixedTierOrder,
+    levelGap: CASCADE_GEO.LEVEL_GAP,
+  })
+
+  const outNodes = []
+  const outStubs = []
+  for (const it of placedItems.values()) {
+    if (it.isStub) outStubs.push(it)
+    else outNodes.push(it)
+  }
+
+  const focalIds = outNodes.filter((n) => n.tier <= 1 && !n.isRelated).map((n) => n.id)
+  return {
+    nodes: outNodes,
+    stubs: outStubs,
+    mitigations: [],
+    edges: routedEdges,
+    width,
+    height,
+    focalIds,
+  }
+}
+
+/**
+ * Spatial layout for DecisionArgumentGraph (supports both focused argument graph
+ * with depth-2 claims + floating edge mitigations and All-Options comparison tree).
+ */
+export function layoutDecisionGraph({
+  decision,
+  options = [],
+  activeOption = null,
+  nodes = [],
+  edges = [],
+  mode = 'graph',
+} = {}) {
+  if (mode === 'compare' || mode === 'table') {
+    if (!decision) {
+      return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 200, focalIds: [] }
+    }
+    const decId = decision.id || decision.decision_id
+    const decSz = decisionNodeSize(decision, 'decision')
+    const items = [
+      { ...decision, id: decId, role: 'decision', tier: 0, w: decSz.w, h: decSz.h },
+    ]
+    const cmpEdges = []
+    options.forEach((opt, idx) => {
+      const oid = opt.option_id || opt.id
+      const sz = decisionNodeSize(opt, 'option')
+      items.push({ ...opt, id: oid, option_id: oid, role: 'option', tier: 1, _rankOrder: idx, w: sz.w, h: sz.h })
+      cmpEdges.push({
+        id: `cmp:${oid}:${decId}`,
+        from_id: oid,
+        to_id: decId,
+        predicate: 'consideredIn',
+        display_label: opt.rank ? `Rank #${opt.rank}` : 'Option',
+        signal_label: opt.belief_label || null,
+        tone: opt.rank === 1 ? 'ok' : opt.rank === 2 ? 'warn' : 'slate',
+        epistemic: false,
+        direction: '->',
+        mitigations: [],
+      })
+    })
+    const { placedItems, routedEdges, width, height } = routeLayeredGraph({
+      items,
+      edges: cmpEdges,
+      fixedTierOrder: (t) =>
+        t === 1 ? (a, b) => (items.find((x) => x.id === a)?._rankOrder ?? 0) - (items.find((x) => x.id === b)?._rankOrder ?? 0) : null,
+      levelGap: DECISION_GEO.LEVEL_GAP,
+    })
+    const outNodes = [...placedItems.values()]
+    return {
+      nodes: outNodes,
+      stubs: [],
+      mitigations: [],
+      edges: routedEdges,
+      width,
+      height,
+      focalIds: outNodes.map((n) => n.id),
+    }
+  }
+
+  if (!activeOption) {
+    return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 200, focalIds: [] }
+  }
+
+  const focusOptId = activeOption.id || activeOption.option_id
+  const otherOptionIds = new Set(
+    options.map((o) => o.id || o.option_id).filter((id) => id && id !== focusOptId),
+  )
+  const nodesById = new Map(nodes.map((n) => [n.id, n]))
+
+  // Keep edges connected to focusOptId or to claims reachable from focusOptId (excluding sibling options)
+  const directEdges = edges.filter(
+    (e) =>
+      (e.to_id === focusOptId || e.from_id === focusOptId) &&
+      !otherOptionIds.has(e.from_id) &&
+      !otherOptionIds.has(e.to_id),
+  )
+  const tier1Ids = new Set()
+  const sideHint = new Map()
+  for (const e of directEdges) {
+    const cid = e.from_id === focusOptId ? e.to_id : e.from_id
+    if (cid === focusOptId) continue
+    tier1Ids.add(cid)
+    if (!sideHint.has(cid)) sideHint.set(cid, e.mechanism === 'NAND' ? 2 : e.mechanism === 'coherence' ? 1 : 0)
+  }
+
+  // BFS depth assignment for depth-2+ claims (Tier 2 sub-arguments underneath Tier 1 claims!)
+  const tierOf = new Map([[focusOptId, 0]])
+  for (const cid of tier1Ids) tierOf.set(cid, 1)
+
+  const relevantEdges = [...directEdges]
+  const seenEdgeKeys = new Set(directEdges.map((e, i) => edgeKeyOf(e, i)))
+  let frontier = [...tier1Ids]
+  for (let depth = 2; depth <= 3 && frontier.length > 0; depth++) {
+    const next = []
+    const fSet = new Set(frontier)
+    edges.forEach((e, i) => {
+      if (otherOptionIds.has(e.from_id) || otherOptionIds.has(e.to_id)) return
+      if (e.from_id === focusOptId || e.to_id === focusOptId) return
+      const touches = fSet.has(e.from_id) || fSet.has(e.to_id)
+      if (!touches) return
+      const key = edgeKeyOf(e, i)
+      if (!seenEdgeKeys.has(key)) {
+        seenEdgeKeys.add(key)
+        relevantEdges.push(e)
+      }
+      const other = fSet.has(e.from_id) ? e.to_id : e.from_id
+      if (!tierOf.has(other) && other !== focusOptId) {
+        tierOf.set(other, depth)
+        next.push(other)
+      }
+    })
+    frontier = next
+  }
+
+  const optSz = decisionNodeSize(activeOption, 'option')
+  const items = [
+    { ...activeOption, id: focusOptId, role: 'option', tier: 0, w: optSz.w, h: optSz.h },
+  ]
+  for (const [nid, t] of tierOf) {
+    if (nid === focusOptId) continue
+    const claim = nodesById.get(nid) || {
+      id: nid,
+      title: nid,
+      ep_state: 'absent',
+      belief_label: 'Unmeasured',
+    }
+    const sz = decisionNodeSize(claim, 'claim')
+    const relEdge = relevantEdges.find((e) => e.from_id === nid || e.to_id === nid)
+    items.push({
+      ...claim,
+      role: 'claim',
+      mechanism: relEdge?.mechanism || 'IMPL',
+      tier: t,
+      w: sz.w,
+      h: sz.h,
+    })
+  }
+
+  const fixedTierOrder = (t) =>
+    t === 1 ? (a, b) => (sideHint.get(a) ?? 0) - (sideHint.get(b) ?? 0) : null
+
+  const acyclicEdges = breakCycles(
+    [focusOptId],
+    items.map((i) => i.id),
+    relevantEdges.map((e) => {
+      const ta = tierOf.get(e.from_id) ?? 1
+      const tb = tierOf.get(e.to_id) ?? 1
+      return {
+        ...e,
+        flowFrom: ta <= tb ? e.from_id : e.to_id,
+        flowTo: ta <= tb ? e.to_id : e.from_id,
+      }
+    }),
+  )
+
+  const base = routeLayeredGraph({
+    items,
+    edges: acyclicEdges,
+    fixedTierOrder,
+    levelGap: DECISION_GEO.LEVEL_GAP,
+  })
+
+  // Position Floating Relevance Mitigation Cards in left/right wings with dashed arrows hitting edge midpoints
+  const placedCards = [...base.placedItems.values()]
+  const focalCard = base.placedItems.get(focusOptId)
+  const focalCx = focalCard ? focalCard.cx : base.width / 2
+  const tier1Cards = placedCards.filter((c) => c.tier === 1)
+  const tier1TopY = tier1Cards.length ? Math.min(...tier1Cards.map((c) => c.y)) : (focalCard ? focalCard.bottom + DECISION_GEO.LEVEL_GAP : 240)
+
+  const mitSpecs = []
+  for (const edge of base.routedEdges) {
+    if (edge.implied || !Array.isArray(edge.mitigations) || edge.mitigations.length === 0) continue
+    for (const [mIdx, mit] of edge.mitigations.entries()) {
+      const sz = decisionNodeSize(mit, 'mitigation')
+      const side = (edge.pillX ?? focalCx) <= focalCx ? 'left' : 'right'
+      mitSpecs.push({
+        id: mit.id || `${edge._key}:mit:${mIdx}`,
+        mit,
+        edge,
+        side,
+        w: sz.w,
+        h: sz.h,
+        targetX: edge.pillX ?? focalCx,
+        targetY: edge.pillY ?? (focalCard ? focalCard.bottom + 36 : 160),
+      })
+    }
+  }
+
+  const placedMitigations = []
+  const leftWings = mitSpecs.filter((m) => m.side === 'left').sort((a, b) => a.targetY - b.targetY)
+  const rightWings = mitSpecs.filter((m) => m.side === 'right').sort((a, b) => a.targetY - b.targetY)
+
+  function placeWing(list, side) {
+    let lastBottom = -Infinity
+    for (const spec of list) {
+      let y = Math.max(PAD, Math.round(spec.targetY - spec.h * 0.6))
+      if (y < lastBottom + 14) y = lastBottom + 14
+      // Keep single/first wing cards sitting cleanly in the open corridor beside Option above Tier-1 claims
+      if (spec.targetY < tier1TopY && y + spec.h > tier1TopY - 10 && lastBottom === -Infinity) {
+        y = Math.max(PAD, tier1TopY - spec.h - 14)
+      }
+      lastBottom = y + spec.h
+
+      // Find horizontal clearance outside every card overlapping this Y band
+      const yLo = y - 16
+      const yHi = y + spec.h + 16
+      const overlapping = placedCards.filter((c) => !(c.y + c.h < yLo || c.y > yHi))
+      let x
+      if (side === 'left') {
+        const minL = overlapping.length
+          ? Math.min(...overlapping.map((c) => c.x))
+          : (focalCard?.x ?? base.width / 2)
+        x = minL - 54 - spec.w
+      } else {
+        const maxR = overlapping.length
+          ? Math.max(...overlapping.map((c) => c.x + c.w))
+          : (focalCard ? focalCard.x + focalCard.w : base.width / 2)
+        x = maxR + 54
+      }
+
+      placedMitigations.push({
+        ...spec,
+        x: Math.round(x),
+        y: Math.round(y),
+      })
+    }
+  }
+
+  placeWing(leftWings, 'left')
+  placeWing(rightWings, 'right')
+
+  // Normalize all coordinates cleanly so minX >= PAD and minY >= PAD
+  let minX = PAD
+  let maxX = base.width - PAD
+  let maxY = base.height - PAD
+  for (const c of placedCards) {
+    minX = Math.min(minX, c.x)
+    maxX = Math.max(maxX, c.x + c.w)
+    maxY = Math.max(maxY, c.y + c.h)
+  }
+  for (const m of placedMitigations) {
+    minX = Math.min(minX, m.x)
+    maxX = Math.max(maxX, m.x + m.w)
+    maxY = Math.max(maxY, m.y + m.h)
+  }
+
+  const dx = minX < PAD ? PAD - minX : 0
+  if (dx !== 0) {
+    for (const c of placedCards) {
+      c.x += dx
+      c.cx += dx
+    }
+    for (const m of placedMitigations) {
+      m.x += dx
+      m.targetX += dx
+    }
+    for (const e of base.routedEdges) {
+      e.pillX += dx
+      e.segs = (e.segs || []).map((seg) => seg.map((pt) => ({ x: pt.x + dx, y: pt.y })))
+      e.d = segmentsToPathD(e.segs)
+    }
+  }
+
+  // Finalize mitigation dashed curved arrows pointing right at their target edge pill
+  for (const m of placedMitigations) {
+    const startX = m.side === 'left' ? m.x + m.w : m.x
+    // Use near-top exit if mitigation card sits below targetY so curve clears Tier-1 claim cards
+    const startY = m.y > m.targetY ? m.y + 18 : m.y + Math.round(m.h * 0.62)
+    const endX = m.side === 'left' ? m.targetX - 10 : m.targetX + 10
+    const endY = m.targetY
+    const cx = startX + (endX - startX) * 0.56
+    const ctrl2Y = m.y > m.targetY ? endY : startY
+    const segs = [[{ x: startX, y: startY }, { x: cx, y: Math.min(startY, endY) }, { x: endX, y: ctrl2Y }, { x: endX, y: endY }]]
+    m.arrowSegs = segs
+    m.arrowD = segmentsToPathD(segs)
+  }
+
+  return {
+    nodes: placedCards,
+    stubs: [],
+    mitigations: placedMitigations,
+    edges: base.routedEdges,
+    width: Math.ceil(Math.max(base.width + dx, maxX + dx + PAD)),
+    height: Math.ceil(Math.max(base.height, maxY + PAD)),
+    focalIds: placedCards.filter((c) => c.tier <= 1).map((c) => c.id),
+  }
+}
+
+/**
+ * Upstream + downstream causal lineage of `focusId` for Kanvas-style focus dimming.
+ */
+export function computeLineage(focusId, edges = []) {
+  const nodeIds = new Set([focusId])
+  const edgeIds = new Set()
+  if (!focusId) return { nodeIds, edgeIds }
+
+  const outMap = new Map()
+  const inMap = new Map()
+  for (const e of edges) {
+    if (e.implied) continue
+    const eid = e.id || e._key
+    if (!outMap.has(e.from_id)) outMap.set(e.from_id, [])
+    if (!inMap.has(e.to_id)) inMap.set(e.to_id, [])
+    outMap.get(e.from_id).push({ next: e.to_id, eid })
+    inMap.get(e.to_id).push({ next: e.from_id, eid })
+  }
+
+  const walk = (map) => {
+    const seen = new Set([focusId])
+    const stack = [focusId]
+    while (stack.length) {
+      const cur = stack.pop()
+      for (const item of map.get(cur) || []) {
+        if (item.eid) edgeIds.add(item.eid)
+        if (!seen.has(item.next)) {
+          seen.add(item.next)
+          nodeIds.add(item.next)
+          stack.push(item.next)
+        }
+      }
+    }
+  }
+  walk(outMap)
+  walk(inMap)
+
+  // Reveal direct implied transitive links touching focusId when focused
+  for (const e of edges) {
+    if (!e.implied) continue
+    if (e.from_id === focusId || e.to_id === focusId) {
+      edgeIds.add(e.id || e._key)
+      nodeIds.add(e.from_id)
+      nodeIds.add(e.to_id)
+    }
+  }
+
+  return { nodeIds, edgeIds }
+}
+
+/**
+ * Compute initial pan/zoom framing clamping minimum initial fit at READABLE_ZOOM (0.7)
+ * around `focalIds` so titles stay legible immediately.
+ */
+export function computeInitialViewport({
+  layout,
+  roomWidth = 900,
+  roomHeight = 520,
+  focalIds = null,
+  readableZoom = READABLE_ZOOM,
+} = {}) {
+  if (!layout || !layout.width || !layout.height) {
+    return { k: 1, x: 24, y: 20 }
+  }
+  const marginX = 28
+  const marginTop = 48
+  const marginBottom = 36
+  const rw = Math.max(240, roomWidth - marginX * 2)
+  const rh = Math.max(240, roomHeight - marginTop - marginBottom)
+  const fitK = Math.min(rw / layout.width, rh / layout.height, 1.0)
+  if (fitK >= readableZoom) {
+    const k = Math.round(clamp(fitK, readableZoom, 1.0) * 100) / 100
+    return {
+      k,
+      x: Math.round(marginX + (rw - layout.width * k) / 2),
+      y: Math.round(marginTop + Math.max(0, (rh - layout.height * k) / 2)),
+    }
+  }
+
+  const k = readableZoom
+  const targetIds = focalIds && focalIds.length ? focalIds : layout.focalIds || []
+  const focalNodes = (layout.nodes || []).filter((n) => targetIds.includes(n.id))
+  const refNodes = focalNodes.length ? focalNodes : (layout.nodes || [])
+  if (refNodes.length === 0) return { k, x: marginX, y: marginTop }
+
+  const bx0 = Math.min(...refNodes.map((n) => n.x)) - PAD / 2
+  const by0 = Math.min(...refNodes.map((n) => n.y)) - PAD / 2
+  const bx1 = Math.max(...refNodes.map((n) => n.x + n.w)) + PAD / 2
+  const by1 = Math.max(...refNodes.map((n) => n.y + n.h)) + PAD / 2
+
+  const placeAxis = (margin, roomLen, totalLen, a0, a1) => {
+    if (totalLen * k <= roomLen) return margin + (roomLen - totalLen * k) / 2
+    const centerShift = ((a0 + a1) * k - roomLen) / 2
+    const from = (a1 - a0) * k <= roomLen ? centerShift : a0 * k
+    return margin - clamp(from, 0, Math.max(0, totalLen * k - roomLen))
+  }
+
+  return {
+    k,
+    x: Math.round(placeAxis(marginX, rw, layout.width, bx0, bx1)),
+    y: Math.round(placeAxis(marginTop, rh, layout.height, by0, by1)),
+  }
+}
+
+function sampleSegments(segs) {
+  if (!segs || segs.length === 0) return []
+  const pts = [{ x: segs[0][0].x, y: segs[0][0].y }]
+  for (const [p0, c1, c2, p3] of segs) {
+    const n = clamp(Math.ceil(Math.hypot(p3.x - p0.x, p3.y - p0.y) / 8), 4, 200)
+    for (let i = 1; i <= n; i++) pts.push(cubicPointAt(i / n, p0, c1, c2, p3))
+  }
+  return pts
+}
+
+/**
+ * Headless Kanvas-style clutter measurement over a computed layout:
+ * detects arrows running behind intermediate cards and crossing edge pairs.
+ */
+export function computeLayoutMetrics(layout) {
+  const boxes = [
+    ...(layout?.nodes || []).map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h })),
+    ...(layout?.stubs || []).map((s) => ({ id: s.id, x: s.x, y: s.y, w: s.w, h: s.h })),
+    ...(layout?.mitigations || []).map((m) => ({ id: m.id, x: m.x, y: m.y, w: m.w, h: m.h })),
+  ]
+
+  const drawn = (layout?.edges || []).filter((e) => !e.implied && Array.isArray(e.segs) && e.segs.length > 0)
+  const sampled = drawn.map((e) => {
+    const pts = sampleSegments(e.segs)
+    const xs = pts.map((p) => p.x)
+    const ys = pts.map((p) => p.y)
+    return {
+      edge: e,
+      pts,
+      box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
+    }
+  })
+
+  const behind = []
+  let length = 0
+  for (const item of sampled) {
+    for (let i = 1; i < item.pts.length; i++) {
+      length += Math.hypot(item.pts[i].x - item.pts[i - 1].x, item.pts[i].y - item.pts[i - 1].y)
+    }
+    const hitCards = []
+    for (const b of boxes) {
+      if (b.id === item.edge.from_id || b.id === item.edge.to_id) continue
+      if (
+        item.pts.some(
+          (p) => p.x > b.x + 2 && p.x < b.x + b.w - 2 && p.y > b.y + 2 && p.y < b.y + b.h - 2,
+        )
+      ) {
+        hitCards.push(b.id)
+      }
+    }
+    if (hitCards.length > 0) {
+      behind.push({ from: item.edge.from_id, to: item.edge.to_id, cards: hitCards })
+    }
+  }
+
+  for (const m of layout?.mitigations || []) {
+    if (!m.arrowSegs) continue
+    const pts = sampleSegments(m.arrowSegs)
+    const hitCards = []
+    for (const b of boxes) {
+      if (b.id === m.id) continue
+      if (pts.some((p) => p.x > b.x + 2 && p.x < b.x + b.w - 2 && p.y > b.y + 2 && p.y < b.y + b.h - 2)) {
+        hitCards.push(b.id)
+      }
+    }
+    if (hitCards.length > 0) behind.push({ from: m.id, to: m.edge?.id || 'pill', cards: hitCards })
+  }
+
+  const side = (p, q, r) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x))
+  const segCross = (a, b, c, d) => side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0
+  const crossings = []
+  for (let i = 0; i < sampled.length; i++) {
+    for (let j = i + 1; j < sampled.length; j++) {
+      const A = sampled[i]
+      const B = sampled[j]
+      if (
+        A.edge.from_id === B.edge.from_id ||
+        A.edge.from_id === B.edge.to_id ||
+        A.edge.to_id === B.edge.from_id ||
+        A.edge.to_id === B.edge.to_id
+      ) {
+        continue
+      }
+      if (A.box[0] > B.box[2] || B.box[0] > A.box[2] || A.box[1] > B.box[3] || B.box[1] > A.box[3]) {
+        continue
+      }
+      let hit = false
+      for (let a = 1; a < A.pts.length && !hit; a++) {
+        for (let b = 1; b < B.pts.length && !hit; b++) {
+          hit = segCross(A.pts[a - 1], A.pts[a], B.pts[b - 1], B.pts[b])
+        }
+      }
+      if (hit) crossings.push([`${A.edge.from_id}>${A.edge.to_id}`, `${B.edge.from_id}>${B.edge.to_id}`])
+    }
+  }
+
+  const cardArea = boxes.reduce((s, b) => s + b.w * b.h, 0)
+  const space = cardArea ? Math.round((10 * (layout.width || 1) * (layout.height || 1)) / cardArea) / 10 : 0
+  return {
+    arrows: drawn.length,
+    crossings: crossings.length,
+    behind: behind.length,
+    length: Math.round(length),
+    space,
+    detail: { crossings, behind },
+  }
+}

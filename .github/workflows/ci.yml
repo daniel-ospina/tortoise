@@ -243,6 +243,10 @@ jobs:
                   # `functions/`, so it is named explicitly.
                   startswith("website/functions/"),
                   isfile("website/_headers"),
+                  # #16468 review ISSUE-3: the MCP App HTML bundles are generated from
+                  # src/sense-making-ui/ and built/verified by the node suite
+                  # (`npm run build:mcp-apps` + clean-tree check).
+                  startswith("tortoise/ui_bundles/"),
               ),
               # uv-lock-check
               "uv_lock": any_file(
@@ -559,6 +563,12 @@ jobs:
                   # precisely so they run WITHOUT this job's `RUN_DASHBOARD_E2E`
                   # opt-in — see #11057 review ISSUE-1.
                   isfile("tests/e2e/dialog_tile_key.py"),
+                  # #16468 review ISSUE-1: the sense-making Map E2E spec is wired into
+                  # the job's pytest list below, so a PR touching ONLY it (or the
+                  # shipped MCP App bundles it runs against) must run the job instead
+                  # of skipping it (skipped, not failed).
+                  isfile("tests/e2e/test_15703_sense_making_ui.py"),
+                  startswith("tortoise/ui_bundles/"),
                   # #2809: the identity spec is wired into the job now, and it
                   # spawns its own Supabase-bound preview — so a PR touching
                   # ONLY the spec, or only the mock it depends on, must run the
@@ -1573,7 +1583,7 @@ jobs:
     with:
       node-version: '22'
       working-directory: website/apps/dashboard
-      test-command: 'npm ci && npm run build && node --test src/*.test.js'
+      test-command: 'npm ci && npm run build && npm run build:mcp-apps && test -z "$(git -C "$(git rev-parse --show-toplevel)" status --porcelain -- tortoise/ui_bundles)" && node --test src/*.test.js'
       script-validate: false
       skill-lint: false
     secrets: inherit
@@ -3014,7 +3024,7 @@ jobs:
           RUN_DASHBOARD_E2E=1
           python -m pytest tests/e2e/test_keys_table_mixed.py tests/e2e/test_graphs_management.py
           tests/e2e/test_ship_test_onboarding.py tests/e2e/test_dashboard_onboarding.py
-          tests/e2e/test_dashboard_identity.py
+          tests/e2e/test_dashboard_identity.py tests/e2e/test_15703_sense_making_ui.py
           -q -rs -p no:cacheprovider
         env:
           # #10283: the suite harnesses default to the retired shared literals;

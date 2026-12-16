@@ -237,6 +237,7 @@ CLASSIFY_PROMPT = "classify-v2"
 #: element id=…" with bare `{k: k}` criteria, which scored 0/11 replacements and
 #: 32/55 false alarms on `evals/claim-relations`.
 NLI_PROMPT = "nli-v2"
+RELATION_PROMPT = "relation-choose-v1"
 
 #: Rule id on a real verdict — the seam's answers are recognisable in
 #: ``vet_gate``'s decisions, so a reader can tell what decided an item.
@@ -980,6 +981,71 @@ def vet_arbiter(
         return {"verdicts": verdicts, "batch": {}, "seam": stats}
 
     return arbiter
+
+
+_RELATION_CHOOSE_QUESTION = (
+    "For the connection described in element id={ref}, which single offered "
+    "relationship id best describes how the first entity relates to the second? "
+    "Pick one offered key from criteria — nothing else."
+)
+
+
+def relation_choose(
+    from_desc: str,
+    to_desc: str,
+    criteria: Mapping[str, str],
+    *,
+    timeout_s: float = 1.5,
+    transport: Callable[[dict], Any] | None = None,
+) -> tuple[str | None, dict[str, Any]]:
+    """Suggest one offered relation id between ``from_desc`` and ``to_desc``.
+
+    Uses :func:`_decide` + :func:`_choice` with ``batch_size=1`` and
+    :data:`UNTRUSTED_STATE_FRAMING`. Never raises on unavailable endpoint,
+    timeout, or out-of-schema answer — returns ``(None, stats)`` cleanly.
+    """
+    clean_criteria = {
+        str(k).strip(): _one_line(v, ITEM_MAX)
+        for k, v in (criteria or {}).items()
+        if isinstance(k, str) and k.strip() and str(v or "").strip()
+    }
+    stats: dict[str, Any] = {
+        "prompt": RELATION_PROMPT,
+        "model": MODEL,
+        "model_served": None,
+        "calls": 0,
+        "cost_usd": 0.0,
+        "degraded_reason": None,
+    }
+    if len(clean_criteria) <= 1:
+        return (next(iter(clean_criteria), None), stats)
+
+    from_line = _one_line(from_desc or "", ITEM_MAX)
+    to_line = _one_line(to_desc or "", ITEM_MAX)
+    payload = {
+        "model": MODEL,
+        "state": [{"id": "rel0", "text": f"From: {from_line} -> To: {to_line}"}],
+        "questions": {
+            "rel_rel0": {
+                "type": "choice",
+                "instructions": _framed(_RELATION_CHOOSE_QUESTION, "rel0"),
+                "criteria": clean_criteria,
+            }
+        },
+    }
+    try:
+        stats["calls"] = 1
+        answers, usage, served = _decide(payload, transport=transport, timeout=timeout_s)
+        _record_served(stats, served)
+        _add_cost(stats, usage)
+        chosen = _choice(answers, "rel_rel0", list(clean_criteria.keys()))
+        return chosen, stats
+    except SchemaViolation:
+        stats["degraded_reason"] = RULE_SCHEMA_REJECT
+        return None, stats
+    except (Unavailable, TimeoutError, Exception):
+        stats["degraded_reason"] = RULE_UNAVAILABLE
+        return None, stats
 
 
 # ── S2.3 CLASSIFY — a choice over the kinds actually offered ───────────────
