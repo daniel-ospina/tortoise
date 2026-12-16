@@ -5355,10 +5355,11 @@ def tortoise_create_point(kind: str, content: str,
     # `tests/test_13829_cache_cap_at_fold.py` enumerates the opted-in call sites
     # so a future consolidation cannot orphan the declaration again.
     sdk = _get_org_sdk()
+    _gated_create_point = _quota_gated(
+        sdk._create_point, "points", abuse_weight=1, truth_carried=True)
 
     def _write() -> dict:
-        result = _safe(_quota_gated(sdk._create_point, "points",
-                                    abuse_weight=1, truth_carried=True), kind, content, **merged)
+        result = _safe(_gated_create_point, kind, content, **merged)
         # #3926: gate on the typed failure result, never on key presence — a user
         # prop named "error" must not suppress the onboarding observation.
         if not isinstance(result, _SafeError):
@@ -8823,10 +8824,13 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
                     "meaning separately."),
                     "code": ERR_INVALID})
             op_type, semantics = SEMANTICS_MECHANISMS[door_meaning], door_meaning
+        _gated_create_operator = _quota_gated(
+            sdk._create_operator, "points",
+            abuse_weight=1, truth_carried=True)
+
         def _write_operator():
             return _safe(
-                _quota_gated(sdk._create_operator, "points",
-                             abuse_weight=1, truth_carried=True),
+                _gated_create_operator,
                 op_type, from_id, targets, label=label,
                 direction=direction or "bidirectional",
                 promote_source=promote_source, semantics=semantics)
@@ -8860,10 +8864,13 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
     # is the whole live rule here. Passing a flat 1 would over-count the plain-edge
     # majority; passing none under-counts the operator half. The helper reads the SDK's
     # own dispatch table, so the two spellings cannot drift.
+    _gated_scalar = _quota_gated(
+        sdk.link_entities, "points",
+        abuse_weight=_link_entities_scalar_abuse_weight,
+        truth_carried=_link_entities_truth_carried)
+
     def _write_scalar():
-        return _safe(_quota_gated(sdk.link_entities, "points",
-                                  abuse_weight=_link_entities_scalar_abuse_weight,
-                                  truth_carried=_link_entities_truth_carried),
+        return _safe(_gated_scalar,
                      relation, from_id, targets[0],
                      operator=op_flag, direction=direction, confidence=confidence,
                      weight=weight, label=label, batch_id=batch_id,

@@ -317,10 +317,8 @@ class WriteIdempotencyStore:
         except OSError as exc:
             _logger.warning("write-idempotency ledger compaction failed: %s", exc)
 
-    def _append_locked(self, rec: dict[str, Any]) -> None:
-        # Persistence is best-effort after the durable graph write has already
-        # committed: an unwritable state dir must not turn a successful write
-        # into a 500. The in-memory record still serves same-process replay.
+    def _append_locked(self, rec: dict[str, Any], *,
+                       strict: bool = False) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             fd = os.open(str(self.path),
@@ -330,8 +328,17 @@ class WriteIdempotencyStore:
                 fh.flush()
             self._disk_sig = self._stat_sig()
         except OSError as exc:
-            _logger.warning(
-                "write-idempotency ledger append failed (in-memory replay still works): %s",
+            if strict:
+                # A CLAIMED record that cannot be persisted must fail closed
+                # BEFORE any graph write: another process reading the log would
+                # see no claim and could mint a duplicate for the same key.
+                raise IdempotencyStoreUnavailable(
+                    f"idempotency ledger append unavailable: {exc}") from exc
+            # Post-write transitions stay best-effort (the graph write already
+            # committed); the in-memory record serves same-process replay and
+            # the failure is logged loudly, never silent.
+            _logger.error(
+                "write-idempotency ledger append failed (in-memory replay only): %s",
                 exc)
 
     @staticmethod
@@ -362,9 +369,18 @@ class WriteIdempotencyStore:
                 changed = True
         return changed
 
-    def _set_locked(self, fp: str, rec: dict[str, Any]) -> None:
+    def _set_locked(self, fp: str, rec: dict[str, Any], *,
+                    strict: bool = False) -> None:
+        previous = self._records.get(fp)
         self._records[fp] = rec
-        self._append_locked(rec)
+        try:
+            self._append_locked(rec, strict=strict)
+        except BaseException:
+            if previous is None:
+                self._records.pop(fp, None)
+            else:
+                self._records[fp] = previous
+            raise
         self._condition.notify_all()
 
     def _prune_and_compact_locked(self) -> None:
@@ -406,7 +422,7 @@ class WriteIdempotencyStore:
                             "phase": "write",
                             "owner": token,
                             "claimed_at": time.time(),
-                        })
+                        }, strict=True)
                         return ("acquired", token)
                     if state == _STATE_RESOLVED:
                         return ("resolved", copy.deepcopy(rec.get("result")))
@@ -418,7 +434,7 @@ class WriteIdempotencyStore:
                             "phase": "complete",
                             "owner": token,
                             "claimed_at": time.time(),
-                        })
+                        }, strict=True)
                         return ("acquired_pending", (
                             token,
                             copy.deepcopy(rec.get("result")),
@@ -441,7 +457,7 @@ class WriteIdempotencyStore:
                                 "owner": token,
                                 "claimed_at": time.time(),
                             }
-                            self._set_locked(fingerprint, new_rec)
+                            self._set_locked(fingerprint, new_rec, strict=True)
                             if rec.get("phase") == "complete":
                                 return ("acquired_pending", (
                                     token,

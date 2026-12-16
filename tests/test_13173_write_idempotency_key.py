@@ -686,17 +686,15 @@ def test_pending_edge_completion_bypasses_quota_gate(hosted_client,
     client, _db_path = hosted_client
     import tortoise.hosted_api as ha
     quota_calls: list[int] = []
-    original_check = ha._check_org_limit
+    original_check = ha._check_org_limit_off_loop
 
-    def _quota(org, resource, *, slot_credit=0, sdk=None,
-               truth_carried=False):
+    async def _quota(org, resource, **kwargs):
         quota_calls.append(1)
         if len(quota_calls) > 1:
             raise HTTPException(status_code=402, detail="at quota")
-        return original_check(org, resource, slot_credit=slot_credit,
-                              sdk=sdk, truth_carried=truth_carried)
+        return await original_check(org, resource, **kwargs)
 
-    monkeypatch.setattr(ha, "_check_org_limit", _quota)
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _quota)
     edge_calls: list[int] = []
 
     def _flaky_edge(self, *args, **kwargs):
@@ -760,6 +758,89 @@ print(json.dumps(r))
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
     assert json.loads(proc.stdout.strip().splitlines()[-1]) == {"id": "first-result"}
     assert not marker.exists(), "a restart process re-ran a resolved keyed write"
+
+
+def test_hosted_rest_504_wait_bound_refusal_then_keyed_replay(
+        hosted_env, monkeypatch):
+    """The named acceptance scenario: a 504 wait-bound refusal on a keyed
+    write, then replay with the same key, yields the original id and one Point."""
+    from fastapi.testclient import TestClient
+
+    ha, _db_path, _team = hosted_env
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 0.25)
+    original = ha.TortoiseSDK._create_point
+    calls: list[int] = []
+
+    def _slow(self, *args, **kwargs):
+        calls.append(1)
+        time.sleep(0.7)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "_create_point", _slow)
+    payload = {"content": "504 keyed point", "dedup": False,
+               "idempotency_key": "key-504"}
+    # Plain TestClient (not verdict_client): the 504 IS the property under test.
+    with TestClient(ha.app) as client:
+        r1 = client.post("/v1/points", json=payload)
+        assert r1.status_code == 504, r1.text
+        time.sleep(0.9)  # let the abandoned worker finish + confirm
+        # The abandoned dispatch committed while the caller held the 504.
+        assert len(calls) == 1
+        monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 10.0)
+        r2 = client.post("/v1/points", json=payload)
+        assert r2.status_code == 200, r2.text
+        r3 = client.post("/v1/points", json=payload)
+        assert r3.status_code == 200, r3.text
+        assert r2.json()["id"] == r3.json()["id"]
+        assert len(calls) == 1, "replay after 504 re-ran the write"
+    sdk = ha._make_sdk(namespace="team-001")
+    try:
+        assert _point_count(sdk) == 1, "504 replay minted a duplicate Point"
+    finally:
+        sdk.close()
+
+
+def test_mcp_504_wait_bound_refusal_then_keyed_replay(
+        mcp_sdk, monkeypatch):
+    """MCP seam: a -32009 wait-bound refusal on a keyed create_point, then
+    replay with the same key, yields the original id and one Point."""
+    sdk = mcp_sdk
+    monkeypatch.setattr(mcp._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 0.05)
+    original = sdk._create_point
+
+    def _slow(*args, **kwargs):
+        time.sleep(0.35)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sdk, "_create_point", _slow)
+
+    async def _dispatch(name, arguments, *, version, run_middleware):
+        return await asyncio.to_thread(
+            mcp.tortoise_create_point, **arguments)
+
+    monkeypatch.setattr(mcp, "_original_call_tool", _dispatch)
+    args = {"kind": "statement", "content": "mcp 504 keyed",
+            "dedup": False, "idempotency_key": "mcp-key-504"}
+
+    async def _run():
+        refusal = await mcp._await_under_mcp_wait_bound(
+            "tortoise_create_point", dict(args), version=None)
+        assert refusal.is_error is True
+        data = refusal.structured_content["error"]["data"]
+        assert data["committed"] == "unknown"
+        assert data["retry_safe"] is True
+        await asyncio.sleep(0.5)
+        return mcp.tortoise_create_point(**args)
+
+    try:
+        r1 = asyncio.run(_run())
+        r2 = mcp.tortoise_create_point(**args)
+        assert "error" not in r1, r1
+        assert "error" not in r2, r2
+        assert r1["id"] == r2["id"]
+        assert _point_count(sdk) == 1, "MCP 504 replay minted a duplicate Point"
+    finally:
+        mcp._pending_mcp_wait_bound.clear()
 
 
 # ── (f) wait-bound retry safety for keyed writes ─────────────────────────

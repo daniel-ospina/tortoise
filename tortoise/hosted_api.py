@@ -18551,10 +18551,70 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             ) from None
         if _replayed:
             return _point_response_payload(_stored)
+    _idem_pending = None
+    _idem_owner = ""
+    if _idem_key:
+        # Acquire the claim BEFORE the quota gate so a resolved/pending key is
+        # never refused by a full org, and a fresh write holds its claim across
+        # the gate. Shield the offloaded acquire so a cancelled request releases
+        # a claim that lands after cancellation instead of stranding it.
+        _acquire_task = asyncio.ensure_future(
+            asyncio.to_thread(_idem_store.acquire, _idem_fp))
+        try:
+            _idem_state, _idem_payload = await asyncio.shield(_acquire_task)
+        except asyncio.CancelledError:
+            def _release_late(t):
+                if t.cancelled():
+                    return
+                try:
+                    state, payload = t.result()
+                except Exception:
+                    return
+                if state == "acquired":
+                    _idem_store.release(_idem_fp, str(payload))
+                elif state == "acquired_pending":
+                    own, _res, _pend = payload
+                    _idem_store.release(_idem_fp, str(own))
+            _acquire_task.add_done_callback(_release_late)
+            raise
+        except IdempotencyInFlight:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "idempotency_key_in_flight",
+                        "message": ("another request with this idempotency_key "
+                                    "is still in flight — retry shortly")},
+            ) from None
+        except IdempotencyStoreUnavailable:
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "idempotency_store_unavailable",
+                        "message": "idempotency ledger unavailable — retry shortly"},
+            ) from None
+        if _idem_state == "resolved":
+            return _point_response_payload(_idem_payload)
+        if _idem_state == "acquired_pending":
+            _idem_pending = _idem_payload
+        else:
+            _idem_owner = str(_idem_payload)
     # #16385: plain POST /v1/points is record-first (`PointAdded`); when
     # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
     # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
     _point_truth_carried = not bool(body.about_object)
+
+    # #3773/#9567: the quota gate stays on its substrate-pool off-loop twin at
+    # the door's own scope for the unkeyed path (byte-identical pre-existing
+    # behaviour) and for a fresh keyed write; a pending-completion replay
+    # bypasses the gate. A refusal releases the fresh claim.
+    try:
+        if not _idem_key or _idem_owner:
+            cache_fold = await _check_org_limit_off_loop(
+                org, "points", sdk=sdk, truth_carried=_point_truth_carried)
+        else:
+            cache_fold = None
+    except BaseException:
+        if _idem_owner:
+            _idem_store.release(_idem_fp, _idem_owner)
+        raise
 
     try:
         # #3718: sdk.create_point + the about edge are SYNC FalkorDB socket
@@ -18616,23 +18676,17 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                 target_label="Object")
             return out
 
-        def _write_with_idem() -> tuple[dict, bool, object, list]:
-            # The whole acquire -> quota -> write -> confirm/release sequence
-            # runs in ONE worker thread, so cancelling the HTTP coroutine cannot
-            # strand a claim while the thread may still commit the write, and a
-            # replay/pending completion never runs the quota gate.
+        def _write_with_idem() -> tuple[dict, object, list]:
+            # The write + confirm/release sequence runs in ONE worker thread,
+            # so cancelling the HTTP coroutine cannot strand the claim while
+            # the thread may still commit the write. Ownership of any claim was
+            # transferred to this worker before the await.
             if not _idem_key:
-                cache_fold = _check_org_limit(
-                    org, "points", sdk=sdk,
-                    truth_carried=_point_truth_carried)
                 out = _create_point_only(cache_fold)
                 _create_about_edge(out)
-                return out, False, cache_fold, list(sdk._dirty_roots)
-            state, payload = _idem_store.acquire(_idem_fp)
-            if state == "resolved":
-                return payload, True, None, []
-            if state == "acquired_pending":
-                owner, partial_result, pending = payload
+                return out, cache_fold, list(sdk._dirty_roots)
+            if _idem_pending is not None:
+                owner, partial_result, pending = _idem_pending
                 owner = str(owner)
                 try:
                     out = _finish_pending_edge(partial_result, pending)
@@ -18640,15 +18694,11 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                     _idem_store.release(_idem_fp, owner)
                     raise
                 _idem_store.confirm(_idem_fp, out, owner=owner)
-                # The completing retry returns replayed=False so the once-only
-                # post-write bookkeeping (dream/audit/metering/onboarding) runs;
+                # The completing retry runs the once-only post-write bookkeeping;
                 # the point id is the dirty root for the dream enqueue.
-                return out, False, None, [out["id"]]
-            owner = str(payload)
+                return out, None, [out["id"]]
+            owner = _idem_owner
             try:
-                cache_fold = _check_org_limit(
-                    org, "points", sdk=sdk,
-                    truth_carried=_point_truth_carried)
                 out = _create_point_only(cache_fold)
             except BaseException:
                 _idem_store.release(_idem_fp, owner)
@@ -18667,9 +18717,9 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                             owner=owner)
                     raise
             _idem_store.confirm(_idem_fp, out, owner=owner)
-            return out, False, cache_fold, list(sdk._dirty_roots)
+            return out, cache_fold, list(sdk._dirty_roots)
 
-        result, _idem_replayed, _cache_fold, _dream_roots = await asyncio.to_thread(
+        result, _cache_fold, _dream_roots = await asyncio.to_thread(
             _write_with_idem)
     except IdempotencyInFlight:
         raise HTTPException(
@@ -18695,8 +18745,6 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         import logging
         logging.getLogger("tortoise.api").exception("create_point failed")
         raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
-    if _idem_replayed:
-        return _point_response_payload(result)
     # Dreaming (#85): enqueue the new point's dirty roots for background EP
     # stabilization (non-blocking — fast path is never gated on the dream).
     # C5 (#2114, sweep parity): the enqueue rides the WRITTEN graph — a
