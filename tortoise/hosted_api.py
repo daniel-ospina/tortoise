@@ -18495,6 +18495,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     from tortoise.write_idempotency import (
         IdempotencyInFlight,
         fingerprint_for_write,
+        graph_identity_for_sdk,
         normalize_idempotency_key,
     )
     from tortoise.write_idempotency import (
@@ -18511,17 +18512,24 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         raise HTTPException(status_code=422, detail=str(exc)) from None
     _idem_fp = ""
     _idem_store = None
+    _pending_about_key = "__pending_about_object__"
     if _idem_key:
         _idem_fp = fingerprint_for_write(
             org_id=org["org_id"],
-            graph_id=str(org.get("graph_id") or _data_graph_name(org) or "default"),
+            graph_id=graph_identity_for_sdk(
+                None,
+                graph_ref=str(org.get("graph_id")
+                              or _data_graph_name(org) or "default")),
             operation="rest.create_point",
             idempotency_key=_idem_key)
-        _idem_store = _open_write_idem_store()
-        # Fast replay path: an already-resolved key returns the original
-        # response before sdk-open / quota / metering / audit side effects.
-        _replayed, _stored = _idem_store.lookup_resolved(_idem_fp)
-        if _replayed:
+        _idem_store = await asyncio.to_thread(_open_write_idem_store)
+        # Fast replay path: an already-resolved key with NO pending edge returns
+        # the original response before sdk-open / quota / metering / audit.
+        _replayed, _stored = await asyncio.to_thread(
+            _idem_store.lookup_resolved, _idem_fp)
+        if _replayed and not (
+                isinstance(_stored, dict)
+                and _stored.get(_pending_about_key)):
             return _point_response_payload(_stored)
 
     # #3773: the SDK open and the quota count are SYNC FalkorDB work too — they
@@ -18593,6 +18601,16 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                 out["id"], body.about_object, "aboutObject",
                 target_label="Object")
 
+        def _finish_pending_edge(stored: dict) -> dict:
+            pending_target = stored[_pending_about_key]
+            out = {k: v for k, v in stored.items()
+                   if k != _pending_about_key}
+            sdk._get_proj().create_about_edge(
+                out["id"], pending_target, "aboutObject",
+                target_label="Object")
+            _idem_store.update_resolved(_idem_fp, out)
+            return out
+
         def _write_with_idem() -> tuple[dict, bool]:
             # The whole acquire -> write -> confirm/release sequence runs in
             # ONE worker thread, so cancelling the HTTP coroutine cannot strand
@@ -18601,19 +18619,33 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                 out = _create_point_only()
                 _create_about_edge(out)
                 return out, False
-            state, stored = _idem_store.acquire(_idem_fp)
+            state, payload = _idem_store.acquire(_idem_fp)
             if state == "resolved":
+                stored = payload
+                if isinstance(stored, dict) and stored.get(_pending_about_key):
+                    return _finish_pending_edge(stored), True
                 return stored, True
+            owner = str(payload)
             try:
                 out = _create_point_only()
             except BaseException:
-                _idem_store.release(_idem_fp)
+                _idem_store.release(_idem_fp, owner)
                 raise
-            # Point is committed: confirm BEFORE the optional about edge so an
-            # edge failure cannot release the claim and let a retry mint a
-            # duplicate Point under the same key.
-            _idem_store.confirm(_idem_fp, out)
-            _create_about_edge(out)
+            if body.about_object:
+                try:
+                    _create_about_edge(out)
+                except BaseException:
+                    # Point is committed; keep the key bound to it with a
+                    # PENDING EDGE marker so a retry finishes the edge rather
+                    # than minting a duplicate Point OR returning false success
+                    # with the edge silently dropped.
+                    with contextlib.suppress(ValueError, KeyError):
+                        _idem_store.confirm(
+                            _idem_fp,
+                            {**out, _pending_about_key: body.about_object},
+                            owner=owner)
+                    raise
+            _idem_store.confirm(_idem_fp, out, owner=owner)
             return out, False
 
         result, _idem_replayed = await asyncio.to_thread(_write_with_idem)

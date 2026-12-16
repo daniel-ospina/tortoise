@@ -28,22 +28,30 @@ Concurrency contract:
   second request raises :class:`IdempotencyInFlight` (refused safely — nothing
   is minted);
 * a claim left by a dead process is reclaimed when older than
-  :data:`WRITE_IDEMPOTENCY_STALE_CLAIM_S`.
+  :data:`WRITE_IDEMPOTENCY_STALE_CLAIM_S`, and a stale claimant's late
+  confirm/release is refused by its per-claim ownership token (it can never
+  erase or overwrite the reclaiming holder's result).
 
-The durable store is process-local (one instance per resolved path, like
-``identity_hold.HoldStore``); cross-process exclusion is not claimed. The file
-is an append-only JSONL log whose records carry only the fingerprint, state and
-result — never the raw key.
+The durable store is an append-only JSONL log with a companion ``flock`` lock
+file: same-process callers share one instance/lock, and cross-process callers
+serialize claim/confirm/release through the file lock and re-read the log
+before deciding. Records carry only the fingerprint, state, owner token and
+result — never the raw key. Resolved records expire after
+:data:`WRITE_IDEMPOTENCY_TTL_S` and the log is compacted on load when stale
+lines are dropped.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
+import hashlib
 import json
 import logging
 import os
+import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +67,7 @@ __all__ = [
     "WriteIdempotencyStore",
     "execute_idempotent",
     "fingerprint_for_write",
+    "graph_identity_for_sdk",
     "normalize_idempotency_key",
     "open_store",
 ]
@@ -95,9 +104,9 @@ class IdempotencyInFlight(RuntimeError):
 def normalize_idempotency_key(value: Any) -> str:
     """Return the trimmed key, or ``""`` for an unkeyed call.
 
-    Raises ``TypeError`` for a non-string and ``ValueError`` for an empty-after-
-    strip key that is not ``None`` or over the length ceiling. ``None`` and a
-    blank string are the unkeyed arm and keep all existing behaviour.
+    Raises ``TypeError`` for a non-string and ``ValueError`` for a non-blank
+    key over the length ceiling. ``None`` and a blank string are the unkeyed
+    arm and keep all existing behaviour.
     """
     if value is None:
         return ""
@@ -133,6 +142,36 @@ def fingerprint_for_write(*, org_id: str, graph_id: str, operation: str,
     return _demand_fingerprint(raw)
 
 
+def graph_identity_for_sdk(sdk: Any = None, *, graph_ref: str | None = None) -> str:
+    """A stable graph-instance identity for scope isolation.
+
+    Includes the target graph name/namespace AND the backend target (resolved
+    DB path for embedded, hashed URI for remote) so the same key on two
+    different local DB files or a changed DB target cannot replay across
+    graphs. The URI is hashed, never stored raw.
+    """
+    graph = graph_ref
+    db_uri = None
+    db_path = None
+    if sdk is not None:
+        db_uri = getattr(sdk, "_db_uri", None)
+        db_path = getattr(sdk, "_db_path", None)
+        if not graph:
+            graph = (getattr(sdk, "_graph_name", None)
+                     or getattr(sdk, "_namespace", None)
+                     or "default")
+    else:
+        db_uri = os.environ.get("TORTOISE_DB_URI") or None
+        db_path = os.environ.get("TORTOISE_DB_PATH") or None
+        graph = graph or "default"
+    target = ""
+    if db_uri:
+        target = "uri:" + hashlib.sha256(str(db_uri).encode("utf-8")).hexdigest()[:16]
+    elif db_path:
+        target = "path:" + str(Path(str(db_path)).expanduser().resolve())
+    return f"{graph}|{target}" if target else str(graph)
+
+
 #: One instance per resolved path (like identity_hold.open_store), so two
 #: callers cannot accidentally hold competing in-memory views of one log.
 _STORES: dict[str, WriteIdempotencyStore] = {}
@@ -140,7 +179,7 @@ _STORES_LOCK = threading.RLock()
 
 
 class WriteIdempotencyStore:
-    """Thread-safe, append-only claim/confirm ledger for keyed writes."""
+    """Thread-safe and flock-serialized claim/confirm ledger for keyed writes."""
 
     def __new__(cls, path: str | Path) -> WriteIdempotencyStore:
         resolved = str(Path(path).expanduser().resolve())
@@ -163,18 +202,67 @@ class WriteIdempotencyStore:
 
     def _setup(self, path: Path) -> None:
         self.path = path
+        self._lock_path = path.with_name(path.name + ".lock")
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._records: dict[str, dict[str, Any]] = {}
-        self._load()
+        self._disk_sig: tuple[int, int] | None = None
+        with self._process_lock():
+            self._disk_sig = self._stat_sig()
+            dropped = self._load_records_locked()
+            if self._prune_locked(time.time()):
+                dropped = True
+            if dropped:
+                self._rewrite_locked()
 
     # ── persistence ────────────────────────────────────────────────────────
-    def _load(self) -> None:
+    def _stat_sig(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    @contextlib.contextmanager
+    def _process_lock(self) -> Iterator[None]:
+        """Cross-process exclusion around log reads/mutations (POSIX flock)."""
+        try:
+            import fcntl
+        except ImportError:  # pragma: no cover - non-POSIX fallback
+            yield
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(str(self._lock_path),
+                         os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError:
+            yield
+            return
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    def _sync_from_disk_locked(self) -> None:
+        current = self._stat_sig()
+        if current == self._disk_sig:
+            return
+        self._disk_sig = current
+        self._load_records_locked()
+
+    def _load_records_locked(self) -> bool:
+        """Read the log into memory; returns True if non-current lines existed."""
+        dropped = False
+        records: dict[str, dict[str, Any]] = {}
         try:
             raw = self.path.read_text(encoding="utf-8")
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
-            return
-        dropped = False
+            self._records = records
+            return False
         for line in raw.splitlines():
             line = line.strip()
             if not line:
@@ -192,14 +280,12 @@ class WriteIdempotencyStore:
                 dropped = True
                 continue
             if rec.get("state") == _STATE_RELEASED:
-                self._records.pop(fp, None)
+                records.pop(fp, None)
                 dropped = True
             else:
-                self._records[fp] = rec
-        if self._prune_locked(time.time()):
-            dropped = True
-        if dropped:
-            self._rewrite_locked()
+                records[fp] = rec
+        self._records = records
+        return dropped
 
     def _rewrite_locked(self) -> None:
         """Compact the append-only file to the live record set (best effort)."""
@@ -213,10 +299,11 @@ class WriteIdempotencyStore:
                     fh.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
                 fh.flush()
             os.replace(tmp, self.path)
+            self._disk_sig = self._stat_sig()
         except OSError as exc:
             _logger.warning("write-idempotency ledger compaction failed: %s", exc)
 
-    def _append(self, rec: dict[str, Any]) -> None:
+    def _append_locked(self, rec: dict[str, Any]) -> None:
         # Persistence is best-effort after the durable graph write has already
         # committed: an unwritable state dir must not turn a successful write
         # into a 500. The in-memory record still serves same-process replay.
@@ -227,6 +314,7 @@ class WriteIdempotencyStore:
             with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
                 fh.flush()
+            self._disk_sig = self._stat_sig()
         except OSError as exc:
             _logger.warning(
                 "write-idempotency ledger append failed (in-memory replay still works): %s",
@@ -260,9 +348,9 @@ class WriteIdempotencyStore:
                 changed = True
         return changed
 
-    def _set(self, fp: str, rec: dict[str, Any]) -> None:
+    def _set_locked(self, fp: str, rec: dict[str, Any]) -> None:
         self._records[fp] = rec
-        self._append(rec)
+        self._append_locked(rec)
         self._condition.notify_all()
 
     # ── claim / confirm / release ──────────────────────────────────────────
@@ -271,86 +359,149 @@ class WriteIdempotencyStore:
         """Claim ``fingerprint`` or replay its result.
 
         Returns ``("resolved", result)`` for a completed write, or
-        ``("acquired", None)`` when this caller now owns the claim. Raises
-        :class:`IdempotencyInFlight` if a live peer holds the claim for longer
-        than the wait bound.
+        ``("acquired", owner_token)`` when this caller now owns the claim.
+        Raises :class:`IdempotencyInFlight` if a live peer holds the claim for
+        longer than the wait bound. The returned token must be passed to
+        :meth:`confirm` / :meth:`release`; a stale claimant whose claim was
+        reclaimed has its token rejected.
         """
         wait = (WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S
                 if wait_s is None else float(wait_s))
         deadline = time.monotonic() + max(0.0, wait)
         with self._condition:
-            self._prune_locked(time.time())
             while True:
-                rec = self._records.get(fingerprint)
-                if rec is None or rec.get("state") == _STATE_RELEASED:
-                    self._set(fingerprint, {
-                        "fingerprint": fingerprint,
-                        "state": _STATE_CLAIMED,
-                        "claimed_at": time.time(),
-                    })
-                    return ("acquired", None)
-                if rec.get("state") == _STATE_RESOLVED:
-                    return ("resolved", copy.deepcopy(rec.get("result")))
-                if rec.get("state") == _STATE_CLAIMED:
-                    claimed_at = rec.get("claimed_at")
-                    try:
-                        age = time.time() - float(claimed_at)
-                    except (TypeError, ValueError):
-                        age = WRITE_IDEMPOTENCY_STALE_CLAIM_S
-                    if age >= WRITE_IDEMPOTENCY_STALE_CLAIM_S:
-                        # The holder is gone (or the claim predates timestamps):
-                        # reclaim rather than leave the key wedged forever.
-                        self._set(fingerprint, {
+                with self._process_lock():
+                    self._sync_from_disk_locked()
+                    self._prune_locked(time.time())
+                    rec = self._records.get(fingerprint)
+                    if rec is None or rec.get("state") == _STATE_RELEASED:
+                        token = secrets.token_hex(12)
+                        self._set_locked(fingerprint, {
                             "fingerprint": fingerprint,
                             "state": _STATE_CLAIMED,
+                            "owner": token,
                             "claimed_at": time.time(),
                         })
-                        return ("acquired", None)
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise IdempotencyInFlight(
-                            "another request with this idempotency_key is still in flight")
-                    self._condition.wait(timeout=remaining)
-                    continue
-                # Unknown state: treat as a fresh, claimable record.
-                self._set(fingerprint, {
-                    "fingerprint": fingerprint,
-                    "state": _STATE_CLAIMED,
-                    "claimed_at": time.time(),
-                })
-                return ("acquired", None)
+                        return ("acquired", token)
+                    if rec.get("state") == _STATE_RESOLVED:
+                        return ("resolved", copy.deepcopy(rec.get("result")))
+                    if rec.get("state") == _STATE_CLAIMED:
+                        claimed_at = rec.get("claimed_at")
+                        try:
+                            age = time.time() - float(claimed_at)
+                        except (TypeError, ValueError):
+                            age = WRITE_IDEMPOTENCY_STALE_CLAIM_S
+                        if age >= WRITE_IDEMPOTENCY_STALE_CLAIM_S:
+                            # The holder is gone (or the claim predates timestamps):
+                            # reclaim rather than leave the key wedged forever. The
+                            # owner token makes the stale holder's late settlement a
+                            # no-op (see confirm/release).
+                            token = secrets.token_hex(12)
+                            self._set_locked(fingerprint, {
+                                "fingerprint": fingerprint,
+                                "state": _STATE_CLAIMED,
+                                "owner": token,
+                                "claimed_at": time.time(),
+                            })
+                            return ("acquired", token)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise IdempotencyInFlight(
+                        "another request with this idempotency_key is still in flight")
+                # Poll briefly so a holder in ANOTHER process (which cannot
+                # notify this Condition) is still observed as resolved.
+                self._condition.wait(timeout=min(remaining, 0.1))
 
-    def confirm(self, fingerprint: str, result: Any) -> None:
-        """Bind a claimed key to the result it created."""
-        with self._condition:
-            self._set(fingerprint, {
+    def confirm(self, fingerprint: str, result: Any, *,
+                owner: str | None = None) -> None:
+        """Bind a claimed key to the result it created.
+
+        Refuses to overwrite a RESOLVED record with a different result/id
+        (mirroring ``identity_hold.HoldStore.confirm``) and refuses a stale
+        claimant whose ownership token no longer matches the live claim.
+        """
+        with self._condition, self._process_lock():
+            self._sync_from_disk_locked()
+            rec = self._records.get(fingerprint)
+            if rec is not None and rec.get("state") == _STATE_RESOLVED:
+                old = rec.get("result")
+                if old == result or (
+                        isinstance(old, dict) and isinstance(result, dict)
+                        and old.get("id") == result.get("id")):
+                    self._condition.notify_all()
+                    return
+                raise ValueError(
+                    f"idempotency key {fingerprint[:12]!r} is already resolved "
+                    "to a different result; refusing to fork")
+            if rec is None or rec.get("state") != _STATE_CLAIMED:
+                raise ValueError(
+                    f"idempotency key {fingerprint[:12]!r} is not claimed")
+            if owner is None or rec.get("owner") != owner:
+                raise ValueError(
+                    f"idempotency claim for {fingerprint[:12]!r} is no longer owned "
+                    "by this caller")
+            self._set_locked(fingerprint, {
                 "fingerprint": fingerprint,
                 "state": _STATE_RESOLVED,
                 "result": result,
                 "resolved_at": time.time(),
             })
 
-    def release(self, fingerprint: str) -> bool:
-        """Return a CLAIMED key after a write that produced nothing."""
-        with self._condition:
+    def update_resolved(self, fingerprint: str, result: Any) -> bool:
+        """Update a RESOLVED record only to the same-id final result.
+
+        Used to finish a partial write (e.g. a pending about-edge) without
+        forking the bound id.
+        """
+        with self._condition, self._process_lock():
+            self._sync_from_disk_locked()
             rec = self._records.get(fingerprint)
-            if rec is None:
+            if rec is None or rec.get("state") != _STATE_RESOLVED:
+                return False
+            old = rec.get("result")
+            if (isinstance(old, dict) and isinstance(result, dict)
+                    and old.get("id") != result.get("id")):
+                raise ValueError(
+                    "update_resolved cannot change the bound id")
+            self._set_locked(fingerprint, {
+                **rec,
+                "state": _STATE_RESOLVED,
+                "result": result,
+                "resolved_at": time.time(),
+            })
+            return True
+
+    def release(self, fingerprint: str, owner: str | None = None) -> bool:
+        """Return a CLAIMED key after a write that produced nothing.
+
+        Only a CLAIMED record owned by ``owner`` may be released; a RESOLVED
+        record is terminal and a stale claimant cannot delete someone else's
+        result.
+        """
+        with self._condition, self._process_lock():
+            self._sync_from_disk_locked()
+            rec = self._records.get(fingerprint)
+            if rec is None or rec.get("state") != _STATE_CLAIMED:
+                return False
+            if owner is None or rec.get("owner") != owner:
                 return False
             self._records.pop(fingerprint, None)
-            self._append({"fingerprint": fingerprint,
-                          "state": _STATE_RELEASED})
+            self._append_locked({"fingerprint": fingerprint,
+                                 "state": _STATE_RELEASED})
             self._condition.notify_all()
             return True
 
     def get(self, fingerprint: str) -> dict[str, Any] | None:
-        with self._condition:
+        with self._condition, self._process_lock():
+            self._sync_from_disk_locked()
             self._prune_locked(time.time())
             rec = self._records.get(fingerprint)
             return dict(rec) if rec else None
 
     def lookup_resolved(self, fingerprint: str) -> tuple[bool, Any]:
         """Fast non-blocking replay lookup: ``(True, result)`` when resolved."""
-        with self._condition:
+        with self._condition, self._process_lock():
+            self._sync_from_disk_locked()
             self._prune_locked(time.time())
             rec = self._records.get(fingerprint)
             if rec is not None and rec.get("state") == _STATE_RESOLVED:
@@ -386,16 +537,17 @@ def execute_idempotent(
         org_id=org_id, graph_id=graph_id, operation=operation,
         idempotency_key=key)
     ledger = store or open_store()
-    state, stored = ledger.acquire(fp)
+    state, payload = ledger.acquire(fp)
     if state == _STATE_RESOLVED:
-        return stored
+        return payload
+    owner = str(payload)
     try:
         result = write_fn()
     except BaseException:
-        ledger.release(fp)
+        ledger.release(fp, owner)
         raise
     if should_cache is not None and not should_cache(result):
-        ledger.release(fp)
+        ledger.release(fp, owner)
         return result
-    ledger.confirm(fp, result)
+    ledger.confirm(fp, result, owner=owner)
     return result

@@ -287,6 +287,9 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "predicate. The idempotency hint below is per OPERATION; whether a "
                     "given call converges depends on its arguments, and a refused call "
                     "reports the per-call verdict on its own error payload. "
+                    "Optional idempotency_key (#13173): a replay with the same key "
+                    "returns the original result without minting a duplicate; omitted "
+                    "keeps existing behavior. "
                     "Declaring extractedFrom materializes that :Source and links it (#8171); "
                     "a fresh write with no source and no provenance is advised (advisories: "
                     "[{code: no_source, node_id, message}] — advisory only, never a block). "
@@ -1606,7 +1609,10 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "A LIST of targets is the part/whole fan-out — ONE operator "
                     "over N targets — where `semantics` (the Layer-2 meaning that "
                     "resolves direction) applies. A keyword the chosen arm cannot "
-                    "record is refused, never dropped.",
+                    "record is refused, never dropped. Optional idempotency_key "
+                    "(#13173): a replay with the same key returns the original result "
+                    "without minting a duplicate operator/edge; omitted keeps existing "
+                    "behavior (distinct unkeyed operators are never folded).",
         risk="write",
         http_policy=True,
         sdk_method="link_entities",

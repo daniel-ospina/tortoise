@@ -91,6 +91,7 @@ from tortoise.live import is_terminal_status as _is_terminal_status  # noqa: F40
 from tortoise.write_idempotency import (
     IdempotencyInFlight as _IdempotencyInFlight,
     execute_idempotent as _execute_idempotent,
+    graph_identity_for_sdk as _graph_identity_for_sdk,
     normalize_idempotency_key as _normalize_idempotency_key,
 )
 from tortoise.mcp_auth import (_current_org_id, _current_org_limits,
@@ -5118,13 +5119,9 @@ def _idempotency_scope(sdk) -> tuple[str, str]:
     resolver), falling back to the SDK's own graph identity. Never client input.
     """
     org_id = _current_org_id.get() or "base"
-    graph_id = (
-        _mcp_auth._current_graph_namespace.get()
-        or getattr(sdk, "_graph_name", None)
-        or getattr(sdk, "_namespace", None)
-        or "default"
-    )
-    return str(org_id), str(graph_id)
+    graph_ref = _mcp_auth._current_graph_namespace.get() or None
+    graph_id = _graph_identity_for_sdk(sdk, graph_ref=graph_ref)
+    return str(org_id), graph_id
 
 
 def _run_idempotent_write(operation: str, idempotency_key: str, sdk,

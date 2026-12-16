@@ -353,10 +353,15 @@ def test_hosted_rest_about_edge_failure_keeps_key_bound_to_point(
 
     client, _db_path = hosted_client
 
-    def _boom(*args, **kwargs):
-        raise RuntimeError("synthetic about-edge failure")
+    calls: list[int] = []
 
-    monkeypatch.setattr(FalkorProjection, "create_about_edge", _boom)
+    def _flaky(self, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("synthetic about-edge failure")
+        return True
+
+    monkeypatch.setattr(FalkorProjection, "create_about_edge", _flaky)
     r1 = client.post("/v1/points", json={
         "content": "edge failure point", "dedup": False,
         "about_object": "obj-missing", "idempotency_key": "edge-key"})
@@ -370,6 +375,8 @@ def test_hosted_rest_about_edge_failure_keeps_key_bound_to_point(
         "about_object": "obj-missing", "idempotency_key": "edge-key"})
     assert r3.status_code == 200, r3.text
     assert r2.json()["id"] == r3.json()["id"]
+    assert len(calls) == 2, (
+        "the retry must finish the pending edge once, then replay without re-writing")
 
     import tortoise.hosted_api as ha
     sdk = ha._make_sdk(namespace="team-001")
@@ -462,14 +469,63 @@ def test_inflight_wait_bound_refuses_without_minting(tmp_path):
     fp = fingerprint_for_write(
         org_id="org-1", graph_id="graph-1", operation="op",
         idempotency_key="in-flight-key")
-    state, _ = ledger.acquire(fp)
+    state, owner = ledger.acquire(fp)
     assert state == "acquired"
     with pytest.raises(IdempotencyInFlight):
         ledger.acquire(fp, wait_s=0.05)
-    assert ledger.release(fp) is True
-    state, _ = ledger.acquire(fp, wait_s=0.05)
+    assert ledger.release(fp, owner) is True
+    state, owner = ledger.acquire(fp, wait_s=0.05)
     assert state == "acquired"
-    ledger.release(fp)
+    ledger.release(fp, owner)
+
+
+def test_stale_claim_owner_cannot_confirm_or_release_new_holder(tmp_path,
+                                                             monkeypatch):
+    from tortoise import write_idempotency as wi
+
+    ledger = open_store(tmp_path / "idem")
+    fp = fingerprint_for_write(
+        org_id="org-1", graph_id="graph-1", operation="op",
+        idempotency_key="stale-key")
+    state, old_owner = ledger.acquire(fp)
+    assert state == "acquired"
+    # Simulate the claim ageing past the stale window, then a second holder
+    # reclaiming it and resolving.
+    rec = ledger.get(fp)
+    rec["claimed_at"] = time.time() - wi.WRITE_IDEMPOTENCY_STALE_CLAIM_S - 1
+    ledger._records[fp] = rec
+    state, new_owner = ledger.acquire(fp)
+    assert state == "acquired"
+    ledger.confirm(fp, {"id": "new-id"}, owner=new_owner)
+    # The stale holder's late release/confirm must be refused and must not
+    # erase or overwrite the live result.
+    assert ledger.release(fp, old_owner) is False
+    with pytest.raises(ValueError):
+        ledger.confirm(fp, {"id": "old-id"}, owner=old_owner)
+    ok, stored = ledger.lookup_resolved(fp)
+    assert ok is True and stored == {"id": "new-id"}
+
+
+def test_two_local_sdks_with_different_dbs_do_not_share_a_key(mcp_sdk,
+                                                             tmp_path,
+                                                             monkeypatch):
+    sdk_a = mcp_sdk
+    with mock.patch(_EMBED_PATCH, _embed):
+        sdk_b = TortoiseSDK(str(tmp_path / "other.db"))
+    try:
+        monkeypatch.setattr(mcp, "_get_org_sdk", lambda: sdk_a)
+        r_a = mcp.tortoise_create_point(
+            "statement", "same key different db", dedup=False,
+            idempotency_key="shared-key")
+        monkeypatch.setattr(mcp, "_get_org_sdk", lambda: sdk_b)
+        r_b = mcp.tortoise_create_point(
+            "statement", "same key different db", dedup=False,
+            idempotency_key="shared-key")
+        assert "error" not in r_a and "error" not in r_b, (r_a, r_b)
+        assert _point_count(sdk_a) == 1
+        assert _point_count(sdk_b) == 1
+    finally:
+        sdk_b.close()
 
 
 # ── (f) wait-bound retry safety for keyed writes ─────────────────────────
