@@ -32,7 +32,6 @@ from fastmcp.exceptions import ToolError
 
 from tortoise import mcp_auth, mcp_server, monitoring
 
-
 ORG_A = "org_a"
 OWN_ROWS = [
     {
@@ -324,8 +323,15 @@ def test_shared_projection_opens_do_not_grow_atexit_callbacks(monkeypatch):
             monkeypatch.setattr(
                 proj_mod, "_SHARED_SERVER_CLIENTS_CAP", orig_cap)
 
+        before_first = atexit._ncallbacks()
+        hook_was_registered = proj_mod._EXIT_HOOK_REGISTERED
         first = _open(0)
         assert first._db_shared is True
+        assert proj_mod._EXIT_HOOK_REGISTERED is True, (
+            "the shared pool's one process-exit hook was never registered")
+        expected_first = before_first if hook_was_registered else before_first + 1
+        assert atexit._ncallbacks() == expected_first, (
+            "the first shared open registered the wrong number of exit hooks")
         baseline = atexit._ncallbacks()
 
         opened = []
@@ -535,17 +541,28 @@ def test_retire_invalidates_rows_on_drop_and_unreadable_catalogue_fails_closed(
     # engine.
     blind = _IntegrationGraph(unreadable=True)
     proj.g = blind
+    before_unreadable = len([
+        q for q in blind.queries if q == "CALL db.indexes()"])
+    assert proj._schema_is_current(catalogue_rows=None) is False
+    assert proj._index_catalogue_rows is None
+    after_unreadable = len([
+        q for q in blind.queries if q == "CALL db.indexes()"])
+    assert after_unreadable == before_unreadable, (
+        "_schema_is_current(None) issued a doomed catalogue read")
+
+    real_schema_is_current = proj._schema_is_current
     seen_catalogue_args = []
 
     def _schema_spy(catalogue_rows=proj_mod._UNSET_CATALOGUE_ROWS):
         seen_catalogue_args.append(catalogue_rows)
-        return False
+        return real_schema_is_current(catalogue_rows=catalogue_rows)
 
     proj._schema_is_current = _schema_spy
     proj._ensure_indexes_declared()
     assert seen_catalogue_args == [None], (
         "an unreadable catalogue must be forwarded as None to the schema "
         f"probe, got {seen_catalogue_args}")
+    assert proj._index_catalogue_rows is None
 
 
 def test_telemetry_flush_spans_event_loops_and_backlog_refusal_is_swallowed(
