@@ -800,3 +800,35 @@ def test_custom_manifest_link_to_another_installed_tenant_pack_lands(
         assert rows == [[sibling_id]]
     finally:
         sdk.close()
+
+
+def test_rebuild_all_reseeds_uploaded_tenant_pack_skos(tmp_path) -> None:
+    """A journal rebuild restores :PackManifest but replays no custom concepts;
+    without a re-seed hook the uploaded vocabulary and its HAS_KIND edges vanish."""
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    sdk = TortoiseSDK(
+        str(tmp_path / "graph.db"),
+        event_log_path=str(events_dir / "events.jsonl"),
+    )
+    try:
+        upsert_tenant_manifest(sdk, MANIFEST)
+        contract_id = deterministic_concept_id(
+            "core:objectTypes", "tenant-ops:contract")
+        created = sdk.create_entity(
+            "object", "Custom Contract", objectKind="tenant-ops:contract")
+        entity_id = created["node"]["id"]
+        sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
+        proj = sdk._get_proj()
+        concept = proj.g.query(
+            "MATCH (c:Concept {id: $id}) RETURN c.slug",
+            params={"id": contract_id},
+        ).result_set
+        assert concept == [["tenant-ops:contract"]]
+        edge = proj.g.query(
+            "MATCH (n:Object {id: $id})-[:HAS_KIND]->(c:Concept) RETURN c.id",
+            params={"id": entity_id},
+        ).result_set
+        assert edge == [[contract_id]]
+    finally:
+        sdk.close()

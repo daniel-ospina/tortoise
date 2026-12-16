@@ -15486,6 +15486,7 @@ class FalkorProjection(
         from tortoise.skos_type_seeder import (
             ensure_graph_type_schemes_seeded,
             journal_needs_shipped_type_schemes,
+            seed_tenant_manifest_type_schemes,
         )
 
         _needs_shipped = journal_needs_shipped_type_schemes(events)
@@ -15784,6 +15785,10 @@ class FalkorProjection(
                             "durably (#9752)")
         if _needs_shipped:
             ensure_graph_type_schemes_seeded(self, only_if_entities=True)
+        # #16537: re-seed uploaded tenant-pack SKOS (not journaled) before
+        # materialising HAS_KIND edges, so custom vocabulary survives rebuild.
+        seed_tenant_manifest_type_schemes(self)
+        if _needs_shipped:
             self._materialize_rebuild_kind_concept_edges()
 
     def _prewipe_point_rows(self) -> Iterator[tuple[dict, str | None]]:
@@ -17875,6 +17880,7 @@ class FalkorProjection(
         from tortoise.skos_type_seeder import (
             ensure_graph_type_schemes_seeded,
             journal_needs_shipped_type_schemes,
+            seed_tenant_manifest_type_schemes,
         )
 
         _needs_shipped = journal_needs_shipped_type_schemes(events)
@@ -20248,6 +20254,10 @@ class FalkorProjection(
         if _needs_shipped:
             with _replay_write_scope():
                 ensure_graph_type_schemes_seeded(self, only_if_entities=True)
+        # #16537: uploaded tenant-pack SKOS rides no journal record; re-seed it
+        # from the restored :PackManifest nodes before materialising HAS_KIND.
+        with _replay_write_scope():
+            seed_tenant_manifest_type_schemes(self)
         for _seq, _cev in concept_link_events:
             self._fold_concept_linked(_cev)
         if _needs_shipped:

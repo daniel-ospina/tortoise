@@ -198,6 +198,11 @@ _DOORS: dict[tuple[str, str], tuple[str, int]] = {
     # fold the projection and/or write the Postgres record (`record_conn`).
     ("tortoise/skos_type_seeder.py", "seed_custom_manifest_to_store"):
         ("exempt:replay", 1),
+    # #16537: rebuild-time re-seed of uploaded tenant-pack SKOS from the
+    # restored :PackManifest nodes; runs only inside the replay/rebuild lane,
+    # folding the same deterministic idempotent seed batch (no journal source).
+    ("tortoise/skos_type_seeder.py", "seed_tenant_manifest_type_schemes"):
+        ("exempt:replay", 1),
 
     # ── NOT A PROJECTION — an in-memory fold over a read stream ───────────
     # `usage_signal._consume` folds serve events out of the usage LEDGER (a

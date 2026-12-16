@@ -1152,7 +1152,11 @@ def build_custom_manifest_seed_events(
     concepts (e.g. ``broader: [dev:issue]`` or ``related: [product-strategy:customer]``)
     and to another installed tenant pack's concepts, then diffs against that
     base so ONLY the scheme/concept/link events the custom manifest introduces
-    or customizes are emitted (other packs' concepts are never re-emitted).
+    or customizes are emitted. Shipped-pack concepts are never re-emitted (the
+    core pass already seeds them); a concept from ANOTHER installed tenant pack
+    that this manifest links to IS emitted as its own target concept (with its
+    links) so the link cannot be dropped when that sibling pack has not been
+    seeded yet.
     The shipped-pack rulings are NOT applied to the custom manifest itself —
     tenant manifests are tenant-authored and must not inherit the shipped
     catalog's owner-approved overrides.
@@ -1740,6 +1744,62 @@ def ensure_graph_type_schemes_seeded(
     with contextlib.suppress(Exception):
         projection._type_schemes_seeded = True
     return int(summary.get("applied", 0))
+
+
+def seed_tenant_manifest_type_schemes(projection: Any) -> int:
+    """Re-seed uploaded tenant-pack SKOS into *projection* (#16537).
+
+    A journal rebuild wipes ``:Concept``/``:ConceptScheme`` and replays only
+    journal records, while ``:PackManifest`` nodes are restored from the
+    config snapshot. Tenant pack SKOS is not journaled, so without this hook a
+    rebuild silently drops uploaded vocabulary and skips ``HAS_KIND`` edges
+    whose ``kindConceptId`` is a custom concept. Idempotent; best-effort.
+    """
+    if projection is None:
+        return 0
+    try:
+        from tortoise.pack_manifest_store import _get_tenant_manifest_yamls
+
+        class _ProjectionView:
+            def _get_proj(self_inner):
+                return projection
+
+        manifests = _get_tenant_manifest_yamls(_ProjectionView())
+    except Exception as exc:  # noqa: BLE001, RUF100
+        log.warning(
+            "tenant-pack SKOS re-seed could not read :PackManifest nodes (%s: %s)",
+            type(exc).__name__, exc,
+        )
+        return 0
+    if not manifests:
+        return 0
+    import yaml
+
+    applied = 0
+    for _ns, yaml_text in sorted(manifests.items()):
+        try:
+            data = yaml.safe_load(yaml_text)
+        except Exception:  # noqa: BLE001, RUF100
+            continue
+        if not isinstance(data, Mapping):
+            continue
+        try:
+            events = build_custom_manifest_seed_events(
+                data, available_manifests=manifests,
+            )
+            for ev in events:
+                projection.apply(ev)
+                applied += 1
+        except Exception as exc:  # noqa: BLE001, RUF100
+            log.warning(
+                "tenant-pack SKOS re-seed skipped %s (%s: %s)",
+                _ns, type(exc).__name__, exc,
+            )
+    if applied:
+        invalidate = getattr(projection, "_invalidate_graph_concept_cache", None)
+        if callable(invalidate):
+            invalidate()
+    return applied
 
 
 def mark_record_type_schemes_seeded(
