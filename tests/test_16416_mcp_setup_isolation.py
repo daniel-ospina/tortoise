@@ -220,7 +220,9 @@ def test_volunteer_backlog_refusal_degrades_and_closes_sdk(monkeypatch):
 
 
 def test_graph_lookup_backlog_refusal_is_a_retryable_tool_error(monkeypatch):
-    """The auth pool refusing the lookup answers the wait-bound vocabulary."""
+    """The auth pool refusing the lookup stays a designed, retryable refusal."""
+    from tortoise import mcp_client
+
     monkeypatch.setattr(mcp_auth, "reachable_graph_rows", lambda org_id: OWN_ROWS)
 
     class _SaturatedWorker:
@@ -249,8 +251,13 @@ def test_graph_lookup_backlog_refusal_is_a_retryable_tool_error(monkeypatch):
         with pytest.raises(ToolError) as excinfo:
             asyncio.run(_run())
         message = str(excinfo.value)
+        assert message.startswith(
+            mcp_auth._REFUSAL_GRAPH_LOOKUP_MARGIN_MESSAGE), message
         assert "Retry after" in message and "not executed" in message, message
         assert "wait budget was exceeded" not in message, message
+        assert mcp_client.refusal_message(message) == message, (
+            "the backlog refusal must stay classified as a designed refusal, "
+            "not a server crash")
     finally:
         mcp_auth._current_org_id.reset(org_token)
 
@@ -381,9 +388,22 @@ def test_steady_state_setup_with_fts_retired_reads_catalogue_once(
                 f"setup {attempt + 2} read the catalogue {len(indexes_reads)} "
                 f"times: {indexes_reads}")
 
-        # A NEW open on the same unchanged graph must still read the catalogue
-        # (one read, not zero) — proving there is no process-wide schema cache
-        # (#4465). It also keeps the single-read fast path on the new handle.
+        # Drop a REQUIRED index on the same graph, wait for the async drop to
+        # be visible, then open a NEW projection: it must observe the changed
+        # catalogue and rebuild the index (proving no process-wide schema
+        # cache — #4465), not read "already current" from memory.
+        from tests._index_settle import (
+            index_kind_absent,
+            index_kind_present,
+            index_rows_after_settle,
+        )
+
+        proj.g.query("DROP INDEX ON :Point(lastDreamedAt)")
+        index_rows_after_settle(
+            proj,
+            until=lambda rows: index_kind_absent(
+                rows, "Point", "lastDreamedAt", "RANGE"),
+        )
         proj.close()
         calls.clear()
         reopened = proj_mod.FalkorProjection(
@@ -391,10 +411,15 @@ def test_steady_state_setup_with_fts_retired_reads_catalogue_once(
             graph_name="test_16416_catalogue_once",
             allow_nonstandard_path=True,
         )
-        opened_reads = [c for c in calls if c == "CALL db.indexes()"]
-        assert len(opened_reads) == 1, (
-            f"a fresh open read the catalogue {len(opened_reads)} times: "
-            f"{opened_reads}")
+        recreated = [c for c in calls if "lastDreamedAt" in c and
+                     "CREATE INDEX" in c]
+        assert recreated, (
+            "a fresh open reused a stale schema answer instead of observing "
+            f"the dropped index: {calls}")
+        rows_after = reopened.g.query("CALL db.indexes()").result_set
+        assert index_kind_present(
+            rows_after, "Point", "lastDreamedAt", "RANGE"), (
+            "the reopened setup did not restore :Point(lastDreamedAt)")
     finally:
         for p in (proj, reopened):
             if p is None:
@@ -404,17 +429,24 @@ def test_steady_state_setup_with_fts_retired_reads_catalogue_once(
             p.close()
 
 
-def test_retire_invalidates_rows_on_drop_and_unreadable_catalogue_fails_closed():
-    """A DROP invalidates the reused rows; an unreadable probe fails closed."""
-    from tortoise import graph_text_index as gti
+def test_retire_invalidates_rows_on_drop_and_unreadable_catalogue_fails_closed(
+        monkeypatch):
+    """A DROP makes setup re-read the catalogue; unreadable fails closed."""
+    from tortoise import graph_text_index
     from tortoise import projection as proj_mod
 
-    class _Graph:
+    monkeypatch.setattr(graph_text_index, "enabled", lambda: False)
+
+    class _Result:
+        def __init__(self, rows):
+            self.result_set = rows
+
+    class _IntegrationGraph:
         def __init__(self, *, unreadable: bool = False) -> None:
             self.unreadable = unreadable
-            self.carries = {"Point", "Event", "Subject", "Object", "Source"}
-            self.queries: list[str] = []
+            self.fts = {"Point", "Event", "Subject", "Object", "Source"}
             self.markers: dict[str, bool] = {}
+            self.queries: list[str] = []
 
         def query(self, cypher, params=None, timeout=None):
             self.queries.append(cypher)
@@ -424,8 +456,15 @@ def test_retire_invalidates_rows_on_drop_and_unreadable_catalogue_fails_closed()
             if "CALL db.indexes()" in cypher:
                 if self.unreadable:
                     raise RuntimeError("catalogue unavailable")
-                return _Result([[label, ["content"], {"content": ["FULLTEXT"]}]
-                                for label in sorted(self.carries)])
+                rows = [
+                    [label, [prop], {prop: [kind]}]
+                    for label, prop, kind in
+                    proj_mod.FalkorProjection._REQUIRED_RANGE_INDEXES
+                ]
+                rows.extend(
+                    [label, ["content"], {"content": ["FULLTEXT"]}]
+                    for label in sorted(self.fts))
+                return _Result(rows)
             if "MERGE (m:Meta" in cypher:
                 self.markers[(params or {}).get("k")] = True
                 return _Result([])
@@ -435,37 +474,40 @@ def test_retire_invalidates_rows_on_drop_and_unreadable_catalogue_fails_closed()
             if "fulltext.drop" in cypher:
                 if self.unreadable:
                     raise RuntimeError("Procedure not found")
-                if "Point" in cypher:
-                    self.carries.discard("Point")
-                    return _Result([])
+                for label in list(self.fts):
+                    if f"('{label}')" in cypher:
+                        self.fts.discard(label)
+                        return _Result([])
                 raise RuntimeError("ERR no such index")
             return _Result([])
 
         def ro_query(self, cypher, params=None, timeout=None):
             return self.query(cypher, params=params, timeout=timeout)
 
-    class _Result:
-        def __init__(self, rows):
-            self.result_set = rows
-
     proj = object.__new__(proj_mod.FalkorProjection)
-    graph = _Graph()
+    proj._falkordb_version = (4, 18, 3)
+    proj._is_embedded = True
+    proj._vector_index_api = None
+    proj._vector_indexed_labels = None
+    proj._vector_indexed_served_labels = None
+    graph = _IntegrationGraph()
     proj.g = graph
-    rows = proj._retire_fulltext_indexes()
-    assert rows is proj_mod._CATALOGUE_INVALIDATED, (
-        "a retirement DROP must invalidate the pre-drop rows")
+    proj._ensure_indexes_declared()
+    index_reads = [q for q in graph.queries if q == "CALL db.indexes()"]
+    assert len(index_reads) == 2, (
+        "a retirement DROP must force a second catalogue read for the schema "
+        f"probe, got {index_reads}")
+    assert not graph.fts, "the declared fulltext indexes were not retired"
 
     # Unreadable catalogue: the retirement answers None and the schema probe
     # fails closed WITHOUT issuing a second doomed `CALL db.indexes()`.
-    blind = _Graph(unreadable=True)
+    blind = _IntegrationGraph(unreadable=True)
     proj.g = blind
-    rows = proj._retire_fulltext_indexes()
-    assert rows is None
+    assert proj._retire_fulltext_indexes() is None
     before = len([q for q in blind.queries if q == "CALL db.indexes()"])
     assert proj._schema_is_current(catalogue_rows=None) is False
     after = len([q for q in blind.queries if q == "CALL db.indexes()"])
     assert after == before, "the schema probe re-read an unreadable catalogue"
-    assert gti.RETIRED_MARKER_KEY  # imported seam stays live
 
 
 def test_telemetry_flush_spans_event_loops_and_backlog_refusal_is_swallowed(
@@ -533,47 +575,48 @@ def test_telemetry_flush_spans_event_loops_and_backlog_refusal_is_swallowed(
 
 
 def test_volunteer_pool_runs_concurrent_reads(monkeypatch):
-    """The dedicated volunteer pool is multi-worker (not the default executor)."""
+    """Volunteer reads run concurrently even with the default executor busy."""
     import tortoise.hosted_api as ha_mod
 
-    name = "tortoise-volunteer"
-    monitoring.reset_daemon_worker(name)
-    try:
-        monkeypatch.setattr(ha_mod, "_require_scope", lambda *a, **k: None)
-        monkeypatch.setattr(ha_mod, "_volunteer_slo_enforced", lambda: False)
-        barrier = threading.Barrier(2, timeout=3.0)
+    monkeypatch.setattr(ha_mod, "_require_scope", lambda *a, **k: None)
+    monkeypatch.setattr(ha_mod, "_volunteer_slo_enforced", lambda: False)
+    barrier = threading.Barrier(2, timeout=5.0)
 
-        class _FakeSDK:
-            def __init__(self):
-                self.closed = []
+    class _FakeSDK:
+        def __init__(self):
+            self.closed = []
 
-            def _volunteer_context(self, *args, **kwargs):
-                barrier.wait()
-                return {
-                    "pointers": [], "why": [], "surfaced": [],
-                    "block": "", "degraded_reason": None,
-                }
+        def _volunteer_context(self, *args, **kwargs):
+            barrier.wait()
+            return {
+                "pointers": [], "why": [], "surfaced": [],
+                "block": "", "degraded_reason": None,
+            }
 
-            def close(self):
-                self.closed.append(1)
+        def close(self):
+            self.closed.append(1)
 
-        sdk = _FakeSDK()
-        monkeypatch.setattr(ha_mod, "_data_sdk", lambda org: sdk)
-        body = ha_mod.VolunteerContextRequest(
-            window=[ha_mod.VolunteerTurnRequest(role="user", content="hi")],
-            intent="manual",
-        )
+    sdk = _FakeSDK()
+    monkeypatch.setattr(ha_mod, "_data_sdk", lambda org: sdk)
+    body = ha_mod.VolunteerContextRequest(
+        window=[ha_mod.VolunteerTurnRequest(role="user", content="hi")],
+        intent="manual",
+    )
 
-        async def _run():
+    async def _run():
+        release, blockers, saturated = await _saturate_default_executor()
+        try:
+            assert saturated, "could not occupy the default executor for the probe"
             return await asyncio.gather(
                 ha_mod.volunteer_context(body, {"org_id": ORG_A}),
                 ha_mod.volunteer_context(body, {"org_id": ORG_A}),
             )
+        finally:
+            release.set()
+            await asyncio.wait_for(
+                asyncio.gather(*blockers, return_exceptions=True), timeout=5.0)
 
-        r1, r2 = asyncio.run(asyncio.wait_for(_run(), timeout=5.0))
-        assert r1["degraded_reason"] is None
-        assert r2["degraded_reason"] is None
-        assert len(sdk.closed) == 2
-        assert monitoring.daemon_worker(name).workers >= 2
-    finally:
-        monitoring.reset_daemon_worker(name)
+    r1, r2 = asyncio.run(asyncio.wait_for(_run(), timeout=8.0))
+    assert r1["degraded_reason"] is None
+    assert r2["degraded_reason"] is None
+    assert len(sdk.closed) == 2
