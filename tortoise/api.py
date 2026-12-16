@@ -606,6 +606,12 @@ _UNCALLERABLE_RECORD_KEYS = frozenset({
     # Object. Refused on both the payload and positional channels, like the
     # other server-managed record keys above.
     "targetObjectId",
+    # #16527: the sibling connector SOURCE reference coordinate
+    # (`sourceObjectId`) wires `(Source)-[:references]->(Object)` when the
+    # event folds. A caller able to set it through the passthrough doors could
+    # forge that edge onto any Object (and it rides the journal, surviving
+    # `rebuild_all`). Same refusal on both channels and the nested `event` map.
+    "sourceObjectId",
 })
 
 #: The record facts a DOOR MINTS into the positional record it hands `_emit`

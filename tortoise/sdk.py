@@ -10317,21 +10317,35 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
             "'_ingestedAtStored' is a server-managed journal discriminator and "
             "cannot be set via props."
         )
-    # #16224: the connector event's stable Object id (`targetObjectId`) is a
-    # replay coordinate the projection folds and the record's SQL narrowing
-    # reads. A caller able to set it could re-point a connector lifecycle fold
-    # (or forge one onto a victim Object), so it is server-managed like the two
-    # discriminators above: hard-reject, never strip. The indexer writes it
-    # through `_apply_and_journal`, which never re-enters this intake.
+    # #16224 / #16527: the connector event's stable Object ids (`targetObjectId`
+    # and `sourceObjectId`) are replay coordinates the projection folds and the
+    # materializer reads (the former re-points a lifecycle fold, the latter
+    # forges `(Source)-[:references]->(Object)` onto any Object). A caller able
+    # to set either could forge a connector coordinate, so both are
+    # server-managed like the discriminators above: hard-reject, never strip.
+    # The indexer writes them through `_apply_and_journal`, which never
+    # re-enters this intake.
     # ⛔ Read the key's UNDERLYING string, not `"targetObjectId" in props` or
     # `k == "targetObjectId"`: a `str` subclass can override `__hash__` OR
     # `__eq__` so tests miss while JSON serializes the plain key the fold reads.
-    if any(isinstance(k, str) and str.__str__(k) == "targetObjectId"
-           for k in props):
-        raise ValueError(
-            "'targetObjectId' is a server-managed connector replay coordinate "
-            "and cannot be set via props."
-        )
+    for _connector_coord in ("targetObjectId", "sourceObjectId"):
+        if any(isinstance(k, str) and str.__str__(k) == _connector_coord
+               for k in props):
+            raise ValueError(
+                f"'{_connector_coord}' is a server-managed connector replay "
+                "coordinate and cannot be set via props."
+            )
+    # The Event fold unwraps a nested `event` map too (`event.get("event",
+    # event)`), so the same replay coordinates must stay refused there.
+    _nested_event = props.get("event")
+    if isinstance(_nested_event, dict):
+        for _connector_coord in ("targetObjectId", "sourceObjectId"):
+            if any(isinstance(k, str) and str.__str__(k) == _connector_coord
+                   for k in _nested_event):
+                raise ValueError(
+                    f"'{_connector_coord}' is a server-managed connector "
+                    "replay coordinate and cannot be set via props."
+                )
     # #7951 (review round 5): `credibility` is NOT a generic prop — it is the
     # author's declared WORD, a documented input of `create_point` /
     # `mitigate_operator`, which validate it and run the authored-assertion
@@ -40464,6 +40478,15 @@ class TortoiseSDK:
                     "message": f"ingest: {section}[{index}] {_svk} is "
                                f"server-managed and cannot be set on bundle items",
                 })
+        # #16527: `sourceObjectId` is a server-managed connector replay
+        # coordinate; refuse it at Phase 1 (zero mutation) rather than letting
+        # the source/point/entity writer raise after earlier items committed.
+        if _item_prop_at_depth(item, "sourceObjectId", _door_depth)[0]:
+            violations.append({
+                "section": section, "index": index,
+                "message": f"ingest: {section}[{index}] sourceObjectId is "
+                           f"server-managed and cannot be set on bundle items",
+            })
         # #10010 review P2: `evidence_fold` is the dedup FOLD's own RECORD flag.
         # `_sanitize_props` hard-rejects it on presence (it is a server-minted
         # journal fact — a caller-set value is a live/replay parity break and a
@@ -75908,6 +75931,16 @@ class TortoiseSDK:
                     f"{_svk!r} is a server-managed provenance field and cannot "
                     f"be set via props."
                 )
+        # #16527: the connector SOURCE reference coordinate is server-managed
+        # like the replay coordinates above; this door bypasses
+        # `_sanitize_props` (`_skip_sanitize=True`), so it needs its own reject.
+        # Read the key's underlying string so a `str` subclass cannot slip by.
+        if any(isinstance(k, str) and str.__str__(k) == "sourceObjectId"
+               for k in props):
+            raise ValueError(
+                "'sourceObjectId' is a server-managed connector replay "
+                "coordinate and cannot be set via props."
+            )
         # #3644 review (P2b) + PR #8016 code-review ISSUE 1: the version
         # window and the version-TRANSITION keys are server-minted/journalled,
         # never caller-asserted. Before this guard the passthrough silently

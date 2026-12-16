@@ -4918,6 +4918,11 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # in `sdk._sanitize_props` (the fail-closed backstop) matches the two
     # discriminators above.
     "targetObjectId",
+    # #16527: the sibling connector SOURCE reference coordinate
+    # (`sourceObjectId`) wires `(Source)-[:references]->(Object)` when the
+    # event folds; a tenant able to set it could forge that edge onto any
+    # Object. Same two-layer refusal as `targetObjectId`.
+    "sourceObjectId",
     # #3998 (D30): the absent-raw state is server-managed — minted only by
     # `_upsert_source`'s fixed clauses and validated by `validate_raw_state`.
     # The SDK rejects these on a `:Source` through the generic entity route
@@ -5081,6 +5086,17 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
         if (text in _SERVER_MANAGED_PROPS
                 or _snake(text) in _SERVER_MANAGED_PROPS):
             bad.add(text)
+    # The Event fold unwraps a nested `event` map too, so the connector replay
+    # coordinates stay refused there (only those two, not every entity-agnostic
+    # managed name, to avoid over-blocking a legitimate nested event `id`).
+    _nested_event = (props or {}).get("event")
+    if isinstance(_nested_event, dict):
+        for k in _nested_event:
+            if not isinstance(k, str):
+                continue
+            text = str.__str__(k)
+            if text in ("targetObjectId", "sourceObjectId"):
+                bad.add(text)
     if not bad:
         return None
     return ("server-managed field(s) cannot be set via props: "
