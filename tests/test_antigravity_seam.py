@@ -1696,6 +1696,30 @@ def test_a_workspace_scoped_toggle_never_sends_the_machine_wide_probe(
     assert str(repo) not in sent_probe["workspace_id"], sent_probe
 
 
+def test_the_hook_and_cli_derive_one_workspace_id_for_a_repo(tmp_path):
+    """#16076 (Slice 2b): the hook passes its seam root (`<repo>/.agents`) and
+    the CLI passes the workspace (`<repo>`) — both MUST derive the same opaque
+    W-7 id, or the hook stamps a workspace row that `record off --scope
+    workspace` / `--uninstall` could never clear. A symlinked `.agents` is the
+    case where resolving before the `.agents` name check would re-nest it."""
+    import os
+
+    import tortoise.__main__ as cli
+
+    repo = tmp_path / "repo"
+    (repo / ".agents").mkdir(parents=True)
+    assert (cli._antigravity_workspace_id(repo)
+            == cli._antigravity_workspace_id(repo / ".agents"))
+
+    shared = tmp_path / "shared-agents"
+    shared.mkdir()
+    linked = tmp_path / "linked-repo"
+    linked.mkdir()
+    os.symlink(shared, linked / ".agents")
+    assert (cli._antigravity_workspace_id(linked)
+            == cli._antigravity_workspace_id(linked / ".agents"))
+
+
 def test_a_scope_the_primitives_cannot_honour_is_refused_not_silently_narrowed():
     """#16017: `both` is the CLI's per-root EXPANSION, not a primitive scope.
 

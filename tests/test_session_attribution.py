@@ -19,8 +19,28 @@ import pytest
 from tortoise.session_attribution import (
     _CTRL_CHAR_RE,
     derive_machine_id,
+    derive_workspace_id,
     sanitize_attribution_field,
 )
+
+
+class TestDeriveWorkspaceId:
+    """#16076 / W-7: opaque `ws_<16-hex>` over machine_id + realpath(seam_root)."""
+
+    def test_deterministic_opaque_and_realpath_normalised(self, tmp_path) -> None:
+        seam = tmp_path / "repo" / ".agents"
+        seam.mkdir(parents=True)
+        wid = derive_workspace_id(seam)
+        assert re.fullmatch(r"ws_[0-9a-f]{16}", wid), wid
+        assert len(wid) <= 64
+        assert str(tmp_path) not in wid, wid
+        assert derive_workspace_id(str(seam)) == wid
+        # a non-canonical spelling of the same path derives the SAME id
+        assert derive_workspace_id(seam / ".." / ".agents") == wid
+        # a different seam derives a different id
+        other = tmp_path / "other"
+        other.mkdir()
+        assert derive_workspace_id(other) != wid
 
 # ═══════════════════════════════════════════════════════════════════════════
 # sanitize_attribution_field

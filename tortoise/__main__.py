@@ -8509,7 +8509,16 @@ def _antigravity_workspace_id(dir_arg) -> str:
     from tortoise.session_attribution import derive_workspace_id
 
     try:
-        seam_root = antigravity_workspace_root(_P(dir_arg)).resolve()
+        # Normalize the ``.agents`` name BEFORE resolving symlinks: the hook
+        # passes its own seam root (``<repo>/.agents``) and the CLI passes the
+        # workspace (``<repo>``), and ``workspace_scope_root`` resolves first —
+        # so a SYMLINKED ``.agents`` would be resolved away and re-nested as
+        # ``<target>/.agents``, deriving a different id for the same seam than
+        # the hook stamped (so `off --scope workspace` would clear nothing).
+        # ``derive_workspace_id`` realpaths anyway, so both forms converge.
+        _p = _P(dir_arg).expanduser()
+        seam_root = (
+            _p if _p.name == ".agents" else antigravity_workspace_root(_p))
     except (OSError, RuntimeError, ValueError):
         seam_root = _P(dir_arg)
     return derive_workspace_id(seam_root)

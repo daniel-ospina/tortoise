@@ -1123,3 +1123,46 @@ def test_record_verb_syncs_install_probe_active_flag(monkeypatch, tmp_path):
     rc = m._cmd_record(SimpleNamespace(state="off", harness="claude", dir=str(tmp_path), dry_run=False))
     assert rc == 0
     assert calls == [("claude", True), ("claude", False)]
+
+
+def test_the_install_probe_wire_body_stays_backward_compatible(monkeypatch):
+    """#16076 (Slice 2b): the probe payload is ADDITIVE — a single-root harness
+    (or an unscoped legacy caller) still posts EXACTLY `{harness, active}`,
+    and `scope`/`workspace_id` appear only when passed (never a raw path)."""
+    import urllib.request as urllib_request
+
+    import tortoise.__main__ as m
+
+    bodies: list[dict] = []
+
+    class _Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def _fake_urlopen(req, timeout=15):
+        bodies.append(json.loads(req.data.decode("utf-8")))
+        return _Resp()
+
+    monkeypatch.setattr(urllib_request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(
+        m, "_resolve_transmit_config",
+        lambda: (None, None, "k", "https://api.example"))
+
+    assert m._post_install_probe("claude", active=True) is True
+    assert bodies[-1] == {"harness": "claude", "active": True}, bodies
+
+    wid = m._antigravity_workspace_id(".")
+    assert m._post_install_probe(
+        "antigravity", active=False, scope="workspace", workspace_id=wid) is True
+    assert bodies[-1] == {
+        "harness": "antigravity", "active": False,
+        "scope": "workspace", "workspace_id": wid}, bodies
+    assert wid.startswith("ws_") and len(wid) == 19, wid
