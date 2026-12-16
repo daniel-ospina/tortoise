@@ -1179,6 +1179,87 @@ def test_a_bounded_write_kicks_an_unconstructed_independent_worker_boot(
         embed_seam.reset_seam()
 
 
+def test_a_write_backing_kick_is_tracked_so_a_retire_does_not_block_on_its_boot(
+        monkeypatch):
+    """A kicked worker boot must not block a concurrent retire close."""
+    boot_started = threading.Event()
+    release_boot = threading.Event()
+    closed = threading.Event()
+
+    class _SlowBootWorker:
+        name = "worker"
+
+        def startup_pending(self):
+            return not release_boot.is_set()
+
+        def _ensure_started(self, timeout_s):
+            boot_started.set()
+            assert release_boot.wait(10.0)
+            return "/tmp/fake-worker.sock"
+
+        def close(self):
+            closed.set()
+
+        def describe(self):
+            return {"backing": self.name}
+
+    fake = _SlowBootWorker()
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setenv(embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_WORKER)
+    monkeypatch.setattr(embed_seam, "active_write_backing",
+                        lambda *a, **k: fake)
+    embed_seam.reset_seam()
+    try:
+        embed_seam.kick_write_backing_boot()
+        assert boot_started.wait(5.0)
+        started = time.monotonic()
+        embed_seam._close_replaced_write_backing(fake, None)
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.5, (
+            f"a retire blocked on the boot lock for {elapsed:.2f}s")
+        assert not closed.is_set()
+        release_boot.set()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not closed.is_set():
+            time.sleep(0.01)
+        assert closed.is_set(), "the deferred close never ran"
+    finally:
+        release_boot.set()
+        embed_seam.reset_seam()
+
+
+def test_a_bounded_write_does_not_kick_a_shared_worker_write_boot(monkeypatch):
+    """A shared/inherited worker backing is the query lane's to boot."""
+    booted = threading.Event()
+
+    class _ShouldNotBeUsed:
+        name = "worker"
+
+        def _ensure_started(self, timeout_s):
+            booted.set()
+            return "/tmp/fake-worker.sock"
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_WORKER)
+    monkeypatch.delenv(embed_seam.ENV_WRITE_BACKING, raising=False)
+    monkeypatch.setattr(embed_seam, "backing_booting", lambda *a, **k: True)
+    monkeypatch.setattr(embed_seam, "active_write_backing",
+                        lambda *a, **k: _ShouldNotBeUsed())
+    embed_seam.reset_seam()
+    try:
+        assert embeddings.EmbeddingModel.await_write_ready_reason(0.01) == (
+            embeddings._WRITE_DECLINE_BACKING_COLD)
+        assert not booted.wait(0.3), (
+            "a bounded write kicked a shared worker boot it does not own")
+    finally:
+        embed_seam.reset_seam()
+
+
 def test_direct_write_records_a_failed_chunk_sample_matching_the_collector(
         monkeypatch):
     """A direct write construction failure records the failed chunk, like the collector."""

@@ -742,15 +742,25 @@ _write_boot_kick_running = False
 
 
 def kick_write_backing_boot() -> None:
-    """Start the configured write backing's boot in the background (#16528).
+    """Start an INDEPENDENT worker write backing's boot in the background (#16528).
 
     A bounded write declines rather than paying a worker boot (#4055/#13224),
     so without a kick an independent ``worker`` write backing would never be
     constructed and would answer ``backing_cold`` for ever. One daemon thread;
     idempotent because ``WorkerBacking._ensure_started`` serialises under its
     own lock.
+
+    ⛔ ONLY an independent worker: a shared/inherited worker backing is booted
+    by the query lane (a bounded write must pay nothing, and must not Popen a
+    worker the query seam owns). The kick is also registered as a direct write
+    so a retire/reset defers its ``close()`` instead of blocking on the worker
+    lock the boot holds.
     """
     global _write_boot_kick_running
+    name = resolve_write_backing()
+    if (_injected is not None or name != BACKING_WORKER
+            or name == resolve_backing()):
+        return
     with _write_boot_kick_lock:
         if _write_boot_kick_running:
             return
@@ -758,6 +768,7 @@ def kick_write_backing_boot() -> None:
 
     def _boot() -> None:
         global _write_boot_kick_running
+        _begin_direct_write()
         try:
             backing = active_write_backing()
             ensure = getattr(backing, "_ensure_started", None)
@@ -769,6 +780,7 @@ def kick_write_backing_boot() -> None:
                 "writes stay declined until a later attempt (#16528)",
                 type(exc).__name__, exc)
         finally:
+            _end_direct_write()
             with _write_boot_kick_lock:
                 _write_boot_kick_running = False
 
@@ -3485,8 +3497,10 @@ def reset_seam() -> None:
     """
     global _backing, _backing_name, _collector, _injected
     global _write_backing, _write_backing_name, _write_stats
-    global _last_decline, _last_decline_at
+    global _last_decline, _last_decline_at, _write_boot_kick_running
     _REFUSAL_WARNED.clear()
+    with _write_boot_kick_lock:
+        _write_boot_kick_running = False
     with _lock:
         collector, _collector = _collector, None
         backing, _backing = _backing, None
