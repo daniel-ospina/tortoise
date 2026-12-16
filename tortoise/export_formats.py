@@ -298,7 +298,7 @@ def _is_type_pin(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
     """
     key = props.get("key")
     return "Meta" in labels and isinstance(key, str) and key.startswith((
-        "skos:Point:", "skos:Source:", "skos:Subject:",
+        "skos:Point:", "skos:Source:", "skos:SourceEdit:", "skos:Subject:",
         "skos:Object:", "skos:Event:", "skos:Document:",
     ))
 

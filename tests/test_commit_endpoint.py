@@ -3848,16 +3848,16 @@ class TestDeclaredCommitWriteCount:
         ordinary commit has them, so omitting it would under-charge the common
         case (review cycle 1)."""
         from tortoise.commit_schema import declared_commit_write_count
-        p = self._payload(provenance_refs=[
-            {"path": "session.md", "spans": ["0-10"]}],)
-        assert declared_commit_write_count(p) == 5
+        refs = [{"path": f"session{i}.md", "spans": ["0-10"]} for i in range(2)]
+        for group in (refs[:1], refs):
+            # Both groups register one session Source with ownership and retry metadata.
+            assert declared_commit_write_count(self._payload(provenance_refs=group)) == 7
 
     def test_each_collection_entry_is_charged_once(self):
-        """Flat lanes cost one node per entry; `points[]` costs THREE (the
-        upper bound over the `new`=2 / `supersede`=3 / `merge`=0 reconcile
-        actions), `operators[]` TWO for `IMPL`/`NAND`, and `supersessions[]`
-        TWO. See `_COMMIT_POINT_ENTRY_NODES` and friends in
-        `tortoise/commit_schema.py`."""
+        """Registered Sources cost three nodes each, entities and events one.
+        Points cost three (the largest of new, supersede and merge).
+        IMPL and NAND operators and supersessions cost two each.
+        """
         from tortoise.commit_schema import declared_commit_write_count
         p = self._payload(
             points=[_point(0), _point(1)],
@@ -3870,8 +3870,8 @@ class TestDeclaredCommitWriteCount:
             sources=[{"url": "https://example.test/a",
                       "sourceKind": "web"}],
         )
-        # 4 fixed + (2 points × 3) + 1 entity + 3 events + 1 source
-        assert declared_commit_write_count(p) == 4 + 6 + 1 + 3 + 1
+        # 4 fixed + (2 points × 3) + 1 entity + 3 events + one Source registration
+        assert declared_commit_write_count(p) == 4 + 6 + 1 + 3 + 3
 
     def test_a_mitigates_entry_is_charged_three_and_an_impl_two(self):
         """The operator lane's rate follows the WIRE `op_type`: a `MITIGATES`
@@ -5094,9 +5094,8 @@ class Test4051ChargeCoversTheLoopShape:
     * the **`points: []` shape** — nothing but the fixed chain (`:CommitRecord`,
       `:Session`, transcript `:Source`, AgentSession `:Event`), which is the
       cheapest iteration of the loop the issue names; and
-    * the **flat collection lanes** (`_COMMIT_FLAT_NODE_LANES` — ``entities[]``,
-      ``events[]``, ``sources[]``), charged one node per entry. All three are
-      measured here.
+    * the collection lanes (one node per entity or event, three per registered
+      Source, including the session Source when provenance is present).
 
     All of them are measured against the GRAPH, not against the formula that produced
     the figure: `declared_commit_write_count`'s own docstring says a payload
@@ -5328,36 +5327,10 @@ class Test4051ChargeCoversTheLoopShape:
 
     def test_a_flat_collection_lane_is_charged_for_every_node_it_mints(
             self, client, monkeypatch):
-        """`entities[]` / `events[]` are charged 1 node per entry — measured.
+        """Isolate each collection so another lane cannot mask an undercharge.
 
-        `declared_commit_write_count` charges `_COMMIT_FLAT_NODE_LANES` one node
-        per entry — a rate the FORMULA pins
-        (`TestDeclaredCommitWriteCount::test_each_collection_entry_is_charged_once`)
-        and that **no invariant leg measured against the graph before this one**.
-        ⚠️ Not because the flat lanes are absent from those legs —
-        `test_the_charge_is_never_cheaper_than_the_write`'s measured payload
-        carries an `entities[]` entry — but because that leg asserts
-        `declared >= minted` behind a multi-node cushion, so a one-node flat-rate
-        deficit vanishes into the cushion instead of reddening it (measured: with
-        `_COMMIT_FLAT_NODE_LANES = ()` that leg stays GREEN). This leg pins the
-        MINTED count exactly (4 chain nodes plus one node per entry) — that is
-        what removes the cushion a deficit could hide in; the declared rate is
-        still asserted only as an upper bound (`declared >= minted`), so an
-        over-charge of the flat rate stays green here, as it does everywhere
-        else in this class. `supersessions[]` is pinned by nothing at all (see
-        this class's docstring). An entry
-        that minted a node AND a durability `:GraphEvent` would make that rate a
-        2× fail-open — the same defect review cycles 2 and 3 found on the points
-        and operator lanes, one lane over. Measured: declared 7 / minted 7 for
-        three entries on each lane (4 chain nodes + one per entry).
-
-        Mutation this REDs: empty `_COMMIT_FLAT_NODE_LANES` (measured on the
-        whole file: reds this leg, and outside this class
-        `TestDeclaredCommitWriteCount::test_each_collection_entry_is_charged_once`
-        and
-        `TestCommitOrgIngestBound::test_used_is_the_declared_node_writes_not_the_metered_net_new`
-        — no other leg of this class moves), or let an entry start minting a
-        second node without raising the rate.
+        Include every node retained per registration, even when disconnected
+        from the visible Source. Several references share one session Source.
         """
         _pin_shipped_ingest_allowance(monkeypatch)
 
@@ -5391,24 +5364,22 @@ class Test4051ChargeCoversTheLoopShape:
             "flat lane that mints more than it declares is the fail-open "
             "direction (#4051)")
 
-        # `sources[]` — the third flat lane, and the one whose entries could
-        # plausibly mint a second node (an external `:Source` plus a bridge).
-        # Measured: 1 node per new entry, exactly as charged.
         sources = [{"sourceKind": "document",
                     "url": f"https://example.test/4051/src/{i}",
                     "credibilityTier": "T1",
                     "contentHash": "c" * 64} for i in range(3)]
-        declared, minted, _charge = self._measure(client, _raw_payload(
-            0, session_id="s4051ChargeSources", points=[], entities=[],
-            provenance_refs=[], sources=sources))
-        assert minted == 4 + 3, (
-            f"3 sources minted {minted} nodes, not the 4 chain nodes plus one "
-            "`:Source` per entry — the flat rate is not measuring the lane it "
-            "claims to")
-        assert declared >= minted, (
-            f"`sources[]` declared {declared} nodes for {minted} minted — a "
-            "flat lane that mints more than it declares is the fail-open "
-            "direction (#4051)")
+        refs = [{"path": f"session{i}.md", "spans": ["0-10"]} for i in range(2)]
+        for name, external, provenance, registrations in (
+            ("External", sources, [], 3),
+            ("Session", [], refs, 1),
+            ("Mixed", [{**sources[0], "url": "https://example.test/4051/mixed"}], refs, 2),
+        ):
+            declared, minted, charge = self._measure(client, _raw_payload(
+                0, session_id=f"s4051Charge{name}", points=[], entities=[],
+                provenance_refs=provenance, sources=external))
+            assert minted == 4 + 3 * registrations, (name, minted)
+            assert declared == minted, (name, declared, minted)
+            assert charge >= minted * 1024, (name, charge, minted)
 
     def test_the_throttles_residual_reach_is_a_number_not_an_adjective(
             self, client, monkeypatch):

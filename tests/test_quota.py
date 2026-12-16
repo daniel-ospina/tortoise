@@ -1083,13 +1083,17 @@ class TestDocumentsQuota:
             tenant.register_source(did, "document", documentKind="report")
             assert count_org_usage(tid, "documents", sdk=tenant) == 1
 
+            first_seen = tenant._get_proj().g.ro_query(
+                "MATCH (s:Source {url:$u}) RETURN s.ingestedAt", params={"u": did}).result_set[0][0]
+            assert first_seen
             payload, plan = _transcript_commit(sid, cap, summary="clamped")
             hosted_api._execute_commit_writes(tenant, payload, plan)
 
             rows = tenant._get_proj().g.query(
                 "MATCH (s:Source {url:$u}) "
-                "RETURN s.documentKind, s.title",
+                "RETURN s.documentKind, s.title, s.ingestedAt",
                 params={"u": did}).result_set
+            assert rows[0][2] == first_seen
             assert rows and rows[0][0] == "report", (
                 f"the /v1/sessions/commit transcript MERGE demoted a metered "
                 f"document to {rows!r}")
@@ -1107,9 +1111,9 @@ class TestDocumentsQuota:
             payload2, plan2 = _transcript_commit(sid2, cap, summary="fresh")
             hosted_api._execute_commit_writes(tenant, payload2, plan2)
             rows2 = tenant._get_proj().g.query(
-                "MATCH (s:Source {url:$u}) RETURN s.documentKind, s.sourceKind",
+                "MATCH (s:Source {url:$u}) RETURN s.documentKind, s.sourceKind, s.ingestedAt",
                 params={"u": did2}).result_set
-            assert rows2 and list(rows2[0]) == ["transcript", "document"], (
+            assert rows2 and rows2[0][2] and list(rows2[0][:2]) == ["transcript", "document"], (
                 f"a fresh session transcript was not minted: {rows2!r}")
             assert count_org_usage(tid, "documents", sdk=tenant) == 1
         finally:

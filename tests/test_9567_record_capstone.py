@@ -142,6 +142,7 @@ RECORD_TABLES_DECLARED = (
     "session",
     "session_narrative",
     "source",
+    "source_edit_binding",
     "subject",
 )
 
@@ -1730,8 +1731,37 @@ def test_D9_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(arm
             (org_b, graph_b, f"p-{tag}", f"p-{tag}", "tenant B's claim"),
         )
 
+    insert_binding = (
+        "INSERT INTO public.source_edit_binding (org_id, graph_id, edit_key, digest, owner_id) "
+        "VALUES (%s, %s, %s, %s, %s)"
+    )
+    with armed.conn.cursor() as cur:
+        # The binding contains private replay metadata. Only the scoped
+        # writer receives access, and it cannot replace a recorded decision.
+        cur.execute(
+            "SELECT relrowsecurity, relforcerowsecurity, "
+            "has_table_privilege('tortoise_record_app', oid, 'UPDATE, DELETE, TRUNCATE') "
+            "FROM pg_class WHERE oid='public.source_edit_binding'::regclass"
+        )
+        assert cur.fetchone() == (True, True, False)
+        cur.execute(
+            "SELECT grantee FROM information_schema.table_privileges "
+            "WHERE table_schema='public' AND table_name='source_edit_binding' "
+            "AND grantee IN ('PUBLIC','anon','authenticated','service_role')"
+        )
+        assert cur.fetchall() == []
+        cur.execute(insert_binding, (org_b, graph_b, tag, tag, "foreign"))
+
     conn = _app_conn(armed.dsn)
     try:
+        cur = rp.scope_connection(conn, org_a)
+        cur.execute(insert_binding, (*armed.tenant, tag, tag, "own"))
+        cur.execute("SELECT owner_id FROM public.source_edit_binding WHERE edit_key=%s", (tag,))
+        assert cur.fetchall() == [("own",)]
+        with pytest.raises(Exception) as refused:
+            cur.execute(insert_binding, (org_b, graph_b, tag + "-new", tag, "wrong"))
+        assert getattr(refused.value, "pgcode", None) == "42501"
+        conn.rollback()
         cur = rp.scope_connection(conn, org_a)
         cur.execute("SELECT count(*) FROM public.point WHERE org_id=%s", (org_b,))
         assert int(cur.fetchone()[0]) == 0, (
