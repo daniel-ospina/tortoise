@@ -16965,13 +16965,29 @@ async def list_points(
     # governs what is delivered, so the route's ``le=1000`` stays the caller's
     # ceiling and no cap VALUE changes here (only its marking).
     params: dict = {"limit": limit + 1}
-    if kind:
-        conditions.append("n.pointKind = $kind")
-        params["kind"] = kind
     def _fetch_rows() -> list:
         proj = sdk._get_proj()
         q_conditions = list(conditions)
         q_params = dict(params)
+        if kind:
+            _expanded = sdk._read_filter_kinds(kind)
+            _kcids = sdk._resolve_filter_kind_concept_ids(
+                proj, kind, entity_type="point",
+            )
+            if len(_expanded) == 1:
+                if _kcids:
+                    q_conditions.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
+                    q_params["kcids"] = _kcids
+                else:
+                    q_conditions.append("n.pointKind = $kind")
+                q_params["kind"] = _expanded[0]
+            else:
+                if _kcids:
+                    q_conditions.append("(n.pointKind IN $kinds OR n.kindConceptId IN $kcids)")
+                    q_params["kcids"] = _kcids
+                else:
+                    q_conditions.append("n.pointKind IN $kinds")
+                q_params["kinds"] = _expanded
         if tag:
             # Query via TAGGED edges to SKOS Topic :Concepts with downward
             # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
