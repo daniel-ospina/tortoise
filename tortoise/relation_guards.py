@@ -386,8 +386,20 @@ def declared_relation_pairs_by_meaning() -> dict[str, tuple[tuple[str, str], ...
     (``venture:producedBy`` with ``semantics: produces``) still states which
     kinds that MEANING pairs — so a `produces` statement can be oriented from
     the declaration rather than storing a passive phrasing inverted.
+
+    ⚠️ The keys are CASE-FOLDED: the reader (`relation_write._declared_orientation`
+    / `_meaning_orientation_outcome`) asks for the lowercase meaning
+    (``"produces"``), and the semantics value is a closed-vocabulary token that
+    the record-level path already case-folds — a pack row spelled
+    ``semantics: Produces`` must reach the same pairs (#15674 review P3).
     """
-    return _declared_pairs_by_field("semantics")
+    raw = _declared_pairs_by_field("semantics")
+    if raw is None:
+        return None
+    out: dict[str, list[tuple[str, str]]] = {}
+    for key, pairs in raw.items():
+        out.setdefault(key.strip().casefold(), []).extend(pairs)
+    return {k: tuple(v) for k, v in out.items()}
 
 
 def canonical_predicate(
