@@ -328,19 +328,23 @@ def test_every_statement_s_param_columns_align_with_its_params():
     """`param_columns` must be a 1:1 map over `params` — the shapes that can break.
 
     The attribution is only worth having if it is TRUE, and it is aligned by
-    construction in two builders — where a `_SqlExpr` can expand one COLUMN into
-    several parameters. Seeding the key with a single `node_key` misaligned every
-    later name on a `Source` plan (measured: 20 params against 14 names, the real
-    `jsonb` parameter unnamed and `url_aliases` reported against a `graph_id`),
+    construction in the builders — where a `_SqlExpr` can expand one COLUMN into
+    several parameters (or, for a predicate like `current_setting`, none at all).
+    Seeding the key with a single `node_key` misaligned every later name on a
+    `Source` plan (measured: 20 params against 14 names, the real `jsonb`
+    parameter unnamed and `url_aliases` reported against a `graph_id`),
     re-creating defect 2 on the table with the most `jsonb` columns. `Point`'s key
     is a literal string, so the round-trip test above cannot see it.
 
-    ⚠️ SCOPE, stated rather than implied: this builds the TWO record types whose
-    plans carry a `_SqlExpr` (a resolved `:Source` key, #9956) — the only shapes
-    in which a column can expand into several parameters. It does not walk the
-    rest of `RECORD_MUTATIONS`, and `tests/test_record_projection.py` asserts
-    nothing about `param_columns` either; a NEW builder that expands a value is
-    this pin's responsibility to grow.
+    ⚠️ SCOPE, stated rather than implied: this builds the record types whose
+    plans carry a `_SqlExpr` (a resolved `:Source` key / edit binding, #9956)
+    across the three positioning modes — an explicit position, no position, and
+    the allocator (`allocate=True`). The source edit is the shape whose bound
+    predicate expands to 0/3/9 parameters, and the allocator's `current_setting`
+    predicate to zero; walking only `position=True` left both misalignments
+    unreached. `param_columns` is the contract checked (a patch's `columns` names
+    only its SET columns, not the predicate parameters); a NEW builder that
+    expands a value is this pin's responsibility to grow.
     """
     from tortoise import record_projection as rp
 
@@ -348,31 +352,29 @@ def test_every_statement_s_param_columns_align_with_its_params():
     misaligned: list[tuple] = []
     seen = 0
     declined = 0
+    modes = ({"position": True}, {"position": False}, {"allocate": True})
     for record_type, build in sorted(_RECORD_BUILDERS.items()):
-        for statement in rp.replay_plan([build(tenant)], org_id=tenant[0],
-                                        graph_id=tenant[1], position=True):
-            # ⚠️ TWO attribution shapes coexist (#10620 ∧ #9548): `columns` is
-            # the builder's DECLARED pairing (None when a `_SqlExpr` key shifts
-            # it — the Source plan), `param_columns` is the per-parameter map.
-            # Either may be the one stating an alignment; when NEITHER does, the
-            # statement is a declared gap (the journal row) and is skipped rather
-            # than counted as aligned.
-            named = statement.columns
-            if named is None and not statement.param_columns:
-                declined += 1
-                continue
-            seen += 1
-            stated = named if named is not None else statement.param_columns
-            if len(stated) != len(statement.params):
-                misaligned.append(
-                    (record_type, statement.sql[:60], len(stated),
-                     len(statement.params)))
+        for mode in modes:
+            for statement in rp.replay_plan([build(tenant)], org_id=tenant[0],
+                                            graph_id=tenant[1], **mode):
+                named = statement.param_columns
+                if not named:
+                    # A declared gap (the journal row) has no attribution to
+                    # check and is skipped rather than counted as aligned.
+                    declined += 1
+                    continue
+                seen += 1
+                if len(named) != len(statement.params):
+                    misaligned.append(
+                        (record_type, tuple(sorted(mode.items())),
+                         statement.sql[:60], len(named),
+                         len(statement.params)))
     assert seen >= 1, f"no statement carried an attribution to check ({seen})"
     assert declined >= 1, (
         "the `_SqlExpr` shape must DECLINE to state a pairing (#10620) — if "
         f"every statement now states one, this pin no longer covers it ({declined})")
     assert not misaligned, (
-        "param_columns and params disagree (record, sql, names, params): "
+        "param_columns and params disagree (record, mode, sql, names, params): "
         f"{misaligned} — the failure attribution would name the wrong column")
 
 
@@ -591,10 +593,26 @@ def _register_builders() -> None:
             "ts": "2026-10-31T00:00:00Z",
         }
 
+    def _source_mutation(tenant):
+        # A Source edit goes through `_source_edit_statements` -> `_patch_statement`
+        # with a `bound` `_SqlExpr` whose parameter count depends on the
+        # positioning mode: 3 (a numbered binding), 9 (the unaccounted-history
+        # wrap on an unpositioned dated edit), and 0 (the allocator's frozen
+        # `current_setting` predicate).
+        return {
+            "type": "EntityMutated",
+            "id": "src_bound_1",
+            "label": "Source",
+            "op": "revise",
+            "state": {"url": "https://example.com/a", "title": "edited"},
+            "ts": "2026-10-31T00:00:00Z",
+        }
+
     def _point(tenant):
         return _record(tenant, search_keys=GRAPH_KEYS)
 
     _RECORD_BUILDERS["SourceCreated"] = _source
+    _RECORD_BUILDERS["SourceMutated"] = _source_mutation
     _RECORD_BUILDERS["PointAdded"] = _point
 
 

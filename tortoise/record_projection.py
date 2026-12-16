@@ -5171,7 +5171,16 @@ def _patch_statement(
     if bound is not None:
         predicate = f"node_key = {bound.sql}"
         params.extend(bound.params)
-        param_columns.extend(("node_key",) if len(bound.params) == 1 else ("org_id", "graph_id", "edit_key"))
+        # `param_columns` is a 1:1 map over `params` (see `Statement`), so the
+        # predicate's own expression may expand to ZERO parameters (the
+        # allocator's frozen `current_setting('app.source_owner')`), one (an
+        # explicit bound id), or several (the 3-param binding lookup and the
+        # 9-param unaccounted-history wrap). Name every parameter the
+        # expression carries after the statement's own `node_key` column, as
+        # `_upsert_statement` does for its key expression; a fixed 3-name list
+        # both lost alignment and attributed `source_edit_binding` columns
+        # (`edit_key`) to `public.source`.
+        param_columns.extend(["node_key"] * len(bound.params))
     elif node.table == "source":
         target, values = _render_value(_source_mutation_target(org_id, graph_id, key))
         predicate = f"node_key = {target}"
