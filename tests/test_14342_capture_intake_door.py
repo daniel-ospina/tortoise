@@ -784,32 +784,53 @@ def test_the_published_intake_counters_do_not_lose_increments(
     inside `_graph_offload`), from each tenant's drain thread (`rearm`,
     `rearm_failures`) and from the sweep (`enrolled`). A bare `x += 1` is a
     read-modify-write, so two concurrent accepts can both read N and both store
-    N+1 — on `/health`, the operator's reading of a burst. `IntakeCounters.bump`
-    is the locked writer.
+    N+1 — on `/health`, the operator's reading of a burst.
 
-    MUTATION THAT REDS THIS: drop the lock (or write `accepted += 1` outside
-    `bump`) — concurrent threads lose increments.
+    ⛔ THE ASSERTION IS A LOCK-HOLD PROBE, NOT A STRESS LOOP: an 8-thread ×
+    500-increment loop PASSED with the lock removed (the GIL hides the window
+    often enough), which is the dead-weight guard agent-infra#3442 rules out.
+    Holding the lock and proving a bump blocks is deterministic.
+
+    MUTATION THAT REDS THIS: drop `with self._lock:` from `bump` — the worker
+    completes while the lock is held and `counters.accepted` is already 1.
     """
     import threading
 
     counters = ci.IntakeCounters()
-    workers = 8
-    per_worker = 500
-    barrier = threading.Barrier(workers)
+    entered = threading.Event()
+    finished = threading.Event()
 
     def _worker() -> None:
+        entered.set()
+        counters.bump("accepted")
+        finished.set()
+
+    with counters._lock:
+        worker = threading.Thread(target=_worker)
+        worker.start()
+        assert entered.wait(1.0)
+        assert not finished.wait(0.05), (
+            "a bump completed while the lock was held — `bump` does not take the "
+            "lock, so concurrent writers can lose increments")
+        assert counters.accepted == 0
+    worker.join(1.0)
+    assert finished.is_set() and counters.accepted == 1, (
+        "the blocked bump did not land once the lock was released")
+    # and the published count survives real contention
+    workers, per_worker = 8, 200
+    barrier = threading.Barrier(workers)
+
+    def _hammer() -> None:
         barrier.wait()
         for _ in range(per_worker):
             counters.bump("accepted")
 
-    threads = [threading.Thread(target=_worker) for _ in range(workers)]
+    threads = [threading.Thread(target=_hammer) for _ in range(workers)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert counters.accepted == workers * per_worker, (
-        f"{workers * per_worker - counters.accepted} increments were lost — the "
-        "counter is not atomic across the threads that share it")
+    assert counters.accepted == 1 + workers * per_worker
 
 
 def test_a_parked_row_keeps_its_tenant_registered_for_a_later_sweep(
