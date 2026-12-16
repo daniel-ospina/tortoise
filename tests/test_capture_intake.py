@@ -48,6 +48,7 @@ from tortoise.capture_intake import (
     StagedBodyUnavailable,
     enrol_staged_bodies,
     item_id_for,
+    read_staged_body,
     stage_body,
 )
 
@@ -183,6 +184,28 @@ def test_a_missing_staged_body_is_a_reported_fault_not_an_empty_capture(stage_ro
     os.unlink(row.staged_path)
     with pytest.raises(StagedBodyUnavailable):
         q.body(row)
+
+
+def test_a_body_with_no_recorded_fingerprint_is_refused_not_captured(stage_root):
+    """⛔ AN EMPTY `content_sha256` IS NOT "VERIFIED" (#14707 review P3).
+
+    The module's invariant is that `content_sha256` covers the whole file, so a
+    half-written or replaced body is REFUSED at read time. The check was
+    `if expected_sha256 and actual != expected_sha256`, so a falsy fingerprint
+    skipped verification SILENTLY and any bytes on disk were captured as the
+    turn (`CaptureIntakeItem.content_sha256` defaults to `""`, and a row from
+    another writer maps a missing property to `""`). The fail-closed direction
+    is to refuse: a body nobody fingerprinted is not the body the client sent.
+    """
+    q, store, _ = _queue(stage_root)
+    q.accept(org_id="o1", graph="g1", session_id="s1",
+             payload={"conversation": [{"role": "user", "content": "real"}]})
+    row = store.rows()[0]
+    with pytest.raises(StagedBodyUnavailable) as excinfo:
+        read_staged_body(row.staged_path, "")
+    assert "content_sha256" in str(excinfo.value), (
+        "a row with no recorded fingerprint must be refused by name, not "
+        "captured — the missing fingerprint was silently passing verification")
 
 
 # ── 2. depth is pacing, never refusal ──────────────────────────────────────
@@ -469,6 +492,125 @@ def test_enrolment_rebuilds_the_index_from_staged_bodies(stage_root):
     assert store.rows()[0].state == IntakeState.EXTRACTING.value
 
 
+def test_enrolment_skips_indexed_bodies_and_reaches_an_orphan_past_the_limit(
+        stage_root, monkeypatch):
+    """⛔ A BODY THAT ALREADY HAS A ROW IS NOT A RECOVERY (#14707 review P2).
+
+    The sweep re-ran every 60 s over every staged body older than the grace
+    window, and `enrol_staged_bodies` counted a body against `limit` BEFORE
+    checking whether its row already existed. So (a) `put` is a MERGE no-op for
+    an indexed row yet it was SHA-256'd whole and counted in
+    `/health.intake.enrolled` on EVERY pass, and (b) with the walk oldest-first
+    and `limit` a cap, 256 parked bodies consumed the whole budget and an
+    ORPHAN whose mtime ranked past them was never enrolled — the client had
+    already pruned its copy on our 2xx, so that turn was lost.
+
+    Here: two older bodies whose rows EXIST, one newer body with NO row (the
+    orphan), `limit=1`. The pass must enrol the orphan, never re-hash an indexed
+    body, and count only what it created.
+    """
+    import os
+    import time as _time
+
+    import tortoise.capture_intake as ci_mod
+
+    root = str(stage_root)
+    store = MemoryIntakeStore()
+    indexed = {}
+    for i in range(2):
+        item_id = f"ci_00000000000{i}1_aaaaaaaaaaaa"
+        path, sha = stage_body(
+            root, item_id=item_id, org_id="o1", graph="g1",
+            session_id=f"s{i}", enqueued_at=1000.0 + i,
+            payload={"conversation": [{"role": "user", "content": f"old {i}"}]})
+        os.utime(path, (1000.0 + i, 1000.0 + i))
+        indexed[item_id] = path
+        store.put_row({
+            "item_id": item_id, "org_id": "o1", "graph": "g1",
+            "session_id": f"s{i}", "staged_path": path,
+            "content_sha256": sha, "enqueued_at": 1000.0 + i,
+            "attempts": 2, "state": IntakeState.QUEUED.value,
+            "last_error": None, "failed_at": None, "rearms": 0,
+        })
+    orphan_id = "ci_0000000000991_bbbbbbbbbbbb"
+    orphan_path, _orphan_sha = stage_body(
+        root, item_id=orphan_id, org_id="o1", graph="g1", session_id="s9",
+        enqueued_at=2000.0,
+        payload={"conversation": [{"role": "user", "content": "orphan"}]})
+    os.utime(orphan_path, (2000.0, 2000.0))
+
+    hashed: list[str] = []
+    real_sha = ci_mod._sha256_of_file
+
+    def _counting_sha(path: str) -> str:
+        hashed.append(path)
+        return real_sha(path)
+
+    monkeypatch.setattr(ci_mod, "_sha256_of_file", _counting_sha)
+
+    seen: list[dict] = []
+    enrolled = enrol_staged_bodies(
+        root, seen.append, now=_time.time() + 86_400, limit=1,
+        existing_ids=lambda _org, _graph: store.item_ids())
+    assert [m["item_id"] for m in enrolled] == [orphan_id], (
+        "the pass did not enrol the orphan: an already-indexed body consumed "
+        "the budget before the existence check")
+    assert hashed == [orphan_path], (
+        "an already-indexed body was re-read and re-hashed — the 60 s sweep "
+        "burned a full-file SHA-256 on every parked body every minute")
+    assert [row["item_id"] for row in seen] == [orphan_id], (
+        "an indexed row was re-PUT and counted as a recovery")
+
+    # The store knows the indexed ids (the skip set's source).
+    assert store.item_ids() >= set(indexed)
+
+
+def test_enrolment_enrols_nothing_when_the_index_cannot_be_read(stage_root):
+    """⛔ `existing_ids` returning None is an UNREADABLE index, not "no rows".
+
+    A pass that treated an unreadable index as empty would re-hash and re-MERGE
+    every body it could not see and count them all as recoveries. Fail closed:
+    enrol nothing this pass, retry on the next one.
+    """
+    root = str(stage_root)
+    path, _sha = stage_body(
+        root, item_id="ci_0000000000001_aaaaaaaaaaaa", org_id="o1",
+        graph="g1", session_id="s1", enqueued_at=1000.0,
+        payload={"conversation": [{"role": "user", "content": "hi"}]})
+    import os
+    os.utime(path, (1000.0, 1000.0))
+    seen: list[dict] = []
+    import time as _time
+    enrolled = enrol_staged_bodies(
+        root, seen.append, now=_time.time() + 86_400,
+        existing_ids=lambda _org, _graph: None)
+    assert enrolled == [] and seen == [], (
+        "a pass over an unreadable index enrolled the body anyway")
+
+
+def test_the_envelope_carries_the_resolved_tenancy_ids_never_a_credential(
+        stage_root):
+    """⛔ #14707 review P1 — a background drain has no credential to re-resolve
+    against, so the ACCEPTING request's resolved graph ids travel in the header.
+
+    They are `public.graphs` ids (the D5 whitelist), never a key/token/hash.
+    """
+    q, store, _ = _queue(stage_root)
+    q.accept(org_id="org_1",
+             graph="org_1_g_0123456789abcdef", session_id="s1",
+             payload={"conversation": [{"role": "user", "content": "hi"}]},
+             graph_id="g_0123456789abcdef", default_graph_id=None)
+    row = store.rows()[0]
+    with open(row.staged_path, encoding="utf-8") as fh:
+        header = json.loads(fh.readline())
+    assert header["graph_id"] == "g_0123456789abcdef"
+    assert "default_graph_id" not in header
+    flat = json.dumps(header).lower()
+    for forbidden in ("api_key", "apikey", "bearer", "password", "token", "secret"):
+        assert forbidden not in flat, (
+            f"the envelope must not carry {forbidden!r} — only graph ids")
+
+
 # ── the label is what makes the queue findable ─────────────────────────────
 
 def test_the_queue_label_is_a_single_constant_used_by_every_statement():
@@ -481,7 +623,7 @@ def test_the_queue_label_is_a_single_constant_used_by_every_statement():
         mod._CLAIM_CYPHER, mod._PUT_CYPHER, mod._COMPLETE_CYPHER,
         mod._RELEASE_CYPHER, mod._DEPTH_CYPHER, mod._OLDEST_CYPHER,
         mod._ROWS_CYPHER, mod._RECLAIM_STALE_CYPHER, mod._SESSION_CYPHER,
-        mod._PARKED_SESSION_CYPHER, mod._REARM_CYPHER,
+        mod._PARKED_SESSION_CYPHER, mod._REARM_CYPHER, mod._ITEM_IDS_CYPHER,
     ]
     for cypher in cyphers:
         assert f":{CAPTURE_INTAKE_LABEL}" in cypher

@@ -105,9 +105,12 @@ that is copied, not the directory: batch bodies are documents staged under
   only row deletion, and it runs only after the capture path reported a terminal
   outcome.
 * It stores NO credential — not in the row and not in the staged body. The
-  envelope carries `org_id` and the resolved graph name only; the worker
-  re-resolves the tenant through the API's own tenancy resolver, so no key,
-  token or hash is ever copied to disk or to a graph.
+  envelope carries `org_id`, the resolved graph name, and the two control-plane
+  graph ids the accepting request's own tenancy resolver answered
+  (`graph_id`, `default_graph_id` — the org-field whitelist D5 records); the
+  worker's drain binds its record tenant from those, because a background sweep
+  has no credential to re-resolve against (#14707 review P1). No key, token or
+  hash is ever copied to disk or to a graph.
 """
 
 from __future__ import annotations
@@ -335,7 +338,9 @@ def _body_path(root: str, org_id: str, item_id: str) -> str:
 
 
 def _envelope_header(*, item_id: str, org_id: str, graph: str | None,
-                     session_id: str, enqueued_at: float) -> dict:
+                     session_id: str, enqueued_at: float,
+                     graph_id: str | None = None,
+                     default_graph_id: str | None = None) -> dict:
     """The FIRST LINE of a staged body: everything a re-enrol or a drain's
     tenant resolution needs, and nothing that carries a turn's text.
 
@@ -343,8 +348,19 @@ def _envelope_header(*, item_id: str, org_id: str, graph: str | None,
     tenancy of every staged body it finds, and reading a 2.5 MB payload to learn
     an `org_id` would make a recovery pass cost the sum of the backlog. One
     `readline` per file answers it.
+
+    ⛔ THE RESOLVED TENANCY, NEVER A CREDENTIAL (#14707 review P1). A background
+    drain has no credential to re-resolve against, so the two graph ids the
+    ACCEPTING REQUEST's tenancy resolver already answered travel here beside
+    `org_id` and the graph name. They are `public.graphs` ids — the org-field
+    whitelist D5 records — never a key, token or hash. Without them a recovered
+    tenant's drain (a) binds no record tenant (`no_tenant` on every hosted
+    write, so the turn lands in the cache and not in the system of record),
+    (b) keys the same-session 409 on `org_{id}` instead of the graph the row
+    lives in, and (c) reads the DEFAULT graph's `session_recording` override
+    instead of the custom graph's.
     """
-    return {
+    header = {
         "v": _ENVELOPE_VERSION,
         "item_id": item_id,
         "org_id": org_id,
@@ -352,11 +368,18 @@ def _envelope_header(*, item_id: str, org_id: str, graph: str | None,
         "session_id": session_id,
         "enqueued_at": float(enqueued_at),
     }
+    if graph_id:
+        header["graph_id"] = str(graph_id)
+    if default_graph_id:
+        header["default_graph_id"] = str(default_graph_id)
+    return header
 
 
 def stage_body(root: str, *, item_id: str, org_id: str, graph: str | None,
                session_id: str, enqueued_at: float,
-               payload: Mapping[str, Any]) -> tuple[str, str]:
+               payload: Mapping[str, Any],
+               graph_id: str | None = None,
+               default_graph_id: str | None = None) -> tuple[str, str]:
     """Stage one capture body OUTSIDE every graph. Returns ``(path, sha256)``.
 
     The bytes are written BEFORE the row exists — the order is the promise: an
@@ -372,7 +395,8 @@ def stage_body(root: str, *, item_id: str, org_id: str, graph: str | None,
     directory = os.path.dirname(target)
     header = json.dumps(
         _envelope_header(item_id=item_id, org_id=org_id, graph=graph,
-                         session_id=session_id, enqueued_at=enqueued_at),
+                         session_id=session_id, enqueued_at=enqueued_at,
+                         graph_id=graph_id, default_graph_id=default_graph_id),
         separators=(",", ":"), sort_keys=True)
     # ⛔ ONE LINE OF HEADER, THEN THE PAYLOAD: the payload is dumped on ONE line
     # too (`ensure_ascii` escapes every control character, so a turn containing
@@ -435,7 +459,15 @@ def read_staged_body(path: str, expected_sha256: str) -> dict:
             f"staged capture body {path!r} is unreadable: "
             f"{type(exc).__name__}: {exc}") from exc
     actual = hashlib.sha256(blob.encode("utf-8")).hexdigest()
-    if expected_sha256 and actual != expected_sha256:
+    # ⛔ AN EMPTY FINGERPRINT IS NOT "verification passed" (#14707 review P3):
+    # the module's invariant is that `content_sha256` covers the whole file, so
+    # a row that carries none (a legacy/foreign writer, a dataclass default) must
+    # be REFUSED rather than capturing whatever bytes are on disk.
+    if not expected_sha256:
+        raise StagedBodyUnavailable(
+            f"staged capture body {path!r} carries no recorded content_sha256 — "
+            "refusing to capture bytes that cannot be verified")
+    if actual != expected_sha256:
         raise StagedBodyUnavailable(
             f"staged capture body {path!r} does not match its fingerprint "
             f"(recorded {expected_sha256[:16]}…, measured {actual[:16]}…) — "
@@ -503,7 +535,10 @@ def staged_body_paths(root: str) -> list[tuple[str, float]]:
 def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                         now: float,
                         grace_s: float = CAPTURE_INTAKE_ENROL_GRACE_S,
-                        limit: int = 256) -> list[dict]:
+                        limit: int = 256,
+                        existing_ids: Callable[
+                            [str, str | None], set[str] | None] | None = None,
+                        ) -> list[dict]:
     """Turn staged bodies that have no row back into queue rows.
 
     ⛔ **THIS IS WHAT MAKES A GRAPH REBUILD NON-LOSSY, AND IT IS WHY THE
@@ -519,14 +554,27 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     still exists is a no-op rather than a reset: re-enrolment can never clear a
     live row's attempts, state or backoff.
 
+    ⛔ **AND A BODY THAT ALREADY HAS A ROW IS SKIPPED, NOT RE-ENROLLED
+    (#14707 review P2).** `existing_ids(org_id, graph)` answers the item ids the
+    tenant's index already holds (`IntakeStore.item_ids`), or `None` when that
+    index could not be read this pass. Without it a 60 s sweep walked every body
+    older than the grace window, read and SHA-256'd its WHOLE file (up to the
+    plan's ~2.5 MB bound), issued a `MERGE` no-op and counted it as "enrolled" —
+    inflating `/health.intake.enrolled` by one per body per minute, and, because
+    the walk is oldest-mtime-first and `limit` is a cap, letting 256 already
+    indexed bodies consume the whole budget so an ORPHANED body whose mtime
+    ranked past them was never reached (the exact loss this pass exists to
+    repair). `None` from the callback means the index is unreadable: this pass
+    enrols NOTHING for that tenant and retries on the next one, rather than
+    re-writing rows it cannot see and calling them recoveries.
+
     Returns the envelopes it enrolled, so a caller can log (or drain) exactly
     what it recovered.
     """
     cutoff = float(now) - max(0.0, float(grace_s))
+    cap = max(1, int(limit))
     enrolled: list[dict] = []
     for path, mtime in staged_body_paths(root):
-        if len(enrolled) >= max(1, int(limit)):
-            break
         if float(mtime) > cutoff:
             continue
         try:
@@ -536,14 +584,30 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
             # is also NOT deleted: it stays on disk, where an operator can see
             # it, which is the safe direction for bytes that may be a turn.
             continue
+        item_id = str(meta.get("item_id") or "")
+        org_id = str(meta.get("org_id") or "")
+        graph = (str(meta["graph"]) if meta.get("graph") is not None
+                 else None)
+        if not item_id or not org_id:
+            continue
+        # ⛔ THE EXISTENCE CHECK COMES BEFORE THE BUDGET, THE HASH AND THE PUT:
+        # an already-indexed body costs one header read and nothing else.
+        if existing_ids is not None:
+            known = existing_ids(org_id, graph)
+            if known is None or item_id in known:
+                continue
+        if len(enrolled) >= cap:
+            break
+        content_sha256 = _sha256_of_file(path)
+        if not content_sha256:
+            continue
         row = {
-            "item_id": str(meta.get("item_id") or ""),
-            "org_id": str(meta.get("org_id") or ""),
-            "graph": (str(meta["graph"]) if meta.get("graph") is not None
-                      else None),
+            "item_id": item_id,
+            "org_id": org_id,
+            "graph": graph,
             "session_id": str(meta.get("session_id") or ""),
             "staged_path": path,
-            "content_sha256": _sha256_of_file(path),
+            "content_sha256": content_sha256,
             "enqueued_at": float(meta.get("enqueued_at") or mtime),
             "attempts": 0,
             "state": IntakeState.QUEUED.value,
@@ -551,8 +615,6 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
             "failed_at": None,
             "rearms": 0,
         }
-        if not row["item_id"] or not row["org_id"] or not row["content_sha256"]:
-            continue
         put(row)
         enrolled.append(meta)
     return enrolled
@@ -641,6 +703,8 @@ class IntakeStore(Protocol):
 
     def put(self, item: CaptureIntakeItem) -> None: ...
 
+    def item_ids(self) -> set[str]: ...
+
     def claim_next(self, now: float) -> CaptureIntakeItem | None: ...
 
     def complete(self, item_id: str) -> None: ...
@@ -685,6 +749,11 @@ class MemoryIntakeStore:
         """Insert a row IF ABSENT — the enrol path's shape, mirrored here."""
         with self._lock:
             self._rows.setdefault(str(row["item_id"]), dict(row))
+
+    def item_ids(self) -> set[str]:
+        """Every item id that already has a row — the enrol pass's skip set."""
+        with self._lock:
+            return set(self._rows)
 
     def claim_next(self, now: float) -> CaptureIntakeItem | None:
         with self._lock:
@@ -850,6 +919,13 @@ _PUT_CYPHER = (
     "RETURN i.item_id"
 )
 
+#: The enrol pass's skip set (#14707 review P2): the item ids this tenant's
+#: index already holds, read ONCE per pass instead of an existence read per
+#: staged body. One statement, no payload, no text.
+_ITEM_IDS_CYPHER = (
+    f"MATCH (i:{CAPTURE_INTAKE_LABEL}) RETURN i.item_id"
+)
+
 _COMPLETE_CYPHER = (
     f"MATCH (i:{CAPTURE_INTAKE_LABEL} {{item_id: $item_id}}) DETACH DELETE i"
 )
@@ -932,8 +1008,10 @@ class GraphIntakeStore:
     staging placement plus `enrol_staged_bodies` is what closes it.
 
     ⛔ Nothing here reads or writes a credential. `org_id` and the resolved graph
-    name are the only tenancy facts stored; the drain re-resolves the tenant
-    through the API's own resolver.
+    name are the only tenancy facts stored on the ROW; the staged envelope also
+    carries the accepting request's resolved graph ids (`graph_id`,
+    `default_graph_id`) so a background drain can bind the same record tenant
+    without a credential (#14707 review P1) — never a key, token or hash.
     """
 
     def __init__(self, query: Callable[..., Iterable], *,
@@ -976,6 +1054,16 @@ class GraphIntakeStore:
     def put_row(self, row: Mapping[str, Any]) -> None:
         """Insert a row IF ABSENT — never a reset (the enrol path's shape)."""
         self._run(_PUT_CYPHER, dict(row))
+
+    def item_ids(self) -> set[str]:
+        """Every item id that already has a row — the enrol pass's skip set.
+
+        ⛔ ONE read per tenant per pass, not one per staged body: the index is
+        the only thing that can say which bodies are already rows (#14707
+        review P2).
+        """
+        rows = self._run(_ITEM_IDS_CYPHER, {})
+        return {str(r[0]) for r in rows if r and r[0] is not None}
 
     def claim_next(self, now: float) -> CaptureIntakeItem | None:
         rows = self._run(_CLAIM_CYPHER, {
@@ -1194,7 +1282,9 @@ class CaptureIntake:
 
     # ── the door ───────────────────────────────────────────────────────────
     def accept(self, *, org_id: str, graph: str | None, session_id: str,
-               payload: Mapping[str, Any]) -> IntakeAcceptance:
+               payload: Mapping[str, Any],
+               graph_id: str | None = None,
+               default_graph_id: str | None = None) -> IntakeAcceptance:
         """Stage the body, write the row, return what to tell the caller.
 
         ⛔ ORDER IS THE PROMISE, and it is `batch_ingest`'s: the BODY is written
@@ -1223,7 +1313,8 @@ class CaptureIntake:
         staged_path, content_sha256 = stage_body(
             root, item_id=item_id, org_id=str(org_id),
             graph=(str(graph) if graph else None), session_id=str(session_id),
-            enqueued_at=now, payload=payload)
+            enqueued_at=now, payload=payload,
+            graph_id=graph_id, default_graph_id=default_graph_id)
         item = CaptureIntakeItem(
             item_id=item_id,
             org_id=str(org_id),

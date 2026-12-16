@@ -843,3 +843,199 @@ def test_the_recovered_tenant_capture_opens_the_graph_its_row_lives_in(
         f"the recovered tenant's capture opened {opened!r} — not the graph its intake row "
         "lives in, so the turn is written to another tenant's memory and the row "
         "is then deleted from the graph that never saw it")
+
+
+# ── the enrol sweep's tenancy (#14707 review P1/P2) ────────────────────────
+
+def test_the_enrol_pass_keeps_a_real_tenant_and_recovers_the_graph_ids(
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
+) -> None:
+    """⛔ #14707 review P1 — the 60 s enrol pass used to OVERWRITE the registry.
+
+    It called `_capture_intake_note_tenant({"org_id": ..., "_intake_graph_name":
+    graph}, graph)` for every tenant with a staged body older than the 600 s
+    grace, replacing `_CAPTURE_INTAKE_TENANTS[key]`'s REAL request org dict with
+    that credential-less synthetic one — and for a post-restart tenant the
+    synthetic dict was the only registration it ever got. Every drain then ran
+    `_capture_session_impl` with a dict that:
+      * carried no `graph_id`, so `_graph_recording_override` read the DEFAULT
+        graph's `session_recording` override instead of the custom graph's;
+      * carried no `graph_namespace`/`graph_id`, so `_capture_session_key`
+        resolved `org_{id}` instead of the graph the row lives in;
+      * carried no resolved record tenant, so `_capture_intake_open_sdk`'s
+        `_make_sdk` left every hosted write refused `no_tenant`.
+    All three are fixed by the envelope carrying the accepting request's own
+    resolved graph ids and by the sweep never replacing a live request dict.
+    """
+    import os
+
+    root = tmp_path / "staging"
+    graph_bound = "org_3_g_0123456789abcdef"
+    staged = [
+        # a tenant this process has ALREADY served (a real request org dict)
+        ("org_1", "org_1_g_1111111111111111",
+         "ci_0000000000011_aaaaaaaaaaaa",
+         {"graph_id": "g_1111111111111111"}),
+        # a post-restart org-wide tenant (no request in this process)
+        ("org_2", "org_2", "ci_0000000000022_bbbbbbbbbbbb",
+         {"default_graph_id": "g_2222222222222222"}),
+        # a post-restart graph-bound tenant
+        ("org_3", graph_bound, "ci_0000000000033_cccccccccccc",
+         {"graph_id": "g_0123456789abcdef"}),
+    ]
+    for org_id, graph, item_id, ids in staged:
+        path, _sha = ci.stage_body(
+            str(root), item_id=item_id, org_id=org_id, graph=graph,
+            session_id="s1", enqueued_at=1000.0,
+            payload={"conversation": [{"role": "user", "content": "hi"}]},
+            **ids)
+        os.utime(path, (1000.0, 1000.0))
+
+    written: dict[str, list[dict]] = {}
+
+    class _Proj:
+        def __init__(self, name):
+            self.name = name
+
+    class _Store:
+        def __init__(self, proj):
+            self.graph = proj.name
+            written.setdefault(self.graph, [])
+
+        def item_ids(self):
+            return {str(r["item_id"]) for r in written[self.graph]}
+
+        def put_row(self, row):
+            written[self.graph].append(row)
+
+    class _FakeSDK:
+        def __init__(self, name):
+            self._name = name
+
+        def _get_proj(self):
+            return _Proj(self._name)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ha, "_make_sdk", lambda **kw: _FakeSDK(kw.get("graph_name")))
+    monkeypatch.setattr(ha, "_graph_query_seam", lambda proj: proj)
+    monkeypatch.setattr(ha, "_GraphIntakeStore", _Store)
+    monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(root))
+    counters = ci.IntakeCounters()
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_GENERATION", {})
+
+    real_org = {"org_id": "org_1", "graph_id": "g_1111111111111111",
+                "graph_namespace": "org_1_g_1111111111111111",
+                "legacy_full_access": True}
+    key1 = "org_1:org_1_g_1111111111111111"
+    ha._CAPTURE_INTAKE_TENANTS[key1] = (real_org, "org_1_g_1111111111111111")
+
+    total = ha._capture_intake_enrol_sync()
+    assert total == 3, f"expected three re-enrolled rows, wrote {total}"
+
+    # 1. the real request dict was NOT replaced by a synthetic one.
+    kept_org, kept_graph = ha._CAPTURE_INTAKE_TENANTS[key1]
+    assert kept_org is real_org and kept_graph == "org_1_g_1111111111111111", (
+        "the enrol pass overwrote the live request org dict — the drain now "
+        "runs without the credential-derived tenancy the request resolved")
+
+    # 2. the post-restart org-wide tenant carries its default graph id.
+    wide_org, _ = ha._CAPTURE_INTAKE_TENANTS["org_2:org_2"]
+    assert wide_org["org_id"] == "org_2"
+    assert wide_org["default_graph_id"] == "g_2222222222222222", (
+        "the recovered org-wide tenant lost its record tenant — every hosted "
+        "write from the drain is refused `no_tenant`")
+    assert wide_org["graph_namespace"] == "org_2"
+
+    # 3. the post-restart graph-bound tenant carries its graph id.
+    bound_org, _ = ha._CAPTURE_INTAKE_TENANTS[f"org_3:{graph_bound}"]
+    assert bound_org["graph_id"] == "g_0123456789abcdef", (
+        "the recovered graph-bound tenant lost its graph id — the recording "
+        "override and the same-session key both fall back to the org default")
+    assert bound_org["graph_namespace"] == graph_bound
+    assert bound_org[ha._INTAKE_GRAPH_NAME_KEY] == graph_bound
+
+    # 4. the pass is idempotent: a second pass re-hashes and re-PUTs NOTHING and
+    #    does not inflate `/health.intake.enrolled`.
+    assert counters.enrolled == 3
+    assert ha._capture_intake_enrol_sync() == 0, (
+        "a second enrol pass over the same bodies re-enrolled them — the "
+        "budget/existence check (#14707 review P2) is not skipping indexed rows")
+    assert counters.enrolled == 3, (
+        "already-indexed bodies were counted as recoveries on a later pass — "
+        "the enrolled counter is a phantom")
+    assert all(len(rows) == 1 for rows in written.values())
+
+
+def test_the_recovered_tenant_binds_the_same_record_tenant_and_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """⛔ #14707 review P1 — the recovered tenant's drain must land on the SAME
+    tenancy the accepting request resolved.
+
+    Three product promises, one dict:
+      * `_capture_session_key` must put a drained capture in the same
+        same-session bucket as a live request for that graph (#3129);
+      * `record_tenant_for` must answer the request's own (org_id, graph_id), so
+        `_capture_intake_open_sdk` binds a record tenant and the accepted turn
+        reaches the Postgres system of record (STORAGE-ARCHITECTURE §2.0);
+      * `graph_id` must be present because `_graph_recording_override` keys on
+        it — a per-graph recording-off override must not be bypassed on a drain.
+    """
+    import tortoise.supabase_control as supabase_control
+    from tortoise.record_writer import record_tenant_for
+
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+
+    graph_id = "g_0123456789abcdef"
+    graph = f"org_1_{graph_id}"
+    request_org = {"org_id": "org_1", "graph_id": graph_id,
+                   "graph_namespace": graph}
+    recovered = ha._capture_intake_recovered_org(
+        "org_1", graph, {"graph_id": graph_id})
+
+    assert ha._capture_session_key(recovered, "s1") == \
+        ha._capture_session_key(request_org, "s1"), (
+            "the recovered tenant keys the same-session 409 on a different "
+            "graph than the live request (#3129 window reopened)")
+    assert recovered.get("graph_id") == graph_id, (
+        "_graph_recording_override keys on graph_id — without it a per-graph "
+        "recording-off override is bypassed on a drain")
+    assert record_tenant_for(recovered, control_plane_ids=True) == \
+        record_tenant_for(request_org, control_plane_ids=True) == \
+        ("org_1", graph_id)
+
+    class _FakeSDK:
+        _record_tenant = None
+
+        def _bind_record_tenant(self, org_id, gid):
+            self._record_tenant = (org_id, gid)
+
+        def close(self):
+            pass
+
+    opened: list[dict] = []
+
+    def _make(**kw):
+        opened.append(kw)
+        return _FakeSDK()
+
+    monkeypatch.setattr(ha, "_make_sdk", _make)
+    sdk = ha._capture_intake_open_sdk(recovered)
+    assert opened == [{"graph_name": graph}]
+    assert sdk._record_tenant == ("org_1", graph_id), (
+        "the recovered-tenant SDK carries no record tenant — every hosted "
+        "write from the drain is refused `no_tenant` and the turn never "
+        "reaches the record")
+
+    # The org-wide shape names the default graph's id the same way.
+    wide_req = {"org_id": "org_2", "default_graph_id": "g_2222222222222222"}
+    wide = ha._capture_intake_recovered_org(
+        "org_2", "org_2", {"default_graph_id": "g_2222222222222222"})
+    assert ha._capture_session_key(wide, "s1") == \
+        ha._capture_session_key(wide_req, "s1")
+    assert record_tenant_for(wide, control_plane_ids=True) == \
+        ("org_2", "g_2222222222222222")
