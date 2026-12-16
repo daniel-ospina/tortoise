@@ -3876,8 +3876,8 @@ def test_every_runbook_citation_in_this_file_lands_on_what_it_names():
         1040: r"test_the_changes_job_carries_no_job_scope_env",
         # 8h-bis quotes the label-contract table for the pre-mitigation absolute it pins: the two
         # rows a comment about what the pool CLAIMS must land on (the pair, and `:26` alone).
-        25: r"\*\*GitHub-hosted, plus — as a temporary mitigation",
-        26: r"^\| `ubuntu-24\.04` \| 11 \| \*\*GitHub-hosted, plus — as a temporary mitigation",
+        25: r"^\| `ubuntu-latest` \|",
+        26: r"^\| `ubuntu-24\.04` \| 11 \| \*\*GitHub-hosted only — pinned to hosted on purpose",
     }
 
     ref = re.compile(r"docs/ops/ci-runner-x64\.md:(\d+)(?:-(\d+))?")
@@ -3991,8 +3991,8 @@ _TOOLS_CITING_THE_RUNBOOK = (
 # citing comment names. Keyed by the runbook line the citation must point at at THIS head.
 _TOOLS_RUNBOOK_ANCHORS: dict[int, str] = {
     13: r"^# x86_64 CI runners",
-    25: r"\*\*GitHub-hosted, plus — as a temporary mitigation",
-    26: r"^\| `ubuntu-24\.04` \| 11 \| \*\*GitHub-hosted, plus — as a temporary mitigation",
+    25: r"^\| `ubuntu-latest` \|",
+    26: r"^\| `ubuntu-24\.04` \| 11 \| \*\*GitHub-hosted only — pinned to hosted on purpose",
     90: r"still does \*\*not\*\* claim any",
     95: r"DROPS the whole class on re-registration",
     1018: r"^\| `40986603502`",
@@ -4364,21 +4364,21 @@ _WALL_CLOCK_CITATION_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # the new base — so the doc's own prose (`.[test,postgres]`, `install-cpu-torch`
     # + `.[test,embeddings]`) still names what it points at and is not reworded with
     # the flag.
-    ("python-ci.yml:4846",
+    ("python-ci.yml:4865",
      ("pip install -c .github/ci-constraints.txt -e '.[test,postgres]'",)),
-    ("python-ci.yml:2952-2959",
+    ("python-ci.yml:2969-2976",
      ("install-cpu-torch",
       "pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'")),
-    ("python-ci.yml:4836-4838", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
-    ("python-ci.yml:3239", ("cache: pip",)),
+    ("python-ci.yml:4855-4857", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
+    ("python-ci.yml:3256", ("cache: pip",)),
     # #11273 review (P1): the three citations that PR's correction ADDED. A citation outside this
     # register is an unchecked claim — the doc's arms only ever resolved the registered ones — so
     # adding it here is what puts a new citation under the pin instead of beside it. Each span is
     # anchored on `path:` as well as `uses:`, so a bare `uses: actions/cache@v4` line (there are
     # several in this workflow) cannot satisfy it from the wrong step.
-    ("python-ci.yml:2945-2949", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
-    ("python-ci.yml:2990-2992", ("actions/cache@v4", "path: ~/.cache/huggingface")),
-    ("python-ci.yml:3562-3564", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:2961-2965", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
+    ("python-ci.yml:3007-3009", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:3580-3582", ("actions/cache@v4", "path: ~/.cache/huggingface")),
 )
 
 #: The citation shape the completeness arm below reads — a line number or a line RANGE.
