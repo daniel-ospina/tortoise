@@ -300,17 +300,25 @@ def test_scenario_overlay_source_url_fallback_is_batched(journal_sdk,
     conn = _FakeRecordConn(org_id)
     url_a = "https://example.com/a"
     url_b = "https://example.com/b"
+    url_c = "https://example.com/c"
+    # src-c has a node_key distinct from its canonical id, so seeding by its
+    # id exercises the fallback's `id = ANY(%s)` branch (the node_key probe
+    # misses) and binds the canonical id alias.
+    src_c_row = {"node_key": "src-c-nodekey", "id": "src-c-id",
+                 "url": url_c, "title": "C"}
     conn.source_rows = {
         "src-a": {"node_key": "src-a", "id": "src-a", "url": url_a,
                   "title": "A"},
         "src-b": {"node_key": "src-b", "id": "src-b", "url": url_b,
                   "title": "B"},
+        "src-c-nodekey": src_c_row,
     }
     conn.nodes["source"] = {
         "src-a": {"node_key": "src-a", "id": "src-a", "url": url_a,
                   "title": "A"},
         "src-b": {"node_key": "src-b", "id": "src-b", "url": url_b,
                   "title": "B"},
+        "src-c-nodekey": src_c_row,
     }
     # The incident relation names the Source by its canonical id (src-a), so
     # the overlay must resolve it through the alias bound by the fallback.
@@ -322,13 +330,15 @@ def test_scenario_overlay_source_url_fallback_is_batched(journal_sdk,
     ]
     _arm_pg(sdk, monkeypatch, org_id, graph_id, conn)
 
-    overlay = sdk._record_scenario_overlay([url_a, url_b])
+    overlay = sdk._record_scenario_overlay([url_a, url_b, "src-c-id"])
     assert overlay is not None
     nodes = overlay["nodes"]
     assert nodes[url_a]["id"] == "src-a"
     assert nodes[url_b]["id"] == "src-b"
     assert nodes["src-a"]["url"] == url_a
     assert nodes["src-b"]["url"] == url_b
+    assert nodes["src-c-id"]["id"] == "src-c-id"
+    assert nodes["src-c-id"]["url"] == url_c
 
     fallback_sql = [
         (sql, params) for sql, params in conn.executed
@@ -337,7 +347,9 @@ def test_scenario_overlay_source_url_fallback_is_batched(journal_sdk,
     assert len(fallback_sql) == 1, (
         "the Source url/id fallback must be one batched query")
     _sql, params = fallback_sql[0]
-    assert params == (org_id, graph_id, [url_a, url_b], [url_a, url_b])
+    assert params == (
+        org_id, graph_id, [url_a, url_b, "src-c-id"],
+        [url_a, url_b, "src-c-id"])
 
     source_node_sql = [
         (sql, params) for sql, params in conn.executed
@@ -345,7 +357,7 @@ def test_scenario_overlay_source_url_fallback_is_batched(journal_sdk,
     ]
     fallback_reads = [
         params for _sql, params in source_node_sql
-        if params[2] == ["src-a", "src-b"]
+        if params[2] == ["src-a", "src-b", "src-c-nodekey"]
     ]
     assert len(fallback_reads) == 1, (
         "the fallback node_keys must be fetched in one batched read")
@@ -362,17 +374,26 @@ def test_scenario_overlay_sql_is_o1_across_10_and_150_incident_nodes(
         conn = _FakeRecordConn(org_id)
         seeds = [f"p-{i}" for i in range(n)]
         for i, pid in enumerate(seeds):
-            oid = f"obj-{i}"
+            # Alternate Object/Subject so BOTH EVENT_STREAM_FOLDS labels are
+            # read in the same overlay and must share one lifecycle scan.
+            if i % 2 == 0:
+                label, oid = "Object", f"obj-{i}"
+                conn.nodes.setdefault("object", {})[oid] = {
+                    "node_key": oid, "id": oid, "name": f"obj {i}",
+                    "object_kind": "service",
+                }
+            else:
+                label, oid = "Subject", f"subj-{i}"
+                conn.nodes.setdefault("subject", {})[oid] = {
+                    "node_key": oid, "id": oid, "name": f"subj {i}",
+                    "subject_kind": "other",
+                }
             conn.nodes.setdefault("point", {})[pid] = {
                 "node_key": pid, "id": pid, "content": f"claim {i}",
                 "point_kind": "claim",
             }
-            conn.nodes.setdefault("object", {})[oid] = {
-                "node_key": oid, "id": oid, "name": f"obj {i}",
-                "object_kind": "service",
-            }
             conn.incident_rows.append(
-                ("IMPL", "Object", oid, "Point", pid, 1, None, None, None,
+                ("IMPL", label, oid, "Point", pid, 1, None, None, None,
                  None))
         conn.lifecycle_rows = [{
             "seq": 1, "event_type": "EntityMutated", "event_kind": None,
@@ -380,6 +401,12 @@ def test_scenario_overlay_sql_is_o1_across_10_and_150_incident_nodes(
             "about_entities_camel": None, "label": "Object",
             "node_id": "obj-0", "restatus_status": "archived",
             "birth_status": None, "node_id_raw": "obj-0",
+        }, {
+            "seq": 2, "event_type": "EntityMutated", "event_kind": None,
+            "object_name": None, "about_entities": None,
+            "about_entities_camel": None, "label": "Subject",
+            "node_id": "subj-1", "restatus_status": "archived",
+            "birth_status": None, "node_id_raw": "subj-1",
         }]
         opened = []
         _arm_pg(sdk, monkeypatch, org_id, graph_id, conn)
@@ -392,6 +419,7 @@ def test_scenario_overlay_sql_is_o1_across_10_and_150_incident_nodes(
         assert len(overlay["nodes"]) == 2 * n
         assert len(overlay["direct_edges"]) == n
         assert overlay["nodes"]["obj-0"].get("status") == "archived"
+        assert overlay["nodes"]["subj-1"].get("status") == "archived"
         assert opened == [conn], (
             f"n={n}: expected one opened record connection, got {len(opened)}")
         assert conn.closed is True
