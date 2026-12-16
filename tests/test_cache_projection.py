@@ -3074,6 +3074,40 @@ def test_a_carried_stable_id_folds_the_one_object_not_every_same_named_carrier()
         "close — `target_object_id` must pin the fold to the imported Object")
 
 
+def test_a_position_terminal_carrier_is_not_reopened_by_a_legacy_name_fold():
+    """#16224 review 5: terminal-by-position carriers are excluded from
+    legacy name-keyed folds and the fold is idempotent on re-fold.
+
+    A closed-by-position imported Object (`isClosed`, terminal slot, `done`)
+    and a live same-named manual Object share the name. A legacy
+    `github.issue.reopened` resolves only the live carrier, exactly as the live
+    resolver excludes terminal holders; re-folding the result must not then
+    reopen the terminal carrier.
+    """
+    imported = cp.node_from_row(
+        "Object", {"id": "github-issue-r-7", "name": "repo#7",
+                   "object_kind": "pm:issue", "props": {
+                       "isClosed": True, "pipelineSlot": "terminal",
+                       "pipelineStageId": "done",
+                       "pipelineKey": "core:workitem"}})
+    manual = cp.node_from_row(
+        "Object", {"id": "manual-1", "name": "repo#7",
+                   "object_kind": "pm:issue", "props": {}})
+    reopen = cp.LifecycleEvent(seq=1, event_kind="github.issue.reopened",
+                               object_name="repo#7")
+    once = cp.apply_event_stream_folds((imported, manual), (reopen,))
+    by_key = {n.key: n.props for n in once}
+    assert by_key["github-issue-r-7"].get("isClosed") is True
+    assert by_key["github-issue-r-7"].get("pipelineStageId") == "done", (
+        "a position-terminal carrier was reopened by a legacy name fold")
+    assert by_key["manual-1"].get("isClosed") is not True, (
+        "the live carrier was not reopened")
+    twice = cp.apply_event_stream_folds(once, (reopen,))
+    assert {n.key: dict(n.props) for n in twice} == {
+        n.key: dict(n.props) for n in once}, (
+        "the legacy name fold is not idempotent on re-fold")
+
+
 def test_a_legacy_name_with_one_terminal_and_one_live_carrier_folds_the_live_one():
     """#16224 review 4: live/replay parity when a name has a terminal carrier.
 

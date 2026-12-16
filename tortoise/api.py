@@ -932,6 +932,16 @@ def _refuse_uncallerable_record_keys(fields: dict, type_: str, channel: str) -> 
     refuse a mismatch. On every other channel the key is refused outright.
     """
     forged = _named_from_caller(fields, _UNCALLERABLE_RECORD_KEYS)
+    # #16224: the fold unwraps `event.get("event", event)` and the record
+    # reader's `_PAYLOAD_EVENT` does the same, so a nested `event` map is a
+    # live channel for the SAME server-managed keys. One top-level-only check
+    # was bypassable through `event={...}` (measured: a forged
+    # `targetObjectId` inside `event` closed a victim Object).
+    _inner = fields.get("event") if isinstance(fields, dict) else None
+    if isinstance(_inner, dict):
+        for _nested in _named_from_caller(_inner, _UNCALLERABLE_RECORD_KEYS):
+            if _nested not in forged:
+                forged.append(_nested)
     if forged:
         raise ValueError(
             f"the `{type_}` {channel} does not take "

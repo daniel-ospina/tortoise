@@ -3631,6 +3631,12 @@ def test_target_object_id_is_server_managed_at_the_sdk_and_mcp_boundaries(sdk, t
         api.add_event("ev-forge-target", "github.issue.closed",
                       subject="issue:repo#1", object_name="repo#1",
                       targetObjectId="github-issue-repo-1")
+    # The nested `event` map is the fold's live coordinate channel too.
+    with pytest.raises(ValueError, match="targetObjectId"):
+        api.emit_belief("EventRecorded", event={
+            "id": "ev-forge-nested", "eventKind": "github.issue.closed",
+            "subject": "issue:x#1", "object": "decoy#1",
+            "targetObjectId": "github-issue-repo-1"})
 
 
 

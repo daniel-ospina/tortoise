@@ -3809,6 +3809,14 @@ def apply_event_stream_folds(
         current = node.props.get("status")
         name = node.props.get("name")
         events_for = by_target.get(name) if isinstance(name, str) else None
+        # #16224: a legacy name-keyed event resolves only LIVE carriers (the
+        # live `resolve_fold_name` excludes terminal holders), so a non-live
+        # Object — terminal by status, outdated, isClosed, or a terminal
+        # pipeline slot — must not receive the name-keyed list. Explicit
+        # id-coordinated events (by_id_for / by_object_id_for) remain
+        # addressable regardless of terminal state.
+        if node.label == "Object" and not _object_is_live(node):
+            events_for = None
         # #9974: the id-keyed half — an explicit `restatus` names its target by the
         # stable id (`MATCH (n:$label {id:$rid}) SET n += $state`), and so does a
         # CREATION record (its snapshot key is the `id`) — not by name —
