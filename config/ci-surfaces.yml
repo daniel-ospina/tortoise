@@ -4361,8 +4361,10 @@ surfaces:
   - test_16501_hosted_tortoise_export_record.py
   - test_16500_record_serve_skos_tags.py
   - test_16504_dream_consolidate_topics_pg_denial.py
+  - test_16514_capture_intake_backpressure.py
   - test_business_mapping_extractor.py
   - test_ci_cache_restore_bounds_14515.py
+  - test_epistemic_properties.py
   - test_fix_python_runpath.py
   # #16025: the hosted provider credit-balance monitor. `core` because EVERY
   # subject it pins is `core`-selecting — `tortoise/provider_balance.py` (the tier
