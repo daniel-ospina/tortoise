@@ -1,0 +1,401 @@
+import { useEffect, useState } from 'react'
+import {
+  CREDIBILITY_TIERS,
+  DRAFT_KIND_OPTIONS,
+  displayPredicateLabel,
+} from './vocabulary.js'
+
+export function ConnectComposer({
+  fromEntity = null,
+  toEntity: initialToEntity = null,
+  targetEdge = null,
+  contextView = null,
+  defaultPredicate = null,
+  onSearch = null,
+  onFetchCandidates = null,
+  onConnect = null,
+  onMitigate = null,
+  onClose = null,
+}) {
+  const isEdgeMode = Boolean(targetEdge && (targetEdge.operator_id || targetEdge.from_id))
+
+  const [query, setQuery] = useState('')
+  const [searchResults, setSearchResults] = useState([])
+  const [searchBusy, setSearchBusy] = useState(false)
+  const [selectedTarget, setSelectedTarget] = useState(initialToEntity)
+  const [createDraftOpen, setCreateDraftOpen] = useState(false)
+  const [draftTitle, setDraftTitle] = useState('')
+  const [draftKind, setDraftKind] = useState('core:Project')
+  const [candidatesPayload, setCandidatesPayload] = useState(null)
+  const [selectedCandidateId, setSelectedCandidateId] = useState(null)
+  const [showMoreRelations, setShowMoreRelations] = useState(false)
+  const [flipped, setFlipped] = useState(false)
+  const [suggestStatus, setSuggestStatus] = useState('idle')
+  const [mitigationReason, setMitigationReason] = useState('')
+  const [credibility, setCredibility] = useState('')
+  const [submitBusy, setSubmitBusy] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+
+  useEffect(() => {
+    setSelectedTarget(initialToEntity || null)
+  }, [initialToEntity])
+
+  useEffect(() => {
+    if (!isEdgeMode || typeof onFetchCandidates !== 'function') return undefined
+    let active = true
+    setErrorMsg('')
+    onFetchCandidates({
+      from_id: targetEdge.from_id,
+      to_id: targetEdge.to_id,
+      target_operator_id: targetEdge.operator_id || undefined,
+      suggest: false,
+    })
+      .then((res) => {
+        if (!active || !res) return
+        setCandidatesPayload(res)
+        const firstId = res.suggested_id || res.primary?.[0]?.id || res.candidates?.[0]?.id || null
+        setSelectedCandidateId(firstId)
+      })
+      .catch((err) => {
+        if (!active) return
+        setErrorMsg(err?.message || 'Could not load relevance options.')
+      })
+    return () => { active = false }
+  }, [isEdgeMode, targetEdge, onFetchCandidates])
+
+  useEffect(() => {
+    if (isEdgeMode || typeof onSearch !== 'function') return undefined
+    if (!query.trim()) {
+      setSearchResults([])
+      return undefined
+    }
+    let active = true
+    setSearchBusy(true)
+    onSearch(query.trim())
+      .then((res) => {
+        if (!active) return
+        setSearchResults(Array.isArray(res?.results) ? res.results : [])
+      })
+      .catch(() => {
+        if (!active) return
+        setSearchResults([])
+      })
+      .finally(() => {
+        if (active) setSearchBusy(false)
+      })
+    return () => { active = false }
+  }, [isEdgeMode, query, onSearch])
+
+  async function loadPairCandidates(targetObj, draftObj = null) {
+    if (!fromEntity?.id || typeof onFetchCandidates !== 'function') return
+    setErrorMsg('')
+    setFlipped(false)
+    setShowMoreRelations(false)
+    const req = {
+      from_id: fromEntity.id,
+      to_id: targetObj?.id || undefined,
+      draft_target: draftObj || undefined,
+      context_view: contextView || undefined,
+    }
+    try {
+      const det = await onFetchCandidates({ ...req, suggest: false })
+      setCandidatesPayload(det)
+      const list = Array.isArray(det?.candidates) ? det.candidates : []
+      const initialPick =
+        (defaultPredicate && list.some((c) => c.id === defaultPredicate) && defaultPredicate) ||
+        det?.suggested_id ||
+        det?.primary?.[0]?.id ||
+        list[0]?.id ||
+        null
+      setSelectedCandidateId(initialPick)
+
+      if (!det?.auto_selected && list.length > 1) {
+        setSuggestStatus('loading')
+        try {
+          const sug = await onFetchCandidates({ ...req, suggest: true })
+          if (sug?.suggested_id && list.some((c) => c.id === sug.suggested_id)) {
+            setCandidatesPayload((prev) => ({ ...(prev || {}), suggested_id: sug.suggested_id }))
+            if (!defaultPredicate) setSelectedCandidateId(sug.suggested_id)
+            setSuggestStatus('ready')
+          } else {
+            setSuggestStatus('unavailable')
+          }
+        } catch {
+          setSuggestStatus('unavailable')
+        }
+      } else {
+        setSuggestStatus('idle')
+      }
+    } catch (err) {
+      setErrorMsg(err?.message || 'Could not load allowed connections.')
+    }
+  }
+
+  function handlePickExisting(item) {
+    setSelectedTarget(item)
+    setCreateDraftOpen(false)
+    loadPairCandidates(item, null)
+  }
+
+  function handleApplyDraftTarget(e) {
+    e.preventDefault()
+    if (!draftTitle.trim()) return
+    const draftObj = { title: draftTitle.trim(), kind: draftKind }
+    setSelectedTarget(draftObj)
+    setCreateDraftOpen(false)
+    loadPairCandidates(null, draftObj)
+  }
+
+  const allCands = Array.isArray(candidatesPayload?.candidates) ? candidatesPayload.candidates : []
+  const primaryCands = Array.isArray(candidatesPayload?.primary) && candidatesPayload.primary.length > 0
+    ? candidatesPayload.primary
+    : allCands.slice(0, 4)
+  const moreCands = Array.isArray(candidatesPayload?.more)
+    ? candidatesPayload.more
+    : allCands.slice(4)
+  const selectedCand = allCands.find((c) => c.id === selectedCandidateId) || allCands[0] || null
+
+  async function handleSubmitNodeConnect() {
+    if (!fromEntity?.id || !selectedCand || typeof onConnect !== 'function') return
+    setSubmitBusy(true)
+    setErrorMsg('')
+    try {
+      const baseFrom = selectedCand.effective_from_id || fromEntity.id
+      const baseTo = selectedCand.effective_to_id || selectedTarget?.id || null
+      const finalFrom = flipped && baseTo ? baseTo : baseFrom
+      const finalTo = flipped && baseTo ? baseFrom : baseTo
+      await onConnect({
+        from_id: finalFrom,
+        to_id: finalTo,
+        predicate: selectedCand.predicate || selectedCand.id,
+        direction: selectedCand.direction ?? undefined,
+        operator: selectedCand.write_path === 'operator' ? true : undefined,
+        label: selectedCand.predicate || selectedCand.id,
+        draft_target: !selectedTarget?.id && selectedTarget?.title ? selectedTarget : undefined,
+      })
+      onClose?.()
+    } catch (err) {
+      setErrorMsg(err?.message || 'Could not save connection.')
+    } finally {
+      setSubmitBusy(false)
+    }
+  }
+
+  async function handleSubmitMitigation(e) {
+    e.preventDefault()
+    if (!selectedCand || !mitigationReason.trim() || typeof onMitigate !== 'function') return
+    setSubmitBusy(true)
+    setErrorMsg('')
+    try {
+      await onMitigate({
+        source_id: targetEdge.from_id,
+        target_id: targetEdge.to_id,
+        mechanism: targetEdge.mechanism === 'NAND' ? 'NAND' : 'IMPL',
+        reason: mitigationReason.trim(),
+        charge: selectedCand.charge || 'decrease',
+        magnitude: selectedCand.magnitude || 'moderate',
+        credibility: credibility || undefined,
+      })
+      onClose?.()
+    } catch (err) {
+      setErrorMsg(err?.message || 'Could not save relevance adjustment.')
+    } finally {
+      setSubmitBusy(false)
+    }
+  }
+
+  return (
+    <section className="sm-form-panel" aria-label={isEdgeMode ? 'Relevance adjustment' : 'Connect knowledge'}>
+      <div className="sm-card-header">
+        <div>
+          <span className="sm-dim">{isEdgeMode ? 'Edge relevance' : `Connect from ${fromEntity?.title || 'item'}`}</span>
+          <h3 className="sm-card-title">
+            {isEdgeMode
+              ? (candidatesPayload?.prompt || `Add claim to mitigate / boost relevance of ${targetEdge.from_title || targetEdge.from_id} on ${targetEdge.to_title || targetEdge.to_id}`)
+              : 'Find existing knowledge or create a draft'}
+          </h3>
+        </div>
+        {typeof onClose === 'function' && (
+          <button type="button" className="sm-chip-btn" onClick={onClose}>Close</button>
+        )}
+      </div>
+
+      {errorMsg && <div className="sm-banner error" role="alert">{errorMsg}</div>}
+
+      {!isEdgeMode && (
+        <>
+          <div className="sm-pill-group">
+            <input
+              className="sm-input"
+              style={{ flex: 1, minWidth: 220 }}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search existing knowledge to connect..."
+            />
+            <button
+              type="button"
+              className="sm-btn"
+              onClick={() => setCreateDraftOpen((v) => !v)}
+            >
+              + Create new draft
+            </button>
+          </div>
+
+          {searchBusy && <p className="sm-dim">Searching graph…</p>}
+          {searchResults.length > 0 && (
+            <div className="sm-pill-group" aria-label="Search matches">
+              {searchResults.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`sm-chip-btn ${selectedTarget?.id === item.id ? 'active' : ''}`}
+                  onClick={() => handlePickExisting(item)}
+                >
+                  {item.title}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {createDraftOpen && (
+            <form className="sm-card" onSubmit={handleApplyDraftTarget}>
+              <div className="sm-tier-grid">
+                <label className="sm-field">
+                  <span>Draft title</span>
+                  <input
+                    className="sm-input"
+                    value={draftTitle}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    placeholder="e.g. Deploy canary health check"
+                    required
+                  />
+                </label>
+                <label className="sm-field">
+                  <span>Kind</span>
+                  <select className="sm-select" value={draftKind} onChange={(e) => setDraftKind(e.target.value)}>
+                    {DRAFT_KIND_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="sm-pill-group">
+                <button type="submit" className="sm-btn primary">Use draft</button>
+              </div>
+            </form>
+          )}
+        </>
+      )}
+
+      {candidatesPayload && (
+        <>
+          <div className="sm-pill-group" role="radiogroup" aria-label="Allowed relationships">
+            {primaryCands.map((cand) => {
+              const isSelected = selectedCand?.id === cand.id
+              const isSuggested = candidatesPayload.suggested_id === cand.id
+              return (
+                <button
+                  key={cand.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  className={`sm-chip-btn ${isSelected ? 'active' : ''}`}
+                  onClick={() => {
+                    setSelectedCandidateId(cand.id)
+                    setFlipped(false)
+                  }}
+                >
+                  {displayPredicateLabel(cand)}
+                  {isSuggested ? ' ★' : ''}
+                </button>
+              )
+            })}
+            {moreCands.length > 0 && (
+              <button
+                type="button"
+                className="sm-chip-btn"
+                onClick={() => setShowMoreRelations((v) => !v)}
+              >
+                {showMoreRelations ? 'Hide extra' : `More relations… (${moreCands.length})`}
+              </button>
+            )}
+          </div>
+
+          {showMoreRelations && (
+            <div className="sm-pill-group">
+              {moreCands.map((cand) => {
+                const isSelected = selectedCand?.id === cand.id
+                return (
+                  <button
+                    key={cand.id}
+                    type="button"
+                    className={`sm-chip-btn ${isSelected ? 'active' : ''}`}
+                    onClick={() => {
+                      setSelectedCandidateId(cand.id)
+                      setFlipped(false)
+                    }}
+                  >
+                    {displayPredicateLabel(cand)}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {suggestStatus === 'loading' && <p className="sm-dim">Checking best relationship match…</p>}
+          {suggestStatus === 'unavailable' && <p className="sm-dim">Pick any option above — deterministic ontology filter applied.</p>}
+
+          {selectedCand && (
+            <div className="sm-card">
+              <div className="sm-card-header">
+                <span>
+                  {flipped
+                    ? `${selectedTarget?.title || 'Target'} → ${fromEntity?.title || 'Source'} (${displayPredicateLabel(selectedCand)})`
+                    : (selectedCand.preview || displayPredicateLabel(selectedCand))}
+                </span>
+                {selectedCand.flippable && !isEdgeMode && (
+                  <button type="button" className="sm-chip-btn" onClick={() => setFlipped((f) => !f)}>
+                    ⇄ Flip
+                  </button>
+                )}
+              </div>
+
+              {isEdgeMode ? (
+                <form className="sm-root" onSubmit={handleSubmitMitigation}>
+                  <label className="sm-field">
+                    <span>Why does this adjust relevance?</span>
+                    <input
+                      className="sm-input"
+                      value={mitigationReason}
+                      onChange={(e) => setMitigationReason(e.target.value)}
+                      placeholder="e.g. Regional DNS TTL adds 45s delay"
+                      required
+                    />
+                  </label>
+                  <label className="sm-field">
+                    <span>Source strength</span>
+                    <select className="sm-select" value={credibility} onChange={(e) => setCredibility(e.target.value)}>
+                      {CREDIBILITY_TIERS.map((tier) => (
+                        <option key={tier.value || 'default'} value={tier.value}>{tier.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <button type="submit" className="sm-btn primary" disabled={submitBusy}>Save relevance adjustment</button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  className="sm-btn primary"
+                  disabled={submitBusy}
+                  onClick={handleSubmitNodeConnect}
+                >
+                  Connect
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  )
+}

@@ -1,0 +1,126 @@
+const CANONICAL_PREDICATE_LABELS = {
+  measuredBy: 'Measured by',
+  hasTarget: 'Success target',
+  hasPart: 'Includes',
+  addresses: 'Addresses goal',
+  dependsOn: 'Depends on',
+  consideredIn: 'Option in decision',
+  selectedIn: 'Chosen option',
+  ownedBy: 'Accountable owner',
+  serves: 'Serves',
+  realises: 'Delivers capability',
+  supports: 'Supports',
+  refutes: 'Refutes',
+  mutuallySupportive: 'Mutually supportive',
+  mutuallyExclusive: 'Mutually exclusive',
+  related: 'Related',
+}
+
+const BANNED_UI_LABEL_TOKENS = new Set([
+  'measuredby',
+  'hastarget',
+  'haspart',
+  'dependson',
+  'consideredin',
+  'selectedin',
+  'opposes',
+  'challenges',
+  'workspace',
+])
+
+const MEASUREMENT_LABELS = {
+  met: 'On target',
+  unmet: 'Off target',
+  failing: 'Off target',
+  unknown: 'Pending reading',
+  unmeasured: 'No target yet',
+}
+
+export const DRAFT_KIND_OPTIONS = [
+  { value: 'core:goal', label: 'Goal' },
+  { value: 'core:Project', label: 'Initiative' },
+  { value: 'core:indicator', label: 'Indicator' },
+  { value: 'statement', label: 'Claim' },
+  { value: 'option', label: 'Option' },
+]
+
+export const CREDIBILITY_TIERS = [
+  { value: '', label: 'Default confidence weighting' },
+  { value: 'gold', label: 'Gold / verified benchmark' },
+  { value: 'high', label: 'High credibility' },
+  { value: 'medium', label: 'Medium credibility' },
+  { value: 'low', label: 'Low credibility' },
+  { value: 'unverified', label: 'Unverified note' },
+]
+
+export function sanitizeDisplayText(text, fallback = 'Related link') {
+  if (typeof text !== 'string' || !text.trim()) return fallback
+  const trimmed = text.trim()
+  const lower = trimmed.toLowerCase().replace(/[^a-z]/g, '')
+  if (BANNED_UI_LABEL_TOKENS.has(lower)) {
+    return fallback
+  }
+  return trimmed
+    .replace(/\bchallenges\b/gi, 'refutes')
+    .replace(/\bopposes\b/gi, 'refutes')
+}
+
+export function displayPredicateLabel(candidateOrEdge) {
+  if (!candidateOrEdge) return 'Related link'
+  const rawPred = candidateOrEdge.predicate || candidateOrEdge.semantics || ''
+  const canonicalFallback = CANONICAL_PREDICATE_LABELS[rawPred] || 'Related link'
+  const explicitLabel = candidateOrEdge.prefLabel || candidateOrEdge.display_label
+  if (typeof explicitLabel === 'string' && explicitLabel.trim()) {
+    const clean = explicitLabel.trim()
+    if (CANONICAL_PREDICATE_LABELS[clean]) return CANONICAL_PREDICATE_LABELS[clean]
+    return sanitizeDisplayText(clean, canonicalFallback)
+  }
+  return canonicalFallback
+}
+
+export function statusBadgeForNode(node) {
+  if (!node) return { label: 'Live', tone: 'good' }
+  if (node.goal_state === 'abandoned') return { label: 'Abandoned', tone: 'bad' }
+  if (node.is_terminal) return { label: 'Archived', tone: 'warn' }
+  if (node.is_draft || node.status === 'draft') return { label: 'Draft', tone: 'warn' }
+  if (node.lifecycle_badge) return { label: sanitizeDisplayText(node.lifecycle_badge, 'Active'), tone: 'good' }
+  return { label: 'Active', tone: 'good' }
+}
+
+export function measurementBadgeForNode(node) {
+  const m = node?.measurement_status
+  if (!m) return { label: 'No target yet', tone: 'dim' }
+  const label = MEASUREMENT_LABELS[m] || sanitizeDisplayText(String(m), 'Pending reading')
+  const tone = m === 'met' ? 'good' : (m === 'unmet' || m === 'failing' ? 'bad' : 'warn')
+  return { label, tone }
+}
+
+export function confidenceBadgeForNode(node) {
+  const epState = node?.ep_state || 'absent'
+  if (epState === 'absent') {
+    return { label: 'Unmeasured', tone: 'dim' }
+  }
+  if (epState === 'baseline') {
+    return { label: 'Starting estimate', tone: 'warn' }
+  }
+  if (typeof node?.belief_label === 'string' && node.belief_label.trim()) {
+    return { label: sanitizeDisplayText(node.belief_label, 'Measured confidence'), tone: 'good' }
+  }
+  if (typeof node?.belief === 'number') {
+    return { label: `${Math.round(node.belief * 100)}% confidence`, tone: 'good' }
+  }
+  return { label: 'Unmeasured', tone: 'dim' }
+}
+
+export function safeExternalUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return null
+  try {
+    const parsed = new URL(url.trim())
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString()
+    }
+  } catch {
+    return null
+  }
+  return null
+}
