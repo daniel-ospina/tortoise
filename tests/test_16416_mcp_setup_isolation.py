@@ -75,23 +75,30 @@ async def _saturate_default_executor():
 
     # Start one task so the loop materialises its default executor, then size
     # the saturation to that executor's actual worker count.
-    tasks = [asyncio.create_task(asyncio.to_thread(_block))]
-    await asyncio.sleep(0)
-    executor = getattr(loop, "_default_executor", None)
-    workers = getattr(executor, "_max_workers", None)
-    if not isinstance(workers, int) or workers < 1:
-        workers = min(32, (os.cpu_count() or 1) + 4)
-    for _ in range(max(0, workers - 1)):
+    tasks = []
+    try:
         tasks.append(asyncio.create_task(asyncio.to_thread(_block)))
-        # Let the new task reach `run_in_executor` and submit before the next.
         await asyncio.sleep(0)
-    deadline = loop.time() + 10.0
-    while started < workers and loop.time() < deadline:
-        await asyncio.sleep(0.01)
-    saturated = started == workers
-    if not saturated:
+        executor = getattr(loop, "_default_executor", None)
+        workers = getattr(executor, "_max_workers", None)
+        if not isinstance(workers, int) or workers < 1:
+            workers = min(32, (os.cpu_count() or 1) + 4)
+        for _ in range(max(0, workers - 1)):
+            tasks.append(asyncio.create_task(asyncio.to_thread(_block)))
+            # Let the new task reach `run_in_executor` and submit before the next.
+            await asyncio.sleep(0)
+        deadline = loop.time() + 4.0
+        while started < workers and loop.time() < deadline:
+            await asyncio.sleep(0.01)
+        saturated = started == workers
+        if not saturated:
+            release.set()
+        return release, tasks, saturated
+    except BaseException:
+        # Cancellation/error before the caller's try/finally exists: free the
+        # blocker threads so `asyncio.run` shutdown cannot join them for 30s.
         release.set()
-    return release, tasks, saturated
+        raise
 
 
 def test_setup_seams_are_isolated_from_the_default_executor(monkeypatch):
@@ -369,6 +376,7 @@ def test_steady_state_setup_with_fts_retired_reads_catalogue_once(
         allow_nonstandard_path=True,
     )
     reopened = None
+    reopened_after_drop = None
     try:
         # The retirement pass ran on the constructor path (placement disabled),
         # so the steady state really IS the FTS-retired state.
@@ -388,25 +396,39 @@ def test_steady_state_setup_with_fts_retired_reads_catalogue_once(
                 f"setup {attempt + 2} read the catalogue {len(indexes_reads)} "
                 f"times: {indexes_reads}")
 
+        # A fresh open on the UNCHANGED graph must also cost exactly one
+        # catalogue read (the per-open steady state).
+        proj.close()
+        calls.clear()
+        reopened = proj_mod.FalkorProjection(
+            db_path,
+            graph_name="test_16416_catalogue_once",
+            allow_nonstandard_path=True,
+        )
+        opened_reads = [c for c in calls if c == "CALL db.indexes()"]
+        assert len(opened_reads) == 1, (
+            f"a fresh steady-state open read the catalogue "
+            f"{len(opened_reads)} times: {opened_reads}")
+
         # Drop a REQUIRED index on the same graph, wait for the async drop to
-        # be visible, then open a NEW projection: it must observe the changed
-        # catalogue and rebuild the index (proving no process-wide schema
-        # cache — #4465), not read "already current" from memory.
+        # be visible, then open another NEW projection: it must observe the
+        # changed catalogue and rebuild the index (proving no process-wide
+        # schema cache — #4465), not read "already current" from memory.
         from tests._index_settle import (
             index_kind_absent,
             index_kind_present,
             index_rows_after_settle,
         )
 
-        proj.g.query("DROP INDEX ON :Point(lastDreamedAt)")
+        reopened.g.query("DROP INDEX ON :Point(lastDreamedAt)")
         index_rows_after_settle(
-            proj,
+            reopened,
             until=lambda rows: index_kind_absent(
                 rows, "Point", "lastDreamedAt", "RANGE"),
         )
-        proj.close()
+        reopened.close()
         calls.clear()
-        reopened = proj_mod.FalkorProjection(
+        reopened_after_drop = proj_mod.FalkorProjection(
             db_path,
             graph_name="test_16416_catalogue_once",
             allow_nonstandard_path=True,
@@ -416,12 +438,13 @@ def test_steady_state_setup_with_fts_retired_reads_catalogue_once(
         assert recreated, (
             "a fresh open reused a stale schema answer instead of observing "
             f"the dropped index: {calls}")
-        rows_after = reopened.g.query("CALL db.indexes()").result_set
+        rows_after = reopened_after_drop.g.query(
+            "CALL db.indexes()").result_set
         assert index_kind_present(
             rows_after, "Point", "lastDreamedAt", "RANGE"), (
             "the reopened setup did not restore :Point(lastDreamedAt)")
     finally:
-        for p in (proj, reopened):
+        for p in (proj, reopened, reopened_after_drop):
             if p is None:
                 continue
             with contextlib.suppress(Exception):
@@ -498,16 +521,31 @@ def test_retire_invalidates_rows_on_drop_and_unreadable_catalogue_fails_closed(
         "a retirement DROP must force a second catalogue read for the schema "
         f"probe, got {index_reads}")
     assert not graph.fts, "the declared fulltext indexes were not retired"
+    assert not [q for q in graph.queries
+                if q.startswith("CREATE INDEX") or "CREATE FULLTEXT" in q], (
+        "the post-drop schema decision took the full sweep instead of reusing "
+        "the re-read catalogue")
+    assert all(
+        "FULLTEXT" not in str(row[2])
+        for row in (proj._index_catalogue_rows or ())
+    ), "the schema probe used pre-drop rows"
 
-    # Unreadable catalogue: the retirement answers None and the schema probe
-    # fails closed WITHOUT issuing a second doomed `CALL db.indexes()`.
+    # Unreadable catalogue: retirement answers None and the setup forwards that
+    # None to the schema probe (fail-closed) instead of re-reading the broken
+    # engine.
     blind = _IntegrationGraph(unreadable=True)
     proj.g = blind
-    assert proj._retire_fulltext_indexes() is None
-    before = len([q for q in blind.queries if q == "CALL db.indexes()"])
-    assert proj._schema_is_current(catalogue_rows=None) is False
-    after = len([q for q in blind.queries if q == "CALL db.indexes()"])
-    assert after == before, "the schema probe re-read an unreadable catalogue"
+    seen_catalogue_args = []
+
+    def _schema_spy(catalogue_rows=proj_mod._UNSET_CATALOGUE_ROWS):
+        seen_catalogue_args.append(catalogue_rows)
+        return False
+
+    proj._schema_is_current = _schema_spy
+    proj._ensure_indexes_declared()
+    assert seen_catalogue_args == [None], (
+        "an unreadable catalogue must be forwarded as None to the schema "
+        f"probe, got {seen_catalogue_args}")
 
 
 def test_telemetry_flush_spans_event_loops_and_backlog_refusal_is_swallowed(
@@ -538,16 +576,28 @@ def test_telemetry_flush_spans_event_loops_and_backlog_refusal_is_swallowed(
     # Loop A schedules a write that is still in flight when A closes.
     asyncio.run(_emit_and_wait())
     assert mcp_server._pending_telemetry, "the pending write was not tracked"
-    timer = threading.Timer(0.2, release.set)
-    timer.start()
-    try:
-        # Loop B drains the same pending entry (the concurrent future, not a
-        # loop-bound asyncio future from A).
-        asyncio.run(asyncio.wait_for(
-            mcp_server._flush_mcp_telemetry(), timeout=5.0))
-    finally:
-        timer.cancel()
-        release.set()
+
+    async def _flush_on_loop_b():
+        flush_task = asyncio.create_task(mcp_server._flush_mcp_telemetry())
+        try:
+            # Still blocked on the worker: flush must be WAITING, not returning
+            # early off an already-cleared pending set.
+            await asyncio.sleep(0.1)
+            assert not flush_task.done(), (
+                "flush returned before the blocked write completed")
+            assert mcp_server._pending_telemetry, "pending entry vanished"
+            release.set()
+            await asyncio.wait_for(flush_task, timeout=5.0)
+        finally:
+            release.set()
+            if not flush_task.done():
+                flush_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await flush_task
+
+    # Loop B drains the same pending entry (the concurrent future, not a
+    # loop-bound asyncio future from A).
+    asyncio.run(_flush_on_loop_b())
     assert finished.is_set(), "flush returned before the write completed"
     assert not mcp_server._pending_telemetry
 
