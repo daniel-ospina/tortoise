@@ -3359,3 +3359,309 @@ def test_7951_registration_probe_failure_fails_open(tmp_path, monkeypatch):
         sdk.close()
 
 
+def test_name_collision_import_targets_only_the_imported_object_by_stable_id(sdk):
+    """#16224: a closed-issue import folds ONLY the imported issue Object by its
+    stable id — a same-named manual `pm:issue` stays untouched in BOTH creation
+    orders, a repeat import is idempotent, a real reopen restores open state, and
+    neighboring names stay isolated.
+
+    The collision is the display name `{repo}#7`: the imported Object carries
+    `id=github-issue-{repo}-7` while a manual `pm:issue` mints an unrelated
+    opaque id. A name-keyed lifecycle fold would move BOTH (or refuse); the
+    carried `targetObjectId` pins the fold to the imported Object only.
+    """
+    proj = sdk._get_proj()
+
+    def _state(oid):
+        rows = proj.g.ro_query(
+            "MATCH (o:Object {id:$id}) "
+            "RETURN o.isClosed, o.pipelineStageId, o.pipelineSlot",
+            params={"id": oid}).result_set
+        return rows[0] if rows else None
+
+    def _is_closed(oid):
+        st = _state(oid)
+        return bool(st) and st[0] is True and st[1] == "done" \
+            and st[2] == "terminal"
+
+    def _not_closed(oid):
+        st = _state(oid)
+        if not st:
+            return True
+        return st[0] is not True and st[1] != "done" and st[2] != "terminal"
+
+    def _import(sdk, repo, issue):
+        t = MockGitHubTransport(issues_by_repo={repo: [issue]})
+        return _run(_indexer(t), sdk, repo=repo), t
+
+    _closed = gh_issue(7, state="closed",
+                       closed_at="2026-07-20T08:00:00Z",
+                       updated_at="2026-07-20T08:00:00Z")
+
+    # ── manual-first: the manual item exists BEFORE the import ──
+    repo = "example/widgets-2"
+    gh_oid = "github-issue-example/widgets-2-7"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#7", objectKind="pm:issue")["node"]["id"]
+    assert manual_id != gh_oid, "the manual item must mint a distinct id"
+    stats, _t = _import(sdk, repo, _closed)
+    assert not stats["errors"], stats["errors"]
+    assert _is_closed(gh_oid), "the imported issue was not closed"
+    assert _not_closed(manual_id), "the manual item was closed by the import"
+
+    # ── repeat import is idempotent (no duplicate close event) ──
+    stats2, _t = _import(sdk, repo, _closed)
+    assert stats2["events_minted"] == 0, stats2
+    assert not stats2["errors"], stats2["errors"]
+    assert _is_closed(gh_oid) and _not_closed(manual_id)
+
+    # ── a real reopen restores open state; the manual item stays untouched ──
+    stats3, _t = _import(sdk, repo, gh_issue(
+        7, state="open", closed_at=None,
+        updated_at="2026-07-21T08:00:00Z"))
+    assert not stats3["errors"], stats3["errors"]
+    assert _not_closed(gh_oid), "the reopen did not restore the imported issue"
+    assert _not_closed(manual_id)
+
+    # ── import-first: import, THEN create the same-named manual item (the
+    # closed imported Object is terminal, so the manual create mints a fresh
+    # live Object — the exact repro's second creation order) ──
+    repo2 = "example/widgets-2-importfirst"
+    gh_oid2 = "github-issue-example/widgets-2-importfirst-7"
+    stats4, _t = _import(sdk, repo2, _closed)
+    assert not stats4["errors"], stats4["errors"]
+    assert _is_closed(gh_oid2)
+    manual_id2 = sdk.create_entity(
+        "object", f"{repo2}#7", objectKind="pm:issue")["node"]["id"]
+    assert manual_id2 != gh_oid2, "the manual create must mint a distinct id"
+    assert _is_closed(gh_oid2), "the manual create un-closed the imported issue"
+    assert _not_closed(manual_id2), "the manual item was closed after import"
+
+    # ── neighboring names stay isolated ──
+    neighbor_repo = "example/widgets-2-7"
+    neighbor_oid = "github-issue-example/widgets-2-7-7"
+    _import(sdk, neighbor_repo, _closed)
+    assert _is_closed(neighbor_oid)
+    assert _not_closed(gh_oid), "the neighbor repo import disturbed the first"
+    feedback_oid = sdk.create_entity(
+        "object", f"{repo}#7-feedback", objectKind="pm:issue")["node"]["id"]
+    assert _not_closed(feedback_oid), "`#7-feedback` was closed by the `#7` import"
+    assert _not_closed(gh_oid)
+    # The replay coordinate must not land on the Event NODE as a property.
+    rows = proj.g.ro_query(
+        "MATCH (e:Event {eventId:$eid}) RETURN keys(e)",
+        params={"eid": f"github-issue-{repo}-7-created"}).result_set
+    assert rows, "the created event was not found"
+    assert "targetObjectId" not in rows[0][0], (
+        "the replay coordinate became an `:Event` node property")
+
+
+def test_a_stale_target_object_id_falls_back_to_name_resolution(sdk):
+    """#16224 review 5: a stale/absent id must not be trusted blindly.
+
+    `_object_id_exists` gates the carried id; a stale id falls back to the name
+    resolve. Mutating that gate to `return True` folds nothing here (the
+    MATCH by the stale id misses), so the named Object stays open and this leg
+    reddens.
+    """
+    proj = sdk._get_proj()
+    oid = sdk.create_entity(
+        "object", "acme/legacy#9", objectKind="pm:issue")["node"]["id"]
+    proj.apply({
+        "type": "EventRecorded",
+        "eventId": "github-issue-acme/legacy-9-stale-id",
+        "eventKind": "github.issue.closed",
+        "subject": "issue:acme/legacy#9",
+        "object": "acme/legacy#9",
+        "targetObjectId": "github-issue-acme/legacy-9-missing",
+        "startedAt": "2026-07-10T10:00:00Z",
+        "endedAt": "2026-07-20T08:00:00Z",
+        "source": "github:acme/legacy",
+        "sourceKind": "github_issue",
+        "participants": [],
+    })
+    rows = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId, "
+        "o.pipelineSlot", params={"id": oid}).result_set
+    assert rows and tuple(rows[0]) == (True, "done", "terminal"), (
+        f"a stale targetObjectId did not fall back to name resolution: {rows!r}")
+
+
+def test_an_unresolved_import_refusal_is_reported_in_stats_errors(sdk, monkeypatch):
+    """#16224 review 5: a refused lifecycle fold must fail the issue's stats.
+
+    Simulates a pre-fix producer (no `targetObjectId`) colliding with a
+    same-named manual Object: the projection's `ambiguous-entity-name` refusal
+    is non-exempt, and reverting the per-issue `collect_non_folded` collector
+    would silently report zero errors (the issue's headline defect).
+    """
+    original = github_map.issue_to_event
+
+    def _legacy_issue_to_event(issue, repo, previous_state=None):
+        event = original(issue, repo, previous_state=previous_state)
+        if event is not None:
+            event.pop("targetObjectId", None)
+        return event
+
+    monkeypatch.setattr(github_map, "issue_to_event", _legacy_issue_to_event)
+    repo = "example/legacy-import"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#7", objectKind="pm:issue")["node"]["id"]
+    issue = gh_issue(7, state="closed", closed_at="2026-07-20T08:00:00Z",
+                     updated_at="2026-07-20T08:00:00Z")
+    transport = MockGitHubTransport(issues_by_repo={repo: [issue]})
+    stats = _run(_indexer(transport), sdk, repo=repo)
+    assert stats["errors"], (
+        "an ambiguous-name refusal was reported as a clean 0-error run")
+    assert any("ambiguous-entity-name" in e for e in stats["errors"]), (
+        stats["errors"])
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": manual_id}).result_set
+    assert not rows or (rows[0][0] is not True
+                        and rows[0][1] != "done"), (
+        "the ambiguity refusal still closed the manual item")
+
+
+def test_backfill_carries_stable_id_and_spares_a_same_named_manual_item(sdk):
+    """#16224 review 3: `backfill_legacy_closed` must carry the stable id too.
+
+    Without `targetObjectId` the backfilled close folds by display name and
+    closes the unrelated same-named manual `pm:issue`.
+    """
+    proj = sdk._get_proj()
+    repo = "acme/backfill"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#5", objectKind="pm:issue")["node"]["id"]
+    proj.apply({
+        "type": "ObjectRegistered",
+        "id": f"github-issue-{repo}-5",
+        "name": f"{repo}#5",
+        "object_kind": "pm:issue",
+    })
+    proj.apply({
+        "type": "EventRecorded",
+        "eventId": f"github-issue-{repo}-5-created",
+        "eventKind": "github.issue.closed",
+        "subject": f"issue:{repo}#5",
+        "object": f"{repo}#5",
+        "startedAt": "2026-07-10T10:00:00Z",
+        "endedAt": "2026-07-20T08:00:00Z",
+        "source": f"github:{repo}",
+        "sourceKind": "github_issue",
+        "participants": [],
+    })
+    indexer = _indexer(MockGitHubTransport(issues=[]))
+    assert indexer.backfill_legacy_closed(proj) == 1
+    rows = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": f"github-issue-{repo}-5"}).result_set
+    assert rows and rows[0][0] is True and rows[0][1] == "done", (
+        f"the backfilled close did not fold the imported issue: {rows!r}")
+    manual = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": manual_id}).result_set
+    assert not manual or (manual[0][0] is not True
+                          and manual[0][1] != "done"), (
+        f"the backfilled close also closed the manual item: {manual!r}")
+
+
+def test_backfill_does_not_fabricate_a_stable_id_for_a_card_event(sdk):
+    """#16224 review 3: only an `issue:` subject names an imported issue id.
+
+    The legacy backfill scan also covers `pm:cardCompleted` events whose
+    `object` is an arbitrary title. Deriving `github-issue-{repo}-{n}` from
+    such a string can fabricate a `targetObjectId` that points at a real
+    unrelated imported issue.
+    """
+    proj = sdk._get_proj()
+    repo = "acme/cardbackfill"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#5", objectKind="pm:issue")["node"]["id"]
+    imported_id = f"github-issue-{repo}-5"
+    proj.apply({"type": "ObjectRegistered", "id": imported_id,
+                "name": f"{repo}#5", "object_kind": "pm:issue"})
+    proj.apply({
+        "type": "EventRecorded",
+        "eventId": "github-issue-card-legacy-created",
+        "eventKind": "pm:cardCompleted",
+        "subject": "card:Release #5",
+        "object": f"{repo}#5",
+        "startedAt": "2026-07-10T10:00:00Z",
+        "endedAt": "2026-07-20T08:00:00Z",
+        "source": f"github:{repo}",
+        "sourceKind": "github_issue",
+        "participants": [],
+    })
+    indexer = _indexer(MockGitHubTransport(issues=[]))
+    assert indexer.backfill_legacy_closed(proj) == 1
+    rows = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": imported_id}).result_set
+    assert not rows or rows[0][0] is not True, (
+        f"a card-event backfill fabricated a target id and closed the "
+        f"unrelated imported issue: {rows!r}")
+    manual = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed",
+        params={"id": manual_id}).result_set
+    assert not manual or manual[0][0] is not True
+
+
+def test_target_object_id_is_server_managed_at_the_sdk_and_mcp_boundaries(sdk, tmp_path):
+    """#16224 review 4: the replay coordinate stays caller-unsettable.
+
+    A tenant able to set `targetObjectId` could re-point a connector lifecycle
+    fold onto another Object. The graph/record skip sets keep it off nodes and
+    the props tails; the SDK, MCP and EventAPI passthrough boundaries must
+    refuse the caller spelling as well.
+    """
+    from tortoise.api import EventAPI
+    from tortoise.log import EventLog
+    from tortoise.mcp_server import _reject_server_managed_props
+    from tortoise.sdk import _sanitize_props
+
+    with pytest.raises(ValueError, match="targetObjectId"):
+        _sanitize_props({"targetObjectId": "github-issue-repo-7"})
+
+    class _SneakyKey(str):
+        def __hash__(self):
+            return 424242
+
+    with pytest.raises(ValueError, match="targetObjectId"):
+        _sanitize_props({_SneakyKey("targetObjectId"):
+                         "github-issue-repo-7"})
+
+    class _EqKey(str):
+        def __eq__(self, other):
+            return False
+
+        def __hash__(self):
+            return str.__hash__(self)
+
+    with pytest.raises(ValueError, match="targetObjectId"):
+        _sanitize_props({_EqKey("targetObjectId"):
+                         "github-issue-repo-7"})
+    assert _reject_server_managed_props(
+        {_SneakyKey("targetObjectId"): "github-issue-repo-7"}), (
+        "MCP accepted a str-subclass targetObjectId key")
+    assert _reject_server_managed_props(
+        {_EqKey("targetObjectId"): "github-issue-repo-7"}), (
+        "MCP accepted a str-subclass targetObjectId key")
+    assert _reject_server_managed_props(
+        {"targetObjectId": "github-issue-repo-7"}), (
+        "MCP accepted a caller-supplied targetObjectId")
+    api = EventAPI(EventLog(str(tmp_path / "ev.jsonl")), initiated_by="user",
+                   projection=sdk._get_proj())
+    with pytest.raises(ValueError, match="targetObjectId"):
+        api.add_event("ev-forge-target", "github.issue.closed",
+                      subject="issue:repo#1", object_name="repo#1",
+                      targetObjectId="github-issue-repo-1")
+    # The nested `event` map is the fold's live coordinate channel too.
+    with pytest.raises(ValueError, match="targetObjectId"):
+        api.emit_belief("EventRecorded", event={
+            "id": "ev-forge-nested", "eventKind": "github.issue.closed",
+            "subject": "issue:x#1", "object": "decoy#1",
+            "targetObjectId": "github-issue-repo-1"})
+
+
+

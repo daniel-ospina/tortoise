@@ -380,7 +380,8 @@ def test_overlay_record_beats_resident_falkor_status(pg_sdk, monkeypatch):
         f"got {conn.lifecycle_scans}")
 
     # The ONE scan used the batch SQL with the exact params: the three name arms
-    # carry the sorted names, the id arm carries the sorted ids.
+    # carry the sorted names, the id arm carries the sorted ids, and the
+    # `targetObjectId` arm (#16224) binds the same id set again.
     journal = [row for row in conn.executed
                if "journal_event" in " ".join(row[0].split())]
     assert len(journal) == 1, (
@@ -392,7 +393,7 @@ def test_overlay_record_beats_resident_falkor_status(pg_sdk, monkeypatch):
     assert params == (
         conn.org_id, "graph-16472",
         ["Agent", "One"], ["Agent", "One"], ["Agent", "One"],
-        ["obj-0", "subj-0"],
+        ["obj-0", "subj-0"], ["obj-0", "subj-0"],
     )
 
 
@@ -478,7 +479,10 @@ def test_lifecycle_events_batch_targets_and_ids():
     flat = " ".join(sql.split())
     assert "= ANY(%s::text[])" in flat
     assert "?| %s::text[]" in flat
-    assert params == ("o", "g", ["One"], ["One"], ["One"], ["obj-0"])
+    # #16224: the fifth arm binds the same id set for the `targetObjectId`
+    # coordinate, so the batch carries a second `ids` parameter.
+    assert params == ("o", "g", ["One"], ["One"], ["One"],
+                      ["obj-0"], ["obj-0"])
 
     # Both axes empty (nothing but non-strings) -> zero reads.
     empty = _Cur()
