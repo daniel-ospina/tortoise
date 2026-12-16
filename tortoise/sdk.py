@@ -9869,6 +9869,35 @@ def _is_real_number(value) -> bool:
     return True
 
 
+def _key_matches(key, name: str) -> bool:
+    """True when a dict key can be *read as* `name` by the fold's dict lookup.
+
+    A `str` subclass can differ from `str` in TWO independent ways, and a
+    content-only check (`str.__str__(k) == name`) catches only the first:
+
+    * its CONTENT is the guarded name while `__hash__`/`__eq__` lie (#16224);
+    * its content is innocent (`Alias("safe", "sourceObjectId")`) while
+      `__hash__`/`__eq__` make Python's dict lookup match the guarded name —
+      JSON serializes the content, while the Event fold reads by hash/eq
+      (#16527 review round 4, measured: an alias key forged the
+      `(Source)-[:references]->(Object)` edge live).
+
+    ``hash(k) == hash(name) and (k == name or name == k)`` is the exact
+    condition a dict lookup uses; the content arm catches the `__eq__`-False
+    spoof (`_EqKey`) too. A raising `__eq__` fails closed.
+    """
+    if not isinstance(key, str):
+        return False
+    if str.__str__(key) == name:
+        return True
+    if type(key) is str:
+        return False
+    try:
+        return hash(key) == hash(name) and (key == name or name == key)
+    except Exception:
+        return True
+
+
 def _refuse_connector_coords_in_event_maps(props: dict) -> None:
     """#16527: reject connector replay coordinates nested in an `event` map.
 
@@ -9881,14 +9910,12 @@ def _refuse_connector_coords_in_event_maps(props: dict) -> None:
     if not isinstance(props, dict):
         return
     for _event_key, _nested in props.items():
-        if not (isinstance(_event_key, str)
-                and str.__str__(_event_key) == "event"):
+        if not _key_matches(_event_key, "event"):
             continue
         if not isinstance(_nested, dict):
             continue
         for _coord in ("targetObjectId", "sourceObjectId"):
-            if any(isinstance(_k, str) and str.__str__(_k) == _coord
-                   for _k in _nested):
+            if any(_key_matches(_k, _coord) for _k in _nested):
                 raise ValueError(
                     f"'{_coord}' is a server-managed connector replay "
                     "coordinate and cannot be set via props."
@@ -10355,8 +10382,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # `k == "targetObjectId"`: a `str` subclass can override `__hash__` OR
     # `__eq__` so tests miss while JSON serializes the plain key the fold reads.
     for _connector_coord in ("targetObjectId", "sourceObjectId"):
-        if any(isinstance(k, str) and str.__str__(k) == _connector_coord
-               for k in props):
+        if any(_key_matches(k, _connector_coord) for k in props):
             raise ValueError(
                 f"'{_connector_coord}' is a server-managed connector replay "
                 "coordinate and cannot be set via props."
@@ -11318,7 +11344,7 @@ def _item_rendered_prop(scope: dict, key: str) -> tuple[bool, object]:
         # (`_event_state_key_names`): Phase 1 reading one renderer while the door
         # reads two is how a rendered-alias `outdated` key was refused mid-write
         # after the earlier items committed (measured, review cycle 8, P1).
-        if key in _event_state_key_names(raw):
+        if key in _event_state_key_names(raw) or _key_matches(raw, key):
             found, value = True, candidate
     return found, value
 
@@ -71795,8 +71821,7 @@ class TortoiseSDK:
             _refuse_connector_coords_in_event_maps(props)
             _shadowing_event_prop = None
             for _event_key in [
-                    k for k in props
-                    if isinstance(k, str) and str.__str__(k) == "event"]:
+                    k for k in props if _key_matches(k, "event")]:
                 _value = props.pop(_event_key, None)
                 if _value is not None:
                     _shadowing_event_prop = _value
@@ -75985,8 +76010,7 @@ class TortoiseSDK:
         # underlying string so a `str` subclass cannot slip by, and reject the
         # nested `event` map channel the Event fold unwraps too.
         for _connector_coord in ("targetObjectId", "sourceObjectId"):
-            if any(isinstance(k, str) and str.__str__(k) == _connector_coord
-                   for k in props):
+            if any(_key_matches(k, _connector_coord) for k in props):
                 raise ValueError(
                     f"'{_connector_coord}' is a server-managed connector "
                     "replay coordinate and cannot be set via props."

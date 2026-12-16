@@ -29,6 +29,7 @@ from tortoise.sdk import (TortoiseSDK, _type_text,
                           _RESERVED_ACTOR_PROPS, SUPERSEDE_STRUCTURAL_RELS,
                           _supersede_window_end, _now_iso,
                           _drop_vector_props,  # #15429: the wire shape of a Point row
+                          _key_matches,  # #16527 alias-key refusal
                           _ledger_record as _ledger_record_page)
 # #11609 P2 review: the UC1 preset has ONE home (`sdk.RECALL_STATE_PRESET`, which
 # `recall_state`'s own defaults mirror), and this module ALIASES it rather than
@@ -5086,23 +5087,29 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
         if (text in _SERVER_MANAGED_PROPS
                 or _snake(text) in _SERVER_MANAGED_PROPS):
             bad.add(text)
+            continue
+        # A str-subclass key can have innocent CONTENT while its hash/__eq__
+        # make Python dict lookup match a managed name (and JSON writes the
+        # content). Refuse it by the managed name it aliases (#16527).
+        if type(k) is not str:
+            for managed in _SERVER_MANAGED_PROPS:
+                if _key_matches(k, managed):
+                    bad.add(managed)
+                    break
     # The Event fold unwraps a nested `event` map too, so the connector replay
     # coordinates stay refused there (only those two, not every entity-agnostic
     # managed name, to avoid over-blocking a legitimate nested event `id`).
-    # Scan every key rendering as `event` — a str-subclass key must not hide the
-    # map from a plain `.get("event")` lookup.
+    # Scan every key that can be read as `event` — including eq/hash aliases.
     for event_key, nested_event in (props or {}).items():
-        if not (isinstance(event_key, str)
-                and str.__str__(event_key) == "event"):
+        if not _key_matches(event_key, "event"):
             continue
+        if type(event_key) is not str:
+            bad.add("event")
         if not isinstance(nested_event, dict):
             continue
-        for k in nested_event:
-            if not isinstance(k, str):
-                continue
-            text = str.__str__(k)
-            if text in ("targetObjectId", "sourceObjectId"):
-                bad.add(text)
+        for coord in ("targetObjectId", "sourceObjectId"):
+            if any(_key_matches(k, coord) for k in nested_event):
+                bad.add(coord)
     if not bad:
         return None
     return ("server-managed field(s) cannot be set via props: "

@@ -45,6 +45,32 @@ class _EqKey(str):
         return str.__hash__(self)
 
 
+class _AliasKey(str):
+    """Innocent content, but hash/eq make dict lookup match `target`.
+
+    JSON writes the content (`"safe"`), while the Event fold's
+    `.get("sourceObjectId")` / `.get("event")` matches by hash/eq — the
+    content-only guard misses it unless the guard checks both.
+    """
+
+    def __new__(cls, content, target):
+        obj = super().__new__(cls, content)
+        obj.target = target
+        return obj
+
+    def __hash__(self):
+        return hash(self.target)
+
+    def __eq__(self, other):
+        if isinstance(other, str):
+            return (str.__str__(other) == self.target
+                    or str.__str__(self) == str.__str__(other))
+        return NotImplemented
+
+    def __str__(self):
+        return str.__str__(self)
+
+
 def _indexer(transport: MockGitHubTransport) -> GitHubIndexer:
     return GitHubIndexer("fake-token", httpx_client=httpx.AsyncClient(transport=transport))
 
@@ -86,6 +112,17 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
                     _sanitize_props({nested_key: {
                         coord_key: "github-issue-acme/repo1-7"}})
 
+    with pytest.raises(ValueError, match="sourceObjectId"):
+        _sanitize_props({_AliasKey("safe", "sourceObjectId"):
+                         "github-issue-acme/repo1-7"})
+    with pytest.raises(ValueError, match="sourceObjectId"):
+        _sanitize_props({_AliasKey("harmless", "event"): {
+            "sourceObjectId": "github-issue-acme/repo1-7"}})
+    with pytest.raises(ValueError, match="sourceObjectId"):
+        _sanitize_props({_AliasKey("harmless", "event"): {
+            _AliasKey("safe", "sourceObjectId"):
+                "github-issue-acme/repo1-7"}})
+
     # ── MCP boundary: set membership + str-subclass spoofing + write doors ──
     assert _reject_server_managed_props(
         {"sourceObjectId": "github-issue-acme/repo1-7"})
@@ -97,6 +134,13 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             for coord_key in (coord, _SneakyKey(coord), _EqKey(coord)):
                 assert _reject_server_managed_props(
                     {nested_key: {coord_key: "github-issue-acme/repo1-7"}})
+    assert _reject_server_managed_props(
+        {_AliasKey("safe", "sourceObjectId"):
+         "github-issue-acme/repo1-7"})
+    assert _reject_server_managed_props(
+        {_AliasKey("harmless", "event"): {
+            _AliasKey("safe", "sourceObjectId"):
+                "github-issue-acme/repo1-7"}})
 
     from tortoise import mcp_server as mcp
     for result in (
@@ -109,6 +153,11 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             "probe", "github.issue.closed",
             props={_SneakyKey("event"): {
                 "sourceObjectId": "github-issue-x-1"}}),
+        mcp.tortoise_create_event(
+            "probe", "github.issue.closed",
+            props={_AliasKey("harmless", "event"): {
+                _AliasKey("safe", "sourceObjectId"):
+                    "github-issue-x-1"}}),
         mcp.tortoise_create_object(
             "probe", "pm:issue", props={"sourceObjectId": "github-issue-x-1"}),
         mcp.tortoise_create_subject(
@@ -136,91 +185,126 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
         event_log_path=str(events / "events.jsonl"),
     )
     try:
+        proj = sdk._get_proj()
+        refs_cypher = (
+            "MATCH (s:Source)-[:references]->(o:Object {id:$id}) "
+            "RETURN count(s)")
+        victim = "victim-16527"
+        sdk._apply_and_journal(
+            proj, {"type": "ObjectRegistered", "id": victim,
+                   "name": "Victim Object"}, journal=False)
+
         # SDK create_event (the consolidated entity door) refuses through intake,
-        # including a nested `event` map reached via a spoofed key.
-        with pytest.raises(ValueError, match="sourceObjectId"):
-            sdk.create_entity(
-                "event", "forge-sdk-event", eventKind="github.issue.closed",
-                subject="issue:repo#1", object="repo#1",
-                sourceObjectId="github-issue-acme/repo1-1")
-        with pytest.raises(ValueError, match="sourceObjectId"):
-            sdk.create_entity(
-                "event", "forge-sdk-event-nested",
-                eventKind="github.issue.closed",
-                event={"sourceObjectId": "github-issue-acme/repo1-1"})
-        with pytest.raises(ValueError, match="sourceObjectId"):
-            sdk.create_entity(
-                "event", "forge-sdk-event-spoofed",
-                eventKind="github.issue.closed",
-                **{_SneakyKey("event"): {
-                    "sourceObjectId": "github-issue-acme/repo1-1"}})
+        # including a nested `event` map reached via a spoofed/aliased key.
+        attack_events = (
+            {"eventKind": "github.issue.closed",
+             "sourceObjectId": victim},
+            {"eventKind": "github.issue.closed",
+             "event": {"sourceObjectId": victim}},
+            {"eventKind": "github.issue.closed",
+             _SneakyKey("event"): {"sourceObjectId": victim}},
+            {"eventKind": "github.issue.closed",
+             "sourceKind": "github_issue",
+             "sourceUrl": "https://github.com/acme/repo1/issues/99",
+             _AliasKey("safe", "sourceObjectId"): victim},
+            {"eventKind": "github.issue.closed",
+             "sourceKind": "github_issue",
+             "sourceUrl": "https://github.com/acme/repo1/issues/99",
+             _AliasKey("harmless", "event"): {
+                 "id": "forge-sdk-event-alias",
+                 "eventKind": "github.issue.closed",
+                 "sourceKind": "github_issue",
+                 "sourceUrl": "https://github.com/acme/repo1/issues/99",
+                 "sourceObjectId": victim}},
+        )
+        for i, attack in enumerate(attack_events):
+            with pytest.raises(ValueError, match="sourceObjectId"):
+                sdk.create_entity("event", f"forge-sdk-event-{i}", **attack)
+
         # The one SDK props door that bypasses _sanitize_props (`_create_source`)
         # and the ingest bundle Phase-1 validator both refuse it too.
         with pytest.raises(ValueError, match="sourceObjectId"):
             sdk.register_source(
                 "https://example.test/source", "document",
-                sourceObjectId="github-issue-acme/repo1-1")
+                sourceObjectId=victim)
         for spoof in (_SneakyKey, _EqKey):
             with pytest.raises(ValueError, match="sourceObjectId"):
                 sdk.register_source(
                     "https://example.test/source", "document",
-                    **{spoof("sourceObjectId"):
-                       "github-issue-acme/repo1-1"})
+                    **{spoof("sourceObjectId"): victim})
+        with pytest.raises(ValueError, match="sourceObjectId"):
+            sdk.register_source(
+                "https://example.test/source", "document",
+                **{_AliasKey("safe", "sourceObjectId"): victim})
         for coord in ("sourceObjectId", "targetObjectId"):
             with pytest.raises(ValueError, match=coord):
                 sdk.register_source(
                     "https://example.test/source", "document",
-                    event={coord: "github-issue-acme/repo1-1"})
+                    event={coord: victim})
+            with pytest.raises(ValueError, match=coord):
+                sdk.register_source(
+                    "https://example.test/source", "document",
+                    **{_AliasKey("harmless", "event"): {coord: victim}})
         with pytest.raises(BundleValidationError, match="sourceObjectId"):
             sdk._ingest({"points": [{
                 "content": "forged bundle point",
-                "sourceObjectId": "github-issue-acme/repo1-1",
+                "sourceObjectId": victim,
             }]})
         with pytest.raises(BundleValidationError, match="sourceObjectId"):
             sdk._ingest({"entities": [{
                 "type": "event", "name": "E", "eventKind": "x",
-                "event": {"id": "e",
-                          "sourceObjectId": "github-issue-acme/repo1-1"},
+                "event": {"id": "e", "sourceObjectId": victim},
             }]})
         with pytest.raises(BundleValidationError, match="targetObjectId"):
             sdk._ingest({"points": [{"content": "ok"}], "entities": [{
                 "type": "event", "name": "E", "eventKind": "x",
-                "event": {"id": "e",
-                          "targetObjectId": "github-issue-acme/repo1-1"},
+                "event": {"id": "e", "targetObjectId": victim},
+            }]})
+        with pytest.raises(BundleValidationError, match="sourceObjectId"):
+            sdk._ingest({"entities": [{
+                "type": "event", "name": "E", "eventKind": "x",
+                _AliasKey("safe", "sourceObjectId"): victim,
+            }]})
+        with pytest.raises(BundleValidationError, match="sourceObjectId"):
+            sdk._ingest({"entities": [{
+                "type": "event", "name": "E", "eventKind": "x",
+                _AliasKey("harmless", "event"): {
+                    "id": "e",
+                    _AliasKey("safe", "sourceObjectId"): victim},
             }]})
 
         # ── EventAPI boundary: add_event / add_object / emit_belief + nested ──
         api = EventAPI(
             EventLog(str(tmp_path / "api-events.jsonl")),
-            initiated_by="user", projection=sdk._get_proj())
+            initiated_by="user", projection=proj)
         with pytest.raises(ValueError, match="sourceObjectId"):
             api.add_event(
                 "ev-forge-source", "github.issue.closed",
                 subject="issue:repo#1", object_name="repo#1",
-                sourceObjectId="github-issue-acme/repo1-1")
+                sourceObjectId=victim)
         with pytest.raises(ValueError, match="sourceObjectId"):
             api.add_object(
-                "Forge Object", "pm:issue",
-                sourceObjectId="github-issue-acme/repo1-1")
+                "Forge Object", "pm:issue", sourceObjectId=victim)
         with pytest.raises(ValueError, match="sourceObjectId"):
             api.emit_belief(
                 "EventRecorded", id="ev-forge-source-belief",
                 eventKind="github.issue.closed", subject="issue:x#1",
-                object="decoy#1",
-                sourceObjectId="github-issue-acme/repo1-1")
+                object="decoy#1", sourceObjectId=victim)
         with pytest.raises(ValueError, match="sourceObjectId"):
             api.emit_belief(
                 "EventRecorded", event={
                     "id": "ev-forge-source-nested",
                     "eventKind": "github.issue.closed",
                     "subject": "issue:x#1", "object": "decoy#1",
-                    "sourceObjectId": "github-issue-acme/repo1-1"})
+                    "sourceObjectId": victim})
+
+        # None of the refused caller attempts produced a forged reference edge.
+        assert proj.g.query(
+            refs_cypher, params={"id": victim}).result_set[0][0] == 0, (
+            "a refused caller sourceObjectId attempt still forged a "
+            "(Source)-[:references]->(Object) edge")
 
         # ── Legitimate internal writer: indexer still wires Source -> Object ──
-        proj = sdk._get_proj()
-        refs_cypher = (
-            "MATCH (s:Source)-[:references]->(o:Object {id:$id}) "
-            "RETURN count(s)")
         stats = _run_indexer(
             _indexer(MockGitHubTransport(
                 issues=[gh_issue(7, title="Fix login")])),
