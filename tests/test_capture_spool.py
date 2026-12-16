@@ -5485,3 +5485,56 @@ def test_the_spool_ceilings_are_finite_and_identical_on_both_legs(tmp_path):
     assert json.loads(proc.stdout.strip().splitlines()[-1]) == [
         capture_spool.SPOOL_MAX_ENTRIES, capture_spool.SPOOL_MAX_TOTAL_BYTES,
     ]
+
+
+def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(tmp_path):
+    """#14359 shape 2 — a hand-placed second meta naming the same session_id must
+    not credit one entry's bytes twice.
+
+    `_entry_bytes` keys off the meta's own `session_id` field, while the cheap
+    admission scan sums each file once. Both saturation and prune must use the
+    same per-distinct-session arithmetic, or the predicate admits a write and
+    the same write's prune then evicts a FILED entry to pay for bytes that are
+    not on disk.
+
+    MUTATION THAT REDS THIS: sum `_entry_bytes(root, m["session_id"])` once per
+    meta instead of once per distinct session_id (in either predicate).
+    """
+    from tortoise.capture_spool import (
+        _entries_dir,
+        _entry_bytes,
+        _meta_path,
+        prune_spool,
+        spool_saturated,
+    )
+
+    # (1) saturation over an UNFILED entry, so the byte ceiling decides.
+    unfiled_root = tmp_path / "unfiled"
+    sid = "14359-dup-unfiled"
+    write_spool_entry(unfiled_root, _snapshot(sid))
+    (_entries_dir(unfiled_root) / "dup.meta.json").write_text(
+        _meta_path(unfiled_root, sid).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    on_disk = sum(p.stat().st_size for p in _entries_dir(unfiled_root).iterdir())
+    assert spool_saturated(
+        unfiled_root, Bounds(max_total_bytes=on_disk + 1)) is False, (
+        "a duplicate meta must not make the spool read as over its byte ceiling")
+
+    # (2) prune over a FILED entry with a loose count, so bytes decide.
+    filed_root = tmp_path / "filed"
+    fsid = "14359-dup-filed"
+    write_spool_entry(filed_root, _snapshot(fsid))
+    flush_spool(filed_root, _Server().post, now=1000.0)
+    assert read_spool_meta(filed_root, fsid)["filed_key"]
+    (_entries_dir(filed_root) / "dup.meta.json").write_text(
+        _meta_path(filed_root, fsid).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    real = _entry_bytes(filed_root, fsid)
+    ceiling = Bounds(max_total_bytes=real + 1)
+    assert spool_saturated(filed_root, ceiling) is False
+    assert prune_spool(filed_root, None, ceiling) == [], (
+        "a duplicate meta must not make prune evict a filed entry for a copy "
+        "that is not on disk")
+    assert read_spool_meta(filed_root, fsid) is not None

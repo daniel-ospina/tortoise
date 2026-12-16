@@ -1,4 +1,4 @@
-// tortoise-hook-version: 40
+// tortoise-hook-version: 41
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -4041,8 +4041,12 @@ export function pruneSpool(
   // A stem that still has its meta OR its live turn log is still an entry —
   // one definition, shared with `spoolSaturated` (`liveUnreadableStems`).
   let count = metas.length + liveUnreadableStems(dir, unreadable).length;
+  // ⛔ ONE COUNT PER DISTINCT `session_id` (#14359 shape 2): a duplicate meta
+  // naming one session must not credit that session's bytes once per meta and
+  // make prune evict a FILED entry for a copy that is not on disk.
   let total =
-    metas.reduce((sum, m) => sum + spoolEntryBytes(dir, m.session_id), 0) +
+    [...new Set(metas.map((m) => m.session_id))]
+      .reduce((sum, sid) => sum + spoolEntryBytes(dir, sid), 0) +
     // #12483: the retained-unreadable class is on disk and can never be evicted
     // (see `unreadableEntryBytes`), so it counts here too — otherwise the
     // eviction loop spends the filed class trying to reach a ceiling it cannot.
@@ -4060,8 +4064,12 @@ export function pruneSpool(
   // unreadable class is not evictable (the loop only ever spends filed
   // entries), so it belongs in the ceiling test and never in the decrement.
   const orphanBytes = evictableOrphans.reduce((sum, path) => sum + fileSize(path), 0);
+  // …and the reachable set is deduped the same way `total` is: a second meta
+  // naming one filed session must not make eviction look twice as able to
+  // relieve the ceiling; this is the operand `bytesReachable` is decided on.
   const evictableBytes =
-    ranked.reduce((sum, r) => sum + (entryFiled(r.meta) ? r.bytes : 0), 0) + orphanBytes;
+    [...new Set(ranked.filter((r) => entryFiled(r.meta)).map((r) => r.meta.session_id))]
+      .reduce((sum, sid) => sum + spoolEntryBytes(dir, sid), 0) + orphanBytes;
   // ⛔ DO NOT SPEND THE FILED CLASS FOR ROOM THAT CAN NEVER BE MADE (#12483).
   // The PERMANENT classes — an undelivered entry (never evicted) and a
   // retained-unreadable one (no meta to rank) — cannot shrink, so if their bytes
@@ -4357,8 +4365,11 @@ function saturatedForMetas(
   const orphans = orphanPaths(dir);
   const orphanTotalBytes = orphans.reduce((sum, path) => sum + fileSize(path), 0);
   const reclaimableOrphanBytes = orphanTotalBytes;
+  // ⛔ ONE COUNT PER DISTINCT `session_id` (#14359 shape 2), mirroring Python
+  // `_saturated_for_metas`: a duplicate meta must not double-count one entry.
   let total =
-    metas.reduce((sum, m) => sum + spoolEntryBytes(dir, m.session_id), 0) +
+    [...new Set(metas.map((m) => m.session_id))]
+      .reduce((sum, sid) => sum + spoolEntryBytes(dir, sid), 0) +
     // #12483: a RETAINED-UNREADABLE entry occupies bytes and can never be
     // evicted, so it is added to the total and NOT to the reclaimable credit.
     // Without this the byte ceiling stopped enforcing the moment an entry became
@@ -4438,7 +4449,8 @@ function saturatedForMetas(
   );
   const floorBytes =
     total -
-    filed.reduce((sum, m) => sum + spoolEntryBytes(dir, m.session_id), 0) -
+    [...new Set(filed.map((m) => m.session_id))]
+      .reduce((sum, sid) => sum + spoolEntryBytes(dir, sid), 0) -
     reclaimableOrphanBytes;
   // ⛔ THE STRICT ARM'S FLOOR MUST CARRY THE `+1` THE WRITER WILL ADD (#14347
   // review, cycle 6, finding 1). `strict` means "no projection was offered", and

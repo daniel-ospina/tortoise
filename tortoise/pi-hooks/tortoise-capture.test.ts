@@ -10982,3 +10982,56 @@ test("#14374: the write-failure record states what actually remains on disk", ()
     );
   }
 });
+
+test("#14359 shape 2: duplicate metadata counts one physical entry in saturation and pruning", async () => {
+  // A hand-placed second meta naming the same session_id must not credit one
+  // entry's bytes once per meta: `spoolEntryBytes` keys off the meta's own
+  // `session_id` field, while a per-meta sum invents bytes that are not on
+  // disk. Both predicates must agree per distinct session_id, or saturation
+  // admits a write and the same write's prune evicts a FILED entry to pay for
+  // a copy that does not exist.
+  //
+  // MUTATION THAT REDS THIS: sum per meta instead of per distinct session_id
+  // (in either `saturatedForMetas` or `pruneSpool`).
+  const saturatedSpool = tmpSpool();
+  const unfiled = "sess-duplicate-meta";
+  writeSpoolEntry(saturatedSpool, snapshot(unfiled));
+  const unfiledMeta = join(saturatedSpool, "entries", `${entryKey(unfiled)}.meta.json`);
+  writeFileSync(
+    join(saturatedSpool, "entries", `${entryKey(unfiled)}-duplicate.meta.json`),
+    readFileSync(unfiledMeta, "utf8"),
+  );
+  const unfiledSize = spoolEntryBytes(saturatedSpool, unfiled);
+  assert.equal(
+    spoolSaturated(saturatedSpool, { maxEntries: 10, maxTotalBytes: unfiledSize + 1 }),
+    false,
+    "a duplicate meta must not make an UNFILED spool read as saturated",
+  );
+
+  const prunedSpool = tmpSpool();
+  const filed = "sess-duplicate-meta-filed";
+  writeSpoolEntry(prunedSpool, snapshot(filed));
+  const server = recordingServer();
+  await flushSpool(TEST_CFG, { dir: prunedSpool, fetchImpl: server.fetchImpl, now: 1 });
+  assert.ok(readSpoolEntry(prunedSpool, filed)?.filed_key, "fixture must be a FILED entry");
+  const filedMeta = join(prunedSpool, "entries", `${entryKey(filed)}.meta.json`);
+  writeFileSync(
+    join(prunedSpool, "entries", `${entryKey(filed)}-duplicate.meta.json`),
+    readFileSync(filedMeta, "utf8"),
+  );
+  const filedSize = spoolEntryBytes(prunedSpool, filed);
+  assert.equal(
+    spoolSaturated(prunedSpool, { maxEntries: 10, maxTotalBytes: filedSize + 1 }),
+    false,
+  );
+  const pruned = pruneSpool(prunedSpool, null, {
+    maxEntries: 10,
+    maxTotalBytes: filedSize + 1,
+  });
+  assert.deepEqual(
+    pruned,
+    [],
+    "a duplicate meta must not make prune evict a FILED entry for a copy that is not on disk",
+  );
+  assert.ok(readSpoolEntry(prunedSpool, filed), "the filed entry was evicted for a copy that is not on disk");
+});
