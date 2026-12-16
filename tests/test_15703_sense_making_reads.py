@@ -512,6 +512,14 @@ def test_read_visibility_policy_omits_denied_items_and_fails_closed(sdk_factory)
         coh_edges = [e for e in coh_view["edges"] if e["from_id"] == coh_child]
         assert coh_edges and coh_edges[0]["mechanism"] == "coherence"
         assert "Necessary condition" in coh_edges[0]["signal_label"]
+
+        # The ranking seam filters its boundary ids through the same policy and
+        # keeps the count honest about what it returned.
+        ranked = sdk._rank_options(dec_id, visibility=policy)
+        boundary = ranked.get("boundary") or {}
+        assert isinstance(boundary.get("ids"), list)
+        assert secret_init not in boundary["ids"] and secret_claim not in boundary["ids"]
+        assert boundary.get("count") == len(boundary["ids"])
     finally:
         sdk.close()
 

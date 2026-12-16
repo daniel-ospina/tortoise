@@ -256,6 +256,13 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         json={"from_id": draft_init, "to_id": goal, "predicate": "hasPart", "weight": 0.5},
     )
     assert bad_param.status_code == 422, bad_param.text
+    # A structural predicate's direction is fixed by the declaration (`hasPart` is
+    # `<->`); an explicit conflicting direction is refused, never dropped.
+    bad_struct_dir = client.post(
+        "/v1/relations/link",
+        json={"from_id": draft_init, "to_id": goal, "predicate": "hasPart", "direction": "->"},
+    )
+    assert bad_struct_dir.status_code == 422, bad_struct_dir.text
     lnk = client.post(
         "/v1/relations/link",
         json={"from_id": draft_init, "to_id": goal, "predicate": "addresses", "direction": "->"},
