@@ -63,8 +63,8 @@ docker compose up -d          # daemon on http://localhost:8000 (MCP at /mcp)
 
 - **No hardcoded passwords.** On first boot the one-shot `init-secrets` service generates a random 32-byte FalkorDB password (and an API key) into the `tortoise-secrets` volume at `/secrets/` — nothing secret is ever written to the repo checkout, and the same secrets survive container restarts (the init is idempotent on re-run).
 - The sidecar is bound to `127.0.0.1:6379` (loopback only) so host-side tools can reach it with `TORTOISE_DB_URI=docker://:<pw>@localhost:6379/tortoise`, where `<pw>` is the generated password — retrieve it with `docker compose exec falkordb cat /secrets/falkordb_password`.
-- Set a strong `TORTOISE_API_KEY` in `docker-compose.yml` before exposing beyond localhost (a generated key is also available at `/secrets/tortoise_api_key`).
-- **Upgrading from the old `falkordb` default:** to keep reading an existing `falkordb-data` volume, set `FALKORDB_PASSWORD=falkordb` in `.env` before the first `docker compose up` after this change — the `init-secrets` service adopts it. Otherwise a fresh random password is generated and the old volume's `requirepass` no longer matches (its data remains, but under the old password).
+- Set a strong `TORTOISE_API_KEY` in `.env` (or in `docker-compose.yml`) before exposing beyond localhost — the compose `tortoise` service forwards it. A generated key is also available at `/secrets/tortoise_api_key`.
+- **Upgrading from a previous install that used the old `falkordb` password:** `requirepass` is server config, NOT stored in the RDB/AOF data files — an existing `falkordb-data` volume loads fine under the newly generated password. Your host-side clients and any tool configured with the old `docker://:falkordb@localhost:6379/tortoise` URI must switch to the generated password (see above). If a legacy client cannot be updated, set `FALKORDB_PASSWORD=falkordb` (or your previous password) in `.env` **before** the first `docker compose up` after upgrading — `init-secrets` adopts it — though updating the client is preferable to keeping a known credential.
 
 > **What this path survives, scoped to AOF:** the sidecar's AOF `everysec` survives
 a process or container crash — **≤1 s** of lost writes. It does **not** survive
@@ -126,6 +126,11 @@ order (first match wins):
 When nothing is found the daemon prints an actionable hint and still boots and
 serves. No secret value is ever logged — only the provider name and, where a
 local server exposes one, the model id.
+
+In the compose stack the `tortoise` service forwards these four knobs from
+`.env` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OLLAMA_HOST`, `LM_STUDIO_URL`)
+— compose's `.env` is interpolation-only, so a value set there reaches the
+container only through that mapping.
 
 **The `agent-host` pattern is deliberately excluded.** Routing the daemon
 through the operator's local Claude Code / Codex CLI subscription would send

@@ -42,10 +42,11 @@ PROVIDER_OPENAI = "openai"
 PROVIDER_OLLAMA = "ollama"
 PROVIDER_LM_STUDIO = "lmstudio"
 
-#: Bound on each local-server probe. A self-hoster with no local server pays
-#: at most ~3 × this at boot (two Ollama candidates + one LM Studio), and only
-#: when no API key is set — the common cases (a key, or a listening localhost
-#: server) resolve in milliseconds.
+#: Bound on each local-server probe. With no `OLLAMA_HOST` set a self-hoster
+#: with no local server pays at most 3 × this at startup (two Ollama candidates
+#: + one LM Studio); WITH `OLLAMA_HOST` set it is 4 × this (the explicit URL +
+#: the two defaults + LM Studio) — max 6 s, and only when no API key is set. The
+#: common cases (a key, or a listening localhost server) resolve in milliseconds.
 _DETECT_TIMEOUT_S = 1.5
 
 _ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"

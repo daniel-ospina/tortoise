@@ -154,6 +154,25 @@ class TestShippedArtifacts:
         assert "service_completed_successfully" in compose
         assert 'profiles: ["ollama"]' in compose
         assert "ollama-data" in compose
+        # the adoption path decodes percent-encoded userinfo (same rule as
+        # tortoise/config.py::parse_uri_userinfo), not a raw '@' split.
+        assert "unquote(" in compose
+
+    def test_compose_forwards_operator_env_into_the_daemon(self):
+        # compose `.env` is interpolation-only: the BYO-LLM knobs and an
+        # operator's adopted URI/API key reach the daemon only via this map.
+        compose = (ROOT / "docker-compose.yml").read_text()
+        for knob in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OLLAMA_HOST",
+                     "LM_STUDIO_URL", "TORTOISE_DB_URI", "TORTOISE_API_KEY"):
+            assert f'{knob}: "${{{knob}:-}}"' in compose, knob
+
+    def test_env_example_ships_no_default_password(self):
+        # `cp .env.example .env` + `docker compose up` must not adopt a known
+        # default credential.
+        env_example = (ROOT / ".env.example").read_text()
+        assert "FALKORDB_PASSWORD=falkordb" not in env_example
+        assert "docker://:falkordb@localhost:6379/tortoise" not in env_example
+        assert "FALKORDB_PASSWORD=\n" in env_example
 
     def test_image_creates_the_secrets_mount_point(self):
         dockerfile = (ROOT / "Dockerfile.selfhost").read_text()

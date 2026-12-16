@@ -85,7 +85,7 @@
 
 <span class="out">✔ daemon ready → http://localhost:8000 (MCP at /mcp)
 ✔ FalkorDB sidecar healthy (127.0.0.1:6379, requirepass)</span></pre>
-    <p class="dim">Set a strong <code>TORTOISE_API_KEY</code> in <code>docker-compose.yml</code> before exposing beyond localhost. Host-side tools can reach the sidecar directly with <code>TORTOISE_DB_URI=docker://:falkordb@localhost:6379/tortoise</code>.</p>
+    <p class="dim">Set a strong <code>TORTOISE_API_KEY</code> in <code>.env</code> (or <code>docker-compose.yml</code>) before exposing beyond localhost. The sidecar password is <strong>generated on first boot</strong> into the <code>tortoise-secrets</code> volume — retrieve it with <code>docker compose exec falkordb cat /secrets/falkordb_password</code> — and host-side tools reach the sidecar with <code>TORTOISE_DB_URI=docker://:&lt;generated-password&gt;@localhost:6379/tortoise</code>.</p>
     <p><strong>Durability, plainly:</strong> AOF on the sidecar survives a process or container crash (<strong>≤1&nbsp;s</strong> of lost writes) — it does <strong>not</strong> survive losing the volume or the host. Durability is the store's persistence <strong>plus an off-box copy</strong>, so the off-box backup target is a <strong>setup decision</strong>, not a silent default: in <code>docker-compose.yml</code>, fill all five of <code>R2_ACCOUNT_ID</code>&nbsp;/&nbsp;<code>R2_ACCESS_KEY_ID</code>&nbsp;/&nbsp;<code>R2_SECRET_ACCESS_KEY</code>&nbsp;/&nbsp;<code>R2_BUCKET</code>&nbsp;/&nbsp;<code>TORTOISE_BACKUP_KEY</code> to declare a target, or set <code>TORTOISE_OFFBOX_BACKUP_DECLINED=1</code> to decline one explicitly. Leave both unset and the daemon still serves — and reports the single local copy loudly at startup. The full posture, with what has actually been verified: <a href="https://github.com/daniel-ospina/tortoise/blob/main/docs/durability-posture.md">docs/durability-posture.md</a>.</p>
     <p class="dim">⚠️ Declaring the complete target arms the daemon's off-box backup driver: it sweeps this deployment's graph to that target every hour (configurable) with the read-back-verified logical dump, and logs every failed run. The first archive appears after the first interval, and the posture doc states the recovery path's verification status — read it before relying on the target.</p>
   </div>
@@ -173,9 +173,11 @@ Next: connect your agent (step 4)
   //    recommended Docker path uses the daemon URL http://localhost:8000/mcp
   //    instead — see step 4; the embedded no-Docker eval path uses
   //    TORTOISE_DB_PATH and is single-writer only) ──
-  // Canonical sidecar URI (#942): compose publishes 127.0.0.1:6379 and the
-  // sidecar runs with --requirepass falkordb.
-  const SIDECAR_URI = "docker://:falkordb@localhost:6379/tortoise";
+  // Canonical sidecar URI shape (#942, #15905): compose publishes
+  // 127.0.0.1:6379 and GENERATES the FalkorDB password on first boot —
+  // retrieve it with `docker compose exec falkordb cat /secrets/falkordb_password`
+  // and substitute it for <generated-password>.
+  const SIDECAR_URI = "docker://:<generated-password>@localhost:6379/tortoise";
   const HARNESS_CONFIGS = {
     claude: () => JSON.stringify({
       mcpServers: {

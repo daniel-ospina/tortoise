@@ -926,15 +926,13 @@ from tortoise.gate_visibility import report_effective_switches  # noqa: E402
 report_effective_switches()
 
 # #15905 Slice 1: detect the self-hoster's BYO-LLM provider and state it in one
-# structured line (selected provider + model, or an actionable hint). Same seam
-# and same reason as the off-box signal above: this module IS the daemon's
-# boot. The detection never fails boot and never logs a secret value — it only
-# names the provider and, where a local server exposes one, the model id.
+# structured line (selected provider + model, or an actionable hint). NOT fired
+# at module import: detection is bounded NETWORK I/O (up to 4 probes × 1.5 s),
+# so an importer / `importlib.reload` must not pay it or emit the boot line —
+# it runs once at daemon startup in `_lifespan` (off the event loop). The
+# signal never fails boot and never logs a secret value.
 # ``selfhost_llm`` is a separate module so the probes stay out of this file's
 # grep-gated import surface (no hosted/supabase machinery).
-from tortoise.selfhost_llm import emit_byo_llm_signal  # noqa: E402
-
-emit_byo_llm_signal()
 
 # #8497: arm the self-host deployment's per-graph JSONL REBUILD journal.
 #
@@ -1016,6 +1014,13 @@ async def _lifespan(app: FastAPI):
     _probe_sdk_reset()
     _HEALTH_PROBE.reset()
     refresher = asyncio.get_running_loop().create_task(_health_probe_loop())
+    # #15905 Slice 1: the BYO-LLM boot signal, run once per daemon START rather
+    # than at module import (bounded network probes — an importer or reload must
+    # not pay them). Off the event loop, and fail-open: the daemon serves even
+    # when no provider is found.
+    from tortoise.selfhost_llm import emit_byo_llm_signal
+
+    await asyncio.to_thread(emit_byo_llm_signal)
     # #8544: arm the off-box backup DRIVER when the setup decision is
     # CONFIGURED — the same resolved state the boot signal reports, so the two
     # cannot disagree about whether this deployment claims an off-box copy.

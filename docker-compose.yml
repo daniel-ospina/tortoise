@@ -63,6 +63,7 @@ services:
         import os
         import secrets
         from pathlib import Path
+        from urllib.parse import unquote, urlsplit
 
         root = Path("/secrets")
         root.mkdir(mode=0o700, exist_ok=True)
@@ -80,12 +81,17 @@ services:
         adopted_pw = os.environ.get("FALKORDB_PASSWORD", "").strip()
         if not adopted_pw:
             uri = os.environ.get("ADOPT_DB_URI", "")
-            if "://" in uri:
-                rest = uri.split("://", 1)[1]
-                if "@" in rest:
-                    userinfo = rest.split("@", 1)[0]
-                    if ":" in userinfo:
-                        adopted_pw = userinfo.split(":", 1)[1]
+            # Decode through urlsplit + unquote — the SAME percent-decoding
+            # rule tortoise/config.py::parse_uri_userinfo applies (redis.from_url
+            # percent-decodes userinfo). A raw split on '@'/':' adopts a literal
+            # %XX password or truncates one containing '@' — the daemon would
+            # then decode a DIFFERENT password than the sidecar requires.
+            try:
+                parsed = urlsplit(uri)
+                if parsed.password:
+                    adopted_pw = unquote(parsed.password)
+            except ValueError:
+                adopted_pw = ""
         adopt_or_generate("falkordb_password", adopted_pw)
         adopt_or_generate("tortoise_api_key", os.environ.get("ADOPT_API_KEY", ""))
 
@@ -111,8 +117,25 @@ services:
       # ⚠️ Set a strong key before exposing beyond localhost (auth_mode=static);
       # unset + loopback bind → auth_mode=none (eval only). A generated key is
       # also written to /secrets/tortoise_api_key (adopt it by setting
-      # TORTOISE_API_KEY to its value).
-      TORTOISE_API_KEY: ""
+      # TORTOISE_API_KEY to its value in `.env` — the interpolation below
+      # forwards it into the container; compose `.env` is interpolation-only).
+      TORTOISE_API_KEY: "${TORTOISE_API_KEY:-}"
+      # #15905: an operator's existing URI (adopted by init-secrets on first
+      # upgrade) must reach the daemon. When unset/empty the entrypoint wrapper
+      # builds it from /secrets/falkordb_password; when set here it is used
+      # verbatim — forwarding it stops a documented `.env` setting from silently
+      # doing nothing.
+      TORTOISE_DB_URI: "${TORTOISE_DB_URI:-}"
+      # ── #15905: BYO-LLM knobs — forwarded from `.env`, empty by default ────
+      # Compose `.env` is INTERPOLATION-ONLY: a key or URL set there reaches the
+      # container only through a `${VAR}` line in this map. Detection order is
+      # ANTHROPIC_API_KEY → OPENAI_API_KEY → Ollama (`OLLAMA_HOST`, e.g.
+      # http://ollama:11434 for the optional `--profile ollama` sidecar) →
+      # LM Studio (`LM_STUDIO_URL`). See docs/quickstart-selfhosted.md (A3).
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      OLLAMA_HOST: "${OLLAMA_HOST:-}"
+      LM_STUDIO_URL: "${LM_STUDIO_URL:-}"
       # ── #8543: the off-box backup target — DECLARE or DECLINE, never silent ──
       # Durability = the store's persistence PLUS an off-box copy. AOF on the
       # sidecar covers a crash; it does NOT cover a lost volume or host. Pick
@@ -254,8 +277,8 @@ services:
     # #15905: OPTIONAL local Ollama sidecar (not started by default — run
     # `docker compose --profile ollama up -d`). Gives a self-hoster a local
     # BYO-LLM without any API key; the daemon's auto-detection finds it when
-    # OLLAMA_HOST points at it — e.g. add `OLLAMA_HOST: http://ollama:11434` to
-    # the tortoise service's environment.
+    # OLLAMA_HOST points at it — set `OLLAMA_HOST=http://ollama:11434` in `.env`
+    # (the tortoise service forwards it).
     # Model-serving convenience, not benchmark-pinned: the engine-parity pin is
     # the FalkorDB one above; Ollama tags may float.
     image: ollama/ollama:latest
