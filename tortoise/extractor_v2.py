@@ -13844,6 +13844,11 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         key = (r_src, r_dst, predicate.casefold(), _qual_value or "")
         if key in seen:
             _prev_rel = kept[seen[key]]
+            if _uses_alias and "stated_predicate" not in _prev_rel:
+                # Keep the story's own verb on the surviving record whichever
+                # order `uses` / explicit `access(read)` were listed in
+                # (#15674 review P3).
+                _prev_rel["stated_predicate"] = _stated_predicate
             if ("semantics" not in _prev_rel
                     and isinstance(_declared_meaning, str)
                     and _declared_meaning):

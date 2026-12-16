@@ -53,6 +53,23 @@ def test_uses_aliases_to_access_read_and_folds_without_double_counting():
     assert kept[0]["stated_predicate"] == "uses"
     assert not any("not a declared relation verb" in w for w in warnings), warnings
 
+    # Order-independent: explicit access(read) first, `uses` second still
+    # carries the story's stated verb onto the surviving record.
+    warnings_rev: list[str] = []
+    kept_rev, dropped_rev = _assemble_relations(
+        {"entities": entities,
+         "relations": [
+             {"src": "Worker", "dst": "Cache", "predicate": "access",
+              "qualifier": "read"},
+             {"src": "Worker", "dst": "Cache", "predicate": "uses"},
+         ]},
+        entities, warnings_rev)
+    assert dropped_rev == 0, warnings_rev
+    assert len(kept_rev) == 1
+    assert kept_rev[0]["predicate"] == "access"
+    assert kept_rev[0]["qualifier"] == "read"
+    assert kept_rev[0]["stated_predicate"] == "uses"
+
     # The extractor carries the story's own verb, so the receipt at the other
     # door still names `uses` as the stated predicate.
     extractor_index = {
@@ -224,6 +241,25 @@ def test_realises_suppresses_inverse_produces_order_independently_unless_refused
     edges_both, drops_both = plan_relation_edges(both, idx_oriented)
     assert not drops_both, [d.reason for d in drops_both]
     assert {e.predicate for e in edges_both} == {"realises", "produces"}
+
+    # The pack's passive spelling (`producedBy`, semantics produces) and a
+    # semantics-only produces gloss are the same one fact as the inverse
+    # produces twin, in either stated order.
+    realises_vp = {"src": "Asset A", "dst": "Program P", "predicate": "realises"}
+    for produces_row in (
+        {"src": "Asset A", "dst": "Program P", "predicate": "producedBy"},
+        {"src": "Asset A", "dst": "Program P", "predicate": "producedBy",
+         "semantics": "produces"},
+        {"src": "Asset A", "dst": "Program P", "predicate": "weird",
+         "semantics": "produces"},
+    ):
+        for rels_vp in ([realises_vp, produces_row],
+                        [produces_row, realises_vp]):
+            edges_vp2, drops_vp2 = plan_relation_edges(rels_vp, idx_vp)
+            assert len(edges_vp2) == 1, (produces_row, edges_vp2)
+            assert edges_vp2[0].predicate == "realises"
+            assert len(drops_vp2) == 1, (produces_row, drops_vp2)
+            assert drops_vp2[0].predicate == produces_row["predicate"]
 
 
 def test_outcome_vs_goal_met_rule_is_reachable_in_extractor_menu():

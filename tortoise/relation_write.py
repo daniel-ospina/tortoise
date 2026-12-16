@@ -422,6 +422,45 @@ def _predicate_in_plan_by_ids(edges: list[RelationEdge], *,
         for e in edges)
 
 
+def _relation_meaning(predicate: object, semantics: object) -> str | None:
+    """The #15674 meaning for the realises/produces family, or ``None``.
+
+    Both the canonical predicate AND a `semantics` gloss count, and a pack's
+    passive spelling (`producedBy`, semantics `produces`) is the same meaning
+    as the active word — otherwise a twin written through the pack spelling
+    bypassed the one-fact-one-edge guard entirely (#15674 review P2).
+    """
+    p = str(predicate or "").strip().casefold()
+    s = (semantics.strip().casefold()
+         if isinstance(semantics, str) and semantics.strip() else "")
+    if p == "realises" or s == "realises":
+        return "realises"
+    if p in ("produces", "producedby") or s == "produces":
+        return "produces"
+    return None
+
+
+def _produces_is_active(predicate: object) -> bool:
+    """Is this the ACTIVE `produces` word (producer -> product as stated)?
+
+    Every other produces-meaning spelling (the pack's passive `producedBy`, or
+    a semantics-only gloss) follows the meaning's stored orientation
+    (product -> producer), so its stated order already matches the realises
+    fact's endpoints; only the active `produces` word is stated the other way.
+    """
+    return str(predicate or "").strip().casefold() == "produces"
+
+
+def _realises_in_plan_by_ids(edges: list[RelationEdge], *,
+                             src_id: str, dst_id: str) -> bool:
+    """Did a `realises`-meaning edge survive PLANNING with these ORIENTED ids?"""
+    return any(
+        (e.predicate == "realises" or e.stated_predicate == "realises"
+         or "realises" in e.folded or getattr(e, "label", None) == "realises")
+        and e.src_id == src_id and e.dst_id == dst_id
+        for e in edges)
+
+
 def _serves_in_plan(edges: list[RelationEdge], *,
                     provider: str, consumer: str) -> bool:
     """Did the `serves` statement ``provider -> consumer`` survive PLANNING?
@@ -1384,9 +1423,10 @@ def plan_relation_edges(
         _d = str(_rel.get("dst") or "").strip()
         if not (_s and _d):
             continue
+        _meaning = _relation_meaning(_p, _rel.get("semantics"))
         if _p == "serves":
             served_pairs.add((_s, _d))
-        elif _p == "realises":
+        elif _meaning == "realises":
             # Both orders, so a `produces` twin is deferred for the oriented
             # identity check below whichever way the orientation leg flips the
             # stated realises pair (#15674 review P2).
@@ -1406,8 +1446,10 @@ def plan_relation_edges(
         _pred = str(_rel.get("predicate") or "").strip()
         _src = str(_rel.get("src") or "").strip()
         _dst = str(_rel.get("dst") or "").strip()
+        _pred_meaning = _relation_meaning(_pred, _rel.get("semantics"))
         if ((_pred == "dependsOn" and _src and _dst and (_dst, _src) in served_pairs)
-                or (_pred == "produces" and _src and _dst and (_dst, _src) in realised_pairs)):
+                or (_pred_meaning == "produces" and _src and _dst
+                    and (_dst, _src) in realised_pairs)):
             inverse_spelling.append(_rel)
         else:
             _in_order.append(_rel)
@@ -1493,12 +1535,17 @@ def plan_relation_edges(
         _guard_dst = (_stated_dst.strip()
                       if isinstance(_stated_dst, str) and _stated_dst.strip()
                       else dst)
-        if (predicate == "produces"
+        _guard_src_id = _entity_kind(entity_index, _guard_src)[0]
+        _guard_dst_id = _entity_kind(entity_index, _guard_dst)[0]
+        _expected_realises = (
+            (_guard_dst_id, _guard_src_id)
+            if _produces_is_active(predicate)
+            else (_guard_src_id, _guard_dst_id))
+        if (_relation_meaning(predicate, semantics) == "produces"
                 and (dst, src) in realised_pairs
-                and _predicate_in_plan_by_ids(
-                    edges, predicate="realises",
-                    src_id=_entity_kind(entity_index, _guard_dst)[0],
-                    dst_id=_entity_kind(entity_index, _guard_src)[0])):
+                and _realises_in_plan_by_ids(
+                    edges, src_id=_expected_realises[0],
+                    dst_id=_expected_realises[1])):
             _drop_once(
                 drops, seen_drops, src=src, dst=dst, predicate=predicate,
                 semantics=semantics,
