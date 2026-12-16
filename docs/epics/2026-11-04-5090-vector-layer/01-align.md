@@ -37,7 +37,7 @@ Recorded first, because the scope is wrong if they are taken on trust. Each was 
 | lane brief says | measured at this head |
 |---|---|
 | *"the runtime warns on every search"* | **The warning is SETUP-time, not per-search.** `_record_vector_index_inventory` (`projection/__init__.py`, reached from `_ensure_indexes` via `_ensure_indexes_declared`) emits `log.warning` **once per (endpoint, graph) per process**, guarded by `_VECTOR_INDEX_GAP_WARNED`. The **query-time** fallback logs at **info/debug** (source comment cites #1359 for *"not warning"*). It *looks* per-search on any short-lived CLI process (each `goal-state.py --line` invocation is a fresh process); it is not per query. **The full-scan defect is real and is paid on every query — the warning framing is what is wrong.** |
-| *"$73/GB"* as a per-byte cost of the *whole* graph | Correct as the recorded basis (`billing.cost_basis.falkordb_per_gb = 73.0`), but it must be applied to the **unindexed vector payload**, not to 195 MB — ⚠️ and *"removable"* is not a reading the 2026-11-10 ruling leaves open for `:Object`/`:Subject` (see §7.1 item 3). See §3. |
+| *"$73/GB"* as a per-byte cost of the *whole* graph | Correct as the recorded cost basis (`billing.cost_basis.falkordb_per_gb`, a figure that moved OUT of the published `product/pricing.json` with `#15536` because a cost basis is internal business material — the arithmetic below is unchanged and stands), but it must be applied to the **unindexed vector payload**, not to 195 MB — ⚠️ and *"removable"* is not a reading the 2026-11-10 ruling leaves open for `:Object`/`:Subject` (see §7.1 item 3). See §3. |
 | the epic is *"3 of 4 DoD bullets met"* | **2 of 4 are MET at this head** — `uv run python tools/dod_5090_probe.py` (2026-11-08) returns **`MET / PARTIAL / MET / PARTIAL`**. The command is the provenance, not a recorded sha: the probe stamps the head it runs at, and a sha written into prose is a fact relative to a history a rebase rewrites — so a later reader re-runs it rather than trusting one. Row 2 is PARTIAL; row 4 is PARTIAL rather than `NOT MET` because V1 is **DECIDED (2026-11-07)** — `STORAGE-ARCHITECTURE.md` §12.1c's verdict line records it (*"DECIDED 2026-11-07 — the vector index does NOT live in FalkorDB"*, with `V1 decided` stated on that same line), and the probe reads `V1 decided` as a decided marker. ⚠️ Row 4 can never reach `MET`: its `implemented` leg is `UNMEASURED` by construction, because a decision record proves a decision, not an implementation. |
 
 ---
@@ -123,8 +123,9 @@ why this epic does not hold the critical path.
 ## 3. Profit-growth alignment
 
 **Causal chain — recorded so it can be REFUTED, which it is.** The chain the epic assumed runs: vector
-bytes sit in RAM-priced, no-eviction storage at `billing.cost_basis.falkordb_per_gb = 73.0`
-(`product/pricing.json`) → every stored vector is **permanent** rent → the per-tenant storage allowance is
+bytes sit in RAM-priced, no-eviction storage at the per-GB cost basis `product/pricing.json` used to publish as
+`billing.cost_basis.falkordb_per_gb` (that field moved to the private company repo with `#15536` — a cost
+basis is internal business material; the chain below is unchanged) → every stored vector is **permanent** rent → the per-tenant storage allowance is
 consumed by data that is either identifier-only (no retrieval value) or index overhead (48 % of the graph)
 → the free/pro working set is artificially small → a customer reaches the allowance before the product has
 earned the price.

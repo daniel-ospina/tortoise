@@ -686,7 +686,18 @@ def test_capture_409_graph_layer_names_real_surfaces(spine_env, monkeypatch):
         "session_id": "s-2302-copy", "conversation": _CONV,
     }, headers={"Authorization": f"Bearer {key}"})
     assert rest.status_code == 409, rest.text
-    rest_detail = rest.json()["detail"]
+    # #14700: both capture `409`s are TYPED now (`{code, message}`), so the copy
+    # claims below must read the SENTENCE, not the mapping's keys —
+    # `"dashboard" in detail` is False on a dict, which is the shape of a
+    # silently-vacuous assertion rather than a red one.
+    rest_body = rest.json()["detail"]
+    rest_detail = (rest_body.get("message") if isinstance(rest_body, dict)
+                   else rest_body)
+    assert isinstance(rest_detail, str) and rest_detail, rest.json()
+    # The refusal NAMES itself: the terminal branch is a `code`, not the absence
+    # of one (#14700's whole point).
+    assert isinstance(rest_body, dict), rest_body
+    assert rest_body.get("code") == "capture_recording_disabled", rest_body
     assert "PATCH /v1/graphs/" in rest_detail and \
         f"/v1/graphs/{g['graph_id']}" in rest_detail, rest_detail
     assert "tortoise_graph_set_recording" in rest_detail, rest_detail

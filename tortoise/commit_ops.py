@@ -354,11 +354,12 @@ def apply_payload_operators(proj, sdk, operators: list, *,
     IMPL/NAND first via ``sdk.create_operator`` (promote_source=False, #780);
     MITIGATES second via ``sdk.mitigate_operator`` — mitigation Point +
     (m)-[:IMPL]->(op) + (op)-[:mitigated_by]->(m), strength in [0.10, 0.50]
-    (single source: tortoise/weights.py module docstring, #2315 — strength
-    = the graded dampener of the operator's effective weight via
-    w_eff = w * (1 - strength); NOT how true the reason is, NOT fused into
-    the mitigation point's own Beta prior, #2199 knock-on decision 3).
-    EP consumes mitigation_strength through compute_operator_weight.
+    (single source: tortoise/weights.py module docstring, #14936 — the payload's
+    numeric ``strength`` is the LEGACY #2315 spelling and reads as the ``decrease``
+    ladder's nearest step; a declared ``charge``/``magnitude`` pair modulates
+    relevance in either direction, neutral exactly 1.0; NOT how true the reason
+    is, NOT fused into the mitigation point's own Beta prior, #2199 knock-on
+    decision 3). EP consumes the declaration through compute_operator_weight.
     Deep-miss (target IMPL edge absent) -> logged warning, mitigation dropped
     (support-edge-first convention, DE2E-11 negative). Never raises on a
     missing target. ``point_content_by_id(pid) -> str`` supplies the
@@ -366,8 +367,8 @@ def apply_payload_operators(proj, sdk, operators: list, *,
 
     ⛔ #4937 (F1 ruling on #2552): a payload record with ``op_type ==
     "MITIGATES"`` is a BRIDGE-ATTACK record, not a peer operator kind — the
-    ``target`` names the operator bridge it damps and ``strength`` keeps its
-    ``w_eff = w × (1 − strength)`` meaning. It is therefore routed ONLY to
+    ``target`` names the operator bridge it modulates and ``strength`` keeps its
+    legacy ``decrease`` meaning (mapped onto the ladder, never a boost). It is therefore routed ONLY to
     ``mitigate_operator``; the first pass below skips it so it can never reach
     ``create_operator``. The wire spelling stays ``MITIGATES`` inside the
     ``operators`` array for backward compatibility with older clients and

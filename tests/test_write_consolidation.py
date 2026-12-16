@@ -361,10 +361,34 @@ class TestNudges:
         assert n["suggested_relation"] == "IMPL"
         assert "candidate" in n and "reason" in n
 
-    def test_nudges_suggest_nand_on_contradiction(self, sdk):
-        _make_point(sdk, content="widgets contradict the rollout plan")
-        r = sdk.create_entity("object", "widget rollout", objectKind="plan")
-        assert any(n["suggested_relation"] == "NAND" for n in r["nudges"])
+    def test_nudges_suggest_nand_only_for_a_STATED_opposition(self, sdk):
+        """`#15452` — a shared word nudged a NAND; a stated opposition still must.
+
+        `"widgets contradict the rollout plan"` used to be nudged `NAND` against a
+        stored `widget rollout` because the sentence CONTAINED the word
+        "contradict" and shared one token — it asserts nothing about the candidate.
+        Both halves are here because a fix that drops the first and the second has
+        disabled the feature rather than corrected it.
+        """
+        # ⛔ The seed CARRIES THE MARKER, and shares real content tokens with the
+        # probe. A fixture with no marker on either side passes on the pre-fix tree
+        # as well (the deleted rule needed exactly one side marked) and one sharing
+        # no 4+ character token is not even a candidate — both measured green at
+        # `8af6e1845c` (the base), i.e. discriminating nothing.
+        _make_point(sdk, content="the draft was not written to the staging ledger")
+        probe = sdk.create_entity(
+            "point",
+            "Record durability probe: the draft must appear in the staging ledger record",
+            pointKind="statement")
+        assert not any(n["suggested_relation"] == "NAND" for n in probe["nudges"]), (
+            f"a shared word is not a contradiction: {probe['nudges']}")
+
+        _make_point(sdk, content="the retention policy is reversible by the admin")
+        opposed = sdk.create_entity(
+            "point", "the retention policy is not reversible by the admin",
+            pointKind="statement")
+        assert any(n["suggested_relation"] == "NAND" for n in opposed["nudges"]), (
+            f"a stated opposition must still be a NAND nudge: {opposed['nudges']}")
 
     def test_nudges_suggest_mitigate_for_operator(self, sdk):
         a = _make_point(sdk, content="widgets are reliable")
@@ -373,6 +397,48 @@ class TestNudges:
         r = sdk.create_entity("object", "widgets plan", objectKind="plan")
         rels = [n["suggested_relation"] for n in r["nudges"]]
         assert "mitigate" in rels, f"operator candidate not nudged: {rels}"
+
+    def test_a_mitigation_anchor_survives_the_candidate_window(self, sdk):
+        """`#15452` — the anchor is the ONLY row that names an operator to use.
+
+        `supports` carries anchors AND shared-term candidates and they share one
+        `[:limit]` window, so higher-overlap candidates evicted the anchor (measured
+        at the pre-fix base: an anchor scoring 1 against three candidates scoring 3
+        vanished from `stored.supports` and from `nudges`). Reverting EITHER the
+        partition in `_connection_report` OR the anchor-first sort in `_nudges_from`
+        reds this — both were measured green-with-127-passed before this row existed.
+        """
+        a = _make_point(sdk, content="widgets are reliable")
+        b = _make_point(sdk, content="widgets break often")
+        sdk._create_operator("IMPL", a["id"], [b["id"]], label="anchor roadmap")
+        for i in range(3):
+            _make_point(sdk, content=f"widget roadmap detail line number {i}")
+        r = sdk.create_entity("object", "widget roadmap detail", objectKind="plan")
+        relations = [row["relation"]
+                     for row in r["connections"]["stored"]["supports"]]
+        assert "mitigate" in relations, (
+            f"the mitigation anchor was evicted by higher-overlap candidates: {relations}")
+
+        # …and the `nudges` VIEW must not re-sort it away. `supports` is already
+        # truncated to `limit`, so the view's own sort only bites once anchors and
+        # the contradiction rows compete for the same short window — asserted on the
+        # view directly, with ids chosen so an id-only sort puts the anchor last.
+        out = TortoiseSDK._nudges_from({"stored": {
+            "supports": [
+                {"candidate": "zz-anchor", "relation": "mitigate",
+                 "score": 1, "reason": "an operator to mitigate through"},
+                {"candidate": "aa-impl", "relation": "IMPL",
+                 "score": 9, "reason": "shared term"},
+            ],
+            "contradicts": [
+                {"candidate": "bb-nand", "relation": "NAND",
+                 "score": 8, "reason": "stated opposition"},
+                {"candidate": "cc-nand", "relation": "NAND",
+                 "score": 7, "reason": "stated opposition"},
+            ],
+        }}, limit=2)
+        assert out[0]["suggested_relation"] == "mitigate", (
+            f"the anchor must survive the `nudges` window: {out}")
 
     def test_nudges_cap_at_three_and_exclude_self(self, sdk):
         for i in range(6):

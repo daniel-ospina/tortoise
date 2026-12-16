@@ -274,7 +274,9 @@ kill_timeout = 30
 [[vm]]
   cpu_kind = "shared"
   cpus = 4
-  memory_mb = 4096
+  memory_mb = 8192
+  # 2026-12-14 (#16154). Six memory exits prompted the increase from 4096 to
+  # 8192 MB on the same four shared CPUs (#13722). CPU limits are unchanged.
   # memory_mb 512→2048→4096: torch + sentence-transformers + the 90MB model +
   # the app consistently OOM-crash-loops on 2GB cold boots (#545) — cold
   # machines died (deploy health-check timeout), warm machines survived,
@@ -580,6 +582,130 @@ kill_timeout = 30
   # the code default and the versioned value reds in review. Attesting a real
   # first-party client means adding its minted `ct_…` client_id here.
   TORTOISE_OAUTH_ATTESTED_CLIENTS = "{}"
+  # ── #13989 / #15822 Phase 1 + Phase 2 — usage-signal & projection eviction ───
+  # `TORTOISE_LIVE_GRAPH_METER` is already default-ON since #15838.
+  # Phase 1 burned in `/data/usage/usage-signal.jsonl` for ~24h (10,406 serves
+  # across 1,870 distinct hot keys, `orderable=True`, `capped=False`,
+  # `pooled=False`, `stale=False`, 0 null tenants, 1.83 MB / 64 MiB).
+  #
+  # `TORTOISE_USAGE_SIGNAL_PATH` MUST sit on the persistent `/data` volume
+  # (isolated under `/data/usage/` alongside `/data/events` and `/data/ingest`):
+  # `usage_signal.usage_path()` otherwise falls back to `resolve_db_path().parent`
+  # (`~/.tortoise/`, ephemeral container rootfs) when `TORTOISE_DB_URI` is a
+  # `rediss://` URI, which would wipe serve history on every deploy. Both the
+  # append-only serve stream and its per-tenant `.rollup.json` checkpoints live
+  # beside this path. `TORTOISE_USAGE_SIGNAL_MAX_BYTES` sizes the fleet-wide
+  # stream to 64 MiB (≈365k–380k rows at the measured ~176–184 B/serve, on the
+  # 9.9 GB `/data` volume).
+  #
+  # Phase 2 arms `TORTOISE_PROJECTION_EVICTION_ARMED = "1"` and
+  # `TORTOISE_RESIDENCY = "1"` together: when an org is at or over its
+  # graph-storage **HARD STOP** (`refuse_at` — the DECLARED margin is `1.5 × cap`,
+  # which `_hard_stop` returns when the reading carries no dispersion pair; with
+  # one it returns `allowance + (used - low)` instead (`allowance_gate.py:2215`,
+  # `:2222-2225`), so `1.5 × cap` is the usual figure and not an identity. The
+  # gate consults the hook only on `used >= refuse_at`, `allowance_gate.py:2713`),
+  # the write-path
+  # make-room hook ranks by the sanctioned usage signal
+  # (`projection_eviction.rank_from_usage_signal`) and evicts cold
+  # Postgres-backed nodes; the residency router faults an evicted node back in
+  # from Postgres on the reads that carry a fault-in consumer (see the caveats
+  # below — not every read door does).
+  #
+  # ⛔ THE TRIGGER IS THE HARD STOP, NOT THE CAP. Between the cap and the stop
+  # the write is SERVED (the band condition is `warn_at <= used < refuse_at`,
+  # `allowance_gate.py:2749`; the warn itself at `:2750-2752`) and NO pass runs —
+  # so an org at 1.2× its cap is behaving as written, not "eviction is broken".
+  # Do not go looking for a sweep there.
+  #
+  # ⛔ THE TWO ARMED FLAGS DO NOT, ON THEIR OWN, MAKE THE WRITE SUCCEED EVERYWHERE.
+  # State the delivered behaviour here, because this comment is what an operator
+  # reads before deploying during a cap incident:
+  #  * `projection_eviction.shed_target_mb` returns `None` when the org's excess
+  #    is at least as large as a single graph, and the production pass then
+  #    short-circuits with `return False` — no deletes, "nothing to gain by
+  #    sweeping it" (`projection_eviction.py:1671`, in `_run_production_pass`;
+  #    ⚠️ `:1663` is the OTHER branch, `return True`).
+  #    On a MULTI-GRAPH org whose excess no one graph can absorb the write is
+  #    therefore STILL REFUSED; that is the recorded production shape (#15914,
+  #    OPEN — its four-graph drain is what closes it).
+  #
+  #    ⛔ THE CONVERSE IS THE LOAD-BEARING ONE, because it is what a pass DOES:
+  #    when ONE graph is larger than a POSITIVE excess, `shed_target_mb` returns
+  #    the graph's TARGET, `size - excess` (`projection_eviction.py:512`); for
+  #    `excess <= 0` it returns the graph's own `size` (`:506-509`), a target it
+  #    already meets, so nothing is shed. `make_room` evicts until the graph
+  #    measures at or under the target (docstring
+  #    `:733`, loop exit `:934`).
+  #    ⛔ THE BYTES REMOVED ARE THE EXCESS, NOT the target — the function's own
+  #    contract says so (`:427-428`: "Returns the graph's own target in MB ⛔ NOT
+  #    the amount to shed, which is ``graph_mb - target``"), so a 161 MB graph
+  #    against a 60 MB excess is deleted DOWN TOWARD ~101 MB: up to 60 MB of
+  #    nodes, not 101. ⚠️ One invocation is bounded (`DEFAULT_PASSES = 4` x
+  #    `DEFAULT_BATCH = 250`, `:708-712`, under a 4 s budget), so reaching the
+  #    target may take MORE THAN ONE write if the nodes are small — what is
+  #    certain is the direction and the ceiling. Arming is therefore not inert on
+  #    a single-graph-over-excess org — it is destructive there, by design.
+  #  * the sweep acts on `proj.graph_name`, and which graph is canonical is
+  #    #15138's open P0 ("establish which graph is canonical … before the meter,
+  #    sweep and eviction trust a name"). That blocker is OPEN as of this
+  #    commit; it was recorded beside #15914 in #13989 comment `7638562439`
+  #    and is listed here because this comment is what an operator reads.
+  #  * #15546: Keep both text indexes during rollout. With a record DSN and
+  #    tenant, the keyword leg asks Postgres first on a partial graph or
+  #    absent declaration. A complete graph answers locally. Empty or failed
+  #    record searches fall through to graph FTS, which can only find resident
+  #    points. The SDK fetches missing content without restoring graph nodes.
+  #    To roll back, disable the record text reader and keep the graph pin.
+  #    Evicted points then lose keyword coverage until the reader returns.
+  #
+  # Read cost: the text router reads the graph's residency declaration
+  # independently of the read-status check. A search requesting status can
+  # therefore pay two :Meta lookups. The record gets two thirds of the text
+  # deadline before graph fallback. A late query may still finish in the
+  # background. Point keyword candidates carry display and lifecycle fields
+  # so evicted matches need no second connection. Other hits may still need
+  # a separate record read. Traversal seeds
+  # and point-by-id misses also check residency independently of read status.
+  #
+  # ⛔ AND WHAT A *SUCCESSFUL* SWEEP LEAVES BEHIND, because it outlives the pass:
+  # `_declare_partial_residency` writes `coverage=partial, hot_keys=None`, so
+  # `ResidencyDeclaration.covers()` is False for every key from that write on.
+  # A ZERO-HIT read on an ARMED deployment is therefore MARKED `not-hot` (the
+  # marking needs `TORTOISE_RESIDENCY` armed — no declaration is read at all
+  # with the flag off, so an unarmed read is byte-identical; and a read that
+  # returns rows is `hot`, `residency.mark_residency` short-circuits on
+  # `hits > 0`), and a
+  # zero-hit one is reported `status: degraded` UNLESS the record answered and
+  # held nothing too (`record_consulted`), which keeps `empty` — the §17.2 rule
+  # that a partial store may never serve an unconsulted miss as absence. The
+  # marker rides as a TOP-LEVEL `residency` field on the SEARCH response
+  # (`hosted_api.py:18226`) and NESTED under `detail` on the point-by-id 404
+  # (`:16703`/`:16711`), whenever a verdict was reached.
+  #
+  # Rolling back these flags or running rebuild_all leaves a partial residency
+  # declaration in place. After a full refill, stop all writers and evictors
+  # and follow docs/infra-runbook.md#9a-verify-node-residency-after-a-full-refill
+  # (#16070). The offline record-reconcile check can mark verified node coverage
+  # complete. It does not refill the graph. Never run record-restore on production.
+  #
+  # These non-secret settings are declared as fly-toml-env so deployment
+  # checks reject shadowing secrets and verify running machine values.
+  TORTOISE_USAGE_SIGNAL = "1"
+  TORTOISE_USAGE_SIGNAL_PATH = "/data/usage/usage-signal.jsonl"
+  TORTOISE_USAGE_SIGNAL_MAX_BYTES = "67108864"
+  TORTOISE_PROJECTION_EVICTION_ARMED = "1"
+  TORTOISE_RESIDENCY = "1"
+  TORTOISE_RECORD_TEXT_LEG = "1"
+  TORTOISE_GRAPH_FULLTEXT_INDEX = "1"
+  # ── #13094 / #15857 — `:GraphEvent` cutover to Postgres `public.graph_event` ─
+  # All production graphs with `:GraphEvent` rows were backfilled and verified
+  # 100% covered in `public.graph_event` (`org_3326a01ea34ae595d84de5d8f9`
+  # 115,141/115,141, `org_59a88b6b79294ec3b12cc36abe` 2/2,
+  # `org_e9b0791fa4d5cff8516927c9bd` 1/1). `record_only` routes all change-feed
+  # reads and writes exclusively to `public.graph_event`, freezing FalkorDB's
+  # `:GraphEvent` set for final delta backfill + digest-bound strip.
+  TORTOISE_RECORD_GRAPH_EVENT_MODE = "record_only"
 
 [deploy]
   wait_timeout = "5m"

@@ -610,7 +610,10 @@ def test_a_not_projectable_column_is_EXPLAINED_and_not_a_projection_gap():
     from tortoise.cache_projection import cache_forbidden_columns, node_from_row
 
     prose = "the S1 narrative"
-    row = {"url": "docs/door-2.md", "title": "door 2", "story_arc": prose}
+    # #15702 slice 2 — a `:Source` row's contract key is its `id`; the url is
+    # the lookup property beside it.
+    row = {"id": "src_door2", "url": "docs/door-2.md", "title": "door 2",
+           "story_arc": prose}
     # The map the serve path returns for that row.
     served = dict(node_from_row("Source", row).props)
 
@@ -693,7 +696,10 @@ def test_a_not_projectable_column_in_the_RECORD_is_NOT_an_invention():
     from tortoise.cache_projection import cache_forbidden_columns, node_from_row
 
     prose = "the S1 narrative"
-    row = {"url": "docs/door-2.md", "title": "door 2", "story_arc": prose}
+    # #15702 slice 2 — a `:Source` row's contract key is its `id`; the url is
+    # the lookup property beside it.
+    row = {"id": "src_door2", "url": "docs/door-2.md", "title": "door 2",
+           "story_arc": prose}
     served = dict(node_from_row("Source", row).props)
 
     diff = rs.parity_difference(served, dict(row), label="Source")
@@ -759,7 +765,8 @@ def test_the_DECLINED_prose_in_the_RECORD_is_not_an_invention():
     # `node_from_row`'s map). A raw row's COLUMN spelling (`source_kind`) would
     # differ from the property's (`sourceKind`) on the five ambiguous columns and
     # the arm would then be testing the placement table, not this rule.
-    episodic_row = {"url": "session:s-1", "source_kind": "agentSession",
+    episodic_row = {"id": "src_s1", "url": "session:s-1",
+                   "source_kind": "agentSession",
                    "summary": "the captured turns", "_search_text": "a, b"}
     served = dict(node_from_row("Source", episodic_row).props)
     assert "summary" not in served, sorted(served)   # the decline, pre-condition
@@ -780,7 +787,7 @@ def test_the_DECLINED_prose_in_the_RECORD_is_not_an_invention():
     # node's OWN identity, so on a DOCUMENT Source the same name is not declared
     # at all — a record that claims one there has genuinely invented it.
     doc_served = dict(node_from_row(
-        "Source", {"url": "docs/transcript.md",
+        "Source", {"id": "src_transcript", "url": "docs/transcript.md",
                    "source_kind": "document"}).props)
     assert "summary" not in doc_served, sorted(doc_served)
     doc_diff = rs.parity_difference(doc_served, {**doc_served, "summary": "a label"},
@@ -1366,26 +1373,53 @@ def test_node_by_key_parity_is_declared_measured_for_point_only():
     """The served capability's parity bound is DECLARED, and it is real.
 
     `node-by-key` is served for any record label, but parity was measured for
-    `Point` only: a record-sourced `:Event` loses the fold's `ON CREATE`
-    defaults (including the ONTOLOGY §4.5-required `eventKind`), which
-    `FOLD_ON_CREATE_DEFAULTS` does not cover — the open gap in #9721. The
-    registry must say so, and the rule must actually redden, or "served" would
-    be read as "parity proven for every label".
+    `Point` only. The asymmetry is the fold's `ON CREATE` DEFAULT: the cache fold
+    WRITES a value for a key a producer omitted, while the record stores the
+    ABSENCE — and `cache_projection.FOLD_ON_CREATE_DEFAULTS` is the ONE
+    declaration that turns that difference from an UNEXPLAINED projection gap
+    into an explained one, for the names the record can DECIDE. `Subject`/`Object`
+    are decided (#9634); for `:Event` only `eventKind` is (#9721), because the
+    label has other writers that leave five of the remaining six bare (the sixth,
+    `classificationLevel`, is decidable and sequenced behind them) — so the rule
+    must
+    explain the first and still redden on the others, or "served" would be read
+    as "parity proven for every label" (#15940).
     """
     reason = rs.ANCHORED_READS[rs.READ_NODE_BY_KEY].reason
-    assert "9721" in reason and "Point" in reason
+    assert "Point" in reason and "9710" in reason, reason
+    assert "15940" in reason, (
+        "the disclosure must name the `:Event` writer-class gap by issue — a "
+        "reader told only #9710 cannot tell why `Event` is still unserved")
 
-    # The claim is about the fold's `ON CREATE` DEFAULT, not about a field the
-    # row cannot carry: the record DOES map `event_kind` (so the second half
-    # below must be clean). What it does not do is invent `''` for a key the
-    # producer omitted, which is the difference pinned here.
-    diff = rs.parity_difference(
-        {"eventId": "e-1", "eventKind": "", "startedAt": "",
+    # The DECIDABLE half: `eventKind` is the name every `:Event` writer supplies
+    # and only the fold writes as `''`, so a silent row's value is explained.
+    decided = rs.parity_difference(
+        {"eventId": "e-1", "eventKind": ""}, {"eventId": "e-1"}, label="Event")
+    assert decided.clean is True, (
+        "a DECLARED fold default still read as a projection gap — #9721's "
+        f"declaration is not reaching parity_difference: {decided.as_dict()}")
+    assert "eventKind" in decided.explained_missing, decided.as_dict()
+
+    # ⛔ AND THE UNDECIDABLE HALF STILL REDDENS, on the same label: these are
+    # `_upsert_event`'s own defaults, but another `:Event` writer leaves them
+    # bare, so the table may not declare them and this rule must not forgive
+    # them (#15940).
+    undecided = rs.parity_difference(
+        {"eventId": "e-1", "subject": "", "startedAt": "",
          "participants": []},
         {"eventId": "e-1"}, label="Event")
-    assert diff.clean is False, (
-        "the declared #9721 gap did not redden — the disclosure is stale")
-    assert "eventKind" in diff.unexplained_missing
+    assert undecided.clean is False, (
+        "parity_difference forgave a name FOLD_ON_CREATE_DEFAULTS does not "
+        f"declare — the explanation is too wide to be a signal: "
+        f"{undecided.as_dict()}")
+    assert {"subject", "startedAt", "participants"} <= set(
+        undecided.unexplained_missing), undecided.as_dict()
+
+    # A name NEITHER side declares is a plain control: the rule is not vacuous.
+    control = rs.parity_difference(
+        {"eventId": "e-1", "eventStatus": "completed"}, {"eventId": "e-1"},
+        label="Event")
+    assert control.clean is False and "eventStatus" in control.unexplained_missing
 
     carried = rs.parity_difference(
         {"eventId": "e-1", "eventKind": "AgentSession"},
@@ -1740,65 +1774,3 @@ def test_a_missing_driver_is_structural_not_an_outage(monkeypatch):
                        record_dsn="postgresql://app@127.0.0.1:5432/record",
                        mode=rs.MODE_PREFER)
     assert rs.fallback_counts() == {}, "a missing driver was counted as an outage"
-
-
-def test_the_documented_coordinates_match_the_schema_reader():
-    """#9881 moved `Subject`/`Object` from `name` to `id`; the docs did not follow.
-
-    `node-by-key` is a SERVED read whose correctness IS this coordinate: the
-    predicate binds `node_key`, and a wrong key matches no row, which this module
-    defines as an ABSENCE. So the documented list is compared against
-    `record_projection.key_properties()` — the reader the module itself names as
-    the authority — for every label the docs mention.
-    """
-    import pathlib
-    import re
-
-    from tortoise.record_projection import key_properties
-
-    kp = key_properties() if callable(key_properties) else key_properties
-    doc = rs.__doc__ or ""
-    epic = pathlib.Path(
-        "docs/epics/2026-10-10-7879-postgres-record/"
-        "10-read-path-anchored-surface.md").read_text()
-
-    # Both house styles occur — `` `Point → id` `` and `` `Point` → `id` `` — so
-    # the pairs are scraped, not matched per label.
-    # The FUNCTION docstring too: the query-issuing read's is where the CHECK's
-    # token list lived, and a module-level-only scrape cannot see it.
-    # `require`: only the two artifacts that STATE the coordinate list must name
-    # every label. The query docstring names none by design — it is checked for
-    # whatever it does name (the `node_key = …` arm below), not for coverage.
-    sources = ((doc, "module docstring", True),
-               (rs._read_row.__doc__ or "", "_read_row docstring", False),
-               (epic, "epic doc", True))
-    for text, where, require in sources:
-        # The pair is written as ONE clause (`Subject`/`Object` → …) — the shape
-        # a stale key survives in, because neither label appears alone.
-        # Only for the artifacts that MAKE the claim (the query docstring names
-        # no coordinates at all, so there is nothing there to keep in step).
-        if re.search(r"`Subject`\s*/\s*`?Object`?\s*→", text):
-            shared = set(re.findall(
-                r"`Subject`\s*/\s*`?Object`?\s*→\s*`?(\w+)`?", text))
-            assert shared == {kp["Subject"], kp["Object"]}, (
-                f"{where} says Subject/Object → {sorted(shared)}")
-
-        # The OTHER phrasing a stale key hides in: `node_key = <token>`. Every
-        # token an artifact names must be a key the schema reader recognises —
-        # #9881's `name` pins survived in exactly this form, invisible to the
-        # arrow scrape above.
-        for token in re.findall(r"node_key`?\s*=\s*`?(\w+)", text):
-            assert token in set(kp.values()), (
-                f"{where} pins node_key = {token}, which no label keys on "
-                f"(the reader's keys are {sorted(set(kp.values()))})")
-
-        pairs = dict(re.findall(r"`?(\w+)`?\s*→\s*`?(\w+)`?", text))
-        for label, key in kp.items():
-            if label in ("Subject", "Object"):
-                continue  # covered by the shared clause above
-            if not require and label not in text:
-                continue
-            assert label in pairs, f"{where} does not state the coordinate for {label}"
-            assert pairs[label] == key, (
-                f"{where} says {label} → {pairs[label]}, the schema reader "
-                f"says {key}")

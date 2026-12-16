@@ -17,11 +17,13 @@ import hmac
 import logging
 import os
 import threading
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
 from tortoise.domain_loader import known_kinds
+from tortoise.env_truthy import env_flag
 
 _logger = logging.getLogger(__name__)
 
@@ -332,12 +334,23 @@ async def list_points(
         params["kind"] = kind
     tag_clause = ""
     if tag:
-        tag_clause = "-[:TAGGED]->(t:Tag {name:$tag})"
-        params["tag"] = tag
+        _cids = sdk._resolve_filter_concept_ids(proj, tag)
+        _norm_tag = str(tag).strip().lower()
+        params["norm_tag"] = _norm_tag
+        if _cids:
+            tag_clause = "-[:TAGGED]->(tgt)"
+            conditions.append(
+                "(('Concept' IN labels(tgt) AND tgt.id IN $cids) "
+                "OR ('Tag' IN labels(tgt) AND toLower(toString(tgt.name)) = $norm_tag))"
+            )
+            params["cids"] = _cids
+        else:
+            tag_clause = "-[:TAGGED]->(t:Tag)"
+            conditions.append("toLower(toString(t.name)) = $norm_tag")
     query = (
         f"MATCH (n:Point){tag_clause} WHERE "
         + " AND ".join(conditions)
-        + " RETURN properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+        + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
     )
     try:
         rows = proj.g.query(query, params=params).result_set
@@ -475,6 +488,36 @@ class VolunteerContextRequest(BaseModel):
     min_confidence: float = Field(0.7, ge=0.0, le=1.0)
     max_pointers: int = Field(3, ge=1, le=5)
     why: bool = True
+    intent: Literal["auto", "manual"] = "auto"
+    delivered_ids: list[str] | None = Field(None, max_length=500)
+    turn_index: int | None = Field(None, ge=1, le=10000)
+    session_start_injected: bool = False
+    turn_policy: Literal["balanced", "guardrail_only"] = "balanced"
+
+
+def _selfhost_auto_inject_enabled() -> bool:
+    """Self-host deployment ceiling for automatic memory injection (#15816)."""
+    return env_flag("TORTOISE_AUTO_INJECT", True)
+
+
+@router.get("/context", dependencies=[Depends(_require_key)])
+async def session_context(
+    intent: Literal["auto", "manual"] = Query("auto"),
+):
+    """Memory digest for session-start hooks (self-host parity with hosted GET /v1/context)."""
+    import asyncio as _asyncio
+
+    if intent == "auto" and not _selfhost_auto_inject_enabled():
+        from tortoise.recall_neighborhood import empty_session_context
+        return empty_session_context(policy_disabled=True, policy_scope="selfhost")
+    sdk = _sdk()
+    try:
+        return await _asyncio.to_thread(sdk._session_context)
+    except Exception:
+        _logger.exception("selfhost session_context failed")
+        raise HTTPException(status_code=500, detail="Context unavailable") from None
+    finally:
+        sdk.close()
 
 
 @router.post("/context", dependencies=[Depends(_require_key)])
@@ -497,6 +540,7 @@ async def volunteer_context(body: VolunteerContextRequest):
         SLO_MS,
         VolunteerValidationError,
         degraded_response,
+        empty_response,
         validate_request,
     )
 
@@ -507,12 +551,22 @@ async def volunteer_context(body: VolunteerContextRequest):
             prior_context=body.prior_context,
             min_confidence=body.min_confidence,
             max_pointers=body.max_pointers, why=body.why,
+            delivered_ids=body.delivered_ids,
+            turn_index=body.turn_index,
+            session_start_injected=body.session_start_injected,
+            turn_policy=body.turn_policy,
         )
     except VolunteerValidationError as e:
         raise HTTPException(
             status_code=422,
             detail={"error_code": e.code, "message": e.message},
         ) from e
+    if body.intent == "auto" and not _selfhost_auto_inject_enabled():
+        return {
+            **empty_response(),
+            "policy_disabled": True,
+            "policy_scope": "selfhost",
+        }
     sdk = _sdk()
     completed = False
     try:
@@ -521,6 +575,8 @@ async def volunteer_context(body: VolunteerContextRequest):
                 sdk._volunteer_context,
                 window, body.session_id, body.prior_context,
                 body.min_confidence, body.max_pointers, body.why,
+                body.delivered_ids, body.turn_index,
+                body.session_start_injected, body.turn_policy,
             ),
             timeout=SLO_MS * 8 / 1000.0,
         )

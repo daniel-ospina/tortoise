@@ -3223,6 +3223,31 @@ def _main(argv: list[str] | None = None) -> int:
             print(f"receipt written: {args.out}")
         if args.json:
             print(json.dumps(report, indent=2))
+        # #2105 (indicator 3) — the SAME root `#10773` fixed in
+        # `tools/longmem_eval/w7_publish.py`: a gate that PRINTS its verdict
+        # instead of failing the process.  Measured at this head (f171c6bc1ef):
+        # a completed `pass` run whose receipt shape was invalid printed
+        # `receipt valid: False (<clause>)` and fell through to `EXIT_OK`, so
+        # `run … && publish` read an unpublishable artifact as a pass.  R12's
+        # failure shape — a number published on an identity that cannot back
+        # it — arriving through the one channel nothing tested: no sibling
+        # assertion in `tests/eval/write_path/test_write_path_runner.py` read
+        # the exit code of a COMPLETED run whose receipt was invalid (the
+        # exit-code reads that file does make are on the `bless` arm and on
+        # failed runs), so the gate was fully exercised and still did not fail.
+        #
+        # Deliberately AFTER the `--out` write and the `--json` dump: the
+        # `#10773` write-then-fail rule — the invalid artifact is the evidence
+        # an auditor re-runs `validate_receipt` over, so it must survive the
+        # refusal.  (`bless` and `validate-receipt` share the FAIL-THE-PROCESS
+        # half of that rule and neither follows its write-then-fail ORDER:
+        # `bless` refuses before it writes a baseline, and `validate-receipt`
+        # writes nothing at all.  This arm is the only one that both writes the
+        # artifact it refused and must therefore do it before refusing.)  `EXIT_RUNNER_ERROR` (1) — not 2 — because a
+        # receipt that fails its own shape check is a RUNNER error, never the
+        # benign "inconclusive" state `2` documents.
+        if issues:
+            return EXIT_RUNNER_ERROR
         if report["run_status"] != "completed":
             return EXIT_RUNNER_ERROR
         if report["verdict"] == schema.VERDICT_REGRESSION:

@@ -2161,3 +2161,43 @@ def test_harnesses_is_the_capture_seam_definition():
     from tortoise import session_verify as sv
     assert tuple(sv.HARNESSES) == tuple(ci.CAPTURE_SEAM)
     assert set(sv.HARNESSES) == set(ci.CAPTURE_SEAM)
+
+
+def test_every_harness_has_a_firability_ruling_and_a_reason():
+    """The two per-harness dicts must COVER every harness the command accepts.
+
+    ⛔ #15545 review: adding a seam to ``capture_install.CAPTURE_SEAM`` silently
+    ADDS a value to ``HARNESSES`` — which is also the CLI's ``--harness`` choices
+    — and ``verify_session_capture`` then indexes ``HEADLESS_FIRABLE[harness]``
+    unconditionally. Hermes joined the seam and neither dict, so
+    ``tortoise session verify --harness hermes`` accepted the flag and answered
+    ``verify failed: KeyError: 'hermes'`` with ``EXIT_BROKEN`` — a false "this
+    is broken" verdict from the diagnostic, and the exact command
+    ``hooks status`` prints as the repair path for a stale artifact.
+
+    The invariant, in both directions: every harness has a firability ruling and
+    a firability reason, and neither dict names a harness the command does not
+    accept (a dead entry is how a seam removal leaves a stale claim behind).
+    """
+    from tortoise import session_verify as sv
+
+    harnesses = set(sv.HARNESSES)
+    assert harnesses <= set(sv.HEADLESS_FIRABLE), (
+        "a harness the command accepts has no firability ruling: "
+        f"{sorted(harnesses - set(sv.HEADLESS_FIRABLE))}")
+    assert set(sv.HEADLESS_FIRABLE) <= harnesses, (
+        "a firability ruling names a harness the command does not accept: "
+        f"{sorted(set(sv.HEADLESS_FIRABLE) - harnesses)}")
+    assert set(sv.UNVERIFIABLE_REASON) <= harnesses
+    # A NON-firable harness must explain itself; a firable one must have the
+    # event this command fires, or the reason string is the only thing standing
+    # between the user and a bare KeyError.
+    for harness, firable in sv.HEADLESS_FIRABLE.items():
+        if firable:
+            assert harness in sv._CAPTURE_EVENT, (
+                f"{harness} is marked firable but has no event to fire")
+        else:
+            reason = sv.UNVERIFIABLE_REASON.get(harness)
+            assert reason and len(reason) > 40, (
+                f"{harness} is not firable by this command and says nothing "
+                f"about it: {reason!r}")

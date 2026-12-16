@@ -138,6 +138,20 @@ def _disclosure(result) -> dict:
     return ((result.meta or {}).get("tortoise") or {})["graph_resolution"]
 
 
+def _no_disclosure(result, why: str = "") -> None:
+    """Assert this result carries NO graph disclosure.
+
+    ⛔ NOT "the `tortoise` meta namespace is empty". That proxy was reddened by an
+    unrelated, additive key (#9494's `server_code`, which rides every successful
+    reply) and the repair would have been to drop coverage of the one thing this
+    file is about. The subject here is the DISCLOSURE, so the disclosure is what is
+    asserted absent — a second `tortoise.*` fact landing beside it is not a
+    regression in graph disclosure.
+    """
+    assert "graph_resolution" not in ((result.meta or {}).get("tortoise") or {}), (
+        why or "a graph disclosure was stamped on a result that must not carry one")
+
+
 # ── 1. the ruled shape: omission lands on the default AND says so ──────────
 
 
@@ -352,7 +366,7 @@ async def test_a_tool_that_does_not_target_a_graph_gets_no_disclosure(probe, mon
     monkeypatch.setattr(mcp_auth, "GRAPH_ARGUMENT_EXCLUDED", frozenset({PROBE}))
     with _workspace():
         result = await ms.mcp.call_tool(PROBE, {"note": "hi"})
-    assert (result.meta or {}).get("tortoise") is None, result.meta
+    _no_disclosure(result)
 
 
 def test_every_served_excluded_writer_is_skipped_by_name():
@@ -714,7 +728,7 @@ async def test_a_read_tool_gets_no_disclosure(probe, monkeypatch):
     monkeypatch.setattr(ms, "WRITE_TOOL_NAMES", frozenset())
     with _workspace():
         result = await ms.mcp.call_tool(PROBE, {"note": "hi"})
-    assert (result.meta or {}).get("tortoise") is None, result.meta
+    _no_disclosure(result)
 
 
 def test_every_served_write_tool_keeps_its_payload_at_content_zero():
@@ -820,8 +834,8 @@ async def test_a_safe_answered_failure_is_not_disclosed(monkeypatch):
         "gate is what keeps the graph disclosure off it (the helper's own `is_error` "
         "check is the second layer), and this line used to assert the opposite verdict")
     assert "boom" in _text(result), _text(result)
-    assert (result.meta or {}).get("tortoise") is None, (
-        "a failed write was stamped with the graph it 'targeted'")
+    _no_disclosure(result,
+                   "a failed write was stamped with the graph it 'targeted'")
 
 
 def _boom() -> None:

@@ -958,7 +958,11 @@ def test_breadcrumb_dir_agrees_with_verify_for_a_trailing_slash(
 _HOOK_SCRIPTS = sorted(
     list((REPO_ROOT / "tortoise" / "claude-hooks").glob("*.sh"))
     + list((REPO_ROOT / "tortoise" / "codex-hooks").glob("*.sh"))
-    + list((REPO_ROOT / "tortoise" / "cursor-hooks").glob("*.sh")))
+    + list((REPO_ROOT / "tortoise" / "cursor-hooks").glob("*.sh"))
+    # #15607: the Antigravity pair carries the SAME guard block, so it joins
+    # the population the byte-identity pin grades (and the double-quoted-python
+    # safety pin with it).
+    + list((REPO_ROOT / "tortoise" / "antigravity-hooks").glob("*.sh")))
 
 
 def _hook_id(p: Path) -> str:

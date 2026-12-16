@@ -68,11 +68,18 @@ def _meter(used: float, **kwargs):
 def test_solo_pro_team_are_armed_at_the_derived_tier_numbers():
     """The tier numbers of ``SEARCH-ARCHITECTURE.md`` §8 — 77 / 102 / 615.
 
-    §8 solves the window TOGETHER WITH DENSITY
-    (``p = (0.30·P − $0.125) ÷ ($43.75/1000 + $85/8000)``, window ``= 0.75·p``),
-    because the shared project line is part of the same budget; the "30 % of the
-    price ÷ $74/GB-month" shortcut reproduces solo and nothing else (pro would be
-    101.4, team 604.1). The figures are asserted against ``product/pricing.json``
+    §8 solves the window TOGETHER WITH DENSITY, because the shared project line
+    is part of the same budget; the "tier's 30 % target ÷ a per-GB rate"
+    shortcut reproduces solo and nothing else (pro would be 101.4, team 604.1).
+    ⛔ **The derivation's arithmetic is not restated here.** It is cost basis
+    and lives in the private company repo (``#15536``/``#15605``,
+    ``finance-accounting/model/pricing-cost-basis.md``); §8 gives the symbolic
+    form. This test asserts the **behaviour** — the caps the product arms, read
+    from the artifact — not the arithmetic that produced them, so a change to
+    the cost model moves §8 and ``product/pricing.json`` without touching this
+    file, exactly as an implementation change should.
+
+    The figures are asserted against ``product/pricing.json``
     through its ONE accessor, so this test fails if either the cap or the price
     moves — which is the point: two numbers for one allowance is how a cap and a
     price drift.
@@ -234,6 +241,12 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     ("tortoise/hosted_api.py", "_seed_demo_sync", "points"),
     ("tortoise/hosted_api.py", "_run_docs_indexing", "documents"),
     ("tortoise/hosted_api.py", "_docs_quota_check", "documents"),
+    # #15164 (#14919): the REST ingest route — `ingest_graph_bundle` gates the
+    # caller's `points` resource before it writes (the same shape as `/v1/points`
+    # and the capture path), so it is a WRITE door, not a read one. Declared here
+    # because the route landed without it, which left `main` red in this arm
+    # (`main`'s own failure, not the diff's, on the merge ref that inherits it).
+    ("tortoise/hosted_api.py", "ingest_graph_bundle", "points"),
     # the MCP seam and its two doors
     ("tortoise/mcp_server.py", "_enforce_quota", None),
     ("tortoise/mcp_server.py", "_gated", None),
@@ -346,10 +359,13 @@ def test_the_armed_cap_refuses_only_its_own_WRITE_doors():
     (#13102 review, finding 3). The positive control is what fixes that.
 
     ⚠️ ``sessions`` serving here is NOT a virtue: the capture lane writes turn
-    Points into the tenant's graph and this dimension does not gate it, so the
-    armed cap can be walked past on that door — tracked on #13134. This line is
-    also what reddens the day the door set is widened to close it, so the change
-    is made deliberately rather than silently.
+    Points into the tenant's graph and this dimension did not gate it, so the
+    armed cap could be walked past on that door — tracked on #13134. ⛔ #13134
+    CLOSED THAT: ``sessions`` is now one of this dimension's doors, so the arm
+    that used to prove "a resource this dimension does not gate" moved to
+    ``api_keys`` alone (a key mint moves no meter at all) and ``sessions`` now
+    proves the two-armed rule ON ITSELF — refused when the door cannot prove its
+    write is truth-carried, served-with-a-denial when it can.
 
     ⛔ #13829 CHANGED ASSERTION 2 — it did not delete it. ``graph_storage`` now
     declares ``derived_layer`` (it measures the FalkorDB hot cache, which
@@ -390,8 +406,28 @@ def test_the_armed_cap_refuses_only_its_own_WRITE_doors():
         denial = cache_fold_denial()
         assert denial is not None and denial.dimension == "graph_storage"
 
-    # 3. a resource this dimension does not gate still serves (see the caveat).
-    for door in ("api_keys", "sessions"):
+    # 3. #13134: ``sessions`` is now a door. The DEFAULT arm (no truth-carried
+    #    proof) REFUSES it — this is the bypass that was open, now closed for
+    #    every capture the record cannot hold.
+    clear_cache_fold_denial()
+    with pytest.raises(QuotaExceededError):
+        enforce_allowances(armed, resource="sessions", meters=over_cap)
+    assert cache_fold_denial() is None
+
+    # 4. #13134: the SAME door, with the capture's own proof (the record holds
+    #    the turns), is SERVED and the cap becomes a named cache-fold decline —
+    #    the 2026-11-23 ruling: the excess moves off the projection, the capture
+    #    is not refused.
+    clear_cache_fold_denial()
+    enforce_allowances(armed, resource="sessions", meters=over_cap,
+                       truth_carried=True)
+    denial = cache_fold_denial()
+    assert denial is not None and denial.dimension == "graph_storage"
+
+    # 5. a resource this dimension does not gate still serves, and publishes
+    #    nothing: an ``api_keys`` mint moves no meter.
+    for door in ("api_keys",):
+        clear_cache_fold_denial()
         enforce_allowances(armed, resource=door, meters=over_cap)
         assert cache_fold_denial() is None
 
@@ -951,3 +987,128 @@ def test_the_cap_is_per_account_in_MB_with_no_node_or_graph_count():
     # ...and no declared dimension counts nodes or graphs
     assert not any("node" in k.lower() or "graph_count" in k.lower()
                    for k in declared)
+
+
+# ── the DOOR-LEVEL pin (#15431 review) ────────────────────────────────────
+# The property that matters here is stated directly rather than by counting
+# exceptions in the tests above (which also arm the tier, declare the
+# dimension, and read the meter without ever calling the gate): NO assertion
+# above drives a REST write DOOR into a STORAGE refusal. The closest is
+# `test_the_REST_door_serves_where_it_used_to_answer_500`, which reaches the
+# REST seam `_check_org_limit` in-process — and asserts the OPPOSITE direction,
+# that a configured allowance with NO usable reading SERVES. Three guards do
+# stand in front of this deletion already, and what each of them actually
+# observes is worth being exact about:
+#   * `test_no_read_path_can_reach_the_allowance_gate` — a STATIC call-site
+#     census. It asserts no refusal at all; it notices a door whose gate call
+#     is gone, and would notice the gate call disappearing from
+#     `quota.enforce_org_limit` itself — but it is a list, and a diff can edit
+#     the list in the same commit it removes a call;
+#   * `tests/test_8906_points_gate_counts_write_graph.py` — POSTs /v1/points,
+#     /v1/objects and /v1/subjects and asserts 402, so it observes the
+#     NODE-COUNT refusal on those three doors;
+#   * `tests/test_hosted_api.py::TestQuotaFailClosed` — replaces
+#     `quota.enforce_org_limit` wholesale and asserts 402, so it observes that
+#     the door CALLS the seam, not which arm of it refused.
+# The gap: the BYTES arm is reachable only because `quota.enforce_org_limit`
+# calls `enforce_allowances` before the count, so a seam that is still CALLED
+# but no longer binds — an early return, a `truth_carried` arm that serves, a
+# reorder — leaves every guard above satisfied while the storage cap stops
+# refusing. A door ROUTED AROUND the seam is a different shape and is caught
+# already (#8906's tests red on a door that stops refusing); the exception is
+# `ingest_graph_bundle`, the one door #8906 does not drive — see SCOPE below.
+# The pin below is what observes the STORAGE dimension refusing at the door
+# itself, and it asserts BOTH halves of that contract — the 402 AND that the
+# refused write did not land — so a gate moved AFTER its write is caught too.
+#
+# SCOPE, stated rather than implied: the three doors below are the ones this
+# fixture can drive. The FOURTH restored door, `ingest_graph_bundle`
+# (`POST /v1/graphs/{graph_id}/ingest`), needs the custom-graph fixture of
+# `tests/test_14919_rest_ingest.py` — which exercises the route and asserts
+# plenty of refusals (404/409/413/422), but no CAPACITY refusal: no 402 and no
+# `pytest.raises`. So it is NOT pinned there, and the census is the only guard
+# in front of that door.
+#
+# The fixture is imported for its `client` (the authenticated TestClient over a
+# temp DB) — the same pattern `test_graph_write_loop_responsiveness.py` uses.
+from tests.test_hosted_api import client as client  # noqa: E402
+
+
+@pytest.mark.parametrize("path,payload,read_path,read_key,needle_field", [
+    ("/v1/points", {"content": "over the storage allowance"},
+     "/v1/points", "points", "content"),
+    ("/v1/objects", {"name": "over-the-storage-allowance"},
+     "/v1/objects", "objects", "name"),
+    ("/v1/subjects", {"name": "over-the-storage-allowance"},
+     "/v1/subjects", "subjects", "name"),
+])
+def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
+        client, monkeypatch, path, payload, read_path, read_key, needle_field):
+    """Each points door must reach the BYTES gate and surface its refusal as 402.
+
+    The gate is replaced by one that raises the ruled-dimension refusal, so the
+    assertion is about the DOOR: a door that never calls the seam answers 200
+    (writes through an over-cap tenant), and one that calls it answers 402 with
+    the refusal's STRUCTURED resource field naming `graph_storage`.
+
+    The stub refuses ONLY for a resource `graph_storage` ITSELF gates —
+    `graph_storage.resources`, which is `{"points", "documents"}` — and
+    delegates every OTHER case to the real gate:
+
+    * a different allowance-gated resource (e.g. `sessions`, gated by
+      `capture_extraction`) — the real gate is UNARMED for it in this fixture,
+      so such a door answers 200 and fails here. Without this a door that asked
+      for `sessions` instead of `points` would pass, i.e. the pin would report
+      green on exactly the class it names;
+    * `truth_carried=True` — this fixture leaves the dimension UNCONFIGURED, so
+      the delegated real gate SERVES a call that carries the flag, the door
+      answers 200, and it fails here. (In production the same flag takes
+      `graph_storage`'s `derived_layer` cache-fold arm and serves the write as a
+      decline instead of refusing — #13829, pinned earlier in this file. The
+      cause differs from production's; the outcome this pin observes is the
+      same.) What the pin CANNOT see is WHICH arm served: a door that opts into
+      the flag and is refused somewhere else still reads green here.
+    """
+    from tortoise import allowance_gate
+
+    real_gate = allowance_gate.enforce_allowances
+    storage_gated = {d.dimension: d for d in DIMENSIONS}["graph_storage"].resources
+
+    def _over_the_storage_cap(limits, **kwargs):
+        if (kwargs.get("resource") not in storage_gated
+                or kwargs.get("truth_carried")):
+            return real_gate(limits, **kwargs)
+        raise QuotaExceededError(
+            "graph storage at the hard stop: 153 MB measured of a 102 MB "
+            "allowance",
+            resource="graph_storage", used=153.0, limit=102.0)
+
+    monkeypatch.setattr(allowance_gate, "enforce_allowances",
+                        _over_the_storage_cap)
+
+    r = client.post(path, json=payload)
+    assert r.status_code == 402, (
+        f"{path} never reached the storage allowance gate — it answered "
+        f"{r.status_code}: {r.text[:200]}")
+    refusal = r.json()["detail"]
+    assert refusal["resource"] == "graph_storage", (
+        f"{path} refused, but not for the storage dimension: {refusal}")
+    # The OTHER half of a refusal, and the one a status-only assertion cannot
+    # see: a door whose gate sits AFTER its write still answers 402 naming the
+    # right dimension while the node is in the graph — a 402 over a write that
+    # happened. This is the "a reorder" shape the comment above claims the pin
+    # observes, and the sibling precedent is `test_8906`'s "a refused write must
+    # not land". Verified non-vacuous: the same read finds a write made without
+    # the refusing stub.
+    needle = payload[needle_field]
+    listing = client.get(read_path, params={"limit": 200})
+    # Assert the read's own status FIRST: a read-side refusal would otherwise
+    # surface as a bare `KeyError` on the response body, which names nothing.
+    assert listing.status_code == 200, (
+        f"the read-back {read_path} failed ({listing.status_code}), so this "
+        f"pin cannot tell whether the refused write landed: "
+        f"{listing.text[:200]}")
+    rows = listing.json()[read_key]
+    assert needle not in [row.get(needle_field) for row in rows], (
+        f"{path} answered 402 but the write LANDED — {needle!r} is in "
+        f"{read_path}")

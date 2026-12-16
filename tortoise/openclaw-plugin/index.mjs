@@ -1,4 +1,4 @@
-// tortoise-hook-version: 2
+// tortoise-hook-version: 4
 // Tortoise volunteering-memory seam for OpenClaw (epic #2080, issue #2120).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -33,15 +33,32 @@
 // W4 user-exposure gate: nothing auto-registers. Installing this plugin IS the
 // opt-in, and the Installer is the only writer (`tortoise install openclaw`).
 
-import { execFile } from "node:child_process";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import {
+  appendFileSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const PLUGIN_ID = "tortoise";
 export const DEFAULT_TIMEOUT_MS = 800;
 export const DEFAULT_API_URL = "https://api.premiselabs.co";
+
+function stripTrailingSlashes(s) {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return s.slice(0, end);
+}
 
 // The reflex's WINDOW bound, mirrored from the service it talks to (the plugin is
 // JS, the reflex is Python — and `test_openclaw_seam.py` pins these numbers
@@ -135,18 +152,282 @@ function positiveInt(value, fallback) {
   return Number.isInteger(value) && value > 0 ? value : fallback;
 }
 
-/** Normalize the plugin config block; never throws on malformed values. */
-export function readConfig(apiConfig, env = process.env) {
-  const raw = apiConfig && typeof apiConfig === "object" ? apiConfig : {};
+const TRUTHY_ENV = new Set(["1", "true", "yes", "on"]);
+const FALSY_ENV = new Set(["0", "false", "no", "off"]);
+const MODE_BITS = { off: 0, "session-start": 1, "per-turn": 2, both: 3 };
+const BITS_TO_MODE = { 0: "off", 1: "session-start", 2: "per-turn", 3: "both" };
+const SENSITIVITY_PRESETS = {
+  quiet: { minConfidence: 0.85, maxPointers: 1 },
+  balanced: { minConfidence: 0.7, maxPointers: 3 },
+};
+const MAX_REPO_SETTINGS_BYTES = 65536;
+const ALLOWED_REPO_INJECT_KEYS = new Set([
+  "mode",
+  "sensitivity",
+  "min_confidence",
+  "max_pointers",
+]);
+
+function readJsonFileSafe(filePath, maxBytes) {
+  let fd = null;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    if (maxBytes !== undefined && st.size > maxBytes) return null;
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(8192);
+    while (true) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      total += n;
+      if (maxBytes !== undefined && total > maxBytes) return null;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    const parsed = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+const settingsMtimeCache = new Map();
+function readCachedJson(filePath, maxBytes) {
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return null;
+    const hit = settingsMtimeCache.get(filePath);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.doc;
+    const doc = readJsonFileSafe(filePath, maxBytes);
+    settingsMtimeCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, doc });
+    return doc;
+  } catch {
+    settingsMtimeCache.delete(filePath);
+    return null;
+  }
+}
+
+function findGitRoot(startDir) {
+  let cur = startDir;
+  while (true) {
+    try {
+      if (existsSync(join(cur, ".git"))) return cur;
+    } catch {
+      return null;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+function isWithinBoundary(target, boundary) {
+  const rel = relative(boundary, target);
+  if (rel === "") return true;
+  return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
+}
+
+export function findRepoSettingsPath(cwd) {
+  try {
+    const start = realpathSync(cwd || process.cwd());
+    const gitRoot = findGitRoot(start);
+    const boundary = gitRoot ? realpathSync(gitRoot) : start;
+    let cur = start;
+    while (true) {
+      const candidate = join(cur, ".tortoise-settings.json");
+      if (existsSync(candidate)) {
+        const resolved = realpathSync(candidate);
+        if (!isWithinBoundary(resolved, boundary)) return null;
+        return resolved;
+      }
+      if (cur === boundary) return null;
+      const parent = dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function isVaultGitTracked(vaultPath) {
+  const dir = dirname(resolve(vaultPath));
+  const name = vaultPath.split(/[\\/]/).pop() || "";
+  const scrubbedEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && !k.startsWith("GIT_")) scrubbedEnv[k] = v;
+  }
+  scrubbedEnv.GIT_TERMINAL_PROMPT = "0";
+  try {
+    execFileSync("git", ["-C", dir, "ls-files", "--error-unmatch", "--", name], {
+      env: scrubbedEnv,
+      stdio: ["ignore", "ignore", "ignore"],
+      timeout: 2000,
+    });
+    return true;
+  } catch (err) {
+    if (err?.status === 1) return false;
+    return findGitRoot(dir) !== null;
+  }
+}
+
+export function resolveInjectSettings(opts = {}) {
+  const env = opts.env ?? process.env;
+  const normHarness = String(opts.harness ?? "openclaw").trim().toLowerCase();
+  const state = {
+    mode: "both",
+    minConfidence: 0.7,
+    maxPointers: 3,
+    visibility: "silent",
+  };
+  const applyLayer = (layer) => {
+    if (typeof layer.mode === "string" && layer.mode in MODE_BITS) state.mode = layer.mode;
+    if (typeof layer.sensitivity === "string" && layer.sensitivity in SENSITIVITY_PRESETS) {
+      state.minConfidence = SENSITIVITY_PRESETS[layer.sensitivity].minConfidence;
+      state.maxPointers = SENSITIVITY_PRESETS[layer.sensitivity].maxPointers;
+    }
+    if (typeof layer.min_confidence === "number" && Number.isFinite(layer.min_confidence) && layer.min_confidence >= 0 && layer.min_confidence <= 1) {
+      state.minConfidence = layer.min_confidence;
+    }
+    if (typeof layer.max_pointers === "number" && Number.isInteger(layer.max_pointers) && layer.max_pointers >= 1 && layer.max_pointers <= 5) {
+      state.maxPointers = layer.max_pointers;
+    }
+    if (layer.visibility === "silent" || layer.visibility === "marker") {
+      state.visibility = layer.visibility;
+    }
+  };
+
+  let userDoc = null;
+  if (opts.userSettings !== undefined) {
+    userDoc = opts.userSettings;
+  } else {
+    const sp =
+      opts.settingsPath !== undefined
+        ? opts.settingsPath
+        : process.env?.NODE_TEST_CONTEXT
+          ? null
+          : join(homedir(), ".tortoise", "settings.json");
+    if (sp) userDoc = readCachedJson(sp);
+  }
+  if (userDoc && typeof userDoc.inject === "object" && userDoc.inject && !Array.isArray(userDoc.inject)) {
+    applyLayer(userDoc.inject);
+    const hObj = userDoc.inject.harnesses?.[normHarness];
+    if (hObj && typeof hObj === "object" && !Array.isArray(hObj)) applyLayer(hObj);
+  }
+
+  let repoDoc = null;
+  if (opts.repoSettings !== undefined) {
+    repoDoc = opts.repoSettings;
+  } else {
+    const rp =
+      opts.repoSettingsPath !== undefined
+        ? opts.repoSettingsPath
+        : findRepoSettingsPath(opts.cwd);
+    if (rp) repoDoc = readCachedJson(rp, MAX_REPO_SETTINGS_BYTES);
+  }
+  if (repoDoc && typeof repoDoc.inject === "object" && repoDoc.inject && !Array.isArray(repoDoc.inject)) {
+    const inject = {};
+    for (const [k, v] of Object.entries(repoDoc.inject)) {
+      if (ALLOWED_REPO_INJECT_KEYS.has(k)) inject[k] = v;
+    }
+    if (typeof inject.mode === "string" && inject.mode in MODE_BITS) {
+      state.mode = BITS_TO_MODE[MODE_BITS[state.mode] & MODE_BITS[inject.mode]];
+    }
+    let repoMc = null;
+    let repoMp = null;
+    if (typeof inject.sensitivity === "string" && inject.sensitivity in SENSITIVITY_PRESETS) {
+      repoMc = SENSITIVITY_PRESETS[inject.sensitivity].minConfidence;
+      repoMp = SENSITIVITY_PRESETS[inject.sensitivity].maxPointers;
+    }
+    if (typeof inject.min_confidence === "number" && Number.isFinite(inject.min_confidence) && inject.min_confidence >= 0 && inject.min_confidence <= 1) {
+      repoMc = repoMc === null ? inject.min_confidence : Math.max(repoMc, inject.min_confidence);
+    }
+    if (typeof inject.max_pointers === "number" && Number.isInteger(inject.max_pointers) && inject.max_pointers >= 1 && inject.max_pointers <= 5) {
+      repoMp = repoMp === null ? inject.max_pointers : Math.min(repoMp, inject.max_pointers);
+    }
+    if (repoMc !== null && repoMc > state.minConfidence) state.minConfidence = repoMc;
+    if (repoMp !== null && repoMp < state.maxPointers) state.maxPointers = repoMp;
+  }
+
+  const rawInject = env?.TORTOISE_INJECT;
+  if (rawInject !== undefined && FALSY_ENV.has(String(rawInject).trim().toLowerCase())) {
+    state.mode = "off";
+  } else if (TRUTHY_ENV.has(String(env?.TORTOISE_VOLUNTEER_DISABLE ?? "").trim().toLowerCase())) {
+    state.mode = "off";
+  }
+  const bits = MODE_BITS[state.mode] ?? 0;
+  let sensitivity = "custom";
+  if (Math.abs(state.minConfidence - 0.85) < 1e-9 && state.maxPointers === 1) {
+    sensitivity = "quiet";
+  } else if (Math.abs(state.minConfidence - 0.7) < 1e-9 && state.maxPointers === 3) {
+    sensitivity = "balanced";
+  }
   return {
-    apiUrl:
+    mode: state.mode,
+    minConfidence: state.minConfidence,
+    maxPointers: state.maxPointers,
+    visibility: state.visibility,
+    sensitivity,
+    allowsSessionStart: Boolean(bits & 1),
+    allowsPerTurn: Boolean(bits & 2),
+  };
+}
+
+export function isCaptureEnabled(settingsPath) {
+  const sp =
+    settingsPath !== undefined
+      ? settingsPath
+      : process.env?.NODE_TEST_CONTEXT
+        ? null
+        : join(homedir(), ".tortoise", "settings.json");
+  if (!sp) return true;
+  const doc = readCachedJson(sp);
+  const val = doc?.capture?.harnesses?.openclaw;
+  return val === false ? false : true;
+}
+
+/** Normalize the plugin config block; never throws on malformed values.
+ *
+ * #2369 D1.1 / D1b / #10796 / #15816: vault-first (~/.tortoise/credentials.json,
+ * co-sourced, git-tracked refused) then apiConfig.apiKey/apiUrl; bare env
+ * TORTOISE_API_KEY / TORTOISE_API_URL are NOT read on this per-turn read seam.
+ */
+export function readConfig(apiConfig, env = process.env, opts = {}) {
+  const raw = apiConfig && typeof apiConfig === "object" ? apiConfig : {};
+  const effectiveVault =
+    opts.vaultPath !== undefined
+      ? opts.vaultPath
+      : process.env?.NODE_TEST_CONTEXT
+        ? null
+        : join(homedir(), ".tortoise", "credentials.json");
+  let apiKey = "";
+  let apiUrl = DEFAULT_API_URL;
+  if (effectiveVault && existsSync(effectiveVault) && !isVaultGitTracked(effectiveVault)) {
+    const vault = readJsonFileSafe(effectiveVault);
+    const vKey = typeof vault?.api_key === "string" ? vault.api_key.trim() : "";
+    if (vKey) {
+      apiKey = vKey;
+      const vUrl = typeof vault?.api_url === "string" ? vault.api_url.trim() : "";
+      apiUrl = vUrl || DEFAULT_API_URL;
+    }
+  }
+  if (!apiKey) {
+    apiKey = typeof raw.apiKey === "string" && raw.apiKey.trim() ? raw.apiKey.trim() : "";
+    apiUrl =
       typeof raw.apiUrl === "string" && raw.apiUrl.trim()
         ? raw.apiUrl.trim()
-        : env?.TORTOISE_API_URL || DEFAULT_API_URL,
-    apiKey:
-      typeof raw.apiKey === "string" && raw.apiKey.trim()
-        ? raw.apiKey.trim()
-        : env?.TORTOISE_API_KEY || "",
+        : DEFAULT_API_URL;
+  }
+  return {
+    apiUrl: stripTrailingSlashes(apiUrl),
+    apiKey,
     command:
       typeof raw.command === "string" && raw.command.trim()
         ? raw.command.trim()
@@ -173,25 +454,158 @@ export function readConfig(apiConfig, env = process.env) {
  * runs, while an unknown FLAG is an argparse error — which `runCommand`'s
  * fail-open turns into no injection at all, silently, on every turn.
  */
-export function reflexPayload(prompt, { sessionId, priorContext } = {}) {
-  return JSON.stringify({
+const MAX_DELIVERED_IDS = 500;
+const MAX_TURN1_COMBINED_CHARS = 7600;
+const UNTRUSTED_CLOSE_MARKER = "<!-- end retrieved brain context -->";
+const ENTITY_REF_RE = /^(?:(?:point|object|event|subject)\/)?[A-Za-z0-9_.:-]{4,128}$/;
+const TYPED_REF_RE = /\b(point|object|event|subject)\/([A-Za-z0-9_.:-]{3,127}[A-Za-z0-9_-])/g;
+
+function validEntityRef(ref) {
+  if (typeof ref !== "string") return "";
+  const s = ref.trim();
+  return s.length > 0 && s.length <= 128 && ENTITY_REF_RE.test(s) ? s : "";
+}
+
+function extractTypedRefs(text) {
+  if (typeof text !== "string" || !text) return [];
+  const out = [];
+  const seen = new Set();
+  for (const m of text.matchAll(TYPED_REF_RE)) {
+    const ref = validEntityRef(`${m[1]}/${m[2]}`);
+    if (ref && !seen.has(ref)) {
+      seen.add(ref);
+      out.push(ref);
+      if (out.length >= MAX_DELIVERED_IDS) break;
+    }
+  }
+  return out;
+}
+
+function refsFromResponseBody(body, block) {
+  const out = [];
+  const seen = new Set();
+  const push = (raw) => {
+    const ref = validEntityRef(raw);
+    if (ref && !seen.has(ref)) {
+      seen.add(ref);
+      out.push(ref);
+    }
+  };
+  if (Array.isArray(body?.pointers)) {
+    for (const p of body.pointers) {
+      if (p && typeof p === "object" && typeof p.id === "string" && p.id.trim()) {
+        const et = ["point", "object", "event", "subject"].includes(p.entity_type)
+          ? p.entity_type
+          : "point";
+        push(`${et}/${p.id.trim()}`);
+      }
+    }
+  }
+  if (Array.isArray(body?.surfaced_ids)) {
+    for (const sid of body.surfaced_ids) push(sid);
+  }
+  if (out.length === 0 && typeof block === "string" && block) {
+    for (const ref of extractTypedRefs(block)) push(ref);
+  }
+  return out.slice(-MAX_DELIVERED_IDS);
+}
+
+export function combineTurn1Blocks(digestBlock, turnBlock, maxChars = MAX_TURN1_COMBINED_CHARS) {
+  const d = typeof digestBlock === "string" ? digestBlock.trim() : "";
+  const t = typeof turnBlock === "string" ? turnBlock.trim() : "";
+  if (!d) return t && t.length <= maxChars ? t : "";
+  if (!t) return d.length <= maxChars ? d : "";
+  const combined = `${d}\n\n${t}`;
+  if (combined.length <= maxChars) return combined;
+  if (d.length <= maxChars && (d.includes(UNTRUSTED_CLOSE_MARKER) || !d.includes("<!-- retrieved brain context"))) {
+    return d;
+  }
+  return "";
+}
+
+export function reflexPayload(
+  prompt,
+  { sessionId, priorContext, deliveredIds, turnIndex, sessionStartInjected, turnPolicy } = {},
+) {
+  const payload = {
     window: [{ role: "user", content: prompt }],
     session_id: boundedSessionId(sessionId),
     prior_context: priorContext ? String(priorContext) : null,
-  });
+  };
+  if (Array.isArray(deliveredIds)) {
+    payload.delivered_ids = deliveredIds.map((id) => validEntityRef(id)).filter(Boolean).slice(-MAX_DELIVERED_IDS);
+  }
+  if (typeof turnIndex === "number" && Number.isInteger(turnIndex) && turnIndex >= 1 && turnIndex <= 10000) {
+    payload.turn_index = turnIndex;
+  }
+  if (typeof sessionStartInjected === "boolean") {
+    payload.session_start_injected = sessionStartInjected;
+  }
+  if (turnPolicy === "balanced" || turnPolicy === "guardrail_only") {
+    payload.turn_policy = turnPolicy;
+  }
+  return JSON.stringify(payload);
 }
 
-/** Run the ONE canonical reflex: `tortoise volunteer` over one turn's window. */
-export function runCommand(command, prompt, timeoutMs, continuity = {}) {
+function parseCommandOutput(stdout) {
+  const raw = String(stdout ?? "");
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false };
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      if (parsed.policy_disabled === true || parsed.status === "error") {
+        return {
+          ok: parsed.status !== "error",
+          block: "",
+          surfacedIds: [],
+          degradedReason: null,
+          policyDisabled: Boolean(parsed.policy_disabled),
+        };
+      }
+      const degradedReason = typeof parsed.degraded_reason === "string" && parsed.degraded_reason.trim()
+        ? parsed.degraded_reason.trim()
+        : null;
+      if (degradedReason) {
+        process.stderr.write(`tortoise: volunteer degraded: ${degradedReason}\n`);
+      }
+      const block = typeof parsed.block === "string" ? parsed.block : "";
+      return {
+        ok: true,
+        block,
+        surfacedIds: refsFromResponseBody(parsed, block),
+        degradedReason,
+        policyDisabled: false,
+      };
+    }
+  } catch {
+    // Plain-text fallback for older CLIs / stubs.
+  }
+  return {
+    ok: true,
+    block: raw,
+    surfacedIds: extractTypedRefs(raw),
+    degradedReason: null,
+    policyDisabled: false,
+  };
+}
+
+function runCommandDetailed(command, prompt, timeoutMs, continuity = {}) {
   return new Promise((resolve) => {
     const child = execFile(
       command,
-      ["volunteer"],
+      ["volunteer", "--auto", "--harness", "openclaw", "--json"],
       { timeout: timeoutMs, maxBuffer: 1 << 20 },
-      (error, stdout) => resolve(error ? "" : String(stdout ?? "")),
+      (error, stdout) => {
+        if (error) {
+          resolve({ ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false });
+          return;
+        }
+        resolve(parseCommandOutput(stdout));
+      },
     );
     if (!child.stdin) {
-      resolve("");
+      resolve({ ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false });
       return;
     }
     child.stdin.on("error", () => {});
@@ -199,44 +613,128 @@ export function runCommand(command, prompt, timeoutMs, continuity = {}) {
   });
 }
 
-/**
- * Run the reflex over the hosted pipeline: `POST /v1/context`.
- *
- * The body is the DOCUMENTED request contract
- * (``VolunteerContextRequest`` in ``tortoise/hosted_api.py``): a ``window`` of
- * ``{role, content}`` turns (required — a bare ``{prompt}`` is a 422 and the
- * fail-open catch would silently inject nothing) plus the optional
- * ``session_id`` / ``prior_context`` continuity fields.
- */
-export async function runHosted(apiUrl, apiKey, prompt, timeoutMs, continuity = {}) {
-  if (!apiKey) return "";
+/** Run the ONE canonical reflex: `tortoise volunteer` over one turn's window. */
+export async function runCommand(command, prompt, timeoutMs, continuity = {}) {
+  const res = await runCommandDetailed(command, prompt, timeoutMs, continuity);
+  return res.block;
+}
+
+async function fetchHostedSessionContext(apiUrl, apiKey, timeoutMs) {
+  if (!apiKey) return { ok: false, digestBlock: "", surfacedIds: [], policyDisabled: false };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${apiUrl.replace(/\/+$/, "")}/v1/context`, {
+    const response = await fetch(`${stripTrailingSlashes(apiUrl)}/v1/context?intent=auto`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: controller.signal,
+    });
+    if (!response.ok) return { ok: false, digestBlock: "", surfacedIds: [], policyDisabled: false };
+    const body = await response.json().catch(() => null);
+    if (!body || typeof body !== "object") return { ok: false, digestBlock: "", surfacedIds: [], policyDisabled: false };
+    if (body.policy_disabled === true) {
+      return { ok: true, digestBlock: "", surfacedIds: [], policyDisabled: true };
+    }
+    const digestBlock = typeof body.digest_block === "string" ? body.digest_block : "";
+    return {
+      ok: true,
+      digestBlock,
+      surfacedIds: refsFromResponseBody(body, digestBlock),
+      policyDisabled: false,
+    };
+  } catch {
+    return { ok: false, digestBlock: "", surfacedIds: [], policyDisabled: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runHostedDetailed(
+  apiUrl,
+  apiKey,
+  prompt,
+  timeoutMs,
+  continuity = {},
+  thresholds = {},
+) {
+  if (!apiKey) return { ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const reqBody = {
+      window: [{ role: "user", content: prompt }],
+      session_id: boundedSessionId(continuity.sessionId),
+      prior_context: continuity.priorContext
+        ? String(continuity.priorContext)
+        : null,
+      intent: "auto",
+    };
+    if (Array.isArray(continuity.deliveredIds) && continuity.deliveredIds.length > 0) {
+      const cleanIds = continuity.deliveredIds.map((id) => validEntityRef(id)).filter(Boolean).slice(-MAX_DELIVERED_IDS);
+      if (cleanIds.length > 0) reqBody.delivered_ids = cleanIds;
+    }
+    if (
+      typeof continuity.turnIndex === "number" &&
+      Number.isInteger(continuity.turnIndex) &&
+      continuity.turnIndex >= 1 &&
+      continuity.turnIndex <= 10000
+    ) {
+      reqBody.turn_index = continuity.turnIndex;
+    }
+    if (typeof continuity.sessionStartInjected === "boolean") {
+      reqBody.session_start_injected = continuity.sessionStartInjected;
+    }
+    if (continuity.turnPolicy === "balanced" || continuity.turnPolicy === "guardrail_only") {
+      reqBody.turn_policy = continuity.turnPolicy;
+    }
+    if (thresholds?.minConfidence !== undefined) reqBody.min_confidence = thresholds.minConfidence;
+    if (thresholds?.maxPointers !== undefined) reqBody.max_pointers = thresholds.maxPointers;
+    const response = await fetch(`${stripTrailingSlashes(apiUrl)}/v1/context`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        window: [{ role: "user", content: prompt }],
-        session_id: boundedSessionId(continuity.sessionId),
-        prior_context: continuity.priorContext
-          ? String(continuity.priorContext)
-          : null,
-      }),
+      body: JSON.stringify(reqBody),
       signal: controller.signal,
     });
-    if (!response.ok) return "";
+    if (!response.ok) return { ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false };
     const body = await response.json().catch(() => null);
+    if (body?.policy_disabled === true) {
+      return { ok: true, block: "", surfacedIds: [], degradedReason: null, policyDisabled: true };
+    }
+    const degradedReason = typeof body?.degraded_reason === "string" && body.degraded_reason.trim()
+      ? body.degraded_reason.trim()
+      : null;
+    if (degradedReason) {
+      process.stderr.write(`tortoise: volunteer degraded: ${degradedReason}\n`);
+    }
     const block = body?.context ?? body?.block ?? "";
-    return typeof block === "string" ? block : "";
+    const strBlock = typeof block === "string" ? block : "";
+    return {
+      ok: true,
+      block: strBlock,
+      surfacedIds: refsFromResponseBody(body, strBlock),
+      degradedReason,
+      policyDisabled: false,
+    };
   } catch {
-    return "";
+    return { ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function runHosted(
+  apiUrl,
+  apiKey,
+  prompt,
+  timeoutMs,
+  continuity = {},
+  thresholds = {},
+) {
+  const res = await runHostedDetailed(apiUrl, apiKey, prompt, timeoutMs, continuity, thresholds);
+  return res.block;
 }
 
 /** Cross-turn dedupe (#2120 scope "Cross-turn dedupe"): never re-inject the same block twice. */
@@ -260,11 +758,42 @@ export function createDedupe() {
  * the last block per session key and pass it back as that input.
  */
 export function createContinuity() {
-  const last = new Map();
+  const sessions = new Map();
+  const getOrInit = (sessionKey) => {
+    let entry = sessions.get(sessionKey);
+    if (!entry) {
+      entry = { priorBlock: "", turnIndex: 0, sessionStartInjected: false, deliveredIds: new Set() };
+      sessions.set(sessionKey, entry);
+    }
+    return entry;
+  };
+  const addIds = (entry, ids) => {
+    for (const raw of ids || []) {
+      const ref = validEntityRef(raw);
+      if (ref) entry.deliveredIds.add(ref);
+    }
+    if (entry.deliveredIds.size > MAX_DELIVERED_IDS) {
+      const keep = Array.from(entry.deliveredIds).slice(-MAX_DELIVERED_IDS);
+      entry.deliveredIds = new Set(keep);
+    }
+  };
   return {
-    prior: (sessionKey) => last.get(sessionKey) ?? "",
-    remember: (sessionKey, block) => {
-      last.set(sessionKey, block);
+    prior: (sessionKey) => sessions.get(sessionKey)?.priorBlock ?? "",
+    state: (sessionKey) => {
+      const e = getOrInit(sessionKey);
+      return {
+        priorBlock: e.priorBlock,
+        nextTurnIndex: Math.min(10000, e.turnIndex + 1),
+        sessionStartInjected: e.sessionStartInjected,
+        deliveredIds: Array.from(e.deliveredIds),
+      };
+    },
+    remember: (sessionKey, block, extraIds = [], opts = {}) => {
+      const e = getOrInit(sessionKey);
+      if (block) e.priorBlock = block;
+      addIds(e, extraIds);
+      if (opts.sessionStartInjected) e.sessionStartInjected = true;
+      if (opts.advanceTurn) e.turnIndex = Math.min(10000, e.turnIndex + 1);
     },
   };
 }
@@ -316,24 +845,124 @@ export default function register(api) {
   const config = readConfig(api?.config);
   const dedupe = createDedupe();
   const continuity = createContinuity();
+  const ephemeralRamKey = `openclaw-ephemeral-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
 
   api.on("before_prompt_build", async (event, ctx) => {
     try {
       if (ctx?.trigger && ctx.trigger !== "user") return undefined;
+      const settings = resolveInjectSettings({ harness: "openclaw" });
+      const rawSessionKey = textOf(ctx?.sessionKey).trim();
+      const ramKey = rawSessionKey || ephemeralRamKey;
+      const curState = continuity.state(ramKey);
+      const canEmulateSessionStart = settings.allowsSessionStart && !curState.sessionStartInjected;
+      if (!settings.allowsPerTurn && !canEmulateSessionStart) return undefined;
+
       const prompt = boundedPrompt(textOf(event?.prompt));
       if (!prompt.trim()) return undefined;
-      const sessionKey = textOf(ctx?.sessionKey) || "openclaw";
-      const session = {
-        sessionId: sessionKey,
-        priorContext: continuity.prior(sessionKey),
-      };
-      const block = config.command
-        ? await runCommand(config.command, prompt, config.timeoutMs, session)
-        : await runHosted(config.apiUrl, config.apiKey, prompt, config.timeoutMs, session);
-      const text = textOf(block).trim();
-      if (!text) return undefined;
-      if (!dedupe(sessionKey, text)) return undefined;
-      continuity.remember(sessionKey, text);
+
+      const nextTurn = curState.nextTurnIndex;
+      const turnPolicy = nextTurn >= 2 || settings.sensitivity === "quiet"
+        ? "guardrail_only"
+        : "balanced";
+
+      let finalBlock = "";
+      let allNewIds = [];
+      let didSessionStart = curState.sessionStartInjected;
+      let completedCleanly = false;
+
+      if (config.command) {
+        // CLI transport: `tortoise volunteer --auto` owns Turn-1 SessionStart emulation.
+        // When `rawSessionKey` is absent, pass `sessionId: ""` -> `session_id: null`
+        // so we never write a shared `"openclaw"` ledger file across sessions.
+        const cliRes = await runCommandDetailed(config.command, prompt, config.timeoutMs, {
+          sessionId: rawSessionKey || "",
+          priorContext: curState.priorBlock,
+          deliveredIds: curState.deliveredIds,
+          turnIndex: nextTurn,
+          sessionStartInjected: curState.sessionStartInjected,
+          turnPolicy,
+        });
+        if (cliRes.policyDisabled) return undefined;
+        completedCleanly = cliRes.ok;
+        finalBlock = cliRes.block;
+        allNewIds = cliRes.surfacedIds;
+        if (cliRes.ok && canEmulateSessionStart) didSessionStart = true;
+      } else {
+        // HTTP transport: fetch GET /v1/context?intent=auto on Turn 1, seed deliveredIds
+        // BEFORE POST /v1/context, and combine delimiter-safely (`<= 7600` chars).
+        let digestBlock = "";
+        let deliveredIds = [...curState.deliveredIds];
+        if (canEmulateSessionStart) {
+          const ss = await fetchHostedSessionContext(config.apiUrl, config.apiKey, config.timeoutMs);
+          if (ss.policyDisabled) return undefined;
+          digestBlock = ss.digestBlock;
+          if (ss.surfacedIds.length > 0) {
+            allNewIds.push(...ss.surfacedIds);
+            deliveredIds = Array.from(new Set([...deliveredIds, ...ss.surfacedIds])).slice(-MAX_DELIVERED_IDS);
+          }
+          if (ss.ok) didSessionStart = true;
+          if (!settings.allowsPerTurn) {
+            if (ss.ok) {
+              continuity.remember(ramKey, digestBlock, allNewIds, {
+                sessionStartInjected: true,
+                advanceTurn: true,
+              });
+            }
+            const ssText = textOf(digestBlock).trim();
+            if (!ssText) return undefined;
+            if (!dedupe(ramKey, ssText)) return undefined;
+            return { prependContext: ssText };
+          }
+        }
+        const hostedRes = await runHostedDetailed(
+          config.apiUrl,
+          config.apiKey,
+          prompt,
+          config.timeoutMs,
+          {
+            sessionId: rawSessionKey || "",
+            priorContext: curState.priorBlock,
+            deliveredIds,
+            turnIndex: nextTurn,
+            sessionStartInjected: didSessionStart,
+            turnPolicy,
+          },
+          {
+            minConfidence: settings.minConfidence,
+            maxPointers: settings.maxPointers,
+          },
+        );
+        if (hostedRes.policyDisabled) return undefined;
+        completedCleanly = hostedRes.ok;
+        allNewIds.push(...hostedRes.surfacedIds);
+        finalBlock = digestBlock
+          ? combineTurn1Blocks(digestBlock, hostedRes.block)
+          : hostedRes.block;
+      }
+
+      const text = textOf(finalBlock).trim();
+      if (!text) {
+        if (completedCleanly) {
+          continuity.remember(ramKey, "", allNewIds, {
+            sessionStartInjected: didSessionStart,
+            advanceTurn: true,
+          });
+        }
+        return undefined;
+      }
+      if (!dedupe(ramKey, text)) {
+        if (completedCleanly) {
+          continuity.remember(ramKey, "", allNewIds, {
+            sessionStartInjected: didSessionStart,
+            advanceTurn: true,
+          });
+        }
+        return undefined;
+      }
+      continuity.remember(ramKey, finalBlock, allNewIds, {
+        sessionStartInjected: didSessionStart,
+        advanceTurn: true,
+      });
       return { prependContext: text };
     } catch {
       return undefined;
@@ -343,6 +972,7 @@ export default function register(api) {
   if (config.capture) {
     api.on("llm_output", async (event, ctx) => {
       try {
+        if (!isCaptureEnabled()) return;
         for (const record of captureRecords(event, ctx)) {
           appendTurn(record);
         }

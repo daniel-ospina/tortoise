@@ -49,7 +49,7 @@ Lifecycle decision table (THE rule):
      a closed issue, because the close fold refuses a row with no live holder
      (#13326). ⛔ Not being trigger-reachable is not being unreachable — a
      ``github.issue.reopened`` fold reached by NAME does rewrite the marker to a
-     real boolean (``projection/entities.py:6431-6437`` → ``pipeline.py:434``);
+     real boolean (``projection/entities.py:6435-6441`` → ``pipeline.py:434``);
      what makes the truthy half self-heal is that this reader ANSWERS ``"closed"``
      for it, so the fold is triggered at all. That is why the arm withholds the
      ``"open"`` fall-through ONLY: an ENDED position and a ``_row_is_frozen`` row are
@@ -92,7 +92,7 @@ Lifecycle decision table (THE rule):
   declaration this reader resolves against is ``core:workitem`` only, because that
   is the only pipeline the BUILT-IN fold can put on an indexed issue Object. A pack
   that DECLARES a stage fold for ``pm:issue`` keys the pipeline on the declaring
-  kind (``projection/entities.py:6249-6250``, ``pipeline_key = target_kind``), so
+  kind (``projection/entities.py:6253-6254``, ``pipeline_key = target_kind``), so
   such a row's ``pipelineStageKey`` names a pipeline this reader cannot resolve and
   it answers ``None`` — its close/reopen history stops, re-introducing the #13143
   symptom (``events_minted: 0`` on a close) for that population. That answer is
@@ -102,7 +102,7 @@ Lifecycle decision table (THE rule):
   ⛔ ``None`` is not unconditional and the bound is not unconditional: it holds for
   a row a PACK fold keyed. ``_fold_object_stage`` carries a SECOND silent refusal
   this reader does not model — the kind-OWNERSHIP guard (``declared_kinds``, passed
-  at ``projection/entities.py:6460``, applied at ``:6512-6514``) — and the query
+  at ``projection/entities.py:6464``, applied at ``:6516-6518``) — and the query
   below does not even fetch ``o.objectKind`` (``:1360-1365``). So the moment a pack
   DECLARES state on ``pm:issue`` (a ``statuses:``/``pipeline:`` block on
   ``kindDefs.issue``, which ``packs/*/manifest.yaml`` does not have today), the
@@ -325,19 +325,20 @@ def _row_is_frozen(status, outdated) -> bool:
     (``live.TERMINAL_EXCLUDED_STATUSES``) is deliberately WIDER than the fold's
     ``OBJECT_TERMINAL_STATUSES``. ``_fold_object_stage`` does not fetch
     ``o.outdated`` and its set has no ``outdated`` member
-    (``entities.py:6492-6497``, ``commit_ops.py:88``; ``commit_ops.py:82-83``
+    (``entities.py:6496-6501``, ``commit_ops.py:88``; ``commit_ops.py:82-83``
     says so from the other side: the render-time probe *"adds `outdated` …
     which this fold does not"*).
 
     ⚠️ The invariant is "the CLOSING direction has no live holder", NOT "no
     writer can clear it" — the stronger claim is false. A coherent un-supersede
     (``update_entity(obj, status='live', supersededBy=None, supersededAt=None)``,
-    admitted at ``sdk.py:57614-57623`` — the NOT MONOTONE exception, documented
+    admitted by ``sdk.py``'s ``_update_entity`` at its
+    ``_np_dead == [_SUPERSEDED_STATUS]`` arm — the NOT MONOTONE exception, documented
     at ``cache_projection.py:811``) DOES clear ``superseded``, and this read
     resumes the moment it does because the answer is derived from the stored row
     and never cached. What ``_upsert_object`` guarantees is narrower and is the
     part this module relies on: ``o.status`` is written ON CREATE only
-    (``projection/entities.py:5304-5306`` — *"status ON CREATE only — ON MATCH
+    (``projection/entities.py:5308-5310`` — *"status ON CREATE only — ON MATCH
     never touches it (the clobber guard)"*), so an unrelated re-mention cannot
     reset the word out from under a poll.
 
@@ -361,15 +362,17 @@ def _row_is_frozen(status, outdated) -> bool:
     # is simply not a vocabulary word.
     #
     # ⚠️ A non-string `status` is a LEGACY shape, not a current one: the lifecycle doors
-    # refuse it at intake (`lifecycle_vocabulary.py:279-286`, reached from S0's
+    # refuse it at intake (`lifecycle_vocabulary.py`'s `read_caller_status`, reached from S0's
     # `_read_caller_status` on both the update and create paths). It is kept readable
-    # because rows persist — `lifecycle_vocabulary.py:263-264` records the history
-    # ("`status=['live']` *used to be* STORED on an `:Object`") and `sdk.py:57462-57464`
+    # because rows persist — the ``A NON-STRING IS REFUSED`` section of
+    # `lifecycle_vocabulary.py`'s ``read_caller_status`` docstring records the history
+    # ("`status=['live']` *used to be* STORED on an `:Object`") and `sdk.py`'s
+    # ``_update_entity`` non-scalar refusal (*"A row that ALREADY holds a non-scalar"*)
     # enumerates the routes from the other side (a pre-fix SDK, a raw Cypher producer, a
     # JSONL replay of either) — and this repo deliberately keeps readers wider than its
     # doors (`live.py:100-108`). ⛔ Deliberately NOT citing the individual `sdk.py` call
     # sites here: two earlier cuts named the wrong hop, and a prose justification does
-    # not need them. `lifecycle_vocabulary.py:279-286` is the refusal.
+    # not need them. `lifecycle_vocabulary.py`'s `read_caller_status` is the refusal.
     return bool(outdated) or _is_lifecycle_word(status, TERMINAL_EXCLUDED_STATUSES)
 
 
@@ -377,7 +380,7 @@ def _status_is_latched(status) -> bool:
     """True when ``status`` is a word ``_fold_object_stage`` LATCHES on.
 
     ``commit_ops.OBJECT_TERMINAL_STATUSES`` — the set the fold refuses on, read
-    BEFORE any position test (``entities.py:6501``) — is NARROWER than the
+    BEFORE any position test (``entities.py:6505``) — is NARROWER than the
     reader's vocabulary: it has no ``outdated`` member. That single missing word
     is the whole difference, and it is not cosmetic, because the two folds that
     consume these transitions are dispatched under DIFFERENT rules
@@ -388,7 +391,7 @@ def _status_is_latched(status) -> bool:
       ``live.TERMINAL_EXCLUDED_STATUSES``/the ``outdated`` flag conjunct, so such
       a row has NO live holder and the fold is never dispatched. Nothing can
       close it, so any state this read answers about it re-fires forever.
-    * the REOPEN fold takes ``_reopen_targets_closed`` (``entities.py:6432-6435``),
+    * the REOPEN fold takes ``_reopen_targets_closed`` (``entities.py:6436-6439``),
       which bypasses the live-holder requirement when there is exactly one
       registered incarnation — so for that direction the fold IS dispatched, and
       it APPLIES, because the latch is this narrower set.
@@ -452,7 +455,7 @@ def _declared_stage_slot(pipeline_key, stage_id) -> str | None:
         # ⛔ THE LOOKUP ASKS THE WRITER'S PREDICATE, NOT BYTE EQUALITY (#15215). A
         # stored `core:WorkItem` (or `WorkItem`, or `workitem`) IS the connector
         # pipeline to `apply_stage_fold`, which guards with `_same_kind`
-        # (`pipeline.py:1381`) — so a byte-exact `.get(key)` answered `None` for a
+        # (`pipeline.py`'s `apply_stage_fold`) — so a byte-exact `.get(key)` answered `None` for a
         # row the fold had just CLOSED, and the caller's "no opinion" arm silently
         # dropped every transition on it, for ever. That is the same `[0,0,0]`
         # shape this function exists to remove (#13289 F4), one casing over: a
@@ -595,47 +598,108 @@ class GitHubIndexer:
             return login if isinstance(login, str) and login else None
         return None
 
-    async def resolve_repos(self, org: str,
+    async def _get_paginated_repos(
+        self, client: httpx.AsyncClient, first_url: str, *,
+        max_pages: int = 20,
+    ) -> list[dict] | None:
+        """Fetch paginated GitHub repo list pages (following ``Link: rel="next"``).
+
+        Returns ``None`` when the initial request returns non-200 (e.g. 404 on
+        ``orgs/{org}/repos`` for a personal user account). A non-200 on page 2+
+        is a mid-pagination failure and raises ``GitHubFetchError`` rather than
+        returning truncated page-1 results. Bounded to ``max_pages`` and guards
+        against cyclic ``Link`` headers; hitting the bound is LOGGED because the
+        returned list is then silently short of the account's real repo set.
+        """
+        r = await self._get(client, first_url)
+        if r.status_code != 200:
+            return None
+        items: list[dict] = []
+        seen_urls: set[str] = {first_url}
+        pages = 0
+        while True:
+            batch = r.json()
+            if isinstance(batch, list):
+                items.extend(row for row in batch if isinstance(row, dict))
+            pages += 1
+            next_url = self._link_header_urls(r.headers.get("Link", "")).get("next")
+            if not next_url or next_url in seen_urls:
+                break
+            if pages >= max_pages:
+                logger.warning(
+                    "GitHub repo pagination capped at %d pages (%d repos) for %s "
+                    "— the resolved list is TRUNCATED", max_pages, len(items), first_url)
+                break
+            seen_urls.add(next_url)
+            r = await self._get(client, next_url)
+            if r.status_code != 200:
+                raise GitHubFetchError(
+                    f"GitHub repo pagination failed ({r.status_code}) on page {pages + 1}")
+        return items
+
+    async def resolve_repos(self, org: str | None,
                             allow_user_fallback: bool = True) -> list[str]:
-        """Resolve repo names for an org (try org, fall back to user).
+        """Resolve repo names for an org (try org, then authenticated user, then public user).
 
-        A non-200 from BOTH (org not found / no access) falls back to the
-        authenticated token's OWN repos (``/user/repos``) — the selector
-        (#1845) must list what the token can actually see even when the
-        stored org is a legacy org_id UUID (the pre-#1845 connect bug) or
-        the org lookup 404s. GitHub returns 200 for a valid-but-empty org,
-        so a 404 genuinely means 'unknown/no access'.
-
-        Review P2-1 (org-boundary integrity): the fallback is BOUNDED to
-        the token user's own repos (``full_name`` starts with the token's
-        login). It never widens an org-wide walk across the boundary into
-        other orgs' private repos.
-
-        Review (deep bug scan): ``allow_user_fallback=False`` (the org-wide
-        WALK paths) RAISES on a 404 org instead of silently walking the
-        token user's personal namespace — the job must fail honestly when
-        the org the user picked no longer resolves (P2, PR #1792). Only the
-        SELECTOR path keeps the fallback. Only when /user/repos ALSO fails
-        (or the login cannot be resolved) does the fallback raise.
+        * Organization accounts: ``GET /orgs/{org}/repos?per_page=100`` (paginated)
+          returns both public and private org repos when the token has ``repo`` scope.
+        * Personal accounts (#16014): ``GET /users/{org}/repos`` only returns PUBLIC
+          repos on GitHub's REST API, hiding every private repo even with a ``repo``
+          token. When ``orgs/{org}/repos`` returns non-200 and ``org`` matches the
+          authenticated token's login (case-insensitive), query
+          ``GET /user/repos?affiliation=owner&per_page=100`` (paginated) and filter
+          to ``{org}/`` so all personal public and private repos are listed while
+          preserving the P2-1 org-boundary invariant.
+        * Fallback: a non-200 from both org and user lookups falls back to the
+          authenticated token's OWN repos (``/user/repos?affiliation=owner``),
+          BOUNDED to the token login's namespace (review P2-1: never widens across
+          the org boundary). ``allow_user_fallback=False`` (the org-wide WALK
+          paths) raises ``GitHubFetchError`` on a 404 org instead of silently
+          walking the token user's personal namespace (P2, PR #1792).
         """
         client = await self._get_client()
-        for kind in ("orgs", "users"):
-            r = await self._get(
-                client, f"{_GITHUB_API}/{kind}/{org}/repos?per_page=100")
-            if r.status_code == 200:
-                return [repo["full_name"] for repo in r.json()]
+        if org:
+            org_rows = await self._get_paginated_repos(
+                client, f"{_GITHUB_API}/orgs/{org}/repos?per_page=100")
+            if org_rows is not None:
+                return [r["full_name"] for r in org_rows if r.get("full_name")]
+
+        # Personal account: /users/{org}/repos omits private repos; use
+        # /user/repos?affiliation=owner when org is the authenticated user.
+        login = await self.current_login()
+        if login and org and login.lower() == org.lower():
+            prefix = f"{org.lower()}/"
+            own_rows = await self._get_paginated_repos(
+                client,
+                f"{_GITHUB_API}/user/repos?affiliation=owner&per_page=100")
+            if own_rows is not None:
+                return [
+                    r["full_name"] for r in own_rows
+                    if isinstance(r.get("full_name"), str)
+                    and r["full_name"].lower().startswith(prefix)
+                ]
+
+        if org:
+            user_rows = await self._get_paginated_repos(
+                client, f"{_GITHUB_API}/users/{org}/repos?per_page=100")
+            if user_rows is not None:
+                return [r["full_name"] for r in user_rows if r.get("full_name")]
+
         if not allow_user_fallback:
             raise GitHubFetchError(
                 f"GitHub org/user {org!r} not found or no access (non-200 on "
                 f"orgs/{org}/repos and users/{org}/repos)")
-        login = await self.current_login()
         if login:
-            r = await self._get(
-                client, f"{_GITHUB_API}/user/repos?per_page=100")
-            if r.status_code == 200:
-                prefix = f"{login}/"
-                return [repo["full_name"] for repo in r.json()
-                        if repo.get("full_name", "").startswith(prefix)]
+            own_rows = await self._get_paginated_repos(
+                client,
+                f"{_GITHUB_API}/user/repos?affiliation=owner&per_page=100")
+            if own_rows is not None:
+                prefix = f"{login.lower()}/"
+                return [
+                    r["full_name"] for r in own_rows
+                    if isinstance(r.get("full_name"), str)
+                    and r["full_name"].lower().startswith(prefix)
+                ]
         raise GitHubFetchError(
             f"GitHub org/user {org!r} not found or no access (non-200 on "
             f"orgs/{org}/repos and users/{org}/repos; token login "
@@ -1367,7 +1431,8 @@ class GitHubIndexer:
         and `"closed"` where there is no position unless the word maps to `open`
         (`_row_is_frozen` — the close fold is unreachable for them, the reopen fold
         is not). "Written once and never cleared" was the earlier, WRONG summary:
-        a coherent un-supersede does clear `superseded` (`sdk.py:57614-57623`). Answering `"closed"` there was the fix's own regression:
+        a coherent un-supersede does clear `superseded` (`sdk.py`'s `_update_entity`,
+        `_np_dead == [_SUPERSEDED_STATUS]`). Answering `"closed"` there was the fix's own regression:
         it is a SUPERSET of the fold's guard set, and a superset re-fires exactly
         as a subset does.
         """
@@ -1419,7 +1484,8 @@ class GitHubIndexer:
         # `deprecated`) on an issue that stays OPEN on GitHub: `[1, 1, 1]` before
         # this arm.
         # ⚠️ "While set", not "for ever": a coherent un-supersede DOES clear
-        # `superseded` (`sdk.py:57614-57623`; the NOT-MONOTONE bullet at
+        # `superseded` (`sdk.py`'s `_update_entity`, `_np_dead == [_SUPERSEDED_STATUS]`;
+        # the NOT-MONOTONE bullet at
         # `cache_projection.py:811`), so the earlier "permanent" wording was one claim
         # too strong. It does not weaken the answer: this read derives from the
         # STORED row, so it resumes on the write that clears the word, and until
@@ -1530,7 +1596,7 @@ class GitHubIndexer:
         # holder.
         # ⛔ SECOND STATED RESIDUAL (`#13289` review F4, and it is NOT bounded away):
         # `"closed"` below assumes the REOPEN fold is actually DISPATCHED, and
-        # `_reopen_targets_closed` (`entities.py:6431-6436`) requires exactly ONE
+        # `_reopen_targets_closed` (`entities.py:6435-6440`) requires exactly ONE
         # registered incarnation (`not _live_holders and len(_held) == 1`). On a name
         # with TWO OR MORE registered carriers — the legal coexistence `#3590` pins,
         # `tests/test_3590_minted_identity_acceptance.py:1443-1445` — that predicate is
@@ -1548,7 +1614,7 @@ class GitHubIndexer:
         # ⚠️ Only the STAGE position counts. A legacy pre-S0 row (`status='completed'`,
         # no pipeline props) that also carries `outdated` must not stop here, or it
         # drops the reopen the fold DOES apply (`_reopen_targets_closed`,
-        # `entities.py:6432-6435`: one registered incarnation, no live holder). With no
+        # `entities.py:6436-6439`: one registered incarnation, no live holder). With no
         # stage position this read falls through to `_STATUS_TO_STATE`, which is where
         # a legacy row's answer has always lived.
         # ⛔ The test is `stage_id`/`slot`, NOT `is_closed` (round-7 review, P2). By this
@@ -1581,7 +1647,7 @@ class GitHubIndexer:
             # reconcile — and `None` where it says "open", because minting a close
             # against a row with no live holder would re-fire for ever
             # (`resolve_fold_name` → `live._terminal_excluded`, which carries the
-            # `outdated` conjunct; `resolve_fold_name` at `entities.py:6439-6441`).
+            # `outdated` conjunct; `resolve_fold_name` at `entities.py:6443-6445`).
             # ⚠️ Falling through unconditionally here instead put the loop back:
             # `status='in_progress'` + `outdated=true`, GitHub closed, minted
             # `-closed` on every poll.
@@ -1613,7 +1679,7 @@ class GitHubIndexer:
         # ⛔ THE REACH AND THE ANSWER ARE DIFFERENT FACTS, and only the second one
         # grounds `None`. The reopen arm's by-name reach does NOT test the marker's
         # TYPE: `_reopen_targets_closed` keys on "no live holder" + ONE registered
-        # incarnation (`projection/entities.py:6431-6437`: `object_id = _held[0]`,
+        # incarnation (`projection/entities.py:6435-6441`: `object_id = _held[0]`,
         # reached BEFORE `resolve_fold_name`), `_held` comes from
         # `all_name_holder_ids` (any status — an Integer-`0` row IS held,
         # `entity_identity.py:1144-1151` — the ANY-status probe itself and its own
@@ -1643,7 +1709,7 @@ class GitHubIndexer:
         # ⛔ SO IT WITHHOLDS THE `"open"` ANSWER ONLY, never a `"closed"` one. A
         # position-less LEGACY row whose `status` word says `closed`
         # (`status='completed'`, `_STATUS_TO_STATE` — a pre-S0 write: today's doors
-        # refuse the word, `lifecycle_vocabulary.py:313`) keeps that answer, and must:
+        # refuse the word, `lifecycle_vocabulary.py`'s `read_caller_status`) keeps that answer, and must:
         # it is not an assertion this arm may improve on but the reading the REOPEN
         # fold reaches and REPAIRS — `_reopen_targets_closed` is True for an
         # Integer-`0` row exactly as for a truthy one, and with no `cur_id`
@@ -1664,10 +1730,9 @@ class GitHubIndexer:
         # arm is `False`, so narrowing costs that fix nothing.
         # Cost, stated: the shape the bug was measured on (a falsy marker on a LIVE
         # position, the row every props door can produce — `update_knowledge(id,
-        # isClosed=0)` stores the integer verbatim: `update_knowledge`
-        # (`sdk.py:23361-23536`) relays through `_update_entity_any` to
-        # `_update_entity`, whose per-label `SET n += $props` (`sdk.py:58129`)
-        # applies the caller's props unchanged — `isClosed` is no reserved name, so
+        # isClosed=0)` stores the integer verbatim: ``sdk.py``'s `update_knowledge`
+        # relays through `_update_entity_any` to `_update_entity`, whose per-label
+        # `SET n += $props` applies the caller's props unchanged — `isClosed` is no reserved name, so
         # nothing coerces it) then records NO transition at all: `prev_state is None`
         # gates the mint off and nothing repairs the marker, so nothing re-fires.
         # Bounded and inspectable —

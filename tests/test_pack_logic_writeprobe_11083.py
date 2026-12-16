@@ -182,26 +182,73 @@ def test_g1c_the_written_column_distinguishes_a_bridge_from_an_edge():
     """The whole reason the column is three-valued.
 
     `create_operator` writes `(o1)-[:INPUT]->(op)-[:IMPL]->(o2)`, never
-    `(o1)-[:p]->(o2)`. A census asking only "written?" reports 47/48 and hides
-    that the direct Object→Object class is 9 of 48 — 3 relations (`dev:hasPart`,
-    `dev:dependsOn`, `dev:ownedBy` — the last one this lane added, Object→Subject)
-    and 6 hierarchies (the `pm` rows that keep their Domain words ride the
-    operator path, so they read `mediated`, not `direct`).
+    `(o1)-[:p]->(o2)`. A census asking only "written?" hides that the direct
+    Object→Object class is a real edge (`dev:hasPart`, `dev:dependsOn`,
+    `dev:ownedBy` — the last one this lane added, Object→Subject) while the
+    `pm` rows that keep their Domain words — `blocks` and `partOfSprint` — ride the
+    operator path, so they read `mediated`, not `direct`; `pm:assignedTo` rides it too
+    (its other end is a `Subject`), while `pm:onBoard` is a declaration-only VIEW over
+    cards and reads `none`. ⛔ Naming the rows, not the pack: a universal over `pm` was
+    false for `onBoard` and no arm could see it.
 
-    ⚠️ The three `#7860` rows (`measuredBy`, `hasTarget` ×2) are Object↔Object
-    and still read `mediated`, because the operator path is the one their
-    declaration binds (`relation_write_paths` ⇒ `("operator",)`). That is the
-    point of the column: the SHAPE of the pair does not decide the carriage.
+    ⚠️ A row's SHAPE does not decide its carriage: the three `#7860` rows
+    (`measuredBy`, `hasTarget` ×2) are Object↔Object and still read `mediated`,
+    because the operator path is the one their declaration binds
+    (`relation_write_paths` ⇒ `("operator",)`). That is the point of the column.
+
+    ⛔ The per-class COUNTS are deliberately NOT restated here: they move with
+    every pack declaration, and a remembered figure is what reddened main behind
+    #15195's charged-set decision. The distribution is the artifact's cell; what
+    is graded is that every declared row carries exactly one `written` cell AND that the two
+    claims above hold ON THE CELLS — the published `written_counts` is compared against the
+    rows themselves, so a key-set check alone, a transposed aggregate, or a flattening where
+    every `direct` row became `mediated` all red rather than shipping beside correct rows.
     """
     committed = json.loads(ARTIFACT.read_text())
     counts = committed["written_counts"]
-    assert counts["direct"] == 9, counts
-    assert counts["mediated"] == 38, counts
-    assert counts["none"] == 1, counts
     assert sum(v for k, v in counts.items() if not k.startswith("UNMEASURED")) == \
         committed["population"]["declared"], (
         "every declared row must have exactly one `written` cell — an "
         "UNMEASURED cell in a --write-probe artifact is a probe that skipped a row")
+    # ⛔ …AND the aggregate must be the ROWS' own count, not a number beside them: without this
+    # the published `written_counts` could be transposed (`direct`/`mediated` swapped) while every
+    # per-row cell is right and the suite stays green (measured on the round-1 cut). Still derived:
+    # the expected Counter is built from the artifact's rows, so no figure is remembered here.
+    from collections import Counter
+
+    assert Counter(r["written"] for section in committed["packs"].values()
+                   for r in section["relations"] + section["hierarchies"]) == \
+        Counter({k: v for k, v in counts.items() if not k.startswith("UNMEASURED")}), \
+        f"`written_counts` disagrees with the rows it summarises: {counts}"
+
+    # Both claims the docstring makes, read off the artifact's OWN per-row cells
+    # and DERIVED from the rows' own `write_paths` — so a pack that adds or retires
+    # a relation moves this test with it instead of reddening on a remembered figure.
+    rows = [row for pack in committed["packs"].values()
+            for surface in ("relations", "hierarchies")
+            for row in (pack.get(surface) or [])]
+
+    # 1. The STRUCTURAL path really writes a plain edge: the three `dev:` rows this
+    #    lane holds (Object↔Object twice, Object↔Subject once) read `direct`.
+    structural_direct = {row["predicate"] for row in rows
+                         if row.get("pack") == "dev" and row.get("written") == "direct"
+                         and row.get("write_path") == "structural"}
+    for predicate in ("hasPart", "dependsOn", "ownedBy"):
+        assert predicate in structural_direct, (
+            f"`dev:{predicate}` no longer reads `direct` through the structural path "
+            f"(direct structural rows on `dev`: {sorted(structural_direct)}) — the "
+            "`direct` class is what distinguishes an edge from a bridge")
+
+    # 2. Carriage follows `write_paths`, never the row's SHAPE: a relation whose
+    #    declaration binds only the operator path reads `mediated` even when both
+    #    its endpoints are Objects. That is the whole point of the column.
+    operator_only = [row for row in rows if row.get("write_paths") == ["operator"]]
+    assert operator_only, (
+        "the census holds no operator-path-only declaration — the case this column "
+        "exists to distinguish is gone, so this arm can no longer fail")
+    assert {row["written"] for row in operator_only} == {"mediated"}, (
+        "an operator-path-only declaration must read `mediated`, never `direct`: "
+        f"got {sorted({row['predicate'] for row in operator_only if row['written'] != 'mediated'})}")
 
 
 # ── G2 — the first `<-` table value, on the write leg ───────────────────────

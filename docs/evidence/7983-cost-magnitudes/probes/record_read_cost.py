@@ -181,6 +181,57 @@ MIGRATIONS = [
     # migration here and this Postgres is one migration behind the projection
     # it drives.
     "20261201000001_record_graph_event.sql",
+    # #13103 — the record-served lexical set read's expression indexes (no column, no
+    # refusal, no policy). Listed because this list is `record_projection.RECORD_MIGRATIONS`
+    # in EQUALITY (#9550): the probe must stand up the SHIPPED schema, and the index is
+    # what decides whether the tail is a GIN scan or a sequential scan.
+    "20261206000001_record_text_search_index.sql",
+    # #15597 — the two fulltext GIN indexes the TEXT MOVE needed (`:Event`,
+    # `:Source`). Listed because this list is `record_projection.RECORD_MIGRATIONS`
+    # in EQUALITY (#9550): the probe must stand up the SHIPPED schema, and since
+    # #15597 this index IS the primary lexical surface — the graph answers only
+    # when the record could not.
+    "20261209000001_record_text_search_all_labels.sql",
+    # #15597 review P1's follow-up — `:Point`'s GIN expression RE-DECLARED to carry
+    # `quote`, the verbatim source text `#11682` persists as its own field. Skipping it
+    # would have this probe apply a schema whose `:Point` index is the PRE-#15597
+    # expression, written against a graph index that still carried `quote` — i.e. the
+    # very capability the text move must not lose. Listed for the registry reason every
+    # entry above is: the list is `RECORD_MIGRATIONS` in EQUALITY (#9550).
+    "20261209000002_record_point_text_includes_quote.sql",
+    # #15734 — `Event` keys on `id`, not `event_id` (parent #15702 slice 1). The
+    # contract key is parsed from these FILES, so omitting it would have this
+    # probe cost a read against a schema that keys `:Event` by `eventId` while
+    # the projection writes by `id`. Listed for the registry reason every entry
+    # above is: the list is `RECORD_MIGRATIONS` in EQUALITY (#9550).
+    "20261210000005_record_event_id_key.sql",
+    # #15708 — the alias MIRROR's record-side GIN index over `props->>'_aliasText'`.
+    # Since #15597 `record_lexical.LABEL_SERVED` names that expression as the
+    # record's answering surface, so a probe one migration short measures a record
+    # whose text leg has NO index at all — a cost figure for the wrong schema.
+    # Listed for the registry reason every entry above is: the list is
+    # `RECORD_MIGRATIONS` in EQUALITY (#9550).
+    "20261211000001_record_text_aliases.sql",
+    # #15735 (parent #15702 slice 2) — `Source` keys on the immutable `id`.
+    "20261212000001_record_source_id_key.sql",
+    # SKOS foundation and the transactional type upgrade (#16191).
+    "20261212000010_record_skos_concept_foundation.sql",
+    "20261214022242_record_skos_columns.sql",
+    "20261214022244_record_skos_type_schemes.sql",
+    "20261214022246_record_skos_points_1.sql",
+    "20261214022247_record_skos_points_2.sql",
+    "20261214022250_record_skos_points_3.sql",
+    "20261214022252_record_skos_points_4.sql",
+    "20261214022254_record_skos_points_5.sql",
+    "20261214022256_record_skos_points_6.sql",
+    "20261214022258_record_skos_points_finish.sql",
+    "20261214022259_record_skos_cleanup.sql",
+    "20261214022301_record_skos_relations.sql",
+    "20261214022303_record_skos_point_index.sql",
+    "20261214022305_record_skos_object_index.sql",
+    "20261214022307_record_skos_subject_index.sql",
+    "20261214022309_record_skos_event_index.sql",
+    "20261214022311_record_skos_source_indexes.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and

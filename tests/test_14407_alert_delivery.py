@@ -1128,6 +1128,45 @@ def test_a_created_claim_is_released_when_the_scoped_key_already_exists():
         "migrated again, so its legacy sentinel is stranded")
 
 
+def test_migration_finds_a_legacy_sentinel_under_a_reserved_subject():
+    """#3402 review: a legacy subject whose NAME is a platform spelling.
+
+    Its pre-#3402 sentinel lives at the platform spelling, which `_key()` no
+    longer names (that subject now WRITES `{name}#subject.json`), so a `_key()`
+    read reports "nothing to move" and the caller's documented fallback files a
+    duplicate issue for a condition already tracked. The migration reads the
+    same body-discriminated alias set the caller located the incident with.
+    """
+    import json as _json
+
+    from tortoise.alert_store import AlertStore
+    from tortoise.hosted_backup import MemoryStorage
+
+    storage = MemoryStorage()
+    storage.upload(
+        "ops/alerts/abuse_review_needed/global.json",
+        _json.dumps({"kind": "abuse_review_needed", "team_id": "global",
+                     "issue_number": 11}).encode(),
+    )
+    store = AlertStore(
+        storage,
+        file_issue=lambda title, body: 12,
+        close_issue=lambda number, comment=None: None,
+        search_open=lambda kind, org: [],
+        push_telegram=lambda text: None,
+        issue_open=lambda number: True,
+        comment_issue=lambda number, body: None,
+        repo="daniel-ospina/tortoise",
+    )
+
+    assert store.migrate_incident_subject(
+        "abuse_review_needed", "global:rule_a", "global") is True
+    assert store.incident_record("abuse_review_needed", "global:rule_a").get(
+        "issue_number") == 11, "the live issue must move to the scoped key"
+    assert store.incident_record("abuse_review_needed", "global") == {}, \
+        "the legacy object is the adoption SOURCE — it must be released"
+
+
 def test_a_migration_that_fails_mid_flight_leaves_one_claimant():
     """An exception between the create and the release must ROLL BACK.
 

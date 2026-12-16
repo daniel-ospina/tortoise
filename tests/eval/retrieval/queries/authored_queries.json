@@ -10,7 +10,7 @@
       "id": "aq001",
       "query": "pricing tiers enterprise plans",
       "domain": "pricing",
-      "rationale": "product/pricing.json + strategy docs"
+      "rationale": "product/pricing.json + the product docs in product/"
     },
     {
       "id": "aq002",
@@ -28,7 +28,7 @@
       "id": "aq004",
       "query": "launch roadmap milestones phase",
       "domain": "product",
-      "rationale": "product/archive/2026-08-10-launch-roadmap.md"
+      "rationale": "docs/epics/ + docs/plans/ milestone records"
     },
     {
       "id": "aq005",
@@ -40,7 +40,7 @@
       "id": "aq006",
       "query": "competitor comparison positioning",
       "domain": "product",
-      "rationale": "product/competition/"
+      "rationale": "docs/research/2026-09-09-competitor-memory-architecture.md"
     },
     {
       "id": "aq007",

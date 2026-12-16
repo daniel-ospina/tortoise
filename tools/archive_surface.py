@@ -478,7 +478,57 @@ def expected_block(
     rule for "what this symbol is", so the gate cannot drift from the writer. Returning None
     is deliberate and narrow (see `_anchor_violations`): a block the extractor cannot key has
     only the containment question available.
+
+    ⛔ MEMOIZED ON ITS OWN ARGUMENTS — it is a PURE function of them (the extractors read no
+    ambient state), and the callers re-ask the SAME questions: one `shrink_problems()`
+    call asks it once per archived BLOCK ROW (`_anchor_violations`), and every one of the
+    surface suite's ~25 shrink rows asks it about the SAME committed blobs. Measured
+    (#14948, 2026-12-07): one `shrink_problems()` = 47.34 s, of which 43.8 s was 121
+    `ast.parse` calls here — and 239 across the whole call, since `expected_block` asks
+    once per block row (121 blocks across the 114 manifest entries; `load_manifest()`
+    len(entries)=114, sum of `blocks`=121) while the rest of the path parses
+    too; the second and third call in the same process took **0.30 s**
+    with the memo below (121 entries). That is the whole reason
+    `tests/test_surface_manifest.py` measured 1 284.8 s on a 16-core box — 4.5x its
+    committed `durations` weight and the single largest pole in the suite, already
+    documented in that file as rows timing out inside THIS function. Keyed on the
+    content AND on the path, for two different reasons that must not be conflated:
+    the path is RESULT-AFFECTING (`_expected_block_uncached` branches on
+    `source_path == SOURCE_OF[MCP_TOOL]`, so identical source under two paths yields
+    two different blocks and must not share an entry), while the sha256 of the source
+    — never an mtime, a size, or the path on its own — is what makes a stale hit
+    impossible when the same path holds different blobs across commits. Bounded, and
+    cleared wholesale at the bound — a miss costs one parse and nothing else.
+
+    ⛔ Do NOT "simplify" the key by dropping `source_path` on the strength of "it is
+    memoized on content": the path selects the rule, so dropping it returns the WRONG
+    block, not a slower one.
     """
+    key = (
+        kind,
+        symbol,
+        source_path,
+        node_key,
+        hashlib.sha256(source.encode("utf-8", "surrogatepass")).digest(),
+    )
+    if key in _EXPECTED_BLOCK_MEMO:
+        return _EXPECTED_BLOCK_MEMO[key]
+    value = _expected_block_uncached(kind, symbol, source_path, source, node_key)
+    if len(_EXPECTED_BLOCK_MEMO) >= _EXPECTED_BLOCK_MEMO_MAX:
+        _EXPECTED_BLOCK_MEMO.clear()
+    _EXPECTED_BLOCK_MEMO[key] = value
+    return value
+
+
+#: See `expected_block`'s docstring for the measurement this buys. Small strings and
+#: `None`s, so the bound is about not growing without limit, not about memory pressure.
+_EXPECTED_BLOCK_MEMO: dict[tuple, str | None] = {}
+_EXPECTED_BLOCK_MEMO_MAX = 4096
+
+
+def _expected_block_uncached(
+    kind: str, symbol: str, source_path: str, source: str, node_key: str | None = None
+) -> str | None:
     try:
         tree = ast.parse(source)
     except SyntaxError:  # pragma: no cover - a blob that does not parse is reported elsewhere

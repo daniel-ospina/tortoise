@@ -11,6 +11,14 @@ aboutObjects: "#7949, #10988, #4432, #1022, #10982, #11083"
 
 # A4 measured — per-layer label coverage on the fleet graph (`#10988`)
 
+> ⚠️ **STATUS (`#15731`, 2026-12): a reference below to `tests/test_capstone_a_rows_10982.py` (and to
+> any other `tests/test_7949_*` / `tests/test_e1_e2_measurement.py` file) is HISTORICAL.** Those
+> suites were DELETED with the rest of the `#7949`/`#9075` document-pin suite under the `#14948`
+> ruling (*"measuring the artifact is not measuring the product — delete it"*), so nothing they
+> asserted is enforced any more. The MEASUREMENT and the diagnostics below are untouched — this note
+> is about what still CHECKS them, not about what they say. The `#10988` contract twin named in the
+> line below (`tests/test_10988_a4_label_coverage.py`) is NOT part of that deletion and still runs.
+
 **Tier: `Tier E` for the graph read (read-only, no capture, no spend — `04-plan.md` §2 W2c); `CI` for the
 contract twin that pins the shape (`tests/test_10988_a4_label_coverage.py`).**
 
@@ -143,7 +151,7 @@ is re-derived over each node's own content and compared with the stored kind.
 `extractor_v2` is excluded **by construction**, not by measurement: its write gate repairs every point
 kind that is not in the master vocabulary to `statement`, so no typed claim can come from that lane **in a
 kind the vocabulary declares**. ⚠️ The gate is CASE-INSENSITIVE and stores the kind VERBATIM
-(`tortoise/extractor_v2.py:11524` compares `pkind.lower()` against `k.lower()`; `:11814` persists
+(`tortoise/extractor_v2.py:11712` compares `pkind.lower()` against `k.lower()`; `:12002` persists
 `"pointKind": pkind`), while the census pops only the exact string `"statement"`
 (`probes/capstone_measure.py:3259`, `by_kind.pop("statement", 0)`; the `NULL` pop is `:3258`) — so an extractor-written
 `"Statement"` would be persisted, survive the gate, and land in `typed` **and** `undeclared`. That is the

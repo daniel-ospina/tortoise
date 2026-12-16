@@ -1113,6 +1113,96 @@ def test_sweep_data_loss_candidate_on_transition(shared_proj):
         assert read_org_state(store, "team_x")["node_count"] == 1
 
 
+def test_sweep_overall_loss_guard_names_a_definition_change(shared_proj):
+    """#14951: the overall `>50%` / `>0 → 0` guards keep firing across a content
+    definition change (no reprieve — the total-wipe line stays absolute), but
+    when the baseline's stamp carries a DIFFERENT digest the incident detail
+    and the sweep response NAME it (`definition_changed: {baseline, now}`), so
+    the class is distinguishable from a real loss without the app log.
+
+    A matching digest carries no such key, and the fire behaviour is unchanged:
+    the archive is deleted and the baseline does not advance.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        _seed_team_graph(proj, "team_x", 4)  # 1 from _make_env -> 5 Point nodes
+        other = dict(backup_sweep._label_counts_provenance())
+        other["digest"] = "0" * 32
+        current = backup_sweep._label_counts_provenance()["digest"]
+
+        # (a) >50% drop (11 -> 5) across a definition change.
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 11,
+                "label_counts": {"Point": 11},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["definition_changed"] == {
+            "baseline": other["digest"], "now": current}, inc["detail"]
+        assert inc["detail"]["drop_pct"] == 54.5, inc["detail"]
+        assert org_res["definition_changed"] == {
+            "baseline": other["digest"], "now": current}
+        assert list_backups(store, "team_x") == []
+        assert read_graph_state(store, "team_x", "default")["node_count"] == 11
+
+        # (b) The SAME drop with a matching digest: no definition-change claim.
+        matching = dict(backup_sweep._label_counts_provenance())
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 11,
+                "label_counts": {"Point": 11},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: matching,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res2 = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                                config=_config())
+        inc2 = next(i for i in res2["incidents"]
+                    if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert "definition_changed" not in inc2["detail"], inc2["detail"]
+        assert "definition_changed" not in res2["results"]["team_x"]
+
+        # (c) >0 -> 0 across a definition change.
+        proj = _make_env(None, shared_proj, seed_point=False)
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 5,
+                "label_counts": {"Point": 5},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res3 = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                                config=_config())
+        org3 = res3["results"]["team_x"]
+        assert org3["status"] == "data_loss_candidate", org3
+        inc3 = next(i for i in res3["incidents"]
+                    if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc3["detail"] == {
+            "previous": 5, "now": 0, "drop_pct": 100,
+            "definition_changed": {
+                "baseline": other["digest"], "now": current},
+        }, inc3["detail"]
+        assert org3["definition_changed"] == {
+            "baseline": other["digest"], "now": current}
+
+
 def test_sweep_steady_zero_never_fires(shared_proj):
     """A chronically-empty team graph is a signal, not an incident."""
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
@@ -6518,3 +6608,63 @@ def test_combine_graph_storage_readings_unit_5331():
 
     # No input → nothing to record.
     assert combine_graph_storage_readings([]) is None
+
+
+# ── #13094 P0 hazard 2: the exemption AS THE SWEEP APPLIES IT ───────────────
+def test_the_cutover_collapse_is_not_a_data_loss_candidate_but_a_wipe_still_is(
+        shared_proj, monkeypatch):
+    """#13094 P0 hazard 2, driven through `run_backup_sweep`, not its helpers.
+
+    ⛔ WHY THIS ROW EXISTS (final review, P2): the previous coverage called
+    `_graph_events_retired_by_cutover` / `_check_per_label_drift` in isolation and
+    then asserted ARITHMETIC OVER LITERALS, so it could not see whether the sweep
+    APPLIED the exemption — mutating
+    `effective_prev_count = prev_node_count - retired_graph_events` back to
+    `= prev_node_count` (i.e. restoring the false `drop_pct` accusation) left the
+    suite GREEN. This drives the real decision:
+
+    * a `record_only` sweep that sees the change feed retired, with the rest of
+      the graph intact, must NOT be a `data_loss_candidate` (the archive it would
+      delete is the good one); and
+    * the SAME rung must still accuse a real wipe that happens alongside it.
+    """
+    import tortoise.event_record as er_mod
+
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    team = proj.db.select_graph(_team_graph("team_x"))
+
+    # The pre-cutover population: 1 Point (from `_make_env`) + 3 feed rows.
+    team.query(
+        "UNWIND range(1, 3) AS s CREATE (:GraphEvent {seq: s, event_id: 'e' + toString(s), "
+        "type: 'PointAdded', payload: '{}', ts: '2026-12-10T00:00:00Z'})")
+    # the baseline sweep records node_count AND the per-label census
+    first = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=_config())
+    assert first["results"]["team_x"]["status"] == "backed_up", first["results"]["team_x"]
+    baseline = read_org_state(store, "team_x")
+    assert baseline["label_counts"].get("GraphEvent") == 3, baseline.get("label_counts")
+
+    # The CUTOVER: the strip removes the feed label only. Nothing else moves.
+    monkeypatch.setenv(er_mod.MODE_ENV, er_mod.MODE_RECORD_ONLY)
+    team.query("MATCH (e:GraphEvent) DETACH DELETE e")
+
+    second = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=_config())
+    res = second["results"]["team_x"]
+    assert res["status"] != "data_loss_candidate", (
+        "the planned cutover collapse (4 -> 1 nodes, 100% of :GraphEvent) was "
+        f"accused of data loss: {res}")
+    assert not any(i["kind"] == "DATA_LOSS_CANDIDATE" for i in second["incidents"]), \
+        second["incidents"]
+
+    # ── and the SAME rung still accuses a real wipe alongside it ──────────
+    team.query("MATCH (p:Point) DETACH DELETE p")
+    third = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=_config())
+    res3 = third["results"]["team_x"]
+    assert res3["status"] == "data_loss_candidate", (
+        "a real Point wipe (1 -> 0 nodes) on the cutover rung must still be a "
+        f"data-loss candidate: {res3}")
+    assert any(i["kind"] == "DATA_LOSS_CANDIDATE" for i in third["incidents"]), \
+        third["incidents"]

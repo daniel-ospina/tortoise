@@ -96,6 +96,12 @@ class _RecordingGraph:
         self.queries: list[str] = []
 
     def query(self, cypher, params=None, timeout=None):
+        return self._query(cypher, params=params, timeout=timeout)
+
+    def ro_query(self, cypher, params=None, timeout=None):
+        return self._query(cypher, params=params, timeout=timeout, read_only=True)
+
+    def _query(self, cypher, params=None, timeout=None, read_only=False):
         self.queries.append(cypher)
         if "COUNT(" in cypher.upper():
             return _Result([[0]])
@@ -291,6 +297,26 @@ _TOKEN_LESS_BY_DESIGN = {
     ("tests/test_projection.py",
      "test_inmemory_rebuild"): (
         1, "InMemoryProjection — no graph to wipe"),
+    # #15195's choice-set tests drive the wipe through the keyed file's OWN
+    # fixture helper (`Lane.rebuild`, defined at the top of
+    # `tests/test_15195_choice_sets.py`), whose token is one hop away: the helper
+    # calls `rebuild_all(str(self.events), confirm_destructive=True)` on a REAL
+    # embedded SDK. That the call IS the whole-graph wipe is stated by the THIRD
+    # row below, whose own docstring reads "the `:GraphEvent` store is wiped by a
+    # rebuild" — a docstring in the KEYED file, not in this one, so it is not a
+    # sibling of these rows. The AST rule matches the caller by ATTRIBUTE NAME
+    # (`rebuild`), so it cannot see the token in the helper — the false block
+    # this records. Dropping the helper's token still REDS (its enclosing
+    # function, `rebuild`, is not allowlisted).
+    ("tests/test_15195_choice_sets.py",
+     "test_a_rebuild_reproduces_membership_liveness_and_charge"): (
+        1, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_a_rebuild_keeps_two_sets_per_pair_distinguishable"): (
+        1, "`lane.rebuild()` — same helper, token threaded there"),
+    ("tests/test_15195_choice_sets.py",
+     "test_a_journal_records_the_fold_needs_are_replayed_not_dropped"): (
+        1, "`lane.rebuild()` — same helper, token threaded there"),
 }
 
 
@@ -1203,12 +1229,12 @@ class _NonEmptyRecordingGraph(_RecordingGraph):
     overridden, so the pre-wipe reads that legitimately expect 0 keep seeing 0
     and the test isolates the emptiness check."""
 
-    def query(self, cypher, params=None, timeout=None):
+    def _query(self, cypher, params=None, timeout=None, read_only=False):
         if " ".join((cypher or "").split()).upper() == \
                 "MATCH (N) RETURN COUNT(N)":
             self.queries.append(cypher)
             return _Result([[1]])
-        return super().query(cypher, params=params, timeout=timeout)
+        return super()._query(cypher, params=params, timeout=timeout, read_only=read_only)
 
 
 class _UnmeasurableRecordingGraph(_RecordingGraph):
@@ -1226,12 +1252,12 @@ class _UnmeasurableRecordingGraph(_RecordingGraph):
     `recover_from_log` reports this shape to the operator as `db_points: None`
     (UNMEASURABLE), never a fabricated 0."""
 
-    def query(self, cypher, params=None, timeout=None):
+    def _query(self, cypher, params=None, timeout=None, read_only=False):
         if " ".join((cypher or "").split()).upper() == \
                 "MATCH (N) RETURN COUNT(N)":
             self.queries.append(cypher)
             return _Result([])
-        return super().query(cypher, params=params, timeout=timeout)
+        return super()._query(cypher, params=params, timeout=timeout, read_only=read_only)
 
 
 def test_require_empty_refuses_an_unmeasurable_count(tmp_path):

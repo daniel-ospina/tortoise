@@ -23,15 +23,15 @@ The T's per-question leg is *"the value-bearing evidence is verbatim-present"*
   ``_value_verbatim_span``, called in the SHIPPED ORDER (resolve, then stamp
   against the resolved turn). **The two stamp-side inputs are the ones
   production hands it** — content cut to ``_MAX_CONTENT`` and the quote to
-  ``_MAX_QUOTE``, both at a TOKEN boundary (``extractor_v2.py:10430`` /
-  ``:10498``), while the resolver gets the raw point (``:10721``). See
+  ``_MAX_QUOTE``, both at a TOKEN boundary (both cut by ``_write_span``), while
+  the resolver gets the raw point (``_resolve_source_turn``). See
   ``_stamp_inputs``.
 
 ⛔ **The resolver is not optional in this census.** The receipt's
 ``source_turn_id`` is the model's ADVISORY index; the write path resolves the
 turn from the quote first and never lets a wrong model index win
-(``_resolve_source_turn`` docstring; call site ``extractor_v2.py:10721`` →
-``:10746``). Passing the receipt field straight through measures a population
+(``_resolve_source_turn``'s docstring, and its call site where ``pt_entry`` is
+built). Passing the receipt field straight through measures a population
 production never produces *and* never fires the resolver's own E3 anchor
 warning — it under-counts ``no_turn`` and over-counts ``band`` (measured: 3
 points, all ``wp06_quarry_rollout``/``narrative``, which the resolver reports
@@ -43,8 +43,8 @@ observation: it answers *"what would the shipped mechanism stamp on these
 committed points?"*. The structural reason is that the measuring harness
 persists the S2 *model* output (``tests/eval/write_path/raw_vs_narrative.py`` →
 ``ev2.run_s2(...)``), which is pre-``pt_entry``; the span is stamped later, when
-``pt_entry`` is built (``extractor_v2.py:10722-10729``, stamped at
-``:10746-10749``). It is NOT a question of
+``pt_entry`` is built (its ``source_turn_id`` field, and the ``span_start``/
+``span_end`` pair stamped by ``_value_verbatim_span``). It is NOT a question of
 dates — the receipts (committed 2026-10-19, ``ecc7bc8ca8``) postdate #8659
 (``2312845b6``, 2026-10-14) — so no re-ingest through that harness can ever put
 a span key in a receipt.
@@ -57,21 +57,14 @@ OBSERVED rate needs an end-to-end run — wave scoping §6's T-2, re-homed to
 census counts whether a value can be re-read verbatim from an address; it says
 nothing about whether the reader then sums it correctly.
 
-Hermetic: no DB, no network, no model. Reads committed JSON only — plus one
-`git ls-files` call per bare-basename cite in the FINAL sweep (it needs a `git`
-binary and a readable git dir; the sweep says so BY NAME when it cannot ask, so
-an environment failure is never read as a broken cite).
+Hermetic: no DB, no network, no model, no subprocess. Reads committed JSON only.
 """
 
 from __future__ import annotations
 
-import ast
-import io
 import itertools
 import json
 import re
-import subprocess
-import tokenize
 from pathlib import Path
 
 from tortoise import extractor_v2 as v2
@@ -207,7 +200,7 @@ def _edus(session: str) -> list[dict]:
     ``_resolve_source_turn`` — "position and value can diverge"). A hand-rolled
     copy keeps the empty turns, so its list is LONGER and the divergence lands
     on the resolver's in-range bound, ``0 <= model_idx < len(edus)``
-    (``extractor_v2.py:9280``): a model index that fell inside the hand-rolled
+    (``_resolve_source_turn``'s in-range bound): a model index that fell inside the hand-rolled
     list can fall outside production's, so the resolved ``turn_idx`` differs for
     exactly those points. That flips them between ``no_turn`` (``turn_idx is
     None``) and ``band``/``valuefree_quote``, changes which warning variant an
@@ -231,9 +224,9 @@ def _stamp_inputs(point: dict) -> tuple[str, str]:
     write path clamps them.
 
     ⛔ Not the receipt's raw strings. ``extractor_v2`` trims the content to
-    ``_MAX_CONTENT`` (``:10430``) and the quote to ``_MAX_QUOTE`` (``:10498``)
-    BEFORE ``_value_verbatim_span(content, quote, ...)`` is called (``:10746``);
-    only ``_resolve_source_turn`` gets the raw point (``:10721``, deliberately).
+    ``_MAX_CONTENT`` and the quote to ``_MAX_QUOTE`` BEFORE
+    ``_value_verbatim_span(content, quote, ...)`` is called; only
+    ``_resolve_source_turn`` gets the raw point (deliberately).
     A census on the raw strings therefore answers a question production never
     asks: a >``_MAX_QUOTE``-char quote gets an address production cannot stamp.
     Measured over the sealed corpus: 3 of the 217 points carry a
@@ -278,9 +271,9 @@ def _stamp_quote(point: dict) -> str:
     """The ``quote`` production COMMITS for this point — ``_stamp_inputs``' quote half.
 
     The dedupe half reads quotes too, and ``retrieval._same_fact`` compares the
-    COMMITTED hit (``retrieval.py:3443``: ``qa = str(a.get("quote") or "")``),
+    COMMITTED hit (``_same_fact``'s quote comparison: ``qa = str(a.get("quote") or "")``),
     i.e. after ``extractor_v2`` rewrote the field to the ``_MAX_QUOTE`` span at
-    the point's own commit (``:10498``). Reading the raw
+    the point's own commit (``_write_span``'s cut). Reading the raw
     receipt string here would measure a population no package holds — the same
     defect §2.1 and §2.3 each corrected once already (advisory turn index, raw
     span inputs), one field over.
@@ -401,7 +394,7 @@ def test_the_census_stamps_on_the_inputs_production_hands_it():
 
     ``_stamp_inputs`` trims the content to ``_MAX_CONTENT`` and the quote to
     ``_MAX_QUOTE`` because that is what ``extractor_v2`` hands
-    ``_value_verbatim_span`` (``:10430`` / ``:10498`` -> ``:10746``). Measured at
+    ``_value_verbatim_span``. Measured at
     this head: 3 points in the population carry a >``_MAX_QUOTE``-char quote and
     exactly ONE of them is value-bearing AND spanned — ``wp04_aurora_perf``/``raw``
     — and it is the only place the two readings differ, ``(0, 201)`` raw vs
@@ -471,7 +464,7 @@ def test_the_census_resolves_the_turn_the_way_the_write_path_does():
     """The census must not measure a population production never produces.
 
     The write path resolves the source turn from the quote BEFORE stamping
-    (``extractor_v2.py:10721`` → ``:10746``), and the receipt's
+    (``_resolve_source_turn`` → ``_value_verbatim_span``), and the receipt's
     ``source_turn_id`` is only the model's ADVISORY index. Reading that field
     straight through puts three ``wp06_quarry_rollout``/``narrative`` points on
     turns the resolver refuses (quote-overlap < 0.6), which (a) hides the
@@ -776,10 +769,9 @@ def _resolved_turn_key(point: dict, edus: list[dict]) -> str:
 
     ⛔ Not the receipt's own ``source_turn_id``. That field is the S2 model's
     ADVISORY index; production overwrites it with ``_resolve_source_turn``'s
-    answer before the point is committed (``extractor_v2.py:10721`` → ``:10728``),
+    answer before the point is committed,
     and ``_same_fact`` groups on the committed field
-    (``retrieval.py:3439-3441`` — the ``_pkg_turn_key`` pair and its equality
-    test). Same defect class as §2.1's, one leg over —
+    (``_pkg_turn_key`` and its equality test). Same defect class as §2.1's, one leg over —
     grouping by the advisory index counts pairs production never forms."""
     warnings: list[str] = []
     return _pkg_turn_key({"source_turn_id":
@@ -797,8 +789,8 @@ def _same_turn_route(acc: dict, a: dict, b: dict, edus: list[dict]) -> None:
     """``retrieval._same_fact``'s SAME-SOURCE-TURN route, applied to one PAIR.
 
     ⛔ Both quotes are the ones production COMMITS (``_stamp_quote``), not the
-    receipt's raw strings: ``_same_fact`` compares the committed hit
-    (``retrieval.py:3443-3444``), which the write path already rewrote to
+    receipt's raw strings: ``_same_fact`` compares the committed hit, which the
+    write path already rewrote to
     ``[:_MAX_QUOTE]``. On the sealed corpus the published counts are
     clamp-invariant (3 points carry a longer quote, none of them moves a
     counter), so a corpus-shaped pin cannot tell the two readings apart — this
@@ -985,7 +977,7 @@ def test_the_dedupe_leg_reads_the_COMMITTED_quote_not_the_raw_receipt(monkeypatc
     assert committed == {"consulted": 1, "value_flagged": 0,
                          "value_guard_decisive": 0, "collapsed": 1}, (
         f"the route did not read the COMMITTED quote: {committed} — production "
-        f"commits the _MAX_QUOTE span (extractor_v2.py:10498), so the pair is a "
+        f"commits the _MAX_QUOTE span (_write_span's cut), so the pair is a "
         "collapse, not a value conflict")
 
     # … and the SAME pair read the way this file used to read it, to show the
@@ -1110,441 +1102,6 @@ def _longest_quote_run(turn: str, quote: str):
     return None
 
 
-# ── the numbers THIS file publishes, resolved at the head it publishes them at ─
-#
-# ⛔ A `file:line` in a durable artifact is only safe if something re-derives it
-# on every insertion above it. This PR's own `_MAX_QUOTE` block moved every
-# `extractor_v2.py` cite below it by +10, and the numbers this file publishes
-# were the ones that did NOT move with it: the census's docstrings kept pointing
-# ten lines above the code they name, while `_stamp_inputs`' docstring (updated
-# by the same commit) pointed at the right ones — one file, two answers, and no
-# leg reading either. The 7949 bundle's sweep (`tests/test_7949_capstone_measure
-# .py::_bundle_sweep`) is row-scoped to the `#7949` index row and does not read
-# this file, so the pin lives here, beside the cites it holds.
-#
-# The pin is a MAPPING, not an assertion about the code: each published number
-# is paired with the line it must name, so the two move together. Every
-# FILE-QUALIFIED cite in this file must be in the mapping (an unlisted one is
-# unverified, so it reds like the 7949 sweep's `assert not unmatched`), and every
-# mapped line must still carry its symbol — a production insertion above these
-# lines reds until the numbers are re-derived, and a cite edited without
-# re-deriving reds too. That is the contract, not an inconvenience.
-_PUBLISHED_CITES = {
-    10430: ("content = _write_span(_raw_content, _MAX_CONTENT)",
-           "the content clamp"),
-    10498: ('quote = _write_span(str(p.get("quote") or "").strip(), _MAX_QUOTE)',
-           "the quote clamp, at the point's own commit"),
-    9280: ("if type(model_idx) is int and 0 <= model_idx < len(edus):",
-           "the resolver's in-range bound"),
-    10721: ("turn_idx = _resolve_source_turn(p, edus, warnings=warnings)",
-           "the resolver call"),
-    10722: ("pt_entry = {", "the point entry the span is stamped into"),
-    10728: ('"source_turn_id": turn_idx,',
-           "the resolved turn the point COMMITS"),
-    10729: ("}", "the end of the point entry"),
-    10746: ("_span = _value_verbatim_span(content, quote, turn_idx, edus,",
-           "the stamp itself"),
-}
-
-#: The value-free gate `_value_verbatim_span` applies, published by the two
-#: artifacts this PR adds (they disagreed about it: the index row pointed at
-#: prose INSIDE the gate's docstring, while the runbook pointed at the gate
-#: itself). One site, three readers — so all three are pinned together.
-#: ⛔ No concrete line number is spelled in this comment: the two examples that
-#: used to sit here went stale in the very drift this PR repairs, and an example
-#: that rots is the defect restated in the guidance (#10848 review P2).
-_VALUE_FREE_GATE = (5589, "if not _carries_value(content, quote):")
-
-#: The same contract, for the RUNBOOK — the doc half of the census (#10742).
-#: The runbook `publishes the same numbers` as this file, so when the file's
-#: cites rotted the runbook's rotted with them and nothing read the doc at all:
-#: `test_the_value_free_gate_cite_agrees_across_the_index_row_and_the_runbook`
-#: asserted ONE number, and the other seven went stale unread. This mapping is
-#: keyed the same way so the two halves can never drift apart again.
-_RUNBOOK_CITES = {
-    10430: ("content = _write_span(_raw_content, _MAX_CONTENT)",
-           "the content clamp"),
-    10498: ('quote = _write_span(str(p.get("quote") or "").strip(), _MAX_QUOTE)',
-           "the quote clamp, at the point's own commit"),
-    10721: ("turn_idx = _resolve_source_turn(p, edus, warnings=warnings)",
-           "the resolver call"),
-    10722: ("pt_entry = {", "the point entry the span is stamped into"),
-    10729: ("}", "the end of the point entry"),
-    10746: ("_span = _value_verbatim_span(content, quote, turn_idx, edus,",
-           "the stamp itself"),
-    4479: ("def _verbatim_span_in_turn(turn_text: str, quote: str) -> tuple[int, int] | None:",
-           "`_verbatim_span_in_turn`'s definition"),
-    4507: ("def _carries_value(*texts: object) -> bool:",
-           "`_carries_value`'s definition"),
-    5549: ("def _value_verbatim_span(content: str, quote: str, turn_idx: int | None,",
-           "`_value_verbatim_span`'s definition"),
-    9262: ("if not edus:", "the resolver's empty-edus silent bound"),
-    9263: ("return None", "the resolver's silent early return"),
-    5589: ("if not _carries_value(content, quote):",
-           "the value-free gate (`_VALUE_FREE_GATE`)"),
-    5590: ("return None", "the value-free gate's refusal"),
-    10726: ('"source_ref": "session.md", "quote": quote, "status": "draft",',
-           "the committed quote inside `pt_entry`"),
-    10728: ('"source_turn_id": turn_idx,',
-           "the resolved turn the point COMMITS"),
-    10749: ('pt_entry["span_start"], pt_entry["span_end"] = _span',
-           "the span assignment"),
-}
-
-_RUNBOOK = "docs/runbook/2684-slice-b-t-gate.md"
-_REPO = WRITE_PATH.resolve().parents[2]
-
-#: #10742's root fix, one level up: the two artifacts cite MORE than
-#: `extractor_v2.py`, and until this existed **nothing read those cites at all**.
-#: The first revision of this pin repeated the pre-fix shape exactly — it pinned
-#: the `extractor_v2.py` subset and called that "the doc" — and the review of
-#: that revision found FIVE false `file:line` cites left behind in the two files
-#: it was editing, one of which was a live INSTRUCTION ("Delete `if
-#: _pkg_differ_value_critical(qa, qb): return False`", cited at what had once
-#: been the guard's lines but was by then depth-cap counters — so a lane
-#: following it would have edited the wrong two lines and concluded the guard
-#: was not decisive, the OPPOSITE of the published finding). Partial coverage of
-#: a document is the same defect as no coverage with a green tick.
-#:
-#: So the sweep is now TOTAL over both artifacts for any `*.py:NNNN` cite,
-#: excluding `extractor_v2.py` (held by `_PUBLISHED_CITES` / `_RUNBOOK_CITES`).
-#: Both ENDS of a range must be mapped: a range's end is a cite too, and it is
-#: the end that silently points at unrelated code when the file grows.
-_CROSS_FILE_CITES: dict[tuple[str, int], tuple[str, str]] = {
-    ("tortoise/commit_schema.py", 445): ("def validate_span(span_start: object, span_end: object) -> None:",
-         "`validate_span`'s definition"),
-    ("tortoise/commit_schema.py", 815): ("span_start: int | None = Field(default=None, ge=0, le=SPAN_OFFSET_MAX)",
-         "the `span_start` field"),
-    ("tortoise/commit_schema.py", 847): ("return self", "the end of `_span_is_an_address`"),
-    ("tools/longmem_eval/retrieve.py", 1005): ('if p.get("span_start") is not None and p.get("span_end") is not None:',
-         "the eval lane's offset annotation"),
-    ("tools/longmem_eval/retrieve.py", 1007): ('entry["span_end"] = p["span_end"]',
-         "the annotated end offset"),
-    ("tortoise/sdk.py", 41763):
-        ("rows = graph.query(", "the provenance query's opener"),
-    ("tortoise/sdk.py", 41769):
-        ('+ ", n.quote, n.source_turn_id, n.span_start, n.span_end",',
-         "the RETURN continuation appending #8658's four columns"),
-    ("tortoise/sdk.py", 41722):
-        ("# ⛔ KNOWN LIMITATION — this read is the PROJECT-search point",
-         "the ⛔ KNOWN LIMITATION comment"),
-    ("tortoise/sdk.py", 41738):
-        ("# or of #8658.", "the end of the ⛔ KNOWN LIMITATION comment"),
-    ("tortoise/retrieval.py", 3439):
-        ("at = _pkg_turn_key(a)",
-         "the same-source-turn route's entry"),
-    ("tortoise/retrieval.py", 3441):
-        ("if not (at and at == bt):",
-         "the same-turn GROUPING test `_same_fact` keys on"),
-    ("tortoise/retrieval.py", 3443):
-        ('qa = str(a.get("quote") or "")',
-         "the COMMITTED quote read (`_same_fact`)"),
-    ("tortoise/retrieval.py", 3444):
-        ('qb = str(b.get("quote") or "")',
-         "the COMMITTED quote read, partner half"),
-    ("tortoise/retrieval.py", 3447):
-        ("if _pkg_differ_value_critical(qa, qb):",
-         "the quote-value guard"),
-    ("tortoise/retrieval.py", 3448):
-        ("return False", "the quote-value guard's refusal"),
-    ("tortoise/retrieval.py", 3449):
-        ("return _pkg_overlap(qa, qb) >= DEFAULT_PACKAGE_SAME_TURN_OVERLAP",
-         "the same-turn overlap gate"),
-}
-
-#: A `*.py:NNNN`, optionally with a `-NNNN` range end.
-_CITE_RE = re.compile(r"([\w][\w./-]*\.py):(\d+)(?:-(\d+))?")
-
-
-def _resolve_cite_path(spelled: str) -> str | None:
-    """The repo-relative path a cite spells, or None if it does not resolve.
-
-    A doc writes both `retrieval.py:3443` and `tortoise/retrieval.py:3443`; the
-    mapping is keyed repo-relative so the two spellings share one entry (and a
-    spelling that resolves to NOTHING is itself reported, rather than silently
-    filtered out of the sweep).
-
-    ⛔ Resolved through `git ls-files`, NEVER a `_REPO.glob("**/<name>")` walk
-    (#10742 review, measured). The repo's lane convention is
-    `<repo>/.worktrees/<lane>`, so from the CANONICAL checkout a tree-wide glob
-    for `extractor_v2.py` finds 111 copies and `retrieval.py` 118 — the obvious
-    "take the unique hit" rule then resolves to None and reds 23 cites that are
-    all CORRECT, i.e. a false RED on the primary checkout for a diff that did
-    not touch them (and invisible to CI, which has no `.worktrees`). Tracked
-    files are exactly the ones a cite can legitimately name, and `git ls-files`
-    is also the cheap form: one subprocess instead of three full-tree walks.
-    ⛔ "Could not ask git" and "this cite does not resolve" are DIFFERENT
-    failures and must not share a message (#10742 review, measured). 23 of the 31
-    cites in the two artifacts are bare basenames that resolve only through `git
-    ls-files`, so a machine without a usable `git` (a mounted/exported checkout, a
-    minimal image, a `safe.directory` refusal at exit 128) red the sweep with 23
-    entries that are ALL CORRECT, under a message that says the cites are broken.
-    `_GIT_FAILURE` carries the reason; the test reports it as an ENVIRONMENT
-    failure before it looks at a single cite.
-    """
-    if (_REPO / spelled).is_file():
-        return spelled
-    name = Path(spelled).name
-    tracked = _git_ls_files(name)
-    if tracked is None:
-        return None
-    hits = [ln for ln in tracked if Path(ln).name == name and (_REPO / ln).is_file()]
-    return hits[0] if len(hits) == 1 else None
-
-
-#: Why the last `git ls-files` could not be asked, or None when it worked. Set by
-#: `_git_ls_files` so the sweep can tell an environment failure from a bad cite.
-_GIT_FAILURE: list[str] = []
-
-
-def _git_ls_files(name: str) -> list[str] | None:
-    """Tracked paths named ``name``, or None when git could not be asked.
-
-    Read-only: `git ls-files` never writes, so the sweep stays non-mutating (the
-    earlier tree-wide glob was read-only too, and was dropped only because it
-    resolved 113 copies of `extractor_v2.py` from the canonical checkout).
-    """
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(_REPO), "ls-files", "--", f"**/{name}", name],
-            capture_output=True, text=True, timeout=60, check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
-        _GIT_FAILURE.append(f"`git ls-files` could not run: {type(exc).__name__} {exc}")
-        return None
-    if done.returncode != 0:
-        _GIT_FAILURE.append(
-            f"`git ls-files` exited {done.returncode}: "
-            f"{(done.stderr or done.stdout).strip()[:200]}")
-        return None
-    return done.stdout.splitlines()
-
-
-def _cites(text: str) -> list[tuple[str, int]]:
-    """Every `(repo-relative path, line)` the text cites, `extractor_v2.py`
-    excluded (held by `_PUBLISHED_CITES` / `_RUNBOOK_CITES`).
-
-    ⛔ The ONE enumerator: this function used to be dead code while the sweep
-    inlined its own `_CITE_RE.findall`, so a lane that hardened `_cites` (for
-    instance to add the `.worktrees` guard above) changed NOTHING. One
-    implementation, called by the test.
-    """
-    out: list[tuple[str, int]] = []
-    for spelled, start, end in _CITE_RE.findall(text):
-        path = _resolve_cite_path(spelled)
-        if path is None or Path(path).name == "extractor_v2.py":
-            continue
-        out.append((path, int(start)))
-        if end:
-            out.append((path, int(end)))
-    return out
-
-
-def _file_lines(relpath: str) -> list[str]:
-    return (_REPO / relpath).read_text(encoding="utf-8").splitlines()
-
-
-def _extractor_lines() -> list[str]:
-    return (_REPO / "tortoise/extractor_v2.py").read_text(encoding="utf-8") \
-        .splitlines()
-
-
-def _stale(mapping: dict, lines: list[str]) -> list[tuple[int, str, str, list[int]]]:
-    """``(old number, expected text, label, the lines that DO carry it)``.
-
-    The 4th element is the whole point: a stale cite that reports only *what* it
-    found leaves the re-derivation to hand, and hands are why these rot again
-    (#10742 ask 4 — the 2026-11-01 #10360 lane derived these by hand).
-    """
-    out: list[tuple[int, str, str, list[int]]] = []
-    for number, (expected, label) in sorted(mapping.items()):
-        got = (lines[number - 1].strip()
-               if 0 < number <= len(lines) else "<past EOF>")
-        if got == expected:
-            continue
-        found = [i + 1 for i, ln in enumerate(lines) if ln.strip() == expected]
-        out.append((number, expected, label, found))
-    return out
-
-
-def _paste_ready(stale: list[tuple[int, str, str, list[int]]]) -> str:
-    """The corrected mapping, READY TO PASTE — issue #10742 ask 4."""
-    blocks: list[str] = []
-    for number, expected, label, found in stale:
-        if not found:
-            blocks.append(
-                f"  {number}: # ⛔ SYMBOL GONE — {label}: {expected!r} is not in\n"
-                "      # extractor_v2.py at this head; re-author the cite, do\n"
-                "      # not merely move the number")
-        elif len(found) == 1:
-            blocks.append(f"  {found[0]}: ({expected!r},\n"
-                          f"          {label!r}),")
-        else:
-            blocks.append(
-                f"  {number}: # ⛔ AMBIGUOUS — {label}: {expected!r} is on\n"
-                f"      # lines {found}; cite the one this sentence means")
-    return "\n".join(blocks)
-
-
-def test_every_extractor_v2_cite_this_file_publishes_resolves_at_this_head():
-    """Each published ``extractor_v2.py`` number → the line it names, and back.
-
-    Non-vacuity: moving a number in this file's own prose (or inserting lines
-    above it in `extractor_v2.py`) reds — the mapping is the tripwire, and it is
-    the reason a future lane cannot re-stale these sites silently. An
-    UNLISTED file-qualified cite reds as unverified, so the pin cannot be
-    outgrown by adding a cite beside it.
-
-    The failure emits the CORRECTED MAPPING, ready to paste (#10742 ask 4): a
-    message that names only the mismatch makes re-derivation hand work, and hand
-    derivation is what rotted all eight entries at once.
-    """
-    text = Path(__file__).read_text(encoding="utf-8")
-    lines = _extractor_lines()
-
-    published = {int(n) for n in re.findall(r"extractor_v2\.py:(\d+)", text)}
-    # … and any bare continuation (``→ `:NNNN` ``, or a range end whose start is
-    # a file-qualified cite) counts as PUBLISHED, so a mapped number is not
-    # orphaned merely because its file is named once. ⛔ No concrete number is
-    # spelled in this comment: an example that rots is the defect restated in
-    # the guidance, and `test_guidance_prose_quotes_only_numbers_the_pins_hold`
-    # now reds on one.
-    for start, end in re.findall(r":(\d{4,5})(?:-(\d{4,5}))?", text):
-        published.add(int(start))
-        if end:
-            published.add(int(end))
-    unswept = sorted({int(n) for n in
-                      re.findall(r"extractor_v2\.py:(\d+)", text)}
-                     - set(_PUBLISHED_CITES))
-    assert not unswept, (
-        "this file publishes a file-qualified extractor_v2.py cite that this pin "
-        "does not hold, so nothing verifies it — add it to _PUBLISHED_CITES "
-        f"with the line it must name: {unswept}")
-    orphaned = sorted(set(_PUBLISHED_CITES) - published
-                      - {n for (_p, n) in _CROSS_FILE_CITES})
-    assert not orphaned, (
-        "_PUBLISHED_CITES holds numbers this file no longer publishes — the pin "
-        f"would cover a cite nobody reads: {orphaned}")
-
-    stale = _stale(_PUBLISHED_CITES, lines)
-    assert not stale, (
-        "the cites this census publishes point at lines that no longer carry "
-        "the code they name — the symbol is authoritative and the line is a "
-        "convenience, so paste the corrected mapping below over "
-        "`_PUBLISHED_CITES` and update the prose with the same numbers:\n\n"
-        "_PUBLISHED_CITES = {\n" + _paste_ready(stale) + "\n}")
-
-
-def test_every_extractor_v2_cite_THE_RUNBOOK_publishes_resolves_at_this_head():
-    """The runbook publishes the same numbers — so it gets the same tripwire.
-
-    #10742: the census file and the runbook are two readers of one set of
-    cites, and the pin used to cover only one of them (`_VALUE_FREE_GATE`). All
-    eight of the census's mapped numbers had rotted, and the runbook's had
-    rotted with them while its own test stayed green on a single number — the
-    doc half had NO reader at all. Symmetric coverage is the fix: every
-    file-qualified `extractor_v2.py:NNNN` the runbook publishes must be in
-    `_RUNBOOK_CITES`, and every mapped number must still name its line.
-    """
-    text = (_REPO / _RUNBOOK).read_text(encoding="utf-8")
-    lines = _extractor_lines()
-
-    # ⛔ TOTAL over the runbook's numbers, not just its file-qualified ones
-    # (#10742 review). The runbook continues a cite with a bare `:NNNN`, and
-    # prints range ENDS whose second number a lane renumbering the doc can leave
-    # pointing at unrelated code — the "one file, two answers, and no leg
-    # reading either" shape, one level down. Every number the runbook prints is
-    # in `published`. ⛔ No concrete line number is spelled in this comment: the
-    # examples that used to sit here went stale in the very drift this PR
-    # repairs, and an example that rots is the defect restated in the guidance.
-    published = {int(n) for n in re.findall(r"extractor_v2\.py:(\d+)", text)}
-    for start, end in re.findall(r":(\d{4,5})(?:-(\d{4,5}))?", text):
-        published.add(int(start))
-        if end:
-            published.add(int(end))
-
-    # A number that belongs to a CROSS-FILE cite is not an `extractor_v2.py`
-    # number — `_CROSS_FILE_CITES` verifies those and this map must not claim
-    # them (the bare-continuation regex cannot tell whose bare number it found).
-    published -= {n for (_p, n) in _CROSS_FILE_CITES}
-
-    unswept = sorted(published - set(_RUNBOOK_CITES))
-    assert not unswept, (
-        "the runbook publishes an extractor_v2.py number that no pin holds, so "
-        "nothing verifies it — add it to _RUNBOOK_CITES with the line it must "
-        f"name: {unswept}")
-    orphaned = sorted(set(_RUNBOOK_CITES) - published)
-    assert not orphaned, (
-        "_RUNBOOK_CITES holds numbers the runbook no longer publishes — the pin "
-        f"would cover a cite nobody reads: {orphaned}")
-
-    stale = _stale(_RUNBOOK_CITES, lines)
-    assert not stale, (
-        "the runbook's extractor_v2.py cites point at lines that no longer "
-        "carry the code they name — paste the corrected mapping over "
-        "`_RUNBOOK_CITES` and update the prose with the same numbers:\n\n"
-        "_RUNBOOK_CITES = {\n" + _paste_ready(stale) + "\n}")
-
-
-def test_every_non_extractor_v2_cite_in_EITHER_artifact_resolves_at_this_head():
-    """#10742's root fix: the sweep is TOTAL over both artifacts, not per-file.
-
-    The first revision covered only `extractor_v2.py` — the same partial-coverage
-    shape it was written to remove, one level up — and the review of that
-    revision found FIVE false `file:line` cites it had stepped over, including a
-    live runbook INSTRUCTION that named the wrong two lines to delete. A tripwire
-    that pins part of a document reports "clean" for the part nobody checked, so
-    it is worse than an honest gap.
-
-    Coverage is demanded by construction in BOTH directions: every non-
-    `extractor_v2.py` `*.py:NNNN` cite in either artifact must be mapped (an
-    unlisted one reds), and every mapped site must still carry its line.
-    """
-    stale: list[str] = []
-    unmapped: list[str] = []
-    unresolvable: list[str] = []
-    _GIT_FAILURE.clear()
-    for artifact in (Path(__file__).resolve().relative_to(_REPO).as_posix(),
-                     _RUNBOOK):
-        body = (_REPO / artifact).read_text(encoding="utf-8")
-        for spelled, start, _end in _CITE_RE.findall(body):
-            if _resolve_cite_path(spelled) is None:
-                unresolvable.append(f"{artifact}: `{spelled}:{start}`")
-        for path, n in _cites(body):
-            key = (path, n)
-            if key not in _CROSS_FILE_CITES:
-                unmapped.append(f"{artifact}: `{path}:{n}`")
-                continue
-            expected, label = _CROSS_FILE_CITES[key]
-            lines = _file_lines(path)
-            got = (lines[n - 1].strip()
-                   if 0 < n <= len(lines) else "<past EOF>")
-            if got == expected:
-                continue
-            found = [i + 1 for i, ln in enumerate(lines)
-                     if ln.strip() == expected]
-            stale.append(
-                f"  (\"{path}\", {n}): # ⛔ {label}: reads {got!r}, wanted "
-                f"{expected!r} — found on line(s) {found}")
-
-    assert not _GIT_FAILURE, (
-        "the cite sweep could not ASK GIT, so it verified nothing — this is an "
-        "ENVIRONMENT failure, not a broken cite: every bare-basename spelling "
-        "(`extractor_v2.py:NNNN`, `retrieval.py:NNNN`, `sdk.py:NNNN`) resolves "
-        "through `git ls-files`. Fix the checkout/`git`, do NOT edit the cites. "
-        f"{_GIT_FAILURE[0]}")
-    assert not unresolvable, (
-        "a cite spells a file that does not resolve to exactly one path in this "
-        f"repo, so nothing can verify it: {unresolvable}")
-    assert not unmapped, (
-        "these artifacts cite a `file:line` that no pin holds, so nothing "
-        "verifies it — add each to _CROSS_FILE_CITES with the line it must "
-        f"name: {sorted(set(unmapped))}")
-    assert not stale, (
-        "a cross-file cite points at a line that no longer carries the code it "
-        "names — paste the corrected entries over `_CROSS_FILE_CITES`:\n\n"
-        + "\n".join(stale))
-
-
 def test_the_census_clamps_with_the_writes_own_cut():
     """The census's clamp is production's ``_write_span``, never a re-typed slice.
 
@@ -1604,139 +1161,3 @@ def test_the_census_clamps_with_the_writes_own_cut():
         "the census's content clamp is a hard slice — production stores the "
         "token-boundary span (#10742)")
 
-def test_the_value_free_gate_cite_agrees_across_the_index_row_and_the_runbook():
-    """The index row and the runbook must publish the SAME line for one gate.
-
-    They did not: `docs/00_index.md`'s `#2684` row pointed at prose INSIDE the
-    gate's docstring while §6 of the runbook pointed at the gate's own line. A
-    summary that contradicts the document it summarises is the failure mode the
-    bundle's cite convention exists to prevent, and nothing read either.
-
-    #10742: this test covered ONE number while the file published nine, so
-    eight rotted unread. It now emits the corrected pair too, and the other
-    eight are held by `_PUBLISHED_CITES` / `_RUNBOOK_CITES` above.
-
-    ⛔ The two disagreeing numbers are described, not spelled: they were stale
-    the moment the gate moved, and spelling them here restated the very defect
-    (they pointed at unrelated code — one at a template slot's value, the other
-    at two blank lines). `test_guidance_prose_quotes_only_numbers_the_pins_hold`
-    is the guard that keeps a number out of this prose unless a pin holds it.
-    """
-    number, expected = _VALUE_FREE_GATE
-    lines = _extractor_lines()
-    got = lines[number - 1].strip()
-    assert got == expected, (
-        f"extractor_v2.py:{number} reads {got!r}, not {expected!r} — re-derive "
-        "the gate's line and update `_VALUE_FREE_GATE`, docs/00_index.md and "
-        f"{_RUNBOOK} together. Found on line(s): "
-        f"{[i + 1 for i, ln in enumerate(lines) if ln.strip() == expected]}")
-
-    cite = f"extractor_v2.py:{number}-{number + 1}"
-    for name in ("docs/00_index.md", _RUNBOOK):
-        body = (_REPO / name).read_text(encoding="utf-8")
-        assert cite in body, (
-            f"{name} no longer publishes `{cite}` for the value-free gate — "
-            "the two artifacts must name the same site, and a stale number here "
-            "is a number nothing can self-detect")
-
-
-def _prose_of(src: str) -> list[tuple[int, str]]:
-    """(line, text) for every COMMENT and every DOCSTRING in `src`.
-
-    The class this guards is prose-only: a bare `:NNNN` written in guidance is
-    read by no sweep (the file arm of `_cites` is file-qualified-only), so it
-    rots silently the moment code moves above it. Docstrings come from the AST
-    (so a string that merely LOOKS like a docstring is not one) and comments
-    from `tokenize` (so a `#` inside a string is not one); both are used rather
-    than a line regex, which would flag the maps themselves — they are the pins,
-    not guidance.
-    """
-    prose: list[tuple[int, str]] = []
-    for node in ast.walk(ast.parse(src)):
-        if not isinstance(
-                node, (ast.Module, ast.ClassDef, ast.FunctionDef,
-                       ast.AsyncFunctionDef)):
-            continue
-        doc = ast.get_docstring(node, clean=False)
-        if doc is not None and node.body and isinstance(node.body[0], ast.Expr):
-            prose.append((node.body[0].lineno, doc))
-    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
-        if tok.type == tokenize.COMMENT:
-            prose.append((tok.start[0], tok.string))
-    return prose
-
-
-def _prose_cites(prose: list[tuple[int, str]]) -> list[tuple[int, int]]:
-    """(line, number) for every `:NNNN` / `:NNNN-NNNN` spelled in `prose`."""
-    cite_re = re.compile(r":(\d{4,5})(?:-(\d{4,5}))?")
-    out: list[tuple[int, int]] = []
-    for line_no, text in prose:
-        for m in cite_re.finditer(text):
-            for spelled in (m.group(1), m.group(2)):
-                if spelled:
-                    out.append((line_no, int(spelled)))
-    return out
-
-
-def test_the_prose_extractor_sees_both_a_comment_and_a_docstring():
-    """FAILS IF `_prose_of` stops finding prose, which would make the guard vacuous.
-
-    A guard over an extraction that silently returns nothing passes on every rot
-    it exists to catch — the `#8175` shape (a tool that holds the datum and does
-    not read it). Driven on a SYNTHETIC module so this check cannot rot with
-    this file's own prose.
-    """
-    sample = '''"""A module docstring with `:1111`."""
-
-
-def f():
-    """A function docstring with `:2222-3333`."""
-    x = "a # that is not a comment, and :9999 inside a string"
-    # a real comment with `:4444`
-    return x
-'''
-    found = _prose_cites(_prose_of(sample))
-    assert [n for _ln, n in found] == [1111, 2222, 3333, 4444], (
-        f"the prose extractor saw {found} — expected the module docstring, the "
-        "function docstring and the comment, and NOT the `:9999` inside the "
-        "string literal. A guard whose extraction is broken passes silently")
-
-
-def test_guidance_prose_quotes_only_numbers_the_pins_hold():
-    """FAILS IF this file's own guidance spells a `:NNNN` no pin verifies.
-
-    Twice now the file has repaired a cite while leaving the OLD number spelled
-    in the prose beside it (`_VALUE_FREE_GATE`'s comment, and the docstring of
-    `test_the_value_free_gate_cite_agrees_across_the_index_row_and_the_runbook`
-    which kept the twin of the same two numbers), and twice the example was
-    already wrong — pointing at a template slot's value and at two blank lines.
-    A number in guidance is a citation nobody re-checks, so the file's own rule
-    ("an example that rots is the defect restated in the guidance") can only be
-    enforced mechanically.
-
-    The contract it enforces is the one `#10742` established one level up: a
-    number may appear in this module's prose ONLY if one of the four maps
-    already pins it — in which case the sweeps above red when it rots, and the
-    example cannot go stale on its own. A live cite that is not yet pinned is
-    therefore reported with its fix: pin it, or drop it from the prose.
-    """
-    pinned = (
-        set(_PUBLISHED_CITES)
-        | set(_RUNBOOK_CITES)
-        | {n for _spelled, n in _CROSS_FILE_CITES}
-        | {_VALUE_FREE_GATE[0]}
-    )
-    bad = [
-        f"  line {line_no}: `:{number}` — not a key of "
-        f"_PUBLISHED_CITES / _RUNBOOK_CITES / _CROSS_FILE_CITES / "
-        f"_VALUE_FREE_GATE"
-        for line_no, number in _prose_cites(_prose_of(Path(__file__).read_text(
-            encoding="utf-8")))
-        if number not in pinned
-    ]
-    assert not bad, (
-        "this file's guidance spells `:NNNN` numbers no pin verifies, so they "
-        "rot unread — nothing in this module's sweeps reads an unqualified "
-        "number, and an example that rots is the defect restated in the "
-        "guidance. Either pin the number (add it to the map for its file) or "
-        "describe it without spelling it:\n" + "\n".join(bad))

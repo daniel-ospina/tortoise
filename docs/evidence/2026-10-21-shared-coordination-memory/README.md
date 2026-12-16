@@ -79,7 +79,7 @@ Read on `2026-10-21` on cell-3 (`HOME=/tmp/cell-home`); counts are as-of that re
 |---|---|---|
 | Plan tiers | anon 1k · **free 10k nodes / 10k writes, $0** · **solo 25k / 10k, $9** · **pro 100k / 50k, $25** · **team 600k / 200k, $149** | `product/pricing.json` (`status: current`, `owner_confirmed: 2026-08-07`) |
 | Writes beyond the included volume | **$5 per 10k write ops**; **reads are free** | same file (`billing.overage_price_per_10k`, `reads_free: true`) |
-| FalkorDB Cloud RAM | **$73 / 1 GB / month** (STARTUP) · **$350 / 8 GB / month** = $43.75/GB (PRO) | `docs/architecture/STORAGE-ARCHITECTURE.md` §17 (the two-store price table) |
+| FalkorDB Cloud RAM | **$73 / 1 GB / month** (STARTUP) · **$350 / 8 GB / month** (PRO) | `docs/architecture/STORAGE-ARCHITECTURE.md` §17 (the two-store price table; the PRO tier's per-GB quotient is deliberately not restated — `#15605`) |
 | Disk / egress / IOPS | $0.125/GB · $0.09/GB (250 GB incl.) · $0.024/IOPS (3,000 incl.) | same table |
 | Compute we already run | Fly app `tortoise-y4mjjq`, `shared` cpu, **2 cpus / 4,096 MB**, `min_machines_running = 1` | `fly.toml` |
 

@@ -42,8 +42,10 @@ single-variable. ⛔ **This is NOT production geometry, and an earlier
 revision of this docstring claimed it was.** ``extract_session_v2`` runs
 S3 (``search_graph``) BEFORE S4 (``run_s4``) and writes the session's items
 only afterwards (``execute_embed``), so production S4 sees PREVIOUS-graph
-hits — bounded at ``max_queries=15`` × ``limit=3``, with the capture's own
-turn echoes dropped — never the session's own list relabelled as "already
+hits — bounded at ``max_queries=15`` queries, each returning ``limit`` rows on the
+entity/event legs and ``_POINT_PRIOR_WINDOW`` (40) on the point leg (#14691; the
+point SECTION is then rendered at <=40 rows), with the capture's own turn echoes
+dropped — never the session's own list relabelled as "already
 exists". The reconstruction therefore maximally SUPPRESSES gap emission in
 the delta arm (a "emit only what is missing" contract told that everything
 already exists emits nothing) while maximally FRIENDING its correction channel —
@@ -184,8 +186,9 @@ docstring said it was** ("Production runs S4 *after* S2's items reach the
 graph, so S4's search results are the S2 items themselves").
     ``extract_session_v2`` runs S3 (``search_graph``) BEFORE S4 and writes the
     session's items only afterwards (``execute_embed``), so production S4 reads
-    bounded PREVIOUS-graph hits — ``max_queries=15`` × ``limit=3``, with the
-    capture's own turn echoes dropped — never the session's own list
+    bounded PREVIOUS-graph hits — ``max_queries=15`` queries, ``limit`` rows per
+    entity/event query and ``_POINT_PRIOR_WINDOW`` (40) per point query (#14691),
+    with the capture's own turn echoes dropped — never the session's own list
     relabelled as "already exists". Handing both arms the same reconstruction
     keeps the A/B single-variable (an empty block would be the "degraded
     search" condition the plan excludes from compliance reads, and it would
@@ -743,8 +746,10 @@ CAVEATS: tuple[str, ...] = (
     "and is NOT production geometry: extract_session_v2 runs S3 "
     "(search_graph) BEFORE S4 and writes the session's items only "
     "afterwards (execute_embed), so production S4 sees bounded "
-    "PREVIOUS-graph hits (max_queries=15 x limit=3, the capture's own "
-    "turn echoes dropped). Relabelling the session's own list as "
+    "PREVIOUS-graph hits (max_queries=15; limit rows per entity/event query, "
+    "_POINT_PRIOR_WINDOW=40 per point query, point section rendered at <=40 "
+    "rows; the capture's own turn echoes dropped). Relabelling the session's "
+    "own list as "
     "already-in-the-graph is the maximally gap-SUPPRESSING input for a "
     "delta contract AND the maximally correction-FRIENDLY one (a "
     "correction is emitted only where the search shows the item exists) "

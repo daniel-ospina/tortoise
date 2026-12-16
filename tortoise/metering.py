@@ -2121,9 +2121,30 @@ def get_cohort_spend_usd(org_ids: list[str],
             # control-plane read raises RuntimeError; classifying it here is
             # what makes the gate's own ``except QuotaCheckError`` clause (and
             # MCP's ERR_QUOTA_SERVER) actually fire. code-review cycle 1, P2.
+            # ⛔ And the cause is LOGGED, never rendered (#15647): this is the
+            # refusal the cohort door raises one call after the resolver arm
+            # `cohort_cost.cohort_org_ids` was curated, and it reaches the
+            # tenant verbatim through `hosted_api`'s
+            # `detail=f"Quota check failed: {error}"` and MCP's `_safe`. An
+            # interpolated control-plane fault shipped the RPC name and the
+            # upstream host/port to the customer (measured).
+            _logger.error(
+                "cohort spend read failed (fail-closed): orgs=%s window=[%s, "
+                "%s) error=%r", len(ids), period.start_iso, period.end_iso, e,
+                exc_info=True)
+            # ⛔ NO COHORT SIZE AND NO WINDOW IN THIS BODY (review round 5, P2):
+            # the count is `len(ids)` over EVERY org in the cohort, and
+            # `enforce_cohort_cost_cap` returns early unless the caller IS in
+            # it — so "for N org(s)" would tell one tenant how many OTHER
+            # tenants share its cohort. That is the same rule
+            # `cohort_cost.enforce_cohort_cost_cap` states for the 402 one call
+            # above (*"The client-visible message carries NO cohort-wide
+            # figure"*): the figures go to the operator line below and to the
+            # internal sinks, never to the tenant body.
             raise QuotaCheckError(
-                f"cohort spend read failed for {len(ids)} org(s), window "
-                f"[{period.start_iso}, {period.end_iso}): {e}"
+                "the cohort spend could not be read for this billing period - "
+                "refusing rather than reading an unmeasured cohort as having "
+                "spent nothing"
             ) from e
     sdk = _reg_sdk()
     rows = sdk._get_registry().query(

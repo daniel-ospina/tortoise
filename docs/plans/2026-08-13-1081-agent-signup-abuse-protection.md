@@ -1,4 +1,7 @@
-<!-- research-path: product/competition/user-journeys.md (issue #1081 in-issue web research, verified 2026-08-13; scoping artifact: docs/scoping/scoping-1081-agent-signup-abuse.md) -->
+<!-- research-path: the in-issue web research for #1081 was verified 2026-08-13; the competitor
+     landscape it drew on (`product/competition/user-journeys.md`) is a PRIVATE company document
+     retired from this public repo in #15919 and lives in `premise-labs`. Scoping artifact:
+     docs/scoping/scoping-1081-agent-signup-abuse.md -->
 
 # Agent Signup Abuse Protection (per-IP limiter + R8 signup_velocity) — Implementation Plan
 

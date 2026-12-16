@@ -40,7 +40,8 @@ WHAT THIS PINS
    at another row by number.
 3. No line citation anywhere in the record is **bare** — a `:NNNN` with no symbol, file or
    quoted identifier in front of it. The rule is the one `tests/test_extractor_v4_citation_rot.py`
-   states for the sibling document ("the symbol name is authoritative, the line number is a
+   stated for the sibling document — that file was a document-shape pin deleted by
+   `#14924` ("the symbol name is authoritative, the line number is a
    convenience"; a citation whose symbol has merely MOVED passes and that is deliberate), so a
    file-anchored `FILE:line` is out of scope here by that recorded tolerance — it is the bare
    form, with no symbol at all, that cannot be checked by its reader.
@@ -83,7 +84,8 @@ _SECTION_8_HEADING = "## 8."
 #: A BARE line citation: `:8608` with nothing that names the cited thing in front of it.
 #: `EXTRACTOR-V4-ARCHITECTURE.md:823` and `foo.py:12` are anchored by a file name and are
 #: NOT this shape — their symbol is recoverable, which is the tolerance
-#: `tests/test_extractor_v4_citation_rot.py` documents. A clock time (`12:30`) is excluded
+#: `tests/test_extractor_v4_citation_rot.py` documented before `#14924` deleted it.
+#: A clock time (`12:30`) is excluded
 #: by the same lookbehind, because the character before its colon is a digit.
 _BARE_LINE_CITATION = re.compile(r"(?<![A-Za-z0-9_.]):\d{2,4}\b")
 
@@ -317,7 +319,7 @@ def test_the_three_checkers_redden_on_the_pre_fix_record():
     )
 
     # An ANCHORED cite is the tolerated form and must NOT be flagged: the file name is the
-    # symbol to fall back on, which is what `test_extractor_v4_citation_rot.py` documents.
+    # symbol to fall back on, which is what `test_extractor_v4_citation_rot.py` documented.
     assert _bare_line_citations(
         [
             "(`EXTRACTOR-V4-ARCHITECTURE.md:823`) implies once the rate this section",

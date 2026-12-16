@@ -26,7 +26,7 @@ named in §10 so the correction is auditable.
 ## 1. Confirmed problem
 
 A pack declares `relations[]: {predicate, mechanism, fromKind, toKind}`. **Nothing checks that a written
-edge's endpoints have those kinds.** 42 declared relations across 7 packs; 41 carry `fromKind`+`toKind`.
+edge's endpoints have those kinds.** 43 declared relations across 7 packs; 40 carry `fromKind`+`toKind`.
 
 > ⚠️ **Re-measured at `3d63339d` after `main` was merged into this branch, again at `4584d090` after
 > `#11001` declared KIN-2's three, again at the #7860 lane's head after `#7860` declared the goal-measurement
@@ -46,14 +46,17 @@ edge's endpoints have those kinds.** 42 declared relations across 7 packs; 41 ca
 > `Point→Object` to `Object↔Object`. No relation was added or retired; the partition simply lost the
 > `Point→Object` cell.
 > The figures below were first measured at `e809803e` (32 kind-bearing, 31 `IMPL` + 1 `NAND`,
-> 30 direct-shape (26 Object→Object), 7 disabled by §5.2) and are restated here at **this** head: **41 kind-bearing,
-> 40 `IMPL` + 1 `NAND`, 34 Object↔Object (40 direct-shape), 11 disabled by §5.2**. The argument does not move — every
+> 30 direct-shape (26 Object→Object), 7 disabled by §5.2) and are restated here at **this** head: **40 kind-bearing,
+> 40 `IMPL` + 0 `NAND`, 33 Object↔Object (39 direct-shape), 14 disabled by §5.2**. The argument does not move — every
 > kind-bearing declaration still rides the operator path, and `create_edge` is still the wrong seam — but the
-> counts are what a lane implements against and what pins 1, 8 and 16 assert, so they are stated at the head
-> they were measured on. Every figure is re-derived on every run by
-> `tests/test_11656_endpoint_kind_binding_scope.py` (`TestTheInventoryTheScopeCites`), which reads
-> `packs/*/manifest.yaml` directly — that pin, not a one-liner in a neighbouring doc, is the reproduction
-> route. Code citations below are **symbol-keyed** (`path.py::symbol`) and manifest citations by YAML key
+> counts are what a lane implements against, so they are stated at the head
+> they were measured on. ⛔ The figures are NO LONGER re-derived on every run: the remembered-figure rows
+> that did that (`TestTheInventoryTheScopeCites::test_totals`, the §1.1 partition row and the
+> `docs/00_index.md` ledger row) were DELETED, because re-cutting them on every pack declaration is the
+> pin treadmill that reddened `main`. What *is* still held: the census artifact's per-row `from_kind`/`to_kind` cells AND its
+> `population` block (equal to a live re-derivation via `--check`), plus the per-row `written` cells by the
+> graph write probe. The AXIS bucketing and the partition counts it feeds are graded by nothing and must be
+> re-measured by hand — see §10's fourth-move row. Code citations below are **symbol-keyed** (`path.py::symbol`) and manifest citations by YAML key
 > path (`packs/*/manifest.yaml::key.path`), never by line
 > number, per this repo's recorded rule (`docs/architecture/S2-DECISION-SEAM.md`: *"assertions by NAME —
 > never by line number"*) — a line number rots on the next `main` merge, which is how **8 of the 45 distinct
@@ -79,11 +82,11 @@ not-terminal, and the claim-class override. `undeclared_relation` fires only in 
 **And the direct door is the *dominant* shape, not a corner.** `_point_mediated_route` (`sdk.py::TortoiseSDK._point_mediated_route`)
 reifies only when a `:Point` is involved — *"`Object↔Object` keeps the direct shape … `Point↔Object` is
 operator-mediated … `Subject`/`Event` endpoints are not Point-bearing and take the Object path"*
-(`sdk.py::TortoiseSDK._point_mediated_route`, its docstring) — and the 41 kind-bearing declarations partition as **34 Object↔Object**, **6 more
+(`sdk.py::TortoiseSDK._point_mediated_route`, its docstring) — and the 40 kind-bearing declarations partition as **33 Object↔Object**, **6 more
 direct-shape but not Object↔Object** (4 `Object→Subject`, 1 `Object→Event`, 1 `Event→Object`), and **1
 Point-involved** (`agent-ops:groundedIn` via `pointKinds: rationale`; the pair that used to sit beside it,
 `product-strategy:addresses` `useCase→feature` via `pointKinds: useCase`, is `Object↔Object` since `#15150`
-promoted `useCase` to that pack's `objectKinds`) — so **40 of the 41** take the direct shape through
+promoted `useCase` to that pack's `objectKinds`) — so **39 of the 40** take the direct shape through
 `link_entities` and through `ingest` alike, and **the other 1 is reified by `ingest` only**. ⛔ The Point gate
 is `ingest`'s, not `create_direct_edge`'s: `_effective_route` is called only inside `ingest`/its helpers
 (`sdk.py::TortoiseSDK._ingest` and its `_check_endpoints` / `_check_endpoint_race` helpers), and `create_direct_edge`'s own docstring says so — *"`ingest()` adds the
@@ -145,7 +148,7 @@ assignedTo  2×, 2 pairs                     (pm, venture — both Object→Subj
 hasPart     1×                                   <- NOT a multiplicity case
 ```
 
-So one predicate legitimately carries six different declared pairs. Enforcing a declaration on the predicate
+So one predicate legitimately carries eight different declared pairs. Enforcing a declaration on the predicate
 **name** globally would refuse most of them — which is the modelling error RDFS names when it says multiple
 `rdfs:domain` values **conjoin**, and the reason `schema:domainIncludes` exists.
 
@@ -160,7 +163,7 @@ the declared relation.
 |---|---|
 | **D1** | **Refuse** where the pair is declared **and both endpoint kinds are known**. **Never refuse** on an unknown / `unclassified` kind. **Severity declared by the pack; the policy applied by the graph.** |
 | **D2** | A declared parent kind **accepts its declared subclasses** — closure over the declared kind, both spelling forms admitted, `equivalentTo` included. |
-| **D3** | A declaration's binding scope is **the vocabulary it names**, not the predicate name. ⛔ **This DEPARTS from the ruling as recorded on the issue** ("the declaring pack's vocabulary") and is **reopened there, pending one line from the owner**: [#11656 comment 6754927533](https://github.com/daniel-ospina/tortoise/issues/11656#issuecomment-6754927533). Read it before implementing — the two readings differ in outcome (§5.2: the pack-scoped reading leaves **11 of the 38** declarations permanently `unbound`). |
+| **D3** | A declaration's binding scope is **the vocabulary it names**, not the predicate name. ⛔ **This DEPARTS from the ruling as recorded on the issue** ("the declaring pack's vocabulary") and is **reopened there, pending one line from the owner**: [#11656 comment 6754927533](https://github.com/daniel-ospina/tortoise/issues/11656#issuecomment-6754927533). Read it before implementing — the two readings differ in outcome (§5.2: the pack-scoped reading leaves **14 of the 40** declarations permanently `unbound`). |
 | **D5** | The **prevention half lives in this issue**. |
 
 ### 2.1 D1's precedence, stated — the contradiction in revision 1
@@ -193,8 +196,8 @@ with a different answer, so it gets its own default. Both are pinned (§6 pins 8
 
 | alternative | why rejected |
 |---|---|
-| Gate `create_edge` only (the issue's own prescription) | covers 3 of 41 — 7 %. |
-| Exclude `create_direct_edge` (revision 1) | **false**: it takes a `label`, and it is the dominant shape — 40 of the 41 declarations are direct-shape (§1.1). |
+| Gate `create_edge` only (the issue's own prescription) | covers 3 of 40 — 8 %. |
+| Exclude `create_direct_edge` (revision 1) | **false**: it takes a `label`, and it is the dominant shape — 39 of the 40 declarations are direct-shape (§1.1). |
 | Predicate-name-global constraint | refuses most of `addresses`' eight pairs (and the 17/47 live edges). The modelling error RDFS names. |
 | Refuse on unknown kind too | contradicts `EXTRACTOR-V4-ARCHITECTURE.md` §4.4 S2.3 (*"FAIL-OPEN, never raises … `unclassified` is honest"*) and the AX admission test. |
 | Warn-only everywhere | the permanently-degraded signal (brief §9.2); graph holds `pt_656aa190…` *"partial enforcement reads as fixed"*. |
@@ -257,10 +260,10 @@ so the rows are free; the missing piece is `relations_for_namespaces(names) -> r
 `ResolvedPackSet`'s **tri-state** (`None` ⇒ catalog union; `frozenset()` ⇒ deliberately empty; a set ⇒
 recorded ∪ data). Reuse `pack_state.resolved_pack_set_for_graph` — it exists for bare-graph seams.
 
-### 5.2 The binding test (D3) — 11 of 41 span universes, not 2
+### 5.2 The binding test (D3) — 14 of 40 span universes, not 2
 
 ⚠️ **Revision 1's rule ("both kinds resolve into the *declaring pack's* universe") would have silently
-disabled 14 of the 41 declarations** — never enforced, never warned about. They are:
+disabled 14 of the 40 declarations** — never enforced, never warned about. They are:
 
 ```text
 dev:implements               dev:issue              -> product-strategy:feature
@@ -294,7 +297,7 @@ reading is *"a Subject or any subtype"* (W3C SHACL UCR, verbatim).
 hierarchy (§6) reaches the expansion table"*): `expand_kind('Subject')` now returns **12** kinds — the six
 bare (`Subject`, `legalPerson`, `naturalPerson`, `organization`, `role`, `team`) plus their six `core:`
 spellings. A layer-valued declaration therefore **binds**: `toKind: Subject` admits any `Subject` subtype,
-so the three such rows (§5.2: `assignedTo` twice, `holds`) resolve on the kind axis instead of being held
+so the four such rows (§5.2: `assignedTo` twice, `holds`, `ownedBy`) resolve on the kind axis instead of being held
 `unbound`. The `unbound` verdict for the layer case, and the false-refusal risk that hung off it (R5), are
 gone; **pin 12 now asserts the landed behaviour**, so a regression of the §6 leg reds instead of silently
 turning every layer-valued declaration `unbound` again.
@@ -339,8 +342,11 @@ already exists.** `_matching_row` joins a hierarchy entry to its `relations[]` r
   applied to itself, and the pin over this chain lives in `tests/test_11656_endpoint_kind_binding_scope.py`.**
 
 **The delta:** use that same map to choose **which relation labels to offer for a pair**, derived from
-`ontology.relations[]` (42 declared relations, **41 of them kind-bearing** — `pm:onBoard` is `declarationOnly`
-and carries no kinds, so it maps no pair — which collapse to **40** distinct `(fromKind, toKind)` pairs:
+`ontology.relations[]` (43 declared relations, **40 of them kind-bearing** — there are THREE `declarationOnly`
+rows at this head (`pm:onBoard`, and `product-strategy:competesWith` / `product-strategy:options`, which
+`#15195`'s charged-set decision left binding no mechanism and no kind pair — their endpoints are the
+unconstrained layer `Object` on both sides, so none maps a KIND pair — which
+collapse to **39** distinct `(fromKind, toKind)` pairs:
 `venture:asset→venture:program` is declared twice, by `protects` and `producedBy`) — **not** `extraction.relationTemplates[]` (declared but
 unshipped; only `packs/_template` has it, commented out). Reuse `extractor_v2.build_master_list`, which
 already carries the per-graph tenant-narrowed kind vocabulary.
@@ -363,8 +369,8 @@ undeclared.
 | 7 | a pack **not installed** on the graph cannot authorise its relations | a graph-wide catalog leak (D3) |
 | 8 | **no** `enforcement.relations` entry → `mismatch` **BLOCKS** (the kind-pair default) | the D1 ruling being unreachable (the §2.1 defect) |
 | 9 | an explicit `{predicate: warn}` → warns and writes; `{predicate: block}` → refuses | the override being unreachable |
-| 10 | **each of the 8 cross-universe declarations binds** — `portfolio:marks`, `dev:implements`, … (§5.2) | 22 % of declarations silently disabled |
-| 11 | `addresses` between two non-declared kind pairs → `unbound`, **not** `mismatch` | the predicate-name-global error (six pairs) |
+| 10 | **each of the 14 cross-universe declarations binds** — `portfolio:marks`, `dev:implements`, … (§5.2) | 35 % of declarations silently disabled |
+| 11 | `addresses` between two non-declared kind pairs → `unbound`, **not** `mismatch` | the predicate-name-global error (eight pairs) |
 | 12 | a layer-valued declaration (`toKind: Subject`) **binds** — `expand_kind('Subject')` carries the §6 subtypes (§5.3) | a regression of the §6 leg silently turning every layer-valued declaration `unbound` again |
 | 13 | **mutation**: deleting the binding test reds ≥1 pin | the guard asserted by prose |
 | 14 | **`create_direct_edge`** refuses a declared mismatched label — **both** the `link_entities` arm (including a **Point-bearing** pair: that route has no Point gate, §1.1) and the `ingest` arm | the P0 — an ungated third door |
@@ -375,9 +381,9 @@ undeclared.
 | 18 | **writer census** — a mechanical re-derivation of every parameterised-rel-type Cypher write site under `tortoise/` (regex over `MERGE`/`CREATE (…)-[:{rel}]->`, filtered to a non-literal rel type), asserting each routes through `kind_pair_verdict` or is named in a declared exemption list | **a new writer silently bypassing the gate** — the completeness claim that failed four review rounds on #11656 (§1.2). A hand-counted list cannot prevent this; a census can |
 
 ⚠️ **This table is the pin set #11656's GATE lands with — it is not the count of the file that ships in THIS PR.**
-This PR lands `tests/test_11656_endpoint_kind_binding_scope.py`, which holds **31 test functions / 33 collected**
+This PR lands `tests/test_11656_endpoint_kind_binding_scope.py`, which holds **26 test functions / 28 collected**
 (two are parametrised over the two docs — `test_every_cited_markdown_path_resolves` and
-`test_neither_doc_cites_a_line_keyed_reference`, one case per doc; that is the whole 31→33 delta). The two
+`test_neither_doc_cites_a_line_keyed_reference`, one case per doc; that is the whole 26→28 delta). The two
 populations are deliberately different: the file pins the
 **scoping facts this document rests on** — the inventory (§1), the three doors (§1.1), the two replay folds
 (§1.2 item 6), the four readers (§5.5), and the two docs' registration/resolution — while the 19 rows above
@@ -386,7 +392,7 @@ gate rows and this file's own population is the reader-and-doc pins the review c
 summary that reported "18 pins" was reporting this
 table's row count against that file, and was stale on both.
 
-**Do not** assert on `create_edge` only — it covers 2 of 35 and leaves **33** untested. **Do not** gate one
+**Do not** assert on `create_edge` only — at this head it covers 3 of 40 and leaves **37** untested. **Do not** gate one
 replay fold: there are **two** (pins 15, 15b), and each covers a different door. **No** extractor call counts
 as evidence for the prevention half: `extractor_v2.py` has **0** `create_edge` / **0** `create_operator` calls
 today, so pin 17 is a **unit/contract** test. Pin 18 is what makes pins 1–17's *population* trustworthy: it
@@ -440,7 +446,8 @@ the declared kinds; a read-side census reports the pre-existing population.
 | "`hasPart` declared by 4 packs with 4 different pairs" | `hasPart` as a predicate is declared **once**; the **five** rows that produced the miscount carried `semantics: hasPart` over **four** different predicates (`decomposesInto`, `contains` ×2, `partOf`, `partOfSprint`). Real evidence at that head: `addresses` ×6, `contains` ×2, `targets` ×2 (now ×8) | fresh review (P1), confirmed by recount |
 | **the DECLARED POPULATION moved under this scope's figures** (36 → 39 relations, 35 → 38 kind-bearing, 34 → 37 `IMPL`, 28 → 30 (`Object↔Object`), 3 → 4 `Object→Subject`, 33 → 36 direct-shape, 8 → 11 naive-D3 casualties, `addresses` 6× → 8×) | `#11001` declared KIN-2's three approved goal connections and left EVERY figure in this doc and in `docs/00_index.md` stale; nothing re-measured them | `TestTheInventoryTheScopeCites` caught it (8 reds plus the ledger row), which is the pin doing what its own docstring promises: *"a manifest edit that makes a scope claim false reds here instead of rotting in prose"* |
 | **the DECLARED POPULATION moved AGAIN** (39 → 42 relations, 38 → 41 kind-bearing, 37 → 40 `IMPL`, 30 → 33 (`Object↔Object`), 36 → 39 direct-shape, 11 → 14 naive-D3 casualties) | `#7860` step 1 promoted `indicator` to a core Object kind and declared the goal-measurement spine (`measuredBy`, `hasTarget` ×2) — the same class of drift as the row above, on a pack edit that is not about this scope at all | `TestTheInventoryTheScopeCites` again (3 reds: totals, the repeated-predicate table, and the naive-D3 list), which is why those figures are DERIVED from `packs/*/manifest.yaml` rather than quoted |
-| **the AXIS of one relation moved, not the population** (33 → 34 `Object↔Object`, 39 → 40 direct-shape, 2 → 1 Point-involved; totals unchanged at 42 / 41 / 40 `IMPL` + 1 `NAND`) | `#15150` (`feat(15147)`, S11's pack amendment) moved `jobToBeDone`, `useCase`, `userJourney` and `valueProposition` from `pointKinds` to `objectKinds` in `packs/product-strategy/manifest.yaml` — so `product-strategy:addresses` (`useCase→feature`) left the `Point→Object` cell for `Object↔Object`. Same drift class as the two rows above: a pack edit that is not about this scope, and a doc sweep that did not reach it | **2 reds, in TWO classes** — `TestTheInventoryTheScopeCites::test_the_direct_shape_partition_34_object_and_40_non_point` (the partition dict — `main` spelled this node `…_33_object_and_39_non_point` at the head that redded; this change's own sweep re-derived it to `34/40`, and that is the id at this head) and `TestTheDocsAreDiscoverableAndResolve::test_the_inventory_in_the_LEDGER_matches_the_pinned_copies`, which reds on the SCOPE's direct-shape claim (`the scope's direct-shape claims are ['39'], the packs derive 40`) before it ever reaches the ledger row it is named for. ⚠️ An earlier revision of THIS row credited both reds to `TestTheInventoryTheScopeCites`; that class does not hold the second one — measured by restoring `origin/main`'s copy of this file AND of the pin module, then reading the two failing node ids. ⚠️ **Neither red was observed on `main`** — its `python-ci` runs were all `cancelled` before that shard ran, so the union-rates table the `ci-introduced-failure` predicate reads held no row for them, and the red first surfaced on PR #15209's shard |
+| **the AXIS of one relation moved, not the population** (33 → 34 `Object↔Object`, 39 → 40 direct-shape, 2 → 1 Point-involved; totals unchanged at 42 / 41 / 40 `IMPL` + 1 `NAND`) | `#15150` (`feat(15147)`, S11's pack amendment) moved `jobToBeDone`, `useCase`, `userJourney` and `valueProposition` from `pointKinds` to `objectKinds` in `packs/product-strategy/manifest.yaml` — so `product-strategy:addresses` (`useCase→feature`) left the `Point→Object` cell for `Object↔Object`. Same drift class as the two rows above: a pack edit that is not about this scope, and a doc sweep that did not reach it | **2 reds, in TWO classes** — `TestTheInventoryTheScopeCites::test_the_direct_shape_partition_34_object_and_40_non_point` (the partition dict — `main` spelled this node `…_33_object_and_39_non_point` at the head that redded; this change's own sweep re-derived it to `34/40`, and that is the id at this head) and `TestTheDocsAreDiscoverableAndResolve::test_the_inventory_in_the_LEDGER_matches_the_pinned_copies`, which reds on the SCOPE's direct-shape claim (`the scope's direct-shape claims are ['39'], the packs derive 40`) before it ever reaches the ledger row it is named for. ⚠️ An earlier revision of THIS row credited both reds to `TestTheInventoryTheScopeCites`; that class does not hold the second one — measured by restoring `origin/main`'s copy of this file AND of the pin module, then reading the two failing node ids. ⚠️ **Neither red was observed on `main`** — its `python-ci` runs were all `cancelled` before that shard ran, so the union-rates table the `ci-introduced-failure` predicate reads held no row for them, and the red first surfaced on PR #15209's shard. ⛔ BOTH nodes named in this row have since been DELETED (they pinned remembered figures). ⚠️ What still grades those cells is only PARTIAL: `--check` holds the per-row `from_kind`/`to_kind` cells and the `population` block, and the per-row `written` cells are graded by the graph write probe (`tests/test_pack_logic_writeprobe_11083.py` — ⛔ NOT by `--check`, whose `_diff_hermetic` deliberately EXCLUDES `written`/`written_direction`); but the AXIS bucketing and the partition counts it feeds are graded by NOTHING after the deletion (measured: moving `useCase` `objectKinds`→`pointKinds` on a packs copy leaves `--check` GREEN while the partition moves 33→32 / 39→38) — re-measure them by hand |
+| **the CHARGED-SET decision retired one kind-bearing row and its mechanism** (42 → **43** declared relations, 41 → **40** kind-bearing, 40 `IMPL` + 1 `NAND` → **40 `IMPL` + 0 `NAND`**, 34 → **33** `Object↔Object`, 40 → **39** direct-shape; `declarationOnly` 1 → **3**; §5.2-disabled stays **14** — ⛔ NOT a delta of this move: §5.2's own list has carried 14 entries since `#7860`, `competesWith` was same-pack (`product-strategy:feature → product-strategy:competitor`) so it was never in the cross-universe set, and §1's/§5.2's `11` was ALREADY stale before `#15195`) | `#15195`'s owner-decided charged-set change (2026-12-03, *"Competition is a CHARGED SET, not a pair"*), landed by `#15496`: `competesWith` became a declaration-only charged set — it keeps no KIND endpoints (its `from`/`to` are the unconstrained layer `Object`), so it left the kind-bearing population and no `NAND` mechanism remains — and the new `options` declaration arrived with the same unconstrained layer `Object` on both sides, so it maps no KIND pair either. A RECLASSIFICATION, not a lost capability: the charge moved to the charged-set writer. Same drift class as the rows above — a pack edit that is not about this scope | **the ledger row and NO test** — this is the drift that rotted `main` behind `#15195`: nothing re-measured this document, `docs/00_index.md` or `docs/evidence/11083/pack-relation-census.json`, and the pins that had remembered the old figures (`test_totals`, the §1.1 partition row, the `docs/00_index.md` ledger row, the doc test-count row) were reddening PRs that touched none of these packs. Those pins are DELETED in the same change that refreshed the census artifact with its own instrument, so the figures in this document are re-derived from `packs/*/manifest.yaml` rather than quoted. What IS still held: the artifact's PER-ROW cells and its `population` block by `--check` (a live re-derivation), and the per-row `written` cells by the write probe. What is graded by NOTHING is the AXIS partition, the test-count figures and §1's PROSE aggregates — those were re-measured by hand. Measured on pristine `main` at `63533f2ab1c3`, while the repo queue (`PR-BACKLOGGED`) meant `python-ci` had no verdict |
 | "`fromKind`/`toKind` acted on in exactly one place" | **four** readers, incl. `_resolve_traversal_path` which is D5's own job, and **`pack_hierarchy._matching_row`/`_binding` — a pair→writer resolver that already exists and must be reused, not rebuilt** | fresh review (P1) |
 | "`_relation_endpoint_refs` has no production consumer" | it is **wired**, for kind co-selection | `[VGATE]` round 1 |
 | "30 of 32 declare a mechanism" | **35 of 35** (34 IMPL + 1 NAND), incl. `hasPart`/`dependsOn` — figures at that head; **38 of 38** (37 IMPL + 1 NAND) after `#11001` | `[VGATE]` round 1 |
@@ -448,7 +455,7 @@ the declared kinds; a read-side census reports the pre-existing population.
 | "both kinds in the declaring pack's vocabulary" | disables **8** of 35 cross-universe declarations. Fixed by §5.2 | fresh review (P1) |
 | "leaves 31 untested" | `create_edge` covers 2 ⇒ leaves **33** | fresh review (P2) |
 | "five call sites" / "four writers" (revision 3) | **six**, and **two** of them are replay folds — the operator fold *and* the `DirectEdgeCreated` fold (`projection/__init__.py` pass-2b), which carries declared predicates from **two** producers: rel type for the structural-edge lane, a `label` property for `create_direct_edge`. Fixed by §1.2 item 6, §4, pins 15/15b | fresh review (P1) — found by opening the second fold's own `#9553 class 4` note |
-| **earlier defect:** "32 of the 35 are Object→Object" (§1.1) | it was the **non-`Subject`** count relabelled (35 − 3 `Subject`), which absorbed the four non-`Subject` non-Object rows — two of them Point-involved. The corrected figures (since moved again by `#11001`, by `#7860` and by `#15150` — see the re-measurement note in §1) are pinned against the registry by `test_the_direct_shape_partition_34_object_and_40_non_point` | fresh review, and a lane building pin 14's fixture from `addresses` would have watched the `useCase→feature` row reify and concluded the direct door is not the dominant shape |
+| **earlier defect:** "32 of the 35 are Object→Object" (§1.1) | it was the **non-`Subject`** count relabelled (35 − 3 `Subject`), which absorbed the four non-`Subject` non-Object rows — two of them Point-involved. The corrected figures (since moved again by `#11001`, by `#7860`, by `#15150` and by `#15195` — see the re-measurement note in §1) are pinned by NO RUNNING ASSERTION (⛔ the `test_the_direct_shape_partition_34_object_and_40_non_point` node named in earlier revisions was DELETED when the remembered-figure family was retired). `--check` holds the per-row kinds, but NOT the axis partition these figures come from, so re-measure them by hand | fresh review, and a lane building pin 14's fixture from `addresses` would have watched the `useCase→feature` row reify and concluded the direct door is not the dominant shape |
 | **earlier defect:** the list of call sites presented as the specification | an **inventory**, not a completeness claim: four review rounds each asserted a writer set and each was wrong. Completeness is now **measured** (pin 18) | the scoping lane's handoff on #11656, confirmed by a fresh review |
 | §2.1's **"Recorded here"** for the `#1934` departure (revision 4) | the marker's **home is the ISSUE**, not this ledger: it is now on `#1934` itself (comment 6759287749 — the `OVERRIDES:` line naming #1934's warn-not-block), relayed with a cross-reference on `#11656` (comment 6759288785); this doc keeps the ledger copy | fresh review (P3-2) — `#1934` was CLOSED and held **0** `OVERRIDES` comments, so the departure read as an accident at the only artifact a lane reads |
 | "reached from `sdk.apply_relation_edges` (`sdk.py::TortoiseSDK._extract_session_v2`)" (revision 3) | **that symbol does not exist** — `TortoiseSDK` has no such method. It is `tortoise.relation_write.apply_relation_edges` (`relation_write.py::apply_relation_edges`), imported and called inside `sdk.py::TortoiseSDK._extract_session_v2`. And the pair→writer **join** is not in `plan_hierarchy_edges` (`pack_hierarchy.py::plan_hierarchy_edges`, which matches the already-resolved `edge.from_kind`/`edge.to_kind`): it is in `declared_hierarchy` (`pack_hierarchy.py::declared_hierarchy`) → `_resolve` (`pack_hierarchy.py::_resolve`) → `_binding` (`pack_hierarchy.py::_binding`) + `_matching_row` (`pack_hierarchy.py::_matching_row`). Fixed by §5.5, and pinned by `test_the_fourth_reader_is_the_pair_to_writer_resolver` inside `_resolve`'s own source | fresh review (P2) — found by opening `sdk.py::TortoiseSDK._extract_session_v2`, which is an *import* |

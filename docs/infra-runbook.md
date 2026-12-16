@@ -213,6 +213,18 @@ would put a *second* value on Fly, which the next deploy overwrites with
 GitHub's: a rotation that never actually rotated. The `NEW=` line below is that
 rule, not decoration.
 
+> ⛔ **Read the two rules above as UN-ENFORCED, with exactly one narrow exception — they are on the
+> reader.** `#14948` retired the guards that graded THIS document: the **derived** Secrets Matrix
+> column pins (every `gh-secret:` name whose GitHub Actions cell read `—`/`-`/`n/a`/`none` instead of
+> `✅`) and the recipe scan (a `fly`/`flyctl secrets set <gh-secret>=$(…)` inline-minted value). Their
+> only repair was editing this document, which is the re-pin treadmill that ruling ends. **The
+> exception, stated so this is not an overclaim:** `tests/test_deploy_workflow.py` hardcodes
+> `TORTOISE_RECORD_DSN` and still asserts that its row exists **and** that its GitHub Actions cell
+> reads `✅` — flip THAT one cell and CI reds. Every other row, and the inline-`$(…)` recipe rule in
+> full, is on you. The consequence is concrete and it is the #8614 silent-revert class: write
+> `fly secrets set FASTAPI_INTERNAL_KEY=$(openssl rand -hex 32)` here and **nothing reds** — the next
+> deploy silently re-stages GitHub's value over it. Check your own edit against both rules.
+
 ```bash
 # Rotate FASTAPI_INTERNAL_KEY (no downtime — old key works during deploy)
 NEW=$(openssl rand -hex 32)
@@ -1044,16 +1056,32 @@ capture already in flight for that `session_id` answers `{"detail": {"code":
 "capture_session_in_flight", "message": …, "retry_after": 30}}` with the `Retry-After: 30` header
 kept — it is a same-key **concurrent writer**, so waiting for the winner to finish and retrying is
 the correct client response. The route's OTHER `409` — `Session recording is disabled for this
-team/graph` — carries **no `code`** and no `retry_after`: it is an org policy that no retry clears.
-`detail.code` is what makes that branch decidable; before #14700 **neither `409` carried a code**, so
-the log line (`HTTP 409 retry_after=30s`) named no class — only the header's presence did, implicitly.
+team/graph` — carries `"code": "capture_recording_disabled"` in the same `{"code", "message"}`
+envelope and no `retry_after`: it is an org policy that no retry clears, and publishing a wait for it
+would invite exactly the bounded-backoff-then-drop path this issue is about. `detail.code` is what
+makes that branch decidable; before #14700 **neither `409` carried a code**, so the log line
+(`HTTP 409 retry_after=30s`) named no class — only the header's presence did, implicitly.
 
-⛔ **The MCP tool `tortoise_session_capture` is NOT that surface and does not carry `code` or
-`retry_after`.** It reports a capacity refusal as `status: 429` plus the `message` sentence: its
-`code` field is the NUMERIC JSON-RPC vocabulary (`ERR_QUOTA = -32006`), so there is no field that
-can carry the door's string code without one of the two meanings silently changing (the decision is
-recorded at `tortoise/mcp_server.py`, `tortoise_session_capture`'s error path). An agent on the MCP
-surface branches on the numeric status and the sentence; a typed-field reader is a REST reader.
+**The MCP twin is typed too, under DIFFERENT field names** (#11231). A refusal that carries a
+class publishes **`error_code`** (the STRING class) beside `error` (the sentence) and `status`, and
+a refusal that is **retryable** also publishes `retry_after` — not every classed refusal carries a
+wait: the control-plane `503` has none (nothing to wait for), and a `402` is cleared by upgrading,
+not by waiting. `code` is deliberately NOT the carrier: on the MCP envelope `code` is the NUMERIC
+JSON-RPC vocabulary (`ERR_QUOTA = -32006`), and a door's class is a STRING, so one field cannot hold
+both without one meaning silently changing. `error_code` is the house's existing field for a string
+class (the `503 {error_code, message}` shape) — the two vocabularies stay separate. **Every other
+key the door's `detail` carries is published too**, so read those from the door rather than from
+this paragraph, which cannot enumerate them: an `ingest_rate_limited` 429 carries `scope`/
+`resource`/`used`/`limit`/`unit`/`retry_after`, a `capture_capacity_saturated` 429 carries
+`in_flight`/`limit`/`retry_after` (no `scope`/`resource`/`used`/`unit`), a capture points `402`
+carries `resource`/`used`/`limit`/`estimate`, and the sibling **in-flight `409`** is typed on this
+surface as well (`error_code: "capture_session_in_flight"` + `retry_after: 30`) — the
+RECORDING-DISABLED `409` is typed too (`error_code: "capture_recording_disabled"`, no
+`retry_after`), because a policy no retry clears must not advertise a wait. The envelope
+carries no headers, so
+before #11231 the wait was unrecoverable there and the class was lost. A `detail` that carries no
+sentence is rendered as JSON (a mapping or a sequence, including FastAPI's 422 list), never as a
+Python `repr` (`_render_detail` in `tortoise/mcp_server.py`).
 
 A `429` here is a DEFERRAL, not a lost capture **so long as the drain runs**: the record is
 on the client's durable substrate and the drain retries it (the cursor does not advance on a
@@ -1576,6 +1604,79 @@ It is still a real ceiling. If a future measurement shows a wide, otherwise-idle
 to the serialisation, the change is N collectors batching per collector — **gated on that
 measurement**, not made speculatively. Until then, read `latency.batches` growing while
 `latency.encode_ms.p50` stays flat as "the queue is the limit, not the encoder".
+
+### 4.1.1f Why the box could not answer — `capacity` (#13722)
+
+**Symptom this exists for.** `db.latency_ms` went **3 → 241 → 319 ms** on
+`api.premiselabs.co` and every store-touching call breached its bound. The issue
+that tracked it could not decide its own first question — *connection pool,
+instance saturation, or the 2026-11-17 migration?* — because **no surface
+published any CPU evidence about the serving process**. The re-measurement of
+2026-12-04 sharpened it: the inflation was present on a route that touches **no
+store at all** (`/health` itself, 1.13 s against a 116-121 ms healthy floor), so
+most of the cost was already there before any store call, and nothing on the
+box could name that. This block is the naming.
+
+```json
+"capacity": {
+  "sampled_age_s": 4.2, "window_s": 10.0,
+  "cpu_count": 4, "effective_cpus": 4, "quota_cpus": null,
+  "load": {"one": 6.1, "five": 5.4, "fifteen": 4.9, "per_cpu": 1.525},
+  "throttle": {"periods": 1204, "throttled_periods": 331, "throttled_usec": 91827364,
+               "window_periods": 100, "window_throttled": 31, "window_share": 0.31},
+  "steal": {"cumulative_pct": 0.0, "window_pct": 0.0},
+  "pressure": {"cpu_some_avg10": 42.0, "cpu_some_avg60": 31.0, "cpu_full_avg10": 5.0,
+               "io_some_avg10": 1.0, "io_full_avg10": 0.0, "memory_full_avg10": null},
+  "reasons": ["cgroup-throttled", "cpu-pressure", "load-above-cpus"],
+  "error": null}
+```
+
+**Read it in this order** — each figure measures a different mechanism, so none
+substitutes for another:
+
+| field | what it decides |
+|---|---|
+| `throttle.window_share` | Fraction of CFS periods in the window in which this cgroup had **exhausted its CPU quota** and the kernel forced it off-CPU. Non-zero is the kernel taking the CPU away — not an inference from latency. This is the figure that settles "instance saturation" (issue indicator 1). |
+| `steal.window_pct` | CPU time the hypervisor gave to a co-tenant, from `/proc/stat`'s `steal` column. A different mechanism from throttling (quota vs. neighbour); a guest that is throttled reads 0 here and vice versa. |
+| `pressure.cpu_*` | PSI: the kernel's own "% of wall time some/all tasks were stalled waiting for CPU". The only figure that measures **demand** rather than supply, so it moves first when work is queued. `io_*` is the same question for disk (the loop-block "filesystem wait" class). |
+| `load.per_cpu` | 1/5/15-minute load divided by `effective_cpus` — **not** by `cpu_count`. `getloadavg()` is host-wide and `os.cpu_count()` is the host's count, so a quota-limited box would read "quiet" on the naive ratio. `effective_cpus` is affinity- and quota-aware (a fractional quota is FLOORED, so the ratio overstates contention, the safe direction). |
+| `quota_cpus` | The cgroup v2 `cpu.max` in force, walked from this cgroup **and every ancestor** (a `CPUQuota=` slice usually sets it above the process's own cgroup). `null` means unlimited OR unreadable — see `effective_cpus` for what the process is actually held to. |
+| `reasons` | The conditions TRUE in this sample, from a closed set: `cgroup-throttled` (window share ≥ 5%), `cpu-steal` (≥ 5% of jiffies), `cpu-pressure` (PSI `some avg10` ≥ 20%), `load-above-cpus` (≥ 1.0 per effective CPU). |
+
+```bash
+curl -sS https://api.premiselabs.co/health | jq '{db: .db.latency_ms, cap: .capacity}'
+```
+
+**Diagnose with the pair, never the block alone.** A slow window whose
+`capacity.reasons` names `cgroup-throttled`/`cpu-pressure` is a **starved box**:
+no route-level optimisation touches it, and the remedy is capacity (`fly scale`,
+which is a MANUAL operation — see `fly.toml`'s `cpus` note). A slow window with
+`reasons: []`, `window_share: 0.0`, flat `load` and a quiet `pressure` is a
+**store or route** problem, and the capacity half is exonerated by measurement
+rather than by argument.
+
+⛔ **What this block is NOT (each a decision, not an omission):**
+
+- **It never feeds `status`.** A box under CPU pressure is still UP; folding it
+  in would make Fly restart a healthy process forever (#10185/#10620). Same rule
+  as `capture`, `record`'s counters and `wait_bound_breaches`.
+- **`reasons` is evidence naming, not a verdict.** It does not conclude that the
+  store is slow — it names CPU-side conditions that were true, so a reader
+  correlating them with `db.latency_ms` can tell a starved box from a slow store.
+- **Every windowed figure is a DELTA between two refresher samples**, on the
+  `RECORD_REFUSAL_WINDOW_SECONDS` principle: the raw counters are cumulative
+  since container start, so a single throttle twenty minutes ago would otherwise
+  read as "starved now" for the life of the process. On the first sample — and
+  on any host where the counters are not published — the figure is `null`,
+  never `0`: "no reading" and "measured, and clean" are different facts.
+- **`/health` never samples it.** The refresher (`_health_probe_loop`) reads the
+  host off the request path; the handler reads the cached block (#2850 — a
+  liveness surface that did its own I/O would stall exactly when it is needed).
+  `sampled_age_s` is how stale the read is; it tracks the probe interval
+  (`TORTOISE_HEALTH_PROBE_INTERVAL`, 10 s default).
+- **cgroup v2 only.** A v1 host publishes `null` for `quota_cpus` and for the
+  throttle figures rather than guessing from differently-shaped files; its
+  `load`, `steal` and PSI (where present) are unaffected.
 
 ### 4.2 Billing mirror drift — verify and repair an under-delivered plan (#8878)
 
@@ -4438,7 +4539,32 @@ even when green, so the bound being approached is visible before it is crossed.
 - A *diverged* `deployed=` sha (not an ancestor) is a different failure from lag: the app is running a
   revision main does not contain — compare the sha against `git log` before assuming a deploy backlog.
 
+### Deploying the compatibility reader before the SKOS migration (#16210)
+
+The previous hosted reader rejects the new record columns. The application keeps serving during
+the backfill, so deploy the compatible reader before starting the migration. The squash of #16198
+contains the code but also inherits pending migrations from main. The pre-migration reader build is
+`6cd1eb6469ee7b08f9994be8832f83c8a3c40319`, based on `516d6417789f99efc1f675840e7ba4bd3d677ea0`.
+
+1. Refresh main and verify that the reader commit is an ancestor with `git merge-base --is-ancestor`.
+   Preserve this history with a merge commit. Check the serving build and the applied migration
+   ledger before selecting a release. Stop if the serving build has advanced past the reader or
+   the database has already started the upgrade.
+2. Run the standard hosted deployment on a branch pointing exactly to the reviewed reader. Keep
+   the migration drift check enabled. Verify the workflow SHA, the running build on every serving
+   machine and a successful record read with the current schema.
+3. Verify the record backup and scratch restore under §3.5. Compare the pending versions against
+   the reviewed sequence in #16194 and confirm the replaced timestamp is absent from the ledger.
+   Run the standard Supabase deployment on main only after review and CI pass. If it stops,
+   inspect committed versions and locks before retrying. Keep the compatible reader serving.
+4. Check the applied ledger independently of the image, verify the application switch and
+   confirm a new session wrote its journal and Point rows. After SQL starts, any rollback
+   target must understand the expanded schema.
+
 ## 9. Restore a lost cache graph from the record (#9556 / R8)
+
+If the graph is already refilled but still marked `partial`, use
+[§9a](#9a-verify-node-residency-after-a-full-refill). Keep the existing graph.
 
 **When to run this.** The FalkorDB (hot) graph for an org is gone, corrupt, or
 wrong, and the **Postgres record is intact** — the record is the truth store and
@@ -4659,11 +4785,57 @@ not put them in this section, where they would rot.
 - **It does not serve reads** — that is #7970. It does not reconcile
   (`record-reconcile`) and it does not write the record (`record_writer`).
   ⚠️ **§9.4's verbatim fetch is its own verb, `record-text` (#9555 / R7)** — see
-  the section immediately below. This one restores the CACHE; that one serves the
+  §9b below. This one restores the CACHE; that one serves the
   RECORD's text, and neither reads the other's store.
 - **It is not a backup of the record.** Restoring the *record* itself is the
   backup/restore posture in #9557; this verb restores the **cache** from an
   already-restored record.
+
+## 9a. Verify node residency after a full refill
+
+Use this offline procedure after repairing an **existing** graph (#16070).
+Changing eviction flags or running `rebuild_all` preserves a partial declaration.
+Ordinary `record-reconcile` can exclude cold keys, so a clean result alone
+cannot prove a full refill. Recovery checks **all graph-tier node keys and
+placed values** for the scope, including cold keys. It changes only the
+residency marker. It neither checks relations nor repairs data. Never use
+the destructive `record-restore` on a production graph.
+
+1. Stop and drain **all** writers to the record and cache, including workers,
+   rebuilds and evictors. Prevent graph drops and remapping through verification.
+   `--writers-stopped` is your confirmation. The command takes no maintenance lock.
+2. Use a trusted environment with the Supabase control plane enabled,
+   `SUPABASE_URL` and its service key configured, and read access to the
+   active graph rows. The confirmed namespace must have exactly one active
+   owner, matching the supplied org and graph before and after the scan.
+   Registry mode cannot verify a namespace.
+3. Export `TORTOISE_RECORD_DSN` with the app role's connection string (§9).
+   Verify that `FALKORDB_URI` points to the correct instance (`docker://…`).
+   For the target `ORG_ID` and `GRAPH_ID`, copy `NAME` from the control plane's
+   `public.graphs.namespace`. Both flags must match this exact name.
+
+```bash
+python -m tortoise record-reconcile --db "$FALKORDB_URI" \
+    --org "$ORG_ID" --graph "$GRAPH_ID" --cache-graph "$NAME" \
+    --confirm-complete "$NAME" --writers-stopped --json
+```
+
+Recovery reads nodes in ID order and checks each label against its total
+count. A short page alone does not prove that the scan finished. If a label
+times out, keep writers stopped and rerun with a larger `--timeout-ms`.
+
+Add `--journal "$JOURNAL"` to check the tenant's journal for lag. Omitting
+it leaves lag unmeasured. Check the exit code and JSON before resuming writes.
+
+| Exit | What to do |
+|---|---|
+| `0` | Confirm a nonempty match and read `residency_recovery`. `completed` means the command changed the partial marker to complete and verified it by reading it back. `already-complete` and `undeclared` mean no write was needed. In the latter case the graph still has no marker. |
+| `3` | Fix the reported divergence or journal lag separately, then repeat the offline check. The marker was not changed. |
+| `2` | Recovery was refused or inconclusive. Check the namespace, graph, record scope, access and marker. An empty comparison or a malformed, duplicate or changed marker cannot authorize recovery. |
+
+After an interruption, timeout or failed readback, **the write may have landed**.
+Keep writers stopped, resolve the cause and rerun the same command. If the
+transition succeeded, expect `already-complete`. Never clear the marker by hand.
 
 ## 9b. Serve §9.4's VERBATIM source text from the record (#9555 / R7)
 
@@ -4778,30 +4950,35 @@ operator who read the line above as "CI defends this" would never run it.
 > 3. the SDK **read-path** bound — `tortoise/embeddings.py::await_read_ready_reason`,
 >    `:1636` (#13528);
 > 4. the **HOSTED (production) lifespan pre-warm** — `tortoise/hosted_api.py::_lifespan`,
->    `:3742-3746` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
->    the thread it starts; the import and the comment above it are not the reader);
+>    `:3860-3864` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
+>    the thread it starts; the import and the comment above it are not the reader). ⚠️ Re-pinned
+>    here by hand: before this, entry 4 cited lines 3818 to 3822 — `_logger.info("… deferred …")`,
+>    `except`, `_logger.warning(…)` — until `#14948` retired the arm that flagged it, which is why
+>    `main` was red. ⛔ The old range is spelled as PROSE here on purpose: in the arm's own
+>    `` `:NNNN-NNNN` `` form this sentence would itself be a non-resolving cite — the exact shape it
+>    is describing — and the repaired entry above would be one character from red again. The other
+>    four entries and the resolver cite above were re-read at the same time and still resolve.
 > 5. the boot pre-warm in the shell — `entrypoint.sh::_prewarm_embedder`, `:426-446`, the `_flag`
 >    read at `:432`.
 >
 > ⛔ Count these in the right UNIT: **three warm-up surfaces** (1, 4, 5) **+ two readiness bounds**
 > (2, 3) **= five read sites**. "Five warm-up surfaces" is wrong; "three read sites" omits the bound
-> pair. The **function names** are the invariant — the line numbers are a convenience and they move
-> whenever `embeddings.py` grows, so re-pin them on a merge. ⛔ **This copy is the only line-citing
-> one left, and it is pinned:** `tests/test_fly_secret_drift.py::test_the_embedder_warmup_runbook_citations_resolve_to_the_flag_readers`
-> resolves each cite above by NAME↔NUMBER **and requires the cited span to CALL the reader** — an
-> import or a comment that spells the identifier is not a flag read (entry 4 above cited exactly such
-> a span while the real gate had moved below it, and every other check passed) — so a merge that
-> moves the code reds instead of rotting it silently. The manifest used to carry a sibling copy and
-> its own pin; **this change** deletes the
-> `fly-only:#13674` block that carried it (#13926 had already taken the name to route (b), and that
-> block landed on top of it seven minutes later — which is what produced the duplicate), so there is
-> no second copy to keep in step: do not reintroduce one without its own arm.
+> pair. The **function names** are the invariant; the line numbers are a convenience and they MOVE
+> whenever `embeddings.py` grows.
 >
-> ⛔ **What that arm does NOT cover.** Its region stops at the "When to flip it" sentence, so the three
-> timing/cold-load cites further down this section — the `_prewarm_embedder` window in `entrypoint.sh`,
-> the cold-load timing in `embeddings.py`, and the boot override beside it — are read by NO test and rot
-> silently: re-pinning one to a neighbouring line leaves the suite green (measured). The manifest
-> paragraph that used to disclose this went with the `fly-only:` block, so the disclosure lives here now.
+> ⛔ **Nothing checks these line numbers any more — re-pin them from your own read.** `#14948` retired
+> the arm that used to (`tests/test_fly_secret_drift.py::test_the_embedder_warmup_runbook_citations_…`):
+> it resolved each cite above by NAME↔NUMBER and required the cited span to CALL the reader, and it went
+> RED on `main` when a merge moved the code — because its only repair was editing this document, which
+> is the re-pin treadmill that ruling ends. So the line numbers above — and the few further down this
+> section — are a HAND-MEASURED convenience, kept because an operator wants a starting point, and a
+> merge that moves the code will NOT red anything. Trust the function names in each entry, which is
+> what the anchors above are for.
+>
+> The manifest used to carry a sibling copy and its own pin; this change deletes the `fly-only:#13674`
+> block that carried it (#13926 had already taken the name to route (b), and that block landed on top
+> of it seven minutes later — which is what produced the duplicate), so there is no second copy to keep
+> in step: do not reintroduce one without its own arm.
 >
 > Number 4 is the one an operator is most likely to miss: it is the production pre-warm, not the SDK
 > path, so a box that looks quiet to an SDK-based check can still be paying the load.
@@ -4862,14 +5039,15 @@ here: its cost is behavioural (flag unset ⇒ warm-up ON ⇒ the ~196 s cold loa
 correction) and the order is prescribed by the manifest's route-(b) block, **not enforced by a red**.
 Do not read a green run as permission to unset first. What is NOT green, and must never be merged as
 if it were, is DELETING the declaration while the secret lives — that is row 2 above, `UNDECLARED`.
-The quotes above are bound to the messages the gate **actually prints** by
-`tests/test_fly_secret_drift.py::test_the_warmup_revert_guidance_names_both_red_states`, so a reworded
-violation reds here instead of leaving the runbook quoting a sentence no operator will ever see.
+The quotes above are HAND-MEASURED from the messages the gate prints. ⛔ **Nothing binds them any
+more:** `#14948` retired the arm that did (`test_fly_secret_drift.py::test_the_warmup_revert_guidance_…`)
+because its only repair was editing this document. A reworded violation will therefore NOT red
+anything — if you change a violation message in `check-fly-secret-drift.py`, re-read these quotes.
 
 ⛔ **And the transition must be PERFORMED AND VERIFIED — but it cannot START from `main`, and that is
 the requirement the LANDING satisfies.** While the manifest is
 unparseable (`main`'s duplicate pair) every `deploy-hosted` run dies at exit **2**, and exit 2 has no
-bypass at all (`deploy-hosted.yml:743` gates RC=1 only) — so no release can carry `[env]` to the box
+bypass at all (`deploy-hosted.yml` gates RC=1 only) — so no release can carry `[env]` to the box
 and #13923's steps 2–4 cannot begin. Its own status comment states it: *"Steps 2-4 are
 blocked until the duplicate is removed."* Removing the duplicate is therefore the PRECONDITION of the transition,
 not a substitute for it: follow the manifest's route-(b) block for the four steps (the deploy must be the
@@ -4919,7 +5097,7 @@ The three modes (`tortoise/record_serve.py` — `serve_mode()`, ONE parser and O
 |---|---|---|
 | *unset* / `off` (**DEFAULT**) | the cache, exactly as before #12941 | the shipped default. A typo reads OFF too — an unrecognised value is OFF by design |
 | **`prefer`** | **the record first**, then the cache with a NAMED, COUNTED fallback | ✅ **RECOMMENDED.** Every armed read reads its own writes, and the dogfood keeps working when the record is slow, down, unasked or has no tenant to ask |
-| `record` | the record only — a miss is an absence, an outage RAISES | strict / verification lanes. **No cache branch**: any record failure is a 500 or a refusal on every read. ⚠️ One door qualifies the middle clause: the BARE by-id entity door (`tortoise_get_entity(<id>)`, #13093) serves only the labels whose record parity is measured, and it can never answer an absence while EITHER blocker stands — an unserved label (`Event`, `Source` — #9721) **or** a `Source` nameable by a bare `id` that the record only addresses by `url` (`record_serve.ENTITY_UNION_ADDRESS_RESIDUALS`, #13351). So TODAY **every** miss on that door — including one for a label it DOES serve — is `not-hot`, never an absence, and the **`record` arm** counts nothing for it |
+| `record` | the record only — a miss is an absence, an outage RAISES | strict / verification lanes. **No cache branch**: any record failure is a 500 or a refusal on every read. ⚠️ One door qualifies the middle clause: the BARE by-id entity door (`tortoise_get_entity(<id>)`, #13093) serves only the labels whose record parity is measured, and it can never answer an absence while EITHER blocker stands — an unserved label (`Event` — #15940, `Source` — #9710) **or** a `Source` nameable by a bare `id` that the record only addresses by `url` (`record_serve.ENTITY_UNION_ADDRESS_RESIDUALS`, #13351). So TODAY **every** miss on that door — including one for a label it DOES serve — is `not-hot`, never an absence, and the **`record` arm** counts nothing for it |
 
 ⚠️ **`prefer` is RECORD-FIRST, not "cache when warm".** `_from_record()` runs before any cache
 consult — that is deliberate (`record_serve`'s `MODES` block, #10602's lane design). The
@@ -4958,7 +5136,7 @@ reason — `record-unavailable`, `record-miss`, `record-tenant-unresolved`,
 on `/health` today, so it is readable in-process (and from tests) but **not** from the pod. Do not
 read its absence as "no fallbacks happened". (`record-label-not-served` is the by-id entity door's
 own reason — #13093: the record answered `no row` for the labels that door serves, and the labels it
-does NOT serve could still hold the node. Its repairs are per-label parity (#9721) *and* a
+does NOT serve could still hold the node. Its repairs are per-label parity (`Event` #15940, `Source` #9710) *and* a
 Source-by-`id` probe, so it is kept apart from `record-miss`, whose repair is a backfill.)
 ⚠️ It is counted in `prefer` mode only: the `record` arm of that door names and counts NOTHING,
 because nothing fell back there — read the `residency` marker for that arm, not the counter.
@@ -5065,14 +5243,18 @@ enumerating one. With it OFF, nothing changes on a graph that has not been cut o
 consequences, both load-bearing:
 
 1. **On a graph that holds a `public.record_cursor` row, the ENUMERATED arm is REFUSED by name** —
-   `record_projection._refuse_an_enumerated_replay` (`tortoise/record_projection.py:7569`). The cursor
+   `record_projection._refuse_an_enumerated_replay` (`tortoise/record_projection.py:8724`; before
+   `#14948` this read the number 7569 — a line inside `_narrative_statements`, an unrelated §9.1
+   upsert branch. Nothing checks these numbers now, so this one was re-read by hand against the
+   definition rather than trusted from the prose). The cursor
    ROW is the fact, not the mode, which is exactly why the flag must be rolled **after** the seeding.
 2. **The order is `sweep` → `seed --journal <path>` → `arm` (per graph) → THEN the flag for the box.**
    `tortoise/live_write.py:105-109` states that order and names
-   `tools/record_allocator_cli.py`'s `CUTOVER_ACK_TEXT` (`:143-186`) as its authority — that text is the
+   `tools/record_allocator_cli.py`'s `CUTOVER_ACK_TEXT` (`:164-207`) as its authority — that text is the
    procedure, not this paragraph; it also carries the four preconditions `arm` refuses without
    `--acknowledge-cutover` (the flag lives in the WRITER's environment; every graph written after the
-   cutover needs its own counter row and the provisioning hook is not in this tree; cutover is per graph;
+   cutover needs its own counter row — the creation hook, `record_writer.provision_graph_record`, is
+   best-effort and is not called at `sdk._graph_create`; cutover is per graph;
    and `tools/backfill_copy_turns.py` needs the flag too).
 
 ⚠️ **`set` and `unset` both RESTART the Machine.** App secrets are injected at boot, so the restart is
@@ -5460,9 +5642,9 @@ text, so do not grep the 9090 listener for a counter name.
    | `dsn` | the **8-hex fingerprint** of the value, never the value. To answer "is that the value I set?": `printf %s "$TORTOISE_RECORD_DSN" \| shasum -a 256 \| cut -c1-8` — equal ⇒ the machine carries THIS value; different ⇒ a stale secret, with nothing disclosed either way. ⚠️ The code fingerprints the value **after `.strip()`** (`record_dsn()`), so hash the secret the way it is staged: a file ending in a newline makes your `printf` result differ from the process's for the SAME secret. Trailing whitespace is stripped by both — interior whitespace is refused outright, so it cannot reach here |
    | `single_tenant_declared` | must be **`false`** on hosted. `true` means someone armed the process-global org/graph pair, which the multi-tenant app must refuse (#9192) |
    | `record_write_failures` / `record_non_journal_skips` / `record_position_unproven` | the same three keys `monitoring.metrics()` publishes, under the same names — the failure/decline counters this section's "pass bar" reads (read them beside the positive pair in the next row, not as the whole shape), now readable from the pod without `/mcp` auth. ⚠️ All three are **failure/decline** channels: a `{}` here does NOT evidence that a row was written, so read the positive pair below beside them |
-   | `record_write_failures_durability` / `record_write_retries` | **whether a refusal can be HEALED, and what the door already tried (#14860)** — and read this BEFORE the counter row above. `record_write_failures_durability` is the SAME counter split by class, `{"lost": {…}, "lagging": {…}, "unstated": {…}}`, each inner map `reason → count`: **`lost`** = no journal line exists for those records (on a graph cut over since #14002 the caller does not append, so the write reached NEITHER store) — **nothing will ever replay them; this is data loss and the number to alert on**, at a RATE over a window (never `any(lost) ⇒ page`: the counters are cumulative and never reset, so a zero-threshold fold pins a deployment red for the life of the process — #10185's forbidden fold); **`lagging`** = the journal holds them and a replay heals them (in the form README `refusing` names — an enumerated replay is refused on a cut-over graph); **`unstated`** = the counting site could not say — ⛔ **no production site needs it today** (the SDK's three reasons all state their class: `no_journal` and a journal-less `malformed_dsn` are LOST, `seam_unimportable` follows the write), and it stays in the closed set so a future site that cannot answer lands somewhere honest; ⛔ NOT a synonym for `lagging`, which is the reading that hides loss. `record_write_retries` is the bounded retry's own channel, `{"retrying": n, "recovered": n, "exhausted": n}`: the door re-issues a write the server ABORTED (`40001`/`40P01`/`57014`, up to `LIVE_WRITE_MAX_ATTEMPTS`), so **`recovered` is the count the bound SAVED from `lost`**, and `exhausted` means the bound was spent on a persisting cause (contention, a lock holder, a `statement_timeout` the write does not fit) — the record's own warning line names which. A recovered write is **not** counted on `record_write_failures` at all; only a write that survived every attempt is. ⚠️ Both are `null` (never `{}`) when the snapshot could not be read |
+   | `record_write_failures_durability` / `record_write_retries` / `record_write_failure_causes` | **whether a refusal can be HEALED, and what the door already tried (#14860)** — and read this BEFORE the counter row above. `record_write_failures_durability` is the SAME counter split by class, `{"lost": {…}, "lagging": {…}, "unstated": {…}}`, each inner map `reason → count`: **`lost`** = no journal line exists for those records (on a graph cut over since #14002 the caller does not append, so the write reached NEITHER store) — **nothing will ever replay them; this is data loss and the number to alert on**, at a RATE over a window (never `any(lost) ⇒ page`: the counters are cumulative and never reset, so a zero-threshold fold pins a deployment red for the life of the process — #10185's forbidden fold); **`lagging`** = the journal holds them and a replay heals them (in the form README `refusing` names — an enumerated replay is refused on a cut-over graph); **`unstated`** = the counting site could not say — ⛔ **no production site needs it today** (the SDK's three reasons all state their class: `no_journal` and a journal-less `malformed_dsn` are LOST, `seam_unimportable` follows the write), and it stays in the closed set so a future site that cannot answer lands somewhere honest; ⛔ NOT a synonym for `lagging`, which is the reading that hides loss. `record_write_retries` is the bounded retry's own channel, `{"retrying": n, "recovered": n, "exhausted": n}`: the door re-issues a write the server ABORTED (`40001`/`40P01`/`57014`, up to `LIVE_WRITE_MAX_ATTEMPTS`), so **`recovered` is the count the bound SAVED from `lost`**, and `exhausted` means the bound was spent on a persisting cause (contention, a lock holder, a `statement_timeout` the write does not fit) — the record's own warning line names which. A recovered write is **not** counted on `record_write_failures` at all; only a write that survived every attempt is. `record_write_failure_causes` is **WHY** the refused writes failed (#12822): the failing driver class plus its SQLSTATE where the driver sets one, `{"AdminShutdown/57P01": n, "QueryCanceled/57014": n, …}`, or the **bare class** when it sets none — ⚠️ which on the `plan_refused` arm is the PROJECTOR's own class, from an **OPEN** set (a schema not on disk, an undeclared record type, a serialization fault, a migrations-file read fault), and never a driver's, because the plan build before any statement holds no connection. ⛔ That "never a driver's" half is a property of TODAY's plan build, not a structural guard: the door reads the innermost CODED frame of the whole chain, so a plan-build refusal that ever wrapped a driver error would publish that pair here. On `write_failed` (`{"OperationalError": 4}`) a bare class is a fault the driver gave NO SQLSTATE for — most often the connect, but a connection lost mid-statement or inside `commit()` raises the same bare class with the same missing `pgcode`, so this bucket does NOT separate the three the `write_failed` token covers (connect, statement, `commit()`) and must not be read as naming one; ⛔ and a bare class on this arm is not always a DRIVER's: a refusal raised AFTER the plan was built — the tenant-GUC read-back's `RecordProjectionError`, raised with no `from` — is counted on this same token as a bare PROJECTOR class, so the bucket names a FAULT and never who raised it; ⛔ and `AdminShutdown/57P01`, not `OperationalError/57P01`, is what a coded `57P01` produces, because psycopg2 raises the CamelCase PostgreSQL CONDITION class for every coded SQLSTATE (`errors.lookup("57P01")` → `AdminShutdown`, a subclass of `OperationalError`) — an operator greps the condition name — keyed over the life of THIS process — so the counter can be ASKED instead of waiting on a `flyctl logs` grep (six turns of that issue stalled on one `grep 'did not write (write_failed)'`). It answers the divergence the three candidate roots need: `AdminShutdown/57P01` at the tenant GUC is the post-borrow gap (#13168's stated residual), `57014`/`55P03` is contention and wants a bounded statement, and a `RecordStatement`/`DatatypeMismatch` class is a payload shape — three different remedies, which is why one `write_failed` token was not enough. ⚠️ The class is read from the DRIVER's own attribute (`pgcode`, or `sqlstate`), never parsed out of the message text: a record whose PAYLOAD happens to contain `57014` must not be classified as a cancelled statement — and it is taken from the **innermost** frame carrying a code, because the door wraps a driver error in `RecordStatementError` → `RecordWriteError`, so the outer name describes the wrap, not the cause. The map is **BOUNDED** (`RECORD_FAILURE_CAUSE_CAP` entries plus `other`): overflow folds into `other` rather than being dropped, so the cap never LOSES a counted refusal — `sum(causes.values())` equals the refusals that **STATED** a cause. ⚠️ Not every refusal does: an arm holding no exception in scope names no class, and that family is the door's refusals that hold NO exception — the pre-write ones (a position refusal, a refused tenant, `circuit_open`, whose class the refusal that TRIPPED the breaker already counted) AND the POST-write `position_divergence` guard, which refuses AFTER its statements ran, so `{}` beside `write_failed` never means the write did not start — so read it as a rule rather than a list; ⛔ "pre-write" is not the boundary in EITHER direction: the door's `malformed_dsn` arm is pre-write and DOES hold one (a tracked gap, below), and the divergence guard holds none on the far side of the write; `journal_collision` deliberately states none either — its REASON token already names its class — the SDK's own writer (`sdk.py`, the capture path's three reasons) forwards none at all, and so does the door's `malformed_dsn` arm (it holds the `RecordWriteError` from `record_dsn()`) — those last two are GAPS rather than decisions, filed as #16159 — so `{}` here means **no counted refusal stated a class**, never "the writes were healthy": read it BESIDE `record_write_failures`, which is the total, and `{"journal_collision": 3}` beside `{}` is three collisions, not three mysteries. A cause set is the innermost CODED frame's `class/SQLSTATE` — or, when no frame in the chain carries a code, the innermost frame's own class name — and is open-ended, which is why this is a capped in-process map and not a metric label (the OpenTelemetry rule: exception attributes belong on span events, not in metric labels). ⚠️ All three are `null` (never `{}`) when the snapshot could not be read |
    | `record_writes_applied` / `record_last_write_at` | **the positive channel (#9548)** — the number of live record writes THIS PROCESS has committed since it started, and the instant of the last one (ISO-8601 UTC). This is the field that answers *"is the record actually writing?"* on its own: `record_write_failures: {}` is equally consistent with "writes are landing" and with "no write has ever reached the seam", which is how #9548 was closed on an empty object and reopened. Read it **before and after** a capture: an unchanged count means nothing was written, whatever the failures object says. ⚠️ The two `null`s mean DIFFERENT things and `counters_error` is what separates them: for `record_writes_applied`, `null` = the counter could not be READ (so a `.get(…, 0)` must not turn an unanswered read into the never-writing finding), while for `record_last_write_at`, `null` = this process has not committed a write since it started, and it is also `null` on an unread snapshot. ⚠️ Two honest limits: they are in-process, so they reset on deploy/restart (`record_last_write_at` is how you date them), and a non-zero value claims *a transaction committed in this process*, not *how many rows landed* — the SQL row count below is still the witness for rows |
-   | `degraded` / `degraded_reasons` / `refusing` | **the record's own verdict, and the field to read first** (#10185, #10620). `degraded`: `null` = not evaluated, because the counter snapshot could not be read (see `counters_error`) or the verdict itself could not be read (see `refusal_error`); `false` = no armed write was refused inside the window; `true` = **rows were dropped in the last `RECORD_REFUSAL_WINDOW_SECONDS` (5 min)**, and it flips `status` to `degraded`. `refusing` names *what* is refusing and *how long ago*: `{"reason": …, "age_s": …, "durability": …}`, or `null` = nothing is refusing. ⛔ The **third key is `#14860`**'s: the CLASS of the newest refusal (`lost` / `lagging` / `unstated`, the same closed set as `record_write_failures_durability`), so the verdict itself says whether the rows are recoverable — `degraded_durability` beside it is the same fact published on the bool's own row, and both are `null` when nothing is refusing or the verdict could not be read. ⛔ The key is **ABSENT** when the verdict could not be read (`refusal_error` non-null), deliberately: absence and "not evaluated" are one fact, so a consumer must never read a missing key as "nothing is refusing" — the same rule `degraded: null` follows, one field over (#10648 review P3). `degraded_reasons` carries the reason behind that verdict with its cumulative count, and `degraded_durability` names the CLASS of the newest refusal (`lost` / `lagging` / `unstated`, #14860) so a red deployment says whether the rows are recoverable without a second read — `null` when nothing is refusing. ⛔ **The verdict is WINDOW-based, not a fold over the counters** — #10185 measured that folding `any(record_write_failures)` pins a deployment `degraded` for the life of the process after one transient refusal (and an always-red flag is one an operator ignores), while a restart reads `ok` with the rows still missing. So it CLEARS on its own after a quiet window, with no restart and **no counter reset or hidden** — read `record_write_failures` for the history, `degraded`/`refusing` for *now*. The vocabulary is EIGHT values, and **not all are replay-healable**: `write_failed` (the record was unreachable, or a statement failed — a replay heals an OUTAGE and RE-FAILS a statement that failed on the record's OWN data, such as a CHECK: fix the producer's data or the constraint there, #13207), `plan_refused` (the PROJECTOR could not BUILD a plan for this record at all, so NO statement ran: an undeclared/refused record type, a carrier with no snapshot, an unusable key or endpoint, a caller watermark the projector refuses — **replay re-refuses**, so the remedy is the PRODUCER or the RECORD, never a replay — and the rows it already cost are healed by a JOURNAL fold (`tools/record_runner.py plan --from-checkpoint` then `apply --acknowledge-plan N`), not by replaying the record. ⛔ **A JOURNAL fold on the JOURNALED arm only**: on the RECORD-ONLY arm (`journal_skipped`, a cut-over graph — #14002) NOTHING was journaled and the write reached NEITHER store, so there is no line for a fold to read and the remedy is a RE-EMIT from the producer (`live_write`'s own wording for the same state; `record_writer`'s WARN branches on the flag for exactly this reason). ⚠️ The fold plans through the same `replay_plan`, so it re-refuses IDENTICALLY until the cause is fixed — it heals the rows a fixed cause left behind, and is not a way past the refusal. ⛔ A STATEMENT that failed to EXECUTE — a CHECK constraint such as #13207's `chk_point_baseline_complete`, a driver error, a connection dropped mid-transaction — is NOT this token and stays on `write_failed`: the store was reached and asked, and so is every refusal raised AFTER the plan was built (the tenant-GUC read-back, a connecting role that bypasses RLS, the cutover guard's own failed `SELECT`) — those are DSN/role facts, which is why the classification is the plan-build PHASE and not the exception class. ⚠️ **ONE SUCH REFUSAL IS A DEPLOYMENT FACT AND STILL LANDS HERE**: a record schema that is not on disk (`the record schema is not on disk — no CREATE TABLE found for …`) raises INSIDE the plan build, so that `plan_refused` reading is fixed by a **redeploy / wheel with `record_migrations`**, not by a change to the producer; #11783 split it out of `write_failed` after 182 shape-refusals read exactly like a transport outage while every database probe was healthy), `circuit_open` (replay heals), `no_tenant` (heal the tenant resolution, then replay), `malformed_dsn` (fix the value); but `journal_collision` (the position row holds something this write cannot index: a DIFFERENT record type, a DIFFERENT capture time, an identity the surviving row CONTRADICTS even at the SAME instant, or a `ts`-less write whose capture time cannot be compared at all (so a re-derived catch-up write is refused too) — #9318: a replay **re-raises**, so the remedy is journal identity in the key, #12894. ⚠️ NOT raised for DRIFT: the same record type at the SAME capture instant with a re-derived payload whose identities do NOT contradict (`agrees`, `one_sided`, `none`) is read as this record's own drift and is SILENT — no exception and **no `journal_collision` counter** — so an operator hunting a counter for that shape will find none; it is a stated admission in `JournalPositionCollision`, not an outage), `no_journal` (armed with **no journal** — no source exists, **no replay can heal it**), and `seam_unimportable` (the record module could not be imported, so the seam never ran) are fixed by their own cause, **not** by a replay. ⛔ Which means a pair naming **CONTRADICTING** identities is refused at the SAME instant — the contradicting-identity arm in the parenthetical above (an equal instant is a coordinate, not identity: it is a second record there, or this record re-keyed since, and the message names both) — so that pair is fixed by neither a replay nor the drift admission described in this cell. ⚠️ `record_non_journal_skips` and `record_position_unproven` are deliberately NOT folded in: those are healthy declines and self-healing skips, not lost rows |
+   | `degraded` / `degraded_reasons` / `refusing` | **the record's own verdict, and the field to read first** (#10185, #10620). `degraded`: `null` = not evaluated, because the counter snapshot could not be read (see `counters_error`) or the verdict itself could not be read (see `refusal_error`); `false` = no armed write was refused inside the window; `true` = **rows were dropped in the last `RECORD_REFUSAL_WINDOW_SECONDS` (5 min)**, and it flips `status` to `degraded`. `refusing` names *what* is refusing and *how long ago*: `{"reason": …, "age_s": …, "durability": …, "cause": …}` (four keys since #12822), or `null` = nothing is refusing. ⛔ The **third key is `#14860`**'s: the CLASS of the newest refusal (`lost` / `lagging` / `unstated`, the same closed set as `record_write_failures_durability`), so the verdict itself says whether the rows are recoverable — `degraded_durability` beside it is the same fact published on the bool's own row, and both are `null` when nothing is refusing or the verdict could not be read. ⛔ The **fourth key is `#12822`**'s: `"cause"`, the newest refusal's failing class + SQLSTATE (`"AdminShutdown/57P01"`) — the SQLSTATE is present only where that frame carries one, so a bare `"OperationalError"` is a STATED cause, not a missing one — or `null` when the arm that refused STATED no class — it held no exception in scope (a position refusal, a refused tenant), or its silence is deliberate (`journal_collision`, whose REASON token already names it), or it is one of the known gaps (`malformed_dsn`, the SDK's own writer — #16159) — `null` there means "the site named no cause", never "healthy". `degraded_cause` beside it publishes the same fact on the bool's own row (read with `.get`, so a monitoring stand-in answering the pre-#12822 **dict** — one with no `cause` key — cannot turn this liveness read into a `KeyError`; the 3-long *stamp* is a different guard, taken inside `record_refusing` itself), and both are `null` when nothing is refusing or the verdict could not be read. ⛔ The key is **ABSENT** when the verdict could not be read (`refusal_error` non-null), deliberately: absence and "not evaluated" are one fact, so a consumer must never read a missing key as "nothing is refusing" — the same rule `degraded: null` follows, one field over (#10648 review P3). `degraded_reasons` carries the reason behind that verdict with its cumulative count, and `degraded_durability` names the CLASS of the newest refusal (`lost` / `lagging` / `unstated`, #14860) so a red deployment says whether the rows are recoverable without a second read — `null` when nothing is refusing. ⛔ **The verdict is WINDOW-based, not a fold over the counters** — #10185 measured that folding `any(record_write_failures)` pins a deployment `degraded` for the life of the process after one transient refusal (and an always-red flag is one an operator ignores), while a restart reads `ok` with the rows still missing. So it CLEARS on its own after a quiet window, with no restart and **no counter reset or hidden** — read `record_write_failures` for the history, `degraded`/`refusing` for *now*. The vocabulary is EIGHT values, and **not all are replay-healable**: `write_failed` (the record was unreachable, or a statement failed — a replay heals an OUTAGE and RE-FAILS a statement that failed on the record's OWN data, such as a CHECK: fix the producer's data or the constraint there, #13207), `plan_refused` (the PROJECTOR could not BUILD a plan for this record at all, so NO statement ran: an undeclared/refused record type, a carrier with no snapshot, an unusable key or endpoint, a caller watermark the projector refuses — **replay re-refuses**, so the remedy is the PRODUCER or the RECORD, never a replay — and the rows it already cost are healed by a JOURNAL fold (`tools/record_runner.py plan --from-checkpoint` then `apply --acknowledge-plan N`), not by replaying the record. ⛔ **A JOURNAL fold on the JOURNALED arm only**: on the RECORD-ONLY arm (`journal_skipped`, a cut-over graph — #14002) NOTHING was journaled and the write reached NEITHER store, so there is no line for a fold to read and the remedy is a RE-EMIT from the producer (`live_write`'s own wording for the same state; `record_writer`'s WARN branches on the flag for exactly this reason). ⚠️ The fold plans through the same `replay_plan`, so it re-refuses IDENTICALLY until the cause is fixed — it heals the rows a fixed cause left behind, and is not a way past the refusal. ⛔ A STATEMENT that failed to EXECUTE — a CHECK constraint such as #13207's `chk_point_baseline_complete`, a driver error, a connection dropped mid-transaction — is NOT this token and stays on `write_failed`: the store was reached and asked, and so is every refusal raised AFTER the plan was built (the tenant-GUC read-back, a connecting role that bypasses RLS, the cutover guard's own failed `SELECT`) — those are DSN/role facts, which is why the classification is the plan-build PHASE and not the exception class. ⚠️ **ONE SUCH REFUSAL IS A DEPLOYMENT FACT AND STILL LANDS HERE**: a record schema that is not on disk (`the record schema is not on disk — no CREATE TABLE found for …`) raises INSIDE the plan build, so that `plan_refused` reading is fixed by a **redeploy / wheel with `record_migrations`**, not by a change to the producer; #11783 split it out of `write_failed` after 182 shape-refusals read exactly like a transport outage while every database probe was healthy), `circuit_open` (replay heals), `no_tenant` (heal the tenant resolution, then replay), `malformed_dsn` (fix the value); but `journal_collision` (the position row holds something this write cannot index: a DIFFERENT record type, a DIFFERENT capture time, an identity the surviving row CONTRADICTS even at the SAME instant, or a `ts`-less write whose capture time cannot be compared at all (so a re-derived catch-up write is refused too) — #9318: a replay **re-raises**, so the remedy is journal identity in the key, #12894. ⚠️ NOT raised for DRIFT: the same record type at the SAME capture instant with a re-derived payload whose identities do NOT contradict (`agrees`, `one_sided`, `none`) is read as this record's own drift and is SILENT — no exception and **no `journal_collision` counter** — so an operator hunting a counter for that shape will find none; it is a stated admission in `JournalPositionCollision`, not an outage), `no_journal` (armed with **no journal** — no source exists, **no replay can heal it**), and `seam_unimportable` (the record module could not be imported, so the seam never ran) are fixed by their own cause, **not** by a replay. ⛔ Which means a pair naming **CONTRADICTING** identities is refused at the SAME instant — the contradicting-identity arm in the parenthetical above (an equal instant is a coordinate, not identity: it is a second record there, or this record re-keyed since, and the message names both) — so that pair is fixed by neither a replay nor the drift admission described in this cell. ⚠️ `record_non_journal_skips` and `record_position_unproven` are deliberately NOT folded in: those are healthy declines and self-healing skips, not lost rows |
    | `cache_leg_failures` | **the CACHE half of the write, which nothing used to measure (#12943)** — how many times THIS PROCESS has built an SDK whose cache is *not the record's store*: a record **armed** (`TORTOISE_RECORD_DSN` set) with **no shared cache** (`TORTOISE_DB_URI` unset), so the write lands in Postgres and the cache beside it is a local file in the container. There is no graph-binding condition — the count also rises for a construction that binds no graph (`_registry_anchor`, a read-path `_data_sdk`). ⛔ **A non-zero value does NOT flip `status`/`ok`, and is deliberately not in the EIGHT-value `degraded` vocabulary above:** #10185 ruled the verdict window-based over rows actually DROPPED, and a split cache drops no rows — it strands them in a store the record is not in. Read it as HISTORY beside `record_write_failures`, not as a verdict; `degraded` stays the field that answers *now*. ⚠️ **The unit is SDK constructions, not writes**, so it is NOT comparable with `record_writes_applied` beside it: the store choice is made once per construction, and `_data_sdk` serves reads through the same path. **`{}` here is the healthy answer and means no split was FOUND, never that a write happened — and it is a PRESENCE test on `TORTOISE_DB_URI`, so a cache on a localhost/sidecar host is NOT counted (the predicate cannot see locality; #12943's docstring names it).** ⛔ Read it on the process that PERFORMED the write: a process with a shared cache reports `{}` by construction, so the app's `0` says nothing about the worker whose writes are stranded — and the split is per PROCESS, not per deployment (a write from a process with no `TORTOISE_DB_URI` files truth in the shared Postgres and cache in a local file). Two remedies, one per deployment shape: set `TORTOISE_DB_URI` to the shared cache, or — for a genuine single-tenant self-host — declare `TORTOISE_RECORD_SINGLE_TENANT=1` with the org/graph pair and treat the local cache as intended. The same fact is logged as a one-per-process WARNING naming both variables. `null` = the counter could not be READ |
    | `counters_error` | why the counter snapshot could not be read, or `null`. Kept apart from `error` so the pairing above stays true; non-null also flips `status` to `degraded` |
    | `refusal_error` | why the **refusal verdict** could not be read, or `null`. Kept apart from `error` for the same reason as `counters_error`, and one field further: `error`'s remedy is "fix the DSN", which is the wrong row for an unreadable process global. When it is non-`null` the verdict was NOT EVALUATED, so `degraded` is `null` — never `false`, which would claim "nothing is refusing" about a read that never happened. Non-null also flips `status` to `degraded` |

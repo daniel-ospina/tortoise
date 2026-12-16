@@ -31,6 +31,7 @@ import logging
 
 import pytest
 
+from tests._pack_declared_mechanism import pack_declares
 from tortoise.pack_registry import (
     CORE_PREDICATES,
     SEMANTICS_MECHANISMS,
@@ -48,9 +49,21 @@ def sdk(tmp_path):
 
 
 def _two_points(sdk):
+    """A FRESH pair of claim points with the two fixture sentences.
+
+    ⛔ ``dedup=False`` is the HELPER's contract, not a product claim: several
+    tests call it more than once per test to get a pair that is NOT already
+    mechanised (a pair carries at most one mechanism, #12067's closed set), and
+    the `IMPL`/`NAND` spellings must reach the WRITE under test rather than the
+    pair that already carries the other mechanism. Since #15700 ``create_point``
+    folds identical content by default, so the second call returned the first
+    pair's ids. Every assertion is unchanged.
+    """
     return (
-        sdk._create_point("statement", "the migration finished")["id"],
-        sdk._create_point("statement", "the migration did not finish")["id"],
+        sdk._create_point("statement", "the migration finished",
+                         dedup=False)["id"],
+        sdk._create_point("statement", "the migration did not finish",
+                         dedup=False)["id"],
     )
 
 
@@ -91,9 +104,13 @@ def test_mechanism_map_is_ontology_s8s_table():
     assert set(SEMANTICS_MECHANISMS) <= SEMANTICS_VALUES
     assert set(SEMANTICS_MECHANISMS.values()) <= CORE_PREDICATES
     # ONTOLOGY §8 gives these NO mechanism (`—`): structural/neutral meanings,
-    # over which either mechanism may be spelled.
+    # over which either mechanism may be spelled. #15642 (owner ruling
+    # 2026-12-09) added the provisioning/use three, which are structural for the
+    # same reason — they describe who does what for whom, not whether a claim is
+    # more likely.
     assert SEMANTICS_VALUES - set(SEMANTICS_MECHANISMS) == {
         "related", "transacts", "ownedBy", "managedBy",
+        "realises", "serves", "access",
     }
 
 
@@ -212,9 +229,14 @@ def test_a_pack_only_contradiction_names_no_meaning_the_caller_never_gave(sdk):
     # mechanism (#12067's closed set), and these assertions are about the
     # WARNING each write produces.
     a, b = _two_points(sdk)
-    # direction IMPL: the pack declares NAND (`competesWith`), again no meaning.
-    impl_case = _mechanism_warnings(
-        sdk._create_operator("IMPL", a, [b], label="competesWith"))[0]["message"]
+    # direction IMPL: the pack declares NAND, again no meaning. ⛔ The declaration
+    # is TEST-LOCAL (#15195): the shipped `competesWith` row was RETIRED to a
+    # declaration-only declaration — competition is a charged SET, so the word no
+    # longer binds a mechanism — and a test whose subject is the WARNING must not
+    # depend on a manifest row whose binding the product deliberately removed.
+    with pack_declares("competesWith", "NAND"):
+        impl_case = _mechanism_warnings(
+            sdk._create_operator("IMPL", a, [b], label="competesWith"))[0]["message"]
     assert "IMPL wire" in impl_case, impl_case
     assert "RAISES the target's confidence" in impl_case, impl_case
     assert "LOWERS the target's confidence" not in impl_case, impl_case
@@ -704,10 +726,18 @@ def test_label_alone_is_read_as_a_meaning(sdk):
 
 def test_pack_declared_relation_mechanism_is_compared(sdk):
     """A pack-declared predicate carries a declared `mechanism` — the datum the
-    registry rows already hold. `competesWith` (product-strategy) declares NAND,
-    so an IMPL write of it is the same logic inversion."""
+    registry rows already hold — so an IMPL write of a NAND-declaring relation is
+    the same logic inversion.
+
+    ⛔ The declaration is TEST-LOCAL (#15195, the issue's own checklist item): the
+    shipped `competesWith` row is now `declarationOnly` with no `mechanism`, and a
+    suite that read the shipped row would be asserting a manifest fact instead of
+    the warning it is named for. That the shipped row binds nothing is asserted on
+    its own terms in `tests/test_15195_choice_sets.py`.
+    """
     a, b = _two_points(sdk)
-    op = sdk._create_operator("IMPL", a, [b], label="competesWith")
+    with pack_declares("competesWith", "NAND"):
+        op = sdk._create_operator("IMPL", a, [b], label="competesWith")
     warns = _mechanism_warnings(op)
     assert warns, op.get("warnings")
     assert "NAND" in warns[0]["message"], warns[0]["message"]
@@ -725,12 +755,14 @@ def test_agreeing_mechanism_does_not_warn(sdk):
 
 
 def test_neutral_meaning_does_not_pin_a_mechanism(sdk):
-    """The FOUR meanings ONTOLOGY §8 gives no mechanism (`related`,
-    `transacts`, `ownedBy`, `managedBy`) must never be reported: they are
-    structural/neutral, so neither spelling contradicts them. Reporting one
-    would invent an ontology ruling the model never made."""
+    """The meanings ONTOLOGY §8 gives no mechanism (`related`, `transacts`,
+    `ownedBy`, `managedBy`, and #15642's `realises`/`serves`/`access`) must
+    never be reported: they are structural/neutral, so neither spelling
+    contradicts them. Reporting one would invent an ontology ruling the model
+    never made."""
     a, b = _two_points(sdk)
-    for semantics in ("related", "transacts", "ownedBy", "managedBy"):
+    for semantics in ("related", "transacts", "ownedBy", "managedBy",
+                      "realises", "serves", "access"):
         assert semantics not in SEMANTICS_MECHANISMS, semantics
         for op_type in ("IMPL", "NAND"):
             # Fresh pair per write — one pair carries at most one mechanism

@@ -406,35 +406,60 @@ def test_the_org_seed_surface_delegates_the_seed_doors_to_the_sdk():
 
     It must forward `create_subject_anchor` to the SDK's own door with the caller's props intact
     (and no fabricated kind — `#9572`), so the seed's write path is the SDK's write path.
+
+    `create_edge` is checked on BOTH real surfaces, because that door takes no qualifier parameter:
+    the seed only ever passes `memberOf` today, but the door accepts ANY predicate, and a bare
+    `access` must be refused there too (`pack_registry.bare_edge_refusal` — #15737 review P2-2). A
+    surface that forwards it into the private mint is a generic door outside "every generic door".
+    The refusal rides THIS test's single `surface.create_edge` call site on purpose: the
+    `sdk_privatise` count is a ratchet over untyped `.create_edge(` receivers, so a second call site
+    would red CI for coverage the loop already gives.
     """
-    from tortoise.hosted_api import _OrgSeedSurface
+    from tortoise import hosted_api
+    from tortoise.onboarding import selfhost
 
-    seen = []
+    for surface_cls in (hosted_api._OrgSeedSurface, selfhost._SdkSeedSurface):
+        class _Sdk:
+            def __init__(self):
+                self.seen: list[tuple] = []
 
-    class _Sdk:
-        def _get_proj(self):
-            return None  # this test drives the write doors, not the read
+            def _get_proj(self):
+                return None  # this test drives the write doors, not the read
 
-        def _create_subject(self, name, **props):
-            seen.append(("subject", name, dict(props)))
-            return {"id": f"sub-{name}", **props}
+            def _create_subject(self, name, **props):
+                self.seen.append(("subject", name, dict(props)))
+                return {"id": f"sub-{name}", **props}
 
-        def _create_edge(self, relation, from_id, to_id):
-            seen.append(("edge", relation, from_id, to_id))
-            return {"relation": relation}
+            def _create_edge(self, relation, from_id, to_id):
+                self.seen.append(("edge", relation, from_id, to_id))
+                return {"relation": relation}
 
-    surface = _OrgSeedSurface(_Sdk())
-    created = surface.create_subject_anchor("Acme", subjectKind="organization",
-                                            entityType="Organization")
-    assert created["id"] == "sub-Acme"
-    assert seen[-1][0] == "subject"
-    assert seen[-1][2]["subjectKind"] == "organization"
-    assert seen[-1][2]["entityType"] == "Organization", (
-        "the surface dropped a caller prop on its way to the SDK door")
-    surface.create_edge("WORKS_AT", "sub-Acme", "sub-Alex")
-    assert seen[-1] == ("edge", "WORKS_AT", "sub-Acme", "sub-Alex")
-    # and it never advertises the SDK's private spelling, which is what the seed must not call
-    assert not hasattr(_OrgSeedSurface, "_create_subject")
+        sdk = _Sdk()
+        surface = surface_cls(sdk)
+        created = surface.create_subject_anchor("Acme", subjectKind="organization",
+                                                entityType="Organization")
+        assert created["id"] == "sub-Acme"
+        assert sdk.seen[-1][0] == "subject"
+        assert sdk.seen[-1][2]["subjectKind"] == "organization"
+        assert sdk.seen[-1][2]["entityType"] == "Organization", (
+            "the surface dropped a caller prop on its way to the SDK door")
+
+        for relation, refusal in (("WORKS_AT", None), ("access", "QUALIFIER")):
+            try:
+                surface.create_edge(relation, "sub-Acme", "sub-Alex")
+            except ValueError as exc:
+                assert refusal is not None, (surface_cls.__name__, relation, exc)
+                assert refusal in str(exc), exc
+                assert sdk.seen[-1] != ("edge", relation, "sub-Acme", "sub-Alex"), (
+                    f"{surface_cls.__name__} reached the private mint with a bare "
+                    f"`access` before refusing it: {sdk.seen[-1]}")
+            else:
+                assert refusal is None, (
+                    f"{surface_cls.__name__} wrote {relation!r} bare — "
+                    "`pack_registry.bare_edge_refusal` says it must refuse")
+                assert sdk.seen[-1] == ("edge", relation, "sub-Acme", "sub-Alex")
+        # and it never advertises the SDK's private spelling, which is what the seed must not call
+        assert not hasattr(surface_cls, "_create_subject")
 
 
 def test_the_seed_double_does_not_fabricate_a_subject_kind():

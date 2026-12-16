@@ -119,7 +119,7 @@ def _seed(sdk: TortoiseSDK, seeds: list[dict], *,
             continue
         event_id = seed.get("eventId") or f"ev-{i}"
         proj.g.query(
-            "MERGE (e:Event {eventId: $eid}) SET e.startedAt = $st",
+            "MERGE (e:Event {id: $eid}) SET e.eventId = $eid, e.startedAt = $st",
             params={"eid": event_id, "st": f"{sdate}T10:00:00Z"},
         )
     session_dates = {seed.get("label", f"s{i}"): seed.get("session_date") or ""

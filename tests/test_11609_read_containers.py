@@ -43,6 +43,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tortoise import choice_sets
 from tortoise.sdk import TortoiseSDK
 from tortoise.tool_registry import (
     RETIRED_TOOL_REGISTRY,
@@ -67,8 +68,21 @@ def _bare_sdk(monkeypatch, doors, reached):
         return _fn
 
     for door in doors:
-        monkeypatch.setattr(TortoiseSDK, door, record(door))
+        if door in MODULE_DOORS:
+            monkeypatch.setattr(MODULE_DOORS[door][0], door, record(door))
+        else:
+            monkeypatch.setattr(TortoiseSDK, door, record(door))
     return sdk
+
+
+#: Doors that are NOT methods on the class: a module-level function the arm imports
+#: and hands the SDK to. The map is `door name -> (module, attribute)` so the
+#: substitution lands where the arm actually reads it (#15195's `choices` imports
+#: `read_choices` from `tortoise.choice_sets` at call time, so patching the module
+#: attribute is what the dispatch sees).
+MODULE_DOORS: dict[str, tuple[object, str]] = {
+    "read_choices": (choice_sets, "read_choices"),
+}
 
 
 # ── row 6 — graph_overview, section= ──────────────────────────────────
@@ -86,6 +100,9 @@ GRAPH_OVERVIEW_DOORS = {
     "audit": "_audit__svc",
     "dream_health": "_dream_health_check",
     "topics": "_list_topics",
+    # #15195 — the one arm that hands the SDK to a MODULE function rather than
+    # calling one of its own private doors; see `MODULE_DOORS`.
+    "choices": "read_choices",
 }
 
 
@@ -210,13 +227,22 @@ class TestOverviewSectionSets:
         `audit`/`dream_health` out and its two transport-only sections in. That is a
         presentation decision on each side — the defect was that each side said they
         were the same, so a caller could not know which envelope to expect.
+
+        The DIFFERENCE is not remembered here: the transport's own declaration
+        (`_OVERVIEW_SUMMARY_SKIP`) IS the set it folds out, so the relation below says
+        "the transport ignores exactly what it declared it ignores" — which survives a
+        section being added to either side (measured: #15195's `choices` joined the
+        declared fold-out set, and this assertion did not have to be re-cut).
         """
         from tortoise import mcp_server as ms
 
         sdk_fold = set(TortoiseSDK.GRAPH_OVERVIEW_SECTIONS) - set(
             TortoiseSDK.GRAPH_OVERVIEW_NEEDS_ARGUMENT)
         transport_fold = set(ms._OVERVIEW_DEFAULT_SUMMARY_KEYS)
-        assert sdk_fold - transport_fold == {"audit", "dream_health"}
+        declared_out = set(ms._OVERVIEW_SUMMARY_SKIP) & sdk_fold
+        assert sdk_fold - transport_fold == declared_out, (
+            "the transport folds out a section it did not DECLARE folded out (or the "
+            f"reverse): {sorted((sdk_fold - transport_fold) ^ declared_out)}")
         assert transport_fold - sdk_fold == set(ms._OVERVIEW_TRANSPORT_ONLY_SECTIONS)
 
 
@@ -250,7 +276,20 @@ class TestSearchKnowledge:
             lambda self, tag, _record_reads=True: reached.append(
                 ("_query_points_by_tag", (), {}))
             or [{"id": "point-1"}])
-        kwargs = {"query": "q", "tag": "t", "title": "a title"}
+        # ⛔ Each mode is handed ONLY its own discriminator (#15429): `tag` and
+        # `full_text` are ENUMERATION arms — they cannot apply text, a tag, a
+        # title, a traversal path…, so they REFUSE those rather than answer the
+        # whole population as if the argument had been used. A shared dict of
+        # every mode's kwargs made this case measure the refusal instead of
+        # mode → door reach; the refusal set is pinned where it lives, in
+        # `test_11609_p12_query_destination`.
+        kwargs = {
+            "hybrid": {},
+            "tag": {"tag": "t"},
+            "sessions": {"query": "q"},
+            "entry_points": {"query": "q"},
+            "issue_insight": {"title": "a title"},
+        }[mode]
         sdk.search_knowledge(mode=mode, **kwargs)
         assert [r[0] for r in reached] == [door]
 
@@ -973,7 +1012,7 @@ class TestProvenanceDoorIsNotAReadTier:
             f"tortoise_provenance is tiered {row.risk!r}: its claim arm reaches "
             "get_confidence, whose lazy dream WRITES n.confidence (#4122)")
         assert row.annotations is not None
-        assert row.annotations.readOnlyHint is False, (
+        assert row.annotations.read_only_hint is False, (
             "readOnlyHint is what a client auto-approves on — a maintenance-tier "
             "door must not claim it (#4122)")
 

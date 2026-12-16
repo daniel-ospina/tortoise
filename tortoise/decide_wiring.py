@@ -30,6 +30,18 @@ over the same triple are two claims. The endpoint labels are deliberately NOT
 in the identity: the write door admits :Point/:Subject/:Object/:Event endpoints
 (#7902), so anchoring on `:Point` would miss a Subject/Object endpoint and
 duplicate the very edge this guards.
+
+#15147 — EVERY READ HERE IS `ro_query`, NEVER `query`
+
+All four Cypher statements in this module are READS (a menu, a selection, an
+operator lookup and its edge count). They use `GRAPH.RO_QUERY`, because
+`GRAPH.QUERY` CREATES the graph when the key is absent — the rule `sdk.py` states
+for every read (`tortoise/sdk.py:22035`) — and because RO_QUERY refuses a write
+outright, so a future edit that turns one of these into a mutation fails loudly
+instead of silently writing (FalkorDB, *GRAPH.RO_QUERY*: "runs a read-only
+openCypher query … returns an error if the query attempts any write").
+`tools/sdk_privatise.py --check` counts an untyped `.query(` receiver as residue
+and RATCHETS that count, so `query` on `proj.g` is also a red on `surface-guard`.
 """
 from __future__ import annotations
 
@@ -195,6 +207,144 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
     return id_by_key, option_ids, statuses
 
 
+#: The ONE predicate that records a decision's menu — `(entity)-[:consideredIn]->
+#: (decision event)`. Registered in `projection.edges._VALID_EDGE_PREDICATES`
+#: and `RECORD_CARRIED_STRUCTURAL_RELS` (S4), so a menu edge is journaled as a
+#: `DirectEdgeCreated` and survives `rebuild_all`. ⛔ NOT `participatesIn` — that
+#: is `Subject -> Event`, means `schema:attendee`, and the event write path mints
+#: it automatically from the participant list (ONTOLOGY §3.6/:203).
+PARTICIPATION_PREDICATE = "consideredIn"
+#: The SELECTION predicate (#15195) — `(entity)-[:selectedIn]->(:Event)`. The
+#: counterpart of the menu, pointing the same way, so the pair reads
+#: symmetrically: the menu says what was weighed, this says what was chosen.
+SELECTION_PREDICATE = "selectedIn"
+
+#: The design's three role words (`docs/plans/2026-12-03-decision-process-and-
+#: options.md` §3) — DERIVED from the menu and selection edges, never stored.
+NOT_WEIGHED = "considered"
+SELECTED = "selected"
+PASSED_OVER = "rejected"
+
+
+def participation_roles(sdk, decision_id: str) -> dict:
+    """Each option's role IN THIS DECISION — **derived, never stored** (#15147 S4).
+
+    ``{"roles": {entity_id: "considered" | "selected" | "rejected"},
+       "selected": [entity_id, ...], "selected_not_in_menu": [entity_id, ...]}``
+
+    ⛔ **THE SELECTION IS EDGES, NOT A FIELD (#15195).** A decision's menu is its
+    ``consideredIn`` edges and its selection is its ``selectedIn`` edges — one per
+    selected option, so a decision that chose three and a decision that chose
+    nothing are both ordinary records, with no sentinel for "chose nothing" and
+    no single-valued slot that could only hold one. This replaced the ``outcome``
+    property, which conflated three facts (concluded?, which option?, none?) in
+    one string.
+
+    WHY THERE IS NO ROLE ON THE EDGE, and this is not a shortcut. `#15147`'s S4
+    originally specified the role as an attribute of the participation edge.
+    That is not expressible at this head: `Projection.create_edge` takes no
+    property parameter (boundary-pinned by `tests/test_references_boundary_5213.py`)
+    and `sdk._record_structural_edge` declines to journal properties (§9.6), so a
+    role so written would be lost by the next `rebuild_all`. The resolution is
+    that **the role needs no carrier at all** — it is a function of two facts
+    already recorded:
+
+      * which entities are in the menu — the ``consideredIn`` edges;
+      * which of them were chosen — the ``selectedIn`` edges.
+
+    A stored role would be a CACHE of this derivation, and all a cache can do is
+    disagree with its inputs. PROV-O §3.3 states the same preference from the
+    other side: *"Because the qualification form is more verbose, the unqualified
+    form should be favored in cases where additional properties are not
+    provided."* Here the additional property is not provided, and is not needed.
+
+    THE DERIVATION, and why it has three values rather than two. The design's
+    §3 table defines three words — *considered* (weighed in this decision, no
+    verdict here), *selected* (an option this decision chose), *rejected*
+    (weighed and passed over) — and it is the PRESENCE OF A SELECTION EDGE that
+    decides between them, gated by whether the decision has ended:
+
+      | selection edge | ended? | role |
+      |---|---|---|
+      | present | either | ``selected`` |
+      | absent | no — open, or not opened | ``considered`` |
+      | absent | yes — concluded or called off | ``rejected`` |
+
+    \u26d4 MULTI-SELECTION IS ORDINARY: several ``selectedIn`` edges mean several
+    chosen, which is what a pool is. There is no single-selection special case
+    and no sentinel for "chose nothing" \u2014 that is simply zero selection edges
+    on an ended decision.
+
+    ⛔ A TWO-WAY ``rejected = in the menu and not the selection`` would make
+    ``considered`` unreachable, so it would silently assert that an OPEN decision
+    had already passed over every option it is still weighing. That is the one
+    thing *"live never implies selected here"* forbids, one direction over.
+
+    ⛔ REJECTION IS DECISION-SCOPED AND NEVER WRITTEN ANYWHERE — no global
+    "rejected" flag, and nothing is deprecated on loss (design §3). This read is
+    the only place the word exists.
+
+    A ``selectedIn`` edge to an entity with no ``consideredIn`` edge is an
+    INCOMPLETE record, not a fourth role. It is reported as
+    ``selected_not_in_menu`` so a caller can tell "nothing was selected" from
+    "the menu and the selection disagree" instead of reading the same ``{}`` for
+    both. The ``selectedIn`` write door prevents the shape (a selection writes
+    the menu edge when it is missing), so a record in this state was written some
+    other way or before that rule.
+    """
+    proj = sdk._get_proj()
+    # The menu, the selection and the decision's own end state in ONE read, so
+    # the decision node is the one the edges actually point at — never a
+    # same-`id` neighbour reached by a second guess (two Events can share a
+    # candidate `id`; `eventId` is the identity).
+    rows = proj.g.ro_query(
+        f"MATCH (o)-[:{PARTICIPATION_PREDICATE}]->(d:Event) "
+        "WHERE d.id = $did OR d.eventId = $did "
+        "OPTIONAL MATCH (s)-[sel:" + SELECTION_PREDICATE + "]->(d) "
+        "RETURN coalesce(o.id, o.name), coalesce(s.id, s.name), d.endedAt "
+        "LIMIT 10000",
+        params={"did": decision_id},
+    ).result_set
+    members: list[str] = []
+    selected_in_menu: set[str] = set()
+    ended = False
+    for member_id, selected_id, ended_at in rows:
+        if isinstance(member_id, str) and member_id and member_id not in members:
+            members.append(member_id)
+        if isinstance(selected_id, str) and selected_id:
+            selected_in_menu.add(selected_id)
+        if ended_at:
+            ended = True
+    # The selections THEMSELVES, whether or not the option is in the menu: a
+    # selection outside the menu is an INCOMPLETE record and must be reported,
+    # not silently folded into the menu.
+    sel_rows = proj.g.ro_query(
+        f"MATCH (s)-[:{SELECTION_PREDICATE}]->(d:Event) "
+        "WHERE d.id = $did OR d.eventId = $did "
+        "RETURN coalesce(s.id, s.name) LIMIT 10000",
+        params={"did": decision_id},
+    ).result_set
+    selected = [r[0] for r in sel_rows if isinstance(r[0], str) and r[0]]
+    selected_set = set(selected)
+    # ⛔ THE ROLE IS A FUNCTION OF TWO FACTS, both of which are edges: whether the
+    # option is in the MENU and whether it carries a SELECTION edge. The
+    # decision's end state decides only whether an unselected option has been
+    # passed over (`rejected`) or is still under consideration (`considered`).
+    roles: dict[str, str] = {}
+    for member_id in members:
+        if member_id in selected_set:
+            roles[member_id] = SELECTED
+        elif ended:
+            roles[member_id] = PASSED_OVER
+        else:
+            roles[member_id] = NOT_WEIGHED
+    return {
+        "roles": roles,
+        "selected": selected,
+        "selected_not_in_menu": sorted(selected_set - set(members)),
+    }
+
+
 def find_operators(proj, op_type: str, source_id: str, target_id: str,
                    label: str | None, *,
                    any_label: bool = False) -> list[dict]:
@@ -222,7 +372,7 @@ def find_operators(proj, op_type: str, source_id: str, target_id: str,
     """
     label_arm = "" if any_label else \
         "AND coalesce(op.label, '') = coalesce($label, '') "
-    rows = proj.g.query(
+    rows = proj.g.ro_query(
         # Label-free endpoints: the write door admits :Point/:Subject/:Object/
         # :Event endpoints (#7902), so a `:Point` anchor would miss a
         # Subject/Object endpoint and duplicate the edge. The op node keeps
@@ -246,7 +396,7 @@ def find_operators(proj, op_type: str, source_id: str, target_id: str,
     # predicate is dropped and the count reads OTHER points' edges
     # (`tests/test_relationships_bounded.py`). `r.idx > 0` is null for the
     # mitigation's `mitigated_by` edges, so those cannot inflate the count.
-    counts = dict(proj.g.query(
+    counts = dict(proj.g.ro_query(
         "MATCH (op:Point)-[r]->() "
         "WHERE op.id IN $ids AND r.idx > 0 RETURN op.id, count(r)",
         params={"ids": [row[0] for row in rows]},

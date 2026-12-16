@@ -10,7 +10,7 @@ and it pins the ONE thing a future lane is most likely to get wrong:
   **annotating a list container is not free.** It looks free — the container returns `Any`,
   the door declares `list[dict]`, so "give the container the envelope" reads like a
   type-hint change. It is a WIRE change: FastMCP selects the wrap envelope from the
-  annotation (`fastmcp/tools/base.py:363-369`), so any annotation that declares the
+  annotation (`fastmcp/tools/base.py:543-549`), so any annotation that declares the
   envelope re-wraps every already-dict arm from `<dict>` to `{"result": <dict>}`. A lane
   that annotates, sees the suite green (it pins the doors, not the containers) and ships,
   has silently changed `structuredContent` on six live tools — the #8482 class of defect
@@ -1233,11 +1233,11 @@ def test_the_union_rewraps_an_already_dict_arm():
 def test_a_wrapped_result_also_stamps_the_meta_marker():
     """⛔ §1.1's FOURTH wire fact: `_meta` — the delta a client sees without the schema.
 
-    `fastmcp/tools/base.py:368` stamps `meta={"fastmcp": {"wrap_result": True}}` whenever the
+    `fastmcp/tools/base.py:548` stamps `meta={"fastmcp": {"wrap_result": True}}` whenever the
     annotation selects the wrap, and `None` otherwise (both measured here). An `Any`
     annotation stamps NO `_meta`; every annotation that carries the envelope stamps the
     marker. ⛔ One of the six containers already stamps it BY HAND (`tortoise_graph_overview`'s
-    row-section arms, `_row_section_envelope`, `mcp_server.py:7842`), so the four-fact set is
+    row-section arms, `_row_section_envelope`'s `meta={"fastmcp": {"wrap_result": True}}`), so the four-fact set is
     the contract — for that one tool the marker is not a delta. A client that inspects `_meta`
     — FastMCP's own record that a result was wrapped — therefore sees a FOURTH delta, which
     §1.1 originally listed as three. The count is pinned so a future lane cannot re-derive
@@ -1263,8 +1263,8 @@ def test_the_hand_built_row_envelope_stamps_the_same_marker():
 
     The four-wire-fact answer says the `_meta` marker IS a delta for every container S1 would
     annotate, and is NOT one for `tortoise_graph_overview`, whose row-section arms reach the
-    same envelope through `_row_section_envelope` (`mcp_server.py:7806`, marker at `:7842`,
-    #10085). That exception is the qualifier that keeps §1.1(iv) and §2.1 true, so it has to be
+    same envelope through `_row_section_envelope`'s `meta={"fastmcp": {"wrap_result": True}}`
+    marker (#10085). That exception is the qualifier that keeps §1.1(iv) and §2.1 true, so it has to be
     ASSERTED rather than cited.
 
     ⛔ It was cited in three places and pinned NOWHERE until this test existed, and the gap is
@@ -1313,8 +1313,8 @@ def test_a_dict_annotation_cannot_be_the_answer():
     declare a type on — and FastMCP's own result validation then REFUSES the list arm.
 
     Measured: the `ValueError` is raised in `ToolResult.__init__`
-    (`fastmcp/tools/base.py:148`), reached from `convert_result`'s wrap selection at
-    `:365-368` (no wrap marker, so `structured_content=structured` — a list). It is
+    (`fastmcp/tools/base.py:169`, the check at `:201-205`), reached from `convert_result`'s wrap
+    selection at `:543-548` (no wrap marker, so `structured_content=structured` — a list). It is
     FastMCP's refusal, NOT the Tortoise SDK's: `tortoise/sdk.py` raises nothing of the kind.
     """
     with pytest.raises(ToolError, match="structured_content must be a dict or None"):

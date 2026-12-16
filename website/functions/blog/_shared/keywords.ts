@@ -10,8 +10,10 @@
 // the keywords themselves are Tortoise-domain-specific (issue #1862).
 //
 // Contract:
-//   - Keys = the starter tag taxonomy (12 tags, documented in
-//     docs/research/2026-08-28-tortoise-blog-keywords/research.md §1).
+//   - Keys = the starter tag taxonomy (12 tags). The keyword-research master doc
+//     that documents the taxonomy (#1862) is a PRIVATE company document and lives in
+//     `premise-labs` — this repo publishes the vocabulary itself, below, and nothing
+//     of the tiering/volume/competition reasoning behind it (#15919).
 //   - Values = ACTIONABLE keyword arrays only, ORDERED most-important first:
 //     the first entry of a matched tag becomes the PRIMARY keyword (#8293).
 //     Tiers, volumes and difficulty live in the master doc — do NOT duplicate

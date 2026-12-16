@@ -416,6 +416,137 @@ class TestDrStatus:
         assert "watcher" not in body
         assert body["telemetry"]["sites"]["degraded_site|subject"] == 1
 
+    # The REAL shapes, not synthetic ones: this repo derives the R2 endpoint from
+    # `R2_ACCOUNT_ID` (`hosted_backup._r2_endpoint_from_env`) and hands it to
+    # botocore, whose `EndpointConnectionError` embeds the URL verbatim, and an
+    # R2 failure can carry a presigned URL in its text.
+    _CF_ACCOUNT = "9f2c1a4b8e7d6c5b4a3f2e1d0c9b8a7f"
+    _CF_HOST = f"https://{_CF_ACCOUNT}.r2.cloudflarestorage.com"
+    _TENANT_ERROR = (
+        "R2 read failed for backups/acme/data/g1/dump.enc: "
+        f'Could not connect to the endpoint URL: "{_CF_HOST}" (presigned: '
+        f'"{_CF_HOST}/backups/acme/data/g1/dump.enc?X-Amz-Signature=deadbeef")'
+    )
+
+    def _assert_published_is_scrubbed(self, published: str, arm: str) -> None:
+        assert published, f"the {arm} arm must actually have produced text"
+        assert self._CF_ACCOUNT not in published, (
+            f"[{arm}] the CF account id reached a field published into a public "
+            f"issue: {published!r}"
+        )
+        assert "deadbeef" not in published, (
+            f"[{arm}] the signed-URL credential reached the public field: {published!r}"
+        )
+        # The opposite failure: the field exists to name which artifact failed, so
+        # collapsing it to `***` (i.e. `redact_paths=True`) is not a fix.
+        assert "backups/acme/data/g1/dump.enc" in published, (
+            f"[{arm}] the artifact key is what a triager restores; it must "
+            f"survive: {published!r}"
+        )
+
+    @classmethod
+    def _storage_failing_on(cls, key: str) -> MemoryStorage:
+        """A `MemoryStorage` whose read of ONE key raises the tenant-shaped error."""
+
+        class _FailingRead(MemoryStorage):
+            def download(self, k: str) -> bytes:
+                if k == key:
+                    raise RuntimeError(cls._TENANT_ERROR)
+                return super().download(k)
+
+        return _FailingRead()
+
+    def test_every_status_field_published_publicly_is_scrubbed(self, client, monkeypatch):
+        """#15352: `config_error` and all four `storage_error` arms are published
+        into a PUBLIC GitHub issue body by `.github/scripts/registry-cron.sh`.
+
+        ONE coarse case over every arm, rather than one per arm: the behaviour is
+        a single boundary, and a revert of ANY arm removes the only scrub that
+        field has for these shapes (`redact_error` measurably does not strip them,
+        and the cron's own `redact()` catches the account id only incidentally).
+        """
+        import tortoise.backup_config as backup_config
+        from tortoise.backup_watcher import HEARTBEAT_KEY
+
+        # 1. The `_backup_storage()` raise -> degraded early-return arm.
+        def _broken_storage():
+            raise RuntimeError(self._TENANT_ERROR)
+
+        monkeypatch.setattr(ha_mod, "_backup_storage", _broken_storage)
+        body = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS).json()
+        self._assert_published_is_scrubbed(body["storage_error"], "_backup_storage")
+
+        # 2. The four READ arms, each accumulating into `storage_error`.
+        for key, arm in (
+            (HEARTBEAT_KEY, "heartbeat read"),
+            ("ops/state.json", "ops-state read"),
+            (ha_mod._DRIVER_HEARTBEAT_KEY, "driver-heartbeat read"),
+            (ha_mod._DRILL_RECORD_KEY, "drill-record read"),
+        ):
+            store = self._storage_failing_on(key)
+            monkeypatch.setattr(ha_mod, "_backup_storage", lambda s=store: s)
+            body = client.get("/v1/internal/backups/status",
+                              headers=INTERNAL_HEADERS).json()
+            published = body["storage_error"]
+            # The PREFIX names WHICH arm produced the text, so a failure points at
+            # the arm instead of failing anonymously on shared `storage_error`
+            # content. (Measured: the scrub assertion alone still catches a single
+            # arm being reverted — the prefix does not add that discrimination, only
+            # the attribution. It stays because 5 arms share one field.)
+            assert f"{arm}:" in (published or ""), (
+                f"the {arm} arm did not fire; storage_error={published!r}"
+            )
+            self._assert_published_is_scrubbed(published, arm)
+
+        # 3. The `load_config()` raise -> `config_error` arm. `backups_status`
+        #    imports it INSIDE the handler, so the MODULE attribute is the seam.
+        def _broken_config():
+            raise backup_config.ConfigError(self._TENANT_ERROR)
+
+        monkeypatch.setattr(ha_mod, "_backup_storage", lambda: MemoryStorage())
+        monkeypatch.setattr(backup_config, "load_config", _broken_config)
+        body = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS).json()
+        self._assert_published_is_scrubbed(body["config_error"], "config_error")
+
+
+    def test_status_lock_detail_is_scrubbed_and_prefixed(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#15352: `lock.detail` is the OTHER `redact_error` site, and it has a
+        second, PUBLIC sink the endpoint auth does not gate.
+
+        `.github/scripts/registry-cron.sh:2070` logs the first 600 chars of this
+        whole body into a public Actions log
+        (`log "raw status: $(redact_truncate "$STATUS" 600)"`), and `lock` is the
+        body's fifth key. This asserts what the substitution buys here: the
+        exception CLASS is named and the diagnostic message survives — so a reader
+        witnessing the log can tell a lock failure from an auth or storage one, and
+        can still see what failed. (The 200-char cap is `redact_error`'s own
+        contract, not this site's; it is not asserted here.)
+
+        RED (mutation): revert `detail` to `str(e)` -> the prefix assertion fails.
+        """
+        monkeypatch.setenv("BACKUP_LOCK_ENABLED", "true")
+        monkeypatch.setenv("CF_API_TOKEN", "cf-token")
+        import tortoise.hosted_backup as hb_mod
+
+        def _boom(url, headers, timeout):
+            from tortoise.hosted_backup import LockVerificationError
+            raise LockVerificationError("cannot read R2 bucket-lock rules: boom")
+
+        monkeypatch.setattr(hb_mod, "_lock_rules_http_get", _boom)
+
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+
+        assert body["lock"]["status"] == "unverifiable", body["lock"]
+        detail = body["lock"]["detail"]
+        assert detail.startswith("LockVerificationError: "), (
+            f"the scrub must name the exception class: {detail!r}"
+        )
+        assert "boom" in detail, (
+            f"and must KEEP the diagnostic message, not collapse it: {detail!r}"
+        )
+
     def test_status_surfaces_last_sweep_rollup(self, client, dr_env, mem_storage):
         """#2372: /status surfaces the sweep's per-graph roll-up (totals,
         failures, streaks) from ops/state.json — not just the watcher's
@@ -502,6 +633,67 @@ class TestDrStatus:
                           headers=INTERNAL_HEADERS).json()
         assert body["watcher"]["eligible_degraded"] is False, (
             "a CONFIRMED read must report false, not a blanket true"
+        )
+
+    def test_status_publishes_whether_the_departed_batch_was_carried(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#15104: /status must say whether its `departed` keys were CERTIFIED by
+        this poll or CARRIED from an earlier certified one.
+
+        The class can be carried through a census read that could not certify it
+        (a departure is a control-plane fact; an unreadable read does not revoke
+        it), so the population may be hours old. `eligible_degraded` sits on this
+        seam for exactly the same "an exclusion derived from a cached
+        classification" hazard — the DR driver cannot label the batch `CONFIRMED`
+        without it, and the shell cases that stub /status cannot pin the wire.
+
+        The paired `False` call is the anti-blindfold arm (an unconditional `true`
+        would pass the first assertion alone), and the absent-key call pins the
+        pre-#15104 producer, whose disclosure must fall back to `CONFIRMED`
+        exactly as before this change.
+        """
+
+        class _Alive:
+            def is_alive(self):
+                return True
+
+        class _Inner:
+            def __init__(self, carried):
+                self._last_status = {"per_team": {"teamA": "departed"}}
+                if carried is not None:
+                    self._last_status["departed_carried"] = carried
+
+        class _Outer:
+            _thread = _Alive()
+
+            def __init__(self, carried):
+                self._watcher = _Inner(carried)
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(True))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["watcher"]["departed_carried"] is True, (
+            "a carried departed population must be visible on the watcher block "
+            f"— otherwise the driver announces it as CONFIRMED: {body['watcher']}"
+        )
+        assert body["per_team"] == {"teamA": "departed"}, (
+            "this test must exercise the same payload the flag describes"
+        )
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(False))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["watcher"]["departed_carried"] is False, (
+            "a CERTIFIED population must report false, not a blanket true"
+        )
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(None))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["watcher"]["departed_carried"] is None, (
+            "an absent field is a producer that predates the publish; it must "
+            "surface as None (the driver then treats the batch as certified, "
+            "exactly as before this change), never as False-by-default"
         )
 
     def test_status_reports_unknown_when_nothing_was_classified(
@@ -668,6 +860,10 @@ class TestDrLock:
         r = client.post("/v1/internal/backups/verify-lock", headers=INTERNAL_HEADERS, json={})
         assert r.status_code == 200
         assert r.json()["status"] == "unverifiable"
+        # #15352: this arm's `detail` is a `redact_error` substitution too — it must
+        # name the exception class and keep the diagnostic, not collapse or echo.
+        # RED (mutation): revert to `str(e)` -> the prefix assertion fails.
+        assert r.json()["detail"].startswith("LockVerificationError: "), r.json()["detail"]
 
     def test_verify_lock_override_target_store(
             self, client, dr_env, mem_storage, monkeypatch):
@@ -766,18 +962,49 @@ class TestDrSweep:
 
     def test_sweep_resolves_a_platform_incident_filed_under_the_global_spelling(
             self, client, dr_env, mem_storage, monkeypatch):
-        """Cycle-3 review P2: the platform subject has two spellings in the store
-        (`_` and a literal `global`), so a matcher that accepts `global` MUST also
-        resolve `global` — passing "" would read `_.json` and clear nothing, which
-        is what the first version of this branch did."""
+        """A platform incident recorded under the legacy `global` spelling is
+        cleared by the sweep — through the PLATFORM subject (`""`), not through a
+        subject named `global`.
+
+        Cycle-3 review P2 established that the sweep must not pass `""` and read
+        only `_.json`; #2844 made `_keys("")` the whole alias set, so `""` now
+        clears `global.json` too. #3402 makes the spelling MUST NOT reach
+        `resolve_incident(kind, "global")`: that is a DIFFERENT incident (a real
+        subject named `global`), and a subject-scoped read skips the body-less
+        platform sentinel as not its own — so resolving the spelling would strand
+        it. Pinned end-to-end by
+        `test_resolve_deletes_the_driver_sentinel_alias` (real store).
+        """
         _seed_team("team_x", nodes=2)
         fake = _FakeAlerts(open_subjects={"ENUM_DELTA": {"global"}})
         monkeypatch.setattr(ha_mod, "_incident_alert_store", lambda *a, **k: fake)
 
         r = client.post("/v1/internal/backups/sweep", headers=INTERNAL_HEADERS)
         assert r.status_code == 200, r.text
-        assert ("resolve", "ENUM_DELTA", "global") in fake.calls
-        assert r.json()["incidents_resolved"] == ["ENUM_DELTA/global"]
+        assert ("resolve", "ENUM_DELTA", "") in fake.calls
+        assert ("resolve", "ENUM_DELTA", "global") not in fake.calls
+        assert r.json()["incidents_resolved"] == ["ENUM_DELTA"]
+
+    def test_sweep_resolves_a_real_subject_named_global_through_its_escaped_key(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#3402 review P2: a team named `global` is resolvable through the listing.
+
+        Its incident is filed under `global#subject.json`, so the sweep's
+        candidate→open test — which compared the SUBJECT against the listing's
+        raw key segments — found nothing open and resolved nothing. That is alert
+        rot on the one surface that clears `P0_GUARD_FAIL`: the incident stays
+        open forever, and because it stays open every recurrence DEDUPs instead
+        of paging. The question is now asked of the store, which owns the
+        spelling table.
+        """
+        _seed_team("global", nodes=2)
+        fake = _FakeAlerts(open_subjects={"P0_GUARD_FAIL": {"global#subject"}})
+        monkeypatch.setattr(ha_mod, "_incident_alert_store", lambda *a, **k: fake)
+
+        r = client.post("/v1/internal/backups/sweep", headers=INTERNAL_HEADERS)
+        assert r.status_code == 200, r.text
+        assert ("resolve", "P0_GUARD_FAIL", "global") in fake.calls
+        assert r.json()["incidents_resolved"] == ["P0_GUARD_FAIL/global"]
 
     def test_sweep_reports_a_listing_outage_instead_of_reading_clean(
             self, client, dr_env, mem_storage, monkeypatch):
@@ -2131,6 +2358,66 @@ class TestDrDrill:
         assert "deadbeefdeadbeef1234" not in detail
         assert detail.startswith("Drill failed: restore failed: https://")
 
+    @pytest.mark.parametrize("exc,http_status,record_status", [
+        # The two `except` arms in `_drill_execute` are SEPARATE write sites, so a
+        # single-exception case cannot tell "both pinned" from "one pinned, one
+        # dead" — measured: reverting only the `ValueError`/`rejected` arm left the
+        # whole file green. Both are exercised, one case, coarsest grain.
+        (RuntimeError, 503, "failed"),
+        (ValueError, 409, "rejected"),
+    ])
+    def test_drill_failure_RECORD_detail_is_scrubbed(
+            self, client, dr_env, mem_storage, monkeypatch, exc, http_status,
+            record_status):
+        """#15352: the persisted record's `detail["error"]` carries the same text.
+
+        `_drill_execute` writes the raw exception into `ops/drills/last.json`, which
+        `/status.last_drill` returns verbatim — the same endpoint, one
+        indirection away from the response `detail` the case above pins. The scrub
+        is at the WRITE site, so a revert is invisible to the response-only test.
+
+        RED (mutation): restore `detail={"error": str(e)}` on EITHER arm of
+        `_drill_execute` → the account id and the signature appear in the record.
+        """
+        _seed_team("team_x", nodes=1)
+        client.post("/v1/internal/backups/sweep", headers=INTERNAL_HEADERS)
+        manifest = next(
+            k for k in mem_storage.list("backups/team_x/")
+            if k.endswith("manifest.json")
+        )
+        backup_key = manifest.replace("/manifest.json", "/dump.enc")
+
+        account = TestDrStatus._CF_ACCOUNT
+        host = TestDrStatus._CF_HOST
+
+        def _boom(*_a, **_kw):
+            raise exc(
+                f"restore failed: {host}"
+                f"/backups/team_x/default/x/dump.enc?X-Amz-Signature=deadbeef"
+            )
+
+        # `_drill_execute` imports `restore_backup` INSIDE the function, so the
+        # module attribute is the seam.
+        import tortoise.hosted_backup as hb_mod
+        monkeypatch.setattr(hb_mod, "restore_backup", _boom)
+        monkeypatch.setattr(ha_mod, "_LAST_DRILL_AT", 0.0)
+
+        r = client.post(
+            "/v1/internal/backups/drill", headers=INTERNAL_HEADERS,
+            json={"org_id": "team_x", "backup_key": backup_key},
+        )
+        assert r.status_code == http_status, r.text
+
+        record = json.loads(mem_storage.download(ha_mod._DRILL_RECORD_KEY))
+        assert record["status"] == record_status, record
+        published = record["detail"]["error"]
+        assert account not in published, (
+            f"the CF account id was persisted into the drill record: {published!r}"
+        )
+        assert "deadbeef" not in published, (
+            f"the signed-URL credential was persisted into the drill record: {published!r}"
+        )
+
 
 class TestDrRebaselinePerGraph:
     """#2313 Task 5: re-baseline resolves the ACTIVE-graph seam (per-graph
@@ -2527,7 +2814,11 @@ class TestDrAclReconcile:
         calls: list = []
         monkeypatch.setattr(
             "tortoise.acl_graph_users.create_acl_user",
-            lambda graph_id, org_id: calls.append((graph_id, org_id))
+            # `**kw` because the reconcile passes the row's DECLARED namespace
+            # (`#15138`): a two-argument stub turned that into a TypeError the
+            # reconcile's fail-soft `except Exception` swallowed, so the call
+            # reported 0 provisioned and this test reded (#15138 review).
+            lambda graph_id, org_id, **kw: calls.append((graph_id, org_id))
             or AclProvisionResult(AclStatus.PROVISIONED, username="u"),
         )
         r = client.post(
@@ -2570,7 +2861,7 @@ class TestDrAclReconcile:
             "CREATE (g:Graph {id:'g_off', org_id:'team_x', kind:'custom', "
             "namespace:'team_team_x_g_off', status:'active'})")
 
-        def _replay(graph_id, org_id):
+        def _replay(graph_id, org_id, **kw):  # **kw: the declared namespace (#15138)
             if graph_id == "g_denied":
                 return AclProvisionResult(
                     AclStatus.DENIED, username="tenant_g_denied",
@@ -2628,6 +2919,21 @@ class _FakeAlerts:
         if strict and kind in getattr(self, "fail_listing_kinds", set()):
             raise RuntimeError("R2 listing outage")
         return set(self._open.get(kind, set()))
+
+    def is_open_in_listing(self, kind, org_id="", segments=frozenset()):
+        """Model of ``AlertStore.is_open_in_listing`` (#3402).
+
+        The declared ``open_subjects`` sets are the SPELLINGS the store writes,
+        so a reserved subject name occupies ``{name}#subject`` — the whole point
+        of asking the store instead of comparing the subject against segments.
+        """
+        if not org_id:
+            spellings = {"_", "global"}
+        elif org_id in ("global", "_"):
+            spellings = {f"{org_id}#subject", org_id}
+        else:
+            spellings = {org_id}
+        return bool(spellings & set(segments))
 
     def resolve_incident(self, kind, org_id=""):
         self.calls.append(("resolve", kind, org_id))
@@ -3889,3 +4195,83 @@ def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(
     message = str(excinfo.value)
     assert "INCONCLUSIVE [#5049]" in message
     assert "GET /backups answered" in message
+
+
+@pytest.fixture
+def _clean_alert_path():
+    """Isolate #3412's process-wide alert-path counters (they outlive a test)."""
+    from tortoise.alert_store import reset_alert_path_health_for_tests
+
+    reset_alert_path_health_for_tests()
+    yield
+    reset_alert_path_health_for_tests()
+
+
+def test_status_publishes_the_alert_path_block(client, mem_storage, monkeypatch,
+                                              _clean_alert_path, dr_env):
+    """#3412: `/status` carries the app-side ALERT PATH's health, on BOTH returns.
+
+    This block is what the DR driver's `ALERTER_DOWN` arm decides on, and before
+    #3412 a deferred filing existed only as an ERROR log line — so the whole
+    app-side alert path could be deaf for days while every heartbeat stayed
+    healthy (the #3033 gap). `tests/test_alert_store.py` proves the STORE records
+    a deferral; this proves the ENDPOINT publishes it, on the normal return AND
+    on the storage-error early return (in-process state must not be hidden by an
+    unusable object store — the #3944/#4095 rule, applied to this block too).
+    """
+    body = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS).json()
+    assert "watcher" in body, "this test must exercise the NORMAL return"
+    assert body["alert_deferred"]["count"] == 0
+    assert body["alert_deferred"]["age_s"] is None, (
+        "no deferral yet is UNMEASURED, not fresh — the driver must leave an "
+        "open incident alone on this shape")
+    assert body["alert_deferred"]["window_s"] > 0
+    # `uptime_s` is the datum the driver clears a STRANDED incident on (a deploy
+    # resets the per-process counters, so `age_s: null` can never age out).
+    # Without this the key could be renamed or dropped at the
+    # `_alert_deferred_block` seam with every suite green — restoring "stranded
+    # open for ever". The sibling `.analytics` block pins its own `uptime_s` the
+    # same way (#15957 review).
+    assert isinstance(body["alert_deferred"]["uptime_s"], (int, float)), (
+        "uptime_s must be published — it is what tells a fresh boot from a healthy process")
+    assert body["alert_deferred"]["uptime_s"] >= 0
+
+    # The PLUMBING, not just the derivation: the endpoint must pass the LIVE
+    # cadence down. If it published the module constant instead, the window would
+    # silently stay 30m however the operator set `BACKUP_WATCHER_POLL_SECONDS` —
+    # the same "documented knob the reader never receives" class as the workflow
+    # binding, and the fail-open direction here is closing a live incident
+    # (#15957 review P2).
+    monkeypatch.setenv("BACKUP_WATCHER_POLL_SECONDS", "1800")
+    slowed = client.get("/v1/internal/backups/status",
+                        headers=INTERNAL_HEADERS).json()["alert_deferred"]
+    assert slowed["window_s"] == 5400.0, (
+        "window_s must follow the RUNNING watcher cadence (3 x 1800s), not a "
+        "second copy of it")
+    monkeypatch.delenv("BACKUP_WATCHER_POLL_SECONDS", raising=False)
+    assert client.get("/v1/internal/backups/status",
+                      headers=INTERNAL_HEADERS).json()["alert_deferred"]["window_s"] == 1800.0, (
+        "and it returns to the declared 30m bound when the knob is unset")
+
+    from tortoise.alert_store import record_deferred_filing
+
+    for _ in range(2):
+        record_deferred_filing("P0_GUARD_FAIL",
+                               error=RuntimeError("search: rate limit exceeded"))
+    block = client.get("/v1/internal/backups/status",
+                       headers=INTERNAL_HEADERS).json()["alert_deferred"]
+    assert block["count"] == 2
+    assert block["kinds"] == {"P0_GUARD_FAIL": 2}
+    assert block["last_error"] == "RuntimeError", (
+        "the exception TYPE is what triage needs; its text is never published")
+    assert block["age_s"] is not None and block["age_s"] >= 0
+
+    def _no_storage():
+        raise RuntimeError("no R2 credentials")
+
+    monkeypatch.setattr(ha_mod, "_backup_storage", _no_storage)
+    degraded = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+    assert degraded["storage_error"], "this must exercise the degraded return"
+    assert "watcher" not in degraded
+    assert degraded["alert_deferred"]["count"] == 2

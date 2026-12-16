@@ -18,7 +18,7 @@ aboutObjects: tortoise
 ## What runs, and how often
 
 `tools/reap_empty_test_graphs.py` — unchanged — is driven by
-`.github/workflows/test-graph-reaper.yml` **every 15 minutes**, in three passes:
+`.github/workflows/test-graph-reaper.yml` **every 30 minutes** (#15851; 15 minutes before), in three passes:
 
 | pass | command | artifact |
 |---|---|---|
@@ -27,16 +27,21 @@ aboutObjects: tortoise
 | verify | `--json` again | `reapable` **must be 0** — that is the sweep's invariant |
 
 All three are uploaded per run (artifact `test-graph-reaper-<run>-<attempt>`,
-90-day retention) and the same numbers go into the run's job summary. A run that
+7-day retention since #15851 — a */30 cron at 90 days was ~4,300 artifacts of pure billing; anything a human must act on is ALSO filed as an issue) and the same numbers go into the run's job summary. A run that
 needs a human files **one** deduped issue (the title is the dedupe key; repeats
 arrive as `Recurrence #N`) and that issue **closes itself on the next clean run**
 (#8841) — do not close it by hand to silence a recurrence.
 
 **Cadence arithmetic.** The measured burst was 109 graphs / 90 min ≈ 1.2
-graphs/min, so a 15-minute sweep bounds a burst at ~18 graphs ≈ 26 MB resident
+graphs/min, so a 30-minute sweep bounds a burst at ~36 graphs ≈ 53 MB resident
 (1.46 MB/graph, measured **by deleting** — a create-probe reads ~346 KiB and is a
-false negative). Hourly would let a burst bank ~70 graphs ≈ 100 MB against a
-1 GB instance that already carried 138.
+false negative) — ~5.5x under the 200-graph / 292 MB band the workflow enforces,
+i.e. under 3 hours of UNBROKEN burst (200 ÷ 1.2 graphs/min ≈ 167 min) before the band
+is reached. #15851 halved the
+original 15-minute tick (96 runs/day) because the extra ~26 MB of headroom (18 graphs x
+1.46 MB) cost a
+hosted-runner wake every quarter hour; hourly (~70 graphs ≈ 100 MB against a
+1 GB instance that already carried 138) is what the original derivation rejected.
 
 **The band** (checked every run, `REAPER_TOTAL_BAND`, default 200):
 

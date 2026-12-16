@@ -6,14 +6,14 @@ arm `cold` · 50 documents · median document 5,211.0 tokens · calls/doc 3.98 (
 
 | region | envelope | s1 | s2 | s4 |
 |---|---|---|---|---|
-| `anti_routine` | 0 | 0 | 1,942 | 1,942 |
-| `chains_text` | 0 | 0 | 238 | 238 |
+| `anti_routine` | 0 | 0 | 1,999 | 1,999 |
+| `chains_text` | 0 | 0 | 237 | 237 |
 | `clause` | 93 | 0 | 0 | 0 |
 | `date_anchor` | 0 | 78 | 227 | 227 |
 | `embed_list_json` | 0 | 0 | 0 | 1 |
-| `master_list` | 0 | 0 | 3,218 | 3,218 |
+| `master_list` | 0 | 0 | 3,405 | 3,405 |
 | `memory_granularity` | 0 | 923 | 0 | 0 |
-| `output_contract` | 0 | 0 | 951 | 951 |
+| `output_contract` | 0 | 0 | 1,147 | 1,147 |
 | `pack_namespaces` | 0 | 0 | 0 | 0 |
 | `search_results` | 0 | 0 | 0 | 113 |
 | `story` | 0 | 0 | 0 | 0 |
@@ -24,14 +24,14 @@ arm `cold` · 50 documents · median document 5,211.0 tokens · calls/doc 3.98 (
 | region | tokens/doc | share |
 |---|---|---|
 | **S2's embed list, re-sent to S4** | 14,149 | 33.3% |
-| kind vocabulary (`master_list`) | 7,401 | 17.4% |
+| kind vocabulary (`master_list`) | 7,832 | 18.4% |
 | stage instructions (template prose) | 6,430 | 15.1% |
-| **S1's story, re-sent to S2 and S4** | 4,994 | 11.7% |
-| mapping rules (`anti_routine`) | 4,467 | 10.5% |
-| output schema (`output_contract`) | 2,187 | 5.1% |
+| mapping rules (`anti_routine`) | 4,598 | 10.8% |
+| **S1's story, re-sent to S2 and S4** | 3,985 | 9.4% |
+| output schema (`output_contract`) | 2,638 | 6.2% |
 | memory granularity (S1 only) | 1,551 | 3.6% |
 | date anchor | 653 | 1.5% |
-| chains | 547 | 1.3% |
+| chains | 545 | 1.3% |
 | graph search results (S4) | 129 | 0.3% |
 | pack namespace list (`pack_namespaces`, S2 only) | 0 | 0.0% |
 | **composition total** | **42,509** | 100.0% |
@@ -40,9 +40,9 @@ arm `cold` · 50 documents · median document 5,211.0 tokens · calls/doc 3.98 (
 
 The document itself is NOT in that table: it is the fit's slope, 8,754 tokens/doc (1.68 × 5,211.0) against the fitted 11,250. S1 sends the WHOLE document once per call, and a majority of documents take a second S1 call, so the document is paid for ~2x — 34 of 50 documents here.
 
-⚠️ **9 of 50 documents carry a SOURCE TRANSCRIPT block** (S2 and S4 append it outside the template whenever the EDU text fits the 8,000-char cap; up to 1,976 tokens per call). Those tails are **subtracted per document before the medians**, so the *S1's story* row is the narrative alone — without the subtraction it books verbatim source text as narrative (measured: 2,625 → 2,078 tokens per S2 call). The median document carries none, which is why the correction moves the row and adds no row of its own.
+⚠️ **9 of 50 documents carry a SOURCE TRANSCRIPT block** (S2 and S4 append it outside the template whenever the EDU text fits the 8,000-char cap; up to 1,976 tokens per call). Those tails are **subtracted per document before the medians**, so the *S1's story* row is the narrative alone — without the subtraction it books verbatim source text as narrative (measured: 2,186 → 1,640 tokens per S2 call). The median document carries none, which is why the correction moves the row and adds no row of its own.
 
-Solved dynamic regions: the S1 story is **2,078** tokens as the later stages see it, and S2's embed list is re-serialized into S4's prompt at **12,412** tokens — 1.23× S2's own emission.
+Solved dynamic regions: the S1 story is **1,640** tokens as the later stages see it, and S2's embed list is re-serialized into S4's prompt at **12,412** tokens — 1.23× S2's own emission.
 
 ⚠️ **The two solved rows span TWO tokenizers.** `story` and `embed` are `provider prompt_tokens − cl100k static render`: the per-call prompt count is the provider's own reported usage (`last_prompt_tokens`), while the static being removed is `tiktoken cl100k_base` on a local render. The bundle measures that gap directly in §3 (measured / offline render = 1.063, 1.035, 1.017 on three S1 prompts), so these two rows carry it and `unattributed` absorbs its complement — the fit-vs-composition agreement reported below is therefore not a tokenizer-free comparison.
 
@@ -90,5 +90,5 @@ Measured on **7 real sessions / 14 emissions / 580 items** from `tests/eval/writ
 
 | lever | size (tokens/doc) | quality-neutral? |
 |---|---|---|
-| compact master render (2,366 vs 3,218 tokens/call) | −1,960 | NO — compact mode story-filters the pack kinds, so a document that misses every trigger word drops to the all-packs fallback and a document that hits one drops the others — not quality-neutral |
+| compact master render (2,554 vs 3,405 tokens/call) | −1,957 | NO — compact mode story-filters the pack kinds, so a document that misses every trigger word drops to the all-packs fallback and a document that hits one drops the others — not quality-neutral |
 | S1 truncation double-send (34 documents, 68.0% of the corpus take 2 S1 calls) | −4,652 | NO — a longer narrative is more content, not less — but it also enlarges the story both later stages re-read, so the net is a measurement, not arithmetic; the story's own growth is NOT sizeable offline |

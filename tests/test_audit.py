@@ -575,7 +575,7 @@ def test_mcp_registry_entry_and_http_allowlist():
     assert 'section="audit"' in RETIRED_USE_INSTEAD["tortoise_audit"], (
         "audit must be retired INTO the container's audit section")
     assert entry.http_policy is True, "an HTTP audit read must stay reachable"
-    assert entry.annotations.readOnlyHint is True
+    assert entry.annotations.read_only_hint is True
     assert "tortoise_graph_overview" in get_http_allowed()
 
 

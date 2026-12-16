@@ -50,7 +50,8 @@ import pytest
 # dependency must be a collection ERROR, not a `1 skipped` that leaves the leg
 # green — which is exactly the re-staleable "checked by hand" claim #8379 removed
 # by declaring markdown-it-py on both install paths. Same import, same reason, as
-# the repo precedent `tests/test_blog_authoring_doc.py:21`.
+# the repo precedent `tests/test_blog_authoring_doc.py:21` (that file was deleted by
+# `#14924` as a document-shape pin; the precedent is why this import is declared).
 from markdown_it import MarkdownIt
 
 ROOT = Path(__file__).resolve().parents[1]

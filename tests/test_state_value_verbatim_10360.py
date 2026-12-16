@@ -7283,7 +7283,7 @@ def test_the_classifier_DISCRIMINATES_in_both_directions():
 # DO carry an `operator_audit`, so landing them in the shared root became E4's
 # artifact and moved its published number 5/15 -> 3/15, reddening
 # `test_7949_capstone_measure.py::test_the_e4_number_is_the_frozen_receipts_five_and_not_the_old_ones`
-# — a check that is red on this PR because of it. The layout doc already has the
+# — a check that was red at that head (`#15731` has since DELETED the pin). The layout doc has the
 # home for this (`receipts/7947-arms-2026-10-18/` for `#7947`'s arms): an
 # experiment's arm receipts belong in their own subdirectory, which E4's
 # non-recursive `*.json` glob does not read. The derivation test below asserts
@@ -7723,7 +7723,7 @@ def test_the_strict_verbatim_arm_numbers_are_DERIVED_from_the_committed_receipts
     #    receipts are on the frozen corpus and carry an `operator_audit`, so in
     #    the shared root they BECAME E4's artifact and moved its published number
     #    5/15 -> 3/15, reddening
-    #    `test_7949_capstone_measure.py::test_the_e4_number_is_the_frozen_receipts_five_and_not_the_old_ones`.
+    #    `test_7949_capstone_measure.py::test_the_e4_number_is_the_frozen_receipts_five_and_not_the_old_ones` — since DELETED by `#15731`, so the `assert not _in_pool` below is what holds this now.
     #    The subdirectory is the layout's own home for an experiment's arm
     #    receipts (`receipts/7947-arms-2026-10-18/`) and E4's glob is
     #    non-recursive, so the scoping is a FACT this test asserts rather than a

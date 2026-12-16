@@ -90,7 +90,7 @@ boundary the implementation crosses has a layer and a named test.
 | 5 | `config/ci-surfaces.yml` — `embedded_family:` | MODIFY | the runner's selection source; `ci_selection.load_manifest()` | `test_ci_selection.py::test_embedded_family_declaration_is_inert_to_selection`, `::test_embedded_family_reproducers_exist_and_pin_the_mandatory_file` |
 | 6 | `config/ci-surfaces.yml` — register the 2 new test files + `carve_out:` membership | MODIFY | `ci_selection.integrity()` (merge-blocking `--integrity` job) | `test_ci_selection.py::test_integrity_covers_all_test_files` (unchanged, must stay `[]`), `::test_new_embedded_tests_are_carve_out_and_core` |
 | 7 | `tools/testdb_canary_classify.py` — required `lane=` + shared streak declaration | MODIFY | the classifier's population gate + the streak contract (two writers) | `tests/test_canary_classify.py` (existing 16 tests, all still green) + new lane/schema tests |
-| 7b | `tools/testdb_canary_classify.py` — **the classifier CLI (`main()`) + the `canary-streak` job** | MODIFY / consumed by `.github/workflows/python-ci.yml:1751` (in `python-ci-gate`'s `needs:` `:1865`; `.github/**` NOT TOUCHED) | the `classify(...)` call at `:409` (the production caller; M6) | `test_classifier_cli_threads_lane`, `test_every_classify_call_site_passes_a_lane` |
+| 7b | `tools/testdb_canary_classify.py` — **the classifier CLI (`main()`) + the `canary-streak` job** | MODIFY / consumed by `.github/workflows/python-ci.yml:1724` (in `python-ci-gate`'s `needs:` `:1865`; `.github/**` NOT TOUCHED) | the `classify(...)` call at `:409` (the production caller; M6) | `test_classifier_cli_threads_lane`, `test_every_classify_call_site_passes_a_lane` |
 | 7c | `tools/lane_contract.py` — ONE lane vocabulary + child-env registry (M24) | CREATE | `ask_recall_bench`, `BackendIdentity`, the classifier's `LANES`, the runner + its child env | `test_lane_vocabularies_agree`; the runner consumes `CHILD_LANE_VARS` (incl. `TORTOISE_TEST_CARVE_OUT`) |
 | 8 | `tools/ci_selection.py` — `TOOL_CARVEOUTS` | MODIFY | `select()` reachability for `tools/**` | `test_ci_selection.py::test_embedded_evidence_tool_change_fails_closed_to_full`, `::test_testdb_canary_classify_tool_change_fails_closed_to_full`, `::test_lane_contract_tool_change_fails_closed_to_full` (**C14** — `tools/lane_contract.py` is the third carved-out path) |
 | 9 | `tests/_embedded.py` — `TEST_NO_REDIRECT_STEMS` | MODIFY | the URI→server redirect (the tripwire must run **embedded**) | `tests/test_markers.py::test_no_redirect_stems_registry_exact`, `::test_no_redirect_stems_exist_as_modules` |
@@ -385,7 +385,7 @@ data.
 5. The returned streak record carries `lane` (see D4).
 6. **The CLI is the production caller, and it must be accounted for (M6).**
    `tools/testdb_canary_classify.py:409` (`main()`) calls `classify(...)` and is the **only CLI caller**
-   (the merge-blocking `canary-streak` job, `.github/workflows/python-ci.yml:1751`, sits in
+   (the merge-blocking `canary-streak` job, `.github/workflows/python-ci.yml:1724`, sits in
    `python-ci-gate`'s `needs:` at `:1865`). `main()` gains `--lane` **defaulting to `"docker-half-b"`**
    and threads `lane=args.lane` into the `:409` call. This is NOT a contradiction of F23/GAP-2: the
    *function* parameter stays required keyword-only; only the CLI parser supplies a default, because

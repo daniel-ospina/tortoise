@@ -15,12 +15,12 @@
 # was — a guard that believed it blocked the merge and did not.
 #
 # Manual equivalent (if you are ever here to set this by hand):
-#   Settings -> Branches -> main -> Require status checks -> the SEVEN below.
+#   Settings -> Branches -> main -> Require status checks -> the NINE below.
 # Keep this list equal to live `.required_status_checks.contexts` and to
 # `check-required-set.py`'s enumeration; `check-required-set.py --live` is the
-# assertion. Live protection has SEVEN contexts. ALL SEVEN are named in
-# `.mergify.yml` — six in `queue_conditions` and `python-ci-gate` in
-# `merge_conditions`. In particular `ai-review-gate` IS in `queue_conditions`,
+# assertion. Live protection has NINE contexts. ALL NINE are named in
+# `.mergify.yml` — eight in `queue_conditions` (including the two security
+# checks, #15291) and `python-ci-gate` in `merge_conditions`. In particular `ai-review-gate` IS in `queue_conditions`,
 # because `#6272` (b7fcaff51, 2026-09-30) put it there deliberately: that line is
 # the SERVER-SIDE enforcement of the review record (#5433), and removing it
 # silently restores #5433. An earlier revision of this file claimed the opposite
@@ -43,4 +43,6 @@ repository:
           - legal-e2e
           - python-ci-gate
           - ai-review-gate
+          - secrets (gitleaks)
+          - dependencies (dependency-review)
       required_pull_request_reviews: null

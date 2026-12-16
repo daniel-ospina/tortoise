@@ -794,8 +794,8 @@ class TestEventsTools:
         rt = next(t for t in TOOL_REGISTRY
                   if t.name == "tortoise_update_knowledge")
         assert ev.http_policy is True and rt.http_policy is True
-        assert ev.annotations.readOnlyHint is True
-        assert rt.annotations.destructiveHint is True
+        assert ev.annotations.read_only_hint is True
+        assert rt.annotations.destructive_hint is True
 
     def test_poll_events_returns_same_shape_as_sdk(self, monkeypatch, tmp_path):
         from tortoise.mcp_server import _transport_mode, tortoise_events_poll

@@ -73,7 +73,14 @@ per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
   ``overall_drop_pct`` and ``label_breaches``, while the overall >50% / >0 → 0
   paths emit ``drop_pct`` and no ``label_breaches`` key at all — so a detail
   carrying ``label_breaches`` is a label-path incident whatever its headline
-  percentage, and one without that key is not.
+  percentage, and one without that key is not. Both overall triggers DO
+  consult the stamp for DIAGNOSIS (#14951), without weakening the guard: when
+  the baseline's definition digest differs from this sweep's, the fire is
+  kept (the total-wipe line stays absolute; there is no reprieve to launder a
+  coincident real wipe into the baseline) and its detail carries
+  ``definition_changed: {baseline, now}`` so an operator can tell a
+  definition-change drop from real loss without reading the app log. An
+  unstamped baseline (or a matching digest) carries no such key.
 - Enumeration-delta guard: a prior org count > 0 → 0 fires an incident (a
   wiped enumeration source must not degrade silently to chronic NO_ORGS).
 - Per-org serialization via the caller's lock factory.
@@ -480,6 +487,66 @@ def _enumeration_collapse(peak: int, current: int) -> dict[str, Any] | None:
     }
 
 
+#: The change feed's label. Spelled once: the cutover's transition guard below
+#: and the census it is compared against must name the same label.
+_GRAPH_EVENT_LABEL = "GraphEvent"
+
+
+def _graph_events_retired_by_cutover(
+        prev_counts: dict[str, int] | None,
+        current_counts: dict[str, int] | None,
+        *, census_ok: bool = False) -> int:
+    """How many ``:GraphEvent`` nodes the ``record_only`` cutover DELIBERATELY removed.
+
+    #13094 PR 1 / #13094 P0 hazard 2. Stripping the change feed removes 42–61% of
+    a graph's total nodes and 100% of ``:GraphEvent`` — which trips BOTH of this
+    module's loss guards (the >50% total drop and the per-label drift floor) and
+    makes the sweep DELETE a perfectly good backup as a
+    ``KIND_DATA_LOSS_CANDIDATE``. That is a false accusation on the one night the
+    graph legitimately shrank, and it destroys the archive that would prove it.
+
+    So the transition is EXEMPTED — but only on the exact shape the cutover
+    produces, never on a suspected one:
+
+    * this process is on the ``record_only`` rung (the operator's own declaration
+      that the feed's home moved — nothing is inferred from the counts), AND
+    * the baseline recorded ``:GraphEvent`` nodes, AND
+    * this sweep sees NONE of them, AND
+    * the emptiness is MEASURED, not a failed count (``census_ok``).
+
+    ⛔ ``census_ok`` IS THE CALLER'S, BECAUSE ``{}`` IS AMBIGUOUS (review P2): an
+    empty dict is what a graph with no counted labels AND a count query that
+    raised both look like here. The caller holds the distinction — it caught (or
+    did not catch) the exception — so this function refuses to guess it. The
+    fail-closed reading is the DEFAULT (``census_ok=False``): a census nobody
+    proved must never blank a loss guard for every label. ⚠️ A successful
+    all-``:GraphEvent`` census now reaches ``census_ok=True`` and the exemption
+    fires, which is the `drop_pct: 100` false accusation this guard exists to
+    avoid.
+
+    ⛔ THE EXEMPTION IS SCOPED TO ONE LABEL. It subtracts ``:GraphEvent`` and
+    removes ``:GraphEvent`` from the per-label breaches; ``Point``, ``Object``,
+    ``Subject`` and every other label keep the guards they had. A genuine wipe of
+    ``Point`` in the same sweep as a cutover still fires.
+
+    Returns the baseline's ``:GraphEvent`` count when all four hold, else 0.
+    """
+    prev_n = int((prev_counts or {}).get(_GRAPH_EVENT_LABEL, 0) or 0)
+    now_n = int((current_counts or {}).get(_GRAPH_EVENT_LABEL, 0) or 0)
+    if prev_n <= 0 or now_n > 0:
+        return 0
+    if not current_counts and not census_ok:
+        return 0
+    try:
+        from tortoise.event_record import is_record_only
+
+        if not is_record_only():
+            return 0
+    except Exception:  # noqa: BLE001, RUF100 - an unreadable rung is NOT a licence
+        return 0
+    return prev_n
+
+
 def _check_per_label_drift(
     *,
     prev_counts: dict[str, int],
@@ -694,7 +761,8 @@ def _repair_count_and_window(graph, prior: dict[str, Any],
 # The #661 guard compares this against a baseline written by the same sweep, so
 # it must count the SAME node set `node_count` does. A bare `MATCH (n)` did not:
 # it counted the projection's own bookkeeping (`EpMeta` / `GraphEventMeta` /
-# `TeamMeta`, plus `Meta` nodes keyed `point_fts_v2` / `event_fts_v2`), which is
+# `TeamMeta`, plus `Meta` nodes whose `key` is a runtime watermark —
+# `_EXPORT_SKIP_META_KEYS`, e.g. `point_fts_v2`), which is
 # not content. The two surfaces could then disagree about whether the marker
 # exists — a projection opened on the org graph MERGEs `point_fts_v2` into it —
 # and `Meta: 1 → 0` is a breach, because a label whose previous count is below
@@ -1273,8 +1341,72 @@ def org_graph_name(source, org_id: str) -> str:
             raise RuntimeError(
                 f"team {org_id} has no graph_name in the control plane"
             )
-        return str(graph_name)
-    return f"org_{org_id}"
+        # #15138: the sweep dumps and meters THIS name, so it must be a name the
+        # write path could open — otherwise the backup archives a graph nobody
+        # reads (or, worse, is refused for a graph the fleet does read). Fail
+        # closed: a control-plane value that is a graph ID is a row defect for a
+        # human, never a dump target.
+        # ⛔ The EMBEDDED-foreign-id refusal is deliberately NOT applied here, and
+        # an earlier cut of this comment claimed it was "refused by the same call",
+        # which is false: `graph_id=None` makes `assert_tenant_locator` return
+        # before its embedded check. It cannot be applied HONESTLY at this seam,
+        # because this pointer claims no graph id — it is synthesized for orgs that
+        # have no `kind='default'` row at all (pre-`#2083`), while for a post-#3543
+        # tenant the legitimate default IS `org_{org}_{gid}` (see
+        # `supabase_control.moved_default_namespace`). Without a claimed id the
+        # guard cannot tell this tenant's own embedding from a foreign one, so
+        # refusing "any embedded id" here would refuse live tenants to close a
+        # defect that is repaired in the row. That residual is stated in
+        # `graph_identity.assert_tenant_locator`'s own docstring ("a foreign
+        # locator with an ABSENT or MATCHING id, and a foreign bare default, are
+        # not refused here") and pinned by
+        # `tests/test_15138_graph_topology.py::test_the_sweep_default_pointer_states_the_embedded_id_residual`.
+        # The CUSTOM arm below DOES refuse it, because there the row claims a gid.
+        return _assert_dumpable_namespace(str(graph_name), org_id=org_id,
+                                          graph_id=None)
+    return _assert_dumpable_namespace(f"org_{org_id}", org_id=org_id, graph_id=None)
+
+
+class GraphLocatorRefused(RuntimeError):
+    """The control plane named a graph this tenant cannot open (#15138).
+
+    A SUBCLASS of ``RuntimeError`` on purpose: every existing handler of the
+    sweep's locator failures catches ``RuntimeError`` (the guard's contract is
+    fail-closed, never a guess), so raising this changes nothing for them — while
+    a REQUEST door can now tell this class apart from ``org_graph_name``'s other
+    ``RuntimeError``s (a failed lookup, a vanished row) and answer 409 for the row
+    defect instead of an unclassified 500. Measured reason it exists: the
+    guard's refusal at `hosted_api.import_org`'s call site escaped the handler's
+    ``try`` (whose only arm there is a ``finally``) as a plain 500 on a live import
+    endpoint — fail-closed in DIRECTION, unclassified in SHAPE.
+    """
+
+
+def _assert_dumpable_namespace(name: str, *, org_id: str,
+                              graph_id: str | None = None) -> str:
+    """Refuse to dump/meter a graph name that is not this tenant's locator (#15138).
+
+    The sweep, the storage meter and the ACL must all name the SAME graph for a
+    tenant (`graph_identity`). A control-plane value shaped like a graph id is a
+    row defect, and dumping it would publish an archive of a graph the product
+    never opens as if it were the tenant's data — the "backup of nothing"
+    direction that is worse than no backup, because it looks like one.
+
+    ⛔ The id shape was not the only way to name the WRONG graph: a namespace that
+    EMBEDS another graph's id (`org_{other}_{other_gid}`) is not id-shaped, so the
+    id guard alone archived and METERED that graph under this org's key while the
+    ACL fell back to this tenant's derived pattern. `assert_tenant_locator`
+    applies both refusals; a name claiming no tenant at all (`tortoise`, a human
+    name) is still left alone.
+    """
+    from tortoise.graph_identity import GraphIdentityError, assert_tenant_locator
+
+    try:
+        return assert_tenant_locator(
+            name, org_id=org_id, graph_id=graph_id,
+            where=f"backup_sweep({org_id})")
+    except GraphIdentityError as exc:
+        raise GraphLocatorRefused(str(exc)) from exc
 
 
 def enumerate_org_graphs(source, org_id: str) -> list[dict[str, Any]]:
@@ -1645,7 +1777,8 @@ def _delete_uploaded(storage, org_id: str, backup_id: str) -> None:
     _delete_backup_objects(storage, backup_id)
 
 
-def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
+def _sweep_graph_list(source, org_id: str, *,
+                      active_rows: list[dict] | None = None) -> list[dict[str, Any]]:
     """Per-org ACTIVE sweep target list — default graph always first (#2313).
 
     The default graph is synthesized from the authoritative graph-name seam
@@ -1664,7 +1797,9 @@ def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
     RuntimeError (the caller's resolution-failure isolation).
     """
     default_name = org_graph_name(source, org_id)  # raises → per-org resolution failure
-    rows = enumerate_org_graphs(source, org_id)  # raises RuntimeError fail-closed
+    # A quota read supplies the complete, counted active set. Use the same
+    # legacy default resolution and custom locator checks for both callers.
+    rows = enumerate_org_graphs(source, org_id) if active_rows is None else active_rows
     graphs: list[dict[str, Any]] = [{
         "graph_id": "default", "kind": "default",
         "namespace": default_name, "graph_name": default_name,
@@ -1682,6 +1817,41 @@ def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
                 "graph_id": gid or f"custom_{len(graphs)}",
                 "kind": r.get("kind", "custom"),
                 "namespace": "", "graph_name": "", "_invalid": True,
+                "_invalid_reason": (
+                    "custom Graph row missing id/namespace — cannot dump"),
+            })
+            continue
+        # #15138: the row's namespace must be a NAME, not a graph ID. An id-shaped
+        # namespace is a row defect (an id stored where a locator belongs) and is
+        # the phantom third scheme this issue measured — fail THIS graph closed so
+        # the sweep never publishes an archive of a graph the writer cannot open,
+        # and never starts metering a name nothing else resolves.
+        # ⛔ A namespace that EMBEDS a DIFFERENT graph's id is not id-shaped, so the
+        # id guard alone accepted it and the sweep archived and METERED that graph
+        # under this org's key while the ACL fell back to this tenant's derived
+        # pattern (#15138 review). `assert_tenant_locator` applies both refusals.
+        from tortoise.graph_identity import GraphIdentityError, assert_tenant_locator
+
+        try:
+            ns = assert_tenant_locator(
+                ns, org_id=org_id, graph_id=gid, where=f"sweep({org_id}/{gid})")
+        except GraphIdentityError as exc:
+            logger.warning(
+                "sweep: graph %s/%s declares a namespace %r that is not a "
+                "storage name for this tenant (%s) — refused (per-graph error, "
+                "never a guessed name)",
+                org_id, gid, ns, exc)
+            graphs.append({
+                "graph_id": gid, "kind": r.get("kind", "custom"),
+                "namespace": "", "graph_name": "", "_invalid": True,
+                # ⛔ The ROW DEFECT is the reason, not a missing column: this arm
+                # fires on a namespace that is PRESENT and wrong (an id, or a name
+                # embedding another graph's id). Reporting it as "missing" sends
+                # the operator to re-provision a row that exists (#15138 review).
+                "_invalid_reason": (
+                    "custom Graph row has a namespace that is not a storage "
+                    "name (a graph ID, or a name embedding a different graph's "
+                    "ID) — repair the row, do not re-provision it"),
             })
             continue
         graphs.append({
@@ -1872,7 +2042,8 @@ def _backup_graph(
     graph_name = graph.get("graph_name") or ""
     if graph.get("_invalid"):
         return {"status": "error", "org_id": org_id, "graph_id": graph_id,
-                "error": "custom Graph row missing id/namespace — cannot dump"}
+                "error": graph.get("_invalid_reason")
+                or "custom Graph row missing id/namespace — cannot dump"}
     if not graph_name:
         return {"status": "error", "org_id": org_id, "graph_id": graph_id,
                 "error": "no graph name resolved for graph"}
@@ -2164,12 +2335,24 @@ def _backup_graph(
         bool(baseline_provenance)
         and baseline_provenance.get("digest") != provenance["digest"]
     )
+    # #14951: the overall >50% / >0 → 0 guards keep firing across a definition
+    # change (they are the total-wipe line, so no reprieve), but when the
+    # baseline is stamped with a DIFFERENT definition they NAME it in the
+    # incident detail and response — otherwise a definition-change drop is
+    # indistinguishable from a real loss at the consumer.
+    definition_change_detail = (
+        {"baseline": baseline_provenance.get("digest"),
+         "now": provenance["digest"]}
+        if definition_changed else None
+    )
 
     # ── Query per-label counts (before dump — same snapshot window). ──
     label_counts: dict[str, int] = {}
+    label_census_ok = True
     try:
         label_counts = query_label_counts(g)
     except Exception:
+        label_census_ok = False
         logger.warning("per-label count query failed for %s — continuing", graph_name)
 
     # ── #8660: read the graph's completed-repair count in the SAME snapshot
@@ -2234,6 +2417,16 @@ def _backup_graph(
 
     node_count = int(manifest["node_count"])
 
+    # #13094 P0 hazard 2: in ``record_only`` the strip's removal of the change
+    # feed is PLANNED. Computed HERE, before the empty-content arm — not beside
+    # the >50% arm as the first cut had it — because a graph whose remaining
+    # content WAS the change feed reaches `node_count == 0` and would file a
+    # false `KIND_DATA_LOSS_CANDIDATE` at `drop_pct: 100` for the exact
+    # transition this guard exists to accept (review P2).
+    retired_graph_events = _graph_events_retired_by_cutover(
+        prev_label_counts, label_counts, census_ok=label_census_ok)
+    effective_prev_count = prev_node_count - retired_graph_events
+
     # ── Empty-content transition guard (no state.json write on fire). ──
     if node_count == 0:
         # An empty archive is never a usable backup — remove it either way.
@@ -2247,7 +2440,13 @@ def _backup_graph(
         # it either. A total wipe of a graph whose baseline cannot be read is
         # exactly the finding this guard exists for: report it, and say plainly
         # that the prior total is UNKNOWN rather than fabricating a `0`/`100%`.
-        if prev_node_count > 0 or prior_total_unknown:
+        # ⛔ THE TEST IS THE *EXPLAINED* PREVIOUS TOTAL (review P2). With the
+        # changed feed retired, `effective_prev_count == 0` means the whole
+        # node population this baseline counted WAS the `:GraphEvent` label — so
+        # ">0 then 0" is the cutover, not a wipe. Kept as its own arm rather than
+        # widened: `prior_total_unknown` still fires, because a baseline nobody
+        # can read is not an explanation.
+        if effective_prev_count > 0 or prior_total_unknown:
             # ⛔ ONE gate for all three fields: `previous_unreadable` means the
             # prior total is UNKNOWN, so a `previous: 0` (or a `drop_pct: 100`
             # derived from it) beside it would read as a measured wipe from
@@ -2255,12 +2454,24 @@ def _backup_graph(
             # (#12136 review round 10).
             total_known = node_count_usable and not prior_total_unknown
             transition: dict[str, Any] = {
-                "previous": prev_node_count if total_known else None,
+                "previous": effective_prev_count if total_known else None,
                 "now": 0,
                 "drop_pct": 100 if total_known else None,
             }
             if prior_total_unknown:
                 transition["previous_unreadable"] = True
+            if definition_change_detail is not None:
+                # #14951: keep the fire (total-wipe line) but make the
+                # definition change distinguishable from a real loss.
+                transition["definition_changed"] = definition_change_detail
+                logger.warning(
+                    "overall loss guard on %s/%s (>0 -> 0) fired across a "
+                    "content definition change (baseline %s, now %s) — the "
+                    "census is not comparable across definitions, so this may "
+                    "be the definition change itself rather than a loss "
+                    "#14951", org_id, graph_id,
+                    definition_change_detail["baseline"],
+                    definition_change_detail["now"])
             # A >0 → 0 transition is the #101-empty class: incident, not signal.
             incidents.append(
                 {
@@ -2271,7 +2482,9 @@ def _backup_graph(
                 }
             )
             return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
-                    "graph_id": graph_id, "node_count": 0}
+                    "graph_id": graph_id, "node_count": 0,
+                    **({"definition_changed": definition_change_detail}
+                       if definition_change_detail is not None else {})}
         # Steady-0 (chronic empty org) is a signal, never an incident. This is
         # the ONLY place the `Meta` trade can be stated truthfully: the 0-node
         # arm did not fire, and the per-label guard is not reached (this return
@@ -2286,22 +2499,43 @@ def _backup_graph(
                 "keyless `Meta`", org_id, graph_id, prev_label_counts)
         return {"p0_checked": p0_checked, "status": "empty_skipped", "org_id": org_id,
                 "graph_id": graph_id, "node_count": 0}
-    if prev_node_count > 0 and node_count < prev_node_count * 0.5:
+    if retired_graph_events:
+        logger.warning(
+            "backup sweep %s/%s: %d `:GraphEvent` node(s) are absent because this "
+            "box is on the record_only cutover rung — excluded from the total-drop "
+            "guard (the baseline's other %d node(s) are still guarded) #13094",
+            org_id, graph_id, retired_graph_events, effective_prev_count)
+    if effective_prev_count > 0 and node_count < effective_prev_count * 0.5:
         _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
+        overall_detail: dict[str, Any] = {
+            "previous": effective_prev_count,
+            "now": node_count,
+            "drop_pct": round(
+                (1 - node_count / effective_prev_count) * 100, 1),
+        }
+        if definition_change_detail is not None:
+            # #14951: keep the fire (total-wipe line) but make the definition
+            # change distinguishable from a real loss.
+            overall_detail["definition_changed"] = definition_change_detail
+            logger.warning(
+                "overall loss guard on %s/%s (>50%% drop) fired across a "
+                "content definition change (baseline %s, now %s) — the "
+                "census is not comparable across definitions, so this may be "
+                "the definition change itself rather than a loss #14951",
+                org_id, graph_id, definition_change_detail["baseline"],
+                definition_change_detail["now"])
         incidents.append(
             {
                 "kind": KIND_DATA_LOSS_CANDIDATE,
                 "org_id": org_id,
                 "graph_id": graph_id,
-                "detail": {
-                    "previous": prev_node_count,
-                    "now": node_count,
-                    "drop_pct": round((1 - node_count / prev_node_count) * 100, 1),
-                },
+                "detail": overall_detail,
             }
         )
         return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
-                "graph_id": graph_id, "node_count": node_count}
+                "graph_id": graph_id, "node_count": node_count,
+                **({"definition_changed": definition_change_detail}
+                   if definition_change_detail is not None else {})}
 
     # ── Per-label drift guard (#661): fires when the overall >50% ratio is
     # quiet but a low-count label took a hit (e.g. invitations). ──
@@ -2317,6 +2551,17 @@ def _backup_graph(
         breaches = _check_per_label_drift(
             prev_counts=prev_label_counts, current_counts=label_counts,
         )
+        # #13094 P0 hazard 2 (the per-label half). The cutover's planned
+        # `:GraphEvent` collapse is exempted here, and ONLY it: every other label
+        # keeps the guard. Removed before `if breaches:` so a sweep whose ONLY
+        # breach was the retired label does not delete its archive.
+        if retired_graph_events and breaches:
+            breaches.pop(_GRAPH_EVENT_LABEL, None)
+            logger.warning(
+                "backup sweep %s/%s: per-label drift on `%s` NOT accused — the "
+                "label was retired by the record_only cutover (%d node(s) in the "
+                "baseline, 0 now); every other label is still evaluated #13094",
+                org_id, graph_id, _GRAPH_EVENT_LABEL, retired_graph_events)
         if breaches:
             # #12136 (2) FIRST, because it OWNS the whole breach set: the baseline
             # was stamped with a DIFFERENT content definition than this sweep's,
@@ -2805,11 +3050,24 @@ def resolve_active_graph(source, org_id: str, graph_id: str) -> dict[str, Any]:
     for deleted/unknown graphs (never RuntimeError — a MISSING graph is a
     client error, not a control-plane failure).
     """
+    invalid_seen = False
     for row in _sweep_graph_list(source, org_id):
         if row.get("_invalid"):
+            # #15138: an `_invalid` row is a ROW DEFECT (an id-shaped namespace),
+            # not a deleted graph. Skipping it silently made this raise
+            # "deleted or unknown" for a graph that is active and exists, and
+            # sent the operator looking for a tombstone instead of the column.
+            if row.get("graph_id") == graph_id:
+                invalid_seen = True
             continue
         if row["graph_id"] == graph_id:
             return row
+    if invalid_seen:
+        raise ValueError(
+            f"graph {graph_id!r} is ACTIVE but its `public.graphs.namespace` is "
+            f"not a storage name for THIS graph -- the row is id-shaped, it embeds "
+            f"ANOTHER graph's id, or it carries no usable namespace at all -- so "
+            f"the sweep cannot dump or measure it; repair that row first (#15138)")
     raise ValueError(
         f"graph {graph_id!r} is not an active graph of team {org_id} "
         "-- restore/re-baseline refused (deleted or unknown)"

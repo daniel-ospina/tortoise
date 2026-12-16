@@ -13,6 +13,7 @@ import {
   captureErrorForHarness,
   captureStatusForHarness,
   captureStatusLabelForHarness,
+  harnessConnectionEvidence,
   lastErrorForHarness,
 } from './captureStatus.js'
 import { HARNESS_CAPTURE_SUPPORT } from './harnesses.js'
@@ -365,4 +366,81 @@ test('#3700: the state words stay PLAIN — no harness attribution is baked into
   assert.equal(captureStatusLabelForHarness(st, 'cursor'), 'No sessions yet')
   assert.equal(captureStatusLabelForHarness(null, 'claude'), 'Off')
   assert.equal(captureStatusLabelForHarness({ session_recording: false }, 'claude'), 'Off')
+})
+
+// ── #14907 wave 3: the per-harness CONNECTION evidence ─────────────────────
+// One predicate answers "has this harness ever reached Tortoise?" for the harness
+// step's status strip, its checkmarks and its advance warning. The invariants
+// below are the ones a wrong implementation would violate silently.
+test('#14907 w3: connection evidence is per harness, from the probe or the receipt', () => {
+  assert.equal(harnessConnectionEvidence({ install_probe_claude: true }, 'claude'), true)
+  assert.equal(harnessConnectionEvidence({ session_capture_receipt_claude: true }, 'claude'), true)
+  // ⛔ reading the ORGANIZATION's edge would credit the clicked harness — the
+  // claim #14918 spent eleven cycles deleting.
+  assert.equal(harnessConnectionEvidence({ completed_steps: ['harness-connected'] }, 'claude'), false,
+    'the org-wide harness-connected edge is not per-harness evidence')
+  // ⛔ another harness's evidence is not this harness's
+  assert.equal(harnessConnectionEvidence({ install_probe_codex: true }, 'claude'), false,
+    'one harness is never inferred from another')
+  // ⛔ recording OFF must not deny a connection: this is a different question from
+  // `captureStatusForHarness`, which starts at the recording switch.
+  assert.equal(harnessConnectionEvidence({ session_recording: false, install_probe_claude: true }, 'claude'), true,
+    'a connected harness that turned recording off is still connected')
+})
+
+test('#14907 w3: the LEAF resolves to its recorder seam (no codexDesktop key exists)', () => {
+  // The server writes `session_capture_receipt_codex`, never `…_codexDesktop`.
+  assert.equal(harnessConnectionEvidence({ session_capture_receipt_codex: true }, 'codexDesktop'), true)
+  assert.equal(harnessConnectionEvidence({ install_probe_codex: true }, 'codexDesktop'), true)
+  assert.equal(harnessConnectionEvidence({ session_capture_receipt_codex: true }, 'codex'), true)
+})
+
+test('#14907 w3: a leaf with no recorder has no evidence, whatever the projection says', () => {
+  // The teach-human leaves cannot file a probe or a receipt, so a key named after
+  // one is not evidence — and must not be read as if it were.
+  for (const leaf of ['claude-desktop', 'claude-web', 'chatgpt']) {
+    assert.equal(harnessConnectionEvidence({ [`install_probe_${leaf}`]: true }, leaf), false,
+      `${leaf} has no recorder: no evidence can exist for it`)
+    assert.equal(harnessConnectionEvidence({}, leaf), false)
+  }
+  assert.equal(harnessConnectionEvidence(null, 'claude'), false)
+  assert.equal(harnessConnectionEvidence({ install_probe_claude: true }, null), false)
+})
+
+test('#14958 / #15764: record_off_<h> newer than receipt/probe makes START reachable again; newer receipt restores active', () => {
+  const stopped = {
+    session_recording: true,
+    session_capture_receipt_claude: '2026-12-10T10:00:00Z',
+    install_probe_claude: '2026-12-10T09:00:00Z',
+    record_off_claude: '2026-12-10T11:00:00+00:00',
+  }
+  assert.equal(captureStatusForHarness(stopped, 'claude'), 'install-pending',
+    'record_off newer than receipt and probe must reconcile out of active so STOP is not permanent')
+  assert.equal(captureActionForHarness(stopped, 'claude'), 'on',
+    'START sentence must become reachable again after local record off')
+
+  // Newer capture receipt (e.g. another machine or after re-enabling) restores active
+  const resumedReceipt = {
+    ...stopped,
+    session_capture_receipt_claude: '2026-12-10T12:00:00Z',
+  }
+  assert.equal(captureStatusForHarness(resumedReceipt, 'claude'), 'active')
+  assert.equal(captureActionForHarness(resumedReceipt, 'claude'), 'off')
+
+  // `record on` clears record_off and stamps install_probe
+  const resumedOn = {
+    ...stopped,
+    install_probe_claude: '2026-12-10T12:00:00Z',
+    record_off_claude: null,
+  }
+  assert.equal(captureStatusForHarness(resumedOn, 'claude'), 'active')
+  assert.equal(captureActionForHarness(resumedOn, 'claude'), 'off')
+
+  // Stopping claude does not affect codex
+  const isolated = {
+    ...stopped,
+    session_capture_receipt_codex: '2026-12-10T10:00:00Z',
+  }
+  assert.equal(captureStatusForHarness(isolated, 'codex'), 'active')
+  assert.equal(captureActionForHarness(isolated, 'codex'), 'off')
 })

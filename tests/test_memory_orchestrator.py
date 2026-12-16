@@ -623,10 +623,15 @@ def test_domain_template_arms_cover_every_stored_spelling():
     empty" — the wrong-empty class #11679 closed for every other read filter.
 
     Two measured gaps, both silent before this test existed:
-      * `migrate_kinds` migrates `useCase`/`jobToBeDone`/`userJourney`/`workflow`/
-        `valueProposition` as **point** kinds, writing `pointKind:
-        'product-strategy:<k>'`. Those spellings were in the object arm only (or
-        nowhere), so **a migrated graph queried as empty**.
+      * `migrate_kinds` migrated `useCase`/`jobToBeDone`/`userJourney`/
+        `workflow`/`valueProposition` as **point** kinds, writing `pointKind:
+        'product-strategy:<k>'` — that is what every release up to #15157 wrote,
+        so a migrated graph still holds those spellings (#15157 moved the FOUR
+        S11 kinds to the object arm, and #15316 RETIRED the `workflow` row
+        because its target was a spelling no declaration produces — so no
+        release writes ANY of the five as a point now). Those spellings were in
+        the object arm only (or nowhere), so **a migrated graph queried as
+        empty**.
       * `read_filter_kinds("workflow")` includes `core:workflow`, which the
         extractor writes as an `objectKind` (`extractor_v2.CORE_OBJECT_KEYS`),
         and the object arm did not carry it — the same wrong-empty, one kind over.
@@ -637,6 +642,11 @@ def test_domain_template_arms_cover_every_stored_spelling():
     from `migrate_kinds.MIGRATIONS` (what the shipped command writes). The Cypher
     asserted on is the string the db is actually handed, so this cannot pass
     against a template nobody dispatches.
+
+    ⛔ ONE part is deliberately LITERAL, and it is the one the two sources cannot
+    reach: the HISTORICAL point targets (`product-strategy:<k>`), which a released
+    `migrate_kinds` wrote and which no surviving row produces since #15157 moved
+    the four S11 rows and #15316 retired `workflow` (part 3, with the reason).
     """
     from tortoise.migrate_kinds import ENTITY_LABELS, MIGRATIONS
     from tortoise.pack_registry import PackRegistry, default_packs_dir
@@ -691,6 +701,37 @@ def test_domain_template_arms_cover_every_stored_spelling():
         "`migrate_kinds` writes these spellings and the template's arm for the "
         f"property it writes does not carry them (a MIGRATED graph reads empty): "
         f"{misplaced}"
+    )
+
+    # 3. The HISTORICAL point targets — `product-strategy:<k>` spellings a RELEASED
+    #    `migrate_kinds` wrote as `pointKind`, which NO surviving row produces any
+    #    more, so part 2 (it iterates `MIGRATIONS`) cannot reach them. #15157 moved
+    #    the four S11 rows to the object arm and #15316 RETIRED the `workflow` row
+    #    (its target was a spelling no declaration produces), and between them no
+    #    row names a `product-strategy:<k>` POINT target — which is exactly why
+    #    this pin is LITERAL: there is no live source left to derive it from, and
+    #    without it deleting these five spellings from the point arm reds no leg
+    #    at all (#15316 review P2: the retirement silently removed the only
+    #    assertion that named them). The manifest lists them because they are the
+    #    OUTPUT OF A COMMAND THAT RAN — a graph migrated by one of those releases
+    #    still stores them, and a leg that cannot see them returns EMPTY, the
+    #    #11679 wrong-empty this whole template exists to prevent.
+    historical_point_targets = (
+        "product-strategy:useCase",
+        "product-strategy:jobToBeDone",
+        "product-strategy:userJourney",
+        "product-strategy:valueProposition",
+        "product-strategy:workflow",  # #15316 — retired, still on disk
+    )
+    ungraded = sorted(t for t in historical_point_targets if t not in point_arm)
+    assert not ungraded, (
+        "the domain template's POINT arm has dropped a spelling a RELEASED "
+        "`migrate_kinds` wrote, so a graph migrated by one of those releases reads "
+        f"empty on that leg (a wrong-empty, #11679): {ungraded}. Re-add the spelling "
+        "to `config/domain_manifest.yaml`'s point arm — do NOT re-ship a MIGRATIONS "
+        "row to get it back: #15157 moved those rows to the object arm and #15316 "
+        "retired `workflow` because its target was unreadable (#15319 owns the "
+        "historical population)."
     )
     print("✓ domain template arms cover every stored spelling")
 

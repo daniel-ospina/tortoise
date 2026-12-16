@@ -99,10 +99,18 @@ import {
   pruneSpool,
   acquireDrainClaim,
   capacityRefusal,
+  conflictRefusal,
+  recordableConflict,
+  refusalCode,
+  refusalCodeLine,
+  CAPTURE_IN_FLIGHT_CODE,
+  CAPTURE_RECORDING_DISABLED_CODE,
+  CAPTURE_STATE_CONFLICT_CODE,
   drainClaimPathFor,
   DRAIN_CLAIM_VERSION,
   claimIsStale,
   quarantineEntry,
+  quarantineLog,
   readCaptureStatus,
   writeCaptureStatus,
   readDrainClaim,
@@ -4689,6 +4697,11 @@ test("a corrupt meta QUARANTINES its intact turn log (never unlinks)", () => {
     "the turn log must no longer be addressable as the live log");
   assert.equal(readFileSync(join(spool, "entries", "dead.turns.jsonl.orphan"), "utf8"), turns,
     "the intact transcript must be QUARANTINED, not deleted");
+  assert.equal(
+    readdirSync(join(spool, "entries")).filter((n) => n.includes(".retire.")).length,
+    0,
+    "the atomic retire probe is unlinked — no `.retire.` litter remains (#14374)",
+  );
 });
 
 test("a meta with no usable session_id is corrupt, not a crash", () => {
@@ -6189,6 +6202,29 @@ test("#2100: a bare 402 with no machine-readable code is still a quota block", a
   assert.equal(recorded?.status, 402);
 });
 
+test("#14700: the durable record does NOT re-cut a body the transport kept", async () => {
+  // ⛔ THE PYTHON TWIN'S P2-5, ON THIS LEG (review finding): `recordOutcome` wrote
+  // `detail.slice(0, 500)` into the SHARED `status.json`, re-applying — one layer
+  // below the transport — exactly the mid-JSON cut the transport bound exists to
+  // remove. Both legs write ONE file, so a body that arrived whole from the Python
+  // leg arrived as a 500-char fragment from this one, and `refusalCode` had to
+  // recover from a cut this layer made. The ceiling is now the transport's widest
+  // arm (`STATUS_DETAIL_CHARS`), not a second, smaller policy.
+  //
+  // MUTATION THAT REDS THIS: `slice(0, 500)` in the quota/capacity/conflict arms.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-long-402"));
+  const long = "the plan allowance for this box is exhausted; " + "x".repeat(600);
+  const quota = statusFetch(402, { code: "quota_exceeded", message: long });
+  await sessionStartLines(spool, quota.fetchImpl);
+  const recorded = readCaptureStatus(spool);
+  assert.equal(recorded?.state, "blocked", JSON.stringify(recorded));
+  const detail = recorded?.detail ?? "";
+  assert.ok(detail.length > 500, (
+    "the durable record cut the body the transport kept: " + String(detail.length)));
+  assert.equal(refusalCode(recorded?.status, detail), "quota_exceeded", detail);
+});
+
 test("#2100: the SHIPPED ceilings are finite and identical on both legs", () => {
   // The drop-oldest test above supplies its OWN bounds, so both shipped
   // constants could become Infinity and every suite would stay green — the
@@ -6708,6 +6744,7 @@ test("a FAILED quarantine refuses instead of overwriting the log (#14347 F4 twin
   writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
   const stored = Array.from({ length: 6 }, (_, i) => ({ role: "user" as const, content: `turn-${i}` }));
   writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  const metaBefore = readFileSync(metaPath, "utf8");
   chmodSync(metaPath, 0o000);
   chmodSync(join(spool, "entries"), 0o500);
   let res: ReturnType<typeof writeSpoolEntry>;
@@ -6719,7 +6756,7 @@ test("a FAILED quarantine refuses instead of overwriting the log (#14347 F4 twin
   }
   assert.equal(res.written, false);
   assert.equal(res.discards.at(-1)?.retained, true);
-  assert.match(res.discards.at(-1)?.detail ?? "", /could not be moved aside/);
+  assert.match(res.discards.at(-1)?.detail ?? "", /could not be linked aside/);
   assert.equal(
     readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan")).length,
     0,
@@ -6729,6 +6766,8 @@ test("a FAILED quarantine refuses instead of overwriting the log (#14347 F4 twin
     stored.length,
     "a quarantine that failed must never be followed by an overwrite of the log",
   );
+  assert.equal(readFileSync(metaPath, "utf8"), metaBefore, "the meta is byte-identical");
+  assert.doesNotMatch(readFileSync(metaPath, "utf8"), /terminal_failure/);
 });
 
 test("the COUNT ceiling counts retained-unreadable entries (#12483, both ceilings)", () => {
@@ -7744,6 +7783,431 @@ test("#14350: a capacity refusal is NAMED durably, and clears on the next pass",
   const accepted = statusFetch(200);
   await sessionStartLines(spool, accepted.fetchImpl);
   assert.equal(readCaptureStatus(spool)?.state, "ok", "a free slot clears the record");
+});
+
+// ── #14700: a 409 is its OWN class — labelled, kept, visible ─────────────
+//
+// The measured defect (`~/.tortoise/capture-retry.log`, 2026-11-25):
+//
+//   20:58:25Z capture retry STARTED (attempt 2/4, last: HTTP 429 code=capture_capacity_saturated retry_after=30s)
+//   21:29:44Z capture retry STARTED (attempt 2/4, last: HTTP 409 retry_after=30s)
+//
+// The 429 names its cause, the 409 carries a status and a wait and nothing else.
+// On this leg the same fold showed up as one anonymous `deferred` count, so a
+// full box and a session two producers were racing read identically.
+
+const IN_FLIGHT_409 = {
+  code: "capture_session_in_flight",
+  message: "a capture for this session_id is already in flight — retry shortly",
+  retry_after: 30,
+};
+
+test("#14700: the typed in-flight 409 is named by the SERVER's code, never capacity", () => {
+  // MUTATION THAT REDS THIS: fall back to `CAPTURE_CAPACITY_CODE` for any 409, or
+  // delete `conflictRefusal` (the refusal then has no identity at all).
+  const typed = conflictRefusal({ status: 409, detail: JSON.stringify({ detail: IN_FLIGHT_409 }) });
+  assert.equal(typed?.status, 409);
+  assert.equal(typed?.code, CAPTURE_IN_FLIGHT_CODE);
+  assert.equal(typed?.retry_after, 30);
+  assert.equal(
+    capacityRefusal({ status: 409, detail: JSON.stringify({ detail: IN_FLIGHT_409 }) }),
+    undefined,
+    "a 409 must never be classified as the capacity story",
+  );
+});
+
+test("#14700: an UNTYPED 409 still gets a code of its own", () => {
+  // The org-POLICY 409 (recording disabled) carries no `code` — that absence is
+  // the gap. MUTATION THAT REDS THIS: make `code` optional for an untyped body →
+  // the line loses its label on exactly the deployments the status trigger is for.
+  const policy = conflictRefusal({
+    status: 409,
+    detail: JSON.stringify({ detail: "Session recording is disabled for this team/graph" }),
+  });
+  assert.equal(policy?.code, CAPTURE_STATE_CONFLICT_CODE);
+  assert.ok(policy?.detail?.includes("Session recording is disabled"));
+  assert.equal(policy?.retry_after, undefined);
+  assert.equal(
+    capacityRefusal({ status: 409, detail: JSON.stringify({ detail: "nope" }) }),
+    undefined,
+  );
+});
+
+test("#14700: every refusal status renders a code, so no line can be unlabelled", () => {
+  // MUTATION THAT REDS THIS: return `undefined`/`""` from `refusalCode` for a
+  // status with no server category → #14700's measured line is reachable again.
+  const rows: Array<[number | null | undefined, string, string]> = [
+    [undefined, "", "capture_no_response"],
+    [409, JSON.stringify({ detail: IN_FLIGHT_409 }), CAPTURE_IN_FLIGHT_CODE],
+    [409, JSON.stringify({ detail: "prose only" }), CAPTURE_STATE_CONFLICT_CODE],
+    [429, JSON.stringify({ detail: { code: CAPTURE_CAPACITY_CODE } }), CAPTURE_CAPACITY_CODE],
+    // The server's own category always wins over the status fallback: the lane has
+    // a SECOND 429 and relabelling it would name a cause the server never sent.
+    [429, JSON.stringify({ detail: { code: "ingest_rate_limited" } }), "ingest_rate_limited"],
+    [402, "", "quota_exceeded"],
+    [503, "HTTP 503", "capture_server_error"],
+    [422, "bad payload", "capture_unprocessable"],
+    [301, "", "capture_redirect"],
+    // The Python leg's out-of-range bound, mirrored: both legs must render one
+    // input the same way (the bound was added to one leg only in round 1).
+    [1e10, "", "capture_no_response"],
+    [10 ** 20, "", "capture_no_response"],
+  ];
+  for (const [status, detail, expected] of rows) {
+    assert.equal(refusalCode(status, detail), expected, `code for ${status}`);
+    const line = refusalCodeLine(status, detail);
+    assert.ok(line.includes(`code=${expected}`), `unlabelled line: ${line}`);
+    assert.ok(!line.includes("code=undefined"), `undefined code in: ${line}`);
+  }
+});
+
+test("#14700: a 409 is NAMED and does NOT stop the pass the way capacity does", async () => {
+  // One session conflicts; the next one files. MUTATION THAT REDS THIS: route the
+  // conflict through the capacity arm (`stopped = "capacity"` + `continue`) → the
+  // entry behind it is never attempted, so one racing session stalls the backlog.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-racing"));
+  writeSpoolEntry(spool, snapshot("sess-fine"));
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-racing") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: IN_FLIGHT_409 }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ session_id: body.session_id }) };
+  };
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl: fetchImpl as never, now: 1 });
+  assert.equal(summary.conflict?.code, CAPTURE_IN_FLIGHT_CODE);
+  assert.equal(summary.conflictRefusals, 1);
+  assert.equal(summary.deferred, 1, "the conflicted entry keeps its deferral");
+  assert.equal(summary.filed, 1, "a 409 must NOT stop the pass");
+  assert.notEqual(summary.stopped, "capacity");
+  assert.equal(summary.capacity, undefined);
+  // The bytes stay, on the backoff clock — and `attempts` IS charged, because the
+  // refusal is about this entry (unlike a box-level capacity refusal).
+  const meta = readSpoolEntry(spool, "sess-racing");
+  assert.equal(meta?.filed_key, undefined);
+  assert.equal(meta?.attempts, 1);
+});
+
+test("#14700: the REAL `Response` shape — a CUT typed body survives `text()`", async () => {
+  // ⛔ THE BRANCH A SHIPPED `Response` TAKES, pinned by nothing (review finding,
+  // P2-4): every other double in this file defines `json:` ONLY, so `post()` always
+  // took its fallback and the `text()` arm — the one a real `Response` takes — could
+  // be deleted with this suite green. A cut typed body is exactly where the two
+  // differ: `json()` REJECTS on invalid JSON (which is the pre-#14700 shape, leaving
+  // `detail` a bare `HTTP 409`), while `text()` keeps the bytes the refusal reader
+  // exists to read. Measured on the Python leg: the graph-layer body carrying the
+  // `g_<26hex>` id `_provision_graph` mints is 507 chars, so a 500 cap is the cut
+  // this row reproduces (`g_<16hex>` fits — 497 — and a UUID-shaped id is not a graph
+  // id in this product, so neither is the fixture).
+  //
+  // MUTATION THAT REDS THIS: drop the `text()` read from `post()` (always
+  // `res.json()`), or cap `raw` below the body.
+  const remedy = "Session recording is disabled for this graph (override). Enable it via "
+    + "PATCH /v1/graphs/g_a1b2c3d4e5f60718293a4b5c6d with {recording: true} "
+    + "(or {recording: null} to inherit the team default), or via the "
+    + "tortoise_graph_set_recording MCP tool — both need management authority (a "
+    + "team:manage scope, or the legacy full-access team key); otherwise ask your team "
+    + "owner or admin, who can switch recording on for this graph in the dashboard's "
+    + "Graphs tab.";
+  const whole = JSON.stringify({ detail: { code: CAPTURE_RECORDING_DISABLED_CODE, message: remedy } });
+  assert.ok(whole.length > 500, "the fixture must exceed the cut it is about");
+  const cut = whole.slice(0, 500);
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-policy-cut"));
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 409,
+    // A real `Response`: BOTH readers exist, and `json()` rejects on a cut body.
+    text: async () => cut,
+    json: async () => {
+      throw new SyntaxError("Unterminated string in JSON at position 499");
+    },
+  });
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl: fetchImpl as never, now: 1 });
+  assert.equal(summary.conflict?.code, CAPTURE_RECORDING_DISABLED_CODE, summary.conflict);
+  assert.equal(summary.conflict?.terminal, true, summary.conflict);
+  assert.ok((summary.conflict?.detail ?? "").length > 500, (
+    "the transport dropped the body one function before the reader that exists for "
+    + "it could run: " + String(summary.conflict?.detail)));
+});
+
+test("#14700: an UNTYPED 409 that advertises a wait is NOT a box state", async () => {
+  // The class test must not key on the CODE alone: a `409` carrying an advertised
+  // wait is the in-flight race, and on a pre-#14704 server it arrives with NO code
+  // — so `conflictRefusal` names it `capture_state_conflict`, the same name the org
+  // policy gets. A code-only gate promoted the race into `capture: BLOCKED` on
+  // every deployment that does not type the body.
+  //
+  // MUTATION THAT REDS THIS: gate on `code !== CAPTURE_IN_FLIGHT_CODE` instead of
+  // `recordableConflict`.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-legacy"));
+  await sessionStartLines(spool, statusFetch(409, { retry_after: 30 }).fetchImpl);
+  const recorded = readCaptureStatus(spool);
+  assert.notEqual(recorded?.state, "blocked", "an advertised wait means the race, not the box");
+});
+
+test("#14700: a 429 still takes the capacity path and charges nothing", async () => {
+  // The sibling row, pinning that the capacity arm is untouched.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-cap"));
+  const refused = statusFetch(429, { code: CAPTURE_CAPACITY_CODE, retry_after: 30 });
+  const summary = await flushSpool(TEST_CFG, {
+    dir: spool,
+    fetchImpl: refused.fetchImpl,
+    now: 1,
+  });
+  assert.equal(summary.stopped, "capacity");
+  assert.equal(summary.capacity?.code, CAPTURE_CAPACITY_CODE);
+  assert.equal(summary.conflict, undefined);
+  assert.equal(summary.conflictRefusals, undefined);
+  const meta = readSpoolEntry(spool, "sess-cap");
+  assert.equal(meta?.attempts ?? 0, 0, "a box-level refusal must not be charged");
+});
+
+test("#14700: the in-flight 409 is NOT promoted to a box state, the untyped one is", async () => {
+  // The 409 is an ENTRY verdict — `flushSpool` charges it to `attempts`, unlike a
+  // capacity refusal — so a healthy box that merely raced another writer must not
+  // report `capture: BLOCKED` (measured: the race happens on ~35% of captured
+  // sessions, because two producers are installed on one box; `tortoise doctor`
+  // maps `blocked` to ❌ and exits 1). What IS durably recorded is the class no
+  // wait clears: the untyped `capture_state_conflict`.
+  //
+  // MUTATIONS THAT RED THIS: record `summary.conflict` unconditionally (the
+  // pre-review shape) → the first assertion flips to `blocked`; or drop the
+  // conflict arm entirely → the second half records `ok` and the standing policy
+  // block is invisible again.
+  const racing = tmpSpool();
+  writeSpoolEntry(racing, snapshot("sess-race"));
+  await sessionStartLines(racing, statusFetch(409, IN_FLIGHT_409).fetchImpl);
+  assert.notEqual(
+    readCaptureStatus(racing)?.state,
+    "blocked",
+    "a self-clearing per-session race must not be the box's durable state",
+  );
+
+  const policy = tmpSpool();
+  writeSpoolEntry(policy, snapshot("sess-policy"));
+  await sessionStartLines(
+    policy,
+    statusFetch(409, "Session recording is disabled for this team/graph").fetchImpl,
+  );
+  const recorded = readCaptureStatus(policy);
+  assert.equal(recorded?.state, "blocked");
+  assert.equal(recorded?.status, 409);
+  assert.equal(recorded?.reason, CAPTURE_STATE_CONFLICT_CODE);
+});
+
+test("#14700: the two legs render the SAME words for both conflict reasons", async () => {
+  // Both legs read one shared `status.json`, and `refusalLabel` is what turns its
+  // `reason` into the health line's cause word. The #14350 capacity row pinned this
+  // for one reason; #14700 adds two more, and without this row the two legs can
+  // diverge silently (the Python leg's words are pinned by
+  // `tests/test_14700_capture_409_conflict_label.py`).
+  //
+  // MUTATION THAT REDS THIS: change either `refusalLabel` arm's wording.
+  const rows: Array<[string, number, string]> = [
+    [CAPTURE_IN_FLIGHT_CODE, 409, "capture: BLOCKED (1 queued, 409 capture in flight)"],
+    [CAPTURE_STATE_CONFLICT_CODE, 409, "capture: BLOCKED (1 queued, 409 capture state conflict)"],
+  ];
+  for (const [reason, status, expected] of rows) {
+    const spool = tmpSpool();
+    writeSpoolEntry(spool, snapshot(`sess-${reason}`));
+    writeCaptureStatus(spool, {
+      version: 1,
+      state: "blocked",
+      reason,
+      status,
+      updated_at: new Date().toISOString(),
+    });
+    assert.equal(captureHealthLine(spool, { apiKey: "k" }).line, expected, reason);
+  }
+});
+
+test("#14700: a mixed pass keeps the BOX cause — the legs do not disagree", async () => {
+  // Entry A 409, entry B 402 in ONE pass. Python has always been an `if/elif`
+  // chain (quota > capacity > conflict); this leg's capacity and conflict arms
+  // were independent `if`s that overwrote it, so the shared `status.json` said
+  // `409 capture in flight` when the Pi leg ran last and `402 quota` when Python
+  // did — one box, two causes.
+  //
+  // MUTATION THAT REDS THIS: make the conflict arm an unconditional `if` again.
+  //
+  // ⛔ The UNTYPED policy body on purpose: `IN_FLIGHT_409` carries
+  // `retry_after: 30`, so `recordableConflict()` answers false, `conflictRecord`
+  // stays undefined and an independent `if (conflictToRecord)` would overwrite
+  // nothing — the row would pin the exclusion, not the CHAIN, and stay green
+  // under the very mutation it names (review finding; measured — the suite
+  // stayed fully green with the chain broken, so only this row pins the CHAIN).
+  // A recordable 409 competing with the quota arm is what makes the precedence
+  // observable. The Python twin writes the same reason at
+  // tests/test_14700_capture_409_conflict_label.py.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-a"));
+  writeSpoolEntry(spool, snapshot("sess-b"));
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-a") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({
+          detail: "Session recording is disabled for this team/graph",
+        }),
+      };
+    }
+    return {
+      ok: false,
+      status: 402,
+      json: async () => ({ detail: { code: "quota_exceeded" } }),
+    };
+  };
+  await sessionStartLines(spool, fetchImpl);
+  const recorded = readCaptureStatus(spool);
+  assert.equal(recorded?.reason, "quota_exceeded", "the box cause outranks the entry one");
+  assert.equal(recorded?.status, 402);
+});
+
+test("#14700: a standing conflict survives a pass that FILED nothing", async () => {
+  // The `attempted > 0` supersede arm is broader than "the next pass that files
+  // anything": it also fires for a pass that merely ATTEMPTED an unrelated entry
+  // and was refused. Clearing a standing policy block on that evidence made
+  // `tortoise doctor` pass while recording was still switched off — newly
+  // reachable because a 409 can now write `blocked` at all. The Python twin
+  // carries the prior record (`capture_spool._record_capture_status`); this leg
+  // did not, so the two disagreed on the SAME box, in the direction where the
+  // operator gets a false-healthy verdict (review finding).
+  //
+  // MUTATION THAT REDS THIS: drop the `priorIsConflict && summary.filed === 0`
+  // carry from the `attempted > 0` arm in `recordOutcome`.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-other"));
+  writeFileSync(
+    join(spool, SPOOL_STATUS_FILE),
+    JSON.stringify({
+      version: 1,
+      state: "blocked",
+      status: 409,
+      reason: CAPTURE_STATE_CONFLICT_CODE,
+      updated_at: new Date().toISOString(),
+    }),
+  );
+  // The only entry 503s: the pass ATTEMPTS it and files nothing.
+  const offline = statusFetch(503);
+  await sessionStartLines(spool, offline.fetchImpl);
+
+  // ⛔ The OPERATOR surface, not the record's fields: `BLOCKED` needs an integer
+  // `status`, so a carry that dropped it would leave a field-level assertion
+  // green while the box reported "a working drain" (review finding). This line
+  // pins `state` + `reason` + `status` together, and the wording the Python leg
+  // must match byte-for-byte (`test_14350_drain_convergence.py`).
+  assert.equal(
+    captureHealthLine(spool, { apiKey: "k" }).line,
+    "capture: BLOCKED (1 queued, 409 capture state conflict)",
+    "a standing conflict was erased by a pass that filed nothing",
+  );
+
+  // The OTHER half of the carry condition: `&& summary.filed === 0`. A pass that
+  // FILES must clear the standing block — otherwise the carry becomes a permanent
+  // latch and a healthy box reports BLOCKED for as long as anything is queued.
+  // A NEW entry, because the 503 pass put the first one on its backoff clock: an
+  // immediate re-pass ATTEMPTS nothing and never reaches the arm under test.
+  writeSpoolEntry(spool, snapshot("sess-fresh"));
+  const filing = statusFetch(200);
+  await sessionStartLines(spool, filing.fetchImpl);
+  assert.equal(
+    readCaptureStatus(spool)?.state,
+    "ok",
+    "a pass that FILED must clear the carried conflict",
+  );
+});
+
+test("#14700: the RECORD does not depend on queue order (policy, then in-flight)", async () => {
+  // `summary.conflict` is last-wins, so a record derived from it kept the
+  // in-flight code and wrote NOTHING when a policy 409 came first — losing a
+  // standing block because of spool order. `conflictRecord` is a separate slot.
+  //
+  // MUTATION THAT REDS THIS: derive the record from `summary.conflict` (with a
+  // boolean beside it) instead of `summary.conflictRecord`.
+  for (const order of [["policy", "racing"], ["racing", "policy"]]) {
+    const spool = tmpSpool();
+    for (const sid of order) writeSpoolEntry(spool, snapshot(`sess-${sid}`));
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+      if (String(body.session_id).endsWith("policy")) {
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({ detail: "Session recording is disabled for this team/graph" }),
+        };
+      }
+      return { ok: false, status: 409, json: async () => ({ detail: IN_FLIGHT_409 }) };
+    };
+    await sessionStartLines(spool, fetchImpl);
+    const recorded = readCaptureStatus(spool);
+    assert.equal(recorded?.state, "blocked", `order ${order.join(">")}`);
+    assert.equal(recorded?.reason, CAPTURE_STATE_CONFLICT_CODE, `order ${order.join(">")}`);
+  }
+});
+
+test("#14700: a pre-#14704 in-flight 409 is recognised by its HEADER wait", async () => {
+  // The legacy server sends `Retry-After` as a HEADER over a bare prose body, so
+  // the in-flight race has no `code` and no body `retry_after`. `post()` now keeps
+  // the header on `PostResult.retry_after_s`, so the race is recognised WITHOUT
+  // prose-matching the sentence (#4614).
+  //
+  // MUTATION THAT REDS THIS: drop the header read in `post()`/`conflictRefusal` →
+  // the normal race is recorded as a standing `capture: BLOCKED`.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-legacy"));
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 409,
+    headers: { get: (name: string) => (name.toLowerCase() === "retry-after" ? "30" : null) },
+    json: async () => ({
+      detail: "a capture for this session_id is already in flight — retry shortly",
+    }),
+  });
+  await sessionStartLines(spool, fetchImpl as never);
+  const recorded = readCaptureStatus(spool);
+  assert.notEqual(recorded?.state, "blocked", "the race is not a box state");
+});
+
+test("#14700: the conflict counts are CONFLICT-scoped, not the pass totals", async () => {
+  // One policy 409 (deferred on its own clock) plus an unrelated 503 (also
+  // deferred): the PASS total is 2, the conflict's is 1. The report line reads
+  // `conflictDeferred`/`conflictSkipped`; printing `summary.deferred` reported the
+  // 503 as the conflict's (review finding, both legs).
+  //
+  // MUTATION THAT REDS THIS: print `summary.deferred` (or `refusals - deferred`)
+  // instead of the conflict-scoped counters.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-policy"));
+  writeSpoolEntry(spool, snapshot("sess-flaky"));
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-policy") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: "Session recording is disabled for this team/graph" }),
+      };
+    }
+    return { ok: false, status: 503, json: async () => ({ detail: "upstream is down" }) };
+  };
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl: fetchImpl as never, now: 1 });
+  assert.equal(summary.conflictRefusals, 1);
+  assert.equal(summary.conflictDeferred ?? 0, 1, "the conflict's own deferral");
+  assert.equal(summary.conflictSkipped ?? 0, 0);
+  assert.equal(summary.deferred, 2, "the PASS total also carries the 503's deferral");
+  // `flushSpool` does not write `status.json` (the extension's `recordOutcome`
+  // does); the record itself is pinned by the durable-record rows above.
+  assert.equal(summary.conflictRecord?.code, CAPTURE_STATE_CONFLICT_CODE);
 });
 
 test("#14350: an EXPIRED lease is never RESURRECTED by its own holder", async () => {
@@ -10223,4 +10687,298 @@ test("#15002: hermeticDeps seals the resolver's home against the developer's box
   assert.notEqual(deps.home, homedir(), "the developer's home must never be the input");
   assert.equal(existsSync(join(deps.home, ".tortoise", "hook-src-dir")), false,
     "a recorded checkout from this box must not be reachable through the fixture");
+});
+
+// ── #14374 — link-then-replace: the log is never absent, and one keep witness ──
+
+test("#14374: the turn log is never absent during a non-extending rewrite", () => {
+  // The log KEEPS its name after the hard link and BEFORE the atomic replace.
+  // The old writer moved it aside first, so a drain could read (meta, no log) —
+  // "provably empty" everywhere else — and unlink the entry. Mirrors the Python
+  // pin `test_the_log_is_never_absent_during_a_non_extending_rewrite`.
+  //
+  // MUTATION THAT REDS THIS: revert to move-aside-first (rename the log before
+  // the rewrite) -> `existsSync(log)` is false at the after-link slot.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const sid = "sess-window";
+  const metaPath = join(dir, `${entryKey(sid)}.meta.json`);
+  const logPath = join(dir, `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+  const stored = Array.from({ length: 6 }, (_, i) => ({
+    role: "user" as const,
+    content: `turn-${i}`,
+  }));
+  const before = stored.map((t) => `${JSON.stringify(t)}\n`).join("");
+  writeFileSync(logPath, before);
+  chmodSync(metaPath, 0o000);
+  let observed = false;
+  let res: ReturnType<typeof writeSpoolEntry>;
+  try {
+    res = writeSpoolEntry(spool, snapshot(sid, stored.slice(0, 1)), undefined, {
+      afterLinkLogOrphan: (orphan, log) => {
+        observed = true;
+        assert.equal(log, logPath);
+        assert.equal(existsSync(log), true, "the log must exist after link and before replace");
+        assert.equal(readFileSync(log, "utf8"), before, "…still holding the old bytes");
+        assert.equal(existsSync(orphan), true, "the old bytes are already reachable as an orphan");
+        const a = statSync(orphan);
+        const b = statSync(log);
+        assert.equal(a.ino, b.ino, "the live log and the orphan are hard links to ONE inode");
+        assert.equal(a.dev, b.dev);
+      },
+    });
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  assert.equal(res.written, true);
+  assert.equal(observed, true, "the link-before-replace seam must have run");
+  const orphans = readdirSync(dir).filter((n) => n.includes(".orphan"));
+  assert.equal(orphans.length, 1);
+  assert.equal(readFileSync(join(dir, orphans[0]!), "utf8"), before);
+  assert.equal(readSpoolTurns(spool, sid).length, 1);
+});
+
+test("#14374: a readable meta over a zero-turn log links the bytes aside, then replaces", () => {
+  // #14359 shape 1: a readable meta beside a byte-bearing log that parses to
+  // zero turns was overwritten silently. The gate now covers the readable-meta
+  // arm too, through the same link-then-replace path.
+  //
+  // MUTATION THAT REDS THIS: gate the orphan link on `unusablePrior` only ->
+  // written true with no orphan and the stored bytes are gone.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const sid = "sess-rz";
+  writeFileSync(join(dir, `${entryKey(sid)}.meta.json`), JSON.stringify({ version: 1, session_id: sid }));
+  const logPath = join(dir, `${entryKey(sid)}.turns.jsonl`);
+  const foreign = '{"note": "half-written"}\n[1, 2, 3]\n';
+  writeFileSync(logPath, foreign);
+
+  const res = writeSpoolEntry(spool, snapshot(sid));
+
+  assert.equal(res.written, true);
+  const orphans = readdirSync(dir).filter((n) => n.includes(".orphan"));
+  assert.equal(orphans.length, 1, "the stored bytes must be PRESERVED, not overwritten");
+  assert.equal(readFileSync(join(dir, orphans[0]!), "utf8"), foreign);
+  const detail = res.discards.at(-1)?.detail ?? "";
+  assert.match(detail, /QUARANTINED/);
+  assert.match(detail, /is readable/);
+  assert.doesNotMatch(detail, /could not be read/, "the meta was readable; the record may not lie");
+  assert.doesNotMatch(
+    detail,
+    /could not be carried forward/,
+    "a READABLE meta is carried forward by the meta write; the note may not claim otherwise",
+  );
+  assert.equal(readSpoolTurns(spool, sid).length, 2);
+});
+
+test("#14374: a deliberate window-shift rewrite keeps no orphan", () => {
+  // The gate is the unusable-content class, not "not extends": a MAX_TURNS
+  // window shift replaces a complete, parsed log ON PURPOSE and must not copy a
+  // whole log onto the byte ceiling every turn. Mirrors the Python pin.
+  //
+  // MUTATION THAT REDS THIS: widen the gate to `!extendsLog` -> an orphan
+  // appears on an ordinary history rewrite.
+  const spool = tmpSpool();
+  const t = (n: number) => ({ role: "user" as const, content: `t${n}` });
+  writeSpoolEntry(spool, { ...snapshot("sess-shift"), turns: [t(0), t(1), t(2)] });
+  const res = writeSpoolEntry(spool, { ...snapshot("sess-shift"), turns: [t(1), t(2), t(3), t(4)] });
+  assert.equal(res.written, true);
+  assert.equal(
+    readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan")).length,
+    0,
+    "a deliberate rewrite of a complete parsed log must not litter an orphan",
+  );
+});
+
+test("#14374: prune and spoolSaturated agree on the pending orphan", () => {
+  // The orphan this write is ABOUT to link is USAGE, never CREDIT: admission
+  // counts `pendingOrphanBytes` in total and never credits it, and the same
+  // write's `pruneSpool(keepOrphan=…)` refuses to reap that exact path. Every
+  // EXISTING orphan is credited because the prune can reap it. Mirrors the
+  // Python pin `test_prune_and_the_saturation_predicate_agree_on_the_pending_orphan`.
+  //
+  // MUTATION THAT REDS THIS: credit `pendingOrphanBytes` too -> the predicate
+  // answers false where the prune refuses to make room.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const own = join(dir, `${entryKey("sess-own")}.turns.jsonl.orphan`);
+  writeFileSync(own, "o".repeat(300));
+  const bounds = { maxEntries: 1000, maxTotalBytes: 200, maxEntryBytes: 1 << 20 };
+
+  assert.equal(spoolSaturated(spool, bounds), false);
+  assert.equal(
+    spoolSaturated(spool, bounds, { pendingOrphanBytes: 300 }),
+    true,
+    "the pending orphan is counted in total and cannot be credited",
+  );
+  assert.deepEqual(pruneSpool(spool, "sess-own", bounds, own), []);
+  assert.equal(existsSync(own), true, "the orphan this write just linked is kept");
+});
+
+test("#14374: an older orphan of the same session is reclaimable on the next write", () => {
+  // #14374 review P2 — the keep witness is the CURRENT orphan, not a session.
+  // Skipping every orphan of `keepSessionId` made a session's own `.orphan`
+  // un-reclaimable forever (prune's only production caller always passes the
+  // session being written), so its captures stayed refused `spool_saturated`.
+  //
+  // MUTATION THAT REDS THIS: skip all orphans of `keepSessionId` -> `old`
+  // survives and the spool stays over its ceiling.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const old = join(dir, `${entryKey("sess-own")}.turns.jsonl.orphan`);
+  const current = join(dir, `${entryKey("sess-own")}.turns.jsonl.orphan2`);
+  writeFileSync(old, "o".repeat(500));
+  writeFileSync(current, "n".repeat(100));
+  const bounds = { maxEntries: 1000, maxTotalBytes: 550, maxEntryBytes: 1 << 20 };
+
+  const out = pruneSpool(spool, "sess-own", bounds, current);
+
+  assert.equal(existsSync(current), true, "the orphan THIS write linked is kept");
+  assert.equal(existsSync(old), false, "an OLDER orphan of the same session is reclaimable");
+  const name = old.slice(old.lastIndexOf("/") + 1);
+  assert.deepEqual(out.map((d) => d.session_id), [`orphan:${name}`]);
+});
+
+test("#14374: quarantineLog retires the live name atomically; a writer's log survives it", () => {
+  // A stat-then-unlink on the LIVE name is a TOCTOU: a log another writer lands
+  // between the check and the unlink is deleted from its only name. The live
+  // name is retired into a private probe first; the inode decision is on the
+  // probe, and the unlink can only ever remove the probe. Mirrors the Python
+  // pin `test_quarantine_log_retires_the_live_name_atomically_not_unlinks_after_a_stat`.
+  //
+  // MUTATION THAT REDS THIS: revert to `sameInode(log, target)` then
+  // `unlinkSync(log)` — the retire seam never fires (or `unlinkSync(log)`
+  // deletes the NEW log that landed after the retire).
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const sid = "sess-retire";
+  const oldLog = join(dir, `${entryKey(sid)}.turns.jsonl`);
+  const oldBytes = '{"role":"user","content":"old"}\n';
+  const newBytes = '{"role":"user","content":"NEW2"}\n';
+  writeFileSync(oldLog, oldBytes);
+  let retired = false;
+
+  const target = quarantineLog(oldLog, {
+    afterRetire: (_probe, log) => {
+      retired = true;
+      const tmp = join(dir, "landing.tmp");
+      writeFileSync(tmp, newBytes);
+      renameSync(tmp, log);
+    },
+  });
+
+  assert.equal(retired, true, "the live name must be retired atomically (rename), not unlinked after a stat");
+  assert.ok(target !== undefined);
+  assert.equal(readFileSync(target!, "utf8"), oldBytes, "the OLD bytes are preserved in the orphan");
+  assert.equal(existsSync(oldLog), true, "the log another writer landed must survive at the live name");
+  assert.equal(readFileSync(oldLog, "utf8"), newBytes);
+  assert.equal(
+    readdirSync(dir).filter((n) => n.includes(".retire.")).length,
+    0,
+    "the probe is unlinked — no `.retire.` litter remains",
+  );
+
+  // The EMPTY-log arm retires the same way: a zero-byte log is dropped from its
+  // private probe, never unlinked from the live name it just vacated.
+  const emptyLog = join(dir, `${entryKey("sess-retire-empty")}.turns.jsonl`);
+  writeFileSync(emptyLog, "");
+  let retiredEmpty = false;
+  const emptyTarget = quarantineLog(emptyLog, {
+    afterRetire: (_probe, log) => {
+      retiredEmpty = true;
+      const tmp = join(dir, "landing2.tmp");
+      writeFileSync(tmp, newBytes);
+      renameSync(tmp, log);
+    },
+  });
+  assert.equal(retiredEmpty, true, "the empty log must also be retired atomically, not unlinked after a stat");
+  assert.equal(emptyTarget, undefined, "an empty log leaves no orphan");
+  assert.equal(existsSync(emptyLog), true, "a log landed at the live name must survive");
+  assert.equal(readFileSync(emptyLog, "utf8"), newBytes);
+});
+
+test("#14374: the write-failure record states what actually remains on disk", () => {
+  // Reusing the SUCCESS quarantine note in the failure record claims an orphan
+  // was preserved even after the cleanup just unlinked it. Each arm states the
+  // real disposition. Mirrors the Python pin.
+  //
+  // MUTATION THAT REDS THIS: detail the failure record with `quarantineNote` —
+  // the re-collapsed arm then claims `QUARANTINED to …` about an orphan that no
+  // longer exists.
+  // (a) the replace LANDED and the META write failed -> the orphan is the only
+  // copy of the old bytes and stays.
+  {
+    const spool = tmpSpool();
+    const dir = join(spool, "entries");
+    mkdirSync(dir, { recursive: true });
+    const sid = "sess-fail-meta";
+    const metaPath = join(dir, `${entryKey(sid)}.meta.json`);
+    const logPath = join(dir, `${entryKey(sid)}.turns.jsonl`);
+    writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+    const old = '{"note":"torn"}\n';
+    writeFileSync(logPath, old);
+    let res: ReturnType<typeof writeSpoolEntry>;
+    try {
+      res = writeSpoolEntry(spool, snapshot(sid), undefined, {
+        afterLinkLogOrphan: () => {
+          // Make the META write fail after the log replace landed: a directory
+          // at the meta path is an EISDIR for the atomic rename.
+          rmSync(metaPath, { force: true });
+          mkdirSync(metaPath);
+        },
+      });
+    } finally {
+      rmSync(metaPath, { recursive: true, force: true });
+    }
+    assert.equal(res.written, false);
+    const detail = res.discards.at(-1)?.detail ?? "";
+    assert.match(detail, /QUARANTINED to/, detail);
+    assert.doesNotMatch(detail, /re-collapsed/, detail);
+    const orphans = readdirSync(dir).filter((n) => n.includes(".orphan"));
+    assert.equal(orphans.length, 1, JSON.stringify(orphans));
+    assert.equal(readFileSync(join(dir, orphans[0]!), "utf8"), old);
+  }
+  // (b) the replace NEVER landed -> the orphan is only a second name for bytes
+  // still at the live name: it is dropped and the record says so.
+  {
+    const spool = tmpSpool();
+    const dir = join(spool, "entries");
+    mkdirSync(dir, { recursive: true });
+    const sid = "sess-fail-log";
+    const metaPath = join(dir, `${entryKey(sid)}.meta.json`);
+    const logPath = join(dir, `${entryKey(sid)}.turns.jsonl`);
+    writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+    const old = '{"note":"torn2"}\n';
+    writeFileSync(logPath, old);
+    let res: ReturnType<typeof writeSpoolEntry>;
+    try {
+      res = writeSpoolEntry(spool, snapshot(sid), undefined, {
+        afterLinkLogOrphan: () => {
+          // A read-only entries dir fails the log's tmp creation (the replace
+          // never lands).
+          chmodSync(dir, 0o500);
+        },
+      });
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    assert.equal(res.written, false);
+    const detail = res.discards.at(-1)?.detail ?? "";
+    // The dir is still 0500 here, so the cleanup's unlink of the extra link
+    // FAILS: the record must say the link stayed (and it really is on disk).
+    assert.match(detail, /the extra link stayed/, detail);
+    assert.doesNotMatch(detail, /QUARANTINED to/, detail);
+    assert.equal(readFileSync(logPath, "utf8"), old, "the entry still holds its stored bytes");
+    assert.equal(
+      readdirSync(dir).filter((n) => n.includes(".orphan")).length,
+      1,
+      "the extra link could not be removed, so the record says it stayed",
+    );
+  }
 });

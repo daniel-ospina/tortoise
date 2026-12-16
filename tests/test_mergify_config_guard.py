@@ -44,13 +44,15 @@ CHEAP_FIVE = [c for c in SIX if c != "python-ci-gate"]
 # agreement clause exists for. #5433 added `ai-review-gate` here and to the queue's entry
 # conditions in the same change; the two are one decision, which is why the record and
 # `.mergify.yml` cannot be landed apart.
-LIVE_SEVEN = [
+LIVE_REQUIRED = [
     "ai-review-gate",
+    "dependencies (dependency-review)",
     "docs",
     "legal-e2e",
     "license-surface",
     "pricing-artifact",
     "python-ci-gate",
+    "secrets (gitleaks)",
     "test-isolation",
 ]
 
@@ -230,14 +232,14 @@ def test_real_tree_record_matches_head_digest() -> None:
     record = mcg._load_record(ROOT)
     assert record is not None, f"{mcg.RECORD_REL} must exist"
     assert record["gate_digest"] == mcg.gate_digest(ROOT)
-    assert sorted(record["required_contexts"]) == sorted(LIVE_SEVEN)
+    assert sorted(record["required_contexts"]) == sorted(LIVE_REQUIRED)
 
 
 def test_real_tree_i1_live_read_was_recorded() -> None:
     """I1's record is provenance: it must name the live required set and its source sha."""
     record = mcg._load_record(ROOT)
     assert record is not None
-    assert sorted(record.get("live_observed_contexts") or []) == sorted(LIVE_SEVEN)
+    assert sorted(record.get("live_observed_contexts") or []) == sorted(LIVE_REQUIRED)
     assert record.get("live_result") == "SATISFIED"
 
 
@@ -433,6 +435,7 @@ def union_tree(
     step_if: str | None = None,
     step_env: dict | None = None,
     job_env: dict | None = None,
+    job_if: str | None = None,
     workflow_shell: str | None = None,
 ) -> tuple[Path, dict]:
     step: dict = {"name": "Registry integrity", "run": step_run}
@@ -443,6 +446,8 @@ def union_tree(
     manifest: dict = {"runs-on": "ubuntu-latest", "steps": [step]}
     if job_env is not None:
         manifest["env"] = job_env
+    if job_if is not None:
+        manifest["if"] = job_if
     jobs = {"manifest-integrity": manifest}
     if container_ok:
         jobs["python-ci-gate"] = {
@@ -502,6 +507,135 @@ def test_clause_vii_pull_request_host_still_validates(tmp_path: Path) -> None:
     doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
     doc["on"] = ["push", "pull_request"]
     wf.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    assert clause(root, "vii") == 0
+
+
+#: #15408's guard, spelled as the workflows spell it — the form the required
+#: `manifest-integrity` job carries, and the reason this file grew a `job_if`
+#: seam at all.
+FORK_GUARD = (
+    "github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name == github.repository"
+)
+
+
+def test_clause_vii_fork_guarded_job_still_validates(tmp_path: Path) -> None:
+    """#15408's fork guard does NOT hide the union validator from clause (vii).
+
+    This is the real tree's shape after #15408: `manifest-integrity` hosts the
+    fail-closed `tools/registry_integrity.py` invocation AND is fork-guarded,
+    because every job that checks this repo out on `pull_request` must skip fork
+    code. Before this pin the allow-list read the guard as "not provably
+    PR-reaching" and the REQUIRED `manifest-integrity` job redded — a conflict
+    between two protections, resolved by grading the guard on its MEANING (a
+    member PR reaches the job) instead of exempting a job from #15408.
+    """
+    for index, spelled in enumerate((
+        FORK_GUARD,
+        f"({FORK_GUARD})",
+        f"success() && ({FORK_GUARD})",
+    )):
+        root, _ = union_tree(
+            tmp_path / str(index), "python3 tools/registry_integrity.py", job_if=spelled
+        )
+        assert clause(root, "vii") == 0, spelled
+
+
+def test_clause_vii_a_lone_event_negation_is_still_red(tmp_path: Path) -> None:
+    """Fail-closed control: the exception is the TWO-ARM guard, not disjunctions.
+
+    `event_name != 'push'` also reaches a `pull_request`, and is deliberately
+    still rejected — a job that can skip an event must not certify the gate.
+    Only the form whose other arm is "a MEMBER pull request" is recognised.
+    """
+    for index, spelled in enumerate(
+        (
+            "github.event_name != 'push'",
+            "github.event_name != 'pull_request'",  # the guard's first arm ALONE
+            "github.event.pull_request.head.repo.full_name == github.repository",
+        )
+    ):
+        root, _ = union_tree(
+            tmp_path / str(index), "python3 tools/registry_integrity.py", job_if=spelled
+        )
+        assert clause(root, "vii") == 1, spelled
+
+
+def test_clause_vii_an_ungraded_core_beside_the_guard_is_red(tmp_path: Path) -> None:
+    """Fail-closed control: ANDing the guard does not launder the gate under it.
+
+    `needs.changes.outputs.python == 'true'` cannot skip an event, but it is NOT
+    allow-listed as "runs on a PR" — so a validator behind it stays unproven,
+    exactly as before #15408. The guard is graded off; the core is graded on its
+    own merits.
+    """
+    root, _ = union_tree(
+        tmp_path,
+        "python3 tools/registry_integrity.py",
+        job_if=f"(needs.changes.outputs.python == 'true') && ({FORK_GUARD})",
+    )
+    assert clause(root, "vii") == 1
+
+
+def test_the_fork_guard_spelling_matches_the_tests_helper() -> None:
+    """ONE definition of the guard's spelling, checked rather than assumed.
+
+    `tests/_fork_guard.py` is what the workflow pins strip; `mcg` is what clause (vii) recognises.
+    Two spellings of one predicate is how a rename in one place silently stops guarding in the
+    other, so the helper's own literal is exercised against BOTH consumers here.
+    (`.github/scripts/check-required-set.py` keeps a third reader of the same predicate — its
+    classifier's green arm and fail-closed controls are pinned in `test_required_set_sync.py`.)
+    """
+    sys.path.insert(0, str(ROOT))
+    from tests._fork_guard import FORK_GUARD_CORE, without_fork_guard
+
+    # Behavioural, not textual: `mcg` also accepts double quotes and any
+    # whitespace run, so comparing the two spellings as STRINGS would red on a
+    # legitimate reformat. What must hold is that the helper's own literal is
+    # recognised as the guard, with nothing left over.
+    assert mcg._fork_guard_remainder(mcg._unwrap_parens(FORK_GUARD_CORE.lower())) == ""
+    # And the stripping helper must agree, or the two answers diverge silently: clause (vii) would
+    # certify a job that the other pins still read as if it could skip a mergeable PR.
+    assert without_fork_guard(FORK_GUARD_CORE) == ""
+    assert without_fork_guard(f"success() && ({FORK_GUARD_CORE})") == "success()"
+
+
+def test_clause_vii_fork_guarded_ancestor_job_does_not_hide_the_validator(
+    tmp_path: Path,
+) -> None:
+    """The same question one job out: a skip cascades down `needs`, but only for FORK PRs.
+
+    Grading the candidate's own `if:` is not enough — clause (vii) also refuses a job whose
+    ANCESTOR can skip it. With the guard on the ancestor (`changes` carries it on the real
+    tree) the validator still runs on every mergeable PR, so an ancestor carrying nothing but
+    the guard is not a bad ancestor.
+    """
+    workflows = default_workflows(
+        python_ci_jobs={
+            "ancestor": {
+                "runs-on": "ubuntu-latest",
+                "if": FORK_GUARD,
+                "steps": [{"run": "true"}],
+            },
+            "manifest-integrity": {
+                "runs-on": "ubuntu-latest",
+                "needs": ["ancestor"],
+                "steps": [{"run": "python3 tools/registry_integrity.py"}],
+            },
+            "python-ci-gate": {
+                "runs-on": "ubuntu-latest",
+                "needs": ["manifest-integrity"],
+                "steps": [{"run": "true"}],
+            },
+        }
+    )
+    root = make_tree(
+        tmp_path,
+        merge_config(),
+        workflows=workflows,
+        attrs=UNION_ATTRS,
+        files={"tools/registry_integrity.py": VALIDATOR_SRC},
+    )
     assert clause(root, "vii") == 0
 
 
@@ -2153,9 +2287,14 @@ def test_the_queue_config_still_satisfies_every_protection_clause() -> None:
 
     `queue_conditions ∪ merge_conditions` == the live required set, each name in
     exactly ONE list. Breaking it deadlocks every PR in the repository, so it is
-    pinned here as well as in `test_required_set_sync.py`. The priority rule is
-    not part of the gate digest and names no check, so the union is unchanged by
-    this change — which is the fact the assertion records.
+    pinned here as well as in `test_required_set_sync.py`.
+
+    ⚠️ `LIVE_REQUIRED` is a CONTRACT PIN, not a shape-pin: it must move WITH the
+    required set, in the same change that moves branch protection. The sentence
+    this docstring used to carry — "the union is unchanged by this change" — was
+    true only of the batch-gate's priority rule (`-label=superseded-by-fold`),
+    which names no check; #15291 grew the union 7 -> 9, so read that claim as
+    scoped to THAT change and never as a licence to leave this constant alone.
     """
     doc = mcg._load_mergify(ROOT)
     per_list: dict[str, set[str]] = {"queue": set(), "merge": set()}
@@ -2163,6 +2302,6 @@ def test_the_queue_config_still_satisfies_every_protection_clause() -> None:
         for key, bucket in (("queue_conditions", "queue"), ("merge_conditions", "merge")):
             per_list[bucket].update(mcg._success_names(rule.get(key) or []))
     union = per_list["queue"] | per_list["merge"]
-    assert union == set(LIVE_SEVEN), sorted(union)
+    assert union == set(LIVE_REQUIRED), sorted(union)
     assert not (per_list["queue"] & per_list["merge"]), (
         "a required check named in BOTH lists violates the file's own contract")

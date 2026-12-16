@@ -83,7 +83,7 @@ from tests._http_fixtures import patched_tortoise_sdk
 from tests.fake_control_plane import FakeControlPlane
 from tests.test_metering_period_window import _anchor, reg_org  # noqa: F401
 
-#: The nine swallow sites → the lane token each must report. The inventory is
+#: The ten swallow sites → the lane token each must report. The inventory is
 #: asserted against source in
 #: ``test_the_declared_swallow_sites_are_the_declared_lanes``.
 SITE_LANES: dict[str, str] = {
@@ -117,6 +117,16 @@ SITE_LANES: dict[str, str] = {
     # capture lane made a batch loss unattributable on the surface that exists to
     # attribute it (#14415 review round 7, N3).
     "batch_ingest": "tortoise/batch_ingest.py",
+    # #15164 (#14919): the REST ingest route's own swallow site.
+    # ``ingest_graph_bundle`` meters the points it actually created and absorbs a
+    # failed increment into ``_alert_unmetered("ingest_write_op", …)`` — the write
+    # already committed, so bookkeeping must never fail it. Its own token, not
+    # ``write_op``: the #14415 review round 7 ruling above applies unchanged — the
+    # token names the SWALLOW SITE, and reusing the existing lane would make a
+    # spend lost at THIS door indistinguishable on the surface that exists to
+    # attribute it. Declared here because the route landed without it, which left
+    # `main` red in this arm (#15164's residue).
+    "ingest_write_op": "tortoise/hosted_api.py",
 }
 
 _SUPABASE_URL = "https://n3981.test.supabase.co"
@@ -630,8 +640,9 @@ def test_the_declared_swallow_sites_are_the_declared_lanes():
     above it and cannot fail). The scan covers every lane token passed through
     the two lane-carrying helpers — ``_alert_unmetered("<lane>", ...)`` and
     ``report_unmetered_increment(lane="<lane>", ...)``; the (file, lane) pairs
-    actually emitted must equal the declared set (nine since #14219 added the
-    batch lane). A site routed through
+    actually emitted must equal the declared set (ten since #15164 added the
+    REST ingest route's site; nine since #14219 added the batch lane). A site
+    routed through
     either helper, a renamed token, or a deleted alert turns this RED.
 
     (#4488 added the seventh lane, ``embed``, and #4489 the eighth,
@@ -642,7 +653,7 @@ def test_the_declared_swallow_sites_are_the_declared_lanes():
     opposite of the intent.)
 
     (A silent swallow reusing an EXISTING lane token is not detectable by this
-    fence; it is caught by review, and the eight lanes above are the declared
+    fence; it is caught by review, and the ten lanes above are the declared
     surface.)
     """
     root = Path(__file__).resolve().parents[1]

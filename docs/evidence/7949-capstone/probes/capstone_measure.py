@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """The extractor-v4 capstone MEASUREMENT run (#9080 / epic #7949).
 
+⛔ **STATUS (#15731, 2026-12).** Every `tests/test_7949_*` and `tests/test_e1_e2_measurement.py`
+reference BELOW this header names a file that change DELETED, with the rest of the `#7949`/`#9075`
+document-pin suite, under the `#14948` ruling ("measuring the artifact is not measuring the product —
+delete it"). Read the present-tense "pinned by …" / "exec'd from …" sentences as a RECORD of what was
+pinned when these numbers were taken, not as a live claim: nothing in the tree asserts them now. This
+file is kept as ARCHIVAL EVIDENCE, along with the outputs it produced.
+
 ``capstone_run.py`` (same directory) is the instrument that ships with PR #9089. It
 drives ``TortoiseSDK.capture_session`` — the real entry point — and then reads four
 step witnesses off the RECEIPT that the receipt does not carry (#9116), so it
@@ -67,34 +74,34 @@ claim nothing supports. **The seam has since LANDED (#9116), so this module no
 longer reports them as unobservable-by-construction.** Pre-seam, ``capture_session``'s
 receipt could not carry them and the failure was ONE LAYER UP from where it was
 first attributed: ``extract_session_v2`` built the surfaces
-(``result["classify_later"]`` at ``tortoise/extractor_v2.py:16706-16712`` and
-``result["vet"]`` at ``:16716-16720``) while the meta fold dropped them with
+(``result["classify_later"]`` and ``result["vet"]``, both assigned in
+``tortoise/extractor_v2.py``; cited by SYMBOL, not by line) while the meta fold dropped them with
 ``"stats": out.get("stats") or {}``. The fold now calls
-``_capture_stats_with_step_witness`` (``tortoise/sdk.py:22434``), which copies each
+``_capture_stats_with_step_witness`` (in ``tortoise/sdk.py``, by SYMBOL — this cite is deliberately symbol-only), which copies each
 stage's own counts onto ``stats["step_witness"]`` and drops no candidate text — so
 this module READS that seam (:func:`_witness_block`) instead of citing the gap. A
 run measured at a stamp BEFORE the seam still reports S2.2/S2.3 unobserved, and
 that is the run's own answer, not a workaround: reading a wrapper's state instead
 is the instrumentation E4's row forbids.
 
-⛔ THAT FOLD LINE IS TYPED HERE IN PROSE ONLY (which the bundle's cite sweep
-re-resolves), never in a cause this probe PRINTS. Every ``sdk.py`` number a cause
+⛔ THIS DOCSTRING NAMES THE FOLD BY SYMBOL, never by a line number, because nothing re-resolves a
+number typed here now (the cite sweep was DELETED 2026-12-06). Every ``sdk.py`` number a cause
 emits is read off the tree at import as ``META_FOLD_CITE`` / ``LINK_SOURCE_CITE`` /
 ``TURN_WRITE_CITE``, because a line cite is the one number no reader can keep true
 by hand: any commit that inserts a line above it moves it, and a stale one sends
 #9116's fixer to the wrong line. A cite that will not resolve to exactly ONE line
 makes the probe REFUSE rather than print it.
 
-📌 CITE CONVENTION (this bundle). Every ``file:line`` is re-derived from the tree
-at the head the bundle is stamped at, and is paired with the SYMBOL it names —
-plus, for the ``sdk.py`` cites, a short quote of the line — so a number that
-stops resolving is self-detecting. The SYMBOL is authoritative and the number is
-a convenience; where a cite cannot be pinned without drift it is symbol-only on
-purpose. ``tests/test_7949_capstone_measure.py`` pins the cite each cause string
-and the composition line carry, so one cannot be dropped or silently re-worded;
-the number's RESOLUTION is checked against the tree at the moment it is
-re-derived (``grep -n`` at the stamped head), which is the only check that can be
-made without pinning a line that ``main`` is free to move.
+📌 CITE CONVENTION (this bundle). Every ``file:line`` here was re-derived from the tree
+at the head the bundle was stamped at, paired with the SYMBOL it names — and NOTHING
+re-resolves it now: the bundle's cite sweep was DELETED 2026-12-06 with the rest of the
+address pins (``AGENTS.md``: a pin on an absolute line number measures the artifact about
+the product). So the SYMBOL is authoritative and the number is a convenience that MAY BE
+STALE; where a cite cannot be pinned without drift it is symbol-only on purpose, which is
+why the fold above is named by symbol rather than by a line number.
+``tests/test_7949_capstone_measure.py`` pins the cite each cause string carries, so one
+cannot be dropped or silently re-worded — that is a pin on the emitter, NOT on these
+numbers — and the only resolution is a reader's ``grep -n`` at the head they care about.
 
 ⛔ WHERE THE LOG GOES. NOT over ``capstone.log``. That file is the shipped REFUSAL
 record, its add-commit predates the pre-registration, and
@@ -246,7 +253,7 @@ STEPS = ("S0", "S1", "S2.1", "S2.2", "S2.3", "S3", "S5", "S6")
 
 #: The node classes the pre-registration's E3 denominator names: ``Point`` (the anchor sits on the
 #: node, #5038) plus the LINK-anchored classes the writer itself names —
-#: ``_DERIVATION_REFERENCES_LABELS`` (``Event``, ``Document``; ``edges.py:843``).
+#: ``_DERIVATION_REFERENCES_LABELS`` (``Event``, ``Document``; ``edges.py:879``).
 #: ⛔ DERIVED, not hardcoded (#9736). This constant used to read ``("Point", "Object", "Event")``
 #: with the comment "not a choice this probe makes" — and that WAS a choice: ``:Object`` mention
 #: links carry no ``sourceVersion`` BY DESIGN (#5199 option A — ``Object`` is deliberately ABSENT
@@ -276,9 +283,9 @@ ANCHOR_OUT = ("extractedFrom",)
 
 #: The relationship type that points AT a derived node: ``(Source)-[:references]
 #: ->(Event|Document)``, written by ``_EdgeHandlers.link_source_to_event``
-#: (``tortoise/projection/edges.py:3058-3083``, ``MERGE (s)-[r:references]->(e)
+#: (``tortoise/projection/edges.py:3101-3126``, ``MERGE (s)-[r:references]->(e)
 #: ON CREATE SET r.sourceVersion = s.contentHash``) and reached from the capture
-#: path at ``tortoise/sdk.py:22845`` (``proj.link_source_to_event(source_key,
+#: path at ``tortoise/sdk.py:22851`` (``proj.link_source_to_event(source_key,
 #: event_id)`` — ``(Source)-[:references]->(sessionCaptured Event)``). The anchor
 #: is on the same link, but the DERIVED node is its TARGET.
 #: ⚠️ Counting this one in the ``extractedFrom`` direction counts SOURCES.
@@ -293,13 +300,13 @@ E3_RULE = (
     "interchangeable: extractedFrom points FROM the derived node at its source "
     "((Point)-[:extractedFrom]->(GraphEvent|Event)), while references points AT "
     "the derived node ((Source)-[:references]->(Event|Document) — "
-    "tortoise/projection/edges.py:3058-3083 link_source_to_event, reached from "
+    "tortoise/projection/edges.py:3101-3126 link_source_to_event, reached from "
     f"the capture path at {LINK_SOURCE_CITE} "
     "(proj.link_source_to_event(source_key, event_id))). The anchor is a "
     "property of the "
-    "DERIVATION LINK (tortoise/projection/edges.py:870-878 "
+    "DERIVATION LINK (tortoise/projection/edges.py:906-914 "
     "_anchor_on_create/_DERIVATION_ANCHOR_SET), and the references target labels "
-    "are _DERIVATION_REFERENCES_LABELS (edges.py:843: Event, Document). A "
+    "are _DERIVATION_REFERENCES_LABELS (edges.py:879: Event, Document). A "
     "Source->Object link is identity/mention and carries none BY DESIGN (owner "
     "option A, #5199; #9736)"
 )
@@ -524,7 +531,17 @@ DOOR_PINNED_ON = (("TORTOISE_S4_DELTA", "1"), ("TORTOISE_JSON_MODE", "1"),
                   # fire), which changes the population under a header that would
                   # still claim the door held. Pinned to the SHIPPED default, exactly
                   # as `TORTOISE_S4_DELTA`.
-                  ("TORTOISE_STATE_VALUE_VERBATIM", "1"))
+                  ("TORTOISE_STATE_VALUE_VERBATIM", "1"),
+                  # ⛔ `TORTOISE_S3_DISPATCH_ESCALATE` MOVED HERE from
+                  # ``DOOR_PINNED_OFF`` when `#15629` made the escalate rung
+                  # DEFAULT-ON (owner decision, `#14924` option B): an ABSENT value is
+                  # now the ARMED one, so a pop spends a chat-model call per ambiguous
+                  # pair and WRITES under a header that still reads ``<unset>`` — the
+                  # ``TORTOISE_VALUE_GATE`` failure above, one flip later, caught before
+                  # a re-take. NOT in ``ARM_OFF``: that tuple is mirrored by
+                  # ``e1_e2_scores._ARM_OFF_VARS``, which re-validates the COMMITTED
+                  # campaign logs and refuses an arm missing any key it lists.
+                  ("TORTOISE_S3_DISPATCH_ESCALATE", "0"))
 
 #: Every key a complete read-back carries — the pinned-off set plus the
 #: pinned-to set. A ``door_header``/``door_record`` handed an INCOMPLETE dict is
@@ -554,7 +571,7 @@ SEAM_LEDGER = (
 
 #: The three Point classes E3's frozen denominator mixes, each read off a
 #: property its writer stamps (never a hand-kept list): ``is_episodic`` is set by
-#: the turn writer (``_TURN_WRITE_CYPHER``, ``tortoise/sdk.py:2924`` — turn
+#: the turn writer (``_TURN_WRITE_CYPHER``, `tortoise/sdk.py::_TURN_WRITE_CYPHER` — turn
 #: rows carry ``is_episodic=true``, ``is_operator=false`` and are wired only by
 #: ``CONTAINS``), ``is_operator`` by the operator writers, and an
 #: ``extractedFrom`` edge by the extraction projection.
@@ -1828,42 +1845,42 @@ _WITNESS_STATS = ("s2", "union")
 _WITNESS_KEYS = ("vet", "classify_later")
 
 #: The flag-on/no-activity cause's CODE CITES, PER SURFACE — never one pass's
-#: lines templated over both. The two passes are different code: a cause keyed on
-#: the surface NAME while hard-wired to the VET lines (`vet_enabled`, the
-#: `if vet_enabled and …` gates, `_run_vet_pass`) told a reader of the classify
-#: block where the VET pass is gated, which is not where the classify pass is. The
-#: classify pass has its own flag (`classify_later`), its own gates
-#: (`if classify_later and …`, then `if items:` — an EMPTY ITEM SET idles it too)
-#: and its own fail-open `except`; none of the vet cites describe it (#9823 r4).
-#: A surface added to :func:`_witness_block` must add its cites here: a plain
-#: ``_IDLE_CITES[key]`` lookup fails LOUDLY rather than borrowing another pass's
-#: code.
+#: lines templated over both (#9823 r4): each entry names its own flag
+#: (`vet_enabled` / `classify_later`), its own `if … and <list>:` gate, its own
+#: fail-open `except`, and (classify) the `if items:` gate — an EMPTY ITEM SET
+#: idles it too. A surface added to :func:`_witness_block` must add its cites
+#: here: a plain ``_IDLE_CITES[key]`` lookup fails LOUDLY, never borrows.
+#: ⛔ SYMBOL-ONLY on purpose: at `3e049b9979657` EVERY number these two carried
+#: was stale — right when `5c361841c8` wrote them, moved by this branch's own
+#: later commits; re-deriving them is #15330/#15350's treadmill, not a fix.
 _IDLE_CITES: dict[str, str] = {
     "vet": (
         "The extractor emits exactly this shape when the flag is ON and the list "
         "the VET pass would have worked on is empty: `vet_enabled` is computed "
         "BEFORE the `if not edus:` early return that emits {'enabled': "
-        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:15417, the "
-        "flag; :15421, the early return; :15452, its vet surface), and each VET "
-        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:19247), "
-        "`if vet_enabled and complete_list:` (:16001) — so "
+        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py: the "
+        "`vet_enabled` assignment; the `if not edus:` early return; its vet "
+        "surface), and each VET "
+        "pass is gated on the LIST — `if vet_enabled and embed_list:`, "
+        "`if vet_enabled and complete_list:` — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
-        "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
-        "returns {} on its fail-open path, :15077 and :15080)."
+        "ran. A FAILED vet pass leaves the same empty stats — `_run_vet_pass` "
+        "returns {} from its empty-list guard and from its fail-open `except`."
     ),
     "classify_later": (
         "The extractor emits exactly this shape when the flag is ON and the "
         "CLASSIFY pass had nothing to work on: `classify_later` is computed at "
-        "tortoise/extractor_v2.py:15386 (and set False when its classifier cannot "
-        "be constructed, :15411), the `if not edus:` early return emits "
+        "tortoise/extractor_v2.py: `classify_later`'s assignment, and when its "
+        "classifier cannot be constructed the `classify_later = False` arm; the "
+        "`if not edus:` early return emits "
         "{'enabled': classify_later, 's2': {}, 'union': {}, "
-        "'restamp_overrides': 0, 'slot_rekeys': 0} (:15448-15451), and each "
+        "'restamp_overrides': 0, 'slot_rekeys': 0}, and each "
         "classify pass is gated on the LIST and then on a NON-EMPTY item set — "
-        "`if classify_later and embed_list:` (:15870) around `if items:` "
-        "(:15873), `if classify_later and complete_list:` (:16016) around "
-        "`if items:` (:16026) — so a block that says enabled=true proves the "
+        "`if classify_later and embed_list:` around `if items:`, "
+        "`if classify_later and complete_list:` around "
+        "`if items:` — so a block that says enabled=true proves the "
         "FLAG, never that the pass ran. A FAILED classify pass leaves the same "
-        "empty stats (its fail-open `except` at :15886 / :16037)."
+        "empty stats (its fail-open `except` on both list arms)."
     ),
 }
 
@@ -1875,26 +1892,26 @@ def _pass_ran(block: dict) -> bool | None:
     where the two were confused. ``extract_session_v2`` emits ``result["vet"]``
     and ``result["classify_later"]`` UNCONDITIONALLY — on the flag-OFF arm and on
     the early-return path the block is ``{"enabled": False, "s2": {}, "union":
-    {}}`` (:15448-15451, :15452, :16706-16712, :16716-16720) — so an acceptance test of "a non-empty dict"
+    {}}`` (the two early-return emits and the two unconditional ``result[...]`` assignments) — so an acceptance test of "a non-empty dict"
     reports S2.2/S2.3 WITNESSED on a run measured with the flags OFF, printing
     ``enabled=false, s2={}`` beside the word WITNESSED.
 
     ⛔ AND THE FLAG ALONE IS NOT ACTIVITY, which is the sharper half and the one
     this rule got wrong first. ``enabled`` is the FLAG value, computed BEFORE the
-    pass is reached: ``vet_enabled`` is set at ``extractor_v2.py:15417`` and
-    ``edus = _edus_from_conversation(...)`` follows at ``:15420``, whose
-    ``if not edus:`` early return (``:15421``) emits literally ``"vet": {"enabled":
-    vet_enabled, "s2": {}, "union": {}}`` (``:15452``) — with the flag ON. The
+    pass is reached: ``vet_enabled`` is computed from the arbiter/flag pair and
+    ``edus = _edus_from_conversation(...)`` follows it, whose
+    ``if not edus:`` early return emits literally ``"vet": {"enabled":
+    vet_enabled, "s2": {}, "union": {}}`` — with the flag ON. The
     passes themselves are gated on the LIST, not the flag: ``if vet_enabled and
-    embed_list:`` (``:19247``) and ``if vet_enabled and complete_list:`` (``:16001``).
+    embed_list:`` and ``if vet_enabled and complete_list:``.
     So a session whose conversation produced no list emits
     ``enabled: True`` with empty counters and no pass ever ran; so does a pass
     that FAILED, because ``_run_vet_pass`` returns ``{}`` stats on its fail-open
-    exception path (``extractor_v2.py:15077-15080``). ``enabled: true`` therefore
+    exception path. ``enabled: true`` therefore
     proves the flag was read, never that the pass did anything.
 
     ⛔ The VET lines above are the VET pass's, not the rule's: the CLASSIFY pass
-    is different code (``classify_later`` at `:15386`, its own early-return
+    is different code (``classify_later`` has its own flag, its own early-return
     block, its ``if classify_later and …`` gates around ``if items:``, its own
     fail-open ``except``), so the rule is stated pass-agnostically here and the
     CITES a reader gets are raised per surface from ``_IDLE_CITES`` — never one
@@ -2943,7 +2960,7 @@ def _a1_object_edges(projection) -> dict:
          "edges": int(row[3] or 0)}
         for row in projection.g.query(
             # ⛔ `objectKind`, NOT `kind`: the writer stamps `o.objectKind=coalesce($ok,'other')`
-            # (tortoise/projection/entities.py:5281) and the pack declares `fromKind`/`toKind`
+            # (tortoise/projection/entities.py:5285) and the pack declares `fromKind`/`toKind`
             # (packs/dev/manifest.yaml:144-149). Reading `a.kind` returned NULL on every real graph
             # — the "by endpoint kind" half reported as measured while measuring nothing (#10982
             # review, finding 3).
@@ -3224,7 +3241,7 @@ def _a4_layer_counts(projection, label: str, kind_prop: str) -> dict[str, int]:
     an `:Object` is a thing and an `:Event` is an event, by label.
 
     ⛔ TRUTHINESS, not `IS NULL`: `create_point(is_episodic=False)` really writes the property
-    (`projection/entities.py:3259`), so an explicit `false` is a CLAIM — `IS NULL` dropped it from
+    (`projection/entities.py:3263`), so an explicit `false` is a CLAIM — `IS NULL` dropped it from
     the denominator while the capture count reported it as a turn row it is not. The same predicate
     the file's own `POINT_COMPOSITION_CYPHER` uses; ⛔ NOT `tortoise/quota.py:1307`, which tests
     `is_episodic` ALONE and would count an operator Point as a claim (#10982 review round 2).
@@ -3276,7 +3293,7 @@ def _a4_writer_attribution(projection) -> dict:
     not a stored fact and the census must not pretend otherwise. What IS mechanical at this head:
 
     * `extractor_v2` CANNOT be the source of a typed claim. Its write gate repairs every point kind
-      outside the master vocabulary to `statement` (`extractor_v2.py:11524-11527`; `:11518` is the
+      outside the master vocabulary to `statement` (`extractor_v2.py:12386-12394`; `:12385` is the
       EMPTY-kind default only), so a claim carrying `decision`/`plan`/… did not come from that lane.
     * `extractor.py::_classify_point_kind` is a PURE keyword classifier over the claim's own
       content, so its answer is REPRODUCIBLE for any node: apply it and compare.
@@ -3368,12 +3385,12 @@ def _a4_pointkind(projection) -> dict:
 
     ⛔ Two further folds that would have manufactured that same win (#10982 review, finding 4):
     a **blank** `pointKind` (`''` is what the #548 rebuild SNAPSHOT synthesis writes for an operator
-    with no kind — `tortoise/projection/__init__.py:15175-15177`, `# Ensure pointKind is present
-    (operators often lack it)` / `clean["pointKind"] = ""`; the live write is
-    `projection/entities.py:3121`, which leaves the property ABSENT instead) is ABSENT, not typed;
+    with no kind — `tortoise/projection/__init__.py`, the `# Ensure pointKind is present
+    (operators often lack it)` / `clean["pointKind"] = ""` block — cited by FRAGMENT, not by line; the live write is
+    `projection/entities.py` (`n.pointKind=coalesce($pk, n.pointKind)`), which leaves it ABSENT instead), not typed;
     and **capture rows** are
     not claims — turn rows carry `pointKind='event'`: the row dict is written with `"k": "event"`
-    and lands through the capture path's turn writer `_TURN_WRITE_CYPHER` (`tortoise/sdk.py:2924`)
+    and lands through the capture path's turn writer `_TURN_WRITE_CYPHER` (`tortoise/sdk.py::_TURN_WRITE_CYPHER`)
     inside `_write_capture_turns` — and 159 of
     the committed run's 354 Points are turn rows (`capstone-measured-9152448d.log:73`), so counting
     them read ~45% "typed" against the owner's 0.6% ceiling. The excluded populations are COUNTED

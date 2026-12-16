@@ -665,13 +665,36 @@ class TestPackWiringGuards:
 
         The pack-kind set is derived from the compiled value brief (#5165), so
         the default (ungated catalog-union) path must carry every shipped
-        namespace.
+        namespace — with ONE recorded exception since #14936 (below).
+
+        #14936 — `agent-ops` is the exception, and it is not a waiver of the
+        guard's claim. Promoting `rule` to `core:rule` removed the pack's only
+        `kindDefs` entry (the #2786 canonical-collision guard forbids it), and a
+        brief key is minted per kindDef, so the pack now contributes no
+        `pack_kinds` row. Its remaining path to the extractor is the core kind
+        (always offered), the classifier index (FIX L synthesises
+        `agent-ops:ruleRevised`), and `memory_granularity` + its chain. The
+        exception is asserted in BOTH directions below, so it cannot go stale: if
+        the pack ever declares a kindDef again, this guard reds.
         """
-        master_ns = {k.split(":", 1)[0]
-                     for k in v2.build_master_list()["pack_kinds"]}
-        missing = [ns for ns in registry.packs if ns not in master_ns]
+        master = v2.build_master_list()
+        master_ns = {k.split(":", 1)[0] for k in master["pack_kinds"]}
+        core_only_packs = {"agent-ops"}
+        assert not (registry.get_pack("agent-ops").kind_defs), (
+            "the agent-ops exception above exists ONLY while the pack declares no "
+            "kindDef — it declares one again, so it must be offered by pack_kinds")
+        missing = [ns for ns in registry.packs
+                   if ns not in master_ns and ns not in core_only_packs]
         assert not missing, (
             f"packs not offered by the prompt (absent from pack_kinds): {missing}")
+        # …and the excepted pack is not INERT: its remaining prompt surfaces exist.
+        assert master["memory_granularity"].get("agent-ops"), (
+            "agent-ops reaches the prompt through memory_granularity — if that "
+            "disappeared too, the pack would change nothing about the prompt")
+        assert "agent-ops:ruleRevised".lower() in {
+            f.lower() for f in v2._event_kind_forms(
+                dict(master, pack_kinds={}, _installed_namespaces={"agent-ops"}))
+        }
 
     def test_venture_kinds_are_in_the_master_list_and_its_forms(self):
         master = v2.build_master_list()

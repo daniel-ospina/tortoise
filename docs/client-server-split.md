@@ -108,23 +108,41 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
 | Distribution | Dependencies |
 |---|---|
 | `tortoise-graph` (server) | fastapi, httpx, uvicorn, numpy, scipy, falkordb, falkordblite, pyyaml, fastmcp, prometheus-client, posthog (+ extras) |
-| `tortoise-client` (client) | `fastmcp-slim[client]==3.4.6`, `httpx>=0.27` |
+| `tortoise-client` (client) | `fastmcp-slim[client]` (own pin; need not equal the server's), `httpx>=0.27` |
 
 - `fastmcp-slim[client]` provides the exact `fastmcp.client` import surface
   `mcp_client.py` uses (Client + StreamableHttpTransport, with the Bearer supplied
-  by a per-request `httpx.Auth` provider — never `BearerAuth`, which CAPTURES the
-  string; §8a)
+  by a per-request `Auth` provider of the fork the installed HTTPX library provides
+  (`httpx2` on fastmcp 4, `httpx` on fastmcp 3), VERIFIED against the fork the
+  installed fastmcp's transport binds and refused on a mismatch — never
+  `BearerAuth`, which CAPTURES the string; §8a)
   **without** the server extra (uvicorn/websockets/cyclopts) and without
-  fastapi/numpy/scipy/falkordb. The pin `==3.4.6` matches the server's
-  `fastmcp==3.4.6` — protocol/API lockstep.
-- `httpx>=0.27` is declared directly (transport floor — mirrors the server's
-  own floor, #310/#494).
+  fastapi/numpy/scipy/falkordb. The pin is NOT required to equal the server's:
+  `tortoise-graph` moved to fastmcp 4 / `mcp` 2 in the `mcp-server-stack` bump
+  (#15311) and this dist followed it in #15310. That the two happened to agree there
+  is the batch, not a rule — each dist owns its pin in its own `pyproject.toml`, and
+  "lockstep" must not be read into them. Interop is a PROTOCOL question and it
+  holds: `mcp-types` 2.3.0's
+  `mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS`
+  (`('2024-11-05','2025-03-26','2025-06-18','2025-11-25')`) — not an attribute of the
+  `mcp` package itself — still carries the version `mcp` 1.30 speaks, so a 3.x client
+  negotiates with a 4.x server.
+  `mcp_client.py` is SHARED with this dist: its `Auth` base comes from the
+  INSTALLED `httpx2` (falling back to `httpx`), `_client()` VERIFIES it against the
+  fork the installed fastmcp's transport binds and refuses a pairing it cannot
+  satisfy, and `client_info` is an unconditional `Implementation` — NOT a choice
+  made for the installed fastmcp.
+- `httpx>=0.27` is declared directly for `mcp_bridge.py`'s own `httpx.Client`
+  (its stdio→HTTP forwarding) — NOT as a transport floor: the transport library is
+  whatever `fastmcp-slim[client]` ships (`httpx2` on fastmcp 4).
 - **Acceptance:** a clean `pip install tortoise-client` must NOT pull
   falkordb / falkordblite / numpy / scipy / fastapi (enforced by
   `client/verify_client.sh`, wired into CI).
-- websockets/uvicorn are intentionally NOT declared: the streamable-HTTP
-  client transport runs over httpx; websockets/uvicorn belong to the
-  server/SSE surface.
+- websockets/uvicorn are intentionally NOT declared by this dist: the
+  streamable-HTTP client transport runs over whichever HTTPX library
+  `fastmcp-slim[client]` ships, and websockets/uvicorn belong to the server/SSE
+  surface. (`uvicorn` still arrives transitively — `mcp` itself requires it — so
+  Gate 3's banned list covers engine deps, not it.)
 
 ## 5. Version coupling
 
@@ -136,11 +154,49 @@ pattern).** Both dists carry the same version number at release
 - The MCP tool surface is additive within a minor — the server never removes
   or renames tools mid-minor, so any patch `X.Y.z` client works against any
   patch `X.Y.z` server.
-- Both dists pin the same protocol dependency (`fastmcp==3.4.6` /
-  `fastmcp-slim[client]==3.4.6`), the strongest mechanical coupling.
+- The dist VERSIONS stay coupled (this section's decision); the PROTOCOL dependency
+  pins are NOT required to match. Each dist owns its pin in its own `pyproject.toml`
+  and the two move independently: #15281 matched them, #15311 then moved the engine
+  alone to fastmcp 4 / `mcp` 2, #15310 re-matched them, and a bump on either side can
+  separate them again — each of those is a batch in that history, not a rule, and
+  "lockstep" is not the claim. This section therefore tracks the RULE and not the
+  current relation: naming a version, or asserting the pins are equal, is what keeps
+  going stale across the next bump. Interop is a PROTOCOL question, and it is a shared
+  VERSION LIST rather than a shared package: `mcp-types` 2.3's
+  `mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS` — not an attribute of the `mcp`
+  package itself — still carries `2025-11-25`. The 3.x line speaks it too: in the
+  `mcp` 1.30.0 source distribution that shared pin names
+  `SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18",
+  LATEST_PROTOCOL_VERSION]` with `LATEST_PROTOCOL_VERSION = "2025-11-25"`
+  (`src/mcp/shared/version.py`, `src/mcp/types.py`; read from the published sdist,
+  since 1.30 is not installed in this tree), so a 3.x client negotiates with a 4.x
+  server. What keeps the two honest is `mcp_client.py` — a module SHARED with the
+  client dist — deriving its `Auth` base from the installed `httpx2` (falling back
+  to `httpx`), VERIFYING that base against the fork the installed fastmcp's
+  transport binds, and refusing a pairing it cannot satisfy; `client_info` is an
+  unconditional `Implementation`, never a choice made for the installed fastmcp.
+  The version is DECLARED once, in
+  each dist's `pyproject.toml`; the root's derived `uv.lock` / `requirements.txt`
+  mirror it and are not a second declaration. `multi-ecosystem-groups` was evaluated as the way to
+  make a cross-ecosystem bump structural and **deliberately NOT adopted** (#15307,
+  settled from dependabot-core rather than from the docs): in a multi-ecosystem job
+  every dependency outside the `patterns` silently stops being updated at all, so a
+  lone `/client` bump stays a reviewer's decision rather than a gap in the config.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
-  server); coupling is documented + enforced by CI drift checks.
+  server). **No CI leg COMPARES the two pins** — the client's own gates act on *its*
+  pin (`tests/test_client_surface.py` pins *where* the literal may appear,
+  `client/verify_client_transport.py` exercises the declared extra against the
+  *installed* `fastmcp` fork rather than reading the pin, and
+  `validation/check-license-surface.py` reads it for its SPDX string), and none of
+  them resolves the engine's. Separately, `.github/dependabot.yml`
+  UPDATES that `pyproject.toml` without naming the path (its `directory` is
+  `/client`) and, by its own header, cannot span package managers. None of these
+  reads either pin to check it against the other, and the `/client` legs build,
+  whitelist and drive the wheel without comparing a pin — so the coupling is
+  documented + reviewed, and a bump that changes what the transport can accept is
+  caught only by `client/verify_client.sh` Gate 1b, which drives the real
+  transport (#15310).
 - **Co-installation hazard (PR #1313 conf 78):** both dists install a
   top-level `tortoise` package. Installing `tortoise-client` AND
   `tortoise-graph` in the SAME environment overwrites files and breaks the
@@ -172,7 +228,8 @@ pattern as the engine's four-surface check).
 
 - **`ci.yml` → `client-build` job (every PR):** builds the client wheel via
   `client/build_client.sh`, runs the full acceptance gate
-  (`client/verify_client.sh` — clean-venv import + engine-dep checks), and
+  (`client/verify_client.sh` — clean-venv import + engine-dep checks + Gate 1b,
+  `client/verify_client_transport.py`), and
   verifies the wheel contains no engine modules. This is the per-PR guard
   that a future engine change can't leak into the client dist.
 - **`publish-pypi.yml` → `build-client` + `publish-client` jobs (tagged
@@ -196,6 +253,7 @@ client/verify_client.sh                         # clean-venv gate
 | `import tortoise.mcp_client` | works |
 | `import tortoise.sdk` / `import tortoise.projection` | raises ImportError |
 | `pip list` | no falkordb / falkordblite / numpy / scipy / fastapi |
+| `client/verify_client.sh` **Gate 1b** — drives the real transport with the declared `fastmcp-slim[client]`: the driver's `Auth` base pairs with the fork that fastmcp builds (`httpx2` on 4.x, `httpx` on 3.x), the credential reaches the wire, and the transport reaches a socket | passes on the pinned dist; fails on a mismatched auth fork (`Invalid "auth" argument`) |
 | Existing suites (`tests/test_mcp_client.py`, `tests/test_tortoise_client.py`) | pass against `tortoise-graph` (unchanged server tree) |
 
 ## 8a. Credentials in a long-lived session — the bridge (#10605)
@@ -267,11 +325,42 @@ the same class reached by a variable-name mismatch).
    Server text is quoted as evidence, but a credential VALUE echoed back by the
    server is redacted before it reaches the harness's transcript or logs.
 
-   One operational knob: `TORTOISE_MCP_BRIDGE_TIMEOUT` is the seconds allowed per
-   forwarded request (default 120, declared in `.env.example`). It is generous on
-   purpose because a `tortoise_search` carries the server's own wait budget; a
-   legitimately slow call is answered by raising it, not by reading the resulting
-   timeout as an outage. A malformed value falls back to the default.
+   Two operational knobs, because the CLIENT does not use one budget per kind
+   (#15535): `TORTOISE_MCP_BRIDGE_TIMEOUT` governs `tools/call` ONLY — every other
+   method, `tools/list` included, takes the short leg — and
+   `TORTOISE_MCP_BRIDGE_HANDSHAKE_TIMEOUT` governs everything
+   that is not one — `initialize`, `tools/list`, `notifications/*`, `ping`,
+   `resources/*`, `prompts/*` (defaults 3580 s and 40 s, both declared in
+   `.env.example`). Each default is DERIVED from the client's own number for that
+   kind rather than chosen: the harness passes 3 600 000 ms for `callTool` and
+   60 000 ms for `initialize`/`tools/list`, and each leg subtracts the same 20 s
+   diagnostic margin. The call budget therefore covers what the client is still
+   waiting for — a `tortoise_search` carries the server's own wait budget — and it
+   is the wall time the bridge will spend on a call, so a hung call is answered
+   with a named error instead of silencing the rest of the session. ⛔ It was 120 s
+   before #15535, which was NOT a wall clock but httpx's per-read bound (reset
+   forever by the endpoint's 15 s keepalive), so the old bridge did not truncate
+   long calls; making the leg a clock at 120 s would have created that truncation. The
+   handshake budget is deliberately BELOW the harness's own per-request budget
+   (60 000 ms for `initialize` and for `tools/list`, which takes the MCP SDK's
+   `DEFAULT_REQUEST_TIMEOUT_MSEC` rather than the entry's `timeoutMs`), so the
+   bridge writes its own named timeout before the client abandons the request — a
+   bridge budget above the client's makes its diagnosis unreachable. It is a
+   WALL-CLOCK budget rather than an idle one because the endpoint keeps the
+   response stream alive with a keepalive comment every 15 s, and an idle bound
+   never fires on a stream that is open but not answering; the clock is evaluated
+   when bytes arrive, so detection is the next keepalive after the deadline —
+   40 s + 15 s = 55 s while the pings keep coming, and 40 s + 20 s = 60 s, the
+   client's own budget, if the stream also goes silent, since the read bound is
+   capped at that same 20 s margin. That cap is a SILENCE bound on the handshake
+   leg only — a gap longer than the margin with no bytes is reported as a timeout
+   even inside the budget, which is deliberate, while the `tools/call` leg is left
+   uncapped so a legitimately quiet hour-long call is never truncated. Neither knob
+   raises the connect/write/pool phases, which are each capped at 10 s: those bound
+   the wait before a request is handed over, not the wait for a reply, and a longer
+   connect is reported as unreachable rather than waited out. Both resolved
+   values are printed at startup beside the credential line, and a malformed value
+   falls back to its default.
 
 **WHICH SOURCE IS ACTUALLY LIVE — stated, because "reads the live environment" is
 too generous.** The bridge is a CHILD process, so its environment is a snapshot
@@ -301,9 +390,11 @@ the environment supplies: a harness config can be committed to a repository, so
 letting it choose the host for a stored credential would be an exfiltration path.
 
 **What this does NOT do (residual — recorded on #10605, tracked OPEN on #10885).** The
-onboarding generator (`tortoise/__main__.py::_harness_mcp_config`) and this repo's committed
-`.mcp.json` still emit the `Authorization: Bearer ${TORTOISE_API_KEY}` capture for
-the **hosted** shape. That is deliberate and product-facing, not an oversight:
+onboarding generator (`tortoise/__main__.py::_harness_mcp_config`) still emits the
+`Authorization: Bearer ${TORTOISE_API_KEY}` capture for the **hosted** shape. (This repo's
+committed `.mcp.json` no longer does: since #14607 it is the credential-free bridge, pinned by
+`tests/test_harness_mcp_config.py::TestCommittedRepoMcpJson`.) The generator's capture is
+deliberate and product-facing, not an oversight:
 the hosted recipe must work for a user who has installed *nothing* locally, and
 the bridge needs a Python package present. Switching those recipes — and the
 fleet's own harness configs, which agent-infra owns — is the follow-up that

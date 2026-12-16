@@ -1,0 +1,2543 @@
+{
+  "provenance": {
+    "corpus": "docs/evidence/14691-noise-validation/corpus/noise-corpus.json",
+    "corpus_chars": 5280,
+    "graph": "xv14691_e04e89e8",
+    "db_uri": "127.0.0.1:16393/tortoise_test_matrix",
+    "scorer": "docs/evidence/14691-noise-validation/score_t1_t5.py"
+  },
+  "tests": {
+    "T1": {
+      "test": "T1",
+      "rule": "PASS iff the second ingestion adds no RE-STATED knowledge: 0 new Objects, 0 new Subjects, 0 same-name entities, and no Point whose text re-states an existing Point, where the overlap is DIRECTIONAL: the share of the PASS-2 Point's content tokens that occur in a pass-1 Point's text, maxed over the pass-1 Points, at >= 0.8. (A symmetric or reversed band scores the same data differently \u2014 46 and 35 of the 61 \u2014 so the direction is part of the criterion, not an implementation detail.) The POPULATION for the same-name leg is the entities the typed full scan RESOLVES \u2014 not every entity in the graph \u2014 so the coverage is reported beside the result; names the scan cannot enumerate are not examined. Events are reported SEPARATELY and are not counted as noise on the object axis: a re-ingestion IS an occurrence, so one Event per capture is expected. \u26d4 The restatement population is the Points the WRITE RECEIPT reports, and every one of them is `statement` kind \u2014 so an event-kind Point re-minted for an already-stated sentence CANNOT be counted from this artifact, and this rule does not claim to count it. The graph's own `pointkinds` count (40 -> 80 event-kind Points) is reported beside the verdict; the unreconciled Point totals are gap D8.",
+      "counts": {
+        "empty_before": {
+          "taxonomy": {
+            "Point": 0,
+            "Event": 0,
+            "Subject": 0,
+            "Object": 0,
+            "Source": 0
+          },
+          "structure_total": 0,
+          "operators": 0,
+          "points_by_kind": {},
+          "source_rows": 0,
+          "sources_with_points": 0
+        },
+        "after_pass_1": {
+          "taxonomy": {
+            "Point": 162,
+            "Event": 13,
+            "Subject": 10,
+            "Object": 14,
+            "Source": 6
+          },
+          "structure_total": 132,
+          "operators": 30,
+          "points_by_kind": {
+            "statement": 92,
+            "event": 40
+          },
+          "source_rows": 6,
+          "sources_with_points": 6
+        },
+        "after_pass_2": {
+          "taxonomy": {
+            "Point": 299,
+            "Event": 25,
+            "Subject": 10,
+            "Object": 15,
+            "Source": 12
+          },
+          "structure_total": 247,
+          "operators": 52,
+          "points_by_kind": {
+            "statement": 167,
+            "event": 80
+          },
+          "source_rows": 12,
+          "sources_with_points": 12
+        },
+        "delta_pass_1": {
+          "taxonomy.Event": 13,
+          "taxonomy.Object": 14,
+          "taxonomy.Point": 162,
+          "taxonomy.Source": 6,
+          "taxonomy.Subject": 10,
+          "points_by_kind.event": 40,
+          "points_by_kind.statement": 92,
+          "structure_total": 132,
+          "operators": 30,
+          "source_rows": 6,
+          "sources_with_points": 6
+        },
+        "delta_pass_2": {
+          "taxonomy.Event": 12,
+          "taxonomy.Object": 1,
+          "taxonomy.Point": 137,
+          "taxonomy.Source": 6,
+          "points_by_kind.event": 40,
+          "points_by_kind.statement": 75,
+          "structure_total": 115,
+          "operators": 22,
+          "source_rows": 6,
+          "sources_with_points": 6
+        }
+      },
+      "entities": {
+        "object_subject_event_pass_1": 37,
+        "object_subject_event_pass_2": 50,
+        "delta": 13,
+        "object_delta": 1,
+        "subject_delta": 0,
+        "new_endpoints_pass_2": [
+          {
+            "id": "1a24d0829e1-0c73ad161d2e",
+            "name": "restaurant account definition",
+            "kind": "core:standard",
+            "type": null
+          },
+          {
+            "id": "1a24d0a50f2-33daa4861929",
+            "name": "renegotiation with NordicFreight",
+            "kind": "core:workItem",
+            "type": null
+          }
+        ]
+      },
+      "restated_points_pass_2": {
+        "pass_2_points": 63,
+        "restating_a_pass_1_point": 31,
+        "share": 0.492,
+        "rows": [
+          {
+            "point_id": "pt_67e9fa97ecdff2a945959a1563f6dcc299e55eddeb03da4a80ba3318f50362",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "NordicFreight's 6pm order cutoff cannot make our morning restaurant slots",
+            "restates": "NordicFreight's 6pm order cutoff cannot make our morning restaurant slots, and we missed four slots in January because of it"
+          },
+          {
+            "point_id": "pt_8be9be68f124cc9144823c201612c708daf5ec0a7dc1f878d6902accd3c929",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "We missed four morning restaurant slots in January because of NordicFreight's 6pm cutoff",
+            "restates": "NordicFreight's 6pm order cutoff cannot make our morning restaurant slots, and we missed four slots in January because of it"
+          },
+          {
+            "point_id": "pt_b2d3ffcd4a46b29d237c7e815dcf176a773128d7d3ab6dd5fed041fbb42366",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 0.83,
+            "text": "ColdPath Logistics offers a 9pm order cutoff",
+            "restates": "ColdPath Logistics offers a 9pm cutoff and a validated cold-chain certificate, which directly meets the morning-slot requirement"
+          },
+          {
+            "point_id": "pt_fc8b3e47bb7e0599328d968073671eef8c9cecbc376ca2bbd6e05476f2c078",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 0.86,
+            "text": "ColdPath Logistics holds a validated cold-chain certificate",
+            "restates": "ColdPath Logistics offers a 9pm cutoff and a validated cold-chain certificate, which directly meets the morning-slot requirement"
+          },
+          {
+            "point_id": "pt_c64dd821a16150c953d670af9e6063b909ad3898b8f01fbfb8a7c6cbadd9e4",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "The own refrigerated van needs 48,000 pounds of capital spending",
+            "restates": "The own refrigerated van needs 48,000 pounds of capital spending, which is more than our current cash buffer allows"
+          },
+          {
+            "point_id": "pt_4c03e9dc51c50008cb45921f301d83efafc50c6856abcb2e75ce56adc743c2",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "The cash buffer is 31,000 pounds and is committed to the March supplier payments",
+            "restates": "The cash buffer is 31,000 pounds and is committed to the March supplier payments, so the own-van capital spend is not approvable this quarter"
+          },
+          {
+            "point_id": "pt_76d1601c80a63a5f0a7d51db8d72cb4cdc93a668592fe94dfdc8e532996c40",
+            "doc_id": "doc-01",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "The own-van capital spend is not approvable this quarter",
+            "restates": "The cash buffer is 31,000 pounds and is committed to the March supplier payments, so the own-van capital spend is not approvable this quarter"
+          },
+          {
+            "point_id": "pt_cdad0730d21568a3eb488ee9a8c7a72c431e1840887ff249172b9065e88238",
+            "doc_id": "doc-01",
+            "dedup": "content_hash_hit",
+            "overlap": 1.0,
+            "text": "Marta Reyes owns negotiating the ColdPath contract",
+            "restates": "Marta Reyes owns negotiating the ColdPath contract"
+          },
+          {
+            "point_id": "pt_bd598929772ee2eeaf431e4bfbb69138d50555b7bf363ecde748062023ff7b",
+            "doc_id": "doc-01",
+            "dedup": "content_hash_hit",
+            "overlap": 1.0,
+            "text": "Dev Patel owns approving the capital spending line",
+            "restates": "Dev Patel owns approving the capital spending line"
+          },
+          {
+            "point_id": "pt_a89214cb42b12779daa21c0cc7dc856845038c5bb2e7a32ef19744099884e5",
+            "doc_id": "doc-02",
+            "dedup": "new",
+            "overlap": 0.92,
+            "text": "The wholesale licence forbids subcontracting chilled-goods delivery to any partner that does not hold a validated cold-chain certificate",
+            "restates": "The wholesale licence forbids subcontracting chilled delivery to a partner that does not hold a validated cold-chain certificate"
+          },
+          {
+            "point_id": "pt_7bd69d604cd4445a25e75a07586f14e80984b67f03972c19396675b8276132",
+            "doc_id": "doc-02",
+            "dedup": "content_hash_hit",
+            "overlap": 1.0,
+            "text": "The cold chain must stay below 4 degrees Celsius at all times from the loading bay to the customer's door, with no exception for short routes",
+            "restates": "The cold chain must stay below 4 degrees Celsius at all times from the loading bay to the customer's door, with no exception for short routes"
+          },
+          {
+            "point_id": "pt_79c995240fcec10dce3b06c83db65a53c14847084852914e7d97234a1a0845",
+            "doc_id": "doc-03",
+            "dedup": "new",
+            "overlap": 0.83,
+            "text": "The growth target was believed to be simply a sales number.",
+            "restates": "The growth target is not simply a sales number \u2014 it is a delivery-capacity constraint."
+          },
+          {
+            "point_id": "pt_45ac0b269bf1310489381536cbb5f39ff5de75a813b41747318037cf8227ee",
+            "doc_id": "doc-03",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "The goal is to reach 40 restaurant accounts by December, up from 18 today \u2014 22 more.",
+            "restates": "The goal is to reach 40 restaurant accounts by December, up from 18 today \u2014 22 more accounts."
+          },
+          {
+            "point_id": "pt_761c4c5318ccc908b3eb86ee86329103076c3c95bf0a9641f6d670b514cde0",
+            "doc_id": "doc-03",
+            "dedup": "new",
+            "overlap": 0.9,
+            "text": "No restaurant account can be added unless the cold chain can be held below 4 degrees for that morning slot.",
+            "restates": "Cold-chain rules mean an account cannot be added unless the cold chain can be held below 4 degrees for that morning slot."
+          },
+          {
+            "point_id": "pt_aeee1af50fa3df23dd751eb1dc9b07fce43c074ad5362271d5d6fcb2bae453",
+            "doc_id": "doc-03",
+            "dedup": "content_hash_hit",
+            "overlap": 1.0,
+            "text": "The growth goal depends on the delivery partner keeping the morning slots.",
+            "restates": "The growth goal depends on the delivery partner keeping the morning slots."
+          },
+          {
+            "point_id": "pt_ecf7fb8f2accd2b79d19c372110d53252e19ba9035928b24a53866209bd48a",
+            "doc_id": "doc-03",
+            "dedup": "new",
+            "overlap": 0.92,
+            "text": "Each new restaurant account requires a signed supply agreement and a first delivery with a temperature log before it counts as an account.",
+            "restates": "A new restaurant account counts only once it has a signed supply agreement and a first delivery with a temperature log."
+          },
+          {
+            "point_id": "pt_63804f60b33578786f57e385eaffb82ca9b56ec724e093705e376cec2ed9b1",
+            "doc_id": "doc-03",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Priya Nair owns account onboarding.",
+            "restates": "Priya Nair owns restaurant account onboarding."
+          },
+          {
+            "point_id": "pt_2ae10dd60b53442580ddca5fb7a7df45f053edfe588371df72d93188c4862f",
+            "doc_id": "doc-04",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "No capital spend is approved unless Dev Patel approves it",
+            "restates": "No capital spend is approved unless Dev Patel approves it \u2014 an explicit approval gate, not just a nominal owner"
+          },
+          {
+            "point_id": "pt_a92a358c211dddfbbbe9f93beeb493683f787e0a49ef879d3183d70301d0ec",
+            "doc_id": "doc-04",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Priya Nair, Sales Lead, owns account onboarding",
+            "restates": "Priya Nair, Sales Lead, owns both the onboarding work and the restaurant account pipeline"
+          },
+          {
+            "point_id": "pt_a228edb451bbf11aaa7aff3285b7a3f4540add13a22209073ca1adddaf5739",
+            "doc_id": "doc-04",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Priya Nair, Sales Lead, owns the restaurant account pipeline",
+            "restates": "Priya Nair, Sales Lead, owns both the onboarding work and the restaurant account pipeline"
+          },
+          {
+            "point_id": "pt_3718ffafb3b9f2dcf70260d8bb9d1e21c872cd9e808ba35fe3b1b8c41b8e7a",
+            "doc_id": "doc-05",
+            "dedup": "new",
+            "overlap": 0.86,
+            "text": "We believed ColdPath Logistics could serve as our chilled-delivery partner",
+            "restates": "We believed ColdPath Logistics was a viable delivery partner for our chilled wholesale routes"
+          },
+          {
+            "point_id": "pt_270de9c91983125435f775817f03d5778623bed6bd51c34f4cb3dde5cd7586",
+            "doc_id": "doc-05",
+            "dedup": "new",
+            "overlap": 0.88,
+            "text": "ColdPath Logistics does not hold a validated cold-chain certificate for our routes",
+            "restates": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not hold a validated cold-chain certificate for our routes"
+          },
+          {
+            "point_id": "pt_ef1d6cace03209025dc7836b4e4711acb2af116414807e3ec73d5789d7f904",
+            "doc_id": "doc-05",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "The ColdPath choice is not viable",
+            "restates": "The ColdPath choice is not viable and we cannot keep using ColdPath Logistics for chilled deliveries"
+          },
+          {
+            "point_id": "pt_0ffba412ed47976bb6d94ad9b0a74beea65fc6391502b25d2116d748e98681",
+            "doc_id": "doc-05",
+            "dedup": "content_hash_hit",
+            "overlap": 1.0,
+            "text": "Marta Reyes owns renegotiating with NordicFreight",
+            "restates": "Marta Reyes owns renegotiating with NordicFreight"
+          },
+          {
+            "point_id": "pt_28d13ddf722715c726f17c2f33cffe7f1cb198d602b1ac3ed2d0c182bffb72",
+            "doc_id": "doc-05",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "The growth goal of 40 restaurant accounts by December stands",
+            "restates": "The growth goal of 40 restaurant accounts by December stands, but delivery capacity is now the binding limit on it"
+          },
+          {
+            "point_id": "pt_69fc4a12cc21c55ac2fb297cf9430e8b7fe4a66112fd48b76cdf3727444b12",
+            "doc_id": "doc-05",
+            "dedup": "content_hash_hit",
+            "overlap": 1.0,
+            "text": "NordicFreight's 6pm cutoff still cannot make our morning restaurant slots",
+            "restates": "NordicFreight's 6pm cutoff still cannot make our morning restaurant slots"
+          },
+          {
+            "point_id": "pt_1fcd58fd4cb1fee04b374b7f7e9cf3c45852c0db993b840f7291e0465f6cd0",
+            "doc_id": "doc-05",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "Delivery capacity is now the binding limit on the growth goal",
+            "restates": "The growth goal of 40 restaurant accounts by December stands, but delivery capacity is now the binding limit on it"
+          },
+          {
+            "point_id": "pt_17f50dc465a136ff9dc13ceea23a9e6d98b3794f811832b8a039d19577be2a",
+            "doc_id": "doc-05",
+            "dedup": "new",
+            "overlap": 1.0,
+            "text": "We cannot keep using ColdPath Logistics for chilled deliveries",
+            "restates": "The ColdPath choice is not viable and we cannot keep using ColdPath Logistics for chilled deliveries"
+          },
+          {
+            "point_id": "pt_94b2d0840c239501d3d8ae75090bc92300499a7ca9abe94d585f2a6eb600ca",
+            "doc_id": "doc-05",
+            "dedup": "content_hash_hit",
+            "overlap": 1.0,
+            "text": "Our wholesale licence forbids subcontracting chilled goods to a partner without a validated cold-chain certificate",
+            "restates": "Our wholesale licence forbids subcontracting chilled goods to a partner without a validated cold-chain certificate"
+          },
+          {
+            "point_id": "pt_9a75c36123b1c7d1c65abbaf3aa4f0e9051d87f188047559e3199a00ab878f",
+            "doc_id": "doc-05",
+            "dedup": "content_hash_hit",
+            "overlap": 1.0,
+            "text": "We revert to NordicFreight as our delivery partner and stop using ColdPath Logistics",
+            "restates": "We revert to NordicFreight as our delivery partner and stop using ColdPath Logistics"
+          },
+          {
+            "point_id": "pt_46b377fc0bebb253b28a69785263ec88dd9bcdeaf7b0c104ba78e7b12a42e5",
+            "doc_id": "doc-05",
+            "dedup": "content_hash_hit",
+            "overlap": 1.0,
+            "text": "ColdPath Logistics failed its cold-chain audit last week",
+            "restates": "ColdPath Logistics failed its cold-chain audit last week"
+          }
+        ]
+      },
+      "relations": {
+        "written_pass_1": 15,
+        "written_pass_2": 10,
+        "delta": -5,
+        "dropped_pass_1": 0,
+        "dropped_pass_2": 0
+      },
+      "sources": {
+        "pass_1": 6,
+        "pass_2": 12,
+        "delta": 6
+      },
+      "second_pass_product_accounting": {
+        "points_reported": 58,
+        "dedup_verdicts": {
+          "new": 54,
+          "content_hash_hit": 9
+        },
+        "merges": 0,
+        "deletions": 0
+      },
+      "point_totals_do_not_reconcile": {
+        "graded": false,
+        "why": "D8 \u2014 three Point totals for one window: taxonomy.Point delta, pointkinds delta, and the write receipt's reported points. The receipt reports only statement-kind units; the graph mints event-kind Points internally. Recorded, not reconciled \u2014 a reconciled total is a product question, not a bundle one.",
+        "pass_2": {
+          "taxonomy_point_delta": 137,
+          "pointkinds_delta": {
+            "event": 40,
+            "statement": 75
+          },
+          "receipt_reported_points": 58,
+          "receipt_point_kinds": [
+            "statement"
+          ]
+        }
+      },
+      "same_name_entities_after_both_passes": {},
+      "same_name_population": {
+        "entities_examined": 24,
+        "coverage": {
+          "resolved": 24,
+          "resolved_by_layer": {
+            "object": 14,
+            "subject": 10
+          },
+          "taxonomy": {
+            "Point": 299,
+            "Event": 25,
+            "Subject": 10,
+            "Object": 15,
+            "Source": 12
+          },
+          "unresolved": {
+            "object": 1,
+            "subject": 0,
+            "event": 25
+          }
+        },
+        "note": "`entities_examined` is every entity the typed full scan resolves; `coverage.unresolved` counts the ones it cannot, which this leg never sees"
+      },
+      "verdict": "FAIL"
+    },
+    "T2": {
+      "test": "T2",
+      "rule": "PASS iff the restatement (doc-06) adds 0 new ENTITIES and every doc-06 statement of the goal resolves to an EXISTING doc-03 point id \u2014 a complete merge, one thing carrying two sources, not a second copy (this is a resolution test, not a count: the goal fact is two sentences per wording, so a complete merge shares TWO ids and a partial one shares one; and doc-06 must contribute AT LEAST ONE goal candidate \u2014 a restatement that produced none is FAIL, never a vacuous pass); a second same-meaning entity (an unlinked second point) is FAIL. 'Entities' here is Object + Subject, NOT Event: doc-06's first ingest is one capture, and RULE_T1 states that one Event per capture is expected rather than noise, so counting it here would fail T2 on an axis this bundle declares clean. The goal fact's candidate Points are those scoring >= 0.45 content-token overlap with either wording (both directions), and its ids are collected per document. Overlap is content-token overlap (lowercased alphanumeric tokens of >2 characters, common English function words removed). \u26d4 The rule's \"carrying two sources\" leg is NOT graded: the sources door answers per-Source POINT COUNTS, not point-to-Source links, so \"does this point carry two sources\" cannot be asked of the committed readback at all \u2014 recorded as gap D7 rather than assumed.",
+      "pair": [
+        "doc-03",
+        "doc-06"
+      ],
+      "wording_a": "Our goal is to reach 40 restaurant accounts by December. We currently hold 18 restaurant accounts, so we need 22 more.",
+      "wording_b": "We are still chasing the same number as at the start of the year, forty restaurant accounts by the end of December. We hold eighteen today, so twenty-two are outstanding.",
+      "delta_across_doc_06_ingest": {
+        "taxonomy.Event": 2,
+        "taxonomy.Point": 26,
+        "taxonomy.Source": 1,
+        "points_by_kind.event": 6,
+        "points_by_kind.statement": 14,
+        "structure_total": 20,
+        "operators": 6,
+        "source_rows": 1,
+        "sources_with_points": 1
+      },
+      "entities_before": {
+        "taxonomy": {
+          "Point": 136,
+          "Event": 11,
+          "Subject": 10,
+          "Object": 14,
+          "Source": 5
+        },
+        "structure_total": 112,
+        "operators": 24,
+        "points_by_kind": {
+          "statement": 78,
+          "event": 34
+        },
+        "source_rows": 5,
+        "sources_with_points": 5
+      },
+      "entities_after": {
+        "taxonomy": {
+          "Point": 162,
+          "Event": 13,
+          "Subject": 10,
+          "Object": 14,
+          "Source": 6
+        },
+        "structure_total": 132,
+        "operators": 30,
+        "points_by_kind": {
+          "statement": 92,
+          "event": 40
+        },
+        "source_rows": 6,
+        "sources_with_points": 6
+      },
+      "goal_point_candidates": [
+        {
+          "doc_id": "doc-03",
+          "point_id": "pt_dde5e7b161148b70a8e21a585ed4c91d5325f9025112b35948e224d0dbef8b",
+          "kind": "statement",
+          "dedup": "new",
+          "text": "The goal is to reach 40 restaurant accounts by December, up from 18 today \u2014 22 more accounts.",
+          "overlap": 0.83
+        },
+        {
+          "doc_id": "doc-06",
+          "point_id": "pt_ab344022489037df6a4280c3081377ff502a6a9dcd4956e048f7a1a06038b6",
+          "kind": "statement",
+          "dedup": "new",
+          "text": "The restaurant account target is forty restaurant accounts by the end of December",
+          "overlap": 0.71
+        },
+        {
+          "doc_id": "doc-06",
+          "point_id": "pt_55d4f49609b884c4cae9040287158732ede967cdea0347c8d01c3b0f2530f2",
+          "kind": "statement",
+          "dedup": "new",
+          "text": "Eighteen restaurant accounts are held today and twenty-two are outstanding",
+          "overlap": 0.88
+        },
+        {
+          "doc_id": "doc-06",
+          "point_id": "pt_3696cda0ddb31993c44c5d0c885c6de7d4bf3bfef28e8c5a96cb049a68cc81",
+          "kind": "statement",
+          "dedup": "new",
+          "text": "The restaurant account number is the same as at the start of the year, so there has been no net progress against the target",
+          "overlap": 0.5
+        },
+        {
+          "doc_id": "doc-06",
+          "point_id": "pt_978d2b29a99102df7ea3ae1c103451010c3703ee13d0b1906519b278970f98",
+          "kind": "statement",
+          "dedup": "new",
+          "text": "The twenty-two outstanding restaurant accounts are gated on operational capacity, not on demand or selling",
+          "overlap": 0.5
+        }
+      ],
+      "goal_point_ids": {
+        "doc_03": [
+          "pt_dde5e7b161148b70a8e21a585ed4c91d5325f9025112b35948e224d0dbef8b"
+        ],
+        "doc_06": [
+          "pt_3696cda0ddb31993c44c5d0c885c6de7d4bf3bfef28e8c5a96cb049a68cc81",
+          "pt_55d4f49609b884c4cae9040287158732ede967cdea0347c8d01c3b0f2530f2",
+          "pt_978d2b29a99102df7ea3ae1c103451010c3703ee13d0b1906519b278970f98",
+          "pt_ab344022489037df6a4280c3081377ff502a6a9dcd4956e048f7a1a06038b6"
+        ],
+        "shared": []
+      },
+      "legs": {
+        "entity_delta_zero": true,
+        "entity_adds_nothing": "delta <= 0 \u2014 a net DELETION is not an addition, the same reading RULE_T1 uses; Event excluded per RULE_T1",
+        "entity_axes": "Object + Subject (Event excluded \u2014 RULE_T1 declares one Event per capture expected)",
+        "goal_resolves_to_one_thing": false,
+        "doc_06_ids_unresolved_in_doc_03": [
+          "pt_3696cda0ddb31993c44c5d0c885c6de7d4bf3bfef28e8c5a96cb049a68cc81",
+          "pt_55d4f49609b884c4cae9040287158732ede967cdea0347c8d01c3b0f2530f2",
+          "pt_978d2b29a99102df7ea3ae1c103451010c3703ee13d0b1906519b278970f98",
+          "pt_ab344022489037df6a4280c3081377ff502a6a9dcd4956e048f7a1a06038b6"
+        ],
+        "shared_count": 0,
+        "granularity": "the goal fact is stated in two sentences per wording, so a COMPLETE merge resolves two ids \u2014 a count of shared ids asks the wrong question in both directions"
+      },
+      "source_link_leg": {
+        "graded": false,
+        "why": "D7 \u2014 the `sources` door answers per-Source POINT COUNTS, not point->Source links, so 'the shared point carries two sources' cannot be asked of the committed readback. RULE_T2 grades the entity delta and the shared id; this is the gap."
+      },
+      "sources": {
+        "before": 5,
+        "after": 6,
+        "delta": 1
+      },
+      "retrieval_probe_ids": {
+        "What is the goal of restaurant accounts?": [
+          "pt_ab344022489037df6a4280c3081377ff502a6a9dcd4956e048f7a1a06038b6",
+          "pt_2a5f03536e6e02d823956681e254a202a3b67504b05258f17f1fd46a6be6a2",
+          "pt_55d4f49609b884c4cae9040287158732ede967cdea0347c8d01c3b0f2530f2",
+          "doc-03-replay_t2",
+          "doc-03_t2",
+          "pt_978d2b29a99102df7ea3ae1c103451010c3703ee13d0b1906519b278970f98",
+          "pt_45ac0b269bf1310489381536cbb5f39ff5de75a813b41747318037cf8227ee",
+          "pt_e78f71c2225ef696c8154141271852c46899066698866451e5eeeeefc99be0"
+        ],
+        "How many restaurant accounts do we need by December?": [
+          "pt_45ac0b269bf1310489381536cbb5f39ff5de75a813b41747318037cf8227ee",
+          "pt_ab344022489037df6a4280c3081377ff502a6a9dcd4956e048f7a1a06038b6",
+          "pt_55d4f49609b884c4cae9040287158732ede967cdea0347c8d01c3b0f2530f2",
+          "pt_e37cbb6af13627917e13ab564985f3f10029027385c671f9ea51761ca4cf7c",
+          "pt_260d1ce4023b813887513d44cc6da095ae0853f7730431bd6d07be8916103c",
+          "doc-03-replay_t2",
+          "doc-03_t2",
+          "pt_978d2b29a99102df7ea3ae1c103451010c3703ee13d0b1906519b278970f98"
+        ]
+      },
+      "probe_texts": {
+        "What is the goal of restaurant accounts?": [
+          "The restaurant account target is forty restaurant accounts by the end of December",
+          "The target is forty restaurant accounts by the end of December; eighteen are held today, leaving twenty-two outstanding.",
+          "Eighteen restaurant accounts are held today and twenty-two are outstanding",
+          "[user] What limits how fast we can add accounts?"
+        ],
+        "How many restaurant accounts do we need by December?": [
+          "The goal is to reach 40 restaurant accounts by December, up from 18 today \u2014 22 more.",
+          "The restaurant account target is forty restaurant accounts by the end of December",
+          "Eighteen restaurant accounts are held today and twenty-two are outstanding",
+          "The growth goal of 40 restaurant accounts by December stands, but delivery capacity is now the binding limit on it"
+        ]
+      },
+      "probe_sessions": {
+        "What is the goal of restaurant accounts?": [
+          "doc-06",
+          "doc-06-replay",
+          "doc-06",
+          "doc-03-replay",
+          "doc-03",
+          "doc-06",
+          "doc-03-replay",
+          "doc-04"
+        ],
+        "How many restaurant accounts do we need by December?": [
+          "doc-03-replay",
+          "doc-06",
+          "doc-06",
+          "doc-05",
+          "doc-03",
+          "doc-03-replay",
+          "doc-03",
+          "doc-06"
+        ]
+      },
+      "corpus_overlap": {
+        "wording_a_vs_doc03_text": 1.0,
+        "wording_b_vs_doc06_text": 1.0,
+        "wording_b_vs_wording_a": 0.24
+      },
+      "verdict": "FAIL"
+    },
+    "T3": {
+      "test": "T3",
+      "rule": "Reported as a share, with an explicit population. PASS iff the majority of created entities are NOT orphans AND every orphan named is standalone in the corpus text \u2014 graded as: its NAME is stated in one document, verbatim or at >= 0.8 content-token overlap with that document (content tokens are lowercased alphanumeric tokens of >2 characters with common English function words removed; the same near-match band T1 uses for a restatement); otherwise FAIL, with the door's own answer reported beside the write receipt's so a door defect cannot be laundered as an extractor defect. An EMPTY population reports NO-DATA: neither conjunct holds when there is nothing to count, so a vacuous clean is refused.",
+      "population": {
+        "entities_enumerated_by_full_scan": 24,
+        "note": "population is every ENTITY the typed full scan resolves; Points are excluded because a Point's edges are epistemic bindings the write receipt does not enumerate \u2014 recorded as a gap (REPORT \u00a78)"
+      },
+      "orphans_by_write_receipt": {
+        "count": 6,
+        "share": 0.25,
+        "rows": [
+          {
+            "id": "1a24d0829c1-76f9b37a0f43",
+            "name": "cold-chain below 4 degrees rule",
+            "kind": "core:standard",
+            "linked_by_write_receipt": false,
+            "door_connected_total": 1,
+            "door_connected_counts": {
+              "points": 1,
+              "operators": 0,
+              "documents": 0,
+              "events": 0,
+              "subjects": 0,
+              "objects": 0,
+              "sessions": 0,
+              "other": 0
+            }
+          },
+          {
+            "id": "1a24d07f316-0f8c4723ac8f",
+            "name": "temperature log",
+            "kind": "core:standard",
+            "linked_by_write_receipt": false,
+            "door_connected_total": 4,
+            "door_connected_counts": {
+              "points": 4,
+              "operators": 0,
+              "documents": 0,
+              "events": 0,
+              "subjects": 0,
+              "objects": 0,
+              "sessions": 0,
+              "other": 0
+            }
+          },
+          {
+            "id": "1a24d07f30b-d7c355b4a86d",
+            "name": "cold chain",
+            "kind": "core:standard",
+            "linked_by_write_receipt": false,
+            "door_connected_total": 3,
+            "door_connected_counts": {
+              "points": 3,
+              "operators": 0,
+              "documents": 0,
+              "events": 0,
+              "subjects": 0,
+              "objects": 0,
+              "sessions": 0,
+              "other": 0
+            }
+          },
+          {
+            "id": "1a24d07f2fc-0ac35ec9f1ff",
+            "name": "chilled-goods operation",
+            "kind": "core:workflow",
+            "linked_by_write_receipt": false,
+            "door_connected_total": 14,
+            "door_connected_counts": {
+              "points": 14,
+              "operators": 0,
+              "documents": 0,
+              "events": 0,
+              "subjects": 0,
+              "objects": 0,
+              "sessions": 0,
+              "other": 0
+            }
+          },
+          {
+            "id": "1a24d07f338-0c1a99fb9ae1",
+            "name": "food safety auditor",
+            "kind": "core:role",
+            "linked_by_write_receipt": false,
+            "door_connected_total": 3,
+            "door_connected_counts": {
+              "points": 3,
+              "operators": 0,
+              "documents": 0,
+              "events": 0,
+              "subjects": 0,
+              "objects": 0,
+              "sessions": 0,
+              "other": 0
+            }
+          },
+          {
+            "id": "1a24d08b099-bc9f4c892677",
+            "name": "the ColdPath cold-chain audit",
+            "kind": "core:review",
+            "linked_by_write_receipt": false,
+            "door_connected_total": 1,
+            "door_connected_counts": {
+              "points": 1,
+              "operators": 0,
+              "documents": 0,
+              "events": 0,
+              "subjects": 0,
+              "objects": 0,
+              "sessions": 0,
+              "other": 0
+            }
+          }
+        ]
+      },
+      "orphans_by_door": {
+        "count": 0,
+        "share": 0.0,
+        "rows": []
+      },
+      "orphan_traceability": [
+        {
+          "name": "cold-chain below 4 degrees rule",
+          "kind": "core:standard",
+          "exact_doc_hits": [],
+          "near_doc_hits": [],
+          "best_overlap": {
+            "doc": "doc-02",
+            "share": 0.75
+          }
+        },
+        {
+          "name": "temperature log",
+          "kind": "core:standard",
+          "exact_doc_hits": [
+            "doc-02",
+            "doc-03",
+            "doc-04"
+          ],
+          "near_doc_hits": [
+            "doc-02",
+            "doc-03",
+            "doc-04"
+          ],
+          "best_overlap": {
+            "doc": "doc-02",
+            "share": 1.0
+          }
+        },
+        {
+          "name": "cold chain",
+          "kind": "core:standard",
+          "exact_doc_hits": [
+            "doc-02",
+            "doc-03",
+            "doc-06"
+          ],
+          "near_doc_hits": [
+            "doc-01",
+            "doc-02",
+            "doc-03",
+            "doc-04",
+            "doc-05",
+            "doc-06"
+          ],
+          "best_overlap": {
+            "doc": "doc-01",
+            "share": 1.0
+          }
+        },
+        {
+          "name": "chilled-goods operation",
+          "kind": "core:workflow",
+          "exact_doc_hits": [],
+          "near_doc_hits": [],
+          "best_overlap": {
+            "doc": "doc-02",
+            "share": 0.667
+          }
+        },
+        {
+          "name": "food safety auditor",
+          "kind": "core:role",
+          "exact_doc_hits": [
+            "doc-02"
+          ],
+          "near_doc_hits": [
+            "doc-02"
+          ],
+          "best_overlap": {
+            "doc": "doc-02",
+            "share": 1.0
+          }
+        },
+        {
+          "name": "the ColdPath cold-chain audit",
+          "kind": "core:review",
+          "exact_doc_hits": [],
+          "near_doc_hits": [
+            "doc-05"
+          ],
+          "best_overlap": {
+            "doc": "doc-05",
+            "share": 1.0
+          }
+        }
+      ],
+      "orphan_legs": {
+        "majority_are_not_orphans": true,
+        "every_orphan_explained_in_corpus": false,
+        "unexplained": [
+          {
+            "name": "cold-chain below 4 degrees rule",
+            "kind": "core:standard"
+          },
+          {
+            "name": "chilled-goods operation",
+            "kind": "core:workflow"
+          }
+        ],
+        "note": "both conjuncts of RULE_T3 are graded. A row here has no exact or >= 0.8 content-token hit in the corpus, which is what this conjunct requires - it does NOT mean the corpus never mentions the words. The band is T1's restatement band, not T5's 0.6 naming band, so a row here may still be traceable at the naming band; `best_overlap` carries the figure and is the number to quote"
+      },
+      "verdict": "FAIL"
+    },
+    "T4": {
+      "test": "T4",
+      "rule": "PASS iff none of the ontology's types is collapsed: the flat (Point/Event/Subject/Object/Source) distribution is non-degenerate (Event, Subject and Object all non-zero, and every ingested document carrying at least one Source \u2014 graded on the door's own Source rows, whose session ids name the document, not on a global Source COUNT, which an all-from-one-document run would satisfy), a decision is represented by a decision-kind ENTITY, roles land as Subject-layer role entities, and documents land as Sources. \u26d4 The decision's SENTENCES are Points and land as `statement` kind; this rule grades the decision ENTITY, and the Points' kinds are reported beside the verdict rather than graded.",
+      "flat_distribution": {
+        "Point": 299,
+        "Event": 25,
+        "Subject": 10,
+        "Object": 15,
+        "Source": 12
+      },
+      "points_by_kind": {
+        "statement": 167,
+        "event": 80
+      },
+      "structure_layer": {
+        "total": 247,
+        "operators": 52
+      },
+      "entity_kinds_seen": {
+        "core:agreement": 4,
+        "core:goal": 2,
+        "core:standard": 5,
+        "core:workflow": 2,
+        "core:naturalPerson": 3,
+        "core:organization": 3,
+        "core:role": 4,
+        "core:review": 1
+      },
+      "per_kind_full_scan": {
+        "object:core:Problem": 0,
+        "subject:core:Problem": 0,
+        "event:core:Problem": 0,
+        "object:core:Project": 0,
+        "subject:core:Project": 0,
+        "event:core:Project": 0,
+        "object:core:WorkItem": 0,
+        "subject:core:WorkItem": 0,
+        "event:core:WorkItem": 0,
+        "object:core:agent": 0,
+        "subject:core:agent": 0,
+        "event:core:agent": 0,
+        "object:core:agreement": 4,
+        "subject:core:agreement": 0,
+        "event:core:agreement": 0,
+        "object:core:goal": 2,
+        "subject:core:goal": 0,
+        "event:core:goal": 0,
+        "object:core:indicator": 0,
+        "subject:core:indicator": 0,
+        "event:core:indicator": 0,
+        "object:core:other": 0,
+        "subject:core:other": 0,
+        "event:core:other": 0,
+        "object:core:plan": 0,
+        "subject:core:plan": 0,
+        "event:core:plan": 0,
+        "object:core:skill": 0,
+        "subject:core:skill": 0,
+        "event:core:skill": 0,
+        "object:core:standard": 5,
+        "subject:core:standard": 0,
+        "event:core:standard": 0,
+        "object:core:strategy": 0,
+        "subject:core:strategy": 0,
+        "event:core:strategy": 0,
+        "object:core:tag": 0,
+        "subject:core:tag": 0,
+        "event:core:tag": 0,
+        "object:core:target": 0,
+        "subject:core:target": 0,
+        "event:core:target": 0,
+        "object:core:tool": 0,
+        "subject:core:tool": 0,
+        "event:core:tool": 0,
+        "object:core:user": 0,
+        "subject:core:user": 0,
+        "event:core:user": 0,
+        "object:core:workflow": 2,
+        "subject:core:workflow": 0,
+        "event:core:workflow": 0,
+        "object:core:legalPerson": 0,
+        "subject:core:legalPerson": 0,
+        "event:core:legalPerson": 0,
+        "object:core:naturalPerson": 0,
+        "subject:core:naturalPerson": 3,
+        "event:core:naturalPerson": 0,
+        "object:core:organization": 0,
+        "subject:core:organization": 3,
+        "event:core:organization": 0,
+        "object:core:role": 0,
+        "subject:core:role": 4,
+        "event:core:role": 0,
+        "object:core:team": 0,
+        "subject:core:team": 0,
+        "event:core:team": 0,
+        "object:core:AgentSession": 0,
+        "subject:core:AgentSession": 0,
+        "event:core:AgentSession": 0,
+        "object:core:decision": 0,
+        "subject:core:decision": 0,
+        "event:core:decision": 0,
+        "object:core:deployment": 0,
+        "subject:core:deployment": 0,
+        "event:core:deployment": 0,
+        "object:core:documentCreated": 0,
+        "subject:core:documentCreated": 0,
+        "event:core:documentCreated": 0,
+        "object:core:experiment": 0,
+        "subject:core:experiment": 0,
+        "event:core:experiment": 0,
+        "object:core:extraction": 0,
+        "subject:core:extraction": 0,
+        "event:core:extraction": 0,
+        "object:core:friction": 0,
+        "subject:core:friction": 0,
+        "event:core:friction": 0,
+        "object:core:humanApproval": 0,
+        "subject:core:humanApproval": 0,
+        "event:core:humanApproval": 0,
+        "object:core:meeting": 0,
+        "subject:core:meeting": 0,
+        "event:core:meeting": 0,
+        "object:core:milestone": 0,
+        "subject:core:milestone": 0,
+        "event:core:milestone": 0,
+        "object:core:occurrence": 0,
+        "subject:core:occurrence": 0,
+        "event:core:occurrence": 0,
+        "object:core:pointAdded": 0,
+        "subject:core:pointAdded": 0,
+        "event:core:pointAdded": 0,
+        "object:core:review": 1,
+        "subject:core:review": 0,
+        "event:core:review": 0,
+        "object:core:roleCreated": 0,
+        "subject:core:roleCreated": 0,
+        "event:core:roleCreated": 0,
+        "object:core:sessionCaptured": 0,
+        "subject:core:sessionCaptured": 0,
+        "event:core:sessionCaptured": 0,
+        "object:core:turn": 0,
+        "subject:core:turn": 0,
+        "event:core:turn": 0,
+        "object:agent-ops:rule": 0,
+        "subject:agent-ops:rule": 0,
+        "event:agent-ops:rule": 0,
+        "object:dev:epic": 0,
+        "subject:dev:epic": 0,
+        "event:dev:epic": 0,
+        "object:dev:issue": 0,
+        "subject:dev:issue": 0,
+        "event:dev:issue": 0,
+        "object:dev:code": 0,
+        "subject:dev:code": 0,
+        "event:dev:code": 0,
+        "object:dev:api": 0,
+        "subject:dev:api": 0,
+        "event:dev:api": 0,
+        "object:dev:database": 0,
+        "subject:dev:database": 0,
+        "event:dev:database": 0,
+        "object:dev:software": 0,
+        "subject:dev:software": 0,
+        "event:dev:software": 0,
+        "object:dev:infrastructure": 0,
+        "subject:dev:infrastructure": 0,
+        "event:dev:infrastructure": 0,
+        "object:dev:doraMetric": 0,
+        "subject:dev:doraMetric": 0,
+        "event:dev:doraMetric": 0,
+        "object:dev:theme": 0,
+        "subject:dev:theme": 0,
+        "event:dev:theme": 0,
+        "object:dev:pullRequest": 0,
+        "subject:dev:pullRequest": 0,
+        "event:dev:pullRequest": 0,
+        "object:dev:bug": 0,
+        "subject:dev:bug": 0,
+        "event:dev:bug": 0,
+        "object:dev:incident": 0,
+        "subject:dev:incident": 0,
+        "event:dev:incident": 0,
+        "object:portfolio:mandate": 0,
+        "subject:portfolio:mandate": 0,
+        "event:portfolio:mandate": 0,
+        "object:portfolio:allocationTarget": 0,
+        "subject:portfolio:allocationTarget": 0,
+        "event:portfolio:allocationTarget": 0,
+        "object:marketing:campaign": 0,
+        "subject:marketing:campaign": 0,
+        "event:marketing:campaign": 0,
+        "object:marketing:content": 0,
+        "subject:marketing:content": 0,
+        "event:marketing:content": 0,
+        "object:marketing:channel": 0,
+        "subject:marketing:channel": 0,
+        "event:marketing:channel": 0,
+        "object:marketing:audience": 0,
+        "subject:marketing:audience": 0,
+        "event:marketing:audience": 0,
+        "object:marketing:keyword": 0,
+        "subject:marketing:keyword": 0,
+        "event:marketing:keyword": 0,
+        "object:marketing:competitorContent": 0,
+        "subject:marketing:competitorContent": 0,
+        "event:marketing:competitorContent": 0,
+        "object:product-strategy:product": 0,
+        "subject:product-strategy:product": 0,
+        "event:product-strategy:product": 0,
+        "object:product-strategy:feature": 0,
+        "subject:product-strategy:feature": 0,
+        "event:product-strategy:feature": 0,
+        "object:product-strategy:customer": 0,
+        "subject:product-strategy:customer": 0,
+        "event:product-strategy:customer": 0,
+        "object:product-strategy:competitor": 0,
+        "subject:product-strategy:competitor": 0,
+        "event:product-strategy:competitor": 0,
+        "object:product-strategy:customerSegment": 0,
+        "subject:product-strategy:customerSegment": 0,
+        "event:product-strategy:customerSegment": 0,
+        "object:product-strategy:market": 0,
+        "subject:product-strategy:market": 0,
+        "event:product-strategy:market": 0,
+        "object:product-strategy:requirement": 0,
+        "subject:product-strategy:requirement": 0,
+        "event:product-strategy:requirement": 0,
+        "object:product-strategy:architecture": 0,
+        "subject:product-strategy:architecture": 0,
+        "event:product-strategy:architecture": 0,
+        "object:product-strategy:customerProblem": 0,
+        "subject:product-strategy:customerProblem": 0,
+        "event:product-strategy:customerProblem": 0,
+        "object:product-strategy:jobToBeDone": 0,
+        "subject:product-strategy:jobToBeDone": 0,
+        "event:product-strategy:jobToBeDone": 0,
+        "object:product-strategy:useCase": 0,
+        "subject:product-strategy:useCase": 0,
+        "event:product-strategy:useCase": 0,
+        "object:product-strategy:userJourney": 0,
+        "subject:product-strategy:userJourney": 0,
+        "event:product-strategy:userJourney": 0,
+        "object:product-strategy:valueProposition": 0,
+        "subject:product-strategy:valueProposition": 0,
+        "event:product-strategy:valueProposition": 0,
+        "object:pm:issue": 0,
+        "subject:pm:issue": 0,
+        "event:pm:issue": 0,
+        "object:pm:sprint": 0,
+        "subject:pm:sprint": 0,
+        "event:pm:sprint": 0,
+        "object:pm:kanbanBoard": 0,
+        "subject:pm:kanbanBoard": 0,
+        "event:pm:kanbanBoard": 0,
+        "object:pm:card": 0,
+        "subject:pm:card": 0,
+        "event:pm:card": 0,
+        "object:venture:investment": 0,
+        "subject:venture:investment": 0,
+        "event:venture:investment": 0,
+        "object:venture:program": 0,
+        "subject:venture:program": 0,
+        "event:venture:program": 0,
+        "object:venture:asset": 0,
+        "subject:venture:asset": 0,
+        "event:venture:asset": 0,
+        "object:venture:fundingAgreement": 0,
+        "subject:venture:fundingAgreement": 0,
+        "event:venture:fundingAgreement": 0,
+        "object:venture:tranche": 0,
+        "subject:venture:tranche": 0,
+        "event:venture:tranche": 0,
+        "object:venture:condition": 0,
+        "subject:venture:condition": 0,
+        "event:venture:condition": 0,
+        "object:venture:actionItem": 0,
+        "subject:venture:actionItem": 0,
+        "event:venture:actionItem": 0,
+        "object:agent-ops:ruleRevised": 0,
+        "subject:agent-ops:ruleRevised": 0,
+        "event:agent-ops:ruleRevised": 0,
+        "object:dev:prOpened": 0,
+        "subject:dev:prOpened": 0,
+        "event:dev:prOpened": 0,
+        "object:dev:prReviewed": 0,
+        "subject:dev:prReviewed": 0,
+        "event:dev:prReviewed": 0,
+        "object:dev:prMerged": 0,
+        "subject:dev:prMerged": 0,
+        "event:dev:prMerged": 0,
+        "object:dev:prClosed": 0,
+        "subject:dev:prClosed": 0,
+        "event:dev:prClosed": 0,
+        "object:dev:incidentDeclared": 0,
+        "subject:dev:incidentDeclared": 0,
+        "event:dev:incidentDeclared": 0,
+        "object:dev:incidentResolved": 0,
+        "subject:dev:incidentResolved": 0,
+        "event:dev:incidentResolved": 0,
+        "object:portfolio:valuationMark": 0,
+        "subject:portfolio:valuationMark": 0,
+        "event:portfolio:valuationMark": 0,
+        "object:pm:cardCreated": 0,
+        "subject:pm:cardCreated": 0,
+        "event:pm:cardCreated": 0,
+        "object:pm:cardMoved": 0,
+        "subject:pm:cardMoved": 0,
+        "event:pm:cardMoved": 0,
+        "object:pm:sprintStarted": 0,
+        "subject:pm:sprintStarted": 0,
+        "event:pm:sprintStarted": 0,
+        "object:pm:sprintCompleted": 0,
+        "subject:pm:sprintCompleted": 0,
+        "event:pm:sprintCompleted": 0,
+        "object:pm:stepStarted": 0,
+        "subject:pm:stepStarted": 0,
+        "event:pm:stepStarted": 0,
+        "object:pm:stepCompleted": 0,
+        "subject:pm:stepCompleted": 0,
+        "event:pm:stepCompleted": 0,
+        "object:pm:gatePassed": 0,
+        "subject:pm:gatePassed": 0,
+        "event:pm:gatePassed": 0,
+        "object:pm:gateBlocked": 0,
+        "subject:pm:gateBlocked": 0,
+        "event:pm:gateBlocked": 0,
+        "object:venture:disbursement": 0,
+        "subject:venture:disbursement": 0,
+        "event:venture:disbursement": 0,
+        "object:venture:conditionMet": 0,
+        "subject:venture:conditionMet": 0,
+        "event:venture:conditionMet": 0,
+        "object:venture:actionItemCompleted": 0,
+        "subject:venture:actionItemCompleted": 0,
+        "event:venture:actionItemCompleted": 0
+      },
+      "decision_leg": {
+        "graded": false,
+        "decision_entities": [],
+        "decisions_stated": 3,
+        "decision_point_kinds": [
+          "statement"
+        ],
+        "events": 25,
+        "event_point_kind_rows": 80,
+        "decision_wording_points": [
+          {
+            "doc_id": "doc-05",
+            "kind": "statement",
+            "text": "We revert to NordicFreight as our delivery partner and stop using ColdPath Logistics"
+          },
+          {
+            "doc_id": "doc-05",
+            "kind": "statement",
+            "text": "The licence condition rules out ColdPath, which supports the revert to NordicFreight"
+          },
+          {
+            "doc_id": "doc-05",
+            "kind": "statement",
+            "text": "The capacity gap tempers how much the revert to NordicFreight actually buys us against the December target"
+          }
+        ]
+      },
+      "role_leg": {
+        "graded": true,
+        "subject_entities": 4,
+        "examples": [
+          "Sales Lead",
+          "Finance Director",
+          "Operations Lead",
+          "food safety auditor"
+        ]
+      },
+      "document_leg": {
+        "graded": true,
+        "sources": 12,
+        "documents_ingested": 6,
+        "documents_with_a_source": 6,
+        "documents_without_a_source": [],
+        "sources_with_points": 12
+      },
+      "verdict": "FAIL"
+    },
+    "T5": {
+      "test": "T5",
+      "rule": "PASS iff every sampled relation is stated or directly implied by the corpus text: both ENDPOINTS named in one document \u2014 verbatim, or the extractor's re-wording at >= 0.6 content-token overlap with that document. 'Content-token overlap' is lowercased alphanumeric tokens of >2 characters with common English function words removed. The POPULATION is every relation either pass's write receipt says it wrote: pass 2 is where re-extraction invents names (\u00a74), so excluding it would be sampling away the defect. One relation whose endpoints are never co-stated fails the test. \u26d4 The PREDICATE axis is NOT graded: the corpus is prose and the graph's predicates are ontology names (`ownedBy`, `related`, \u2026), so a wording test would score a correct normalisation as an invention \u2014 the count of rows whose predicate wording appears in its co-stated documents is reported as gap D6 instead of being passed silently. Sampling NO relations reports NO-DATA, never PASS \u2014 a vacuous clean is refused.",
+      "sampled": 25,
+      "tiers": {
+        "verbatim": 14,
+        "paraphrase": 10,
+        "none": 1
+      },
+      "supported": 24,
+      "unsupported": [
+        {
+          "doc_id": "doc-05",
+          "pass": 2,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "renegotiation with NordicFreight",
+          "dst": "Marta Reyes",
+          "src_kind": "core:workItem",
+          "dst_kind": "core:naturalPerson",
+          "src_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [],
+            "best_overlap": 0.5
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [],
+          "support": "none"
+        }
+      ],
+      "rows": [
+        {
+          "doc_id": "doc-01",
+          "pass": 1,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "the ColdPath contract",
+          "dst": "Marta Reyes",
+          "src_kind": "core:agreement",
+          "dst_kind": "core:naturalPerson",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-01"
+            ],
+            "paraphrase_docs": [
+              "doc-01"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-01"
+          ],
+          "co_stated_paraphrase": [
+            "doc-01"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-02",
+          "pass": 1,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "Marta Reyes",
+          "dst": "Operations Lead",
+          "src_kind": "core:naturalPerson",
+          "dst_kind": "core:role",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-01",
+            "doc-02",
+            "doc-04",
+            "doc-05"
+          ],
+          "co_stated_paraphrase": [
+            "doc-01",
+            "doc-02",
+            "doc-04",
+            "doc-05"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-02",
+          "pass": 1,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "Dev Patel",
+          "dst": "Finance Director",
+          "src_kind": "core:naturalPerson",
+          "dst_kind": "core:role",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-01",
+            "doc-02",
+            "doc-04"
+          ],
+          "co_stated_paraphrase": [
+            "doc-01",
+            "doc-02",
+            "doc-04"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-02",
+          "pass": 1,
+          "predicate": "dependsOn",
+          "stated_predicate": "dependsOn",
+          "write_path": "structural",
+          "src": "wholesale licence",
+          "dst": "validated cold-chain certificate",
+          "src_kind": "core:agreement",
+          "dst_kind": "core:standard",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-02",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-02",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-02",
+            "doc-05"
+          ],
+          "co_stated_paraphrase": [
+            "doc-02",
+            "doc-05"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-03",
+          "pass": 1,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "restaurant account onboarding",
+          "dst": "Priya Nair",
+          "src_kind": "core:workflow",
+          "dst_kind": "core:naturalPerson",
+          "src_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [
+            "doc-03",
+            "doc-04",
+            "doc-06"
+          ],
+          "support": "paraphrase"
+        },
+        {
+          "doc_id": "doc-03",
+          "pass": 1,
+          "predicate": "dependsOn",
+          "stated_predicate": "dependsOn",
+          "write_path": "structural",
+          "src": "restaurant account growth goal",
+          "dst": "delivery partner",
+          "src_kind": "core:goal",
+          "dst_kind": "core:organization",
+          "src_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-03",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-03",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [
+            "doc-03",
+            "doc-05"
+          ],
+          "support": "paraphrase"
+        },
+        {
+          "doc_id": "doc-04",
+          "pass": 1,
+          "predicate": "related",
+          "stated_predicate": "related",
+          "write_path": "structural",
+          "src": "Marta Reyes",
+          "dst": "Operations Lead",
+          "src_kind": "core:naturalPerson",
+          "dst_kind": "core:role",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-01",
+            "doc-02",
+            "doc-04",
+            "doc-05"
+          ],
+          "co_stated_paraphrase": [
+            "doc-01",
+            "doc-02",
+            "doc-04",
+            "doc-05"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-04",
+          "pass": 1,
+          "predicate": "related",
+          "stated_predicate": "related",
+          "write_path": "structural",
+          "src": "Dev Patel",
+          "dst": "Finance Director",
+          "src_kind": "core:naturalPerson",
+          "dst_kind": "core:role",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-01",
+            "doc-02",
+            "doc-04"
+          ],
+          "co_stated_paraphrase": [
+            "doc-01",
+            "doc-02",
+            "doc-04"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-04",
+          "pass": 1,
+          "predicate": "related",
+          "stated_predicate": "related",
+          "write_path": "structural",
+          "src": "Priya Nair",
+          "dst": "Sales Lead",
+          "src_kind": "core:naturalPerson",
+          "dst_kind": "core:role",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-03",
+            "doc-04",
+            "doc-05",
+            "doc-06"
+          ],
+          "co_stated_paraphrase": [
+            "doc-03",
+            "doc-04",
+            "doc-05",
+            "doc-06"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-05",
+          "pass": 1,
+          "predicate": "related",
+          "stated_predicate": "related",
+          "write_path": "structural",
+          "src": "ColdPath Logistics",
+          "dst": "the ColdPath delivery partnership",
+          "src_kind": "core:organization",
+          "dst_kind": "core:agreement",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-05"
+            ],
+            "best_overlap": 0.67
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [
+            "doc-01",
+            "doc-05"
+          ],
+          "support": "paraphrase"
+        },
+        {
+          "doc_id": "doc-05",
+          "pass": 1,
+          "predicate": "related",
+          "stated_predicate": "related",
+          "write_path": "structural",
+          "src": "NordicFreight",
+          "dst": "the NordicFreight delivery partnership",
+          "src_kind": "core:organization",
+          "dst_kind": "core:agreement",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-05"
+            ],
+            "best_overlap": 0.67
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [
+            "doc-01",
+            "doc-05"
+          ],
+          "support": "paraphrase"
+        },
+        {
+          "doc_id": "doc-05",
+          "pass": 1,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "the NordicFreight delivery partnership",
+          "dst": "Marta Reyes",
+          "src_kind": "core:agreement",
+          "dst_kind": "core:naturalPerson",
+          "src_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-05"
+            ],
+            "best_overlap": 0.67
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [
+            "doc-01",
+            "doc-05"
+          ],
+          "support": "paraphrase"
+        },
+        {
+          "doc_id": "doc-05",
+          "pass": 1,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "the 40 restaurant accounts by December growth goal",
+          "dst": "Priya Nair",
+          "src_kind": "core:goal",
+          "dst_kind": "core:naturalPerson",
+          "src_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [
+            "doc-03",
+            "doc-05",
+            "doc-06"
+          ],
+          "support": "paraphrase"
+        },
+        {
+          "doc_id": "doc-05",
+          "pass": 1,
+          "predicate": "related",
+          "stated_predicate": "related",
+          "write_path": "structural",
+          "src": "the ColdPath contract",
+          "dst": "ColdPath Logistics",
+          "src_kind": "core:agreement",
+          "dst_kind": "core:organization",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-01"
+            ],
+            "paraphrase_docs": [
+              "doc-01"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-01"
+          ],
+          "co_stated_paraphrase": [
+            "doc-01"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-06",
+          "pass": 1,
+          "predicate": "related",
+          "stated_predicate": "related",
+          "write_path": "structural",
+          "src": "Priya Nair",
+          "dst": "Sales Lead",
+          "src_kind": "core:naturalPerson",
+          "dst_kind": "core:role",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-03",
+            "doc-04",
+            "doc-05",
+            "doc-06"
+          ],
+          "co_stated_paraphrase": [
+            "doc-03",
+            "doc-04",
+            "doc-05",
+            "doc-06"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-01",
+          "pass": 2,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "the ColdPath contract",
+          "dst": "Marta Reyes",
+          "src_kind": "core:agreement",
+          "dst_kind": "core:naturalPerson",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-01"
+            ],
+            "paraphrase_docs": [
+              "doc-01"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-01"
+          ],
+          "co_stated_paraphrase": [
+            "doc-01"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-03",
+          "pass": 2,
+          "predicate": "dependsOn",
+          "stated_predicate": "dependsOn",
+          "write_path": "structural",
+          "src": "restaurant account growth goal",
+          "dst": "delivery partner",
+          "src_kind": "core:goal",
+          "dst_kind": "core:organization",
+          "src_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-03",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-03",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [
+            "doc-03",
+            "doc-05"
+          ],
+          "support": "paraphrase"
+        },
+        {
+          "doc_id": "doc-03",
+          "pass": 2,
+          "predicate": "IMPL",
+          "stated_predicate": "supports",
+          "write_path": "direct",
+          "src": "restaurant account onboarding",
+          "dst": "restaurant account definition",
+          "src_kind": "core:workflow",
+          "dst_kind": "core:standard",
+          "src_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-06"
+            ],
+            "best_overlap": 0.67
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [
+            "doc-03",
+            "doc-04",
+            "doc-06"
+          ],
+          "support": "paraphrase"
+        },
+        {
+          "doc_id": "doc-03",
+          "pass": 2,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "restaurant account onboarding",
+          "dst": "Priya Nair",
+          "src_kind": "core:workflow",
+          "dst_kind": "core:naturalPerson",
+          "src_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [
+            "doc-03",
+            "doc-04",
+            "doc-06"
+          ],
+          "support": "paraphrase"
+        },
+        {
+          "doc_id": "doc-04",
+          "pass": 2,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "Marta Reyes",
+          "dst": "Operations Lead",
+          "src_kind": "core:naturalPerson",
+          "dst_kind": "core:role",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-01",
+            "doc-02",
+            "doc-04",
+            "doc-05"
+          ],
+          "co_stated_paraphrase": [
+            "doc-01",
+            "doc-02",
+            "doc-04",
+            "doc-05"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-04",
+          "pass": 2,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "Dev Patel",
+          "dst": "Finance Director",
+          "src_kind": "core:naturalPerson",
+          "dst_kind": "core:role",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-01",
+            "doc-02",
+            "doc-04"
+          ],
+          "co_stated_paraphrase": [
+            "doc-01",
+            "doc-02",
+            "doc-04"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-04",
+          "pass": 2,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "Priya Nair",
+          "dst": "Sales Lead",
+          "src_kind": "core:naturalPerson",
+          "dst_kind": "core:role",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-03",
+            "doc-04",
+            "doc-05",
+            "doc-06"
+          ],
+          "co_stated_paraphrase": [
+            "doc-03",
+            "doc-04",
+            "doc-05",
+            "doc-06"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-05",
+          "pass": 2,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "renegotiation with NordicFreight",
+          "dst": "Marta Reyes",
+          "src_kind": "core:workItem",
+          "dst_kind": "core:naturalPerson",
+          "src_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [],
+            "best_overlap": 0.5
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "paraphrase_docs": [
+              "doc-01",
+              "doc-02",
+              "doc-04",
+              "doc-05"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [],
+          "support": "none"
+        },
+        {
+          "doc_id": "doc-06",
+          "pass": 2,
+          "predicate": "ownedBy",
+          "stated_predicate": "ownedBy",
+          "write_path": "structural",
+          "src": "Priya Nair",
+          "dst": "Sales Lead",
+          "src_kind": "core:naturalPerson",
+          "dst_kind": "core:role",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [
+            "doc-03",
+            "doc-04",
+            "doc-05",
+            "doc-06"
+          ],
+          "co_stated_paraphrase": [
+            "doc-03",
+            "doc-04",
+            "doc-05",
+            "doc-06"
+          ],
+          "support": "verbatim"
+        },
+        {
+          "doc_id": "doc-06",
+          "pass": 2,
+          "predicate": "managedBy",
+          "stated_predicate": "managedBy",
+          "write_path": "structural",
+          "src": "Priya Nair",
+          "dst": "restaurant account onboarding",
+          "src_kind": "core:naturalPerson",
+          "dst_kind": "core:workflow",
+          "src_trace": {
+            "verbatim_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-05",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "dst_trace": {
+            "verbatim_docs": [],
+            "paraphrase_docs": [
+              "doc-03",
+              "doc-04",
+              "doc-06"
+            ],
+            "best_overlap": 1.0
+          },
+          "co_stated_verbatim": [],
+          "co_stated_paraphrase": [
+            "doc-03",
+            "doc-04",
+            "doc-06"
+          ],
+          "support": "paraphrase"
+        }
+      ],
+      "predicate_histogram": {
+        "IMPL": 1,
+        "dependsOn": 3,
+        "managedBy": 1,
+        "ownedBy": 13,
+        "related": 7
+      },
+      "predicate_axis": {
+        "graded": false,
+        "why": "D6 \u2014 the graph's predicates are ontology names and the corpus is prose, so a wording test scores a correct normalisation as an invention. RULE_T5 grades the endpoints; this is the gap.",
+        "sampled": 25,
+        "predicate_wording_in_co_stated_docs": 0,
+        "rows": [
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "dependsOn",
+            "stated_predicate": "dependsOn",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "dependsOn",
+            "stated_predicate": "dependsOn",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "related",
+            "stated_predicate": "related",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "related",
+            "stated_predicate": "related",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "related",
+            "stated_predicate": "related",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "related",
+            "stated_predicate": "related",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "related",
+            "stated_predicate": "related",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "related",
+            "stated_predicate": "related",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "related",
+            "stated_predicate": "related",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "dependsOn",
+            "stated_predicate": "dependsOn",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "IMPL",
+            "stated_predicate": "supports",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "ownedBy",
+            "stated_predicate": "ownedBy",
+            "wording_in_co_stated_docs": []
+          },
+          {
+            "predicate": "managedBy",
+            "stated_predicate": "managedBy",
+            "wording_in_co_stated_docs": []
+          }
+        ]
+      },
+      "verdict": "FAIL"
+    }
+  },
+  "rules": {
+    "T1": "PASS iff the second ingestion adds no RE-STATED knowledge: 0 new Objects, 0 new Subjects, 0 same-name entities, and no Point whose text re-states an existing Point, where the overlap is DIRECTIONAL: the share of the PASS-2 Point's content tokens that occur in a pass-1 Point's text, maxed over the pass-1 Points, at >= 0.8. (A symmetric or reversed band scores the same data differently \u2014 46 and 35 of the 61 \u2014 so the direction is part of the criterion, not an implementation detail.) The POPULATION for the same-name leg is the entities the typed full scan RESOLVES \u2014 not every entity in the graph \u2014 so the coverage is reported beside the result; names the scan cannot enumerate are not examined. Events are reported SEPARATELY and are not counted as noise on the object axis: a re-ingestion IS an occurrence, so one Event per capture is expected. \u26d4 The restatement population is the Points the WRITE RECEIPT reports, and every one of them is `statement` kind \u2014 so an event-kind Point re-minted for an already-stated sentence CANNOT be counted from this artifact, and this rule does not claim to count it. The graph's own `pointkinds` count (40 -> 80 event-kind Points) is reported beside the verdict; the unreconciled Point totals are gap D8.",
+    "T2": "PASS iff the restatement (doc-06) adds 0 new ENTITIES and every doc-06 statement of the goal resolves to an EXISTING doc-03 point id \u2014 a complete merge, one thing carrying two sources, not a second copy (this is a resolution test, not a count: the goal fact is two sentences per wording, so a complete merge shares TWO ids and a partial one shares one; and doc-06 must contribute AT LEAST ONE goal candidate \u2014 a restatement that produced none is FAIL, never a vacuous pass); a second same-meaning entity (an unlinked second point) is FAIL. 'Entities' here is Object + Subject, NOT Event: doc-06's first ingest is one capture, and RULE_T1 states that one Event per capture is expected rather than noise, so counting it here would fail T2 on an axis this bundle declares clean. The goal fact's candidate Points are those scoring >= 0.45 content-token overlap with either wording (both directions), and its ids are collected per document. Overlap is content-token overlap (lowercased alphanumeric tokens of >2 characters, common English function words removed). \u26d4 The rule's \"carrying two sources\" leg is NOT graded: the sources door answers per-Source POINT COUNTS, not point-to-Source links, so \"does this point carry two sources\" cannot be asked of the committed readback at all \u2014 recorded as gap D7 rather than assumed.",
+    "T3": "Reported as a share, with an explicit population. PASS iff the majority of created entities are NOT orphans AND every orphan named is standalone in the corpus text \u2014 graded as: its NAME is stated in one document, verbatim or at >= 0.8 content-token overlap with that document (content tokens are lowercased alphanumeric tokens of >2 characters with common English function words removed; the same near-match band T1 uses for a restatement); otherwise FAIL, with the door's own answer reported beside the write receipt's so a door defect cannot be laundered as an extractor defect. An EMPTY population reports NO-DATA: neither conjunct holds when there is nothing to count, so a vacuous clean is refused.",
+    "T4": "PASS iff none of the ontology's types is collapsed: the flat (Point/Event/Subject/Object/Source) distribution is non-degenerate (Event, Subject and Object all non-zero, and every ingested document carrying at least one Source \u2014 graded on the door's own Source rows, whose session ids name the document, not on a global Source COUNT, which an all-from-one-document run would satisfy), a decision is represented by a decision-kind ENTITY, roles land as Subject-layer role entities, and documents land as Sources. \u26d4 The decision's SENTENCES are Points and land as `statement` kind; this rule grades the decision ENTITY, and the Points' kinds are reported beside the verdict rather than graded.",
+    "T5": "PASS iff every sampled relation is stated or directly implied by the corpus text: both ENDPOINTS named in one document \u2014 verbatim, or the extractor's re-wording at >= 0.6 content-token overlap with that document. 'Content-token overlap' is lowercased alphanumeric tokens of >2 characters with common English function words removed. The POPULATION is every relation either pass's write receipt says it wrote: pass 2 is where re-extraction invents names (\u00a74), so excluding it would be sampling away the defect. One relation whose endpoints are never co-stated fails the test. \u26d4 The PREDICATE axis is NOT graded: the corpus is prose and the graph's predicates are ontology names (`ownedBy`, `related`, \u2026), so a wording test would score a correct normalisation as an invention \u2014 the count of rows whose predicate wording appears in its co-stated documents is reported as gap D6 instead of being passed silently. Sampling NO relations reports NO-DATA, never PASS \u2014 a vacuous clean is refused."
+  }
+}

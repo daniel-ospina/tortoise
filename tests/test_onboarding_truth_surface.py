@@ -665,7 +665,11 @@ def _stub_create_point_path(monkeypatch, *, opener=None, listed=None):
     # production would 500 on.
     monkeypatch.setattr(
         ha, "_check_org_limit",
-        lambda org, res, *, sdk=None, slot_credit=0: None)
+        # `truth_carried` (#13134) is the capture door's own proof: the stub pins the
+        # REAL keyword-only surface, so a new keyword arrives here in the same commit
+        # that adds it — `**kw` would swallow a mistyped one and this is the pin that
+        # prevents that.
+        lambda org, res, *, sdk=None, slot_credit=0, truth_carried=False: None)
     monkeypatch.setattr(ha, "_get_onboarding_state", lambda oid: {})
     monkeypatch.setattr(ha, "_org_proj", lambda oid: object())
     monkeypatch.setattr(ha, "_maybe_apply_completion", lambda oid: False)
@@ -859,7 +863,11 @@ def _stub_mintable_org_graph(monkeypatch, *, listed=(), org_id: str = "org-truth
     # #8906: same signature surface as the stub at :655 (keyword-only, pinned).
     monkeypatch.setattr(
         ha, "_check_org_limit",
-        lambda org, res, *, sdk=None, slot_credit=0: None)
+        # `truth_carried` (#13134) is the capture door's own proof: the stub pins the
+        # REAL keyword-only surface, so a new keyword arrives here in the same commit
+        # that adds it — `**kw` would swallow a mistyped one and this is the pin that
+        # prevents that.
+        lambda org, res, *, sdk=None, slot_credit=0, truth_carried=False: None)
     # ``_get_onboarding_state`` is the legacy jsonb mirror only; stub it so
     # the test does not open the registry. ``_graph_available`` is
     # deliberately NOT stubbed — the fixed auto-file never calls it, and a

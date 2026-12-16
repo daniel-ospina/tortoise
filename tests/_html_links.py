@@ -2,8 +2,11 @@
 
 One implementation, used by BOTH layers that must agree about what a "way in" is:
 
-  * ``tests/test_website_docs_consistency.py`` — the static guard, and
-  * ``tests/e2e/test_legal_pages.py`` — the production check.
+  * ``tests/e2e/test_legal_pages.py`` — the production check, and
+  * ``tests/test_own_site_fragment_targets.py`` — the own-site id sweep.
+
+(``tests/test_website_docs_consistency.py``, the static page-copy guard this module was
+originally written for, was deleted by ``#14948`` (wave 2).)
 
 Both halves of that question live here: which hrefs a browser would render
 (``extract_anchor_hrefs``) and which of them lead INTO the blog (``is_blog_entry``
@@ -228,8 +231,9 @@ class _AnchorHrefParser(HTMLParser):
       (``RCDATA_CONTENT_ELEMENTS``, present on the interpreter this repo pins);
       they are listed in ``_RAW`` anyway so the answer does not depend on that
       table, and because the outcome pins cannot see the difference on a stdlib
-      that has it, the RULE is pinned directly in
-      ``tests/test_website_docs_consistency.py``.
+      that has it, the RULE was pinned directly in
+      ``tests/test_website_docs_consistency.py`` — deleted with that suite by
+      ``#14948`` (wave 2), which leaves this module holding the rule alone.
     * **Link** — only ``<a>`` is collected, so ``<link rel="prefetch">`` is not a
       way in. Only the FIRST ``href`` on a tag counts, since the tokenizer keeps
       the first of a duplicate pair. An ``href`` with no value, or an empty one,
@@ -753,10 +757,13 @@ class _AnchorHrefParser(HTMLParser):
     #: destinations pin and the attribute allowlist ALL green.
     _UNBOUNDABLE_ANCESTORS = frozenset({"select", "option"})
     #: Every recording of a DOCUMENT TREE, by attribute name. `_clear_recordings`
-    #: iterates this tuple, and
-    #: `test_the_parsers_recordings_forget_a_document_a_frameset_replaced` asserts it
-    #: covers every public list-valued attribute on the parser — so a recording added
-    #: later fails THAT test until it is declared here, instead of silently keeping
+    #: iterates this tuple. ⛔ The ratchet
+    #: (`test_the_parsers_recordings_forget_a_document_a_frameset_replaced`, which
+    #: asserted it covers every public list-valued attribute) was deleted with
+    #: `tests/test_website_docs_consistency.py` by `#14948` (wave 2), so a recording
+    #: added later now stays private-and-uncleared with nothing red. Re-adding it is #15806.
+    #: (It existed so a recording added later fails THAT test until it is declared here,
+    #: instead of silently keeping
     #: entries from a tree a browser has thrown away.
     _RECORDINGS = (
         "hrefs", "ids", "attrs", "headings", "heading_facts", "containers",
@@ -980,11 +987,19 @@ class _AnchorHrefParser(HTMLParser):
         element and skips those.
 
         A wedged parse records nothing further, for the reason ``_collect``
-        stops: the model is known wrong past that point. What makes that safe is
-        the page-level ratchet — `_all_website_pages()` is checked for the
-        seam's declared limits in `tests/test_website_docs_consistency.py`, so a
-        covered page that wedges fails loudly instead of silently reporting
-        fewer ids.
+        stops: the model is known wrong past that point. ⛔ The page-level ratchet
+        that used to make that safe lived in `tests/test_website_docs_consistency.py`
+        (a `_all_website_pages()` sweep confirming every in-scope page parsed within
+        this seam's declared limits) and was deleted by `#14948` (wave 2), so there is
+        no aggregate witness any more (re-adding it is **#15806**). The two live
+        consumers fail in DIFFERENT
+        directions, which is what makes the loss worth naming:
+          * `extract_element_ids` (`tests/test_own_site_fragment_targets.py`) fails
+            CLOSED — fewer declared ids means more fragments read as dead, and that
+            test also carries an explicit match-count floor;
+          * `blog_entry_hrefs` (`tests/e2e/test_legal_pages.py`) fails OPEN — fewer
+            hrefs simply means fewer entries are checked.
+        Re-adding the ratchet is filed as its own follow-up rather than bodged here.
         """
         if self._suppress or self.wedged_reason:
             return
@@ -1044,8 +1059,10 @@ class _AnchorHrefParser(HTMLParser):
         limitation the class docstring declares for foreign `template`/`script`. The
         direction here is the OPPOSITE of the paragraph above (a missed base makes
         every fragment-only link look same-page), which is why it is named rather than
-        implied, and `test_a_base_element_moves_what_the_section_advertises` pins it as
-        a declared divergence so closing it later reds there.
+        implied. ⛔ It WAS pinned as a declared divergence
+        (`test_a_base_element_moves_what_the_section_advertises`), deleted with
+        `tests/test_website_docs_consistency.py` by `#14948` (wave 2) — closing it later
+        now reds nothing.
         """
         if tag != "base" or self.base_href is not None:
             return
@@ -1300,8 +1317,8 @@ class _AnchorHrefParser(HTMLParser):
         ⛔ SO THE HIDING IS SPLIT BY WHO CAN DECIDE IT. Markup-decidable hiding is
         refused by the CONSUMER, not here: a heading carrying `style`, `hidden` or
         `aria-hidden` may not bound the docs page's slice
-        (`_heading_may_bound_the_slice` in `tests/test_website_docs_consistency.py`),
-        so the slice runs LONG and the golden reds loudly. Hiding that needs a
+        (`_heading_may_bound_the_slice`, deleted with
+        `tests/test_website_docs_consistency.py` by `#14948` wave 2). Hiding that needs a
         STYLESHEET — the `class` case — stays the residual named above, because
         refusing it would red a correct page whose heading carries a `class` (the
         round-5 false-red control). A page that hides copy with CSS is still making a
@@ -2181,12 +2198,13 @@ class _AnchorHrefParser(HTMLParser):
         invariant `ids`' own clear was introduced for, with two exceptions its
         docstrings claimed did not exist (#14073 review).
 
-        ⛔ AND THE RATCHET IS A TEST, not this comment: a recording added later is
-        invisible to a tuple nobody updated, so
-        `test_the_parsers_recordings_forget_a_document_a_frameset_replaced` asserts
-        `_RECORDINGS` + `_DIAGNOSTICS` is EVERY public list on the parser — a
-        recording added later reds there until it is declared, and declaring it here
-        is what makes the clear apply. `text` was declared here but had NO ROW in that
+        ⛔ THE RATCHET WAS A TEST, not this comment: a recording added later is
+        invisible to a tuple nobody updated, and
+        `test_the_parsers_recordings_forget_a_document_a_frameset_replaced` asserted
+        `_RECORDINGS` + `_DIAGNOSTICS` is EVERY public list on the parser. `#14948`
+        (wave 2) deleted it with `tests/test_website_docs_consistency.py`, so that
+        property is now unwatched (re-adding it is #15806). Declaring a recording here
+        is still what makes the clear apply. `text` was declared here but had NO ROW in that
         test (#14073 review round 6, P2): the declaration makes the clear HAPPEN
         without making it OBSERVED. The row this fix adds is the observer — patching
         this loop to skip `text` now reds that test (measured: `1 failed, 102 passed,
@@ -2322,7 +2340,9 @@ class _AnchorHrefParser(HTMLParser):
             #   '<p>ONE<select><body hidden></select><p>TWO'    -> ['BODY'],   0 painted
             #
             # with the same documents minus the attribute painting both words (the controls
-            # in `test_the_document_roots_a_browser_ignores_insert_nothing`). So neither the
+            # in `test_the_document_roots_a_browser_ignores_insert_nothing` — DELETED with
+            # `tests/test_website_docs_consistency.py` by `#14948` wave 2, so these controls
+            # are now commentary; re-adding them is #15806). So neither the
             # `body`-inside-`<select>` skip (rounds 24/25/27) nor the `html`-lands-on-the-
             # top-element mutation (round 26) models the browser: both COUNT text — and round 26
             # also kept a `<h2>` — that no reader meets, which is the over-advertised-boundary
@@ -2735,10 +2755,11 @@ class _AnchorHrefParser(HTMLParser):
             # tokenizer to ESCAPED, so the general shape has to be resolved by CONTINUING
             # the state machine past the stdlib's close point and SKIPPING the bytes
             # between the two tokens. Until that exists, "not knowable" is the loud side:
-            # a page carrying it fails the guard instead of passing silently, and
-            # `test_the_script_data_wedge_states_its_own_rule` pins the rule that IS
-            # implemented — including the false-red class — so the prose cannot drift from
-            # the code again.
+            # a page carrying it fails the guard instead of passing silently. ⛔
+            # `test_the_script_data_wedge_states_its_own_rule` pinned the rule that IS
+            # implemented, including the false-red class; it went with
+            # `tests/test_website_docs_consistency.py` (`#14948` wave 2), so this prose can
+            # drift from the code again (re-adding it is #15806).
             if state == "double":
                 self.wedged_reason = "script-data-escaped"
         # The text a reader MEETS: outside every suppressed region (raw text, inert

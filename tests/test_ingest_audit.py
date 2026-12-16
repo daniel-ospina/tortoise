@@ -330,5 +330,5 @@ def test_audit_tool_registry_surface():
         # instead of only reporting a bare string mismatch.
         assert hasattr(TortoiseSDK, method), (
             f"{name} declares sdk_method {method!r}, which does not resolve on TortoiseSDK")
-        assert entry.annotations.readOnlyHint is True
+        assert entry.annotations.read_only_hint is True
         assert entry.http_policy is True  # read surface → HTTP-accessible

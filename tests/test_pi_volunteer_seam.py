@@ -856,16 +856,19 @@ def test_the_hosted_body_is_the_contract_the_server_validates(home, tmp_path):
                               capture_output=True, text=True, timeout=300)
 
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
-    assert len(stub.hits) == 2, (
-        f"both turns must reach the hosted transport, got {len(stub.hits)} hit(s): "
+    get_hits = [h for h in stub.hits if h["body"] is None]
+    post_hits = [h for h in stub.hits if h["body"] is not None]
+    assert len(get_hits) == 1, f"Turn 1 should fetch GET /v1/context once: {stub.hits!r}"
+    assert len(post_hits) == 2, (
+        f"both turns must reach POST /v1/context, got {len(post_hits)} hit(s): "
         f"{proc.stderr}")
-    for hit in stub.hits:
+    for hit in post_hits:
         assert hit["path"].endswith("/v1/context"), hit["path"]
         # ⛔ THE SERVER'S OWN MODEL. A body it would 422 raises here.
         VolunteerContextRequest.model_validate(hit["body"])
-    assert stub.hits[0]["body"]["prior_context"] is None, (
+    assert post_hits[0]["body"]["prior_context"] is None, (
         "turn 1 has nothing to suppress")
-    assert stub.hits[1]["body"]["prior_context"] == "hosted-block", (
+    assert post_hits[1]["body"]["prior_context"] == "hosted-block", (
         "turn 2 must carry turn 1's block as `prior_context` — the reflex's only "
         "re-mention-suppression input")
     assert json.loads(proc.stdout)["first"]["message"]["content"], (
@@ -969,7 +972,8 @@ def test_the_installed_seam_DISCLOSES_a_degraded_hosted_turn(home, tmp_path):
                               capture_output=True, text=True, timeout=300)
 
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
-    assert len(stub.hits) == 2, f"both turns must reach the endpoint: {proc.stderr}"
+    post_hits = [h for h in stub.hits if h["body"] is not None]
+    assert len(post_hits) == 2, f"both turns must reach POST /v1/context: {proc.stderr}"
     out = json.loads(proc.stdout)
     for turn in ("first", "second"):
         message = out[turn]["message"]

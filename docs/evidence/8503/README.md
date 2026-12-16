@@ -498,12 +498,13 @@ the pins ran in **no leg at all**: deleting the index row, or restoring the
 pre-fix banner sentence that read every `edge_missing` as the model's miss (the wording the pin
 below forbids, so it is named and not quoted here), merged green and only reddened `main`
 post-merge. Strictly the failure #8503's own attribution work exists to prevent — a green check
-over a claim nothing measured. The two file-scan pins now live in
-`tests/test_evidence_8503_claims.py`, registered in **both** `core` and `tier1` (the lane a
-docs-only diff actually runs), and the selector itself is pinned by
-`tests/test_ci_selection.py::test_the_8503_docs_pins_run_on_a_docs_only_diff`, which also proves
-the `tier1` entry is what closes the hole. The third pin stays in `test_extractor_v2.py` because
-it reads `tortoise/extractor_v2.py`'s source — correctly bound to a CODE diff.
+over a claim nothing measured. ⛔ The two file-scan pins that used to live in
+`tests/test_evidence_8503_claims.py` — and the selector pin that proved the `tier1` entry closed
+the hole, that being the `test_the_8503_docs_pins_run_on_a_docs_only_diff` case in
+`tests/test_ci_selection.py` — were
+document-shape tests deleted by `#14924`. The third pin stays in `test_extractor_v2.py` because
+it reads `tortoise/extractor_v2.py`'s source — correctly bound to a CODE diff — and that one
+still runs. This record is kept as the history of the attribution failure, not as a live gate.
 
 ## 6. Reproduction
 

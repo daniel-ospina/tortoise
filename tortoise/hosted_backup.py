@@ -130,9 +130,9 @@ _EMBED_BATCH = 400  # rows per UNWIND vecf32 re-encode query (falkordb inlines p
 #: `tortoise.security.VALID_ENTITY_TYPES` reds here instead of silently widening what the restore
 #: writes, and a label dropped from it reds instead of leaving a declaration over a dead label.
 
-#: `(label, id-prop)` shaped so the register's constant pin can read it
-#: (`tests/test_embed_writer_register.py::test_every_declared_label_re_derives_at_this_head`) —
-#: ⚠️ only the LABEL element is re-derived there; the id-prop is the label's PRIMARY identity key
+#: `(label, id-prop)` shaped so the register's constant pin can read it (the `LABEL_EVIDENCE`
+#: pin, deleted with `tests/test_embed_writer_register.py` in `#14948` wave 2) —
+#: ⚠️ only the LABEL element was re-derived there; the id-prop is the label's PRIMARY identity key
 #: (`projection._CANONICAL_ENTITY_ID_PROPS`), carried so the shape is the register's, and it is NOT
 #: what this restore matches on (the restore matches `__dump_id`, above).
 _VECTOR_RESTORE_LABELS: tuple[tuple[str, str], ...] = (
@@ -165,6 +165,37 @@ class RestoreVerificationError(RuntimeError):
     storage/DB failures so the API can map it to 4xx, not 503."""
 
 
+class StorageUnavailable(RuntimeError):
+    """A FOREIGN storage fault — a boto/S3/R2 transport failure.
+
+    The message INTERPOLATES the caught exception and a storage identifier
+    (object key, prefix, bucket), so it describes our storage layout and must
+    never reach a tenant-facing body (#15356).
+
+    ⛔ It is deliberately NOT used for the graph-copy/swap arms
+    (`Restore swap failed … verified temp graph … intact`): those stay plain
+    ``RuntimeError`` so the SAFETY statement they carry is relayed to the
+    customer, with the foreign text removed from the message instead.
+
+    This module raises two very different populations as ``RuntimeError``, and
+    they need opposite treatment at an API boundary:
+
+    * **this class** — a foreign fault, text is the leak: genericise the detail
+      and keep the full text server-side under a quotable reference.
+    * **a plain ``RuntimeError``** — CURATED by this layer (`TORTOISE_BACKUP_KEY`
+      / `R2_*` / `TORTOISE_BACKUP_STORAGE` missing, the fork-wedged restore
+      safety state). Those name no tenant data and are the operator's ONLY
+      remedy, so a boundary must RELAY them.
+
+    Uniformly genericising ``RuntimeError`` was the regression this subtype
+    exists to prevent: a self-hoster with no `R2_*` set was told
+    "Backup failed (err_…)" instead of which variables to set.
+    Distinct-from-``RuntimeError`` is what makes the two separable at the seam;
+    it is still a ``RuntimeError``, so every existing ``except RuntimeError``
+    keeps catching it.
+    """
+
+
 # ── key + encryption (AES-256-GCM) ───────────────────────────────────────────
 
 
@@ -189,8 +220,14 @@ def _get_backup_key() -> bytes:
         # malformed key is still secret material, and this message can reach
         # logs / /status.graph_failures. Fingerprint only (secret_store contract).
         got = hashlib.sha256(raw.strip().encode()).hexdigest()[:8]
+        # #15356 round-3 P2: no `{e}`. This is a plain `RuntimeError`, and the
+        # tenant-facing `backups_create` arm RELAYS that population (it is the
+        # curated one there), so an interpolated binary-decode error would ride
+        # into a response body — the one place the new invariant was not
+        # literally true. The fingerprint already identifies the key, and the
+        # cause travels via `from e` for the boundary's `exc_info=True` log.
         raise RuntimeError(
-            f"TORTOISE_BACKUP_KEY must be base64-encoded (got <{got}>...): {e}"
+            f"TORTOISE_BACKUP_KEY must be base64-encoded (got <{got}>...)"
         ) from e
     if len(key) != _AES_KEY_SIZE:
         raise RuntimeError(
@@ -553,9 +590,10 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
     edges before removing the bridge, so the export is fully portable.
 
     #1625: internal bookkeeping (EpMeta/GraphEventMeta/TeamMeta label-wide,
-    # plus Meta nodes with key in {point_fts_v2, event_fts_v2} — the R2/R3
-    # FTS-migration markers) is EXCLUDED — runtime markers, not content;
-    # exporting them inflates node_count and restore recreates them
+    # plus Meta nodes whose `key` is one of the projection's RUNTIME WATERMARKS
+    # — `hosted_api._EXPORT_SKIP_META_KEYS`: the R2/R3 FTS-migration markers and
+    # the #15734 `:Event` identity heal) is EXCLUDED — runtime markers, not
+    # content; exporting them inflates node_count and restore recreates them
     # spuriously. Meta {key:'calibration_milestone'} is DATA (Gate B state)
     # and is NOT excluded (key-scoped).
 
@@ -1045,26 +1083,27 @@ def _require_served_restore_labels(
 _GATED_RESTORE_LABELS: tuple[str, ...] = ("Object", "Subject", "Event", "Source", "Point")
 
 #: Gated labels whose restore drop is HELD: their counters may keep the vector, but may
-#: not yet drop it (`#14560` review F5).
+#: not yet drop it (`#14560` review F5). **Empty since `#13971`.**
 #:
 #: ⛔ THE COUNTERS ARE AGGREGATES AND THE DELETE IS PER ROW. `#5004` forbids re-encoding
 #: a dropped restored vector, so the only sound evidence for a DELETE is "the record
-#: holds THIS row" — the PER-ID ask, which is `#13971`'s remaining work (stated at
-#: `projection/entities.py::_derived_mirror_required`: "the gate stays where it is until
-#: it lands, because the restore is the one writer whose mistake cannot be repaired
-#: afterwards"). An aggregate `record_vectors >= graph_vectors` does not prove it, which
-#: is exactly why `require_substantive` exists one level up — and it is ALSO why `:Point`
-#: is here: `#14560` made `operator`'s denominator kind-aware, so BOTH of `:Point`'s
-#: counters can now answer stop on a strong aggregate for the first time, and the label
-#: whose ~39.6k vectors are the whole reason the gate exists is not the place to open a
-#: per-row delete on aggregate evidence.
+#: holds THIS row" — the PER-ID ask `record_read.point_vector_keys`, which `#14552`
+#: landed for the fold and `#13971` wires into this door. `:Point` was held here while
+#: that ask was outstanding: `#14560` made `operator`'s denominator kind-aware, so BOTH
+#: of `:Point`'s counters could answer stop on a strong aggregate for the first time and
+#: the label whose ~39.6k vectors are the whole reason the gate exists had no per-row
+#: evidence behind it. `_restore_retires_vector` now asks per id, and an id the record
+#: does not hold keeps the vector, so the hold has nothing left to protect WHERE THE ASK
+#: CAN BE TAKEN (a caller with an ambient tenant; see `restore_graph`'s reachability note
+#: — this module installs no scope, so on the hosted per-request lanes the gate answers
+#: keep and every vector is written).
 #:
-#: ⚠️ THIS IS NOT A REVERT OF `#13971`'s GATING: the label stays in
+#: ⚠️ THIS IS NOT AN UN-GATING OF `:Point`: the label stays in
 #: :data:`_GATED_RESTORE_LABELS`, so the strip's own writer census still asks and the
-#: strip's counterweight is untouched. Removing a label from this set
-#: is the deliberate act that follows `#13971`. It costs bytes on a rare restore; the
-#: opposite error costs the vector.
-_RESTORE_DROP_HELD: frozenset[str] = frozenset({"Point"})
+#: strip's counterweight is untouched. The set stays (rather than being deleted) because
+#: the SDK door reads it as its own hold (`sdk._point_drop_hold`) and a future label may
+#: need it. A hold costs bytes on a rare restore; the opposite error costs the vector.
+_RESTORE_DROP_HELD: frozenset[str] = frozenset()
 
 
 def _gated_labels_of(node_labels) -> list[str]:
@@ -1073,7 +1112,40 @@ def _gated_labels_of(node_labels) -> list[str]:
     return [label for label in _GATED_RESTORE_LABELS if label in present]
 
 
-def _restore_retires_vector(node_labels) -> bool:
+def _restore_point_vector_keys(keys) -> frozenset[str]:
+    """Which restored `:Point` ids the RECORD already answers with a vector (`#13971`).
+
+    THE PER-ID ASK this door needed before it could drop a `:Point` vector. An aggregate
+    `record_vectors >= graph_vectors` is not evidence about the row a restore would
+    delete: a GRAPH-ONLY id has no record row at all, so a pop takes the only copy and
+    `#5004` forbids re-encoding it (`#11395`). `record_read.point_vector_keys` answers the
+    row question, and `projection._record_point_vector_keys` is its one armed caller —
+    this is a thin LAZY delegate, never a second predicate.
+
+    ⛔ FAIL-CLOSED, IN THE DIRECTION THAT KEEPS THE VECTOR. An unarmed deployment, no
+    tenant on this call, an unreachable record and a raised read all answer
+    ``frozenset()`` = "the record holds none of these" = every restored `:Point` vector is
+    written. That is the conservative direction for a RESTORE (the store it may be
+    rebuilding from is the record, and a DR verb normally holds no tenant scope), and it
+    is the same answer the fold's own caller gives.
+
+    Lazily imported for the same reason :func:`_restore_retires_vector` imports the gate
+    per call: a DR verb must not be taken down by an arming module it cannot read.
+    """
+    try:
+        from tortoise.projection import _record_point_vector_keys
+
+        return _record_point_vector_keys(keys)
+    except Exception:  # noqa: BLE001, RUF100 — unknown keeps the graph copy
+        logger.warning(
+            "#13971: the record could not be asked which restored `:Point` ids it holds "
+            "a vector for — every restored `:Point` vector is written, so no graph-only "
+            "id loses its only copy", exc_info=True)
+        return frozenset()
+
+
+def _restore_retires_vector(node_labels, *, node_id=None,
+                           record_point_ids=None) -> bool:
     """ONE decision for a node: may its restored vector be dropped?
 
     ⛔ ``all``, NOT ``any`` (#13854 review, F4). The vector serves EVERY gated label
@@ -1098,14 +1170,16 @@ def _restore_retires_vector(node_labels) -> bool:
     The denominator is kind-aware now (which is what lets the strip's `:Point` gate open at
     all), so the door states the rule it actually needs.
 
-    ⛔ AND `:Point`'S DROP IS HELD ANYWAY (:data:`_RESTORE_DROP_HELD`, `#14560` review
-    F5). `require_substantive` closes the VACUOUS aggregate; the SUFFICIENT one is still
-    an aggregate, and it now reaches `:Point` for the first time — so the label the whole
-    gate exists for keeps its copy until `#13971`'s per-ID ask can answer about the row
-    the restore would delete. ⚠️ THE HOLD IS THE SCOPE STATEMENT: before `#14560`,
-    `:Point` never retired on this door because a DIFFERENT population was mis-counted,
-    which is an accident rather than a rule; the hold makes the same outcome deliberate
-    and says when it may be lifted.
+    ⛔ AND `:Point` NEEDS A THIRD FACT THE AGGREGATES CANNOT SUPPLY (`#13971`): the
+    RECORD must hold THIS node's row. `require_substantive` closes the VACUOUS aggregate;
+    the SUFFICIENT one is still an aggregate, and this is the label it reaches with real
+    counts — while a GRAPH-ONLY `:Point` id has no record row at all, so the pop would
+    delete its only copy and `#5004` forbids re-encoding it (`#11395`). The caller
+    therefore passes ``node_id`` (the restored node's `id` property) and
+    ``record_point_ids`` (the record's own answer for the dump's ids), and the arm
+    retires only when the id is IN that set. ⚠️ ``record_point_ids=None`` means the read
+    was never taken — the gate answer flipped mid-pass, or the caller is a direct
+    predicate call — and that keeps the vector, the conservative direction.
     """
     from tortoise.projection.entities import _derived_mirror_required
 
@@ -1132,14 +1206,18 @@ def _restore_retires_vector(node_labels) -> bool:
         return False
     # `:Point` is ONE label serving TWO entity types (`point`, `operator`), so — exactly
     # like `:Source` — the vector may go only when BOTH counters answer stop (`#13971`).
-    # ⛔ AND NEITHER ANSWER IS ACTED ON YET: `:Point` is HELD (`#14560` review F5), so the
-    # arm keeps the copy whatever the two aggregates say. Lifting the hold is deleting
-    # `"Point"` from `_RESTORE_DROP_HELD`, which is `#13971`'s call to make — the
-    # two-counter expression below is kept live so that lift is a one-line act.
+    # ⛔ AND BOTH ANSWERS ARE STILL AGGREGATES, so the per-ID ask is a THIRD conjunct: a
+    # restored vector for an id the record holds no row for has no stored value behind it
+    # (`CREATE ... SET n = $p` into a required-empty graph), and `#5004` forbids
+    # re-encoding what is dropped.
     if "Point" in node_labels:
         if "Point" in _RESTORE_DROP_HELD:
             return False
         if _required("point") or _required("operator"):
+            return False
+        if not (isinstance(node_id, str) and node_id
+                and record_point_ids is not None
+                and node_id in record_point_ids):
             return False
     return bool(_gated_labels_of(node_labels))
 
@@ -1329,9 +1407,46 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
     # The ONE predicate, asked through the fold's helper so an unreadable arming module
     # answers "keep the vector" rather than taking a DR verb down.
     from tortoise.projection.entities import _derived_mirror_required
+    # ⛔ THE PER-ID ASK, TAKEN ONCE AND ONLY WHERE IT CAN CHANGE ANYTHING (#13971). It is
+    # a record read over every `:Point` id the dump would restore — worth one bounded
+    # query, but only in the state where the label's drop can actually happen: the hold
+    # lifted, the dump carrying list vectors, and BOTH `:Point` counters answering stop
+    # SUBSTANTIVELY. In every other state `_restore_retires_vector` has already returned
+    # False, so asking the record there would be a query with no possible effect. `None`
+    # means "not asked" and keeps every `:Point` vector.
+    # ⚠️ REACHABILITY, stated rather than implied: this gate is a CACHE-ONLY verdict on
+    # this door (`_derived_mirror_required` passes no graph population, and a restore is
+    # not the operator tool that holds one), and it resolves its tenant AMBIENTLY
+    # (`record_tenant()`) — this module installs no scope of its own. So the state is reached
+    # by a caller INSIDE `use_record_tenant`, or by a process that declared single tenancy
+    # with the `TORTOISE_RECORD_ORG_ID`/`_GRAPH_ID` pair (a declaration the hosted lane
+    # forbids, `fly.toml`: the multi-tenant lane carries its tenant per request). ⛔ The
+    # hosted REST and IMPORT routes carry the tenant BY VALUE on the SDK they open
+    # (`hosted_api._bind_record_tenant`) and enter no ambient scope, and they call this door
+    # with a raw `db` — so there the gate answers keep, the read is never taken, and every
+    # `:Point` vector is WRITTEN. Stated because it is easy to over-read the lift: on those
+    # lanes nothing is dropped by this change, which is the conservative direction this door
+    # has always had.
+    record_point_ids: frozenset[str] | None = None
+    if "Point" not in _RESTORE_DROP_HELD:
+        _dump_point_ids = [
+            _props.get("id") for _nid, _labels, _props in node_rows
+            if ("Point" in _labels
+                and isinstance(_props.get(EMBEDDING_PROPERTY), list)
+                and isinstance(_props.get("id"), str) and _props.get("id"))
+        ]
+        if (_dump_point_ids
+                and not _derived_mirror_required("point", require_substantive=True)
+                and not _derived_mirror_required("operator",
+                                                 require_substantive=True)):
+            record_point_ids = _restore_point_vector_keys(_dump_point_ids)
+    _restored_point_ids = (record_point_ids if record_point_ids is not None
+                           else frozenset())
     for _node_id, node_labels, node_props in node_rows:
         if not isinstance(node_props.get(EMBEDDING_PROPERTY), list):
             continue
+        _node_point_id = (node_props.get("id")
+                          if "Point" in node_labels else None)
         # ⛔ ONE DECISION FOR THE NODE, THEN the per-label arms (#13854 review, F4). The
         # guard is `all(...)` over EVERY gated label this node carries; the arms below it
         # are the census's grammar — `tools/strip_graph_entity_vectors.py` reads a
@@ -1340,7 +1455,8 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
         # They therefore ask once more each, and the duplication can only ever be
         # fail-CLOSED: a predicate that flipped between the two asks on one node would skip
         # a retirement, never take one the guard refused.
-        if not _restore_retires_vector(node_labels):
+        if not _restore_retires_vector(node_labels, node_id=_node_point_id,
+                                       record_point_ids=record_point_ids):
             continue
         # ⛔ THE LITERAL `"embedding"`, not this module's `EMBEDDING_PROPERTY` — the
         # strip's writer census reads the removed property BY NAME
@@ -1359,7 +1475,8 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
             node_props.pop("embedding", None)
         if ("Point" in node_labels
                 and not _derived_mirror_required("point")
-                and not _derived_mirror_required("operator")):
+                and not _derived_mirror_required("operator")
+                and _node_point_id in _restored_point_ids):
             node_props.pop("embedding", None)
         if not isinstance(node_props.get(EMBEDDING_PROPERTY), list):
             retired_vectors += 1
@@ -1828,10 +1945,17 @@ class R2Storage:
 
     def upload(self, key: str, data: bytes, content_type: str | None = None) -> None:
         kwargs = {"ContentType": content_type} if content_type else {}
+        # #15356 review round 9 P2: the CLIENT is resolved OUTSIDE the guarded
+        # region. `_s3()`'s own failures are CURATED ("boto3 not installed —
+        # install with: pip install 'tortoise[backups]'"), and that sentence is
+        # a self-hoster's only remedy — wrapping it as `StorageUnavailable`
+        # would genericise it at the tenant-facing route. A genuine transport
+        # fault still lands in the `except` below and becomes the FOREIGN type.
+        s3 = self._s3()
         try:
-            self._s3().put_object(Bucket=self._bucket, Key=key, Body=data, **kwargs)
+            s3.put_object(Bucket=self._bucket, Key=key, Body=data, **kwargs)
         except Exception as e:
-            raise RuntimeError(f"R2 upload failed for {key}: {e}") from e
+            raise StorageUnavailable(f"R2 upload failed for {key}: {e}") from e
 
     def create_if_not_exists(self, key: str, data: bytes) -> bool:
         """Create ``key`` ONLY if it does not exist (S3 ``IfNoneMatch='*'``).
@@ -1843,8 +1967,9 @@ class R2Storage:
         Fallback (HEAD-check) applies if the store rejects conditional writes:
         the dedup authority must never silently degrade to unconditional puts.
         """
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            self._s3().put_object(
+            s3.put_object(
                 Bucket=self._bucket, Key=key, Body=data, IfNoneMatch="*"
             )
             return True
@@ -1868,35 +1993,37 @@ class R2Storage:
             # existence. An ambiguous HEAD (object missing, read failed) must
             # RAISE — a blind-put would weaken the dedup linearization point.
             try:
-                self._s3().head_object(Bucket=self._bucket, Key=key)
+                s3.head_object(Bucket=self._bucket, Key=key)
                 return False  # exists → not created
             except Exception:
                 pass
-            raise RuntimeError(
+            raise StorageUnavailable(
                 f"R2 create_if_not_exists could not confirm absence for {key}: {e}"
             ) from e
 
     def download(self, key: str) -> bytes:
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            resp = self._s3().get_object(Bucket=self._bucket, Key=key)
+            resp = s3.get_object(Bucket=self._bucket, Key=key)
             return resp["Body"].read()
         except Exception as e:
             # Normalize missing-object to KeyError so the pipeline's clean
             # "Backup object not found" ValueError is uniform across stores.
             if _is_no_such_key_error(e):
                 raise KeyError(key) from e
-            raise RuntimeError(f"R2 download failed for {key}: {e}") from e
+            raise StorageUnavailable(f"R2 download failed for {key}: {e}") from e
 
     def list(self, prefix: str) -> list[str]:
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
             keys: list[str] = []
-            paginator = self._s3().get_paginator("list_objects_v2")
+            paginator = s3.get_paginator("list_objects_v2")
             for page in paginator.paginate(Bucket=self._bucket, Prefix=prefix):
                 for obj in page.get("Contents", []):
                     keys.append(obj["Key"])
             return keys
         except Exception as e:
-            raise RuntimeError(f"R2 list failed for {prefix}: {e}") from e
+            raise StorageUnavailable(f"R2 list failed for {prefix}: {e}") from e
 
     def head_bucket(self) -> None:
         """Bucket-scoped HEAD — the reachability tier's own probe (#8422).
@@ -1912,16 +2039,19 @@ class R2Storage:
         a verdict: ``backup_watcher`` treats "returned" as the only positive
         evidence and files the unlistable tier on it.
         """
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            self._s3().head_bucket(Bucket=self._bucket)
+            s3.head_bucket(Bucket=self._bucket)
         except Exception as e:
-            raise RuntimeError(f"R2 head_bucket failed for {self._bucket}: {e}") from e
+            raise StorageUnavailable(
+                f"R2 head_bucket failed for {self._bucket}: {e}") from e
 
     def delete(self, key: str) -> None:
+        s3 = self._s3()  # curated config errors escape unwrapped (#15356 r9)
         try:
-            self._s3().delete_object(Bucket=self._bucket, Key=key)
+            s3.delete_object(Bucket=self._bucket, Key=key)
         except Exception as e:
-            raise RuntimeError(f"R2 delete failed for {key}: {e}") from e
+            raise StorageUnavailable(f"R2 delete failed for {key}: {e}") from e
 
 
 class MemoryStorage:
@@ -2097,8 +2227,39 @@ def fetch_r2_bucket_lock_rules(
         timeout,
     )
     if not isinstance(payload, dict) or not payload.get("success"):
+        # ⛔ NEVER ECHO CLOUDFLARE'S PAYLOAD (#15352). Its error text names the route it
+        # failed on — `/accounts/<account_id>/r2/buckets/<bucket>/lock` — so raising with
+        # it puts the account id and the bucket name into the exception string.
+        #
+        # MEASURED, not assumed: `security.redact_error` does NOT strip either one (the
+        # route survives verbatim), so a downstream `redact_error` pass is not a control
+        # for this shape at all. The bash driver's `redact()` DOES catch the 32-hex account
+        # id and a 3+-segment path — but only incidentally, through its generic length rule
+        # and its generic path rule, and a bare short bucket name survives it. An incidental
+        # catch is not a guarantee, so the payload is removed HERE, where the guarantee can
+        # be made, and the codes are kept because they are what a human triages on
+        # (CF 7003 = "no route for that URI") and, being integers, they can carry no
+        # tenant identity.
+        #
+        # ⛔ `isinstance(code, int)` is LOAD-BEARING, not tidiness: a `str(e.get("code"))`
+        # over arbitrary JSON re-echoes the payload if the vendor ever puts the route in
+        # `code` instead of `message` (measured: it reproduces the exact leak this raises
+        # exists to remove). Off-schema values degrade to the "no error codes" arm;
+        # `bool` is excluded explicitly because it is an `int` subclass, so `True` would
+        # otherwise print as a code.
+        codes = ""
+        if isinstance(payload, dict):
+            errors = payload.get("errors")
+            if isinstance(errors, list):
+                codes = ",".join(
+                    str(e["code"]) for e in errors
+                    if isinstance(e, dict)
+                    and isinstance(e.get("code"), int)
+                    and not isinstance(e.get("code"), bool)
+                )
         raise LockVerificationError(
-            f"Cloudflare API error: {payload.get('errors') if isinstance(payload, dict) else payload}"
+            "Cloudflare API error"
+            + (f" (code(s) {codes})" if codes else " (no error codes in the response)")
         )
     result = payload.get("result") or {}
     rules = result.get("rules") if isinstance(result, dict) else None
@@ -2496,10 +2657,17 @@ def create_backup(
         coverage = verify_ledger(storage, ledger)
     except Exception as e:
         _delete_backup_objects(storage, backup_id)
+        # #15356: this class carries a curated message and is NOT relayed — the
+        # tenant-facing `backups_create` handler has a dedicated
+        # `except BackupVerificationError` arm that genericises it behind an
+        # `err_` reference (the ledger's coverage text names object keys, so it
+        # is carved out of that handler's relay). The foreign text is kept out
+        # of the MESSAGE anyway, as defence in depth: the text that IS logged
+        # (with `exc_info=True`, and via `from e`) never needs to be in a
+        # message an arm could later be reordered to relay.
         raise BackupVerificationError(
             f"backup {backup_id}: read-back verification could not complete "
-            f"({type(e).__name__}: {e}) — refusing to report a backup whose "
-            "coverage was never read back"
+            "— refusing to report a backup whose coverage was never read back"
         ) from e
     if not coverage.ok:
         _delete_backup_objects(storage, backup_id)
@@ -3475,8 +3643,9 @@ def count_data_nodes(db, graph_name: str) -> int:
     """Count a graph's USER nodes — the set :func:`dump_graph` filters to.
 
     #1625/#4233: the projection's runtime bookkeeping (``EpMeta`` /
-    ``GraphEventMeta`` / ``TeamMeta`` label-wide, plus ``Meta`` nodes keyed
-    ``point_fts_v2`` / ``event_fts_v2``) is not content. Every DR ``node_count``
+    # ``GraphEventMeta`` / ``TeamMeta`` label-wide, plus ``Meta`` nodes whose
+    # ``key`` is one of the projection's runtime watermarks —
+    # ``_EXPORT_SKIP_META_KEYS``) is not content. Every DR ``node_count``
     surface counts without it — the sweep manifest, the empty-backup-over-live
     guard, drill verification — so re-baseline must too: a projection opened on
     the org graph MERGEs its ``point_fts_v2`` marker into that graph, and a raw
@@ -3794,17 +3963,22 @@ def _restore_into_temp_verify_swap(
                 "fork-free promotion failed for %s — temp graph %s intact",
                 live_name, temp_name,
             )
+            # #15356 review P1: the SAFETY statement ("verified temp graph …
+            # intact") is the customer's whole remedy before a retry, so it
+            # stays relayed — but the foreign exception's text is NOT
+            # interpolated into it. The `logger.exception` above carries it.
             raise RuntimeError(
                 f"Restore swap failed (fork slot wedged; fork-free promotion "
-                f"failed) — verified temp graph {temp_name} intact: {promo_exc}"
+                f"failed) — verified temp graph {temp_name} intact"
             ) from promo_exc
     except Exception as e:
         logger.exception(
             "GRAPH.COPY temp→live failed for %s — temp graph %s intact",
             live_name, temp_name,
         )
+        # #15356 review P1: keep the safety statement, drop the foreign text.
         raise RuntimeError(
-            f"Restore swap failed — verified temp graph {temp_name} intact: {e}"
+            f"Restore swap failed — verified temp graph {temp_name} intact"
         ) from e
     # #3154: audit the swapped graph BEFORE declaring success — GRAPH.COPY is
     # the corrupting step, and a silently dead `n.is_operator = false` on the

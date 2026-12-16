@@ -331,8 +331,9 @@ _CHAIN_WORDS: Final[frozenset[str]] = frozenset({"run", "exec", "x"})
 #: names everything, which is the vacuity `cmd:pytest .` is refused for
 #: (`_names_artifact`, "a bare `*`/`.`/`/` is not a citation"). A lane recording that
 #: shape must spell the target as a path (`ruff check tools/`, `ruff check <file>`).
-#: Pinned as REFUSED by
-#: `test_a_subcommand_verb_is_admitted_per_runner_and_nowhere_else`. Admitting `.`
+#: Pinned as REFUSED by `test_a_subcommand_verb_is_admitted_per_runner_and_nowhere_else`
+#: — RETIRED with that suite in #14948, so the rule below is now UNPINNED and stated
+#: here so it is disclosed rather than silently open. Admitting `.`
 #: under a consumed subcommand is a defensible narrowing (it would confer nothing,
 #: like `cmd:make`), but it weakens a load-bearing vacuity rule and belongs in its
 #: own change with its own measurement — not folded in here.
@@ -655,10 +656,18 @@ def _wrapper_argument_defect(head: str, args: list[str], cwd: Path, root: Path) 
         return None
     # ⛔ `source` is graded on EXISTENCE only, and the limit is named rather than
     # implied closed. `is_file()` proves the target is there, NOT that sourcing it
-    # SUCCEEDS — `source tests/test_9664_capstone_verdict_ledger.py` is a real file
-    # bash refuses (exit 2), so the `&&` short-circuits and the graded command
-    # provably never ran. That residual is PINNED as OPEN
-    # (`test_source_of_an_existing_but_unsourceable_file_is_a_known_gap`).
+    # SUCCEEDS — and `source <a real .py>` is not a syntax error to bash at all:
+    # `from` and `x = 1` are ordinary command words there, so the source exits
+    # **127** (`from: command not found`), the `&&` short-circuits and the graded
+    # command provably never ran. (Measured: `bash -c 'source ./t.py'` over
+    # `from __future__ import annotations` + `x = 1` -> rc 127. An earlier
+    # revision of this comment claimed "a syntax error, exit 2", which bash does
+    # not do.) ⚠️ That residual is now UNPINNED: the case that
+    # recorded it
+    # (`test_source_of_an_existing_but_unsourceable_file_is_a_known_gap`) lived in
+    # `tests/test_9664_capstone_verdict_ledger.py`, DELETED in #14948 under the
+    # owner ruling. It stays stated here — and tracked on #11520 — so it is
+    # disclosed rather than silently open.
     #
     # The alternative — requiring the target to be TRACKED and `bash -n` clean —
     # closes it, but it REFUSES `source .venv/bin/activate`, which is a command a
@@ -831,8 +840,10 @@ def _split_segments(text: str) -> list[str]:
     35ea7658e, which handles that case; this branch's first version did not).
     (2) UNQUOTED, `\\` + newline is a LINE CONTINUATION: bash joins the lines, so
     `cmd:… -q \\` NEWLINE `  --maxfail=1` is ONE command and splitting it there is a
-    measured false block (exit 1, and exit 1 prints no uncovered list). Both are
-    pinned in `test_the_commands_agents_md_hands_a_lane_are_not_false_blocked`
+    measured false block (exit 1, and exit 1 prints no uncovered list). Both were
+    pinned in `test_the_commands_agents_md_hands_a_lane_are_not_false_blocked`,
+    which was RETIRED with its suite in #14948 — so both are UNPINNED now, stated
+    here so the behaviour is disclosed rather than silently open
     (the `… -q \\` NEWLINE and `… && \\` NEWLINE params).
     """
     segments: list[str] = []
@@ -999,8 +1010,9 @@ _WRAPPER_VERBS: Final[frozenset[str]] = frozenset(
         # resolved from it. (Their operand being a directory is not the reason — the
         # `cd` arm grades a directory operand too, and carries the same disclosed
         # box-dependence as `source`.) A record using them is refused as prose — the
-        # same known-open false block as `mkdir` (#11520), and pinned by
-        # `test_a_pushd_or_popd_segment_is_a_known_false_block`.
+        # same known-open false block as `mkdir` (#11520). Its pin,
+        # `test_a_pushd_or_popd_segment_is_a_known_false_block`, was RETIRED in
+        # #14948 — the false block itself is UNPINNED and disclosed, not closed.
         "exit",
         "return",
         "shift",
@@ -1487,6 +1499,7 @@ def _commit_state(sha: str, repo_root: Path = REPO_ROOT) -> str:
     the sibling capstone's (`tools/capstone_preregistration_check.py`: "a verdict it
     cannot support is never given", #9075 r4 P1): a shallow checkout CANNOT answer,
     so it answers `unprovable` and the record is not blamed.
+    ⛔ STATUS (#15731, 2026-12): `tools/capstone_preregistration_check.py` was DELETED under the `#14948` ruling ("measuring the artifact is not measuring the product"), so the reference above is HISTORICAL — it names the tool that used to own this rule, not a live sibling. Nothing enforces it in CI any more; re-read it from git at a pre-#15731 commit if needed.
 
     ⛔ `unmeasurable` is NOT `unprovable`, and folding the two together was a
     fail-open. `unprovable` is a MEASURED answer about this checkout (it is
@@ -1766,8 +1779,10 @@ def _evidence_is_real(
                 # finding is worse than the weaker arm", and exit 1 prints no report.
                 # WITHOUT an artifact the same spelling is still REFUSED (the
                 # `unread_prose` arm at the end of this scan), so the naked case stays
-                # closed. Pinned by
-                # `test_the_known_residual_false_PASSes_are_pinned_as_OPEN`.
+                # closed. Its pin,
+                # `test_the_known_residual_false_PASSes_are_pinned_as_OPEN`, was
+                # RETIRED with its suite in #14948 — the residual is disclosed here
+                # and tracked on #11520, not pinned.
                 if any(char.isspace() for char in token):
                     if unread_prose is None:
                         unread_prose = token

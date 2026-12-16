@@ -234,7 +234,7 @@ function gridOpening() {
     const opening = node.openingElement
     return hasClass(node, 'integrations-grid')
       && !overriddenAfter(node, 'className')
-      && staticAttributeValue(opening, 'aria-label') === 'Memory sources'
+      && staticAttributeValue(opening, 'aria-label') === 'Data sources'
   })
   return grids.length === 1 ? grids[0].node : undefined
 }
@@ -587,33 +587,41 @@ test('#3513/#14918: ONE forward control reaches done (index 4); Back lands on co
     'Back from the grid lands on the connect step')
 })
 
-test('#3513: the done step Back handler lands on the grid (index 3), not connect', () => {
+test('#14907 w3: the done step is the success screen and holds NO navigation', () => {
   const branch = doneBranch()
-  // Non-vacuity: the dead ARCHIVED block below holds a byte-identical Back
-  // button, so the slice must exclude it — otherwise this assertion passes on
-  // the archived copy alone and the live handler is unpinned (review P2). The
-  // bound is the dead block's own code gate, so assert the slice really stops
-  // before that block's body rather than trusting the anchor.
+  // ⛔ DECISION 12 removed this page's connection/back affordances entirely. The
+  // pins this replaces asserted a `← Back` to the grid (index 3) and the
+  // `!githubConnected` incomplete-setup sentence ("GitHub was not connected …
+  // Back to sources") — both are DELETED, so the assertions are replaced by the
+  // page's actual contract rather than deleted outright: a success screen with
+  // no way backwards (the header carries the only exit) and no data-source
+  // report on a page that is not about data sources.
+  //
+  // Non-vacuity: the dead ARCHIVED block below holds byte-identical navigation,
+  // so the slice must exclude it (`doneBranch()` bounds on the LEGACY gate).
   assert.doesNotMatch(branch, /your graph is live and your decisions are being recorded/,
     'the done slice must exclude the dead rollback render')
-  // ⛔ NO `doesNotMatch(branch, /LEGACY_WIZARD_ARCHIVED && welcomeOriented/)` here.
-  // That guard sat in this row until cycle 6 and could NEVER fail: `doneBranch()`
-  // ends the slice AT the gate's own index, so the pattern cannot occur inside
-  // it — an inert assertion whose comment claimed it stopped the row trusting
-  // the anchor (#14960 cycle 6 P2). The bound is asserted where it is made
-  // (`end > start` in `doneBranch()`), and the LIVE guard above is the check that
-  // the slice really stops before the dead render.
-  assert.match(branch, /onClick=\{\(\) => setWizardStep\(3\)\}>← Back<\/button>/,
-    'Back from done must land on the Data-sources step so the renumber cannot re-fire the advance')
-  assert.doesNotMatch(branch, /onClick=\{\(\) => setWizardStep\(2\)\}>← Back<\/button>/,
-    'the done step must not Back into connect')
-})
-
-test('#3513: done names the incomplete GitHub setup and offers the grid again', () => {
-  const branch = doneBranch()
-  assert.match(branch, /!githubConnected && \(/, 'the incomplete-setup variant is gated on the unconnected org')
-  assert.match(branch, /GitHub was not connected/, 'it names what did not finish')
-  assert.match(branch, /Back to sources/, 'and carries a back-to-grid affordance')
+  assert.doesNotMatch(branch, /setWizardStep\([23]\)/,
+    'the success screen must not navigate back into the setup steps — it is the exit')
+  assert.doesNotMatch(branch, /GitHub was not connected/,
+    'a data source must never be reported on a page that is not about it')
+  // …and neither may the affordance that sentence carried. Pinned HERE as its own
+  // absence rather than left to the `!githubConnected` gate below: a re-typed
+  // "Back to sources" beside any other condition would pass that gate.
+  assert.doesNotMatch(branch, /Back to sources/,
+    'the way back to the sources belongs to the connection report, which is gone')
+  assert.doesNotMatch(branch, /!githubConnected/,
+    'the incomplete-setup variant is gone with its sentence')
+  // #15763 (OVERRIDES #14907 DECISION 12): the end page hands over the
+  // starter prompt switcher (`DECIDE_PROMPT_OPTIONS`, defaulting to `DECIDE_PROMPT`;
+  // 4 chips since #16018) plus the 1-line persistent-memory payoff note
+  // (`DECIDE_PAYOFF_NOTE`).
+  assert.match(branch, /DECIDE_PROMPT_OPTIONS/,
+    'the end page renders the starter prompt switcher options')
+  assert.match(branch, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,
+    'the end page hands over the selected starter decide prompt in one copyable block')
+  assert.match(branch, /\{DECIDE_PAYOFF_NOTE\}/,
+    'the end page renders the persistent-memory payoff note')
 })
 
 test('#3513: the sr-only announcement no longer hardcodes the step count', () => {
@@ -677,13 +685,56 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
     'the sr-only region still renders the announced string, in a LIVE branch')
 })
 
+test('#16013: the tooltip tiles BIND their description and expose a real tooltip role', () => {
+  // The user-observable contract is two structural facts about the RENDERED tree:
+  // the tile's `aria-describedby` resolves to the tooltip element, and that
+  // element's `role="tooltip"` is not inert. Both are decided on the AST, because
+  // every text pin ever written is satisfied by the mutant that motivated this
+  // test: a `role="tooltip"` nested INSIDE the `<button>` — `<button>` is
+  // `Children Presentational: true` (WAI-ARIA 1.2), so that tooltip never reaches
+  // an accessibility tree — and by an `aria-describedby` naming an id that no
+  // element carries, which no source scan can see at all.
+  const ast = mainAst()
+  const attrExprName = (node, name) => {
+    const attr = node.openingElement.attributes.find((a) =>
+      a.type === 'JSXAttribute' && a.name.name === name)
+    const value = attr && attr.value
+    return value && value.type === 'JSXExpressionContainer' && value.expression.type === 'Identifier'
+      ? value.expression.name
+      : null
+  }
+  const tooltips = jsxElementsNamed(ast, 'span').filter(({ node }) => node.openingElement.attributes.some((a) =>
+    a.type === 'JSXAttribute' && a.name.name === 'role'
+      && a.value && a.value.type === 'StringLiteral' && a.value.value === 'tooltip'))
+  assert.equal(tooltips.length, 1,
+    'the grid renders exactly one `role="tooltip"` element (it repeats per tooltip-bearing tile)')
+  const [{ node: tooltip, ancestors }] = tooltips
+  assert.ok(!ancestors.some((a) => a.type === 'JSXElement' && a.openingElement.name.name === 'button'),
+    'the tooltip must NOT be a descendant of the tile `<button>` — the role is presentational there')
+  const tooltipIdName = attrExprName(tooltip, 'id')
+  assert.ok(tooltipIdName, 'the tooltip carries an `id` expression that the tile can reference')
+  assert.match(mainCode.slice(tooltip.start, tooltip.end), /\{t\.tooltip\}/,
+    'the tooltip renders the tile metadata\'s own `tooltip` text')
+  const describedBy = jsxElementsNamed(ast, 'button').filter(({ node }) =>
+    attrExprName(node, 'aria-describedby') === tooltipIdName)
+  assert.equal(describedBy.length, 1,
+    `exactly one tile button names aria-describedby={${tooltipIdName}} — the id the tooltip actually sets`)
+  // The association lives on the tile at ALL, and no `title` rides along: `title`
+  // is consulted only where no `aria-describedby` exists, so carrying both made
+  // the browser paint a second, native tooltip with the same words (verified
+  // against the WAI-ARIA APG tooltip pattern, whose description precedence the
+  // HTML-AAM accname computation follows).
+  assert.equal((mainCode.match(/\btitle=\{t\.tooltip/g) || []).length, 0,
+    'no `title` duplicate of the tooltip — aria-describedby wins and the native tooltip is pure noise')
+})
+
 test('#3513: MemorySources renders the tile grid as the single source-list presentation', () => {
   // …and located by AST, not by spelling: `<ul` + its two STATIC attributes, so
   // a reflow, an added prop (even one whose VALUE contains `>`) or a renamed
   // class is judged on the element rather than on its formatting (#14960 cycles
   // 5-6: a reflow reddened the same three rows a DELETED grid does).
   assert.ok(gridOpening(),
-    'exactly one `<ul className="integrations-grid" aria-label="Memory sources">` — the grid is the list presentation')
+    'exactly one `<ul className="integrations-grid" aria-label="Data sources">` — the grid is the list presentation')
   assert.match(mainCode, /\{gridTiles\.map\(\(t\) => \{/, 'it maps the ordered tiles')
   // the SAME component is mounted at all three sites (the two live mounts plus
   // the dead ARCHIVED block); the LIVE mounts declare which surface they are
@@ -711,7 +762,7 @@ function gridSlice(source) {
   // slicing at the wrong byte.
   assert.ok(source === mainCode, 'gridSlice() slices `mainCode` — its start anchor is an AST span of that text')
   const grid = gridOpening()
-  assert.ok(grid, 'the grid is the list presentation (exactly one `<ul className="integrations-grid" aria-label="Memory sources">`)')
+  assert.ok(grid, 'the grid is the list presentation (exactly one `<ul className="integrations-grid" aria-label="Data sources">`)')
   const start = grid.start
   // The panel that follows the grid bounds it. (#14907 moved the old
   // `integration-disclosure` anchor out of this component and onto the harness
@@ -993,10 +1044,30 @@ test('#3513: a coming-soon tile is full contrast with a badge and opens the dema
     'the tile <button> carries its OWN onClick handler — the click IS the demand signal, '
     + 'so a handler on a child does not satisfy this row')
   const handlerSrc = mainCode.slice(tileHandler.start, tileHandler.end)
-  assert.match(handlerSrc, /isComingSoon \? openComingSoon\(t\.key, e\.currentTarget\)/,
+  // ⛔ ANCHORED ON THE CONDITION'S NEGATION LOOKBEHIND, never on a paren and never
+  // `[\s\S]*` (#16013 review P2, tightened once more in round 3). Two failures were
+  // measured on the earlier forms:
+  //   • `[\s\S]*` swallowed the rest of the handler, so `!isComingSoon ? …` and
+  //     `isComingSoon ? (someGuard ? … : null)` both passed while every shipped tile
+  //     filed a bogus demand click and no coming-soon tile opened anything;
+  //   • anchoring on the ternary's opening paren then made the row grade the
+  //     REDUNDANT WRAPPING PARENS — `git diff`-invisible, AST-identical reformats
+  //     (dropping the inner or the outer paren) reddened a correct edit, and nothing
+  //     in eslint.config.js regulates or re-adds them.
+  // `(?<![!\w])` refuses a negation/identifier prefix and accepts the paren or its
+  // absence, so every legitimate shape passes and every mutant measured still reds.
+  assert.match(handlerSrc, /(?<![!\w])isComingSoon\s*\?\s*openComingSoon\(t\.key, e\.currentTarget\)/,
     'a coming-soon tile stays clickable and opens the dialog')
-  assert.match(handlerSrc, /openComingSoon\(t\.key, e\.currentTarget\) : setOpenTile\(t\.source\)/,
-    'a shipped tile expands its panel instead')
+  // ⛔ SAME FORM ON THE SHIPPED ARM (#16013 review rounds 2-3). Unanchored, `isSourceModal \? …`
+  // is a SUBSTRING match, so `!isSourceModal ? openSourceModal(…) : setOpenTile(…)`
+  // passed it — and with that inversion the issues/docs tile takes the `setOpenTile`
+  // arm, whose panel is now gated on `sourceModal`, while the sessions tile takes
+  // `openSourceModal('sessions')`, which `sourceModalArmed` refuses: BOTH shipped
+  // tiles die and this row plus all 1235 static tests stay green (no test executes
+  // `main.jsx`). The else-branch paren is matched but not REQUIRED, for the same
+  // reflow reason as the arm above.
+  assert.match(handlerSrc, /(?<![!\w])isSourceModal\s*\?\s*openSourceModal\(t\.source, e\.currentTarget\)\s*:\s*(?:\(\s*)?setOpenTile\(t\.source\)/,
+    'shipped GitHub tiles open the source modal; sessions expands inline')
 })
 
 test('#3513: the coming-soon dialog carries the pinned modal contract', () => {

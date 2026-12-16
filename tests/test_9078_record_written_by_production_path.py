@@ -430,6 +430,81 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     #     whose first pass ran the older file.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261201000001_record_graph_event.sql", None),
+    # #15597 — the two fulltext GIN indexes the text MOVE needed (`:Event`,
+    # `:Source`), ships after the base shape. Re-apply safe by construction:
+    # `CREATE INDEX IF NOT EXISTS` on an IMMUTABLE expression, plus `ANALYZE`
+    # (idempotent statistics, and the one statement the index needs to avoid the
+    # planner preferring the tenant key — measured in `#13103`: 146.8 ms without
+    # statistics against 0.7 ms with). It adds no column, no policy and no grant,
+    # so a container that already ran it takes it as a no-op.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261209000001_record_text_search_all_labels.sql", None),
+    # #15597 review P1 — the `:Point` GIN index REBUILT on the expression that
+    # includes `quote` (`sparse.POINT_INDEX_TEXT_FIELDS`' third field, which
+    # `#11682` added on purpose). Re-apply safe by construction: `DROP INDEX IF
+    # EXISTS` on the superseded name, `CREATE INDEX IF NOT EXISTS` on an
+    # IMMUTABLE expression, then `ANALYZE` — a container that already ran it
+    # takes the whole file as a no-op. It adds no column, no policy and no
+    # grant, so nothing a reader parses out of the FILES diverges from the
+    # container; it is listed rather than excluded for the reason the entry
+    # above gives.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261209000002_record_point_text_includes_quote.sql", None),
+    # #15734 — `Event` keys on `id`, not `event_id`. Same class as #9881's entry
+    # above: a RE-SHAPE of a landed table, so a container migrated before it
+    # keeps `node_key = event_id` and a `key_property` of `eventId` on Event,
+    # while `key_properties()` reads the FILES and binds `id` — the armed write
+    # would then emit an Event row against a CHECK the file says no longer
+    # exists. Re-apply safe by construction, and MEASURED rather than argued:
+    # the PGlite rollback drill (`cd supabase/tests/pglite && npm run validate`)
+    # applies, rolls back and RE-APPLIES the whole tree, and this file's own
+    # steps are conditional (`UPDATE … WHERE` scoped to rows that still
+    # disagree, `DROP CONSTRAINT IF EXISTS` + `ADD` in one statement,
+    # `DROP COLUMN IF EXISTS` on the generated column).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261210000005_record_event_id_key.sql", None),
+    # #15708 — the three text GIN indexes REBUILT on the expression that carries
+    # `props->>'_aliasText'`, the alias mirror a user-forced merge's preserved
+    # wording lives in. Re-apply safe by construction and the same shape as the
+    # two entries above: `DROP INDEX IF EXISTS` on each superseded name,
+    # `CREATE INDEX IF NOT EXISTS` on an IMMUTABLE expression, then `ANALYZE` — a
+    # container that already ran it takes the whole file as a no-op. It adds no
+    # column, no policy and no grant, so nothing a reader parses out of the FILES
+    # diverges from the container; it is LISTED rather than excluded because
+    # `record_lexical.LABEL_SERVED` — which `#15597` made the answering text
+    # surface — reads `_aliasText`, so a container that skipped it would answer
+    # without the alias the row still holds.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261211000001_record_text_aliases.sql", None),
+    # #15735 — `Source` keys on `id`, not `url`. Same class as #15734's entry
+    # above, one label over: a container migrated before it keeps
+    # `chk_source_node_key_is_contract_key` as `node_key = url` and a
+    # `key_property` of `url` on Source, while `key_properties()` reads the FILES
+    # and binds `id` — so the armed write would emit a Source row whose `id` and
+    # `node_key` differ from its `url`, against a CHECK the file says no longer
+    # exists. Re-apply safe by construction: the backfill is scoped to
+    # `id IS NULL OR id = ''` (a second apply finds none), the pre-flight `DO`
+    # block raises only on shapes a previous apply already repaired or refused,
+    # and the constraint and the generated column are re-declared with
+    # `DROP … IF EXISTS` + `ADD` in one statement.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261212000001_record_source_id_key.sql", None),
+    # #15781 (parent #15705 Phase 1) — `public.concept_scheme`, `public.concept`,
+    # `prevent_broader_cycle()`, and `node_identity` extension (`'Concept' -> 'id'`).
+    # Re-apply safe by construction: `CREATE TABLE/INDEX IF NOT EXISTS`, a `DO $$`
+    # constraint swap + `DROP COLUMN IF EXISTS` / `ADD COLUMN` on `key_property`,
+    # `CREATE OR REPLACE FUNCTION`, `DROP TRIGGER/POLICY IF EXISTS` + `CREATE`,
+    # and idempotent role-guarded `GRANT`s. `creates=None` is REQUIRED here
+    # (not `creates="public.concept"`): `20261212000001_record_source_id_key.sql`
+    # immediately above re-declares `node_identity.key_property` across the 6
+    # pre-SKOS labels without `'Concept'`, so this file must re-run after it to
+    # preserve `'Concept' -> 'id'` as well as rebuild `concept_scheme` and
+    # `concept` if dropped or absent.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261212000010_record_skos_concept_foundation.sql", None),
+    # #16191: replay every phase of the SKOS type upgrade in file order.
+    *((path, None) for path in RECORD_MIGRATION_FILES
+      if "_record_skos_" in path.name and path.name > "20261212000010_record_skos_concept_foundation.sql"),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
@@ -487,6 +562,31 @@ RECORD_REAPPLY_EXCLUDED: dict[str, str] = {
     "20261025000002_record_source_canonical_index.sql":
         "index only — no column, refusal or policy; the readers parse files, and a "
         "container without it is slower, not wrong",
+    # #13103's `*_text_fts_13103` GIN indexes, classified on the SAME axis as the
+    # entry above and for the same reason: it contributes NO column, NO refusal and
+    # NO policy, and every reader in this tree parses the migration FILES — so a
+    # container that never applies it reads IDENTICALLY and writes the same rows.
+    # What it changes is the PLAN of `tortoise/record_lexical.py`'s set read: the
+    # migration's own measurement is 139.7 ms without the index against 0.7 ms with
+    # it (on 30,003 rows, one tenant), so a container without it gets a slow tail
+    # that the leg's budget can decline on — slower, not wrong, which is the
+    # failure class this dict is NOT for (a column/refusal/policy the readers emit
+    # and the container lacks).
+    # ⛔ AND THE MIDDLE STATE IS UNREACHABLE THROUGH THIS PATH, which is why the
+    # exclusion does not leave a trap: the `ANALYZE` is load-bearing (the migration
+    # measures the index WITHOUT statistics at 146.8 ms — slower than no index at
+    # all), but a container that predates this file has NEITHER the indexes NOR
+    # their statistics, and a container that has taken it got both in one
+    # transaction. No path here produces indexed-but-unanalysed.
+    # ⚠️ `CREATE INDEX IF NOT EXISTS` + `ANALYZE` would also be re-apply safe — the
+    # exclusion is the honest classification, not a statement that re-applying
+    # would break. It is excluded rather than re-applied because `ANALYZE` on every
+    # `_ensure_record_schema()` call is a cost with nothing to buy: the search plan
+    # is the only thing it changes.
+    "20261206000001_record_text_search_index.sql":
+        "index only (+ ANALYZE) — no column, refusal or policy; the readers parse "
+        "files, and a container without it is slower (139.7 ms vs 0.7 ms measured), "
+        "not wrong",
 }
 
 #: The minimum Supabase-shaped substrate the record migrations need: the three
@@ -2394,11 +2494,33 @@ def _ensure_record_schema(conn) -> None:
     """
     from tortoise.record_writer import _release_pooled_connections
 
+    _RETIRED_KEY_PROPERTY_REAPPLIES = frozenset({
+        "20261027000001_record_semantic_id_key.sql",
+        "20261210000005_record_event_id_key.sql",
+        "20261212000001_record_source_id_key.sql",
+    })
+
     _release_pooled_connections()
     with conn.cursor() as cur:
         cur.execute("SELECT to_regclass('public.journal_event')")
         if cur.fetchone()[0] is not None:
+            cur.execute(
+                "SELECT pg_get_expr(d.adbin, d.adrelid) "
+                "FROM pg_attrdef d "
+                "JOIN pg_attribute a "
+                "  ON a.attrelid = d.adrelid AND a.attnum = d.adnum "
+                "WHERE d.adrelid = to_regclass('public.node_identity') "
+                "  AND a.attname = 'key_property'"
+            )
+            key_prop_row = cur.fetchone()
+            has_concept_key_prop = bool(
+                key_prop_row
+                and isinstance(key_prop_row[0], str)
+                and "'Concept'" in key_prop_row[0]
+            )
             for path, creates in RECORD_REAPPLY_STEPS:
+                if has_concept_key_prop and path.name in _RETIRED_KEY_PROPERTY_REAPPLIES:
+                    continue
                 if creates is not None:
                     # The relation name is inlined, never passed as a parameter,
                     # so the stubbed cursor can see WHICH probe was answered
@@ -2550,6 +2672,515 @@ def _count(conn, table: str, tenant: tuple[str, str]) -> int:
         cur.execute(f"SELECT count(*) FROM public.{table} WHERE org_id=%s "
                     f"AND graph_id=%s", (org, graph))
         return int(cur.fetchone()[0])
+
+
+def test_skos_legacy_aliases_store_matching_ids_and_edges_before_and_after_seed(tenant):
+    """Legacy writers supply only the raw type. Both the seed and later writes must link it."""
+    from tortoise.skos_kind_resolver import TABLE_KIND_MAPS
+    from tortoise.skos_type_seeder import (
+        backfill_kind_concept_relations,
+        seed_type_schemes_to_store,
+    )
+
+    with contextlib.closing(_record_db()) as admin:
+        from psycopg2.extras import execute_values
+
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+
+    org, graph = tenant
+    with contextlib.closing(_record_replay_db()) as app, record_projection.scope_connection(app, org) as cur:
+        expected_edges = []
+        for phase in ("before", "after"):
+            for axis, required in (("point", "content"), ("subject", "name"), ("object", "name"),
+                                   ("event", "event_id"), ("source", "url"), ("document", "url")):
+                genre = axis == "document"
+                table = "source" if genre else axis
+                label = table.title()
+                field = f"{axis}_kind"
+                concept = "genre_concept_id" if genre else "kind_concept_id"
+                edge = "HAS_GENRE" if genre else "HAS_KIND"
+                # Keep each supplied spelling intact. Only the lookup should normalize it.
+                cases = []
+                for alias, cid in TABLE_KIND_MAPS[axis].items():
+                    raw = alias if phase == "before" else f" \t{alias.swapcase()}\n"
+                    cases.append((f"{phase}-{axis}-{alias}", raw, cid))
+                cases.extend([(f"{phase}-{axis}-blank", " \t", None),
+                              (f"{phase}-{axis}-custom", "unmapped:custom", None)])
+                execute_values(cur, "INSERT INTO public.node_identity "
+                               "(org_id,graph_id,node_label,node_key) VALUES %s",
+                               [(*tenant, label, key) for key, _, _ in cases])
+                # A document has both a Source kind and an independent genre.
+                columns = f"{required},{field}" + (",source_kind" if genre else "")
+                execute_values(cur, f"INSERT INTO public.{table} "
+                               f"(org_id,graph_id,node_key,id,{columns}) VALUES %s",
+                               [(*tenant, key, key, key, raw) + (("document",) if genre else ())
+                                for key, raw, _ in cases])
+                cur.execute(f"SELECT node_key,{field},{concept} FROM public.{table} "
+                            "WHERE org_id=%s AND graph_id=%s AND node_key=ANY(%s)",
+                            (*tenant, [key for key, _, _ in cases]))
+                assert sorted(cur.fetchall()) == sorted(cases), axis
+                for key, _, cid in cases:
+                    if cid is not None:
+                        expected_edges.append((label, key, edge, "Concept", cid))
+                    if genre:
+                        expected_edges.append((label, key, "HAS_KIND", "Concept",
+                                               TABLE_KIND_MAPS["source"]["document"]))
+
+            if phase == "before":
+                result = seed_type_schemes_to_store(record_conn=app, org_id=org, graph_id=graph)
+                assert result["applied"] > 0
+                assert result["backfilled_relations"] == len(expected_edges)
+            cur.execute("SELECT src_label,src_key,rel_type,tgt_label,tgt_key FROM public.relation "
+                        "WHERE org_id=%s AND graph_id=%s AND rel_type IN ('HAS_KIND','HAS_GENRE')", tenant)
+            assert sorted(cur.fetchall()) == sorted(expected_edges), phase
+        # A repair for another graph must leave this graph's missing edges alone.
+        cur.execute("DELETE FROM public.relation WHERE org_id=%s AND graph_id=%s "
+                    "AND rel_type IN ('HAS_KIND','HAS_GENRE')", tenant)
+        assert backfill_kind_concept_relations(app, org_id=org, graph_id=graph + "-other") == 0
+        assert backfill_kind_concept_relations(app, org_id=org, graph_id=graph) == len(expected_edges)
+        assert backfill_kind_concept_relations(app, org_id=org, graph_id=graph) == 0
+
+
+def test_skos_sdk_journal_keeps_inferred_types_revisable_by_legacy_writers(
+        capture_sdk, no_record_dsn, tenant):
+    """A resolved ID in the journal can be automatic or an identical explicit override."""
+    from tortoise.projection import FalkorProjection, fold
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id as resolve
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+
+    sdk, path = capture_sdk()
+    goal = resolve("goal", table="point")
+    document = resolve("document", table="source")
+    spec = resolve("spec", table="document")
+    decision = resolve("decisionDoc", table="document")
+    issue = resolve("github_issue", table="source")
+    brief = resolve("brief", table="document")
+
+    def graph_types(proj):
+        return sorted(proj.g.query(
+            "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+            "RETURN n.id, type(r), CASE type(r) WHEN 'HAS_KIND' THEN n.kindConceptId "
+            "ELSE n.genreConceptId END, c.id, CASE type(r) WHEN 'HAS_GENRE' "
+            "THEN n.documentKind ELSE coalesce(n.pointKind, n.sourceKind) END"
+        ).result_set)
+
+    with contextlib.closing(sdk):
+        point = sdk._create_point("statement", "A revisable claim.")["id"]
+        sdk._update_point(point, pointKind="goal", kind_concept_id=" ")
+        pinned = sdk._create_point("goal", "An explicitly classified claim.")["id"]
+        sdk._update_entity(pinned, pointKind="goal", kindConceptId=f" {goal} ", _skos_inferred=["kind"])
+        sdk._update_point(pinned, pointKind="observation", kindConceptId=None)
+        created = sdk._create_point("goal", "A claim with no subsequent SDK revision.")["id"]
+        unassigned = sdk._create_point("statement", "A claim with no explicit ID.")["id"]
+        sdk._update_entity(unassigned, pointKind="goal", kindConceptId=None)
+        source = sdk.register_source("https://example.test/skos", "document", documentKind="report")["id"]
+        # On the same write, pin the existing kind but infer the new genre.
+        sdk._update_entity(source, sourceKind="document", kindConceptId=document, documentKind="brief")
+
+        sdk._update_entity(source, sourceKind="github_issue", documentKind="decisionDoc",
+                           kindConceptId=None, genreConceptId=" ")
+        other = sdk.register_source("https://example.test/genre", "document", documentKind="brief")["id"]
+        sdk._update_entity(other, genreConceptId=f"\t{brief} ")
+        sdk._update_entity(other, sourceKind="github_issue", documentKind="planDoc")
+        url = "https://example.test/repeat"
+        repeat = sdk.register_source(url, "document", documentKind="brief")["id"]
+        for _ in range(2):
+            sdk.register_source(url, "document", documentKind="brief",
+                                kindConceptId=f" {document} ", genre_concept_id=f" {brief} ")
+        sdk._update_entity(repeat, sourceKind="github_issue", documentKind="decisionDoc")
+        live = graph_types(sdk._get_proj())
+
+    with contextlib.closing(FalkorProjection(str(path.parent / "rebuilt.db"))) as rebuilt:
+        rebuilt.rebuild_all(str(path.parent), confirm_destructive=True)
+        replayed = graph_types(rebuilt)
+
+    expected = sorted([
+        *([key, "HAS_KIND", goal, goal, "goal"] for key in (point, created, unassigned)),
+        [pinned, "HAS_KIND", goal, goal, "observation"],
+        [source, "HAS_KIND", document, document, "github_issue"],
+        [source, "HAS_GENRE", decision, decision, "decisionDoc"],
+        [other, "HAS_KIND", issue, issue, "github_issue"],
+        [other, "HAS_GENRE", brief, brief, "planDoc"],
+        [repeat, "HAS_KIND", document, document, "github_issue"],
+        [repeat, "HAS_GENRE", brief, brief, "decisionDoc"],
+    ])
+    assert (live, replayed) == (expected, expected)
+
+    events = _journal_records(path)
+    assert len([e for e in events if e["type"] == "SourceCreated" and e["id"] == repeat]) == 2
+    # An explicit same-value assignment through EntityKindSet also survives
+    # the next inferred revision in the in-memory journal view.
+    revised = [*events, {"type": "EntityKindSet", "entity_label": "Point",
+                         "entity_id": point, "kindConceptId": goal},
+               {"type": "PointRevised", "id": point, "pointKind": "observation",
+                "kindConceptId": resolve("observation", table="point"), "_skos_inferred": ["kind"]}]
+    assert fold(revised)[point]["kindConceptId"] == goal
+    org, graph = tenant
+    with contextlib.closing(_record_replay_db()) as app, app:
+        seed_type_schemes_to_store(record_conn=app, org_id=org, graph_id=graph)
+        for _ in range(2):
+            record_projection.replay(events, app, org_id=org, graph_id=graph)
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute("SELECT node_key, kind_concept_id FROM public.point "
+                            "WHERE org_id=%s AND graph_id=%s", tenant)
+                assert dict(cur.fetchall()) == dict.fromkeys((point, pinned, created, unassigned), goal)
+                # The old writer updates raw kinds alone. It cannot repair a pinned ID.
+                cur.execute("UPDATE public.point SET point_kind='observation' "
+                            "WHERE org_id=%s AND graph_id=%s", tenant)
+                cur.execute("UPDATE public.source SET source_kind='github_issue', document_kind='spec' "
+                            "WHERE org_id=%s AND graph_id=%s", tenant)
+                cur.execute("SELECT node_key, kind_concept_id FROM public.point "
+                            "WHERE org_id=%s AND graph_id=%s", tenant)
+                observation = resolve("observation", table="point")
+                assert dict(cur.fetchall()) == {
+                    point: observation, pinned: goal, created: observation, unassigned: observation,
+                }
+                cur.execute("SELECT kind_concept_id, genre_concept_id FROM public.source "
+                            "WHERE org_id=%s AND graph_id=%s AND node_key=%s", (*tenant, source))
+                assert cur.fetchone() == (document, spec)
+                cur.execute("SELECT src_key, rel_type, tgt_key FROM public.relation "
+                            "WHERE org_id=%s AND graph_id=%s AND rel_type IN ('HAS_KIND','HAS_GENRE')", tenant)
+                assert sorted(cur.fetchall()) == sorted([
+                    (point, "HAS_KIND", observation), (pinned, "HAS_KIND", goal),
+                    (created, "HAS_KIND", observation), (unassigned, "HAS_KIND", observation),
+                    (source, "HAS_KIND", document), (source, "HAS_GENRE", spec),
+                    (other, "HAS_KIND", issue), (other, "HAS_GENRE", brief),
+                    (repeat, "HAS_KIND", document), (repeat, "HAS_GENRE", brief),
+                ])
+                # Replay from the durable record's own payload, not the original SDK dictionaries.
+                cur.execute("SELECT event_type, payload, recorded_at FROM public.journal_event "
+                            "WHERE org_id=%s AND graph_id=%s ORDER BY seq", tenant)
+                events = [dict(payload, type=kind, ts=ts.isoformat()) for kind, payload, ts in cur.fetchall()]
+
+        # A full native export must preserve the distinction on the next edit,
+        # even when the old writer changed the raw kind after the SDK write.
+        from tortoise.export import export_snapshot_from_record, serialize_export
+        from tortoise.hosted_backup import restore_graph
+
+        dump, _ = serialize_export(export_snapshot_from_record(app, org, graph), redact=False)
+    # Embedded databases recover adjacent journals on open. Restore into
+    # a separate directory so the dump is the only source of these rows.
+    restore_dir = path.parent / "restore"
+    restore_dir.mkdir()
+    with contextlib.closing(FalkorProjection(str(restore_dir / "restored.db"))) as restored:
+        restore_graph(restored.g, json.loads(dump))
+        for key in (point, pinned):
+            restored.apply({"type": "PointRevised", "id": key, "pointKind": "decision"})
+        restored.apply({"type": "EntityMutated", "op": "revise", "label": "Source", "id": repeat,
+                        "state": {"sourceKind": "github_issue", "documentKind": "decisionDoc"}})
+        assert [r[:4] for r in graph_types(restored) if r[0] in (point, pinned, repeat)] == sorted([
+            [point, "HAS_KIND", resolve("decision", table="point"), resolve("decision", table="point")],
+            [pinned, "HAS_KIND", goal, goal],
+            [repeat, "HAS_KIND", document, document],
+            [repeat, "HAS_GENRE", brief, brief],
+        ])
+
+
+def test_skos_upgrade_keeps_record_access_and_retries_without_reclassifying_live_rows(tenant):
+    """#16191 — probe real file transaction boundaries on an isolated pre-SKOS record."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tortoise.skos_kind_resolver import CORE_OTHER_CONCEPT_ID, resolve_kind_concept_id
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+
+    with contextlib.closing(_record_db()) as admin, admin.cursor() as provision:
+        import psycopg2
+
+        # The suite shares a server. Only the database created here is replayed/dropped.
+        name = "skos_" + uuid.uuid4().hex
+        provision.execute(f"CREATE DATABASE {name}")
+        try:
+            with contextlib.ExitStack() as stack:
+                def connect():
+                    conn = psycopg2.connect(os.environ[RECORD_DB_ENV], dbname=name)
+                    return stack.enter_context(contextlib.closing(conn))
+
+                migration, client = connect(), connect()
+                client.autocommit = True
+                db, other = migration.cursor(), client.cursor()
+                other.execute("SET lock_timeout = '1s'")
+                foundation = "20261212000010_record_skos_concept_foundation.sql"
+                split = next(i + 1 for i, p in enumerate(RECORD_MIGRATION_FILES)
+                             if p.name == foundation)
+                other.execute(_PREAMBLE)
+                for path in RECORD_MIGRATION_FILES[:split]:
+                    other.execute(path.read_text())
+
+                org, graph = tenant
+                sibling = org, graph + "-other"
+                statement = resolve_kind_concept_id("statement", table="point")
+                padded = "\u00a0StAtEmEnT\u3000"
+                blank = "\u3000\u00a0"
+                for scope in (tenant, sibling):
+                    _seed_tenant(client, scope)
+                    for key, kind in (("history", padded), ("blank", blank),
+                                      ("unknown", "custom"), ("explicit", "goal"), ("untyped", None)):
+                        other.execute("INSERT INTO node_identity (org_id,graph_id,node_label,node_key) "
+                                      "VALUES (%s,%s,'Point',%s)", (*scope, key))
+                        other.execute("INSERT INTO point (org_id,graph_id,node_key,id,point_kind) "
+                                      "VALUES (%s,%s,%s,%s,%s)", (*scope, key, key, kind))
+                other.execute("INSERT INTO node_identity (org_id,graph_id,node_label,node_key) "
+                              "VALUES (%s,%s,'Source','doc')", tenant)
+                other.execute("INSERT INTO source (org_id,graph_id,node_key,id,url,source_kind,document_kind) "
+                              "VALUES (%s,%s,'doc','doc','test://doc','\u00a0T1\u3000','\u3000Spec\u00a0')", tenant)
+                genre = resolve_kind_concept_id("spec", table="document")
+                other.execute("INSERT INTO concept_scheme (org_id,graph_id,id,slug,role,title) "
+                              "VALUES (%s,%s,'s','s','kind','Types')", tenant)
+                for cid in (statement, CORE_OTHER_CONCEPT_ID, genre):
+                    other.execute("INSERT INTO node_identity (org_id,graph_id,node_label,node_key) "
+                                  "VALUES (%s,%s,'Concept',%s)", (*tenant, cid))
+                    other.execute("INSERT INTO concept (org_id,graph_id,node_key,id,scheme_id,slug,pref_label) "
+                                  "VALUES (%s,%s,%s,%s,'s',%s,%s)", (*tenant, cid, cid, cid, cid))
+
+                upgrade = [p for p in RECORD_MIGRATION_FILES[split:] if "_record_skos_" in p.name]
+                # 516d641778 PointAdded / PointRevised SQL. The app stays live
+                # until deployment succeeds, including after the final version.
+                # Freeze the wire format here so the new dual writer cannot
+                # silently repair the very omissions this upgrade must handle.
+                legacy = stack.enter_context(contextlib.closing(
+                    psycopg2.connect(_app_role_dsn(os.environ[RECORD_DB_ENV]), dbname=name)))
+                old_scope = org, graph + "-old"
+                _seed_tenant(client, old_scope)
+
+                def write(key, kind, *, revise=False):
+                    with legacy, record_projection.scope_connection(legacy, org) as cur:
+                        if revise:
+                            cur.execute("UPDATE public.point SET id=%s, point_kind=%s, content=%s "
+                                        "WHERE org_id=%s AND graph_id=%s AND node_key=%s",
+                                        (key, kind, "revised", *old_scope, key))
+                        else:
+                            cur.execute("INSERT INTO public.node_identity "
+                                        "(org_id,graph_id,node_label,node_key) "
+                                        "VALUES (%s,%s,'Point',%s) ON CONFLICT DO NOTHING",
+                                        (*old_scope, key))
+                            cur.execute("INSERT INTO public.point "
+                                        "(org_id,graph_id,node_label,node_key,id,content,point_kind,props) "
+                                        "VALUES (%s,%s,'Point',%s,%s,'legacy',%s,'{}') "
+                                        "ON CONFLICT (org_id,graph_id,node_key) DO UPDATE SET "
+                                        "id=EXCLUDED.id, content=EXCLUDED.content, "
+                                        "point_kind=EXCLUDED.point_kind, props=point.props || EXCLUDED.props",
+                                        (*old_scope, key, key, kind))
+
+                for key in ("before", "after", "history"):
+                    write(key, "statement")
+
+                def current(*events):
+                    with legacy:
+                        record_projection.replay(events, legacy, org_id=org,
+                                                 graph_id=old_scope[1], position=False)
+
+                def added(key, kind="statement"):
+                    return {"type": "PointAdded", "id": key,
+                            "point": {"id": key, "content": "current", "pointKind": kind}}
+
+                probed = False
+                for i, path in enumerate(upgrade):
+                    sql = path.read_text()
+                    if path.name.endswith("_points_finish.sql"):
+                        db.execute(sql)
+                        migration.rollback()
+                        current(added("mixed-insert"))
+                        write("interrupted", "observation")
+                    db.execute(sql)
+                    db.execute("SELECT kind_concept_id FROM point WHERE graph_id=%s AND node_key='unknown'",
+                               (graph,))
+                    if not probed and db.fetchone()[0] is not None:
+                        # Keep the lock footprint of the actual data transaction open.
+                        # The original file blocks even this plain read until rollback.
+                        for attempt in range(2):
+                            if attempt:
+                                db.execute(sql)
+                            other.execute("SELECT kind_concept_id FROM point "
+                                          "WHERE graph_id=%s AND node_key='unknown'", (graph,))
+                            assert other.fetchone() == (None,)
+                            other.execute("UPDATE point SET content='independent' "
+                                          "WHERE graph_id=%s AND node_key='blank' RETURNING content", (graph,))
+                            assert other.fetchone() == ("independent",)
+                            if not attempt:
+                                migration.rollback()
+                        probed = True
+                        migration.commit()
+                        write("after", "observation", revise=True)
+                    else:
+                        migration.commit()
+                    if i == 0:
+                        write("insert", padded)
+                        write("before", "observation", revise=True)
+                        # Reasserting the inferred ID makes it explicit, even when
+                        # the same UPDATE changes the raw kind. Later revisions must respect it.
+                        write("override", "statement")
+                        with legacy, record_projection.scope_connection(legacy, org) as cur:
+                            cur.execute("UPDATE public.point SET kind_concept_id=kind_concept_id, "
+                                        "point_kind='goal' WHERE org_id=%s AND graph_id=%s "
+                                        "AND node_key='override' RETURNING kind_concept_id", old_scope)
+                            assert cur.fetchone() == (statement,)
+                        other.execute("INSERT INTO node_identity (org_id,graph_id,node_label,node_key) "
+                                      "VALUES (%s,%s,'Point','live')", tenant)
+                        other.execute("INSERT INTO point (org_id,graph_id,node_key,id,point_kind) "
+                                      "VALUES (%s,%s,'live','live','custom')", tenant)
+                        other.execute("UPDATE point SET point_kind='custom' "
+                                      "WHERE graph_id=%s AND node_key IN ('history','untyped')", (graph,))
+                        other.execute("UPDATE point SET kind_concept_id='keep' "
+                                      "WHERE graph_id=%s AND node_key='explicit'", (graph,))
+                assert probed
+
+                write("late", "statement")
+                # An explicit target can arrive after its point. The seed
+                # joins it even though it is outside the shipped taxonomy.
+                write("custom", "custom")
+                other.execute("UPDATE point SET kind_concept_id='mine' "
+                              "WHERE graph_id=%s AND node_key='custom'", (old_scope[1],))
+                other.execute("INSERT INTO concept_scheme (org_id,graph_id,id,slug,role,title) "
+                              "VALUES (%s,%s,'s','s','kind','Types')", old_scope)
+                other.execute("INSERT INTO node_identity (org_id,graph_id,node_label,node_key) "
+                              "VALUES (%s,%s,'Concept','mine')", old_scope)
+                other.execute("INSERT INTO concept (org_id,graph_id,node_key,id,scheme_id,slug,pref_label) "
+                              "VALUES (%s,%s,'mine','mine','s','mine','Mine')", old_scope)
+                delete_target = "DELETE FROM concept WHERE org_id=%s AND graph_id=%s AND node_key='mine'"
+                # Keep the seed uncommitted through the concurrent insert.
+                # Wait for the write to finish or block on the seed, so it
+                # cannot pass by starting only after the seed has committed.
+                seed = stack.enter_context(contextlib.closing(
+                    psycopg2.connect(_app_role_dsn(os.environ[RECORD_DB_ENV]), dbname=name)))
+                # Hold the seed at its first scheme write. A legacy DELETE
+                # must not take the FK parent while waiting for this seed.
+                write("retired", "statement")
+                remover = stack.enter_context(contextlib.closing(
+                    psycopg2.connect(_app_role_dsn(os.environ[RECORD_DB_ENV]), dbname=name)))
+
+                def retire():
+                    with remover, record_projection.scope_connection(remover, org) as cur:
+                        cur.execute("DELETE FROM public.node_identity "
+                                    "WHERE org_id=%s AND graph_id=%s AND node_label='Point' "
+                                    "AND node_key IN (SELECT node_key FROM public.point "
+                                    "WHERE org_id=%s AND graph_id=%s AND node_key='retired')",
+                                    (*old_scope, *old_scope))
+                        assert cur.rowcount == 1
+
+                def wait_or_finish(task, waiting, blocker):
+                    deadline = time.monotonic() + 5
+                    while not task.done():
+                        other.execute("SELECT pg_blocking_pids(%s)", (waiting.get_backend_pid(),))
+                        if blocker.get_backend_pid() in other.fetchone()[0]:
+                            return
+                        if time.monotonic() > deadline:
+                            pytest.fail("concurrent operation never reached the expected transaction")
+                        time.sleep(0.01)
+                    task.result()
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    with seed:
+                        with migration:
+                            db.execute("LOCK TABLE public.concept_scheme IN SHARE MODE")
+                            seeding = pool.submit(seed_type_schemes_to_store, record_conn=seed,
+                                                  org_id=org, graph_id=old_scope[1])
+                            wait_or_finish(seeding, seed, migration)
+                            deleting = pool.submit(retire)
+                            wait_or_finish(deleting, remover, seed)
+                        seeding.result(timeout=10)
+                        # If the delete commits now, it cannot see the
+                        # uncommitted edge. Retry any blocked delete below.
+                        with contextlib.suppress(psycopg2.errors.LockNotAvailable):
+                            other.execute(delete_target, old_scope)
+                        pending = pool.submit(write, "overlap", "statement")
+                        wait_or_finish(pending, legacy, seed)
+                    deleting.result(timeout=5)
+                    pending.result(timeout=5)
+                other.execute(delete_target, old_scope)
+                write("history", "observation")  # UPSERT must replace its already seeded edge
+                write("override", "observation", revise=True)
+                write("seeded", " ObSeRvAtIoN ")
+                write("interrupted", "custom", revise=True)
+                # Rollback to the old app must still revise inferred IDs. A
+                # same-value assignment pins an ID even through a new upsert.
+                write("mixed-upsert", "goal")
+                write("mixed-patch", "goal")
+                # Imported journals may contain both spellings. A trailing
+                # blank must not turn an explicit ID into a revisable one.
+                imported = added("mixed-alias", "goal")
+                imported["point"] = {**imported["point"], "kind_concept_id": statement, "kindConceptId": " "}
+                current(added("mixed-upsert"),
+                        {"type": "PointRevised", "id": "mixed-patch", "pointKind": "statement"},
+                        imported,
+                        added("mixed-explicit"),
+                        {"type": "PointRevised", "id": "mixed-explicit",
+                         "kindConceptId": statement, "kind_concept_id": " "},
+                        added("mixed-explicit", "goal"))
+                for key in ("mixed-insert", "mixed-upsert", "mixed-patch", "mixed-alias"):
+                    write(key, "observation", revise=True)
+                write("gone", "statement")
+                with legacy, record_projection.scope_connection(legacy, org) as cur:
+                    cur.execute("DELETE FROM public.point WHERE graph_id=%s AND node_key='gone'",
+                                (old_scope[1],))
+                observation = resolve_kind_concept_id("observation", table="point")
+                for replay in (False, True):
+                    if replay:
+                        for path in upgrade:
+                            other.execute(path.read_text())
+                    # Include dangling, duplicate and stale targets in the result.
+                    other.execute("""
+                        SELECT COALESCE(p.node_key, r.src_key), p.point_kind, p.kind_concept_id, r.tgt_key
+                        FROM (SELECT * FROM point WHERE org_id=%s AND graph_id=%s) p
+                        FULL JOIN (SELECT * FROM relation WHERE org_id=%s AND graph_id=%s
+                                   AND rel_type='HAS_KIND' AND src_label='Point' AND tgt_label='Concept') r
+                          ON p.node_key = r.src_key ORDER BY 1
+                    """, (*old_scope, *old_scope))
+                    assert other.fetchall() == [
+                        ("after", "observation", observation, observation),
+                        ("before", "observation", observation, observation),
+                        ("custom", "custom", "mine", None),
+                        ("history", "observation", observation, observation),
+                        ("insert", padded, statement, statement),
+                        ("interrupted", "custom", observation, observation),
+                        ("late", "statement", statement, statement),
+                        ("mixed-alias", "observation", statement, statement),
+                        ("mixed-explicit", "goal", statement, statement),
+                        ("mixed-insert", "observation", observation, observation),
+                        ("mixed-patch", "observation", observation, observation),
+                        ("mixed-upsert", "observation", observation, observation),
+                        ("overlap", "statement", statement, statement),
+                        ("override", "observation", statement, statement),
+                        ("seeded", " ObSeRvAtIoN ", observation, observation),
+                    ]
+                    other.execute("SELECT node_key,point_kind,kind_concept_id FROM point WHERE graph_id=%s",
+                                  (graph,))
+                    assert {key: (kind, cid) for key, kind, cid in other.fetchall()} == {
+                        "history": ("custom", statement), "unknown": ("custom", CORE_OTHER_CONCEPT_ID),
+                        "blank": (blank, None), "explicit": ("goal", "keep"), "live": ("custom", None),
+                        "untyped": ("custom", None),
+                    }
+                    other.execute("SELECT node_key,kind_concept_id FROM point WHERE graph_id=%s", (sibling[1],))
+                    assert dict(other.fetchall()) == {
+                        "history": statement, "unknown": CORE_OTHER_CONCEPT_ID,
+                        "blank": None, "explicit": resolve_kind_concept_id("goal", table="point"),
+                        "untyped": None,
+                    }
+                    other.execute("SELECT source_kind,kind_concept_id,genre_concept_id FROM source")
+                    assert other.fetchall() == [("\u00a0T1\u3000", resolve_kind_concept_id("T1", table="source"), genre)]
+                    other.execute("SELECT graph_id,rel_type,src_label,src_key,tgt_key FROM relation "
+                                  "WHERE graph_id IN (%s,%s) ORDER BY src_key", (graph, sibling[1]))
+                    assert other.fetchall() == [
+                        (graph, "HAS_GENRE", "Source", "doc", genre),
+                        (graph, "HAS_KIND", "Point", "history", statement),
+                        (graph, "HAS_KIND", "Point", "unknown", CORE_OTHER_CONCEPT_ID),
+                    ]
+                    other.execute("SELECT count(*) FROM pg_index WHERE indisvalid AND "
+                                  "indexrelid::regclass::text = ANY(%s)",
+                                  ([f"idx_{t}_kind_concept" for t in
+                                    ("object", "subject", "event", "point", "source")]
+                                   + ["idx_source_genre_concept"],))
+                    assert other.fetchone() == (6,)
+                    other.execute("UPDATE concept SET status='deprecated'")
+                    other.execute("SELECT convalidated FROM pg_constraint WHERE conrelid='concept'::regclass "
+                                  "AND conname='concept_status_check'")
+                    assert other.fetchone() == (True,)
+        finally:
+            provision.execute(f"DROP DATABASE {name}")
 
 
 def test_the_cache_tier_is_read_from_a_migrated_postgres_not_a_stub(tenant):
@@ -2707,9 +3338,21 @@ def _capture(capture_sdk, monkeypatch,
     sdk, journal_path = capture_sdk()
     before = dict(monitoring.record_write_failure_counts())
     with use_record_tenant(*tenant):
+        # ⛔ The turns must NAME what the seam's canned payload claims. The
+        # deterministic `_V2SessionMock` (`tortoise/sdk.py`) always emits the
+        # entity `the strategy` and the point `the new strategy is durable`;
+        # #15710's raw-source grounding arm demotes an entity that traces to
+        # no mention in the transcript, so a transcript that talks only about
+        # FalkorDB drops the `ObjectRegistered` record this leg's semantic-layer
+        # claim is counted against — silently, since a demotion writes nothing
+        # to the journal (#15758).
         receipt = sdk._capture_session([
-            {"role": "user", "content": "We chose FalkorDB for the hot cache."},
-            {"role": "assistant", "content": "Noted: FalkorDB holds the hot cache."},
+            {"role": "user",
+             "content": "We chose FalkorDB for the hot cache; the strategy is "
+                        "to keep reads local."},
+            {"role": "assistant",
+             "content": "Noted: FalkorDB holds the hot cache, and the new "
+                        "strategy is durable."},
         ])
     lost = (monitoring.record_write_failure_counts().get("write_failed", 0)
             - before.get("write_failed", 0))
@@ -3803,10 +4446,13 @@ def test_the_dream_drain_opens_the_graph_the_enqueue_resolved(monkeypatch):
 
     monkeypatch.setattr(hosted_api, "_run_dream_on_pool", _pool)
 
-    async def _no_webhooks(*a, **kw):
+    dispatched: list[tuple] = []
+
+    async def _webhooks(org_id, gns=None, **kw):
+        dispatched.append((org_id, gns, kw.get("record_tenant")))
         return None
 
-    monkeypatch.setattr(hosted_api, "_dispatch_webhooks", _no_webhooks)
+    monkeypatch.setattr(hosted_api, "_dispatch_webhooks", _webhooks)
 
     # The graph the enqueueing request's own credential resolved, i.e. what
     # `_data_sdk` opened for the write that enqueued these roots.
@@ -3833,12 +4479,22 @@ def test_the_dream_drain_opens_the_graph_the_enqueue_resolved(monkeypatch):
                 "window splits the pass's nodes from its records: "
                 f"{opened!r}")
             assert bound == [("org-a", "g_promoted")], bound
+            # ⛔ THE DISPATCH LEG KEEPS THE PAIR TOGETHER TOO (#13094 review P2).
+            # It used to pass `gns` alone, which is None for an org-wide key, so
+            # the dispatcher re-resolved the org's default graph LIVE while the
+            # tenant came from enqueue time: a promotion in that window would read
+            # the PROMOTED graph's subscriptions and the DEMOTED graph's record
+            # rows, and advance the wrong cursors with the wrong `seq`s.
+            assert dispatched == [("org-a", promoted, ("org-a", "g_promoted"))], (
+                "the dispatch re-resolved the graph instead of using the one the "
+                f"drain opened: {dispatched!r}")
 
             # …and with NO tenant carried there is no pair to keep together, so
             # the pre-fix fail-soft read is unchanged (the pass's records are
             # refused `no_tenant` either way — nothing can be misfiled).
             opened.clear()
             bound.clear()
+            dispatched.clear()
             # The key is deliberately the SAME one (the org-wide key carries no
             # graph component), so the first arm's carried answers have to go —
             # dropping them is what a re-created queue does via the worker's own

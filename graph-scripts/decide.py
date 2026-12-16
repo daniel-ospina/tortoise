@@ -7,11 +7,15 @@ Two modes:
 
 MITIGATION SEMANTICS (TRUTH vs RELEVANCE):
   - truth_edges: NAND directly on the target finding point (it's FALSE)
-  - relevance_edges: mitigate the OPERATOR (it's TRUE but matters LESS)
-    Uses mitigate_operator with strength in [0.10, 0.50] range (clamped
-    below). Single source of the strength semantics + dampening formula
-    (w_eff = w * (1 - strength)): tortoise/weights.py module docstring
-    (#2315) — 0.50 = strongest sanctioned mitigation.
+  - relevance_edges: mitigate the OPERATOR (it's TRUE but matters LESS, or
+    — on the #14936 modulator — MORE)
+    Uses mitigate_operator with the LEGACY numeric strength in [0.10, 0.50]
+    (clamped below), which EP maps onto the `decrease` ladder's nearest step
+    (s <= 0.293 slight x0.80, <= 0.441 moderate x0.625, else strong x0.50;
+    never `decisive`). Single source of the semantics + ladder:
+    tortoise/weights.py module docstring (#2315 as amended by #14936). This
+    script's relevance edges can therefore only DAMPEN; a boost must be
+    declared with charge='increase' + magnitude.
   - Never NAND an option/criterion point for bad fit — express fit on the operator.
 
 OPTIONS ARE ENTITIES, CRITERIA AND FINDINGS ARE CLAIMS (#15147, #14910):
@@ -39,7 +43,12 @@ Input format (JSON):
   "findings": {"finding:1": "Finding 1 desc", "finding:2": "Finding 2 desc"},
   "decision": {"startedAt": "2026-12-01T09:00:00Z",
                "endedAt": "2026-12-03T17:00:00Z",
-               "outcome": "opt:a"},                   # or "none"; omit = open
+               "outcome": "opt:a",
+               "status": "live"},                     # REQUIRED once endedAt/outcome is
+                                                      # set (S3 door): concluded = "live",
+                                                      # called off = "deprecated",
+                                                      # replaced = "superseded"; omit the
+                                                      # pair to leave it open
   "edges": [
     ["crit:1", "IMPL", "opt:a"],
     ["crit:1", "NAND", "opt:b"],
@@ -134,6 +143,7 @@ if _REPO_ROOT not in sys.path:
 from tortoise.decide_wiring import (  # noqa: E402
     create_decision_nodes,
     damped_factor_ids,
+    participation_roles,
     resolve_or_create_operator,
     select_damp_targets,
 )
@@ -295,8 +305,9 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         tgt = re["target"]
         reason = re.get("reason", "Overstated relevance")
         strength = re.get("strength", 0.30)
-        # Clamp to the sanctioned [0.10, 0.50] band (single source:
-        # tortoise/weights.py module docstring, #2315).
+        # Clamp to the legacy [0.10, 0.50] band (single source:
+        # tortoise/weights.py module docstring; #14936 keeps this numeric
+        # spelling as the `decrease` arm of the ladder).
         strength = max(0.10, min(0.50, strength))
         label = re.get("label")
         # A relevance edge is a MITIGATION, never a claim: the selection rule
@@ -345,21 +356,33 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     # and refuse an illegal (endedAt, outcome, word) combination at the write
     # door). This script writes the two things it can own: the MENU (which
     # entities this decision weighed) and the OUTCOME when the caller supplies
-    # one. Two deliberate omissions, both stated rather than silent:
+    # one. Two deliberate decisions, both stated rather than silent:
     #
-    #   ⛔ NO `status` on the event. Since #13100 / S7 every door that imports
-    #      `_EVENT_LIFECYCLE_STATE_REFUSAL` (`live.py:847`) refuses a `status`
-    #      on an `:Event`; the refusal lifts with S2. Writing nothing is the
-    #      honest shape until then — the word is the model's once the door
-    #      admits it, not something a script should fake by omission either.
-    #   ⛔ NO participation ROLE (considered / selected / rejected). The role is
-    #      an attribute on the participation edge and the structural-edge lane
-    #      has no attribute carrier at this head (#15147 S4): `create_edge`
-    #      takes no property parameter and the journal descriptor carries none.
-    #      The MENU is still recorded — `aboutObject` is the model's own link
-    #      from a decision event to the objects it resolved (ONTOLOGY §2/§3.2)
-    #      — but "which did we reject" is unanswerable until the role lands, and
-    #      the run says so rather than implying the record is complete.
+    #   ✅ `status` IS written when the caller declares one, and never invented.
+    #      #13100 / S7 used to refuse a `status` on an `:Event` (that is why an
+    #      earlier cut of this bullet said "writing nothing is the honest
+    #      shape"); #15147 S3 replaced that refusal with a five-row state model
+    #      (`live.py`'s `_EVENT_LIFECYCLE_STATE_REFUSAL`) that instead REFUSES
+    #      an `endedAt`/`outcome` pair with no word. So the omission this bullet
+    #      once prescribed is now the one shape the door rejects, and a caller
+    #      that declares no word is told so loudly rather than losing its record
+    #      (see the guard below).
+    #
+    # THE MENU IS `consideredIn` (#15147 S4) — one edge per weighed option, for
+    # ANY of the four epistemic labels. ⛔ It used to be a hardcoded
+    # `aboutObject`, which is a MIS-TYPED edge the moment an option is not an
+    # `:Object`: an existing `:Point` or `:Subject` option was linked with a
+    # label-typed rel that disagrees with `STRUCTURAL_REL_LABELS`, silently.
+    #
+    # ⛔ NO ROLE IS WRITTEN, and none needs to be (S4's owner decision,
+    # 2026-12-04). The earlier report was right that a role attribute cannot ride
+    # a structural edge (no property parameter, and the journal declines
+    # properties) — the resolution is that the role is DERIVED from this event's
+    # own `outcome` slot: selected = `outcome` names it, rejected = concluded and
+    # it did not, considered = no outcome yet. `decide_wiring.participation_roles`
+    # is the ONE derivation; see its docstring. ⛔ Not `participatesIn` (that is
+    # `Subject -> Event` / `schema:attendee`, minted by the event write path from
+    # the participant list).
     decision_id = None
     decision_spec = data.get("decision")
     if decision_spec is not False:
@@ -370,6 +393,29 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             extra["startedAt"] = started
         if "endedAt" in decision_spec:
             extra["endedAt"] = decision_spec["endedAt"]
+        # ⛔ THE LIFECYCLE WORD IS FORWARDED, never invented (#15147 S3's write door):
+        # a decision declaring `endedAt`/`outcome` is REFUSED unless the caller also
+        # names its row ('live' concluded, 'deprecated' called off, 'superseded'
+        # replaced). This writer used to drop the field, so a concluded decision could
+        # not be filed AT ALL — the door refused every one — while the caller's JSON
+        # said `status`. Measured on main's `test_decide.py` re-run arm: 0 records
+        # minted where 1 was expected. No default is derived here: the door owns the
+        # five rows, and guessing a word would report a state the caller did not state.
+        if "status" in decision_spec:
+            extra["status"] = decision_spec["status"]
+        elif "endedAt" in decision_spec or "outcome" in decision_spec:
+            # ⛔ A REFUSED DECISION MUST NOT BE A SILENT NO-OP (measured, #15147 cycle-5
+            # review). The write door refuses this shape, and the `except` below used
+            # to swallow the refusal: the run printed a ⚠, exited 0, and the caller's
+            # "what did we decide" answer was EMPTY — a false PASS on the one record
+            # this script exists to file. Fail loudly, before the write, naming the
+            # five rows the door documents.
+            raise ValueError(
+                f"decision {ctx!r} declares `endedAt`/`outcome` but no `status`: the "
+                "write door refuses that shape (#15147 S3). Declare the word — "
+                "concluded = 'live', called off = 'deprecated', replaced = "
+                "'superseded' — or omit the endedAt/outcome pair to leave the "
+                "decision open.")
         if "outcome" in decision_spec:
             raw_outcome = decision_spec["outcome"]
             # The outcome slot holds an option id or the literal `none` — an
@@ -407,20 +453,30 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         for pid, oid in option_ids.items():
             try:
                 # `_create_edge` is idempotent (MERGE), so a re-run re-asserts
-                # the same menu without minting twins.
-                sdk._create_edge("aboutObject", decision_id, oid)
+                # the same menu without minting twins. The SOURCE is the option
+                # and the TARGET is the decision event — `(entity)-[:consideredIn]
+                # ->(:Event)` — so the menu is label-agnostic by construction.
+                sdk._create_edge("consideredIn", oid, decision_id)
             except Exception as e:
                 print(f"  ⚠ menu {ctx} → {pid}: {e}")
         if option_ids:
             print(f"  ✓ menu: {len(option_ids)} option(s) linked to the decision")
-        # `ℹ`, not `⚠`: a deliberately DISCLOSED model gap, not a soft-failed
-        # write — the smoke test's "no ⚠" assertion is about the #49 TypeError
-        # class (a write that silently did nothing), and this notice exists to
-        # stop exactly that being inferred.
-        print("  ℹ participation ROLES are not written — the role is a "
-              "participation-edge attribute and the structural-edge lane has no "
-              "attribute carrier yet (#15147 S4). 'What did we weigh' is "
-              "recorded; 'which did we reject' is not.")
+            # The roles are a READ, not a write (S4): show what the record now
+            # DERIVES, so "which did we reject" is answerable from the run it
+            # was asked about. Reported only when it can be read; a failure here
+            # must not fail the filing that already succeeded.
+            try:
+                derived = participation_roles(sdk, decision_id)
+                if derived["roles"]:
+                    counts: dict[str, int] = {}
+                    for _role in derived["roles"].values():
+                        counts[_role] = counts.get(_role, 0) + 1
+                    print("  ✓ roles (derived): " + ", ".join(
+                        f"{n} {role}" for role, n in sorted(counts.items()))
+                        + (" — selection not in the menu"
+                           if derived["selected_not_in_menu"] else ""))
+            except Exception as e:
+                print(f"  ⚠ roles {ctx}: {e}")
 
     # ── Compute confidence per option ──
     result: dict = {"context": ctx, "operators": operator_rows,

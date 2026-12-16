@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import ClassVar
 
 import pytest
 from fastmcp import FastMCP
@@ -10,7 +11,7 @@ from mcp.types import ToolAnnotations
 
 
 class TestFastMCPAddToolSpike:
-    """Gate 0: Validate FastMCP 3.4.6 add_tool(from_function(annotations=...))."""
+    """Gate 0: Validate FastMCP's add_tool(from_function(annotations=...))."""
 
     def test_from_function_with_annotations(self):
         """FunctionTool.from_function preserves annotations."""
@@ -29,9 +30,9 @@ class TestFastMCPAddToolSpike:
             ),
         )
         assert tool.name == "my_tool"
-        assert tool.annotations.readOnlyHint is True
-        assert tool.annotations.idempotentHint is True
-        assert tool.annotations.destructiveHint is False
+        assert tool.annotations.read_only_hint is True
+        assert tool.annotations.idempotent_hint is True
+        assert tool.annotations.destructive_hint is False
 
     def test_add_tool_registers_in_list(self):
         """add_tool() makes the tool appear in _list_tools()."""
@@ -48,7 +49,7 @@ class TestFastMCPAddToolSpike:
             assert "spike_echo" in tool_names
             # Verify annotations survive the round-trip
             spike = next(t for t in tools if t.name == "spike_echo")
-            assert spike.annotations.readOnlyHint is True
+            assert spike.annotations.read_only_hint is True
 
         asyncio.run(_check())
 
@@ -234,7 +235,22 @@ class TestRegistryEquivalence:
         # BUILT (`POST /v1/graphs/{graph_id}/ingest`) and its only product caller
         # (`tools/curate_graph.py`) moved onto it. This is the owner's target count
         # reached: 27 MCP tools, 40 SDK methods.
-        assert len(TOOL_REGISTRY) == 27, f"Expected 27, got {len(TOOL_REGISTRY)}"
+        # ⛔ #15147 S6/S7/S9: 27 -> 28 — `tortoise_rank_options` is ADDED (the
+        # read-only, decision-scoped what-if; owner-approved 2026-12-04, recorded
+        # in `docs/product/canonical-mcp-tools.md`). No door is retired in that
+        # change: `tortoise_write_question` and `tortoise_record_decision` are
+        # RESHAPED in place and `tortoise_belief_timeline` was already retired
+        # into `check_confidence(topic=...)` by #11609 Phase 2.
+        # ⛔ #15195 (2026-12-07, PR #15519): 27 -> 28 — the owner approved ONE new
+        # door, `tortoise_choices`, raising the target the way #3540 did. The
+        # amendment and its counts are recorded in
+        # `docs/product/canonical-mcp-tools.md`, and `high_water_counts` is raised
+        # explicitly in the same change — a re-cut cannot raise that pin alone.
+        # ⛔ THE MERGE: both raises are real and they STACK, so this tree derives 29
+        # rather than either side's 28. Two separately approved doors from two
+        # branches — `choices` (main) and `rank_options` (this PR) — not two
+        # spellings of one, and neither was dropped to make the merge clean.
+        assert len(TOOL_REGISTRY) == 29, f"Expected 29, got {len(TOOL_REGISTRY)}"
         names = {t.name for t in TOOL_REGISTRY}
         # The 16 #3863 retirements, the 2 per-source switches #3540 ruling B
         # consolidated, the 5 #4282 container members, the 14 #11609 lane B
@@ -246,7 +262,9 @@ class TestRegistryEquivalence:
         # registered their destinations (`create_edge`, `create_operator`,
         # `events_poll`, `delete`, `list_graphs`).
         # #11609 lane P11: 73 -> 82 — the nine envelope doors (see the paragraph above).
-        assert len(retired) == 82, f"Expected 82 retired, got {len(retired)}"
+        # #15761 Option A: 82 -> 83 — `tortoise_mine_knowledge_from_session` retired forward
+        # into `tortoise_ingest_knowledge` (live stays 29, Net 0).
+        assert len(retired) == 83, f"Expected 83 retired, got {len(retired)}"
         assert not (retired & names), f"Retired names still live: {retired & names}"
         # #405's `validate_domain` capability is not lost: #4282 retired the door into the
         # `graph_overview` container, which dispatches `section="validate_domain"`. Asserting
@@ -401,7 +419,7 @@ class TestRegistryEquivalence:
         from tortoise.tool_registry import RETIRED_TOOL_REGISTRY as _RETIRED
         served_names = {t.name for t in (*TOOL_REGISTRY, *_RETIRED)}
         assert "tortoise_mine_conversations" in served_names, "still-served retired shim left the registry"
-        assert "tortoise_mine_knowledge_from_session" in names, "Missing #787 container destination"
+        assert "tortoise_ingest_knowledge" in names, "Missing #787 / #15761 container destination"
 
     def test_no_duplicate_names(self):
         """No two registry entries share the same name."""
@@ -447,7 +465,7 @@ class TestCapabilityMapLiteralIntegrity:
     and `test_tool_risk_tiers.py` all passed. The only instrument that saw it was `ruff`'s `F601`
     (`agent-infra-ci / lint`), and `lint` is NOT one of `main`'s required contexts (required:
     `pricing-artifact`, `docs`, `test-isolation`, `license-surface`, `legal-e2e`,
-    `python-ci-gate`, `ai-review-gate`). So a duplicate that carried a WRONG value would win
+    `python-ci-gate`, `ai-review-gate`, `secrets (gitleaks)`, `dependencies (dependency-review)`). So a duplicate that carried a WRONG value would win
     silently at merge time and no REQUIRED job would red: the guard would still report on the
     name the last pair happened to hold. This pins the class in the required `python-ci-gate`.
     """
@@ -544,10 +562,10 @@ class TestCurationGroups:
             tools_by_group,
         )
         entry = next(t for t in TOOL_REGISTRY
-                     if t.name == "tortoise_mine_knowledge_from_session")
+                     if t.name == "tortoise_ingest_knowledge")
         assert entry.group == "sessions", f"got {entry.group}"
         assert entry.http_policy is True, "must be exposed on HTTP surfaces"
-        assert any(t.name == "tortoise_mine_knowledge_from_session"
+        assert any(t.name == "tortoise_ingest_knowledge"
                    for t in tools_by_group("sessions"))
         shim = next(t for t in RETIRED_TOOL_REGISTRY
                     if t.name == "tortoise_session_capture")
@@ -564,7 +582,7 @@ class TestCurationGroups:
         assert entry.group == "sessions", f"got {entry.group}"
         assert entry.http_policy is True, "must be exposed on HTTP surfaces"
         assert entry.annotations is not None \
-            and entry.annotations.readOnlyHint is False, \
+            and entry.annotations.read_only_hint is False, \
             "override writes are mutations (write-classified)"
         assert any(t.name == "tortoise_graph_set_recording"
                    for t in tools_by_group("sessions"))
@@ -790,27 +808,33 @@ class TestAgentAddressableIntegrations:
         assert entry.http_policy is True
 
 
+def _served_description(name: str) -> str:
+    """The description an agent reads for `name` — LIVE first, then the shim.
+
+    #11609 batch 2 retired several names whose description IS the agent-facing
+    contract (the session-capture consent basis is the load-bearing one), and a
+    retired name still answers with its original body and description (#3883),
+    so looking only at `TOOL_REGISTRY` would make the contract unassertable the
+    moment it went off the advertised surface.
+
+    Module-level because TWO gates read it (#15147: the AX copy rules and the
+    length cap) and a second copy of this lookup is how one of them quietly stops
+    reading the thing it claims to read.
+    """
+    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
+    for entry in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY):
+        if entry.name == name:
+            return entry.description
+    raise AssertionError(f"{name} is neither live nor retired")
+
+
 class TestDescriptionImprovements:
     """Epic #888 no-regret item 4: sharpened descriptions for the top-confused
     tools (query family, search, entity_profile vs list_topics) so agents can
     pick the right tool from the tools/list descriptions alone.
     """
 
-    @staticmethod
-    def _desc(name: str) -> str:
-        """The description an agent reads for `name` — LIVE first, then the shim.
-
-        #11609 batch 2 retired several names whose description IS the agent-facing
-        contract (the session-capture consent basis is the load-bearing one), and a
-        retired name still answers with its original body and description (#3883),
-        so looking only at `TOOL_REGISTRY` would make the contract unassertable the
-        moment it went off the advertised surface.
-        """
-        from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
-        for entry in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY):
-            if entry.name == name:
-                return entry.description
-        raise AssertionError(f"{name} is neither live nor retired")
+    _desc = staticmethod(_served_description)
 
     def test_query_description_covers_merged_params(self):
         """The EXACT read still advertises its paging, at the door that now carries it.
@@ -907,13 +931,172 @@ class TestDescriptionImprovements:
         # too: the shim keeps answering, but it is no longer ADVERTISED, and a
         # consent basis that only ships on a retired name is a basis the next agent
         # never sees (#11609 batch 2 review).
-        for name in ("tortoise_mine_knowledge_from_session", "tortoise_session_capture"):
+        for name in ("tortoise_ingest_knowledge", "tortoise_session_capture"):
             d = self._desc(name)
             assert "consent" in d.lower(), (name, d)
             assert "agreement" in d.lower(), (name, d)
             assert "before you call" in d.lower(), (
                 f"{name}: the disclosure obligation must be stated where the agent "
                 f"reads it (#3662)")
+
+
+class TestDescriptionCap:
+    """#15147 AX — a description is a cost EVERY agent pays on EVERY session.
+
+    Owner ruling (#9660): *"every agent that ever connects the mcp has to read
+    the list of tools on every single session"* — so a description's LENGTH is a
+    cost, not a style preference. Measured at this head the live surface's
+    descriptions were median 245, p90 838, max 1576 characters.
+
+    The cap is 300 for every NEW or CHANGED description. The entries that were
+    already over it when the cap landed are recorded **by name with their measured
+    length** — `OVER_CAP` below — so they cannot grow and a new one cannot join.
+    ⛔ Shrinking one of them (or retiring it) means REMOVING its row here: the
+    ledger is a baseline, not an exemption list, and
+    `test_the_baseline_measures_only_real_exceptions` reds on a stale row.
+    """
+
+    CAP = 300
+
+    #: LIVE descriptions above the cap at the change that introduced it (#15147
+    #: S6/S7/S9), with the length measured then. ⛔ ADD NOTHING HERE — a new or
+    #: changed description must fit the cap; these are pre-existing incumbents
+    #: whose rewrite is not this issue's work.
+    #:
+    #: That rule is why `tortoise_choices` IS here and is not a violation of it: it
+    #: landed on `main` (#15540) while this branch was open, so it is a pre-existing
+    #: incumbent at the merge rather than a description this change added or
+    #: reshaped. Its row carries the length MEASURED on the merged tree. Shortening
+    #: it is a change to another issue's served copy, not this one's.
+    #:
+    #: `tortoise_choices` moved again for the same reason: #15641 ("three words, one
+    #: per belief") reshaped its served copy on `main` and left this ceiling stale at
+    #: 1723, so the row read as a GROWTH rather than as the incumbent it is (#15644).
+    #: Re-measured at the merged tree: 2167. Shortening it is still #15195's copy to
+    #: change, not this lane's — and the ceiling above still stops any further growth.
+    #:
+    #: `tortoise_adjust_relationship` moved for the same reason, and it is the same
+    #: reading: #14936/#15666 (`7b1d2983c5`) renamed the modulation vocabulary on the
+    #: served copy — `strength` → `magnitude`/`charge`, "this verb is the one for
+    #: RELEVANCE" — and left this ceiling stale at 630, so the row read as a GROWTH
+    #: rather than as the incumbent it is. Re-measured on the merged tree: 756.
+    #: Shortening it is #14936's served copy to change, not this lane's — and the
+    #: ceiling still stops any further growth. (The surface baseline was re-cut in the
+    #: same change: `config/surface-manifest.yml`, via `tools/surface_manifest.py cut`.)
+    OVER_CAP: ClassVar[dict[str, int]] = {
+        "tortoise_mine_knowledge_from_directory": 324,
+        "tortoise_refresh_confidence": 363,
+        "tortoise_review_link_candidates": 406,
+        "tortoise_manage_source_trust": 418,
+        "tortoise_delete_knowledge": 422,
+        "tortoise_check_connection": 441,
+        "tortoise_get_historical_knowledge": 469,
+        "tortoise_poll_events": 470,
+        "tortoise_graph_overview": 501,
+        "tortoise_graph_set_recording": 522,
+        "tortoise_update_knowledge": 541,
+        "tortoise_adjust_relationship": 756,
+        "tortoise_list_knowledge": 633,
+        "tortoise_link_entities": 637,
+        "tortoise_get_entity": 737,
+        "tortoise_explore_connections": 805,
+        "tortoise_supersede_knowledge": 838,
+        "tortoise_index_sources_from_directory": 842,
+        "tortoise_create_entity": 868,
+        "tortoise_check_confidence": 929,
+        "tortoise_manage_sources": 1079,
+        "tortoise_search_knowledge": 4077,
+        "tortoise_choices": 2167,
+    }
+
+    def test_no_description_is_over_the_cap_unless_it_is_a_named_exception(self):
+        """The gate. A new over-cap description fails HERE, by name.
+
+        An exception ledger that silently absorbed every offender would be the
+        no-op gate the cap exists to prevent, so membership is asserted as a
+        SUBSET (nothing new can join) and the recorded length is asserted as a
+        CEILING (nothing can grow).
+        """
+        from tortoise.tool_registry import TOOL_REGISTRY
+
+        over = {t.name: len(t.description) for t in TOOL_REGISTRY
+                if len(t.description) > self.CAP}
+        unknown = sorted(set(over) - set(self.OVER_CAP))
+        assert not unknown, (
+            f"description(s) over the {self.CAP}-character cap with no recorded "
+            f"exception: {unknown}. Shorten the text (sentence 1: what it does; "
+            "sentence 2: when to call it; one clause: the neighbour you might "
+            "confuse it with) — or, if this is a genuinely pre-existing "
+            "incumbent, record it in OVER_CAP with its length")
+        for name, length in over.items():
+            assert length <= self.OVER_CAP[name], (
+                f"{name} grew from {self.OVER_CAP[name]} to {length} characters — "
+                "the cap applies to CHANGED descriptions too")
+
+    def test_the_baseline_measures_only_real_exceptions(self):
+        """A stale ledger row is a lie the other test cannot see.
+
+        Once a text shrinks under the cap (or its tool retires) the recorded
+        exception no longer describes anything, and leaving it behind would let a
+        future edit grow that description back to the recorded ceiling unnoticed.
+        """
+        from tortoise.tool_registry import TOOL_REGISTRY
+
+        by_name = {t.name: t for t in TOOL_REGISTRY}
+        for name in self.OVER_CAP:
+            assert name in by_name, (
+                f"{name} is no longer live — drop its OVER_CAP exception")
+            actual = len(by_name[name].description)
+            assert actual > self.CAP, (
+                f"{name} is now {actual} characters, under the {self.CAP} cap — "
+                "drop its OVER_CAP exception so the ledger measures only real "
+                "exceptions")
+
+    def test_the_descriptions_this_change_reshaped_are_inside_the_cap(self):
+        """The four #15147 S6/S7/S9 descriptions, asserted by NAME.
+
+        "Not in the ledger" is not enough on its own: the ledger could be edited
+        in the same change, and these four are the surface this issue is
+        accountable for. `tortoise_belief_timeline` is RETIRED into
+        `check_confidence(topic=...)` and still SERVED through the #3883 shim, so
+        it is read from the union of both registries.
+        """
+        from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
+
+        everything = {t.name: t for t in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY)}
+        for name in ("tortoise_write_question", "tortoise_record_decision",
+                     "tortoise_rank_options", "tortoise_belief_timeline"):
+            assert name in everything, f"{name} is neither live nor retired"
+            length = len(everything[name].description)
+            assert length <= self.CAP, (name, length, everything[name].description)
+            assert name not in self.OVER_CAP, f"{name} must not be an exception"
+
+    def test_rank_options_description_distinguishes_from_check_confidence(self):
+        """S9's boundary clause, asserted on the served text alone.
+
+        The two tools are the pair an agent can confuse: one returns this
+        graph's BELIEF (and its `recompute=True` arm PERSISTS), the other returns
+        a read-only WHAT-IF for one decision. The description must therefore
+
+          * name `tortoise_check_confidence` as the belief path,
+          * state the what-if basis (that the number came from a scenario), and
+          * ⛔ NOT claim to return a belief — a caller who reads "belief" and
+            then treats the number as stored confidence has been misled by the
+            one string it read before calling.
+        """
+        d = _served_description("tortoise_rank_options")
+        assert "tortoise_check_confidence" in d, (
+            f"the confusable neighbour must be NAMED, not implied: {d}")
+        assert "what-if" in d.lower(), d
+        assert "basis" in d.lower(), (
+            f"the what-if basis must be stated in the description: {d}")
+        lowered = d.lower()
+        for over_claim in ("returns a belief", "returns the belief",
+                           "its confidence", "ranked by confidence"):
+            assert over_claim not in lowered, (
+                f"the ranking description claims to return belief ({over_claim!r}): {d}")
+        assert "not this graph's belief" in lowered, (
+            f"the negation is what makes the number safe to read: {d}")
 
 
 class TestFastMCPAdapter:
@@ -979,9 +1162,9 @@ class TestFastMCPAdapter:
             tools = await mcp._list_tools()
             by_name = {t.name: t for t in tools}
             cp = by_name["tortoise_register_source"]
-            assert cp.annotations.readOnlyHint is False
-            assert cp.annotations.idempotentHint is True
-            assert cp.annotations.destructiveHint is False
+            assert cp.annotations.read_only_hint is False
+            assert cp.annotations.idempotent_hint is True
+            assert cp.annotations.destructive_hint is False
 
             # Spot-check: a pure READ is readOnly=True. ⛔ #11609 lane P12: the
             # archived `tortoise_query` was this row, and neither of its successors
@@ -990,7 +1173,7 @@ class TestFastMCPAdapter:
             # `readOnlyHint` is DELIBERATELY False on them (#4122). The spot-check moves
             # to a tool that really is `read`, which is the property this arm is about.
             q = by_name["tortoise_get_entity"]
-            assert q.annotations.readOnlyHint is True
+            assert q.annotations.read_only_hint is True
 
         asyncio.run(_check())
 
@@ -1254,7 +1437,7 @@ def _probe(name: str, sdk_method: str, *, annotations, http_policy: bool,
     """
     from tortoise.tool_registry import ToolDefinition
     if risk is None:
-        risk = "read" if annotations.readOnlyHint is True else "write"
+        risk = "read" if annotations.read_only_hint is True else "write"
     return ToolDefinition(
         name=name, id=f"surface.probe.{name.removeprefix('tortoise_')}",
         description="probe", annotations_override=annotations, risk=risk,
@@ -2407,7 +2590,7 @@ class TestReadTierCannotHideAnOutOfBoundaryWrite:
                     if e.name == "tortoise_paginated_query")
         maint = dataclasses.replace(real, risk="maintenance")
         # the premise: the hint does NOT say read, and the permission says read
-        assert maint.annotations.readOnlyHint is False
+        assert maint.annotations.read_only_hint is False
         assert maint.writes is False
         violations = tsc.write_classification_violations([maint])
         assert any("out-of-boundary mutation" in v
@@ -2570,7 +2753,7 @@ class TestReadTierCannotHideAnOutOfBoundaryWrite:
 
         entry = next(e for e in served_registry() if e.name == "tortoise_events_poll")
         assert entry.annotations is not None
-        assert entry.annotations.readOnlyHint is True, (
+        assert entry.annotations.read_only_hint is True, (
             "tortoise_events_poll must keep the read hint (#9576 ruling) — a "
             "confirmation prompt per poll is the cost of dropping it")
         assert entry.writes is False
@@ -2729,9 +2912,17 @@ class TestToolIdentity:
         # ⛔ #14919: the SERVED census 55 -> 54 and the LIVE write half 18 -> 17 —
         # `tortoise_ingest` is ARCHIVED, so it leaves BOTH: an archive has no forwarding
         # pointer, so unlike a retirement it does not swap a live writer for a shim.
-        assert len(WRITE_TOOL_NAMES) == 54, f"write census moved: {len(WRITE_TOOL_NAMES)}"
+        # #15195 (2026-12-07, PR #15519): SERVED 54 -> 55 and LIVE 17 -> 18 —
+        # `tortoise_choices` is a LIVE writer that arrives with no shim, so BOTH
+        # halves move by one (a retirement swaps a live writer for a shim and moves
+        # only LIVE). The capability is new: membership had no writer the fold could
+        # see before it (§8.0 of the design).
+        # #15761 Option A: SERVED 55 -> 56, LIVE stays 18 — `tortoise_ingest_knowledge`
+        # replaces `tortoise_mine_knowledge_from_session` on the live surface while the
+        # retired name stays served as a #3883 shim (+1 retired writer, Net 0 live).
+        assert len(WRITE_TOOL_NAMES) == 56, f"write census moved: {len(WRITE_TOOL_NAMES)}"
         live = frozenset(t.name for t in TOOL_REGISTRY if t.writes)
-        assert len(live) == 17, f"live write census moved: {len(live)}"
+        assert len(live) == 18, f"live write census moved: {len(live)}"
 
     def test_gate_refuses_read_scope_for_every_writer_annotated_entry(self):
         """#4474: a `graphs:read`-only key is REFUSED for EVERY entry that writes.
@@ -2780,7 +2971,13 @@ class TestToolIdentity:
         # ⛔ #14919: 55 -> 54, the same archive (`tortoise_ingest`) — it was a WRITER, so
         # its departure leaves the derived case list one shorter; the loop below covers
         # every remaining writer, and this pin is what stops the loop covering nothing.
-        assert len(writers) == 54, writers
+        # ⛔ #15195 (2026-12-07, PR #15519): 54 -> 55 — `tortoise_choices` is a LIVE
+        # writer arriving with no shim, so the derived case list below covers one
+        # more writer. The sibling census arm above states the same pair from the
+        # other direction.
+        # #15761 Option A: 55 -> 56 served writers (live stays 18, +1 retired shim
+        # `tortoise_mine_knowledge_from_session` alongside live `tortoise_ingest_knowledge`).
+        assert len(writers) == 56, writers
         for name in ("tortoise_index_files", "tortoise_dream",
                      "tortoise_index_sessions", "tortoise_ingest_corpus"):
             assert name in writers, f"#4474 case dropped: {name}"
@@ -2810,7 +3007,7 @@ class TestToolIdentity:
 
         reads = sorted(
             e.name for e in TOOL_REGISTRY
-            if e.annotations is not None and e.annotations.readOnlyHint is True
+            if e.annotations is not None and e.annotations.read_only_hint is True
         )
         assert reads, "no read-annotated tool in the live registry"
 

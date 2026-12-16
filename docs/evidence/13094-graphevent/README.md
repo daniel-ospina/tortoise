@@ -53,7 +53,7 @@ naming it (that scan's text occurs four times in `hosted_backup.py`; the two row
 | 10 | `purge_overflow` (delete) | `event_store.py:1215` | ordered, limited delete | maintenance |
 | 11 | `reestablish_watermark` (the POST-wipe re-establishment; the pre-wipe capture reads `:GraphEventMeta`) | `event_store.py:645` | aggregate `max, min` | maintenance |
 | 12 | `_refresh_first_seq` | `event_store.py:1266` | aggregate `min` inside an RMW on the **sibling** label | maintenance |
-| 13 | `webhook_delivery._events_head` | `webhook_delivery.py:1049` | aggregate `max` | maintenance |
+| 13 | `webhook_delivery._events_head` | `webhook_delivery.py:1068` | aggregate `max` | maintenance |
 | 14 | `_restore_event_meta` | `hosted_backup.py:892` | aggregate `max, min` | maintenance |
 | 15 | whole-graph scan (restore's dirty-target pre-check) | `hosted_backup.py:1382` | a label-agnostic read of the target graph | maintenance |
 | 16 | whole-graph scan (restore's node-count verification) | `hosted_backup.py:1583` | a label-agnostic read of the graph | maintenance |
@@ -74,7 +74,7 @@ walk, no fulltext query, no EP walk, no vector query. Every one is a key lookup,
 an aggregate, a predicate delete, or the schema those depend on; those are SQL shapes paying RAM prices.
 The **serving** row is exactly one statement *in this table* — so a re-home re-points one censused read
 and not a family of them. ⚠️ That is a fact about the TABLE, not about the tree: the export endpoint's
-own whole-graph scan (`hosted_api.py:38445`) is a serving reader under this census's own class rule and
+own whole-graph scan (`hosted_api._export_graph_snapshot`) is a serving reader under this census's own class rule and
 is deliberately **not censused** (`#14204`; the exclusion is stated in §7 step 4 and in the restore row's
 own `why`), so a re-point driven by this census alone would leave the export endpoint reading the old
 home. A re-home must re-point it too.
@@ -87,14 +87,14 @@ home. A re-home must re-point it too.
   one file holds the same statement twice. ⛔ **Where that is a proof and where it is not**: the
   `event_store.py` dedupe pair is the ONLY two occurrences of its text in that file, so deleting one reds
   the census; the two `hosted_backup.py` restore-side scans share their text with four occurrences in
-  that file (one more live read at `:3652`, plus a docstring mention at `:3491`), so those rows pin the
+  that file (one more live read at `:3683`, plus a docstring mention at `:3522`), so those rows pin the
   EXACT count — deleting any of the four reds (`occurrences`), which a `min_occurrences` floor did not
   do: measured, deleting BOTH censused sites left 2 and stayed green. What the pin still cannot do is
   say WHICH occurrence a row addresses — the `line` is that address and nothing grades it. ⚠️ Both of
   those rows are in `restore_graph`; **the export side is not censused at all** — the paged dump's node
   statement is `_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`) and the export endpoint's own
-  whole-graph scan is `hosted_api.py:38445` (`_export_graph_snapshot`; the `:GraphEvent` branch is
-  `:38475` and the append `:38483`), and no row carries either (`#14204`).
+  whole-graph scan is `hosted_api._export_graph_snapshot` (its `:GraphEvent` branch and its
+  `events.append(d)`), and no row carries either (`#14204`).
 * `…::test_the_census_covers_the_labels_schema_as_well_as_its_readers` — the three DDL rows exist and are
   `maintenance`; an earlier cut of this census omitted them, which is how a re-home ships a store with no
   indexes.
@@ -355,7 +355,7 @@ Both suites are re-run after this PR's last push; counts are in `WORKTREE-REPORT
 | file | what it is |
 |---|---|
 | `tools/graphevent_home.py` | the census as data (`READERS`), the residency reader, and the **`superset` verb** that answers `#13094`'s blocking question on a real tenant — read-only by mechanism (§3.1), with exit `2` for "no verdict" |
-| `tests/test_13094_graphevent_home.py` | 40 pins: the census resolving (with `min_occurrences`), its DDL completeness, the unique-constraint row naming the dedupe layer that actually holds (with `event_store.py`'s own bytes as the arm, so a lane that fixes `#14212` the module way must re-derive the row), the capability vocabulary, the capability-arm control table as a SPECIFICATION (a LITERAL expected arm per shape — three RE-SPACED and two BACKTICK-QUOTED spellings so `_NO_WS` is discriminating on both bypasses, `apoc.` / `call algo` / both `db.idx.*` procedures each pinned by their own row, and every arm that a first-match ordering does NOT exempt (`*1..`, `*..`, `)<-`, `shortestpath`) — plus a completeness pin that every arm in the tool is either pinned or declared undecidable, and that the two sets are a PARTITION), the two producer refutations (executed, with a positive control), the `#4664` mechanism refusal (executed), the verdict's three deficit classes (missing type, missing row, mapped type), the empty-feed vacuity on BOTH sides, the paging cursor against duplicate and fractional `seq` (with two rows sharing `(seq, type, payload)` so the `event_id` half of the dedupe key is discriminating), the completeness counts (NULL `seq`, a short read, and a PRESENT non-string `event_id` — the arm that reds if the predicate is relaxed to `is None`), the graph-minting refusal at the reader, at `superset`, and at `residency`'s own totals read (including that the graph is refused BEFORE the journal is paged), which side the `no_verdict` message names, a capability-bearing reader making the derived census verdict say so, the exit-code contract, the measurement script's own refusal code, the measurement script's module command addressing its PROBE GRAPH KEY rather than a constraint name (reverting that slot once left the suite green while the census published a false server limit), and the same script refusing a run whose schema statement did not install — asserted at the ISSUANCE PATH (`execute_command`'s own argv, with a whitespace-bearing key) and at `main()`'s exit 2, plus that gate's ACCEPTING arm (a complete schema must still publish a measurement, so a gate that refuses ALWAYS cannot pass either), a run that COULD NOT RUN exiting 2 rather than escaping as a traceback (Python's uncaught-exception exit is 1, the code `1` this README reserves for a produced verdict), the committed census being the verb's own bytes (the drift pin), the export-scan cites OPENING on the def / branch / append they name — derived from this sentence, because the equality arm above compares artifact to tool and both carried the same offset-shifted numbers once, the guard's comment/literal pre-pass agreeing with the write gate's grammar on every non-backtick input while keeping the one backtick branch that grammar cannot express (so a `//` inside `\`a//b\`` cannot swallow a pattern), and this declared count matching the file's own count |
+| `tests/test_13094_graphevent_home.py` | the pins: the census resolving (with `min_occurrences`), its DDL completeness, the unique-constraint row naming the dedupe layer that actually holds (with `event_store.py`'s own bytes as the arm, so a lane that fixes `#14212` the module way must re-derive the row), the capability vocabulary, the capability-arm control table as a SPECIFICATION (a LITERAL expected arm per shape — three RE-SPACED and two BACKTICK-QUOTED spellings so `_NO_WS` is discriminating on both bypasses, `apoc.` / `call algo` / both `db.idx.*` procedures each pinned by their own row, and every arm that a first-match ordering does NOT exempt (`*1..`, `*..`, `)<-`, `shortestpath`) — plus a completeness pin that every arm in the tool is either pinned or declared undecidable, and that the two sets are a PARTITION), the two producer refutations (executed, with a positive control), the `#4664` mechanism refusal (executed), the verdict's three deficit classes (missing type, missing row, mapped type), the empty-feed vacuity on BOTH sides, the paging cursor against duplicate and fractional `seq` (with two rows sharing `(seq, type, payload)` so the `event_id` half of the dedupe key is discriminating), the completeness counts (NULL `seq`, a short read, and a PRESENT non-string `event_id` — the arm that reds if the predicate is relaxed to `is None`), the graph-minting refusal at the reader, at `superset`, and at `residency`'s own totals read (including that the graph is refused BEFORE the journal is paged), which side the `no_verdict` message names, a capability-bearing reader making the derived census verdict say so, the exit-code contract, the measurement script's own refusal code, the measurement script's module command addressing its PROBE GRAPH KEY rather than a constraint name (reverting that slot once left the suite green while the census published a false server limit), and the same script refusing a run whose schema statement did not install — asserted at the ISSUANCE PATH (`execute_command`'s own argv, with a whitespace-bearing key) and at `main()`'s exit 2, plus that gate's ACCEPTING arm (a complete schema must still publish a measurement, so a gate that refuses ALWAYS cannot pass either), a run that COULD NOT RUN exiting 2 rather than escaping as a traceback (Python's uncaught-exception exit is 1, the code `1` this README reserves for a produced verdict), the committed census being the verb's own bytes (the drift pin), the guard's comment/literal pre-pass agreeing with the write gate's grammar on every non-backtick input while keeping the one backtick branch that grammar cannot express (so a `//` inside `\`a//b\`` cannot swallow a pattern) |
 | `docs/evidence/13094-graphevent/measure_graphevent_residency.py` + 2 JSON outputs | the residency measurement above, reproducible; it refuses any graph name outside the `probe_13094` prefix with **exit 2**, and exits **2** again when a run's schema statement did not install (`schema_complete: false` — a population measured without the schema it claims must not be quoted as one); `1` is reserved for a produced verdict, so a refusal never shares it |
 | `docs/evidence/13094-graphevent/readers.json` | the census table, as the verb emits it |
 
@@ -388,7 +388,7 @@ no longer carries a typed count or a typed file list, which is why the earlier r
 (a tree-level count and the two PRs it was attributed to) is DELETED rather than re-cut: both halves
 were true of the head they were measured at and neither is a claim about the tree now. Each block carries a
 count this PR re-derived
-(`16` distinct cite targets above the pivot from `501` in all, over `219` citing files —
+(`17` distinct cite targets above the pivot from `504` in all, over `215` citing files —
 `uv run python tools/hosted_api_cite_census.py --json` prints every one of those three, and
 `--check` grades the two note blocks against the same measurement, so none of them is a hand
 count), not a
@@ -427,10 +427,10 @@ remaining scope** (its comment 7065026251), in the order the constraints force:
    delete a row unless the census proves coverage in the same process (the `#13610`/`#13796` pattern
    already used for vectors: a gate that is **measured, never asserted**).
 4. **Re-point the four maintenance readers** that reach the label directly rather than through
-   `read_after`: `_events_head` (`webhook_delivery.py:1049`), `_restore_event_meta`
+   `read_after`: `_events_head` (`webhook_delivery.py:1068`), `_restore_event_meta`
    (`hosted_backup.py:892`), and the two restore-side scans (`:1382`/`:1583`). ⚠️ Neither is an
    export scan — both are in `restore_graph`, and the export side is NOT censused at all
-   (`hosted_backup.py:454` and `hosted_api.py:38445`, #14204), so a re-point driven by this census
+   (`hosted_backup._DUMP_NODE_PAGE_QUERY` and `hosted_api._export_graph_snapshot`, #14204), so a re-point driven by this census
    alone would leave the export endpoint reading the old home.
 5. **Prove it on a scratch tenant** with the `superset` verb before and after, and only then strip.
 6. **Falsifiers, stated up front:** (a) with the record short of the graph, the cutover REFUSES and

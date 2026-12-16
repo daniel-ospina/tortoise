@@ -1,6 +1,7 @@
 ---
 title: "Core hypothesis — the graph is the memory, not the summaries (epic #909 + product)"
 type: strategy
+audience: public
 domain: product
 doc_status: draft — owner-approved framing, research-backed
 created: 2026-08-12

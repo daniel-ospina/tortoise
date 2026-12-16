@@ -37,7 +37,10 @@ from tortoise.sdk import TortoiseSDK
 
 EXPECTED_CHAIN = [
     "jobToBeDone", "useCase", "feature", "userJourney",
-    "workflow", "requirement", "architecture",
+    # #15643: the terminal step is `component` — `architecture` was retired with
+    # the kind it labelled, and the chain was re-pointed at its successor rather
+    # than left ending at a kind no pack declares.
+    "workflow", "requirement", "component",
 ]
 
 
@@ -483,7 +486,10 @@ def _legacy_check_structure(graph) -> list[dict]:
     for row in graph.g.query(
         "MATCH (n:Point {status:'draft'}) "
         "WHERE n.is_operator = false "
-        "AND NOT (n)--() "
+        "OPTIONAL MATCH (n)-[r]-() "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+        "WITH n, count(r) AS deg "
+        "WHERE deg = 0 "
         "RETURN n.id, n.content, n.pointKind, n.createdAt "
         "ORDER BY n.createdAt"
     ).result_set:
@@ -881,7 +887,7 @@ class TestMCPValidateTool:
         from tortoise.tool_registry import RETIRED_USE_INSTEAD, TOOL_REGISTRY
         entry = next(t for t in TOOL_REGISTRY
                      if t.name == "tortoise_graph_overview")
-        assert entry.annotations.readOnlyHint is True
+        assert entry.annotations.read_only_hint is True
         assert 'section="validate_domain"' in RETIRED_USE_INSTEAD[
             "tortoise_validate_domain"]
 

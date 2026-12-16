@@ -3,8 +3,8 @@
 The defect this pins: the tier-2 PR legs run with an **EMPTY `TORTOISE_DB_URI`**
 (present and empty, never unset) by design — both the URI and `EXPECT_URI` are
 emptied, which is what keeps the E2E-6 tripwire **inert** on the tier-2 shape (it
-arms only when `full==true`, where both are set; `python-ci.yml:1243-1245`
-and `:2516-2518`; epic #1647 Task 9, cycle-6 P2-8), so "provision the URI" is a
+arms only when `full==true`, where both are set; `python-ci.yml:1225-1227`
+and `:2525-2527`; epic #1647 Task 9, cycle-6 P2-8), so "provision the URI" is a
 reversal of a recorded decision, not a fix. A selected test module that
 module-skips at import on an empty URI therefore collects ZERO tests in such a
 leg: `pytest --collect-only` exits 5 and the fail-closed manifest step kills the
@@ -360,8 +360,8 @@ def _collect_nothing_uri_less() -> frozenset[str]:
     This is not a model of the CI failure — it IS the failing command, run over
     the candidate set in one pytest invocation, with the leg's own environment
     shape: `TORTOISE_DB_URI` PRESENT AND EMPTY (`URI=""` is written into
-    `$GITHUB_ENV` and exported by the manifest step, `python-ci.yml:606-624` and
-    `:671`), not removed. The distinction is load-bearing — a module gating on
+    `$GITHUB_ENV` and exported by the manifest step, `python-ci.yml:1217-1248`), not
+    removed. The distinction is load-bearing — a module gating on
     `"TORTOISE_DB_URI" not in os.environ` collects under one shape and aborts
     under the other — so a maintainer must not "restore" this to `env -u`.
     `TORTOISE_TEST_EXPECT_URI=""` and `TORTOISE_TEST_CARVE_OUT="1"` are also set
@@ -376,7 +376,7 @@ def _collect_nothing_uri_less() -> frozenset[str]:
         return frozenset()
     # MATCH THE LEG'S ENV SHAPE EXACTLY. The tier-2 legs do not leave these
     # variables UNSET: "Compute docker URI" writes URI="" into $GITHUB_ENV and
-    # the manifest/run steps export it (python-ci.yml:606-624), so the leg sees
+    # the manifest/run steps export it (python-ci.yml:1217-1248), so the leg sees
     # TORTOISE_DB_URI PRESENT AND EMPTY. The two shapes are not interchangeable —
     # a module gating on `"TORTOISE_DB_URI" not in os.environ`, on `== ""`, or
     # on `os.environ.setdefault(...)`, behaves differently under each — and the
@@ -616,7 +616,8 @@ def test_declared_entries_exist_and_are_classified() -> None:
     A dead entry (a file no surface owns) is a no-op that protects nothing: it
     would be subtracted from a selection that never contained it.
     """
-    manifest = _MANIFEST()
+    # Declared manifest: a derived `core` row must not mask a dropped surface.
+    manifest = load_manifest(derive=False)
     for name in sorted(uri_requiring_files(manifest)):
         assert (TESTS / name).is_file(), f"uri_requiring names a missing file: {name}"
         assert classify_test_file(name, manifest) is not None, (
@@ -742,7 +743,7 @@ def test_docs_only_early_return_subtracts_the_lane() -> None:
 
 def test_slow_lane_subtracts_the_lane() -> None:
     """The test-slow legs get an EMPTY `TORTOISE_DB_URI` on a tier-2 PR too (not
-    an unset one — `python-ci.yml:1384-1390` writes `URI=""` into `$GITHUB_ENV`,
+    an unset one — `python-ci.yml:2501-2516` writes `URI=""` into `$GITHUB_ENV`,
     the same shape as the fast job), so a relocated
     `uri_requiring` file must not reach them.
 

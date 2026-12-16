@@ -137,6 +137,7 @@
   "timed_phase_seconds": 157.7
  },
  "pricing": {
+  "_cost_basis_note": "⛔ DO NOT 'FIX' THIS KEY AWAY (#15605, owner decision recorded in CONTRIBUTING.md, 'May this be committed to a public repo?'). `cost_basis_usd_per_gb_month` is 0.125 because that is the POSTGRES VENDOR'S PUBLIC LIST RATE for general-purpose disk -- a number anyone can look up on the rate card, and the same rate `product/pricing.json` prices postgres_storage overage above. The split is: a vendor's published list rate STAYS public; a figure WE derive from it (the provisioned-RAM rate carried through pack density, the margin multiples, the comparables anchor) goes to the private company repo. Deleting this key because it is called a 'cost basis' reddens tests/test_11691_vector_leg_budget.py (it re-derives the artifact's money half from this value) and would remove the frozen snapshot `--recompute` is defined against -- it is a RECORDED INPUT, not a live basis.",
   "cost_basis_usd_per_gb_month": 0.125,
   "overage_usd_per_gb_month": 0.3,
   "write_ops_usd_per_10k": 5.0,

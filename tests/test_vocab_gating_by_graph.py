@@ -213,8 +213,14 @@ class TestCompileValueBriefGating:
         ``_pack_namespaces`` is non-trivial and a narrowing is visible.
         """
         brief = compile_value_brief()
+        # #14936: `agent-ops` contributes no kindDef (`rule` is CORE now and its
+        # other kinds never had one), and a brief key is minted per kindDef — so
+        # the pack no longer appears here even though it IS installed. That is the
+        # consequence of the promotion, not a gating bug: its remaining prompt
+        # surface is `memory_granularity` (a RESERVED non-kind section) and its
+        # chain, and `agent-ops:ruleRevised` still reaches the classifier index.
         assert _brief_namespaces(brief) == {
-            DEV, MARKETING, "product-strategy", "pm", "agent-ops", "venture",
+            DEV, MARKETING, "product-strategy", "pm", "venture",
             "portfolio",
         }, "the default brief must still compile the whole catalog"
 
@@ -240,9 +246,9 @@ class TestCompileValueBriefGating:
         # tautology (None IS the default argument).
         empty_gate = compile_value_brief(installed_namespaces=frozenset())
         assert _brief_namespaces(default) == {
-            DEV, MARKETING, "product-strategy", "pm", "agent-ops", "venture",
-            "portfolio",
-        }, "fixture: the ungated brief must be non-trivially populated"
+            DEV, MARKETING, "product-strategy", "pm", "venture", "portfolio",
+        }, ("fixture: the ungated brief must be non-trivially populated "
+            "(#14936: `agent-ops` mints no brief key — see the sibling test)")
         assert _brief_namespaces(empty_gate) == set(), \
             "an EMPTY gate must narrow to core — otherwise None gates nothing"
         assert set(empty_gate) < set(default)
@@ -609,14 +615,16 @@ class TestGraphInstalledNamespaces:
 
         FAIL-ON: any ``pointKinds`` entry the pack manifest declares is
         missing from the prompt, or from the write gate's point leg.
-        REACHABLE: the dev manifest declares two pointKinds
-        (risk/technicalDebt), all of which the ungated compile
-        really carries — so both sides have rows, and dropping any one of
-        them from the gate reds this test.
+        REACHABLE: the dev manifest declares ONE point kind
+        (``technicalDebt``), which the ungated compile really carries — so
+        both sides have a row, and dropping ``dev:technicalDebt`` from the
+        gate reds this test.
 
         Residual (stated, not implied): the object/document legs are NOT
         compared. They are validated by the deterministic enforcer, which is
-        still ungated (#5163), so there is no write gate to agree WITH yet.
+        still ungated (#5163), so there is no write gate to agree WITH yet —
+        newly relevant, since #15683 moved ``dev:risk`` off the point axis and
+        into that uncompared object leg, where this test cannot see it.
         """
         _seed_install(sdk, DEV)
         declared_points = {f"{DEV}:{k}"

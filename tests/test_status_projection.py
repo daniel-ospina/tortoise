@@ -3760,15 +3760,32 @@ class TestAbsentStatusRendering:
 
         assert status_as_reported(None) == "live"
         # every label whose layer carries a `status` family, explicitly
-        for label in ("Point", "Subject", "Object"):
+        # (#15147: `Event` joined them — see the test below)
+        for label in ("Point", "Subject", "Object", "Event"):
             assert status_as_reported(None, label=label) == "live", label
 
-    def test_the_event_carve_out_is_not_flattened_to_live(self):
-        """``:Event``'s lifecycle is ``eventStatus`` — ``''`` is the honest
-        answer there, and it is the value ``''`` must KEEP meaning."""
-        from tortoise.live import status_as_reported
+    def test_the_event_now_CARRIES_the_family_too(self):
+        """⚠️ **REVERSED by #15147.** This test used to be
+        ``test_the_event_carve_out_is_not_flattened_to_live`` and pinned ``''``
+        for an ``:Event`` ("its lifecycle is ``eventStatus``"). The owner
+        reversed #13100 on 2026-12-03: an ``:Event`` carries the same four-word
+        lifecycle every knowledge kind does, so ``Event`` is IN
+        ``STATUS_CARRYING_EPISTEMIC_LABELS`` and an absent status READS live
+        there exactly as it does on a Point.
 
-        assert status_as_reported(None, label="Event") == ""
+        ``''`` still has exactly ONE meaning — "this peer's layer exposes no
+        ``status`` family" — and since the reversal no EPISTEMIC label answers
+        it; a non-epistemic label still does.
+        """
+        from tortoise.live import (
+            STATUS_CARRYING_EPISTEMIC_LABELS,
+            status_as_reported,
+        )
+
+        assert "Event" in STATUS_CARRYING_EPISTEMIC_LABELS
+        assert status_as_reported(None, label="Event") == "live"
+        # `""` keeps its meaning for a layer with no status family at all.
+        assert status_as_reported(None, label="Source") == ""
 
     def test_a_stored_status_is_never_defaulted(self):
         """The helper fills an ABSENT value only: a terminal status must pass

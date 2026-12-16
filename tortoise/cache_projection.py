@@ -95,7 +95,8 @@ THE FOUR PROPERTIES, AND WHERE EACH LIVES
    properties in :data:`FOLD_ON_CREATE_DEFAULTS`, whose DEFAULT belongs to the
    fold, not the record: a record row that is silent about a kind materializes the
    same constant the live fold would have written (#9634), for a column the
-   record HAS (the placement table spells `subjectKind`/`objectKind`/`title` `P`),
+   record HAS (the placement table spells all four `P`:
+   `subjectKind`/`objectKind`/`title`/`eventKind`),
    so only a silent row's VALUE is supplied. Reading it as a widening is the
    field-set/value conflation this paragraph exists to avoid. Its bound is the
    drift pin, not an exactness test: the plan is compared against the VIEW, and a
@@ -242,6 +243,31 @@ from .stored_form import STORED_VECTOR_PROPS, VERBATIM_MARKER, is_verbatim
 #: `read_record_view` / `record_serve.read_node` both do `SELECT *` — so EVERY
 #: record row read would raise on the first row after the migration applied.
 _GENERATED_COLUMNS = _rp.GENERATED_COLUMNS
+
+# #16197: a running reader can see the expanded rows before its packaged
+# placement table knows these IDs. Only Source has a genre, so every entry below
+# is scoped to the table that OWNS it — a column these tables do not have must
+# keep falling through to the loud raise, not be swallowed by a global allow.
+_SKOS_KIND_TABLES = frozenset({"point", "subject", "object", "event", "source"})
+#: The type IDs the rollout adds, per owning table, with the canonical property
+#: each is projected under (the names `20261214022242_record_skos_columns.sql`
+#: adds: `kind_concept_id` on the five entities, `genre_concept_id` on Source).
+_SKOS_TYPE_COLUMNS: Mapping[str, dict[str, str]] = {
+    **{table: {"kind_concept_id": "kindConceptId"} for table in _SKOS_KIND_TABLES},
+    "source": {"kind_concept_id": "kindConceptId",
+               "genre_concept_id": "genreConceptId"},
+}
+# Both #16191 schemas can reach a reader that selects full rows. The original
+# backfill snapshots the old values. The mixed-writer upgrade keeps inference
+# flags through the application handoff. Neither belongs on a graph node.
+_KIND_PROVENANCE = frozenset({"_skos_old_kind", "_skos_kind_auto"})
+_SKOS_PROVENANCE: Mapping[str, frozenset[str]] = {
+    **{table: _KIND_PROVENANCE for table in _SKOS_KIND_TABLES},
+    "source": _KIND_PROVENANCE | {"_skos_old_genre", "_skos_genre_auto"},
+}
+# Older writers may retain the journal-only inference hint in open properties.
+# Unlike the provenance columns it has no owning table.
+SKOS_PRIVATE_PROPS = frozenset({"_skos_inferred"}).union(*_SKOS_PROVENANCE.values())
 
 _logger = logging.getLogger(__name__)
 #: The same object under its public name, so a caller outside this module reads
@@ -717,23 +743,81 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #:   the only test: the value must be DECIDABLE FROM THE ROW.
 #:   Both residuals are tracked in #9710, not silently absorbed here.
 #:
-#: ⚠️ **THIS DECLARATION IS NOT TOTAL, and the bound is named rather than
-#: implied.** The fold writes further `ON CREATE` values this loader does not
-#: reproduce, and the biggest is `:Event`: `_upsert_event` builds a `props` dict
-#: of DEFAULTS (`eventKind` `''`, `subject`/`object` `''`, `startedAt` `''`,
-#: `participants` `[]`, `classificationLevel` `'internal'`, `format` `'jsonl'`,
-#: and `id`) and writes all of it unconditionally with `e += $props`, so a
-#: record-sourced `:Event` loses every one of them the record row does not carry —
-#: PER COLUMN, so the count follows the row: seven for an event whose optional
-#: columns are NULL apart from `event_kind`, EIGHT when `event_kind` is NULL too
-#: (including the ONTOLOGY §4.5-REQUIRED `eventKind` when a producer omits it),
-#: and none for a row that carries them all (#13392 review cycle 2: the count was
-#: stated without its shape). Also undeclared:
-#: the other `:Source` create clauses (`_materialize_connector_source`,
-#: `_upsert_document`, `_mint_source_stub`) and the `_stub` adoption marker the
-#: fold clears. Filed as #9721, as its own change, for two shapes this table cannot
-#: express: `participants` is a LIST (a mutable default per node) and `id` is a
-#: key-ish copy of `eventId`.
+#: ✅ `:Event` IS DECLARED HERE — ONE NAME OF SEVEN (#9721). `_upsert_event`
+#: (`projection/entities.py`) builds a `props` dict of DEFAULTS — `eventKind`
+#: `''`, `subject`/`object` `''`, `startedAt` `''`, `participants` `[]`,
+#: `classificationLevel` `'internal'`, `format` `'jsonl'` — and writes ALL of it
+#: unconditionally with `e += $props` on BOTH arms (the plain merge and the
+#: meeting guard). Only `eventKind` is declared, and the reason is the
+#: DECIDABILITY rule this very block states for `Source`: the value must be
+#: DECIDABLE FROM THE ROW.
+#:
+#: ⛔ `:Event` HAS MORE THAN ONE RECORD-PRODUCING WRITER, and they do not agree
+#: on their create-time props. `_upsert_event` is ONE of them; each of the
+#: others writes a `:Event` through the raw-Event door, which journals
+#: FIRST (`_journal_event_raw_write`), so a `public.event` row exists and the
+#: column for a name it never wrote is NULL:
+#:
+#:   | record-producing writer | `subject`/`object`/`participants` | `startedAt` | `format` | `classificationLevel` |
+#:   |---|---|---|---|---|
+#:   | `_upsert_event` (the fold) | yes (`''`/`''`/`[]`) | `''` | `'jsonl'` | `'internal'` |
+#:   | `sdk._session_event_write` | no | the instant | `'markdown'` | `'internal'` |
+#:   | `sdk`'s corpus `DocumentCreated` | no | no | `'markdown'` | `'internal'` |
+#:   | `session_indexer` | no | the instant (create arm) | no | `'internal'` |
+#:
+#:   ⇒ Per NAME, the obstacle is different and is stated per name rather than
+#:   as one claim:
+#:
+#:   * `subject`, `object`, `participants`, `startedAt`, `format` — a NULL
+#:     column names EITHER "the fold wrote its default" OR "another writer
+#:     wrote nothing", and the row cannot tell them apart. Filling one would
+#:     put a property on a node the LIVE writer left bare, which is a
+#:     warm/cold disagreement `parity_difference` could not even see (it skips
+#:     a declared default in BOTH directions).
+#:   * `classificationLevel` — every record-producing writer above SUPPLIES
+#:     `'internal'`, so the writer class is not the obstacle here; it is the
+#:     fold's own absent-vs-present-null split, which `#9721` closed in
+#:     `_upsert_event` (`_or_absent(inner.get(k), d)`). With that closed, this name is
+#:     decidable — and it is left undeclared because the REST of the residual
+#:     must close first: a table that declares one of a set whose siblings still
+#:     fabricate is a rule an editor cannot re-derive, and the honest unit here
+#:     is "the fold's `props` map, once every name in it is decidable".
+#:
+#:   ⚠️ The `hosted_api` capture writer is NOT in the table on purpose: it
+#:   writes its two `:Event` nodes by raw Cypher and journals no `EventRecorded`
+#:   at all, so it produces no `public.event` row and cannot make a column NULL.
+#:   It is out of scope for this gap (#9721 review cycle 5, P3-1 — an earlier
+#:   revision cited it, wrongly).
+#:
+#:   Those six are therefore a DECLARED RESIDUAL, and they do not share ONE
+#:   repair: the five writer-class names are fixed on the WRITE side (make every
+#:   record-producing writer emit the same create-time props, or teach the fold
+#:   to stop emitting them), while `classificationLevel` needs no write-side
+#:   change and is simply declared LAST — when the five are decidable. Neither
+#:   belongs in this table yet: `#15937` review finding 1 / `#15940`.
+#:
+#: ⛔ `eventKind` IS decidable, and it is the one the issue was opened for. It
+#: is ONTOLOGY §4.5-REQUIRED, EVERY writer above supplies it, and the only
+#: resource that can leave `public.event.event_kind` NULL is a bare
+#: `_upsert_event` — whose live node carries `''`. So a NULL column means the
+#: fold's own default, and the fill reproduces the fold instead of overriding
+#: it. `tests/test_cache_projection.py` pins that premise: it asserts every
+#: other `:Event` writer still supplies a kind.
+#:
+#: `endedAt` / `parentEvent` are deliberately NOT in the table, and that is
+#: measured rather than forgotten: `_upsert_event` sets them from
+#: `inner.get(...)` with NO default, so they ride `$props` as Cypher `null`, and
+#: `SET e += $props` REMOVES a null-valued key (Neo4j, *SET*: *"keys whose map
+#: value is `null` are removed"*). A record row silent about them is therefore
+#: already AT PARITY — filling one would be the fabrication this table forbids.
+#:
+#: ⚠️ **STILL NOT TOTAL, and the bound is named rather than implied.** Besides
+#: the five writer-class `:Event` names above (plus the sequenced
+#: `classificationLevel`), the `:Source` create clauses stay undeclared
+#: (`_materialize_connector_source`, `_upsert_document`, `_mint_source_stub`:
+#: the prefix-conditional `sourceKind`, `documentKind`, `title=$url`,
+#: `contentHash=''`, and the `_stub` adoption marker the fold clears) — #9710,
+#: not this table (see the exclusions above).
 #:
 #: So: the table plus the exclusions above are what the pin below covers. It is
 #: not a census of every `ON CREATE` value in the fold, and it must not be read
@@ -747,6 +831,12 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 FOLD_ON_CREATE_DEFAULTS: dict[str, dict[str, Any]] = {
     "Subject": {"subjectKind": "other"},
     "Object": {"objectKind": "other", "title": ""},
+    # #9721 — the ONE `:Event` create value the record can DECIDE: §4.5-REQUIRED,
+    # supplied by every `:Event` writer, and `''` only ever written by
+    # `_upsert_event`. The other six `props` defaults are the declared residual
+    # above (`#15940`) — filling five of them would fabricate on another writer's
+    # node, and `classificationLevel` is sequenced behind those five.
+    "Event": {"eventKind": ""},
 }
 
 #: The CACHE-owned lifecycle properties, DERIVED from record COLUMNS — the
@@ -2096,6 +2186,14 @@ class RecordView:
     #: Empty is a legitimate value — a graph with no event stream folds nothing,
     #: which is exactly the pre-#10198 behaviour.
     lifecycle_events: tuple[LifecycleEvent, ...] = ()
+    #: SKOS schemes, concepts, and Concept-endpoint relations (Concept->Concept
+    #: and cross-layer Entity-[:TAGGED]->Concept) carried for ``record-restore``
+    #: (#15781, #15782). Empty when a caller constructs a node-only view.
+    skos_schemes: tuple[Mapping[str, Any], ...] = ()
+    skos_concepts: tuple[Mapping[str, Any], ...] = ()
+    skos_relations: tuple[Mapping[str, Any], ...] = ()
+    # Explicit type assignments survive a cold reload, outside the public node map.
+    skos_pins: Mapping[tuple[str, str], dict[str, str]] = field(default_factory=dict)
 
     @property
     def record_keys(self) -> tuple[tuple[str, str], ...]:
@@ -2628,30 +2726,50 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
                     skip: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Project a record row's columns + `props` tail into graph properties.
 
-    FIVE destinations, and no sixth. The first three were the contract before
-    §9.1/D1; the fourth is #10853's declared NARROWING and the fifth is
-    #10394's declared NON-PROJECTABILITY. Both of the last two are destinations
-    rather than absences ON PURPOSE — a name either one refuses must be nameable
-    here, or the next reader takes "no further destination" as proof that a
-    property cannot be lost on this door:
+    SEVEN destinations, and no eighth. The first three were the contract before
+    §9.1/D1; the fourth is #10853's declared NARROWING, the fifth is #10394's
+    declared NON-PROJECTABILITY, and the sixth and seventh are #16197's
+    upgrade-window pair. Every one of the last four is a destination rather than
+    an absence ON PURPOSE — a name any of them refuses must be nameable here, or
+    the next reader takes "no further destination" as proof that a property
+    cannot be lost on this door:
 
     * a column the placement table spells → that property, under its name —
       **unless** the row is an EPISODIC Source and the column is in
       :data:`_EPISODIC_SOURCE_PROSE_COLUMNS`, which is the fourth destination
       below (`episodic_source_declined_properties()` is its declared set);
+    * a column the PACKAGED placement table PREDATES but the database already
+      serves — the SKOS type IDs of #16197 (sixth destination) → its canonical
+      property, from :data:`_SKOS_TYPE_COLUMNS`. This is a NARROWING and not a
+      widening: the mapping is declared per OWNING table, so a type ID on a
+      table that has no such column still reaches the raise below;
     * a column the schema REFUSES (the EP carve-out, the projection caches) →
       dropped, by name — never stored as authority (S3's contract clause);
+    * a MIGRATION-ONLY or MIXED-WRITER SKOS provenance column of #16197 (seventh
+      destination) → dropped, by name and per OWNING table, from
+      :data:`_SKOS_PROVENANCE`: `_skos_old_kind` / `_skos_old_genre` are the
+      backfill's snapshots and `_skos_kind_auto` / `_skos_genre_auto` are the
+      inference flags the mixed-version writer hands off. Postgres owns all four,
+      none may reach a node, and a table that does not OWN one still reaches the
+      raise below — which is why the column door reads `_SKOS_PROVENANCE`
+      (per-table) while only the open-set tail reads :data:`SKOS_PRIVATE_PROPS`
+      (the union, because a tail key has no owning table; `_skos_inferred` is
+      there with no column at all). `SKOS_PRIVATE_PROPS` is also subtracted from
+      the GENERATED branch below, so a globally listed writer flag cannot
+      authorise a wrong-table column by joining that set;
     * a column `CACHE_FORBIDDEN_COLUMNS` names → dropped, by name, and for the
       OPPOSITE reason to the line above: it IS authority in the record and the
       cache is the one place it must not land (§9.1/D1, `#10394` door 2);
     * the `props` tail → the open-set surface, unmapped. ⚠️ It is not written
       "verbatim" any more, and the order matters: the tail is seeded **first**
       and a column value **overwrites** it (the row-ordering collision resolved
-      once — see the seed comment below). TWO name sets are filtered out of that
-      seed: for an EPISODIC Source the declined names, in both spellings, and
-      the not-projectable set in every spelling the placement table declares
-      (#10394 — the tail is an open set keyed by GRAPH names, so a column-name
-      deny alone would leave the back door open);
+      once — see the seed comment below). `tail_denied` filters that seed: the
+      not-projectable set in every spelling the placement table declares (#10394
+      — the tail is an open set keyed by GRAPH names, so a column-name deny alone
+      would leave the back door open), :data:`SKOS_PRIVATE_PROPS` (label-
+      independent for the reason above), and the caller's own `skip`. An EPISODIC
+      Source's declined names are popped immediately after the seed, before the
+      column loop, so they too never reach the node;
     * an EPISODIC Source's §9.1/D1 turn prose (`summary`, `_search_text` /
       `_searchText`) → **declined**, whatever build wrote the row, from the
       column door AND from the tail door;
@@ -2773,12 +2891,19 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
         # would let a forbidden AMBIGUOUS column walk through the tail while the
         # column door stayed shut — a deny that stops denying without reddening.
         # Both spellings, derived from the same table the column door reads.
-        tail_denied = forbidden | {
+        tail_denied = forbidden | SKOS_PRIVATE_PROPS | skip | {
             spelled for column in forbidden
             for spelled in placement_spellings().get(table, {}).get(column, ())
         }
         out.update({k: v for k, v in dict(tail).items()
                     if k not in tail_denied})
+        if table == "point":
+            # Invalidation patches carry snake case, but the graph reads
+            # camel case. A present null also supersedes the old marker.
+            for name in ("validFromPrecision", "validToPrecision"):
+                alias = _rp.snake(name)
+                if alias in out:
+                    out[name] = out.pop(alias)
         # ⛔ THE TAIL'S DECLINED NAMES ARE POPPED **BEFORE** THE COLUMN LOOP.
         # Popping them AFTER it removed the coordinate the COLUMN had just
         # legitimately written (#10962 review, P2): a post-#10000 row whose
@@ -2846,12 +2971,30 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
             continue
         if column in projected:
             if value is not None:
-                out[canonical_property(table, column)] = _scalar(value)
+                prop = canonical_property(table, column)
+                if table == "point" and column in _rp._POINT_BOUNDS:
+                    value = _rp._point_bound(value, tail.get(prop))
+                elif table == "point" and column in _rp._POINT_ADDRESSES:
+                    value = _rp._point_address(value)
+                out[prop] = _scalar(value)
             continue
         if column in placed:
             # A placed column the schema does NOT authorise: DERIVED/VOLATILE.
             continue
-        if column in _GENERATED_COLUMNS:
+        skos_type = _SKOS_TYPE_COLUMNS.get(table, {})
+        if column in skos_type:
+            # #16197 — a type ID this reader's packaged placement table predates.
+            # Project it under its canonical name so normal read/rebuild works.
+            if value is not None:
+                out[skos_type[column]] = _scalar(value)
+            continue
+        if column in _SKOS_PROVENANCE.get(table, frozenset()):
+            # Postgres owns the type provenance.
+            continue
+        # The mixed-version writer also lists both flags as generated to
+        # prevent caller bindings. That global list cannot authorize them
+        # on another table after the scoped check above.
+        if column in _GENERATED_COLUMNS and column not in SKOS_PRIVATE_PROPS:
             # #11642 — a GENERATED column is DERIVED, and Postgres owns it.
             # `public.point/source/event.embedding_vec` is
             # `GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED`,
@@ -2909,6 +3052,14 @@ def node_from_row(label: str, row: Mapping[str, Any]) -> RecordNode:
     # them either. (Before #9572 the SUBJECT clause did not coalesce, so this
     # fill WAS the loader's decision for the null case; that residual is
     # discharged, see the note where the table is declared.)
+    # ⛔ EVERY DECLARED DEFAULT IS IMMUTABLE, and that is a REQUIREMENT rather
+    # than an observation (#9721 review finding 1): the table is held once and
+    # applied to every node built from a row, so a MUTABLE value would be handed
+    # to two nodes by identity — one list two nodes can mutate — and
+    # `FOLD_ON_CREATE_DEFAULTS['Event']` deliberately carries NO list because
+    # `participants` is not decidable from the row (see its declaration block).
+    # A label that ever needs one owes the copy rule with it;
+    # `tests/test_cache_projection.py` reds if a mutable default appears here.
     for prop, default in FOLD_ON_CREATE_DEFAULTS.get(label, {}).items():
         if props.get(prop) is None:
             props[prop] = default
@@ -2967,11 +3118,21 @@ def relation_from_row(row: Mapping[str, Any]) -> RecordRelation:
         idx = int(idx_raw)
     except (TypeError, ValueError) as e:
         raise UnprojectableRecord(f"relation: idx {idx_raw!r} is not an int") from e
-    props = _props_from_row(
-        RELATION_TABLE, row,
-        skip=frozenset({"rel_type", "src_label", "src_key", "tgt_label",
-                        "tgt_key", "idx"}),
-    )
+    props, dropped = relation_properties_from_row(row)
+    return RecordRelation(rel_type=rel_type, src_label=src_label, src_key=src_key,
+                          tgt_label=tgt_label, tgt_key=tgt_key, idx=idx,
+                          props=props, dropped_vectors=dropped)
+
+
+def relation_properties_from_row(
+    row: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Map edge attributes and vector drops independently of endpoint labels.
+
+    The endpoint coordinates are bookkeeping. The index is also part of the
+    MERGE key, so neither the column nor a legacy JSON copy may enter SET.
+    """
+    props = _props_from_row(RELATION_TABLE, row, skip=frozenset({"idx"}))
     # ⛔ `#12015`: an edge carries the row's open-set tail VERBATIM, and
     # `chk_relation_props_no_derived` refuses only the four EP names — so
     # `embedding` is a legal key here and would land a vector on a RELATIONSHIP,
@@ -2986,16 +3147,14 @@ def relation_from_row(row: Mapping[str, Any]) -> RecordRelation:
     for prop in sorted(relation_vector_declined_properties()):
         if props.pop(prop, None) is None:
             continue
-        dropped[prop] = _relation_vector_reason(rel_type)
+        dropped[prop] = _relation_vector_reason(row["rel_type"])
     if dropped:
         # ⛔ `#12015` review: the marker ASSERTED a storage form for a value the same
         # statement withheld — the exact bug `node_statement`'s ``and not dropped``
         # clause exists to prevent (`#11747`), one object over. A relation row's tail
         # is an open set, so both keys can arrive together.
         props.pop(VERBATIM_MARKER, None)
-    return RecordRelation(rel_type=rel_type, src_label=src_label, src_key=src_key,
-                          tgt_label=tgt_label, tgt_key=tgt_key, idx=idx,
-                          props=props, dropped_vectors=dropped)
+    return props, dropped
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -3550,10 +3709,13 @@ def apply_event_stream_folds(
             continue
         kind = node.props.get("objectKind")
         kind_key = None if kind is None else str(kind).lower()
+        kind_concept_id = node.props.get("kindConceptId")
         # `objectKind` absent => the built-in fold applies (`o.objectKind IS
         # NULL` in the clone's guard); a declared lifecycle kind owns its state
         # and suppresses it (#2725).
-        owns = bool(kind_key) and index.owns_state(kind_key)
+        owns = (bool(kind_key) or bool(kind_concept_id)) and index.owns_state(
+            kind_key, kind_concept_id=kind_concept_id,
+        )
         # ⛔ THE CONNECTOR/PACK LEG IS `:Object` ONLY. `_fold_object_status` emits
         # `MATCH (o:Object {id:$n})` and resolves `about_entities` against
         # `"Object"`, so the live fold can NEVER write a lifecycle word onto a
@@ -3736,24 +3898,32 @@ def apply_event_stream_folds(
             if not object_side:
                 continue
             if kind_key:
-                for fold_target in index.folds_for_event(event.event_kind):
-                    if kind_key not in index.kind_forms_for(fold_target.kind):
+                for fold_target in index.folds_for_event(
+                    event.event_kind, kind_concept_id=kind_concept_id,
+                ):
+                    target_cids = (
+                        set(index.concept_ids_for(fold_target.kind))
+                        if hasattr(index, "concept_ids_for")
+                        else (
+                            {index.concept_ids_by_kind[fold_target.kind]}
+                            if fold_target.kind in getattr(index, "concept_ids_by_kind", {})
+                            else set()
+                        )
+                    )
+                    if kind_concept_id and target_cids:
+                        if kind_concept_id not in target_cids:
+                            continue
+                    elif kind_key not in index.kind_forms_for(
+                        fold_target.kind, include_descendants=True,
+                    ):
                         continue
                     if fold_target.axis == FOLD_AXIS_STAGE:
-                        # The POSITION axis. TWO latches, exactly as the live
-                        # fold applies TWO: `apply_stage_fold`'s own
-                        # (`isClosed` / a terminal current slot) AND the
-                        # STATUS-terminal latch (`entities.py::_fold_object_status`
-                        # returns False when the stored word is terminal, on
-                        # BOTH its arms). The second one is not `apply_stage_fold`'s
-                        # to make — it reads `status`, which that function never
-                        # sees — so it is applied here, mirroring the status arm
-                        # below. Without it a rebuild moved a stage the live fold
-                        # refused (live ≢ rebuilt on the position axis, #11824).
                         if not _is_terminal_object_word(status):
                             _reason, _props = apply_stage_fold(
                                 stage, fold_target.kind,
-                                index.pipeline_for(fold_target.kind),
+                                index.pipeline_for(
+                                    fold_target.kind, kind_concept_id=kind_concept_id,
+                                ),
                                 fold_target.target, reopen=False)
                             if _props:
                                 stage = {
@@ -3800,6 +3970,15 @@ def apply_event_stream_folds(
     return tuple(out)
 
 
+def _explicit_type_pins(row: Mapping[str, Any]) -> dict[str, str]:
+    """Only an explicit assignment must survive a later raw kind change."""
+    return {
+        axis: row[f"{axis}_concept_id"]
+        for axis in ("kind", "genre")
+        if row.get(f"_skos_{axis}_auto") is False and row.get(f"{axis}_concept_id")
+    }
+
+
 def read_record_view(conn: Any, *, org_id: str, graph_id: str,
                      labels: Iterable[str] = tuple(NODE_TABLES)) -> RecordView:
     """Read the record's node and relation state for ONE scope.
@@ -3834,6 +4013,7 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
     raise, no log and no signal.
     """
     labels_t = tuple(labels)
+    pins = {}
     nodes: list[RecordNode] = []
     relations: list[RecordRelation] = []
     cur = _rp.scope_connection(conn, org_id)
@@ -3860,7 +4040,10 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
         for row in _rows(cur, f"SELECT * FROM public.{table} "
                               "WHERE org_id = %s AND graph_id = %s" + tier,
                          (org_id, graph_id)):
-            nodes.append(node_from_row(label, row))
+            node = node_from_row(label, row)
+            nodes.append(node)
+            if assignments := _explicit_type_pins(row):
+                pins[(label, node.key)] = assignments
     # …and its EDGES go with it (#10017 R2 review): a CONTAINS edge to a
     # `record_only` turn is planned against a node this view deliberately does
     # not project, so `rebuild_from_record` records it in
@@ -3884,6 +4067,7 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
     # (whose denominator excludes it): a silent edge loss with no signal.
     for row in _rows(cur, f"SELECT * FROM public.{RELATION_TABLE} "
                           "WHERE org_id = %s AND graph_id = %s "
+                          "AND src_label <> 'Concept' AND tgt_label <> 'Concept' "
                           f"AND NOT (src_label = 'Point' AND src_key IN ({record_only})) "
                           f"AND NOT (tgt_label = 'Point' AND tgt_key IN ({record_only}))",
                      (org_id, graph_id,
@@ -3903,8 +4087,62 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
     # the two-answer split, on the label this change added.
     if any(_label in EVENT_STREAM_FOLDS for _label in labels_t):
         events = _lifecycle_events(cur, org_id=org_id, graph_id=graph_id)
-    return RecordView(nodes=apply_event_stream_folds(nodes, events),
-                      relations=tuple(relations), lifecycle_events=events)
+    skos = _read_skos_view_with_cursor(cur, org_id=org_id, graph_id=graph_id)
+    skos_rels = tuple(
+        r for r in skos["relations"]
+        if r.get("src_label") == "Concept" or r.get("src_label") in labels_t
+    )
+    return RecordView(
+        nodes=apply_event_stream_folds(nodes, events),
+        relations=tuple(relations),
+        lifecycle_events=events,
+        skos_schemes=skos["schemes"],
+        skos_concepts=skos["concepts"],
+        skos_relations=skos_rels, skos_pins=pins,
+    )
+
+
+def _read_skos_view_with_cursor(
+    cur: Any, *, org_id: str, graph_id: str,
+) -> dict[str, tuple[dict[str, Any], ...]]:
+    """Read Postgres SKOS schemes, concepts, and Concept-endpoint edges with *cur*."""
+    schemes = tuple(_rows(
+        cur,
+        "SELECT * FROM public.concept_scheme WHERE org_id = %s AND graph_id = %s ORDER BY id",
+        (org_id, graph_id),
+    ))
+    concepts = tuple(_rows(
+        cur,
+        "SELECT * FROM public.concept WHERE org_id = %s AND graph_id = %s ORDER BY node_key",
+        (org_id, graph_id),
+    ))
+    raw_relations = _rows(
+        cur,
+        f"SELECT * FROM public.{RELATION_TABLE} "
+        "WHERE org_id = %s AND graph_id = %s "
+        "AND ((src_label = 'Concept' AND tgt_label = 'Concept') "
+        "OR (tgt_label = 'Concept' "
+        "AND src_label IN ('Point', 'Object', 'Subject', 'Event', 'Source') "
+        "AND NOT (src_label = 'Point' AND src_key IN ("
+        "SELECT node_key FROM public.point "
+        "WHERE org_id = %s AND graph_id = %s AND cache_tier <> 'graph'"
+        ")))) "
+        "ORDER BY rel_type, src_key, tgt_key",
+        (org_id, graph_id, org_id, graph_id),
+    )
+    # Concept endpoints need their own fold, but the rows still obey the
+    # public.relation column contract. Reject unknown columns at read time.
+    relations = tuple(
+        {**r, "props": relation_properties_from_row(r)[0]} for r in raw_relations
+        if r.get("src_label") == "Concept" or r.get("tgt_label") == "Concept"
+    )
+    return {"schemes": schemes, "concepts": concepts, "relations": relations}
+
+
+def read_skos_view(conn: Any, *, org_id: str, graph_id: str) -> dict[str, tuple[dict[str, Any], ...]]:
+    """Read Postgres SKOS ``concept_scheme``, ``concept``, and Concept edges for one tenant scope."""
+    cur = _rp.scope_connection(conn, org_id)
+    return _read_skos_view_with_cursor(cur, org_id=org_id, graph_id=graph_id)
 
 
 def _rows(cur: Any, sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:
@@ -3952,7 +4190,11 @@ def node_statement(node: RecordNode) -> Statement:
     on :attr:`Statement.dropped_vectors`, never performed silently.
     """
     key_prop = KEY_PROPERTY[node.label]
-    props = dict(node.props)
+    # MERGE owns the key. A direct view can carry a stale copy in its
+    # property map, which would leave subsequent edge matches without a node.
+    props = {k: v for k, v in node.props.items() if k not in SKOS_PRIVATE_PROPS}
+    if key_prop in props:
+        props[key_prop] = node.key
     verbatim = is_verbatim(props)
     props.pop(VERBATIM_MARKER, None)
     cypher = f"MERGE (n:{node.label} {{{key_prop}:$key}}) SET n += $props"
@@ -4023,7 +4265,9 @@ def relation_statement(rel: RecordRelation) -> Statement:
         ) from e
     src_kp = KEY_PROPERTY[rel.src_label]
     tgt_kp = KEY_PROPERTY[rel.tgt_label]
-    props = dict(rel.props)
+    # Direct RecordView inputs bypass the row mapper. The MERGE index
+    # belongs to the relationship identity and must survive SET unchanged.
+    props = {k: v for k, v in rel.props.items() if k != "idx" and k not in SKOS_PRIVATE_PROPS}
     dropped: dict[str, str] = dict(rel.dropped_vectors)
     for prop in sorted(relation_vector_declined_properties()):
         if props.pop(prop, None) is None:

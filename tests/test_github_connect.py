@@ -702,6 +702,75 @@ class TestRevokeGitHubToken:
             (False, "not_configured")
 
 
+class TestExchangeGitHubToken:
+    """The EXCHANGE helper's refusal arm (#15356).
+
+    The callback route calls this and relayed nothing before the fix: a
+    transport/http fault raised `HTTPException(502, str(e))`, i.e. the tenant
+    read httpx's own text — which carries the proxy host, the port and, on a
+    redirect failure, the FULL request URL including `client_secret`. The arm
+    now answers a generic message plus an `err_<12 hex>` reference.
+
+    Mutation this REDs: restore `detail=str(e)` (the leaked markers come back
+    and the reference disappears).
+    """
+
+    @staticmethod
+    def _run(coro):
+        import asyncio
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(coro)
+        finally:
+            loop.close()
+
+    @staticmethod
+    def _stub_httpx(monkeypatch, exc):
+        import httpx
+
+        class _Client:
+            def __init__(self, **_kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, url, **_kw):
+                raise exc
+
+        monkeypatch.setattr(httpx, "AsyncClient", _Client)
+
+    def test_transport_fault_is_referenced_not_echoed(self, monkeypatch, caplog):
+        import logging
+        import re
+
+        import tortoise.hosted_api as ha
+
+        leaked = ("HTTP Request: POST https://gh-proxy.internal:8443/login/"
+                  "oauth/access_token?client_secret=shh-secret "
+                  "\"ConnectError: [Errno 111] Connection refused\"")
+        self._stub_httpx(monkeypatch, RuntimeError(leaked))
+        with (
+            caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"),
+            pytest.raises(ha.HTTPException) as ei,
+        ):
+            self._run(ha._exchange_github_token("code-123"))
+
+        assert ei.value.status_code == 502, ei.value
+        detail = str(ei.value.detail)
+        for marker in ("gh-proxy.internal", "shh-secret", "Connection refused"):
+            assert marker not in detail, detail
+        ref = re.search(r"err_[0-9a-f]{12}", detail)
+        assert ref is not None, detail
+        lines = [r.getMessage() for r in caplog.records
+                 if r.name == "tortoise.hosted_api"]
+        assert any(ref.group(0) in m and "gh-proxy.internal" in m for m in lines), \
+            lines
+
+
 def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(
         monkeypatch):
     """#8818: the deterministic refusal pin for this module's client seams.

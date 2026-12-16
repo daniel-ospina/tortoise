@@ -6,7 +6,7 @@ doc_status: live
 created: 2026-11-30
 subjects.team: epistemic-team
 aboutSubjects: Tortoise memory graph, epistemic belief layer, mechanism conformance
-aboutObjects: "#14911, #14910, mine_knowledge_from_session, graph_overview, search_knowledge, explore_connections, docs/evidence/14911-layered-eval/out/scores.json"
+aboutObjects: "#14911, #14910, ingest_knowledge (retired forward from mine_knowledge_from_session), graph_overview, search_knowledge, explore_connections, docs/evidence/14911-layered-eval/out/scores.json"
 ownedBy: epistemic-team
 ---
 
@@ -35,7 +35,7 @@ doors**.
 |---|---|
 | `corpus/corpus.json` | 13 tiers × declared ground truth: entities + legal surface forms, relations by **family**, alias groups, the two `login`s that must stay distinct, the shared module that must not, NAND pairs, paraphrase hard negatives, NOOP/ENRICH invariance specs, the EP-ordering probe, the minutiae that must not become nodes |
 | `corpus/packs.json` | the two profiles: `core` (the graph's pack set pinned to the explicit EMPTY set) and `product-strategy` (that pack `active`). Same text both runs, so the pack declaration is the only variable |
-| `run_tiers.py` | one fresh graph per (profile, tier), emptiness proven before the first write, writes via `mine_knowledge_from_session`, reads via `graph_overview` / `search_knowledge` / `get_entity` / `explore_connections` / `list_knowledge` |
+| `run_tiers.py` | one fresh graph per (profile, tier), emptiness proven before the first write, writes via `ingest_knowledge` (the door `mine_knowledge_from_session` was retired forward into, #15842 — the recorded run below predates the rename and used the old spelling), reads via `graph_overview` / `search_knowledge` / `get_entity` / `explore_connections` / `list_knowledge` |
 | `score_tiers.py` | pure function of the committed artifacts — no graph, no network, no model call — plus ONE pack-catalog read (`declared_constraints()`) for the class-(d) credit, which resolves `TORTOISE_PACKS_DIR` first, so a scorer host with a custom pack dir can credit a different declared set than the committed corpus does |
 | `out/` | the recorded run — 26 tier artifacts + `scores.json` + `run.log` |
 

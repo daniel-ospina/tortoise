@@ -532,7 +532,10 @@ def test_no_run_block_can_mutate_fly_a_deploy_or_a_pr():
     assert uses == {
         "actions/checkout@v4",
         "actions/setup-python@v5",
-        "superfly/flyctl-actions/setup-flyctl@master",
+        # #15262: pinned to a full SHA (v1 / master head at the time of writing)
+        # — a mutable branch would let the action's owner change the code that
+        # runs in the job holding the Fly token.
+        "superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1",
     }
 
 

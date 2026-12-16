@@ -47,9 +47,10 @@ $ env -u TORTOISE_DB_URI uv run python \
 | **a typical capture** (98 turns, 8 points) | **642,952 B** |
 | **a heavy capture** (98 turns, 25 points) | **734,269 B** |
 
-**Three years**, at the repo's own write rate (`docs/drafts/2026-08-09-economics-guardrails.md`
-§F3 records the power user at 390 captures/month; the light user's **~100/mo** is the
-same document's §4 — the only light-user rate it states):
+**Three years**, at the repo's own write rate (the power user at **390 captures/month**, 13/day;
+the light user's **~100/mo** — both are usage assumptions taken from the economics analysis
+`2026-08-09-economics-guardrails.md` §F3/§4, which moved to the private company repo with
+`tortoise#15536` and are restated here because this projection depends on them):
 
 | who · capture size | per month | 1 year | 3 years | $/month at month 36 ($0.125/GB) |
 |---|---|---|---|---|

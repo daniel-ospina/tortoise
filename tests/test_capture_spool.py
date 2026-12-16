@@ -2061,6 +2061,33 @@ def _mock_cli(tmp_path: Path, log: Path) -> Path:
     return bindir
 
 
+def _hermetic_hook_env(tmp_path: Path, bindir: Path) -> dict:
+    """The env a hook-execution test must run with: an EMPTY ``HOME`` (#15816).
+
+    ``session-start.sh`` reads ``$HOME/.tortoise/settings.json`` and exits BEFORE
+    its drain when ``capture.harnesses.claude`` is ``false`` — the deliberate
+    `tortoise record off --harness claude` switch. A test that inherits the
+    operator's real ``HOME`` therefore asserts the drain only on a box whose
+    owner has Claude capture ON: on a box that ran `record off` (every fleet
+    cell this lane has seen) the same two execution tests red with the docstring's
+    own diagnosis — "delete the drain block from session-start.sh" — over a
+    product that is working exactly as configured. The suite's verdict must not
+    depend on ambient user state, and a third-party setting is not a mutation
+    these tests are about; an absent settings file is `#15816`'s ENABLED default.
+
+    ``PATH`` keeps the mock CLI FIRST so the hook's own resolution
+    (``command -v tortoise``) finds it, and the breadcrumb writers land under the
+    temp HOME instead of the running user's ``~/.tortoise``.
+    """
+    home = tmp_path / "home"
+    (home / ".tortoise").mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["HOME"] = str(home)
+    env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+    env.pop("TORTOISE_SRC_DIR", None)
+    return env
+
+
 def test_session_start_executes_the_drain_replay(tmp_path):
     """Execution (not grep): the SessionStart hook really invokes
     `session drain`. The call is backgrounded (best-effort), so poll the mock's
@@ -2074,9 +2101,7 @@ def test_session_start_executes_the_drain_replay(tmp_path):
     assert SESSION_START.exists(), "tortoise/claude-hooks/session-start.sh must ship"
     log = tmp_path / "calls.log"
     bindir = _mock_cli(tmp_path, log)
-    env = dict(os.environ)
-    env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
-    env.pop("TORTOISE_SRC_DIR", None)
+    env = _hermetic_hook_env(tmp_path, bindir)
     r = subprocess.run(["bash", str(SESSION_START)], input="", capture_output=True,
                        text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr
@@ -3278,9 +3303,7 @@ def test_session_start_passes_the_live_session_id_to_the_drain(tmp_path):
     if not SESSION_START.exists():
         pytest.fail("session-start.sh must ship with the repo")
     log = tmp_path / "calls.log"
-    env = dict(os.environ)
-    env["PATH"] = f"{_mock_cli(tmp_path, log)}:{env.get('PATH', '')}"
-    env.pop("TORTOISE_SRC_DIR", None)
+    env = _hermetic_hook_env(tmp_path, _mock_cli(tmp_path, log))
     r = subprocess.run(
         ["bash", str(SESSION_START)],
         input=json.dumps({"session_id": "live-from-stdin",
@@ -5054,6 +5077,64 @@ def test_the_health_line_is_the_SAME_STRING_on_both_legs(tmp_path):
     )
     assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
     assert proc.stdout.strip().splitlines()[-1] == python_line
+
+
+def test_the_health_line_is_the_SAME_STRING_on_both_legs_for_the_409_reasons(tmp_path):
+    """#14700: the two conflict causes get their OWN words on that shared line, and
+    the sameness has to be RUNTIME, not two independent literals — either leg may
+    write `status.json` (a mixed-version fleet writes both), and the other leg
+    renders it.
+
+    The record is written by HAND here on purpose: the two legs must render these
+    codes IDENTICALLY, so a future change cannot give one leg its own vocabulary.
+    Only the `capture_state_conflict` half is reachable from a record a leg writes
+    today (`_is_recordable_conflict` keeps the in-flight race off the box); the
+    in-flight case is pinned as vocabulary agreement, and so that a record written
+    by a PEER — or by an older extension on a mixed-version box — still renders the
+    same string.
+
+    MUTATION THAT REDS THIS: change `capture_spool._refusal_label`'s or
+    `tortoise-capture.ts``s `refusalLabel`'s wording for either code, or give one
+    leg its own vocabulary.
+    """
+    from tortoise.capture_spool import (
+        CAPTURE_IN_FLIGHT_CODE,
+        CAPTURE_STATE_CONFLICT_CODE,
+        capture_health_line,
+        write_capture_status,
+    )
+
+    node = _node_that_can_strip_ts()
+    ext = (REPO / "tortoise" / "pi-hooks" / "tortoise-capture.ts").as_uri()
+    cases = [
+        (CAPTURE_IN_FLIGHT_CODE, "capture: BLOCKED (1 queued, 409 capture in flight)"),
+        (CAPTURE_STATE_CONFLICT_CODE, "capture: BLOCKED (1 queued, 409 capture state conflict)"),
+    ]
+    for reason, expected in cases:
+        root = tmp_path / ("spool-" + reason)
+        write_spool_entry(root, _snapshot("parity-" + reason))
+        write_capture_status(root, {
+            "version": 1,
+            "state": "blocked",
+            "reason": reason,
+            "status": 409,
+            "updated_at": "2026-12-10T00:00:00.000Z",
+        })
+        python_line = capture_health_line(root).line
+        assert python_line == expected, python_line
+
+        driver = tmp_path / ("health-parity-" + reason + ".mjs")
+        driver.write_text(
+            f'import {{ captureHealthLine }} from "{ext}";\n'
+            f'console.log(captureHealthLine({json.dumps(str(root))}).line);\n',
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node, "--experimental-strip-types", str(driver)],
+            capture_output=True, text=True, timeout=60, cwd=str(REPO),
+        )
+        assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+        assert proc.stdout.strip().splitlines()[-1] == python_line, reason
 
 
 def _ts_health_opts(api_key, bounds) -> dict:

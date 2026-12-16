@@ -94,8 +94,17 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # hazard is closed by the redirect's per-path derivation, not by a rename.
     # MEASURED: without this row the literal reds
     # `test_namespace_literals_guard_passing_or_routed` on the `test-slow (a)` shard
-    # (`test_14919_rest_ingest.py:531: namespace='registry'`).
+    # (`test_14919_rest_ingest.py:556: namespace="registry"`).
     "test_14919_rest_ingest.py": {"registry": "prod-coupled"},
+    # #16154: the authenticated HTTP/MCP/REST test builds a real embedded
+    # registry (`TortoiseSDK(db_path=db_path, namespace="registry")`) because
+    # `hosted_api.get_current_org` resolves API keys through
+    # `_make_sdk(namespace="registry")`; the literal IS the namespace PROD code
+    # resolves, so a `test_*` rename would mint keys the resolver never reads.
+    # The db_path is `tmp_path`-bound, closing the shared-graph hazard by the
+    # per-path redirect, not a rename. Without this row the literal reds
+    # `test_namespace_literals_guard_passing_or_routed` on `test-slow (a)`.
+    "test_16154_empty_issue_lookup.py": {"registry": "prod-coupled"},
     # #10015 row 28: the account-read fixtures build a REAL embedded registry
     # (`TortoiseSDK(db_path=..., namespace="registry")`) because the behaviour
     # under test is `quota.resolve_org_limits`' REGISTRY resolution — the
@@ -264,6 +273,14 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     "test_one_free_org_entitlement.py": {"registry": "entitlement-gate"},  # #2789/#2822: same registry-resolve seeding via _make_sdk(namespace="registry") — declared with the manifest drift fix
     "test_github_index_lifecycle.py": {"registry": "prod-coupled"},
     "test_hosted_auth.py": {"registry": "prod-coupled"},   # C2 #2111 TestTkPrefixAuth mirrors test_hosted_api's registry-resolve pattern
+    # #14135: the authenticated MCP fixture mints its disposable org + API key
+    # through `ha._make_sdk(namespace="registry")`, mirroring `test_hosted_api`'s
+    # `client` fixture — the literal IS the namespace the hosted auth resolver
+    # reads, so a `test_*` rename would seed a registry graph the resolver never
+    # opens and every request would 401 over an empty control plane. `db_path` is
+    # `tmp_path`-bound via `_pin_db_path`, so the shared-graph hazard is closed by
+    # the redirect's per-path derivation, not by a rename.
+    "test_10893_pre_handler_parts.py": {"registry": "prod-coupled"},
     "test_hosted_api.py": {"registry": "prod-coupled",
                            "team-002": "team-identity"},
     "test_acl_graph_users.py": {"registry": "prod-coupled"},   # C4 #2113 — team seeding via _make_sdk(namespace="registry")
@@ -1243,6 +1260,12 @@ def test_no_redirect_stems_registry_exact():
         # set in two homes, and the file is a carve-out member because the URI-unset leg is its
         # natural home (it needs no graph). Not an embedded-construction claim — there is none.
         "test_runner_tool_contract",
+        # #15267 A: THE FORK-PR POOL GUARD — same shape as the two lines above, so the same honest
+        # reason. It parses `.github/workflows` with PyYAML and constructs no projection, so the
+        # exemption is INERT here; the entry exists because `carve_out:` and this tuple are ONE set
+        # in two homes, and the file is a carve-out member because the URI-unset leg is its natural
+        # home (it needs no graph). Not an embedded-construction claim — there is none.
+        "test_fork_pr_pool_guard",
         # CLI-extraction lane (#9915): the suite's `TestWriterContract` builds
         # per-test embedded SDKs from `TORTOISE_DB_PATH` in namespace
         # `cliex-contract` — not guard-passing — so the load-bearing reason is
@@ -2308,19 +2331,26 @@ def test_ci_runs_the_embedded_only_marker_selection():
 # registry is a floor, not a proof.
 PLATFORM_GATED_TESTS: dict[str, str] = {
     "test_reap_redislite_orphans.py": (
-        "#10502. Three tests here carry a `sys.platform` skipif, in two "
+        "#10502/#16275. Seven tests here carry a `sys.platform` skipif, in three "
         "dependency classes. Two are Linux-only because they read "
         "`/proc/<pid>/comm` and `/proc/<pid>/cmdline` from a REAL child "
         "process — that is how the wrapper-exec'd `argc == 1` shape is proved "
         "end-to-end (`test_a_real_argv0_wrapper_process_is_enumerated`) and how a "
         "non-UTF-8 `comm` is proved not to abort the scan "
-        "(`test_a_non_utf8_process_name_cannot_kill_the_run`). The third, "
+        "(`test_a_non_utf8_process_name_cannot_kill_the_run`). One, "
         "`test_argv0_stand_in_selection_rejects_both_hazards`, never reads "
         "`/proc`: it pins the two guards of `_argv0_stand_in_source()`, which "
         "needs a candidate that is BOTH a real shell and a plain ELF regular "
         "file — macOS ships Mach-O and has no `/bin/dash`, so the helper would "
-        "refuse and red there, and the row skips instead. Every CI job is "
-        "ubuntu-latest, so CI DOES execute all three; what no CI job executes is "
+        "refuse and red there, and the row skips instead. Four are Linux-only "
+        "#16275 same-view proof fixtures: "
+        "`test_a_live_peer_behind_a_caller_relative_path_is_kept_and_answers`, "
+        "`test_legitimate_same_view_reap_actions_use_descriptor_sink_selectively`, "
+        "`test_a_link_inserted_between_decision_and_action_blocks_delivery`, and "
+        "`test_cli_apply_reaps_only_proven_local_fixture_with_inert_sink` (they "
+        "inventory real `/proc/<pid>` processes and collect namespace, opened-root "
+        "mount-ID and path-walk evidence). Every CI job is "
+        "ubuntu-latest, so CI DOES execute all seven; what no CI job executes is "
         "the same two shapes on a host without `/proc`, i.e. the `ps -eo "
         "pid=,comm=,args=` identity branch — and, from the second class, the two "
         "guards that row pins are pinned only on a box that can supply a "

@@ -88,12 +88,24 @@ Exit codes: 0 measured · 2 usage or refusal · 3 could not measure (not a verdi
 """
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level
+# 3.11+-only import (`from datetime import UTC`) would fail first (D9 shape).
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    print(
+        f"tools/projection_eviction_shadow.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/projection_eviction_shadow.py`",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)  # the tool's own "usage or refusal" code, never 1
+
 import argparse
 import json
 import math
 import os
 import re
-import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -203,10 +215,17 @@ class FakeRecord:
 def _row_for(label: str, key: str) -> dict[str, Any]:
     """A `public.<table>` row — the schema's columns, not the graph's names.
 
-    The KEY COLUMN differs per label and that is the point of this fixture: `Point`
-    and `Object` key on `id`, `Source` on `url` (`record_projection.NODE_TABLES`).
-    A single id-shaped row passed for every label is exactly the defect the
-    policy's own review found, so the fixture must not reproduce it.
+    The KEY COLUMN is per label and that is the point of this fixture: `Point`,
+    `Object` and — since `#15735` (`#15702` slice 2) — `Source` key on `id`
+    (`record_projection.NODE_TABLES`). A single id-shaped row passed for every
+    label is exactly the defect the policy's own review found, so the fixture
+    must not reproduce it.
+
+    ⛔ A `Source` row carries BOTH columns the schema pins NOT NULL: `id` is the
+    key (`node_key = id`, `chk_source_node_key_is_contract_key`) and `url` is the
+    lookup property. They hold the SAME value here because that is the pre-slice-2
+    population — which the `20261212000001` migration backfills only for rows with
+    NO id, so such a row is exactly what a real database still holds.
     """
     # ⛔ ONLY THE RECORD'S OWN COLUMNS (review round 14, P1-1). This used to add
     # `sourceKind` / `objectKind` — the GRAPH's property names, which are not
@@ -220,7 +239,7 @@ def _row_for(label: str, key: str) -> dict[str, Any]:
     # to be a plausible ROW, not to mirror the graph.
     base = {"node_key": key, "org_id": "", "graph_id": "", "props": {}}
     if label == "Source":
-        return {**base, "url": key}
+        return {**base, "id": key, "url": key}
     if label == "Object":
         return {**base, "id": key, "name": f"hub {key}"}
     return {

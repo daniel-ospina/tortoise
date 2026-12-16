@@ -368,9 +368,14 @@ def test_a_TRIVIAL_verdict_cannot_license_the_restore_drop(monkeypatch):
                 "operator", require_substantive=True) is True, (
                 "a TRIVIAL verdict licensed a DELETION — `0 >= 0` proves nothing about "
                 "the row a restore would drop")
-            assert _restore_retires_vector(["Point"]) is False, (
+            assert _restore_retires_vector(
+                ["Point"], node_id="pt-14560",
+                record_point_ids=frozenset({"pt-14560"})) is False, (
                 "the DR restore would drop a `:Point` vector on a vacuous count; that "
-                "vector has no other copy and `#5004` forbids re-encoding it")
+                "vector has no other copy and `#5004` forbids re-encoding it. ⚠️ THE "
+                "ROW IS HELD BY THE RECORD in this call, so the ONLY thing keeping the "
+                "vector is the vacuity rule — a plain `mirror_required` pair would "
+                "open the door")
             assert _restore_retires_vector(["Object"]) is False, (
                 "the `require_substantive` rule is `:Point`-specific above only in "
                 "WHERE it is hit; a vacuous `:Object` count may not license a drop "
@@ -386,98 +391,124 @@ def test_a_TRIVIAL_verdict_cannot_license_the_restore_drop(monkeypatch):
             assert _restore_retires_vector(["Object"]) is True, (
                 "a substantively verified pair no longer retires the restored vector "
                 "— the restore door was closed, not taught to ask")
-            assert _restore_retires_vector(["Point"]) is False, (
-                "`#14560` review F5: `:Point`'s drop is HELD until `#13971`'s per-ID "
-                "ask lands — an aggregate count is not evidence about the row a "
-                "restore would delete")
+            assert _restore_retires_vector(
+                ["Point"], node_id="pt-14560",
+                record_point_ids=frozenset({"pt-14560"})) is True, (
+                "a substantively verified pair AND a record-held row no longer retire "
+                "the restored vector — the door was closed, not taught to ask")
+            assert _restore_retires_vector(
+                ["Point"], node_id="pt-14560-graph-only",
+                record_point_ids=frozenset()) is False, (
+                "a graph-only `:Point` id lost its only copy: the record holds no row "
+                "for it, so the per-ID ask must keep the vector whatever the counters "
+                "say")
         finally:
             record_vector.reset_coverage_cache()
 
 
-def test_the_Point_restore_drop_is_HELD_until_the_per_id_ask_lands(monkeypatch):
-    """⛔ F5: the door `require_substantive` does NOT close, and why it is held shut.
+def test_the_Point_restore_drop_requires_the_PER_ID_ask(monkeypatch):
+    """`#13971`: the hold is LIFTED, and the per-ID ask is what replaced it.
 
-    `require_substantive` refuses a VACUOUS aggregate. The aggregate that is merely
-    SUFFICIENT is still an aggregate, and before `#14560` it could never reach `:Point`
-    (the `operator` conjunct counted a different population, so it was never stop).
-    Now it can — so `:Point`, the label whose ~39.6k vectors are the reason this gate
-    exists, would begin retiring restored vectors on evidence that says nothing about
-    the ROW being deleted, while `#5004` forbids re-encoding what is dropped and the
-    per-ID ask that WOULD be evidence is `#13971`'s outstanding work.
+    `require_substantive` refuses a VACUOUS aggregate; the SUFFICIENT aggregate is still
+    an aggregate, and before `#14560` it could never reach `:Point` (the `operator`
+    conjunct counted a different population, so it was never stop). Once it could, the
+    label whose ~39.6k vectors are the reason this gate exists would begin retiring
+    restored vectors on evidence that says nothing about the ROW being deleted — while
+    `#5004` forbids re-encoding what is dropped.
 
-    Pinned in both directions on the ONE declaration that says so: the hold is in
-    force, AND `:Point` is still a gated label (so `#13971`'s gating and the strip's
-    writer census are untouched). Mutating `_RESTORE_DROP_HELD` in either direction
-    reds an arm here.
+    So the door does not merely hold the label (`#14560`'s stopgap): it ASKS the record
+    whether it holds THIS id, and the hold is empty because that question is now
+    answerable. All three conjuncts are graded here: the aggregate gate (True when it
+    keeps), a record answer that omits the id, and a record answer that was never taken.
     """
     from tortoise import hosted_backup
 
-    assert "Point" in hosted_backup._RESTORE_DROP_HELD, (
-        "the hold was lifted without `#13971`'s per-ID ask — a restored `:Point` vector "
-        "would now be dropped on an AGGREGATE count, and `#5004` forbids re-encoding it")
+    assert frozenset() == hosted_backup._RESTORE_DROP_HELD, (
+        "the hold is still populated on a tree where the per-ID ask landed — the label "
+        "would be permanently un-strippable on the DR door")
     assert "Point" in hosted_backup._GATED_RESTORE_LABELS, (
         "lifting the hold must not un-gate the label: the strip's writer census asks "
         "that set, so a `:Point` removed from it is an ungated writer again")
 
-    # The hold is not a no-op on the decision: a node whose ONLY gated label is `:Point`
-    # keeps its vector even when the label asks stop, while a non-held gated label in the
-    # same position retires — so the arm is a hold, not a blanket refusal.
-    monkeypatch.setattr(hosted_backup, "_GATED_RESTORE_LABELS", ("Point",))
-    assert hosted_backup._restore_retires_vector(["Point"]) is False
-
-    monkeypatch.setattr(hosted_backup, "_GATED_RESTORE_LABELS", ("Object",))
     monkeypatch.setattr(
         "tortoise.projection.entities._derived_mirror_required",
         lambda entity_type, **kw: False, raising=True)
-    assert hosted_backup._restore_retires_vector(["Object"]) is True, (
-        "the same shape with a NON-held label must still retire — otherwise the hold "
-        "above is indistinguishable from a broken decision")
+    monkeypatch.setattr(hosted_backup, "_GATED_RESTORE_LABELS", ("Point",))
+
+    # The row the record HOLDS: both counters stop and the id is in the answer — retire.
+    assert hosted_backup._restore_retires_vector(
+        ["Point"], node_id="pt-held-14560",
+        record_point_ids=frozenset({"pt-held-14560"})) is True, (
+        "a record-held `:Point` id was kept after both counters answered stop — the "
+        "per-ID ask was added as a blanket refusal instead of evidence")
+
+    # A GRAPH-ONLY id (the record answers none of the dump's ids): keep the sole copy.
+    assert hosted_backup._restore_retires_vector(
+        ["Point"], node_id="pt-graph-only-14560",
+        record_point_ids=frozenset()) is False, (
+        "a graph-only `:Point` vector was dropped on aggregate evidence — the record "
+        "holds no row, so the graph copy is the only one and `#5004` forbids re-encoding")
+
+    # NOT ASKED (`None`) — a gate answer flipped mid-pass, or a direct predicate call.
+    assert hosted_backup._restore_retires_vector(
+        ["Point"], node_id="pt-held-14560", record_point_ids=None) is False
+    # A malformed / absent id is not evidence either.
+    assert hosted_backup._restore_retires_vector(
+        ["Point"], node_id=None,
+        record_point_ids=frozenset({"pt-held-14560"})) is False
+
+    # And the aggregate gate still short-circuits before any of it: a KEEP answer keeps.
+    monkeypatch.setattr(
+        "tortoise.projection.entities._derived_mirror_required",
+        lambda entity_type, **kw: True, raising=True)
+    assert hosted_backup._restore_retires_vector(
+        ["Point"], node_id="pt-held-14560",
+        record_point_ids=frozenset({"pt-held-14560"})) is False
 
 
-def test_the_sdk_UPDATE_door_holds_the_Point_vector_too(sdk, monkeypatch):
-    """⛔ F5'S TWIN DOOR, AND THE ONE THAT LOSES A WRITE INSTEAD OF A ROW (#14560 review, P1).
+def test_the_sdk_UPDATE_door_asks_the_PER_ID_record_read(sdk, monkeypatch):
+    """`#13971`: the SDK door's pop is gated on the ROW, not only on the aggregates.
 
-    `sdk::_update_entity`'s `:Point` branch pops `embedding` out of the props it applies,
-    exactly as `hosted_backup.restore_graph` retires the restored copy. `#14560` made the
-    `operator` conjunct VERIFY (an empty operator slice is TRIVIAL, and `mirror_required`
-    without `require_substantive` reads a trivial verdict as stop), so this pop — which was
-    unreachable for its whole life by ARITHMETIC — became reachable on the same AGGREGATE
-    the restore door refuses to trust. The difference is what a pop costs here: this door
-    journals NO embedding record (`#4094`), so a caller-supplied vector that is popped from
-    the props reaches NEITHER store while the call still returns success.
+    `sdk::_update_entity`'s `:Point` branch pops `embedding` out of the props it applies.
+    `#14560` made the `operator` conjunct VERIFY on an empty slice (TRIVIAL, read as stop),
+    so this pop — unreachable for its whole life by ARITHMETIC — became reachable on an
+    AGGREGATE. This door journals NO embedding record (`#4094`), so a caller-supplied
+    vector that is popped reaches NEITHER store while the call still returns success.
 
-    Driven in BOTH directions on the ONE declaration that decides it, so the hold cannot
-    become a blanket refusal: with the hold in force the caller's vector LANDS on the
-    graph; with `_RESTORE_DROP_HELD` emptied the same call drops it and the old vector
-    survives — which is the pre-`#14560` behaviour, made deliberate here rather than
-    depending on a mis-measured denominator.
+    Both directions, so the per-ID ask is evidence and not a blanket refusal: with the
+    record answering YES the vector is dropped; with NO (the graph-only shape) it lands.
     """
-    from tortoise import hosted_backup
     from tortoise import sdk as sdk_module
 
     point = sdk._create_point("statement", "the caller will revise this", embedding=_vector(1))
     pid = point["id"]
     assert sdk._get_point(pid)["embedding"], "the fixture point carries no vector to replace"
 
-    # The gate is FORCED to stop for both `:Point` types — that is the state `#14560` makes
-    # reachable, and stubbing it keeps this arm about the HOLD rather than about coverage.
+    # The aggregates are FORCED to stop for both `:Point` types — that is the state
+    # `#14560` makes reachable, and stubbing it keeps this arm about the PER-ID ask.
     monkeypatch.setattr(sdk_module, "_derived_mirror_required",
                         lambda entity_type, *a, **kw: False, raising=True)
+    asked: list[str] = []
 
+    def _answer(self, point_id):
+        asked.append(point_id)
+        return False
+
+    monkeypatch.setattr(sdk_module.TortoiseSDK, "_record_holds_point_vector", _answer,
+                        raising=True)
     sdk._update_entity(pid, embedding=_vector(5))
     landed = sdk._get_point(pid).get("embedding")
     assert landed and abs(float(landed[5]) - 1.0) < 1e-9, (
-        "the hold is not in force: a caller-supplied vector was popped out of the props, "
-        "this door journals no embedding record, so the write reached NEITHER store and "
-        "the call returned success anyway")
+        "the record answered NO for this id and the caller's vector was popped anyway — "
+        "this door journals no embedding record, so the write reached NEITHER store")
+    assert pid in asked, (
+        f"the per-ID ask was not made for the row being written: {asked}")
 
-    # …AND THE OTHER DIRECTION: lift the hold and the pop is real again, so this arm is a
-    # hold and not a stub that never looks at the declaration.
-    monkeypatch.setattr(hosted_backup, "_RESTORE_DROP_HELD", frozenset())
+    # …AND THE OTHER DIRECTION: the record HOLDS the row, so the mirror is redundant.
+    monkeypatch.setattr(sdk_module.TortoiseSDK, "_record_holds_point_vector",
+                        lambda self, point_id: True, raising=True)
     sdk._update_entity(pid, embedding=_vector(7))
     after = sdk._get_point(pid).get("embedding")
     assert after and abs(float(after[5]) - 1.0) < 1e-9, (
-        "with the hold lifted the pop did not happen, so this arm grades nothing — the "
-        "hold must be the ONLY thing keeping this vector (this arm stubs both counters at "
-        "stop, so it grades the hold; which counters are ASKED is graded in "
-        "`tests/test_13826_write_gate.py::test_update_entity_asks_the_gate_per_label`)")
+        "the record holds this row and both counters stop, so the graph copy is the "
+        "redundant mirror — the pop did not happen")

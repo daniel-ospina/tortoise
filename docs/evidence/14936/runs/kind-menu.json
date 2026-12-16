@@ -1,0 +1,799 @@
+{
+  "core_only_names": {
+    "menu_size": 1,
+    "matched_rows": 17,
+    "kind_match_all": 1,
+    "kind_match_gated": 0,
+    "gated_total": 11,
+    "assigned_counts": {
+      "statement": 17
+    },
+    "items": [
+      {
+        "id": 2,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 3,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 4,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 6,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 9,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 13,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 14,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 15,
+        "lane": "A",
+        "gold_kind": "decision",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 16,
+        "lane": "A",
+        "gold_kind": "target",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 18,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 23,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 26,
+        "lane": "C",
+        "gold_kind": "statement",
+        "assigned": "statement",
+        "match": true
+      },
+      {
+        "id": 27,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 28,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 36,
+        "lane": "C",
+        "gold_kind": "target",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 38,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 41,
+        "lane": "D",
+        "gold_kind": "\u2014",
+        "assigned": "statement",
+        "match": false
+      }
+    ]
+  },
+  "full_names": {
+    "menu_size": 48,
+    "matched_rows": 17,
+    "kind_match_all": 7,
+    "kind_match_gated": 5,
+    "gated_total": 11,
+    "assigned_counts": {
+      "architectureDoc": 8,
+      "rule": 7,
+      "epic": 1,
+      "issue": 1
+    },
+    "items": [
+      {
+        "id": 2,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 3,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 4,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 6,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 9,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 13,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 14,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 15,
+        "lane": "A",
+        "gold_kind": "decision",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 16,
+        "lane": "A",
+        "gold_kind": "target",
+        "assigned": "epic",
+        "match": false
+      },
+      {
+        "id": 18,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 23,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 26,
+        "lane": "C",
+        "gold_kind": "statement",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 27,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 28,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 36,
+        "lane": "C",
+        "gold_kind": "target",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 38,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 41,
+        "lane": "D",
+        "gold_kind": "\u2014",
+        "assigned": "issue",
+        "match": false
+      }
+    ]
+  },
+  "full_desc": {
+    "menu_size": 48,
+    "matched_rows": 17,
+    "kind_match_all": 9,
+    "kind_match_gated": 6,
+    "gated_total": 11,
+    "assigned_counts": {
+      "architecture": 6,
+      "rule": 9,
+      "epic": 1,
+      "issue": 1
+    },
+    "items": [
+      {
+        "id": 2,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 3,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 4,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 6,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 9,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 13,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 14,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 15,
+        "lane": "A",
+        "gold_kind": "decision",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 16,
+        "lane": "A",
+        "gold_kind": "target",
+        "assigned": "epic",
+        "match": false
+      },
+      {
+        "id": 18,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 23,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 26,
+        "lane": "C",
+        "gold_kind": "statement",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 27,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 28,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 36,
+        "lane": "C",
+        "gold_kind": "target",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 38,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 41,
+        "lane": "D",
+        "gold_kind": "\u2014",
+        "assigned": "issue",
+        "match": false
+      }
+    ]
+  },
+  "narrow_desc": {
+    "menu_size": 4,
+    "matched_rows": 17,
+    "kind_match_all": 1,
+    "kind_match_gated": 0,
+    "gated_total": 11,
+    "assigned_counts": {
+      "statement": 17
+    },
+    "items": [
+      {
+        "id": 2,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 3,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 4,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 6,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 9,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 13,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 14,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 15,
+        "lane": "A",
+        "gold_kind": "decision",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 16,
+        "lane": "A",
+        "gold_kind": "target",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 18,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 23,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 26,
+        "lane": "C",
+        "gold_kind": "statement",
+        "assigned": "statement",
+        "match": true
+      },
+      {
+        "id": 27,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 28,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 36,
+        "lane": "C",
+        "gold_kind": "target",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 38,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "statement",
+        "match": false
+      },
+      {
+        "id": 41,
+        "lane": "D",
+        "gold_kind": "\u2014",
+        "assigned": "statement",
+        "match": false
+      }
+    ]
+  },
+  "statement_as_fallback": {
+    "menu_size": 48,
+    "matched_rows": 17,
+    "kind_match_all": 9,
+    "kind_match_gated": 6,
+    "gated_total": 11,
+    "assigned_counts": {
+      "architecture": 6,
+      "rule": 9,
+      "epic": 1,
+      "issue": 1
+    },
+    "items": [
+      {
+        "id": 2,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 3,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 4,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 6,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 9,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 13,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 14,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 15,
+        "lane": "A",
+        "gold_kind": "decision",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 16,
+        "lane": "A",
+        "gold_kind": "target",
+        "assigned": "epic",
+        "match": false
+      },
+      {
+        "id": 18,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 23,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 26,
+        "lane": "C",
+        "gold_kind": "statement",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 27,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 28,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 36,
+        "lane": "C",
+        "gold_kind": "target",
+        "assigned": "architecture",
+        "match": false
+      },
+      {
+        "id": 38,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "rule",
+        "match": true
+      },
+      {
+        "id": 41,
+        "lane": "D",
+        "gold_kind": "\u2014",
+        "assigned": "issue",
+        "match": false
+      }
+    ]
+  },
+  "no_statement": {
+    "menu_size": 47,
+    "matched_rows": 17,
+    "kind_match_all": 0,
+    "kind_match_gated": 0,
+    "gated_total": 11,
+    "assigned_counts": {
+      "architectureDoc": 15,
+      "epic": 1,
+      "issue": 1
+    },
+    "items": [
+      {
+        "id": 2,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 3,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 4,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 6,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 9,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 13,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 14,
+        "lane": "A",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 15,
+        "lane": "A",
+        "gold_kind": "decision",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 16,
+        "lane": "A",
+        "gold_kind": "target",
+        "assigned": "epic",
+        "match": false
+      },
+      {
+        "id": 18,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 23,
+        "lane": "B",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 26,
+        "lane": "C",
+        "gold_kind": "statement",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 27,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 28,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 36,
+        "lane": "C",
+        "gold_kind": "target",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 38,
+        "lane": "C",
+        "gold_kind": "rule",
+        "assigned": "architectureDoc",
+        "match": false
+      },
+      {
+        "id": 41,
+        "lane": "D",
+        "gold_kind": "\u2014",
+        "assigned": "issue",
+        "match": false
+      }
+    ]
+  }
+}

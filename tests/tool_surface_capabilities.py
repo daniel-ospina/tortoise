@@ -339,9 +339,9 @@ WEIGHT_BEARING_METHODS: frozenset[str] = frozenset({
     # wraps the SDK's private seam, and the weight is unchanged (the `filed`
     # count), so the weight class follows the name the wrap site actually calls.
     "_checkpoint",
-    # #11609 lane C: the mining container weights by the `filed` count its result
-    # carries — the same bulk-write shape `checkpoint` had (#4113's reason).
-    "mine_knowledge_from_session",
+    # #11609 lane C + #15761: the ingest/mining container weights by `points` (text arm)
+    # or `filed` (items arm) — the same bulk-write shape `checkpoint` had (#4113's reason).
+    "ingest_knowledge",
     # ⛔ #11609 lane B retired `file_decision` / `file_human_approval` in the SAME
     # release that landed `write_question` / `record_decision`: the two container names
     # above are the ones the merged tree actually weights, and the retired pair is
@@ -481,7 +481,7 @@ DECLARED_WRITE_SURFACE_MAP: dict[str, str] = {
     # as unmapped wrap sites).
     "index_sources_from_directory": "tortoise_index_sources_from_directory",
     "mine_knowledge_from_directory": "tortoise_mine_knowledge_from_directory",
-    "mine_knowledge_from_session": "tortoise_mine_knowledge_from_session",
+    "ingest_knowledge": "tortoise_ingest_knowledge",
     "register_source": "tortoise_register_source",
     "manage_source_trust": "tortoise_manage_source_trust",
 }
@@ -526,6 +526,12 @@ NON_SDK_WRITER_TOOLS: frozenset[str] = frozenset({
     # graphs:read-only HTTP key could reach a write through a container nobody
     # declared.
     "tortoise_adjust_relationship", "tortoise_refresh_confidence",
+    # #15195: the choice-set write door is served by the SDK's PRIVATE
+    # `_choice_set_write` seam deliberately — the freeze counts public SDK methods,
+    # and the owner approved the TOOL (27 -> 28), not a 40th public method. An empty
+    # `sdk_method` is therefore correct, and declaring it here keeps the binding
+    # checked rather than merely blank (#4035's shape).
+    "tortoise_choices",
     # Same shape, same reason: `update_knowledge` dispatches per arm to the handler
     # it absorbed, so it binds no single SDK method either (#4337 + #3904 both red
     # on the old `sdk_method="update_knowledge"` declaration).
@@ -1311,7 +1317,7 @@ def write_classification_violations(entries, mcp_src: str | None = None) -> list
                 f"tiers (#9576)")
         if reached_writes:
             if e.http_policy:
-                if e.annotations is None or e.annotations.readOnlyHint is not False:
+                if e.annotations is None or e.annotations.read_only_hint is not False:
                     out.append(
                         f"{e.name}: read-only annotation but handler reaches "
                         f"write(s) {sorted(reached_writes)}")
@@ -1332,7 +1338,7 @@ def write_classification_violations(entries, mcp_src: str | None = None) -> list
         # read-through tool, and the only ways to green would be to re-declare
         # the false read hint or to take the tool away from read keys.
         writer_annotated = (
-            e.annotations is not None and e.annotations.readOnlyHint is False
+            e.annotations is not None and e.annotations.read_only_hint is False
         )
         if writer_annotated and e.name not in _ms.WRITE_TOOL_NAMES and not (
                 e.risk == MAINTENANCE_TIER
@@ -1358,14 +1364,14 @@ def write_classification_violations(entries, mcp_src: str | None = None) -> list
             # may be a synthetic subset, so a missing tool is skipped.
             continue
         if e.name not in _ms.WRITE_TOOL_NAMES or (
-                e.annotations is None or e.annotations.readOnlyHint is not False):
+                e.annotations is None or e.annotations.read_only_hint is not False):
             out.append(
                 f"{e.name}: non-SDK writer operation {operation!r} not "
                 f"writer-classified in WRITE_TOOL_NAMES")
     for operation in sorted(NON_SDK_WRITER_OPERATIONS):
         for e in by_method.get(operation, []):
             if e.name not in _ms.WRITE_TOOL_NAMES or (
-                    e.annotations is None or e.annotations.readOnlyHint is not False):
+                    e.annotations is None or e.annotations.read_only_hint is not False):
                 out.append(
                     f"{e.name}: non-SDK writer operation {operation!r} not "
                     f"writer-classified in WRITE_TOOL_NAMES")
@@ -1485,11 +1491,11 @@ def exemption_set_violations(entries) -> list[str]:
     for e in entries:
         if e.annotations is None:
             continue
-        read_hint = e.annotations.readOnlyHint is True
+        read_hint = e.annotations.read_only_hint is True
         if read_hint != (e.risk == "read"):
             out.append(
                 f"{e.name}: readOnlyHint disagrees with the risk tier — "
-                f"risk={e.risk!r}, readOnlyHint={e.annotations.readOnlyHint} "
+                f"risk={e.risk!r}, readOnlyHint={e.annotations.read_only_hint} "
                 f"(#4122: only risk='read' may claim readOnlyHint)")
         if bool(e.writes) != (e.risk in WRITE_RISK_TIERS):
             out.append(

@@ -35,6 +35,7 @@ import pytest
 
 from tortoise import extractor_v2 as v2
 from tortoise import vet_gate as vg
+from tortoise.pack_registry import RELATION_QUALIFIER_REQUIRED
 
 #: A two-entity emission plus ONE relation the narrative states. Deliberately
 #: minimal: the relation's endpoints are the two entities the same emission
@@ -91,9 +92,17 @@ def test_every_verb_the_contract_advertises_actually_survives_the_gate():
 
     for predicate in advertised:
         emission = copy.deepcopy(EMISSION)
-        emission["relations"] = [{"src": "Retry Storm",
-                                  "dst": "Deadline Rule",
-                                  "predicate": predicate}]
+        stated = {"src": "Retry Storm",
+                  "dst": "Deadline Rule",
+                  "predicate": predicate}
+        # #15642 — `access` REQUIRES a qualifier (its absence refuses the
+        # relation on purpose, so a bare spelling is not a valid statement of
+        # it). Supply the qualifier the contract asks for, so this case still
+        # tests "the advertised vocabulary survives the gate" rather than the
+        # deliberate refusal of an unqualified `access`.
+        if predicate in RELATION_QUALIFIER_REQUIRED:
+            stated["qualifier"] = "read"
+        emission["relations"] = [stated]
         result = _run(emission)
         assert [r["predicate"] for r in result["relations"]] == [predicate], (
             f"the contract advertises {predicate!r} but the gate drops it")
@@ -105,10 +114,20 @@ def test_every_verb_the_contract_advertises_actually_survives_the_gate():
     assert meanings, sem_clause
     for meaning in meanings:
         emission = copy.deepcopy(EMISSION)
-        emission["relations"] = [{"src": "Retry Storm",
-                                  "dst": "Deadline Rule",
-                                  "predicate": "IMPL",
-                                  "semantics": meaning}]
+        stated_sem = {"src": "Retry Storm",
+                      "dst": "Deadline Rule",
+                      "predicate": "IMPL",
+                      "semantics": meaning}
+        # #15737 — a MEANING that REQUIRES a qualifier is refused bare exactly as
+        # a VERB is: the rule is declared over meanings (`qualifier_subject`), so
+        # the extractor now asks the same subject as the plan. Supply the
+        # qualifier `access` asks for — same reasoning, and the same correction,
+        # as the predicate loop above — so this case still tests "the advertised
+        # vocabulary survives the gate" rather than the deliberate refusal of an
+        # unqualified `access`.
+        if meaning in RELATION_QUALIFIER_REQUIRED:
+            stated_sem["qualifier"] = "read"
+        emission["relations"] = [stated_sem]
         result = _run(emission)
         assert result["relations"][0].get("semantics") == meaning, meaning
 

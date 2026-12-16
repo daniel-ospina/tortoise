@@ -166,9 +166,11 @@ ACCOUNTING
 ----------
 ``written + dropped + folded`` reconciles with the stated population, on EVERY
 arm — including the four where it did not (#11548 round 3 P2 + review F3) — with
-ONE disclosed exception, named in the last bullet and repeated here so the
+TWO disclosed exceptions, named in the last two bullets and repeated here so the
 headline cannot be read as unqualified: two statements that the ORIENTATION leg
-folds into one edge report ``written=1`` for a stated population of ``2``.
+(``#14304``) or an effective-spelling dedup (a containment re-predication beside
+the same declared spelling) folds into one edge report ``written=1`` for a
+stated population of ``2``.
 
 * a refused edge that carried a fold reports one drop per LOST MEANING (never a
   bare "1 drop" for two statements);
@@ -192,9 +194,10 @@ folds into one edge report ``written=1`` for a stated population of ``2``.
   identity key AFTER the ends were oriented, so it is deduped rather than
   planned as a second, opposite edge. Before #14304 the two produced two
   mutually-contradicting edges; that was the defect, not the accounting. Named
-  here because it is the one place a reader reconciling ``written + dropped +
-  folded`` against the STATED population can see ``1`` for ``2`` statements
-  without a fold or a drop to explain it, and the explanation is this bullet.
+  here because it is one of two places a reader reconciling ``written + dropped
+  + folded`` against the STATED population can see ``1`` for ``2`` statements
+  without a fold or a drop to explain it (the other is the effective-spelling
+  bullet below), and the explanation is this bullet.
   ⚠️ **THE DECLARATION IS ON THE FIRST STATEMENT OF A PAIR, so it is
   ORDER-DEPENDENT** (measured, #14790 review): the same two statements stated
   ``A owns B`` then ``B --ownedBy--> A`` and stated in the OTHER order write the
@@ -205,6 +208,16 @@ folds into one edge report ``written=1`` for a stated population of ``2``.
   nowhere in the receipt. Nothing is mis-written — the graph result is identical
   — but a reader auditing "was every correction declared?" must read this
   sentence, not the count.
+* ⚠️ THE EFFECTIVE-SPELLING DEDUP IS THE SECOND SUCH CASE, and is
+  ORDER-DEPENDENT the same way: two statements that resolve to the SAME
+  effective spelling — a containment re-predicated to the pack's declared
+  containment (``contains`` → ``partOfSprint``) beside a statement already
+  spelled ``partOfSprint`` — plan ONE edge. The kept edge carries the effective
+  ``label``; in the order where the second statement's verb equals that label
+  ``_fold_onto`` records NO fold (``written=1, dropped=0, folded=0`` for a
+  population of ``2``), and in the other order the second verb is recorded as a
+  fold of the declared spelling. The graph result is identical in both orders;
+  only this receipt's accounting differs.
 
 RESIDUALS THIS LEG DOES NOT CLOSE (measured, not assumed)
 ---------------------------------------------------------
@@ -233,10 +246,13 @@ from __future__ import annotations
 import dataclasses
 
 from .pack_registry import (
+    RELATION_QUALIFIER_REQUIRED,
     declared_directions,
     declared_meanings,
     declared_mechanisms,
+    qualifier_subject,
     relation_write_paths,
+    validate_relation_qualifier,
 )
 
 __all__ = [
@@ -340,6 +356,14 @@ class RelationEdge:
     #: carrying it mandatory: a correction the caller did not ask for is a change
     #: to what the graph holds, so it is declared, never silently applied.
     orientation: dict | None = None
+    #: The relation's QUALIFIER (#15642) — `access`'s second axis, already
+    #: validated against `pack_registry.RELATION_QUALIFIER_VALUES` by the time it
+    #: is here. ⛔ It rides the RECORD and the RECEIPT, not the graph edge: the
+    #: structural mint takes no property parameter (§9.6 of `projection/edges.py`),
+    #: so stamping it would need an SDK surface change. Stated as a residual rather
+    #: than dropped silently — the validated value is what the caller asked for and
+    #: is what a reader of the receipt can check.
+    qualifier: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -373,6 +397,48 @@ def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
     hid = next(hid for hid, _kind in holders if hid)
     kind = next((k for i, k in holders if i == hid and k), None)
     return hid, kind
+
+
+def _serves_in_plan(edges: list[RelationEdge], *,
+                    provider: str, consumer: str) -> bool:
+    """Did the `serves` statement ``provider -> consumer`` survive PLANNING?
+
+    #15666 review P2: the inverse-spelling suppression reads the planned edge
+    set, never the stated relation list — so it can only fire for a `serves`
+    that got past every arm ahead of this one (endpoints, declaration, meaning,
+    qualifier, mechanism, write path).
+
+    ⚠️ PLANNED IS NOT WRITTEN (#15737 review P2). The plan is built before a
+    single write, so a `serves` the WRITER then refuses — both refusal arms are
+    real: the `except` and a `created: False` — is in this set and its inverse
+    `dependsOn` is still suppressed. That is why the drop row's reason states
+    only what is known HERE and points at the `serves` row for the outcome: the
+    writer's verdict, which this function cannot see, is what says whether the
+    fact reached the graph. The remaining gap is NAMED rather than papered over
+    — deferring the row past the writes was the alternative, and it would move a
+    suppression out of the pure, comparable plan into the writer for a fact the
+    plan has already validated.
+
+    ⛔ The match is on the STATEMENT's own verb (``stated_predicate``, or a
+    ``folded`` meaning), NOT on the predicate WRITTEN: a pack's declared
+    hierarchy re-predicates the pair (a `serves` between `dev:epic` and
+    `dev:issue` lands as `hasPart`), and a second stated verb over the same pair
+    is FOLDED onto the first edge instead of minting one. Matching the written
+    predicate would let the inverse `dependsOn` through in both shapes — the
+    duplicate fact this arm exists to refuse, with nothing reporting it.
+
+    Matched on the STATEMENT's own endpoint NAMES (``RelationEdge.src_name`` /
+    ``dst_name`` are the names as stated), not on the endpoint ids: the #14304
+    orientation leg swaps the IDS of a redirected pair and deliberately leaves
+    the names as stated, so an id match would have to accept either orientation
+    and would then also match a `serves` running the OTHER way — a different
+    fact, which must not suppress anything. The names keep the pair identity
+    exactly as the story wrote it.
+    """
+    return any(
+        (e.stated_predicate == "serves" or "serves" in e.folded)
+        and e.src_name == provider and e.dst_name == consumer
+        for e in edges)
 
 
 def _endpoint_reason(entity_index: dict, name: str) -> str | None:
@@ -714,8 +780,128 @@ def _declared_orientation(predicate: str, src_kind: str | None,
     return None
 
 
+def _containment_kind_eq(left: object, right: object) -> bool:
+    """One kind spelling, tolerating ONLY a bare vs namespaced spelling.
+
+    ``product`` matches ``product-strategy:product``; ``core:Product`` does NOT
+    (two different namespaces are different kinds even when the local name
+    collides — matching it re-predicated a real ``core:Product`` capture).
+    """
+    a = str(left or "").strip().casefold()
+    b = str(right or "").strip().casefold()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if ":" in a and ":" in b:
+        return False
+    return a.rpartition(":")[2] == b.rpartition(":")[2]
+
+
+def _containment_orientation(
+    predicate: str, src_kind: str | None, dst_kind: str | None,
+) -> tuple[dict | None, str] | None:
+    """Declaration-driven orientation for a CONTAINMENT statement.
+
+    The same rule #14304 applies to ``ownedBy``, extended to the containment
+    family (``contains`` / ``hasPart`` / ``partOf`` / ...): the packs declare
+    which KIND is the container and which is the part for a pair
+    (:func:`connection_dispatch.containment_declarations`, the ONE table the
+    stage-3 dispatch also reads). A stated containment whose kinds are the
+    REVERSE of the declaration is redirecting the pair *and* re-predicating it
+    to the declared containment spelling; a statement already in the declared
+    direction keeps its order (or is re-predicated by the hierarchy arm).
+
+    Returns ``(orientation_payload_or_None, effective_predicate)`` when a
+    declaration reaches the pair, ``None`` when it does not (a non-containment
+    predicate, an unreadable declaration set, or kinds no pack constrains).
+    The orientation payload is present only when the ENDS move — a
+    predicate-only rewrite is the same re-predication the hierarchy arm already
+    performs, and does not inflate ``reoriented``.
+
+    Measured (#14910, 2026-12-14): the extractor wrote ``Quickstart --hasPart-->
+    Harbor`` beside the dispatch's ``Harbor --contains--> Quickstart`` for the
+    same product/feature pair; the declaration puts the product first, so both
+    were one edge and the reversed one survived only because no containment
+    orientation leg existed.
+    """
+    try:
+        from .connection_dispatch import (
+            CONTAINER_FIRST,
+            CONTAINMENT_DIRECTION,
+            containment_declarations,
+        )
+        from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+    direction = CONTAINMENT_DIRECTION.get(predicate)
+    if direction is None:
+        return None
+    if not (isinstance(src_kind, str) and src_kind.strip()
+            and isinstance(dst_kind, str) and dst_kind.strip()):
+        return None
+    try:
+        declarations = containment_declarations()
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+    if not declarations:
+        return None
+    # What the STATED spelling claims: container end and part end.
+    if direction == CONTAINER_FIRST:
+        claimed_container_kind, claimed_part_kind = src_kind, dst_kind
+        claimed_container_is_src = True
+    else:
+        claimed_container_kind, claimed_part_kind = dst_kind, src_kind
+        claimed_container_is_src = False
+    match = None
+    reversed_vs_decl = False
+    for decl in declarations:
+        if (_containment_kind_eq(claimed_container_kind, decl.container_kind)
+                and _containment_kind_eq(claimed_part_kind, decl.part_kind)):
+            match, reversed_vs_decl = decl, False
+            break
+        if (_containment_kind_eq(claimed_container_kind, decl.part_kind)
+                and _containment_kind_eq(claimed_part_kind, decl.container_kind)):
+            match, reversed_vs_decl = decl, True
+            break
+    if match is None:
+        return None
+    # Which ORIGINAL end is the declared container?
+    if reversed_vs_decl:
+        declared_container_is_src = not claimed_container_is_src
+    else:
+        declared_container_is_src = claimed_container_is_src
+    decl_direction = CONTAINMENT_DIRECTION.get(match.predicate, CONTAINER_FIRST)
+    # The declared predicate's own written order fixes which end is written first.
+    want_src_is_container = decl_direction == CONTAINER_FIRST
+    swap = want_src_is_container != declared_container_is_src
+    if not swap and predicate == match.predicate:
+        return None
+    payload = None
+    if swap:
+        payload = {
+            "outcome": ORIENTATION_REVERSED,
+            "predicate": match.predicate,
+            "stated": {"from": src_kind, "to": dst_kind},
+            "written": {"from": dst_kind, "to": src_kind},
+            "rule": RULE_ORIENTATION,
+            "evidence": ("declared-containment"
+                         if not reversed_vs_decl
+                         else "declared-containment-reversed"),
+            "declaredFor": [{"fromKind": match.container_kind,
+                             "toKind": match.part_kind}],
+            "message": (
+                f"containment '{predicate}' ({src_kind} -> {dst_kind}) is "
+                f"re-oriented to the declared containment "
+                f"'{match.predicate}' ({match.container_kind} contains "
+                f"{match.part_kind}) (#14910)"),
+        }
+    return payload, match.predicate
+
+
 def _fold_onto(
     edges: list[RelationEdge], kept_at: int, stated_predicate: str,
+    *, stated_qualifier: str | None = None,
 ) -> None:
     """Record a second, DIFFERENT stated verb absorbed by the edge at ``kept_at``.
 
@@ -724,14 +910,37 @@ def _fold_onto(
     direct writer, declared predicate for the structural writer) share this.
     A literal repeat of the SAME verb is not a fold: it is the same statement
     and no meaning was lost.
+
+    ⛔ #15642 — the QUALIFIER is part of the statement's identity here. The
+    structural writer MERGEs on the edge TYPE, so an `access` that reads a thing
+    and an `access` that writes it over one pair are ONE edge — but they are not
+    one fact, so a differing qualifier is a NAMED fold (`access:write`) rather
+    than a silent duplicate. Without this the second qualifier vanished with
+    ``dropped == 0``, which is the accounting hole the fold channel exists to
+    close. (Holding both on the edge needs a property slot the structural mint
+    does not have — an SDK surface change; `relation_write.RelationEdge.qualifier`
+    states that residual.)
     """
     kept = edges[kept_at]
-    if stated_predicate == kept.stated_predicate:
+    if stated_predicate == kept.stated_predicate \
+            and stated_qualifier == kept.qualifier:
         return
-    if stated_predicate in kept.folded:
+    label = (stated_predicate if stated_qualifier is None
+             else f"{stated_predicate}:{stated_qualifier}")
+    # An incoming verb equal to the edge's OWN effective spelling is not a second
+    # meaning: after a containment re-predication the edge is written `partOfSprint`
+    # while its `stated_predicate` is the caller's `contains`, so a second statement
+    # spelled `partOfSprint` used to fold `partOfSprint` onto `partOfSprint`.
+    if kept.write_path == RELATION_DIRECT:
+        kept_base = kept.label or kept.stated_predicate
+    else:
+        kept_base = kept.predicate or kept.stated_predicate
+    kept_label = (kept_base if kept.qualifier is None
+                  else f"{kept_base}:{kept.qualifier}")
+    if label == kept_label or label in kept.folded:
         return
     edges[kept_at] = dataclasses.replace(
-        kept, folded=(*kept.folded, stated_predicate))
+        kept, folded=(*kept.folded, label))
 
 
 def _folded_meaning_drops(
@@ -847,14 +1056,18 @@ def _single_valued_violations(edges: list[RelationEdge],
         refusal named a declaration that does not exist ("the packs declare 'IMPL'").
 
         The declared relation is the identity on BOTH arms, but it lives in different
-        fields: the direct arm's `predicate` is the MECHANISM (`IMPL`/`NAND`) and its
-        `stated_predicate` is the pack's verb, while a structural edge writes its own
-        predicate. So the field is chosen by the WRITE PATH, never by guessing which
-        one “looks like” a verb — and `or` keeps an edge that carries no stated verb
-        from keying a slot on the empty string.
+        fields: the direct arm's `predicate` is the MECHANISM (`IMPL`/`NAND`), its
+        `label` is the effective meaning (the declared spelling after a containment
+        re-predication, else the stated verb), and its `stated_predicate` is the verb
+        the caller wrote, while a structural edge writes its own predicate. So the
+        field is chosen by the WRITE PATH, never by guessing which one “looks like” a
+        verb — and `or` keeps an edge that carries no stated verb from keying a slot
+        on the empty string. Reading `stated_predicate` FIRST on the direct arm keyed
+        a re-predicated `contains` edge on `contains` instead of the declared
+        `partOfSprint` it was written as, so the declared cardinality guard never ran.
         """
         if edge.write_path == RELATION_DIRECT:
-            return edge.stated_predicate or edge.predicate
+            return edge.label or edge.stated_predicate or edge.predicate
         return edge.predicate or edge.stated_predicate
 
     def _cardinality_for(edge: RelationEdge, declared_relation: str) -> str:
@@ -973,14 +1186,62 @@ def plan_relation_edges(
     #: row and answering differently for two rows of one capture.
     declared_pairs: dict | None = None
     declared_pairs_read = False
-    for rel in relations or ():
-        if not isinstance(rel, dict):
+    #: #15642 — the pairs the narrative states as `serves`, as ``(provider,
+    #: consumer)``. `"Y serves X"` and `"X dependsOn Y"` are ONE fact from
+    #: opposite ends, so the second spelling must not be written as well: it
+    #: would count the fact twice in retrieval AND in belief propagation. Built
+    #: from the WHOLE stated list BEFORE the loop, so the refusal does not depend
+    #: on the order the story happened to list the two statements in.
+    #: ⛔ Only the INVERSE of a stated `serves` is refused. `dependsOn` itself is
+    #: untouched — a prerequisite that is not a service ("the deploy cannot run
+    #: until the build passes") writes exactly as it always did.
+    served_pairs: set[tuple[str, str]] = set()
+    for _rel in relations or ():
+        if not isinstance(_rel, dict):
             continue
+        if str(_rel.get("predicate") or "").strip() != "serves":
+            continue
+        _provider = str(_rel.get("src") or "").strip()
+        _consumer = str(_rel.get("dst") or "").strip()
+        if _provider and _consumer:
+            served_pairs.add((_provider, _consumer))
+    #: #15666 review P2 — the `dependsOn` rows whose `serves` twin is STATED, held
+    #: back until the twin's fate is known. ⛔ The suppression below is decided
+    #: from the PLANNED edge set, never from the mere presence of the statement:
+    #: a stated `serves` can still be refused by the qualifier arm (or by any arm
+    #: after it), and suppressing its inverse on the strength of a statement that
+    #: wrote nothing lost BOTH halves of one fact (measured: `serves` with a
+    #: qualifier → refused, and the `dependsOn` it mirrored dropped with it,
+    #: `edges: []`). Order-independence is preserved by PLANNING the deferred rows
+    #: last, not by an earlier guess: they are decided against whatever survived
+    #: planning, whichever order the story listed them in. ⚠️ What the WRITER
+    #: then does with the twin is a later verdict this plan cannot see, so the
+    #: drop row states that much and no more (#15737 review P2).
+    inverse_spelling: list[dict] = []
+    _in_order: list[dict] = []
+    for _rel in relations or ():
+        if not isinstance(_rel, dict):
+            continue
+        _pred = str(_rel.get("predicate") or "").strip()
+        _src = str(_rel.get("src") or "").strip()
+        _dst = str(_rel.get("dst") or "").strip()
+        if (_pred == "dependsOn" and _src and _dst
+                and (_dst, _src) in served_pairs):
+            inverse_spelling.append(_rel)
+        else:
+            _in_order.append(_rel)
+    # The deferred rows are planned LAST, after every statement whose fate they
+    # depend on — which is what keeps the refusal order-independent without
+    # guessing: whether the twin was PLANNED is read from `edges`, not from the
+    # stated list.
+    _in_order.extend(inverse_spelling)
+    for rel in _in_order:
         src = str(rel.get("src") or "").strip()
         dst = str(rel.get("dst") or "").strip()
         predicate = str(rel.get("predicate") or "").strip()
         if not src or not dst or not predicate:
             continue
+        stated_predicate = predicate
         semantics = rel.get("semantics")
         semantics = semantics if isinstance(semantics, str) else None
         reason = _endpoint_reason(entity_index, src) \
@@ -989,6 +1250,57 @@ def plan_relation_edges(
             _drop_once(drops, seen_drops, src=src, dst=dst, predicate=predicate,
                        semantics=semantics, reason=reason)
             continue
+        # ── #15642 — the QUALIFIER, validated HERE as well as at the extractor
+        # (ONE rule, `pack_registry.validate_relation_qualifier`, so the two
+        # doors cannot disagree). A missing/invalid qualifier on a meaning that
+        # REQUIRES one REFUSES the relation and says why — never written
+        # unqualified, because an unqualified `access` asserts no more than the
+        # `dependsOn` collapse this relation exists to undo.
+        # #15737 review P2 — asked about the DECLARED MEANING when the record
+        # states a recognised one, else the verb (`qualifier_subject`): the rule
+        # is declared over meanings, and keying on the verb refused
+        # `predicate: reads, semantics: access, qualifier: read` while letting
+        # `semantics: access` through with no qualifier at all.
+        qualifier, qualifier_refusal = validate_relation_qualifier(
+            qualifier_subject(semantics, predicate), rel.get("qualifier"))
+        if qualifier_refusal is not None:
+            _drop_once(drops, seen_drops, src=src, dst=dst, predicate=predicate,
+                       semantics=semantics, reason=qualifier_refusal)
+            continue
+        # ── #15642 — ONE FACT, ONE EDGE. A stated `dependsOn` whose endpoints are
+        # the REVERSE of a stated `serves` is the consumer's dependency, i.e. the
+        # same fact already being written from the provider's end. The consumer's
+        # dependency is IMPLIED and never written, so this arm drops it and NAMES
+        # the reason rather than letting the graph hold both spellings.
+        # ⛔ #15666 review P2 — the refusal also requires the twin to have been
+        # PLANNED: every `serves` statement is planned by the time these rows are
+        # reached (the inverse-spelling rows are planned last), so
+        # `_serves_in_plan` reads the surviving plan. Suppressing on the
+        # STATEMENT's presence dropped BOTH halves of one fact whenever the
+        # `serves` was itself refused (measured: `serves` with a qualifier →
+        # refused, its inverse `dependsOn` dropped too, `edges: []`).
+        # ⚠️ #15737 review P2 — planned is still not WRITTEN, so the reason below
+        # claims only what the plan knows and points at the `serves` row for the
+        # writer's verdict; asserting "the `serves` edge is written" from here
+        # was a graph fact this leg cannot observe.
+        if (predicate == "dependsOn" and (dst, src) in served_pairs
+                and _serves_in_plan(edges, provider=dst, consumer=src)):
+            _drop_once(
+                drops, seen_drops, src=src, dst=dst, predicate=predicate,
+                semantics=semantics,
+                reason=(
+                    f"`{src} dependsOn {dst}` is the INVERSE SPELLING of "
+                    f"the stated `{dst} serves {src}` — one fact, one edge "
+                    f"(#15642): `serves` records provider -> consumer and "
+                    f"the consumer's dependency is IMPLIED, never written. "
+                    f"`{dst} serves {src}` is the spelling PLANNED for this "
+                    f"fact, and whether it reached the graph is reported on "
+                    f"that edge's own row — this leg cannot know it yet "
+                    f"(#15737 review P2)"))
+            continue
+        # Where the twin wrote NOTHING (refused, or routed to a writer this leg
+        # does not call) this statement is the only carrier of the fact, and it
+        # falls through to be planned like any other `dependsOn`.
         src_id, src_kind = _entity_kind(entity_index, src)
         dst_id, dst_kind = _entity_kind(entity_index, dst)
 
@@ -1016,6 +1328,13 @@ def plan_relation_edges(
         if orientation is not None:
             src_id, dst_id = dst_id, src_id
             src_kind, dst_kind = dst_kind, src_kind
+        elif declared_pairs is not None:
+            containment = _containment_orientation(predicate, src_kind, dst_kind)
+            if containment is not None:
+                orientation, predicate = containment
+                if orientation is not None:
+                    src_id, dst_id = dst_id, src_id
+                    src_kind, dst_kind = dst_kind, src_kind
 
         # ── 1. a DECLARED hierarchy over the stated pair wins ──────────────
         planned = plan_hierarchy_edges(
@@ -1053,7 +1372,7 @@ def plan_relation_edges(
                     # same edge. A different verb is a second meaning folded
                     # onto it and is NAMED; a literal repeat is the same
                     # statement and is deduped silently.
-                    _fold_onto(edges, kept_at, predicate)
+                    _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
                     landed = True
                     continue
                 routed = _routed_away_reason(edge.predicate)
@@ -1065,8 +1384,9 @@ def plan_relation_edges(
                 edges.append(RelationEdge(
                     src_id=src_id, dst_id=dst_id, predicate=edge.predicate,
                     write_path=RELATION_STRUCTURAL, declared_by=edge.pack,
-                    stated_predicate=predicate,
-                    src_name=src, dst_name=dst, orientation=orientation))
+                    stated_predicate=stated_predicate,
+                    src_name=src, dst_name=dst, orientation=orientation,
+                    qualifier=qualifier))
                 landed = True
             if not landed:
                 _drop_once(drops, seen_drops, src=src, dst=dst,
@@ -1129,7 +1449,7 @@ def plan_relation_edges(
             key = (predicate, src_id, dst_id)
             kept_at = structural_at.get(key)
             if kept_at is not None:
-                _fold_onto(edges, kept_at, predicate)
+                _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
                 continue
             routed = _routed_away_reason(predicate)
             if routed:
@@ -1141,8 +1461,9 @@ def plan_relation_edges(
             edges.append(RelationEdge(
                 src_id=src_id, dst_id=dst_id, predicate=predicate,
                 write_path=RELATION_STRUCTURAL, declared_by=None,
-                stated_predicate=predicate,
-                src_name=src, dst_name=dst, orientation=orientation))
+                stated_predicate=stated_predicate,
+                src_name=src, dst_name=dst, orientation=orientation,
+                qualifier=qualifier))
             continue
         if mechanism in _DIRECT_MECHANISMS:
             # The operator-less half of the declared mechanism. The MEANING
@@ -1164,15 +1485,15 @@ def plan_relation_edges(
             key = (mechanism, src_id, dst_id)
             kept_at = direct_at.get(key)
             if kept_at is not None:
-                _fold_onto(edges, kept_at, predicate)
+                _fold_onto(edges, kept_at, stated_predicate, stated_qualifier=qualifier)
                 continue
             direct_at[key] = len(edges)
             edges.append(RelationEdge(
                 src_id=src_id, dst_id=dst_id, predicate=mechanism,
                 write_path=RELATION_DIRECT, declared_by=None,
-                stated_predicate=predicate, mechanism=mechanism,
+                stated_predicate=stated_predicate, mechanism=mechanism,
                 label=label, src_name=src, dst_name=dst,
-                orientation=orientation,
+                orientation=orientation, qualifier=qualifier,
                 # The meaning's RULED direction, not the writer's IMPL default
                 # and not a blanket one-way (see ``_direction_for``): the pack
                 # row's declared MEANING first, then the verb, and the record's
@@ -1238,12 +1559,15 @@ def apply_relation_edges(
     a stated relation that produced no edge of its own is never silent — and
     ``written + dropped + folded`` reconciles with the stated population
     (``folded`` counts MEANINGS, so one edge that absorbed two verbs counts 2).
-    ⚠️ ONE EXCEPTION, stated rather than left to be found: two statements that
+    ⚠️ TWO EXCEPTIONS, stated rather than left to be found: two statements that
     become the SAME edge after the ORIENTATION leg ran (``A owns B`` and
-    ``B --ownedBy--> A``, #14304) are one edge and are deduped — silently, and
-    only the FIRST spelling's correction reaches ``orientation``/``warnings``/
-    ``reoriented``; the module header's order-dependence bullet is the full
-    disclosure. Two statements can therefore yield ``written=1, dropped=0,
+    ``B --ownedBy--> A``, #14304), or that resolve to the SAME effective
+    spelling after a containment re-predication (``contains`` → the declared
+    ``partOfSprint`` beside a statement already spelled ``partOfSprint``),
+    are one edge and are deduped — silently, and for the orientation pair only
+    the FIRST spelling's correction reaches ``orientation``/``warnings``/
+    ``reoriented``; the module header's two order-dependence bullets are the
+    full disclosure. Two statements can therefore yield ``written=1, dropped=0,
     folded=0`` with one of them unaccounted, and that is intended, not a lost
     meaning.
     That holds on the REFUSAL arm too: a refused edge that had absorbed a
@@ -1299,6 +1623,40 @@ def apply_relation_edges(
                                            edge.dst_id,
                                            label=edge.label,
                                            direction=edge.direction)
+            elif edge.qualifier is not None:
+                # ── #14936 review P1-C: THE QUALIFIED STRUCTURAL ARM ──────────
+                # A predicate in `RELATION_QUALIFIER_REQUIRED` (`access`) may not
+                # be written BARE — `link_entities` refuses it, because the
+                # qualifier has no home on that verb and an unqualified `access`
+                # is `uses` under another name (ONTOLOGY §8). This leg is the
+                # ONE channel that HAS the qualifier, already validated by
+                # `plan_relation_edges`; it reaches the private mint
+                # (`TortoiseSDK._create_edge` → `projection.create_edge`), the
+                # same writer the public verb would have called, so the edge is
+                # the same edge. Bypassing the public verb is deliberate and is
+                # the only way to write the fact at all without an SDK surface
+                # change (a `qualifier=` parameter on `link_entities`).
+                #
+                # ⛔ THE GUARD BELOW IS REACHABLE — the #15737 review's P2-5
+                # ("unreachable, the plan refuses first") is FALSE, and this
+                # comment is what makes the next reader check instead of
+                # deleting it again. The plan does refuse a qualifier on a
+                # meaning that takes none, but the DECLARED-PAIR leg runs AFTER
+                # that check and re-predicates the statement to the pack's
+                # declared structural verb while CARRYING the qualifier
+                # (`qualifier=qualifier`, ~:1228). Measured: `epic access(read)
+                # issue`, both kinds declared by the pack, plans ONE edge with
+                # `predicate='hasPart'`, `stated_predicate='access'`,
+                # `qualifier='read'` — a predicate that takes no qualifier, on
+                # this arm. Refuse it rather than write `hasPart` while silently
+                # discarding the qualifier the caller stated.
+                if edge.predicate not in RELATION_QUALIFIER_REQUIRED:
+                    raise ValueError(
+                        f"{edge.predicate!r} carries a qualifier no rule declares "
+                        f"({', '.join(sorted(RELATION_QUALIFIER_REQUIRED))}) — "
+                        f"refusing rather than guessing which field it qualifies")
+                result = sdk._create_edge(edge.predicate, edge.src_id,
+                                          edge.dst_id)
             else:
                 result = sdk.link_entities(edge.predicate, edge.src_id,
                                            edge.dst_id)
@@ -1376,6 +1734,11 @@ def apply_relation_edges(
             # redirect from this row alone.
             "orientation": edge.orientation,
             "folded": list(edge.folded),
+            # #15642 — `access`'s qualifier, VALIDATED. It rides the receipt (and
+            # the plan) rather than the graph edge, because the structural mint
+            # takes no property parameter; this row is therefore the read side of
+            # the round trip the qualifier has today.
+            "qualifier": edge.qualifier,
         })
     by_path: dict[str, int] = {}
     for row in written:

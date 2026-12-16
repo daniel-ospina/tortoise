@@ -49,6 +49,7 @@ import {
   pinnable,
   renderNodes,
 } from './wizardRenderedCopy.js'
+import { WIZARD_CAPTIONS } from './wizardPrompts.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const mainJsxSrc = readFileSync(join(here, 'main.jsx'), 'utf8')
@@ -57,11 +58,31 @@ const snapshot = JSON.parse(readFileSync(join(here, 'wizardRenderedCopy.snapshot
 // The reviewed population, as a census of (family, kind) — pinned by HAND, never
 // derived from the render. A new paragraph in ANY family changes its count here.
 const PROSE_CENSUS = {
-  'wizard-caption:data': 6,
-  'wizard-caption:inline': 8,
-  'wizard-note:expression': 1,
-  'wizard-note:inline': 4,
-  'wizard-note:local-const': 3,
+  // #16016 (owner decision 2026-12-13): 6 -> 7. The OAuth-FIRST connect step
+  // renders the OPTIONAL local lane's caption (`WIZARD_CAPTIONS.localSetup`),
+  // which is a data-backed caption like the others.
+  'wizard-caption:data': 7,
+  // #14907 wave 3: the harness step's status strip replaced the fixed
+  // Organization-wide success sentence with one derived from per-harness
+  // evidence, so that node's kind moved `inline` → `expression` and the pair of
+  // counts moves with it (8 → 7 inline, 0 → 1 expression). The rendered arms
+  // (both sentences, and the null-harness arm) are pinned in the snapshot.
+  'wizard-caption:inline': 7,
+  'wizard-caption:expression': 1,
+  // #16016: 1 -> 3. The two new notes are the OAuth facts (`ANTIGRAVITY_OAUTH_NOTE`,
+  // rendered inside the OAuth block) and the optional-lane trade
+  // (`ANTIGRAVITY_LOCAL_NOTE`, rendered inside the lane's toggle body). Both are
+  // imported constants, so their kind is `expression` and the rendered strings are
+  // pinned in the snapshot.
+  'wizard-note:expression': 3,
+  // #15609: was 4. The plugin route added a SECOND static note to the keyless
+  // connector branch (Claude Desktop / claude.ai): the plugin carries the three
+  // SKILLS to a surface that keeps no local skills directory, and the connector
+  // recipe above it stays as the fallback. Pure text, so the kind is `inline` —
+  // a note that ever needs an interpolation moves to `expression` and both
+  // counts move with it.
+  'wizard-note:inline': 5,
+  'wizard-note:local-const': 4, // Includes the optional Antigravity key warning.
   // #4915: was 2. The second `snippet:expression` node was the Memory-sources
   // row's `<pre className="snippet">{HARNESS_CAPTURE_INSTALL[h]}</pre>`, which
   // moved with its row into `harnessStatusCard.jsx` — this census is the prose
@@ -206,10 +227,6 @@ const WORLD_READ_OUTSIDE_THE_POPULATION = {
   // anchored prose families. Documented rather than deleted because the world is
   // also the record of the derivations main.jsx carries.
   h: 'the harness tab row (a `button.harness-tab`, not an anchored prose family)',
-  // Read by the done step's `<p className="dim">` body — `Head back to
-  // {doneHarnessName}.` and `We haven't seen {doneHarnessName} call Tortoise
-  // yet` — i.e. by the product, but not by anything this gate enumerates.
-  doneHarnessName: 'the done step body (`p.dim`, not an anchored prose family)',
 }
 
 test('#14918: every world projection is READ by an enumerated node, or declared with its reader', () => {
@@ -306,7 +323,7 @@ test('#4885 falsifiability: a re-pointed caption (the data it must agree with) f
   const a = analyse(mutated)
   assert.deepEqual(census(a.described), PROSE_CENSUS, 'the census is unchanged by a re-point')
   const { rendered } = await observeOne(a, mutated, byIndex(VERIFY_CAPTION), 're-pointed caption')
-  assert.equal(rendered.renders[0].text, 'Give this prompt to your agent to connect Tortoise:',
+  assert.equal(rendered.renders[0].text, WIZARD_CAPTIONS.connect,
     'the re-pointed caption renders the OTHER caption')
   assert.notDeepEqual(rendered.renders, snapshot.nodes[VERIFY_CAPTION].renders,
     'the pin must reject the re-pointed caption')
@@ -314,9 +331,12 @@ test('#4885 falsifiability: a re-pointed caption (the data it must agree with) f
 
 // The census is load-bearing, not decorative: a data-backed caption replaced by
 // its OWN literal text renders identically, so only the KIND change can see it.
+// The literal is DERIVED from the caption it replaces (#16038 review, cycle 2):
+// re-typing it here made this test pass while asserting a text the product no
+// longer renders, so it demonstrated the opposite of what it claims.
 test('#4885 completeness: a data-backed caption quietly inlined fails the census', () => {
   const mutated = patch(mainJsxSrc, '{WIZARD_CAPTIONS.verify}',
-    'Then give it this prompt to verify the connection and file your first memory:', 'inlined caption')
+    WIZARD_CAPTIONS.verify, 'inlined caption')
   assert.notDeepEqual(census(analyse(mutated).described), PROSE_CENSUS,
     'inlining a data-backed caption must fail the census even though it renders the same text')
 })

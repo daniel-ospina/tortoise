@@ -25,6 +25,7 @@ import ipaddress
 import os
 import re
 import socket
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -89,11 +90,37 @@ KNOWN_REL_TYPES: frozenset[str] = frozenset({
     "performs", "produces", "uses", "authoredBy", "ownedBy", "managedBy",
     "hasMember", "holdsRole", "memberOf", "reportsTo", "participatesIn",
     "related", "dependsOn",
+    # #15642 (owner ruling 2026-12-09): the operating-model relations, added to
+    # `_VALID_EDGE_PREDICATES` in the same change. This row is the OTHER half of
+    # that pair, and `tests/test_security.py`
+    # ::test_known_rel_types_covers_the_writable_structural_vocabulary is what
+    # holds them together: the structural mint interpolates its type, so the
+    # inventory scan above cannot see it, and a missing row means live write
+    # succeeds while `rebuild_all` RAISES on the journal carrying the edge.
+    "realises", "serves", "access",
+    # #15147 S4: the decision menu (`(entity)-[:consideredIn]->(:Event)`).
+    # ⛔ THIS ROW IS LOAD-BEARING AND IS NOT CAUGHT BY THE INVENTORY SCAN BELOW.
+    # The scan greps literal `-[:TYPE]` spellings, and `create_edge` interpolates
+    # its type (`MERGE (s)-[:{predicate}]->(t)`), so a predicate added to
+    # `edges._VALID_EDGE_PREDICATES` and NOT here is invisible to it — while the
+    # replay fold calls this validator (`projection._replay_created_edge` →
+    # `validate_rel_type(etype)`), so the live write succeeds and `rebuild_all`
+    # RAISES on the journal it is supposed to restore. Measured here before the
+    # row was added. `tests/test_security.py` now asserts the writable set is a
+    # SUBSET of this allowlist, which is the half the inventory scan cannot see.
+    "consideredIn",
+    # #15195: the decision SELECTION. Must be here or it is live-only: the live
+    # write would succeed and `rebuild_all` would RAISE on the journal it is
+    # supposed to restore (the shape this list's comment above records).
+    "selectedIn",
     # Organisational / registry / session
     "BELONGS_TO", "FOR_TEAM", "CONTAINS", "SUPPORTS",
     "INFORMED_BY", "PRODUCES",
     # Onboarding state machine (#2001 W5): OnboardingState → OnboardingStep
     "COMPLETED_STEP",
+    # Unified SKOS taxonomy (#15781, #15705 Phase 1 & Phase 3)
+    "BROADER", "RELATED", "EXACT_MATCH",
+    "HAS_KIND", "HAS_GENRE",
 })
 
 
@@ -240,7 +267,8 @@ def validate_document_id(doc_id: str) -> str:
 
 # ── Path containment (base-dir confinement) ────────────────────────────────
 
-def resolve_under_base(candidate: str, base: str | None) -> Path | None:
+def resolve_under_base(candidate: str, base: str | None,
+                      *, allow_base: bool = False) -> Path | None:
     """Resolve ``candidate`` strictly under ``base`` (symlink-safe).
 
     Returns the resolved absolute Path ONLY if the realpath of the candidate is
@@ -253,12 +281,25 @@ def resolve_under_base(candidate: str, base: str | None) -> Path | None:
       is rejected. A lexical prefix check alone is bypassable.
     - ``..`` components, absolute-outside-base, and relative paths that escape
       the base when resolved against the caller's CWD are rejected.
+    - ``candidate == base`` itself is rejected (#15262): ``relative_to`` succeeds
+      for equality, so the base used to pass a function documented as
+      "strictly inside". Latent rather than live — ``batch_ingest``'s
+      ``_discard_staged`` is the one destructive consumer (it unlinks every
+      CHILD of the resolved directory, then ``rmdir``s it) and
+      ``BatchCoordinator.submit`` already rejects ``""``/``"."`` — but the guard
+      must match its contract, not depend on a caller's validation.
     - base=None (env unset) → fail-closed: returns None (nothing is provably
       under an unset base). Callers log a one-time hint to set the env var.
 
     Known residual: TOCTOU — the file could be swapped after realpath resolves.
     Accepted (operator/CLI context, documented); the read happens on the
     resolved path returned here.
+
+    ``allow_base=True`` admits ``candidate == base``. It exists for ONE caller —
+    ``ingest_dir_is_safe``, a READ-only guard where walking the base cannot
+    escape it — and a DESTRUCTIVE consumer must never pass it: the strict form
+    is the default precisely because that is the guarantee a delete/unlink
+    path needs.
     """
     if not isinstance(candidate, str) or not candidate:
         return None
@@ -271,6 +312,10 @@ def resolve_under_base(candidate: str, base: str | None) -> Path | None:
         return None
     try:
         # strict-under-base: candidate must be a proper descendant
+        if cand_path == base_path and not allow_base:
+            # ``relative_to`` succeeds for equality, so the base itself used to
+            # pass — the opposite of "strictly inside" (#15262).
+            return None
         cand_path.relative_to(base_path)
     except ValueError:
         return None
@@ -284,7 +329,13 @@ def ingest_dir_is_safe(directory: str, base: str | None) -> bool:
     - Must be a non-empty string.
     - Must be absolute (relative directories are rejected — CWD-dependent).
     - Must not contain ``..`` components.
-    - If base is set: must resolve strictly under base.
+    - If base is set: must resolve under base, and the base ITSELF is accepted
+      (#15262). This is a READ-only guard — walking the base directory cannot
+      escape it — and ``TORTOISE_INGEST_BASE_DIR/X`` + ``ingest_corpus(X)`` is
+      the most natural way to use the env var, so refusing equality here would
+      be a user-facing regression. The STRICT form (equality refused) is
+      ``resolve_under_base``'s own contract, and it is the one every
+      DESTRUCTIVE consumer reads.
     - If base is unset: absolute + no ``..`` is accepted (operator/CLI context;
       the caller is stdio/CLI-gated, not tenant-reachable).
     """
@@ -295,9 +346,13 @@ def ingest_dir_is_safe(directory: str, base: str | None) -> bool:
     parts = Path(directory).parts
     if ".." in parts:
         return False
-    if base is not None and resolve_under_base(directory, base) is None:  # noqa: SIM103
-        return False
-    return True
+    # #15262: `allow_base=True` — the base ITSELF is walkable here. It is the
+    # natural use of the env var (``TORTOISE_INGEST_BASE_DIR=X`` + ingest X) and
+    # this guard is READ-only. `resolve_under_base` is otherwise STRICT (equality
+    # refused) because the destructive consumers need that; the flag is the one
+    # seam between the two, not a second copy of the resolution rules.
+    return base is None or resolve_under_base(
+        directory, base, allow_base=True) is not None
 
 
 # ── Error redaction ────────────────────────────────────────────────────────
@@ -340,6 +395,91 @@ def redact_error(e: BaseException) -> str:
     internals.
     """
     return f"{e.__class__.__name__}: {_redact_message(e)[:200]}"
+
+
+# ── Literal-secret scrubbing (out-of-band operators, #16025) ───────────────
+#
+# A CREDENTIAL is one thing the anchored tables above can recognise by SHAPE.
+# A LITERAL SECRET is a value an operator's credential list happens to hold, and
+# the shapes above cannot see it: a Telegram bot token looks like
+# ``<digits>:<alnum-_>``, an R2 secret key looks like base64, and a
+# comma-joined ``BILLING_NOTIFY_TO`` is just addresses. So a public sink (a
+# GitHub Actions log — this repository is PUBLIC) needs the VALUES, named by
+# their env var, scrubbed literally. That is a different control from
+# ``redact_secrets`` and it is deliberately kept separate:
+#
+#   * ``redact_secrets`` is a RECEIPT-producing control for persisted content
+#     (counts recorded on the Session). Its table is anchored to vendor shapes
+#     and must stay that way, or it starts eating prose (#4911).
+#   * this is a last-line scrub over text about to leave the process, where the
+#     caller knows WHICH credentials are in play. No counts: it is not a record.
+
+#: Shortest value scrubbed literally. Below this a value is indistinguishable
+#: from prose — the tests (and the environment) of a scrubbed caller routinely
+#: hold 1-2 char values (``"t"``, ``"c"`` for a token/chat id), and replacing
+#: those would corrupt every sentence that happens to contain the letter.
+_MIN_SCRUB_LEN = 3
+
+#: The bot-token SEGMENT of a Telegram Bot API URL (``/bot<token>/sendMessage``).
+#: Bounded by two slashes so it can never eat the rest of a path, and it matches
+#: an already-emitted ``/bot[redacted]/`` marker, so the rule is idempotent.
+_TELEGRAM_BOT_PATH = re.compile(r"/bot[^/\s]+/")
+
+
+def redact_env_secrets(text: str, env_names: Iterable[str],
+                       env: Mapping[str, str] | None = None) -> str:
+    """Scrub the literal VALUES of the named env vars out of ``text``.
+
+    Longest-first replacement (``"ab"`` before ``"a"``) so a value that is a
+    prefix of another cannot leave a tail in cleartext, and values shorter than
+    :data:`_MIN_SCRUB_LEN` are ignored — a 1-2 char test value such as ``"t"``
+    would otherwise rewrite every occurrence of that letter.
+
+    ``env`` defaults to ``os.environ``; passing a mapping lets a caller scrub a
+    value that is DERIVED from an env var (``BILLING_NOTIFY_TO`` split into
+    individual addresses) under its own synthetic name, without mutating the
+    process environment.
+
+    Composed with the controls that already exist, in the order the module
+    documents: credential SHAPES first via ``_REDACT_CREDENTIAL_PATTERNS``, then
+    the anchored vendor table (``redact_secrets``). Both are idempotent, so
+    re-scrubbing a retried body cannot compound.
+    """
+    if not isinstance(text, str):
+        text = "" if text is None else str(text)
+    if not text:
+        return text
+    source: Mapping[str, str] = os.environ if env is None else env
+    literals: set[str] = set()
+    for name in env_names:
+        raw = source.get(name)
+        if not raw:
+            continue
+        for candidate in (raw, raw.strip()):
+            if len(candidate) >= _MIN_SCRUB_LEN:
+                literals.add(candidate)
+    out = text
+    for value in sorted(literals, key=len, reverse=True):
+        out = out.replace(value, "[redacted]")
+    out = _TELEGRAM_BOT_PATH.sub("/bot[redacted]/", out)
+    for pattern, repl in _REDACT_CREDENTIAL_PATTERNS:
+        out = pattern.sub(repl, out)
+    redacted, _counts = redact_secrets(out)
+    return redacted
+
+
+def redact_error_with_env(e: BaseException, env_names: Iterable[str],
+                          env: Mapping[str, str] | None = None) -> str:
+    """``class name: redacted message`` with the named env VALUES scrubbed too.
+
+    The full :func:`_redact_message` runs FIRST — before any truncation — so the
+    path/credential-shape rules still apply and a secret straddling the 200-char
+    cut cannot survive as a fragment (#3067); the literal-env and anchored
+    tables are applied to the whole message, and the cap is last.
+    """
+    msg = redact_env_secrets(_redact_message(e), env_names, env)
+    msg = _TELEGRAM_BOT_PATH.sub("/bot[redacted]/", msg)
+    return f"{e.__class__.__name__}: {msg[:200]}"
 
 
 # ── Credential redaction (capture write path, #4911) ───────────────────────
@@ -1485,8 +1625,22 @@ def resolve_webhook_addresses(host: str, port: int, *, resolver=None) -> tuple[s
             f"refusing to deliver") from e
 
 
-def validate_webhook_url(url: str) -> str:
-    """Validate an OUTBOUND webhook target (SSRF guard). Returns the URL.
+def validate_public_url(url: str, *, label: str = "webhook url") -> str:
+    """Validate an OUTBOUND, caller-supplied public URL (SSRF guard). Returns it.
+
+    ⛔ ONE POLICY, TWO CALLERS (#15761 Slice 2). This body was
+    ``validate_webhook_url``'s and nothing in it is webhook-shaped: the
+    questions it asks — is the scheme fetchable, does the URL carry
+    credentials, is the host a blocked name, is the address globally
+    routable — are the questions EVERY server-side fetch of a
+    caller-supplied URL must ask. So the document-ingestion ``url=`` arm
+    (``tortoise/document_ingest.py``, #15761) calls THIS function rather
+    than growing a second copy: two copies of an SSRF predicate drift
+    exactly as two copies of anything do, and the one that drifts is the
+    one nobody re-reads. ``label`` lets each caller keep its own noun in
+    the sentence ("webhook url" / "url") while the RULE stays here —
+    the same split :func:`resolve_global_addresses` makes between the
+    algorithm and the caller-owned wording.
 
     A tenant-supplied webhook URL is a server-side request to an address the
     tenant chose — i.e. exactly SSRF. This is the registration-time gate: it
@@ -1530,18 +1684,18 @@ def validate_webhook_url(url: str) -> str:
     predicate refuses is refused here.
     """
     if not isinstance(url, str) or not url:
-        raise ValueError("webhook url must be a non-empty string")
+        raise ValueError(f"{label} must be a non-empty string")
     if len(url) > MAX_WEBHOOK_URL_LEN:
         raise ValueError(
-            f"webhook url exceeds the {MAX_WEBHOOK_URL_LEN}-character cap")
+            f"{label} exceeds the {MAX_WEBHOOK_URL_LEN}-character cap")
 
     try:
         parts = urlsplit(url)
     except ValueError as e:  # malformed IPv6 literal / bad port
-        raise ValueError(f"webhook url is not parseable: {e}") from e
+        raise ValueError(f"{label} is not parseable: {e}") from e
     if parts.scheme not in ("http", "https"):
         raise ValueError(
-            f"webhook url scheme must be http or https, not "
+            f"{label} scheme must be http or https, not "
             f"{parts.scheme or '(none)'}")
     # Read userinfo through the ONE decoding rule (#3039) rather than by hand off
     # the urlsplit result: a raw `.username`/`.password` read is exactly the shape
@@ -1549,7 +1703,7 @@ def validate_webhook_url(url: str) -> str:
     from tortoise.config import parse_uri_userinfo
 
     if any(parse_uri_userinfo(url)):
-        raise ValueError("webhook url must not carry credentials (user:pass@)")
+        raise ValueError(f"{label} must not carry credentials (user:pass@)")
     try:
         # `.rstrip(".")`: a trailing dot is an FQDN spelling of the SAME name
         # (``localhost.`` resolves to loopback exactly as ``localhost`` does), so
@@ -1558,21 +1712,21 @@ def validate_webhook_url(url: str) -> str:
         host = (parts.hostname or "").strip().lower().rstrip(".")
         port = parts.port
     except ValueError as e:  # non-numeric / out-of-range port
-        raise ValueError(f"webhook url has an invalid port: {e}") from e
+        raise ValueError(f"{label} has an invalid port: {e}") from e
     if not host:
-        raise ValueError("webhook url has no host")
+        raise ValueError(f"{label} has no host")
     if port is not None and not 1 <= port <= 65535:
-        raise ValueError(f"webhook url port {port} is outside 1-65535")
+        raise ValueError(f"{label} port {port} is outside 1-65535")
     if host in _BLOCKED_WEBHOOK_HOSTS or host.endswith(_BLOCKED_WEBHOOK_HOST_SUFFIXES):
         raise ValueError(
-            f"webhook url host {host!r} is a local/private name — a webhook "
+            f"{label} host {host!r} is a local/private name — the "
             f"target must be a public address")
     # A bare single-label host (``http://db/``) is a container-network name on
     # every deployment we run on: it has no public DNS meaning. Public targets
     # are FQDNs (``hooks.example.com``) or public IP literals.
     if "." not in host and ":" not in host:
         raise ValueError(
-            f"webhook url host {host!r} is a single-label name — a webhook "
+            f"{label} host {host!r} is a single-label name — the "
             f"target must be a public host")
     literal = host[1:-1] if host.startswith("[") and host.endswith("]") else host
     try:
@@ -1593,9 +1747,21 @@ def validate_webhook_url(url: str) -> str:
             addr = None  # a DNS name: accepted HERE, judged at connect time (#8103)
     if addr is not None and not is_global_address(addr):
         raise ValueError(
-            f"webhook url host {host!r} is not a globally routable address "
+            f"{label} host {host!r} is not a globally routable address "
             f"(loopback/private/link-local/reserved targets are refused)")
     return url
+
+
+def validate_webhook_url(url: str) -> str:
+    """Validate an OUTBOUND webhook target (SSRF guard). Returns the URL.
+
+    The webhook door's own noun for :func:`validate_public_url`, which owns
+    the rule. Kept as a NAME because it is the published surface both halves
+    of the webhook SSRF control call (registration here, connect-time in
+    ``webhook_delivery._pinned_targets``), and because its callers should not
+    have to know that a document fetch now shares the predicate.
+    """
+    return validate_public_url(url, label="webhook url")
 
 
 # ── Publication redaction (public issue bodies / chat messages, #3293) ─────
@@ -1658,6 +1824,37 @@ _PUBLICATION_SHAPES: tuple[tuple[re.Pattern[str], str], ...] = (
     # the very channel an incident is pushed to. Mirrors the bash drivers'
     # ``[0-9]{6,12}:[A-Za-z0-9_-]{30,}`` so the two boundaries agree.
     (re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}"), "<redacted>"),
+    # The R2 endpoint HOST — the Cloudflare account id riding a URL HOST rather
+    # than a query parameter (#15352). This repo DERIVES that host from
+    # ``R2_ACCOUNT_ID`` (``hosted_backup._r2_endpoint_from_env``:
+    # ``https://<account>.r2.cloudflarestorage.com``) and hands it to botocore as
+    # ``endpoint_url``, whose own messages embed it verbatim (``Could not connect
+    # to the endpoint URL: "…"``) and whose wrappers re-raise it into
+    # ``status.storage_error`` — a field
+    # ``.github/scripts/registry-cron.sh`` publishes into a PUBLIC issue body.
+    #
+    # ⛔ Neither the path tier NOR ``redact_error`` is a control for this. Measured,
+    # and stated so it reproduces: the path tier does not fire on the host AT ALL —
+    # it either leaves the URL untouched (account id intact) or, when the path
+    # carries a ``/data/``/``/tmp/``/``/tortoise/`` segment, consumes the whole URL
+    # from the scheme's ``//`` onward, host included (``https:/***``). It is never a
+    # rule that removes the account id and keeps the URL usable.
+    #
+    #   https://<acct>.r2.cloudflarestorage.com                       -> untouched
+    #   https://<acct>.r2.cloudflarestorage.com/backups/…/dump.enc    -> untouched
+    #   https://<acct>.r2.cloudflarestorage.com/backups/…/data/…      -> https:/***
+    #
+    # ``redact_error`` is incidental in the same two directions, so it is not a
+    # control either. The bash driver's ``redact()`` DOES remove the account id, but
+    # only incidentally via its generic ``[A-Za-z0-9+/_.=-]{20,}`` rule — the very
+    # kind of incidental catch this boundary exists to replace. A HOST SHAPE is
+    # deterministic, and being a shape (not a path) it still applies when
+    # ``redact_paths=False``. The optional jurisdiction label is real in CF's
+    # scheme (``<account>.eu.r2.cloudflarestorage.com``).
+    (re.compile(
+        r"\b[0-9a-f]{32}(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com\b",
+        re.IGNORECASE),
+     "<redacted-r2-endpoint>"),
 )
 
 
@@ -1680,8 +1877,9 @@ def redact_for_publication(text: str, *, redact_paths: bool = True) -> str:
          (``backups/<team>/data/…/dump.enc``) and must survive to triage, so
          ``alert_store._body`` passes ``redact_paths=False``. Credential SHAPES
          (vendor tokens, URI userinfo, query params) are scrubbed either way.
-      3. ``_PUBLICATION_SHAPES`` — credential-bearing query parameters and the
-         Telegram bot-token shape (see the note above for what is NOT included).
+      3. ``_PUBLICATION_SHAPES`` — credential-bearing query parameters, the
+         Telegram bot-token shape, and the R2 endpoint host that carries the
+         Cloudflare account id (see the notes above for what is NOT included).
 
     Returns ``str`` always. Unlike ``redact_secrets`` no counts are returned:
     this is a last-line-of-defense scrub over text that is about to leave the

@@ -1,6 +1,11 @@
 # The SDK event log for this run is raw JSONL, many hundreds of KB — scratch, not
-# evidence. Two logs, because the readback phase opens its own handle.
-out/events.jsonl
-out/events.jsonl.position
-out/events-readback.jsonl
-out/events-readback.jsonl.position
+# evidence. Two logs today (`run_ingest.py` writes events.jsonl, `run_readback.py`
+# writes events-readback.jsonl) plus their position files, each in a `<dir>/out/`.
+#
+# GLOBS, at any depth, on purpose. `TORTOISE_OUT` lets a re-measurement write into
+# `<run>/out/`, and the recipe in clean-c70009db/REPORT.md §7 recommends exactly that,
+# so a bare `out/events.jsonl` pattern left those logs untracked in the evidence tree.
+# A list of literal filenames would leave the *next* handle (events-probe.jsonl,
+# events-turn.jsonl) untracked too — measured: neither matched before this rewrite.
+events*.jsonl
+events*.jsonl.position

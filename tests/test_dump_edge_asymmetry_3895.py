@@ -29,6 +29,13 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# The presence-gated DETACH-then-DELETE helper, NOT a blind
+# `select_graph(name).delete()`: a blind DELETE against a name a concurrent sweep
+# just dropped re-creates it as an AOF-invisible phantom whose later GRAPH.DELETE
+# poisons the append-only file (#2961). It is also the sanctioned drop form for
+# `tools/sdk_privatise.py`'s untyped-receiver ratchet, which counts a bare
+# `.delete(` on an untypeable receiver as residue and REDS when the count rises.
+from tests._embedded import _drop_one_graph
 from tortoise.hosted_api import _is_export_skip_node
 from tortoise.hosted_backup import (
     DUMP_FORMAT,
@@ -101,9 +108,10 @@ def test_dump_edges_are_a_subset_of_the_dumped_node_set():
         # Counts are over the SAME set, so the manifest can be trusted.
         assert dump["node_count"] == len(dump["nodes"])
         assert dump["edge_count"] == len(dump["edges"])
-        # The markers are excluded, and the edges incident to them are
-        # REPORTED, never silently dropped.
-        assert dump["excluded_node_count"] == 3
+        # The markers are excluded (3 seeded bookkeeping nodes + the SDK's
+        # :Meta{key:'event_id_canonical_v1'} heal watermark minted on open),
+        # and the 3 edges incident to them are REPORTED, never silently dropped.
+        assert dump["excluded_node_count"] == 4
         assert dump["skipped_edge_count"] == 3
         assert dump["unresolved_edge_count"] == 0
         proj.close()
@@ -333,7 +341,8 @@ def test_manifest_counts_are_over_the_same_node_set(monkeypatch):
 
         assert manifest["node_count"] == 2
         assert manifest["edge_count"] == 1
-        assert manifest["excluded_node_count"] == 3
+        # 3 seeded bookkeeping markers + :Meta{key:'event_id_canonical_v1'}
+        assert manifest["excluded_node_count"] == 4
         assert manifest["skipped_edge_count"] == 3
         assert manifest["unresolved_edge_count"] == 0
         assert manifest["dump_revision"] == 2
@@ -468,10 +477,7 @@ def test_swap_helper_salvages_a_legacy_payload_and_reports_the_drops():
             # The live graph carries the real edge — the salvage is not a wipe.
             assert ("p1", "IMPL", "p3") in _edge_uids(proj.db.select_graph(live))
         finally:
-            import contextlib
-
-            with contextlib.suppress(Exception):
-                proj.db.select_graph(live).delete()
+            _drop_one_graph(proj, live, drop=True)
             proj.close()
 
 
@@ -490,7 +496,6 @@ def test_wedged_swap_salvages_a_legacy_payload_fork_free(monkeypatch):
     ``restore_graph`` call, or drop the ``dropped_edges`` term from its count
     check — either way the promotion raises and this test fails.
     """
-    import contextlib
 
     import tortoise.hosted_backup as hb
     from tortoise.fork_slot import ForkSlotRecovery, ForkSlotWedgedError
@@ -538,8 +543,64 @@ def test_wedged_swap_salvages_a_legacy_payload_fork_free(monkeypatch):
             assert ("p1", "IMPL", "p3") in _edge_uids(
                 proj.db.select_graph(live))
         finally:
-            with contextlib.suppress(Exception):
-                proj.db.select_graph(live).delete()
+            _drop_one_graph(proj, live, drop=True)
+            proj.close()
+
+
+def test_wedged_swap_does_not_echo_the_promotion_fault(monkeypatch):
+    """#15356: the last-resort promotion's failure message is RELAYED to the
+    tenant (`/backups/restore`, `/import`), so it must carry the safety
+    statement and NOT the fault's own text.
+
+    The sibling generic swap arm is pinned by
+    ``test_restore_copy_failure_leaves_temp_intact``; this arm is the other one
+    a wedged fork reaches, and re-interpolating ``{promo_exc}`` into it used to
+    redden nothing anywhere.
+
+    Mutation (RED): add ``: {promo_exc}`` back to that ``RuntimeError`` and the
+    absence assertion fails.
+    """
+
+    import tortoise.hosted_backup as hb
+    from tortoise.fork_slot import ForkSlotRecovery, ForkSlotWedgedError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        proj = _make_proj(tmp, "src.db")
+        payload = {
+            "format": DUMP_FORMAT,
+            "graph_name": "wedged_echo",
+            "nodes": [{"dump_id": 1, "labels": ["Point"], "props": {"id": "p1"}}],
+            "edges": [],
+            "node_count": 1,
+            "edge_count": 0,
+        }
+        live = f"wedged_echo_{uuid4().hex[:8]}"
+        leaked = "redis://internal-cache-7:6379/0 NOAUTH Authentication required"
+
+        def _always_wedged(*args, **kwargs):
+            raise ForkSlotWedgedError(
+                site=kwargs.get("site", "restore swap"), dst_name=live,
+                recovery=ForkSlotRecovery(
+                    wedged=True, recovered=False,
+                    detail="held by a foreign child"),
+            )
+
+        def _promotion_boom(*_args, **_kwargs):
+            raise RuntimeError(leaked)
+
+        monkeypatch.setattr(hb, "_graph_copy_or_diagnose", _always_wedged)
+        monkeypatch.setattr(hb, "_promote_payload_fork_free", _promotion_boom)
+        try:
+            with pytest.raises(RuntimeError) as excinfo:
+                hb._restore_into_temp_verify_swap(proj.db, payload, live_name=live)
+            message = str(excinfo.value)
+            # The remedy survives ...
+            assert "verified temp graph" in message, message
+            # ... and the fault's own text does not ride along with it.
+            assert "internal-cache-7" not in message, message
+            assert "NOAUTH" not in message, message
+        finally:
+            _drop_one_graph(proj, live, drop=True)
             proj.close()
 
 

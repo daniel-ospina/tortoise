@@ -663,10 +663,23 @@ def _fake_lane_argv(seconds: int = 120) -> list[str]:
     So on Ubuntu CI (`/bin/sh` is dash) the tail is inert, and on every box where
     `/bin/sh` is bash (macOS, Fedora) it is the ONLY thing keeping the lane
     visible. ⛔ Do not "verify" this on Ubuntu and delete the tail: that is the one
-    platform where it cannot fail, and the deletion takes every census arm with it
-    on the platforms where it does. (Review of #14506 measured both rows; the
-    earlier comment here claimed the optimization was POSIX-mandated, which dash
-    disproves.)
+    platform where it cannot fail, and BEFORE `_served_census_env` the deletion took
+    every census arm with it on the platforms where it does. (Review of #14506
+    measured both rows; the earlier comment here claimed the optimization was
+    POSIX-mandated, which dash disproves.)
+
+    ⛔ AND IT IS NOT CURRENTLY FALSIFIABLE FROM THIS FILE (#14948 review P2) — which
+    is why the paragraph above says BEFORE `_served_census_env` and not "now". After
+    `_served_census_env` (#9983) the one in-process `pi_processes()` read here is
+    served from the fixture's row table, and the tool reads that same table through
+    `PS_STUB_ROWS` — so no arm in this file observes this argv through a REAL `ps`,
+    and deleting the tail would leave the file green on both shells (measured:
+    `FAKE_LANE_PROGRAM="/bin/bash"` with the tail deleted still passes all seven arms
+    that start a fake lane and wait on the census). `test_fleet_state` still pins the
+    matcher (and the `-ww`) end-to-end, so the tail is kept as the true shape of a
+    real lane rather than as something this fixture proves. If a future arm reads an
+    UNSTUBBED census, the warning above becomes load-bearing again — do not delete the
+    tail before then.
     """
     return ["pi", "-c", f"sleep {seconds}; :"]
 
@@ -10505,6 +10518,34 @@ class CollisionPreflightTest(unittest.TestCase):
 
     # ── helpers ─────────────────────────────────────────────────────────────
 
+    def _served_census_env(self):
+        """The process census `fleet_state` reads IN THIS PROCESS — the fixture's table.
+
+        ⛔ THE HOST IS NOT THE FIXTURE (#9983). `tool_env()` /
+        `tool_subprocess_env()` put the stub first on the `PATH` of every TOOL
+        SUBPROCESS, but `_wait_for_pi_cwd` calls `fleet_state.pi_processes()` IN THE
+        TEST PROCESS, where bare `ps` resolved to the HOST's — so this precondition's
+        answer depended on what else the box happened to be running (#9983, #14126).
+        ⛔ Name the RIGHT symptom: THIS helper fails with the assertion below ("the
+        process census never saw the fake pi lane"), never with the tool's
+        `INCOMPLETE … process-cwd-unreadable: N live pi process(es)` surface — that
+        string is emitted only by `tools/collision_preflight.py:8255`, from the census
+        the TOOL reads, which `tool_subprocess_env()` already serves. A triager sent
+        after the tool's census would be chasing an already-stubbed path.
+
+        While this is entered, `ps` in THIS process is the same stub the tool reads, so
+        the census this arm measures is the one the fixture SERVED (`setUp`'s own rule:
+        what may be demoted is decided by THIS fixture) and no host process can make it
+        INCOMPLETE. The CWD read stays a real measurement — the pid is a real child
+        standing in a real directory — which is the half this helper exists to prove.
+        The fail-closed arms are unaffected: they patch `pi_processes` /
+        `process_cwds` outright, or serve a deleted-cwd row through this same stub.
+        """
+        return mock.patch.dict(os.environ, {
+            "PATH": f"{self.ps_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "PS_STUB_ROWS": str(self.ps_dir / "rows"),
+        })
+
     def _wait_for_pi_cwd(self, wt: Path, timeout: float = 10.0,
                          proc: subprocess.Popen | None = None) -> None:
         """Block until `fleet_state` can see the fake lane, then assert it did.
@@ -10514,23 +10555,17 @@ class CollisionPreflightTest(unittest.TestCase):
         worst kind of test.
 
         ⛔ ASK THE QUESTION ABOUT *OUR* LANE, NOT THE HOST'S POPULATION (#14122).
-        `pi_processes()` reads the WHOLE host, and four of the six red shards run on a
-        *self-hosted* pool that SHARES ITS HOST WITH THE FLEET — so real lane processes
-        are in that list too. What the narrowing removes is a **FALSE POSITIVE**: any
-        OTHER `pi` standing in this fixture's (temp, recycled, sibling-run) worktree
-        satisfies `any(...)` and the precondition goes green without having measured the
-        lane this test started.
-
-        ⛔ AND IT IS **NOT** THE CAUSE OF THE `test (j)` RED — do not record it as one
-        (review of #14388, F1). On the `/proc` path — the one every Linux CI leg takes —
-        `process_cwds` SKIPS a pid whose cwd it cannot read and returns an error string
-        that is unconditionally empty (`tools/fleet_state.py:1596-1599`, `:1627`), and
-        `_pi_pids_from_ps` drops every row from another uid (`:1503`). An unattributable
-        lane is therefore ABSENT from the mapping and cannot make `any(...)` unreachable,
-        and an unrelated lane cannot manufacture `cerr` either: the only way `cerr` is
-        non-empty is a WHOLE-census failure (`ps` timed out or printed nothing), which a
-        narrower population cannot repair. So `test (j)`'s 7 failures still need a cause
-        that exists — that classification is re-opened on #14122, not fixed here.
+        What the narrowing to our own pid removes is a **FALSE POSITIVE**: any OTHER
+        `pi` standing in this fixture's (temp, recycled, sibling-run) worktree satisfies
+        `any(...)` and the precondition goes green without having measured the lane this
+        test started. The POPULATION is now the SERVED table rather than the host's
+        (`_served_census_env`, #9983) — an ambient census made this family red exactly
+        when its shard landed on a busy box. The text this replaced was not wrong about
+        the diagnosis: it named the whole-census `cerr` arm explicitly and correctly
+        said that NARROWING cannot repair it (`process_cwds` skips an unreadable cwd
+        and `_pi_pids_from_ps` drops another uid's rows, so an unattributable lane is
+        simply absent). What was missing was the REPAIR, not the diagnosis — and the
+        repair is a different mechanism: serving the census, not narrowing it.
 
         `proc` is optional (a caller may have only a path). When it IS given, its exit
         status is read on failure: a fixture that DIED has no readable cwd, so no amount
@@ -10561,19 +10596,20 @@ class CollisionPreflightTest(unittest.TestCase):
         # surface.
         last_err = ""
         last_cerr = ""
-        while time.time() < deadline:
-            procs, err = mod.fleet_state.pi_processes()
-            last_err = err
-            if not err:
-                returned = [int(p["pid"]) for p in procs]
-                matching = (returned if pid is None
-                            else [p for p in returned if p == pid])
-                cwds, cerr = mod.fleet_state.process_cwds(matching)
-                last_cerr = cerr
-                if not cerr and any(
-                        os.path.realpath(c) == want for c in cwds.values()):
-                    return
-            time.sleep(0.1)
+        with self._served_census_env():
+            while time.time() < deadline:
+                procs, err = mod.fleet_state.pi_processes()
+                last_err = err
+                if not err:
+                    returned = [int(p["pid"]) for p in procs]
+                    matching = (returned if pid is None
+                                else [p for p in returned if p == pid])
+                    cwds, cerr = mod.fleet_state.process_cwds(matching)
+                    last_cerr = cerr
+                    if not cerr and any(
+                            os.path.realpath(c) == want for c in cwds.values()):
+                        return
+                time.sleep(0.1)
         fatal = ""
         # ⛔ READ THE CHILD'S STATUS WITHOUT REAPING IT (#14506 review, cycle 4). `poll()`
         # reaps, which frees the pid; `_stop_fake_lane` in every caller's `finally` then sees

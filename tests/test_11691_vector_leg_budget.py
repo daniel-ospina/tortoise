@@ -1198,16 +1198,31 @@ def sdk_module_file() -> str:
 # ── deliverable 2: the numbers are arithmetic on committed files ───────────
 
 def test_the_committed_measurement_prices_itself_from_pricing_json():
-    """Every dollar in the evidence ARTIFACT re-derives from `product/pricing.json`.
+    """Every dollar in the evidence ARTIFACT re-derives from the artifact's own
+    rates and the PUBLISHED ones.
 
     ⛔ The same discipline `docs/evidence/9558-record-write-cost/README.md` states:
     *"every number here is arithmetic on a committed file"*. A figure typed into
-    the artifact instead of derived from `measurement.json` × `product/pricing.json`
-    is a number nobody can correct — and the rates are the owner's, so a hand-copy
-    goes stale silently the day a rate moves. This pin recomputes the whole money
-    half of `measurement.json` from the two JSON files: the storage principal at
-    BOTH published rates, the per-tier flow at the volumes `pricing.json` itself
-    lists, and the bytes the production figure is scaled from.
+    the artifact instead of derived from `measurement.json` × its rates is a
+    number nobody can correct — and a rate is the owner's, so a hand-copy goes
+    stale silently the day it moves. This pin recomputes the whole money half of
+    `measurement.json`: the storage principal at BOTH rates, the per-tier flow at
+    the volumes `pricing.json` itself lists, and the bytes the production figure
+    is scaled from.
+
+    ⛔ WHERE EACH RATE COMES FROM, and why they differ (owner decision, `#15536`).
+    The **sale** rate is READ LIVE from `product/pricing.json` — it is public,
+    it has product readers, and the artifact must not quote a stale one. The
+    **cost basis** is no longer in that artifact: it is internal business
+    material and lives in the private company repo, so this pin uses the rate
+    the ARTIFACT ITSELF RECORDED (`art["pricing"]`) — a snapshot of the run that
+    used it. That still catches every claim this pin has ever caught (a money
+    field hand-edited off its own arithmetic, a unit error, a swapped rate);
+    what it no longer catches is the basis drifting from a published value,
+    because there is no published value any more. ⚠️ If a cost-basis rate is
+    changed here, the ARTIFACT's own `pricing` block has to be re-recorded with
+    `tools/record_vector_write_cost_11691.py --recompute` — a live
+    `product/pricing.json` edit will no longer move it, by design.
 
     ⚠️ WHAT THIS DOES NOT READ, stated rather than implied (PR #13133 review P2):
     `README.md`'s PROSE. The docstring used to say *"every dollar in the evidence
@@ -1228,6 +1243,7 @@ def test_the_committed_measurement_prices_itself_from_pricing_json():
                              "measurement.json").read_text())
     pricing = json.loads((repo / "product/pricing.json").read_text())
     storage = pricing["billing"]["storage"]["dimensions"]["postgres_storage"]
+    cost_basis = art["pricing"]["cost_basis_usd_per_gb_month"]
     bytes_per_gb = pricing["billing"]["storage"]["bytes_per_gb"]
     pv = art["production_volume"]
 
@@ -1238,9 +1254,8 @@ def test_the_committed_measurement_prices_itself_from_pricing_json():
     assert pv["production_index_bytes"] == round(
         pv["index_bytes_per_row"] * pv["production_rows"]), pv
 
-    # (2) the two storage rates, re-applied.
-    for field, rate in (("principal_cost_basis",
-                         storage["cost_basis_usd_per_gb_month"]),
+    # (2) the two storage rates, re-applied — sale rate LIVE, basis RECORDED.
+    for field, rate in (("principal_cost_basis", cost_basis),
                         ("principal_overage",
                          storage["overage_price_usd_per_gb_month"])):
         expected = round(pv["production_total_bytes"] / bytes_per_gb * rate, 4)
@@ -1257,7 +1272,7 @@ def test_the_committed_measurement_prices_itself_from_pricing_json():
         ops = spec.get("included_write_ops_per_month")
         if not ops:
             continue
-        for key, rate in (("cost_basis", storage["cost_basis_usd_per_gb_month"]),
+        for key, rate in (("cost_basis", cost_basis),
                           ("overage", storage["overage_price_usd_per_gb_month"])):
             expected = round(per_1k * (ops / 1000.0) / bytes_per_gb * rate, 4)
             assert pv["flow_usd_per_month"][f"{tier}_{key}"] == expected, (
@@ -1763,3 +1778,69 @@ def test_each_arm_divides_by_its_own_statement_count_plus_the_reserve():
         assert BUDGET_MS - share * statements >= share, (
             f"divisor={divisor} statements={statements} leaves the graph branch "
             f"less than one share of a {BUDGET_MS} ms read")
+
+
+# ── the cost basis is an INPUT the harness is given, never one it finds ────
+#
+# The cost basis moved out of `product/pricing.json` (#15536 — it is internal
+# business material), so the harness's module level no longer carries a rate and
+# `_derive` takes one. The behaviour that keeps the figure out of the repo is the
+# REFUSAL: a harness that assumes a rate re-publishes it, and a harness that
+# reads it back off a published artifact is the same disclosure with an extra
+# step.
+
+def test_the_harness_refuses_a_cost_basis_it_was_not_given(monkeypatch):
+    """Where the rate comes from — explicit, env, or the artifact's own record,
+    and a REFUSAL (never a default) when it was given none of them.
+
+    Mutation this REDs: giving `resolve_cost_basis` any fallback constant — the
+    figure would silently re-enter the repo through the harness that exists to
+    keep it out — **and** letting `main()` default the rate (`args.cost_basis or
+    <constant>`), which is the same leak one frame up, at the only seam that
+    actually produces a money figure.
+    """
+    import pytest
+
+    harness = _harness_module()
+    monkeypatch.delenv(harness.COST_BASIS_ENV, raising=False)
+
+    # (1) nothing supplied → refuse, and name where the figure actually lives so
+    #     the next reader is not left guessing at a default.
+    with pytest.raises(SystemExit) as refused:
+        harness.resolve_cost_basis()
+    message = str(refused.value)
+    assert "pricing-cost-basis.md" in message, message
+    assert harness.COST_BASIS_ENV in message, message
+    assert "will not assume a value" in message, message
+
+    # (2) `--recompute` may use the rate the ARTIFACT recorded — a snapshot of a
+    #     run that used it, which is what makes a re-derivation possible without
+    #     re-measuring.
+    assert harness.resolve_cost_basis(
+        recorded={"cost_basis_usd_per_gb_month": 0.5}) == pytest.approx(0.5)
+
+    # (3) the env var is a supplied input, and it wins over the artifact's record
+    #     so a re-price does not need the artifact rewritten first.
+    monkeypatch.setenv(harness.COST_BASIS_ENV, "0.25")
+    assert harness.resolve_cost_basis() == pytest.approx(0.25)
+    assert harness.resolve_cost_basis(
+        recorded={"cost_basis_usd_per_gb_month": 0.5}) == pytest.approx(0.25)
+
+    # (4) an explicit argument wins over both, so a rate change is a flag away
+    #     and a stale export cannot silently override what the caller asked for.
+    assert harness.resolve_cost_basis(
+        0.75, recorded={"cost_basis_usd_per_gb_month": 0.5}) == \
+        pytest.approx(0.75)
+    assert harness.resolve_cost_basis(0.75) == pytest.approx(0.75)
+
+    # (5) ⛔ THE SEAM, NOT JUST THE HELPER. Pinning only `resolve_cost_basis`
+    #     leaves `main()`'s own default unwatched: a mutation there
+    #     (`cost_basis = args.cost_basis_usd_per_gb_month or <constant>`) keeps
+    #     every assertion above green while re-publishing the figure through the
+    #     one path that actually produces money. `main([])` resolves the basis
+    #     BEFORE `import psycopg2`, so this asserts the refusal at the real entry
+    #     point, in milliseconds, with no database.
+    monkeypatch.delenv(harness.COST_BASIS_ENV, raising=False)
+    with pytest.raises(SystemExit) as seam_refused:
+        harness.main([])
+    assert "will not assume a value" in str(seam_refused.value), seam_refused.value

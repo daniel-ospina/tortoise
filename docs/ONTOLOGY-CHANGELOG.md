@@ -33,6 +33,457 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.45 (2026-12-12 — promote `rule` to `core:rule`, retire `agent-ops:rule` — #14936, comment `7661882675`):**
+>
+> **Owner approval of the exact changes:** Decision 1 **Option 1** was approved by Daniel Ospina on
+> **2026-12-12** (*"good"* + *"option 1"*) and relayed onto **#14936** as comment `7661882675`. That
+> comment is the decision and carries the approved kind description verbatim; this entry is the build
+> record, the §5 hunk is that text wrapped, and citing the comment is what lets a reader resolve the
+> approval rather than being told it is the text itself.
+>
+> **What the model now says.** `rule` is a core Object kind (§5) and a core `Object` subclass (§6):
+> *"an atomic, durable operational directive or invariant governing how people, teams, or systems act
+> (distinct from `core:standard`, which is a formalized specification or benchmark). Encompasses
+> principles and actionable policy clauses."* It is deliberately distinct from the three neighbours it
+> is most often confused with: `core:standard` (a formalized consensus specification or benchmark),
+> `policy` (a compound governance umbrella, not an atomic kind), `directive` (the abstract super-class),
+> and `norm` (an academic/legal social regularity). §8's negative-boundary row already sends `principle`
+> here; this promotion makes that row reachable from a core vocabulary that a pack need not install.
+>
+> **Why it is a promotion, and why the term.** The convergence survey of enterprise ontology
+> vocabularies — `OMG BMM` and `OMG SBVR` (`Business Rule`), `W3C ODRL` (`Rule`), `BFO/IAO/CCO`
+> (`Action Regulation`), `TOVE`, and `FIBO` — names `rule` as the standard term for an atomic, testable
+> operational directive or structural invariant. It was previously reachable only as `agent-ops:rule`, a
+> pack objectKind scoped to the agent-operations pack, so a business/operating-model source could not
+> reach the kind at all without installing the agent pack — the same inversion #7860 removed for
+> `indicator` and #15642 removed for `outcome`.
+>
+> **Why `agent-ops:rule` is retired rather than kept as a subclass.** A bare kind name belongs to exactly
+> one canonical identity (`#2786`): a pack that **declares** a core-owned name is refused by the
+> canonical-collision guard and the whole pack is dropped, and `store_as()` would otherwise resolve two
+> claimants to one word by silent precedence. So `packs/agent-ops/manifest.yaml` drops `objectKinds:
+> [rule]` and `kindDefs.rule`, and attaches its own lifecycle surface (`groundedIn`
+> `core:rule → agent-ops:rationale`, the `ruleLifecycle` chain, the `ruleRevised` event kind, and
+> `extraction.enforcement.kinds.rule: retry`) **directly onto `core:rule`**. An agent-specific rule links
+> to an `agent` Subject instead of minting a duplicate kind.
+>
+> **Stored rows stay readable, and are never rewritten.** Nodes already written as `agent-ops:rule` are
+> carried by `pack_registry.LEGACY_KIND_ALIASES` under both `rule` and `core:rule` (the #7848 / #15643
+> precedent), so `expand_kind("rule")` and `expand_kind("core:rule")` both see them and no read path
+> loses its population. This table is the READ path only; `migrate_kinds` remains an opt-in normaliser,
+> never a read precondition (#6146).
+>
+> **Two surfaces moved WITH the kind, and they are not optional.**
+>
+> 1. *The near-miss rubric.* The pack's `kindDefs.rule.nearMisses: [standard]` was the deterministic
+>    `rule`/`standard` discrimination, and it also gated the pack's
+>    `extraction.enforcement.kinds.rule: retry`: `KindClassifier` reranks only on a DECLARED pair and
+>    records `near_miss_retries` only on a rerank, so deleting the rubric without a new home would have
+>    left the retry level **declared-but-inert**. The pair therefore lives in
+>    `value_extractor.CORE_KIND_NEAR_MISSES` (`core:rule` ← `core:standard`) — the core-kind home a
+>    pack-independent rubric needs, because a pack may not declare anything on a core kind (#2786).
+> 2. *The pack's prompt surface.* `rule` was `agent-ops`' only `kindDef`, and a brief key is minted per
+>    kindDef, so the pack now contributes no `pack_kinds` row. Its remaining extractor surfaces are the
+>    core kind itself (always offered), its `kindDefs`-less declared event kind (`agent-ops:ruleRevised`,
+>    synthesised into the classifier index), and `memory_granularity` + its chain. The compact-render
+>    fallback was changed to match: "nothing matched" is now a statement about **namespaces**, not about
+>    the selection set, or the six `agent-ops` trigger words (`policy`, `standing rule`, `protocol`, …)
+>    would have widened to the whole catalog on exactly the corpus this promotion exists for.
+>
+> **SKOS note (owed to #15705 / #15781).** The target's `altLabel` synonyms are `policy`, `principle`,
+> `guideline`, `directive`, `invariant` — recorded here so the SKOS phase that follows the #15781
+> migration has the owned list rather than re-deriving it from the kind description.
+>
+> **Why the doc edit alone is not the change.** §5, `pack_registry.CANONICAL_OBJECT_KINDS`,
+> `extractor_v2.CORE_OBJECT_KEYS` and `extractor._OBJECT_KIND_VOCAB` are held to a three-way diff, so the
+> promotion lands in all four in one change; the §5 legacy-subset note moves 13 → 14 kinds and §6's Object
+> row carries `rule`, so a lane reading either alone still discovers the kind.
+
+---
+
+> **Changelog v3.44 (2026-12-10 — canonical table-driven refactor + provenance/identity additions — #15733, #15700, #15707):**
+>
+> **What changed.** Refactored `docs/ONTOLOGY.md` into a lean, table-driven canonical model specification (`1,863 → ~993` lines): added `§3.3a` (edge/operator properties) and `§4.0` (common entity fields), moved historical decision rationales and dated status notes verbatim into the migrated section at the bottom of `docs/ONTOLOGY-CHANGELOG.md`, and moved projection/replay/writer wiring verbatim into `docs/architecture/STORAGE-ARCHITECTURE.md`.
+>
+> **Additive model updates (owner rulings, 2026-12-10):**
+>
+> 1. **`extractedFrom.quote` (§3.3a, #15700, Decision 4A):** Optional per-link supporting quote (`string ≤200`) stored on the `extractedFrom` edge (in Postgres `public.relation.quote`, never indexed in FalkorDB) when a Point is backed by multiple Sources whose wording differs from the Point's primary `quote` (§4.1).
+> 2. **`Source → references → Subject` (§3.4, #15707, Decision 4C):** Widens `references` from `Event/Object/Source` to `Subject/Event/Object/Source`; `Subject`, `Object`, and `Event` links are reference links with no `sourceVersion` anchor.
+> 3. **`Subject.externalIds` (§4.2, #15707, Decision 4C):** Optional external-identity reconciliation list `list[{provider, id, permanence}]` (`permanence` ∈ `{permanent, temporary}`) enabling IAM/IdP identity reconciliation (Entra, Okta, OIDC, GitHub/Slack, temporary session IDs) without minting synthetic Subjects for anonymous assertions.
+
+---
+
+> **Changelog v3.43 (2026-12-09 — `architecture` is replaced by `component` + `interface` — #15643):**
+>
+> **Owner ruling:** given 2026-12-09 and recorded verbatim on **#15643** (``### RULING`` comment). That
+> issue is the decision; this entry is the build record, and the change is the PR that carries it.
+> The ruling's two boundaries are quoted from it rather than paraphrased below, because they are what
+> makes the two kinds usable and are the part a later reader is likeliest to soften.
+>
+> **What changed.** `product-strategy:architecture` is **retired as a kind**. Two kinds replace it, both
+> declared by `product-strategy`:
+>
+> - **`component`** — *"a unit of functionality behind a well-defined interface; identity is its job and
+>   its interface, never its packaging, size or class count. Polysemy pinned: we mean functionality
+>   behind an interface, not a grouping bucket that organises features (a grouping is a relation, not a
+>   kind)."* (C4's stated criterion — the only published identity test in the field — and unanimous
+>   across ArchiMate, C4/Structurizr/IcePanel, LeanIX, Ardoq, Backstage and the ADL tradition.)
+> - **`interface`** — *"the access-point sense: a part of a component that exposes services to consumers
+>   and carries its own owner, type and specification. Not a peer of a component, not the UML contract
+>   sense, not the reified connection sense."* It earns being an item only because facts attach to it
+>   (owner/type/spec) — Ardoq's own test, and why C4 deliberately does **not** make it one. Identity is
+>   *(owning component, published specification)*.
+>
+> **Why.** `architecture` was not a **sortal**: it answered neither *how many of these are there?* nor
+> *is this the same one as before?*. Measured on a 45-row gold set it took 9 assignments plus 5 for
+> `architectureDoc` — **14 of 45 (31 %)** — and those two supplied **11 of the 14** misses with a stated
+> gold label, while the gold set never used `architecture` at all. Its declaration also contradicted
+> itself: `subclassOf: Document` names an artifact while the description named *decisions*.
+>
+> **The four things that broke, and what was done** (the ruling requires all four; none is dangling):
+> the `productDelivery` chain's **terminal step** is now `component` (in **both** of its homes — the pack
+> manifest and the engine's canonical `CHAINS` table in `tortoise/extractor_v2.py`); the declared relation
+> **`requirement —addresses→`** is re-pointed at `component`; the **`kindDef`** and the
+> `subclassOf: architecture: Document` row are deleted with the kind; and rows already stored as
+> `product-strategy:architecture` stay **readable** through `LEGACY_KIND_ALIASES` (the #7848 precedent) —
+> **stored points are not rewritten**, and both stored spellings (bare and namespaced) answer as one kind.
+>
+> **`api` is a TYPE VALUE, never a second kind — and what that does and does not prevent.** `dev:api`
+> stays **declared** (a stored row, `code`'s near-miss target and the `dev:api → dev:database` relation
+> all name it), but it declares no `kindDef` — and the S2 PACK KINDS section and the LLM tail menu are
+> compiled from `kindDefs` — so it is not offered there as a competing label. ⚠️ **Measured residual, so
+> this is not read as a guarantee:** a declared kind WITHOUT a `kindDef` is still synthesized into the
+> **classify-later kNN index** (`compile_kind_index_spec` → `dev:api` present, `section: "objects"`), so
+> that leg can assign `api` while the write gate refuses the label. Declaring no `kindDef` narrows where
+> `api` can be chosen; it does not close the classify-later path. That is tracked as **#15715**.
+> `interface`'s protocol styles — `openapi | asyncapi | graphql | grpc` (Backstage's `kind: API` +
+> `spec.type`) — are **documented, not declared as a pack key**. A
+> `kindDefs.<kind>.typeValues` key was drafted for them and then **dropped**: it had no ENFORCING
+> reader, so nothing could refuse an `interface` stored with a style outside the list, and no
+> correct reader was available either. The classify-later index text is barred by
+> `compile_kind_index_spec`'s #2818 rule (a declared value field is invisible there, because
+> rendering it would rotate the npz cache key on every pack install); the extraction prompt could
+> display the styles, but a display list still refuses nothing, and it is the surface the
+> calibration runs measure (`calibration_harness._staged_pass1(probe_extractor.EXTRACTION_SYSTEM)`).
+> A declaration nothing enforces is not an enforcement point, so the styles and the `api` type word
+> are named there in the `interface` declaration's own `description` — which IS prompt text and
+> does reach that surface: `_render_master_verbose` emits `- {kind} — {description}` into the S2/S4
+> prompt, and `_build_extraction_system` renders the same `description` into `EXTRACTION_SYSTEM`.
+> The touch is therefore deliberate, not a side effect to be counted as one correction: it is
+> extractor-facing prose telling the model what a protocol style IS and that `api` is a type word,
+> never a competing label — a new claim about the kind, made where the extractor reads it, and not
+> review bookkeeping, which is what a `description` must never carry. (The oracle A/B below is a
+> different instrument: `tools/kind_oracle.py` builds its own menu from `build_master_list()` and
+> never reads the extraction prompt, so it is unaffected either way.) The DESIGN
+> rationale — why no `typeValues` key, no enforcing reader yet — lives in the comment header beside
+> the declaration, where it does not ship. The
+> enforcing reader remains the write door, which is the open follow-up. The ruling itself
+> does not need a key: what keeps `api` off the offered-label list is that `dev:api` declares no
+> `kindDef`, and that is unchanged.
+>
+> **Two relation rows make the new kinds connectable**, in `#15642`'s vocabulary rather than a new one
+> (the ruling's **process requirement (b)** — *"express the capability/component/interface links through
+> the new vocabulary"* — with item 2's wording for the part-of relation):
+> `component —realises→ capability` (the concrete thing realises the capability it embodies; direction
+> `->`, which `SEMANTICS_DIRECTIONS` resolves) and `component —hasPart→ interface` (the ruling's own
+> words — an interface is *a part of* a component, never a peer, so the whole→part row rather than
+> `related`; `hasPart` resolves to `<->`, the shipped whole→part convention the `contains` row uses, so
+> the two rows do NOT share a direction). ⚠️ The `realises` row named `feature` until **this change**
+> re-pointed it; `main`'s `#15684` had made `capability` its own kind, which is what let the row name it.
+> Process requirement (b) names the capability/component/interface links,
+> so it now reaches the capability directly. Without them both kinds are island objects,
+> and `tools/pack_relation_census.py` recorded `interface` as **dangling** — declared, and named as an
+> endpoint by no relation or hierarchy. Declared relation population 43 → **45** — measured on the
+> tree this lands into, where `main`'s `#15684` had already added `product-strategy:realises`
+> (`feature → capability`) and moved the base from 42 to 43;
+> `docs/evidence/11083/pack-relation-census.json` REGENERATED (never hand-edited): relations 43→45,
+> declared 49→51, distinct_connections 45→47, writable 41→43, probe minted/deleted 80/80→81/81 with no
+> leftovers, `--check` OK.
+>
+> **OVERRIDES:** the common catalogue practice of declaring the api/interface concept as its own
+> **catalogue kind** beside the component kind (Backstage's `Component` + `API`, ArchiMate's `Application
+> Component` + `Application Interface`) — here `interface` is the kind and `api` is a **type value** on it,
+> because a second name for one concept is a coin flip the classifier cannot resolve (the menu rule
+> recorded on #15664).
+>
+> **The re-measurement, and its framing — a CONTROLLED A/B at one commit.** The oracle arm (the GOLD
+> sentence, no extraction) run twice **at the same head**, varying only whether
+> `product-strategy:architecture` is on the menu:
+>
+> | arm | menu | kind matches | gated (A/B) |
+> |---|---|---|---|
+> | control — this head's menu **plus** `architecture` | 48 | 20/45 (44 %) | 15/25 (60 %) |
+> | after — this head's menu, `component` + `interface` | 47 | **24/45 (53 %)** | **18/25 (72 %)** |
+>
+> 11 rows changed assignment and **6 flipped — 5 from miss to match, 1 the other way**. `architecture`
+> took **8 of 45** assignments in the control and **every one was a miss**; with it gone, five of those
+> eight went to `rule` — **four** of them to their own row's reference word (rows 13, 14, 18, 24). The
+> fifth is row 15, whose reference word is `decision`: it went to `rule` too, so it is still a miss and is
+> **not** counted as a recovery. ⛔ This is **agreement with a reference list
+> whose column is literally headed "likely kind"**, never correctness (three of its labels are already
+> overruled), and it does **not** support the general claim that a count-noun replacement improves kind
+> accuracy: the 45 rows all come from a *process* plan, `component` was chosen once and `interface` never,
+> and the arm where they have material (`S2`) was not run. It supports only the narrower claim the ruling
+> makes — on this gold set, with this instrument, the retired label was a net loss. Full record, every
+> changed row, and the residuals: `docs/evidence/14936/oracle-component-interface.md`.
+>
+> ⚠️ **A cross-commit version of this measurement was withdrawn, not quietly re-pointed.** It compared
+> the committed baseline (`runs/kind-oracle.json`, menu 48) with a run at this branch's head and reported
+> "20/45 → 20/45, the collapse relocated into `architectureDoc`". That reading was **falsified by review**
+> and the review was right: `#15666` had already moved `documentKind`s out of the claim menu (#14964), so
+> the comparison measured two variables and the "relocation" was a property of the old menu shape — at
+> this head `architectureDoc` is not offered at all. The controlled arms are the record; the withdrawn
+> reading is named here so nobody re-derives it from the baseline file.
+>
+> **What this does NOT decide.** (1) `architectureDoc` — the document-GENRE axis separation already shipped
+> and is out of scope. (2) Anything on the `productDelivery` chain beyond its new terminal step. (3) A
+> `subclassOf` for either new kind: no core kind is their genus, and `subclassOf` accepts only
+> `CANONICAL_OBJECT_KINDS | CORE_ENTITY_TYPES`, so a pack kind can never be another pack kind's parent.
+>
+> ⚠️ **`architectureDoc` WAS edited, against the ruling's `⛔ Do not touch` boundary — stated here, and
+> forced rather than chosen.** Its kindDef carried `nearMisses: [architecture]`, and `nearMisses` targets
+> resolve at REGISTRY LOAD: an unresolved **bare** target is a typo on the declaring pack, and both of
+> `dev`'s declared dependencies are loaded, so leaving it would have isolated the **whole `dev` pack**, not
+> just that row (measured: `errors {'dev': ["kindDefs 'architectureDoc': nearMisses target 'architecture'
+> does not resolve to any known kind (core or loaded pack)"]}`). The description and that one target are
+> the entire edit —
+> `architectureDoc` stays on the document-genre axis, which is what the ruling protects. Recorded on the
+> ruling itself as well (#15643, comment `7570566341`) so the departure lives beside the boundary it
+> departs from.
+>
+> **⚠️ One residual on stored data, stated rather than left to be discovered.** Stored
+> `product-strategy:architecture` rows stay **readable**, but `extractor_v2._chain_positions` no longer has
+> a position for that spelling, so the warn-only chain enforcer **neither flags nor rewires** a legacy row
+> that violates `productDelivery` order (measured: the same reverse pair yields `1 note ['rewired']` for
+> `component` and `0 notes` for the legacy spelling). ⚠️ **And NOTHING bounds it today**: `migrate_kinds`
+> has no `architecture → product-strategy:component` row (`MIGRATIONS` is literal rows, and every existing
+> row names a kind the packs still declare), so the residual does not expire when the opt-in normaliser is
+> run — a permanent residual, not a bounded one. Adding that row is **owed** and is deliberately not done
+> here: a normaliser row REWRITES stored points, which the ruling's item 5 forbids in this change. Giving
+> the retired spelling a chain position instead would re-teach the chain the kind it retired, which is the
+> ruling's opposite.
+>
+> **`docs/ONTOLOGY.md` is NOT touched — and ONE passage there does still name the retired kind.** Unlike
+> v3.42 below, no `ONTOLOGY.md` passage declares it as a kind, but §8's "#15642 amendments" block uses it
+> as an EXAMPLE at `docs/ONTOLOGY.md:1593-1595` — *"Without the narrowing it becomes the next
+> `architecture`: the label the model reaches for because it is vague rather than because it is right."*
+> That sentence is still true as history and reads as a live label; the one-line retirement note that
+> would align it **waits on the owner's approval of the exact diff** (that file carries its own CRITICAL
+> RULE), exactly as v3.42's two passages do. This entry is the record until then. ⚠️ An earlier revision
+> of this paragraph claimed no passage named it at all; review falsified that, and the correction is here
+> rather than in a comment, because a reader consults this entry to decide whether an edit is owed.
+>
+> **Changelog v3.42 (2026-12-09 — `risk` is an Object kind, not a Point — #15683):**
+>
+> **Owner ruling:** given 2026-12-09 and recorded on **#15683**. The ruling had no other home — it existed only
+> in the implementation lane — so #15683 is the transcription and this entry is the build record; the change
+> is PR **#15673**.
+>
+> **What changed.** `risk` moves from `pointKinds` to `objectKinds` in the dev pack, with `subclassOf: Problem`.
+> Its definition becomes, the owner's words verbatim: *"An identified hazard, before it becomes an incident."* —
+> deliberately **not** *"a problem that may occur"*, and deliberately with **no likelihood field**, because
+> likelihood is the EP confidence the Point layer already carries and a property would duplicate it.
+>
+> **Why (and what it overrides).** The problem family's 2026-08-31 statement made `risk` the potential form of
+> the family: a POINT (claim) that a problem may occur, superseded when the problem materialized. That shape
+> cannot carry a hazard that is *managed* — a risk has a window and a status and can be realised into an
+> incident, and its existence does not depend on whether the graph thinks it probable. As a point kind it was
+> also **completely inert**: extraction's points section offers exactly one kind (`statement`), so nothing ever
+> emitted `risk` and nothing read it. As an object kind it is **index-reachable**, i.e. classifiable and
+> linkable (`ownedBy`, `causes` → incident, the requirement it threatens). It completes the family as real
+> structure — `incident` = has occurred, `bug` = a defect in the code, `risk` = has not occurred yet — in place
+> of the `(problem family)` prose parenthetical that pointed at the relationship from three descriptions.
+>
+> **OVERRIDES:** the `risk` sentence of `docs/ONTOLOGY.md`'s *"Problem family (2026-08-31)"* block
+> (`:1097-1100`), which states
+> *"`risk` is its potential form — a dev `risk` POINT (claim) that a problem may occur; when the problem
+> materializes, the claim point is superseded/deprecated"* — `risk` is an Object whose lifecycle is carried by
+> its Object status, and Point supersession cannot express a hazard that is realised into an incident.
+>
+> **Mechanically load-bearing.** `store_as` infers from point-kind membership first, so
+> `store_as("risk")` goes **`"claim"` → `"entity"`**. Pinned both ways
+> (`tests/test_pack_content_v3.py::test_problem_family_kind_axis` measures `technicalDebt` → `claim` beside
+> `risk`/`bug` → `entity`, so the assertion is not constant).
+>
+> **The relation census moves with it.** `dev:risk` is now a *declared* Object kind, so
+> `docs/evidence/11083/pack-relation-census.json` gains it in the census's `dangling` set: declared by the dev
+> pack, and named as an endpoint by no declared relation or hierarchy — the same cell `competitor`,
+> `customer`, `software` and the rest of the declared-but-unconnected kinds occupy. That is the honest reading
+> and it is the substance of the move: `risk` is now classifiable and linkable **in principle**, and no pack
+> yet declares the relation that links it (`ownedBy`, `causes` → incident, or the requirement it threatens).
+> Choosing that relation is a separate decision and this entry does not make it. The artifact is regenerated
+> with `--write-probe` — its `written` column reproduced exactly, so the H1 pin compares a live re-derivation
+> rather than a hand edit.
+>
+> **`docs/ONTOLOGY.md` waits on the owner's approval of the exact diff** (that file's CRITICAL RULE), and two of
+> its passages still teach the retired shape: `:1097-1100` above, and §9's manifest sample at **`:1586`**, whose
+> `pointKinds: [technicalDebt, risk]` predates the move. The one sentence that would align each waits on that
+> approval; this entry is the record until then.
+>
+> **What this does NOT decide.** (1) A retry policy for `risk`: `extraction.enforcement.kinds` gains no `risk`
+> rule, so the default `warn` stands — the axis move is what makes a `risk: retry` rule *live* config rather
+> than dead config, and choosing it is a separate decision. (2) The `(problem family)` parenthetical on the
+> `bug`/`incident` descriptions: it is now the only place their *descriptions* point at the family (the
+> `subclassOf` wiring is the structural statement, and it is untouched), and removing the parenthetical needs
+> both descriptions rewritten with their own genus.
+>
+> **Pins that encoded the old shape, updated rather than worked around.** `tests/test_kind_index.py` and
+> `tests/test_extractor_v2.py` used `dev:risk` as the *"a point-only kind stays ABSENT from the kind-index
+> spec"* example; the absence example moves to `dev:technicalDebt` (still a point kind, so that half stays
+> non-vacuous) and the promotion is pinned positively in `tests/test_kind_index.py`, following the both-ways
+> pattern that file already uses for `bug` and `product-strategy:jobToBeDone` — the positive
+> `dev:risk` pin in `tests/test_extractor_v2.py` is new there. In `tests/test_pack_content_v3.py`, `test_problem_family_subclass_wiring`
+> gains `"risk": "Problem"` in the subclass map, and `test_problem_family_point_kinds` is renamed
+> `test_problem_family_kind_axis`, where it asserts the axis plus `store_as` both ways — the two pins are in two
+> tests, not one.
+>
+> **Changelog v3.41 (2026-12-08 — a decision's SELECTION is edges, not a field — #15195):**
+>
+> **Owner approval of the exact changes:** granted in session 2026-12-08 and recorded on **#15195**;
+> the three edits were presented verbatim and approved as written before any code moved.
+>
+> **What changed.** The `outcome` property is removed from a decision `:Event`. A decision's
+> **menu** is `(any entity)-[:consideredIn]->(:Event)` (unchanged, #15147 S4) and its **selection**
+> is `(any entity)-[:selectedIn]->(:Event)` — one edge per chosen option, so zero and several are
+> both ordinary. The state table now reads `(status, endedAt)` only, and its `selectedIn` column
+> says what a selection may be. `decide_wiring.participation_roles` derives the three roles from
+> those two edge sets plus `endedAt`.
+>
+> **Why (and what it overrides).** `outcome` was a single-valued string carrying THREE facts at
+> once — whether the decision concluded, which option it chose, and the sentinel `"none"` for
+> "concluded without choosing" — and it could not express a decision that ratified more than one
+> option, which the product needs: `decide_wiring` would have labelled the second and third chosen
+> options as **rejected**. Edges make each selection its own fact (auditable, retractable, any
+> number), and "concluded without choosing" becomes zero edges rather than a stored sentinel.
+>
+> **OVERRIDES:** the #15147 S3 decision state table's `outcome` column and its
+> *"a finished live decision MUST carry an outcome"* rule (`ONTOLOGY.md`, owner-approved 2026-12-04,
+> comment `7396045737`) — a concluded decision is `endedAt` set and `live`, with the selection held
+> by `selectedIn` edges; the per-decision outcome string cannot represent multi-selection, which the
+> product requires.
+>
+> **Write-path consequences, all measured:** recording a selection CONCLUDES the decision (an unset
+> `endedAt` is stamped with the current UTC time and the reply ECHOES it, per AX rule 1 — a
+> supplied meaning is never silent); a caller-supplied `endedAt` wins; further selections on an
+> already-concluded decision add to the selection without moving that date; a selection on a
+> `deprecated` or `superseded` decision is REFUSED (reopening is a separate act); and a selection
+> writes the `consideredIn` edge when it is missing, because a selected option was necessarily
+> weighed. Records written with the old `outcome` field are not re-read: the ontology states the
+> current model, and `graph-scripts/decide.py` gained a one-shot migration for the graphs that carry
+> them.
+>
+> **Changelog v3.40 (2026-12-04 — an `:Event` carries a lifecycle, and the decision state table is the model — #15147):**
+>
+> **Owner approval of the exact changes:** the ruling is recorded on **#15147**, comment `7396045737`
+> (*"Decision record — the two reversals this issue makes"*), written to be read where the work is done
+> rather than only in a plan doc. It reverses two earlier owner-approved decisions; neither adoption is a
+> lane's judgement, and the reason in each case is stated so a later reader can argue with it:
+>
+> **OVERRIDES:** the lifecycle model's *"an event has no lifecycle"*
+> (`docs/plans/2026-11-15-state-lifecycle-and-pipelines.md` §2, §3, §8; **#11824**, owner-approved
+> 2026-11-16, with #11825 / #12108) **and #13100 (S7)**, owner-approved 2026-11-17, **and this document's
+> §4.5** — because a deliberation is **one record whose pre-open, open, concluded and called-off states must
+> read through the same id**, and the shipped plan + event pair splits it at exactly the state that matters:
+> #13100 routes a planned occurrence to a `core:plan` and then *creates a second object* when it happens, so
+> the conclusion, the selection and the reasons land on a different id from the deliberation that produced
+> them.
+>
+> **OVERRIDES:** the read rule *"a dated fact is corrected by a later fact, never by a status flip on an
+> earlier one"*, applied without exception — **supersession** writes the word (and `endedAt`, if it had not
+> ended) on the EARLIER event, because a replaced decision must be findable **as replaced**, and a later
+> reader cannot tell a superseded decision from a current one otherwise.
+>
+> **What the model now says.** §4.5 declares the Event `status` field (the closed four words of
+> §4.1/§4.2/§4.3) and the `outcome` field, and states the **decision state table**: `planned` = no `endedAt`,
+> no `outcome`, `draft`; `open` = no `endedAt`, no `outcome`, `live`; `concluded` = `endedAt` set with an
+> option id **or the literal `none`** as `outcome`, word `live` (or `superseded` once replaced); `called off`
+> = `endedAt` set, no `outcome`, word `deprecated`; `replaced before concluding` = `endedAt` set, no
+> `outcome`, word `superseded`. Any other combination is **refused at the write door**
+> (`lifecycle_vocabulary.read_decision_state`), not classified. `none` is a VALUE — concluded without
+> choosing anything — never an absence, so "did it conclude?" never reads a missing field.
+>
+> **What was wrong.** The Event was the one knowledge kind the lifecycle vocabulary could not describe. The
+> refusal was enforced at every door that imports `refuse_event_lifecycle_state`, so the state of a
+> deliberation had to live on a *second* record, and two ids answered one question. The vocabulary itself
+> never needed a fifth word: the four words already cover planned, open, concluded and called off.
+>
+> **What survives as a rule, not as a refusal.** A dated fact is corrected by a later fact; a revised
+> decision is a NEW decision event, and a status word never edits what a past event recorded. And the
+> residual the reversal must not lose: **the lifecycle word says whether the record is current, never that
+> the occurrence did not happen** — a `deprecated` decision is still a dated fact about a deliberation that
+> ended without a conclusion.
+>
+> > **A dated fact is corrected by a later fact, never by a status flip on an earlier one.** A revised
+> > decision is a new decision event that supersedes the old one; a status word never edits what a past
+> > event recorded.
+>
+> **What else moved, so a reader is not surprised.** `consistency._STATUS_COMPARED_LABELS` admits `Event`
+> (the parity gate now compares the field), `search_engine._status_vocab_for` gained an `Event` arm with
+> `_STATUS_FILTERED_LABELS`, and hiding an ended decision is a **call option** (a by-name read returns it
+> unconditionally; a search returns it when the caller asks for ended records) rather than a field. The
+> `eventStatus` ingest marker is untouched and still outside every comparison — it is not a lifecycle word.
+> The reversal serves a decision model that is NOT in this document yet: options and ranking are #15147's
+> later slices, and the design of record is
+> `docs/plans/2026-12-03-decision-process-and-options.md` (commit `f315c6f421`).
+>
+> **Update, 2026-12-07 — the reversal's text is IN the document now.** It was applied by **#15515** (S11),
+> three of the four hunks approved verbatim on **#15147** (Daniel, 2026-12-04, *"ok fine"*; comment `7402558083`,
+> of the diff in comment `7397315645`). Slices `#15179` (S2+S3), `#15173` (S4), `#15150` (S5/S12) and `#15151`
+> (S8) carry it in code; ranking (S8) is a read-only scenario, not model text here:
+>
+> - **§2 — the extractor emits an inventory of LAYERS, not a list of point kinds.** The sentence *"extraction emits
+>   `statement` Points only, Event nodes, and lifecycle writes on Objects"* was scoped to point kinds but read as a
+>   full inventory, and as one it was **false**: the extractor also writes Subjects, Objects and Sources. It now
+>   names them: `statement` Points (the only point kind it writes), `:Event` nodes, `:Object` nodes
+>   (`extractor_v2.CORE_OBJECT_KEYS`, including the commitment-state kinds), `:Subject` nodes
+>   (`extractor_v2.SUBJECTS`), `:Source` nodes (a document is a `:Source`, §4.4), plus the lifecycle writes on
+>   Objects.
+> - **§5 Object Kind Vocabulary — the four `product-strategy` option/state kinds are objectKinds, declared by the
+>   pack.** `useCase`, `userJourney`, `jobToBeDone`, `valueProposition` are states the business **has** and moves
+>   through a lifecycle, not beliefs: they carry an Object `status` and derived confidence, never an
+>   `ep_alpha`/`ep_beta` of their own. The block replaces *"pack-mapping item: promote to objectKinds (near-miss
+>   convention until the pack amendment)"* — the amendment landed in the pack (`packs/product-strategy/manifest.yaml`,
+>   `#15150`), and the declaration was owed here.
+> - **§5 Event Kind Vocabulary — `decision` is a LIFECYCLE-BEARING event: the process, not the instant of choosing.**
+>   It carries `startedAt`/`endedAt` and an `outcome` slot (the selected option's id, or the literal `none`), and its
+>   `status` word is one of the four lifecycle words. The **five-row table** of legal `(endedAt, outcome, word)`
+>   combinations is the authority (`lifecycle_vocabulary.decision_state_violation`, enforced at the write door by
+>   `live.refuse_event_lifecycle_state`), and the **reads key on the FIELDS, never the word**: not finished =
+>   `endedAt` absent; finished = `endedAt` set; concluded = set **and** an outcome recorded; ended without an
+>   outcome = set and no outcome. The word cannot tell a concluded decision from an open one — both read `live`.
+>   A decision's options are ordinary entities, never a kind, and the role one played **in this decision** is
+>   per-decision, never a global flag on the entity.
+>
+> **What was deleted, and what replaced it.** §4.5's history block was replaced by the text stated plainly below; the §5
+> rationale block and the §5 old-spelling paragraph deleted — see **#15147**. Concretely: §4.5's reversal
+> narration and its bullet list are replaced by the model stated plainly — an `:Event` carries the lifecycle word
+> like every knowledge kind (§4.1), what is specific to an event is its **extent** (`startedAt`/`endedAt`), and a
+> `decision` additionally carries an `outcome` whose legal states are §5's table, plus the all-absent record a
+> legacy write may still carry. Two bullets the deleted list also carried have no replacement in the model: that a
+> status write is journalled and replays through the generic `SET n += $state` arm
+> (`tortoise/projection/__init__.py`) and so survives `rebuild_all` — stated in `tortoise/live.py` — and that a
+> read surface renders an unworded Event as `live` while `""` stays reserved for a layer with no `status` family
+> (`status_as_reported`, `STATUS_CARRYING_EPISTEMIC_LABELS`, both in `tortoise/live.py`). §5's second rationale block
+> (`The decision lifecycle is a departure from An Event is a dated fact`) restated the table above it; its two
+> clauses the table does not state — a correction never rewrites the payload or `startedAt`, and a replacement
+> writes the lifecycle word (and `endedAt` if unset) on the earlier decision — are restated in §4.5 and survive
+> in `tortoise/live.py`, the second as the `OVERRIDES` line in the v3.40 entry above. The
+> old-`pointKind`-spelling paragraph is gone too: those spellings existed only during internal dogfooding, so the
+> write-side refusal lives in the code's own comment (`domain_loader._POINT_KINDS_REMOVED`); a stored legacy
+> `pointKind` stays readable through its bare spelling (`read_filter_kinds`), and point→object **relocation is not
+> implemented** — `migrate_kinds.py`'s notes defer it by name, and the issue they name (**#15336**) is closed. The
+> options block's pointer to §5's Object Kind Vocabulary note was dropped — that note does not make the *reasons
+> never hang off the decision* rule — leaving §2 as the citation. The §4.5 pointer hunk that the v3.40 approval
+> covered was withheld rather than applied, because its premise (one declared exception) was reversed by #15179;
+> the §4.5 text above is **#15527**'s text, not that approval's, and its exact text awaits the owner's
+> word on **#15147**, comment `7504071576` (which supersedes `7500304936`, whose quoted text this head has moved past). Until an **approving** comment exists this entry records a
+> **proposed** change: the text is in this document, but it is not owner-approved text.
+>
+> **Consequence a reader should not be surprised by.** §4.5 and §5 each carry the five-row table; they are the same
+> model stated twice — §4.5 for the Event layer, §5 for the kind — and neither contradicts the other.
+
+---
+
 > **Changelog v3.39 (2026-12-03 — `indicator` joins the core Object vocabulary; the goal-measurement spine is declared):**
 >
 > **Owner approval of the exact changes:** §5's Object-kind block is the **exact diff the owner approved** on
@@ -144,7 +595,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > - **One remaining §5 vocabulary restatement** — the problem-family note at `docs/ONTOLOGY.md:1044`
 >   ("the claim point is superseded/retracted") — now reads `superseded/deprecated`. A one-word correction
 >   inside the same section the table governs, not a new rule.
-> - **§10.5's decision row** (`docs/ONTOLOGY.md:1529`, the "potentially invalidated" comparison) no longer
+> - **§10.5's decision row** (`docs/ONTOLOGY.md:1665`, the "potentially invalidated" comparison) no longer
 >   restates the six-word set; it names the four and marks the other three as read-side legacy. Its original
 >   point — belief is measured by posterior variance, not by a status word — is unchanged.
 >
@@ -223,7 +674,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 >   rather than rewriting it.
 >
 > **Three residues this edit leaves, named so the owner sees them rather than inheriting them silently:**
-> §5's *Point Status Vocabulary* table and a §10.5 decision row (`docs/ONTOLOGY.md:1529`) still present the retired six words as the
+> §5's *Point Status Vocabulary* table and a §10.5 decision row (`docs/ONTOLOGY.md:1665`) still present the retired six words as the
 > model vocabulary. They fall outside the six approved hunks, and the CRITICAL RULE at
 > `docs/ONTOLOGY.md:41` forbids editing them without the owner's approval of that exact text, so
 > they are left untouched here and apply only once that approval is given on #11824.
@@ -610,7 +1061,8 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > reports (`'live'` for a status-carrying label, `''` for an `:Event`). **Scope of the trap:** `:Object` and
 > `:Subject` only. `Point` births keep the `#7856` born-live contract and still STORE `status='live'`, so the
 > `MATCH (p:Point {status:'live'})` idiom printed in **§5's Point Status Vocabulary**
-> (`ONTOLOGY.md:1192`) remains correct as written.
+> remains correct as written — cited by SECTION on purpose: a line number is what
+> `#15179`'s edit to `ONTOLOGY.md` broke, and a section pointer survives the next insertion.
 
 ---
 
@@ -1868,3 +2320,267 @@ claims are the two the owner reversed there: the END now reads `end_state: "unkn
 owner's open call), and a caller end that declares no date is **shaped**, while one that attempts an
 instant and fails is **refused** — no longer "stored verbatim, merely warned about". This entry stands as
 the record of what was true on 2026-10-24; it is not rewritten.
+
+---
+
+## Migrated from `ONTOLOGY.md` (#15733) — decision history and build records
+
+Moved verbatim out of `docs/ONTOLOGY.md` when it was refactored into a model-only specification: rationale, superseded rulings, dated status notes and per-writer build records that had accumulated inline in the canonical model. The model itself lives in `docs/ONTOLOGY.md`.
+
+### `related` — the #5566 breach that undercut its neutrality
+
+> ⛔ **"Carries no epistemic weight" — the decision held, and the breach that
+> undercut it is now closed (#5566).** The EP affected-set traversal was unfiltered
+> on relation (`ep.py` `_affected_claims` / `_live_neighbors`), so a `related` edge
+> landing on an operator *did* reach `_update_claim_posterior`, which recomputed that
+> node as `Beta(1,1)` and **discarded its prior**. The operator-mediated hops are now
+> **factor-bearing-only**: typed `IMPL|NAND` *and* directed
+> (`(n)<-[r:IMPL|NAND]-(op)-[r2:IMPL|NAND]->(m)`), so only operator **inputs** — the
+> relations `_affected_factors` actually turns into factors — are admitted. Neither a
+> structural predicate (`related`, `aboutSubject`, `memberOf`, …) nor a reverse-only
+> `IMPL` (the mitigation back-link `(m)-[:IMPL]->(op)`) can admit a claim. `related`
+> therefore **cannot** change a belief number, in fact as well as by decision. Pinned
+> by `tests/test_ep_local_395.py::test_ac3_max_hops_none_both_impls_and_run_contract`.
+> *(The owner reservation on the belief model proper — DECISION-LEDGER §22 — stands;
+> this change only brings the traversal into line with the #5025 decision in `docs/ONTOLOGY.md` §3.9.)*
+
+### Mitigation modulator — #2315 graded dampener and its #14936 replacement
+
+> **Hard rule (#2315, pinned 2026-09-07):** a `mitigated_by` edge can ONLY
+> originate from an `is_operator:true` Point. `mitigate_operator` is the
+> SINGLE writer gate and enforces it (raises on non-operators); generic
+> `create_edge` cannot write the predicate (its allowlist is the §3.9 set
+> in `docs/ONTOLOGY.md`, which excludes `mitigated_by`); rebuild/commit paths route through
+> `mitigate_operator`. A raw graph write that attaches `mitigated_by` to a
+> non-operator violates the ontology — no EP factor ever reads it (factor
+> extraction addresses operators only), so such an edge would be dead
+> structure.
+>
+> **Modulator semantics (#14936, owner ruling 2026-12-09 — SUPERSEDING the
+> #2315 graded-dampener band):** a mitigation is a signed **modulator** of the
+> operator's relevance, and `w_eff = w × m` in `compute_operator_weight`
+> (`tortoise/weights.py` is still the single source of the convention, and §8 still
+> has the operator-mediated (op-123) mitigation-anchor diagram). Baseline
+> **`m = 1.0` is EXACTLY neutral**; `m < 1` lowers the link's relevance and
+> `m > 1` raises it.
+>
+> ```text
+> charge='decrease'   slight ×0.80 · moderate ×0.625 · strong ×0.50 · decisive ×0.10
+> charge='increase'   slight ×1.25 · moderate ×1.60  · strong ×2.00 · decisive — REFUSED
+> ```
+>
+> The declared pair is stored as `mitigation_charge` / `mitigation_magnitude`;
+> the ladder is GEOMETRIC so equal grades are equal and opposite in log space
+> (±0.223 / ±0.470 / ±0.693). The extremes are ASYMMETRIC ON PURPOSE — relevance
+> has a floor (zero bearing) and no ceiling above "fully bearing", so
+> `increase × decisive` has **no valid cell** and the write doors REFUSE it rather
+> than letting a formula return the strongest possible down-shift to a caller who
+> asked for up. The effect is applied AFTER the structural derivation and its
+> clamp, then re-clamped to the band-expanded ceiling (#14936's blocking defect:
+> `NAND_BASE_WEIGHT × 2.0 = 16.0` already exceeded that ceiling, so a boost
+> applied inside the structural product was a silent no-op at the top of the
+> range). Several mitigations on one operator never stack: the strongest
+> DISPLACEMENT (`max |ln m|`) governs, and on a tie the down side wins.
+>
+> ⛔ **WHY THE OLD BAND WAS REPLACED.** The #2315 decision of 2026-09-07 declared
+> a GRADED DAMPENER — `mitigation_strength ∈ [0.10, 0.50]`, `w_eff = w × (1 −
+> strength)` — with the note *">0.50 would invert the claim — use NAND"*. That
+> band could say "somewhat less relevant" and nothing else: it could not say
+> *irrelevant* (≈0) and could not say *especially relevant* (>1). Two claims can
+> both be true and still be irrelevant to each other, so **relevance is its own
+> axis** and needs both directions. The "use NAND instead" clause was answering a
+> different question — whether the two claims contradict — and is now struck from
+> this section: a mitigation never refutes and never contradicts (that remains
+> NAND's job), it moves how much the connection BEARS on the matter.
+>
+> **Legacy rows are migrated, never reinterpreted silently.** A pre-#14936
+> `mitigation_strength` still reads as `decrease` at the nearest ladder step —
+> `s ≤ 0.293 ⇒ slight`, `≤ 0.441 ⇒ moderate`, else `strong`, and never `decisive`
+> — the thresholds being the geometric midpoints of the adjacent steps on the old
+> strength scale. A row whose declared grade came from that mapping keeps the raw
+> number as `legacy_strength`; a new write that declares a charge+pair also stores
+> the number as the DERIVED down-only projection of the pair, so a strength-only
+> reader can never mistake a boost for a dampening.
+>
+> ⚠️ **This is a LIVE belief shift on rows already in a graph, not only on new
+> writes — stated here so nobody meets it downstream as a surprise.** The ladder
+> is four steps where the old band was a continuum, so every stored
+> `mitigation_strength` is re-graded the moment this reads it: `0.10` prices
+> ×0.80 where it priced ×0.90, `0.30` prices ×0.625 where it priced ×0.70, and
+> only `0.50` is unchanged (×0.50 = `strong`). The MCP door's own default moves
+> with it: a `mitigate` carrying no declaration used to mean ×0.50 and now means
+> `decrease × moderate` (×0.625). The two spellings of one declaration are
+> priced by the SAME rule, attenuation included: ε (the mitigating premise's
+> own confidence, `clamp(2 × confidence, 0, 1)`) scales a legacy
+> `mitigation_strength` exactly as it scales a declared pair, so a doubted
+> reason shrinks toward neutral and a REFUTED one is exactly neutral from both
+> spellings. That is what makes
+> `tools/migrate_mitigation_ladder.py` invisible to EP at EVERY confidence
+> (not merely at neutral): it records the grade a row already resolves to, it
+> does not re-price it. No migration is run, and none is required —
+> the number is not rewritten, its READING is what changed — but resolved EP
+> weights on already-written mitigations move, so a caller comparing weights
+> across the change is comparing two different readings of the same row.
+> The declaration is NOT how true the reason is and is NOT fused into the
+> mitigation point's own Beta prior (#2199 decision 3); the mitigation's
+> confidence is read only as the attenuation scale on its own declared effect
+> (§2 State-centric model in `docs/ONTOLOGY.md`, which is where the "contributes
+> no confidence of its own" rule is stated and kept).
+
+### Value shapes — the percent status note and `asOf` retirement
+
+> **Historical status note (2026-11-11, #11915):** The original §4.1 Values clause
+> read *"Percent, ratio, duration and quantity are declared value shapes with no
+> storing implementation yet."* In #11915, **percent** gained a storing shape
+> (`tortoise/percent.py` — `basisPoints` int 0–10000, plus `verbatim` only where
+> the value came from prose, validated at the SDK's props intake and at the
+> journal-payload seam exactly as `money` is). In v3.44 (#15733) §4.1 was updated
+> to state that directly while keeping ratio, duration and quantity as the shapes
+> still without a storing implementation.
+>
+> **`asOf` retirement (#11827):** A value carries no temporal slot of its own —
+> its instant is the carrier's valid-time start (`when`/`validFrom` on a Point,
+> `startedAt` on an Event); `asOf` was retired for this reason.
+
+### A document is a `:Source` — why the two nodes stay two nodes
+
+**A document is a `:Source` — and it stays TWO nodes (`#5142`).** D10 preserves node
+TOPOLOGY: the document node (`url = <document id>`) remains **distinct** from the corpus
+`#205` provenance Source (`url = source_url`). **The collapse is deliberately DEFERRED, not
+done** — merging the two turns the `(corpus Source)-[:references]->(document Source)` edge
+into a dropped self-loop, and the index-completeness gate's `edge` clause then reports every
+doc unit **incomplete forever**. Read *"a document is a `:Source`"* as **a label and a field
+model**, never as an invitation to merge the two nodes. The reasoning is pinned in
+`tortoise/projection/entities.py::_upsert_document` and in the epic's test-design doc
+(`docs/epics/2026-09-24-5088-d10-fold/01-test-design.md`, the *Idempotency* clause).
+
+### Event status — the corrected-clause status note (#15691)
+
+> ⚠️ **Status note on `docs/ONTOLOGY.md` §4.5 (2026-12-09):** The closing requirement
+> in §4.5 — *"Correcting content that changes what the record supports marks the
+> belief network for recalculation"* — is the **target state, not the behaviour**:
+> a content correction lands on `_update_entity`, and that door never calls
+> `_mark_dirty`, so belief that depended on what the record said is left unmarked.
+> `tortoise/ep.py`'s `SCENARIO_DOES_NOT_INVALIDATE_ON` states the same limit for
+> the props door as a measured one. Filed as **#15691**. The approved sentence
+> remains verbatim in `docs/ONTOLOGY.md` §4.5 as target state; this status note
+> records the implementation gap.
+
+### `:Session` retrofit — the recorded honest gaps
+
+The #3554 (D9) retrofit audit (`tortoise/session_schema.py::audit_session_retrofit`,
+reached via `tools/session_retrofit_audit.py retrofit`) quantifies three
+divergences on existing graphs. In all three the **decision is to record the
+gap, not to rewrite the stored record** — the reasons live in
+`RETROFIT_VERDICTS`, and are summarised here so the decision has a canonical
+doc home:
+
+- **`turn_count` shortfall under `capture_ok = true`** — `capture_ok` is the
+  **extraction-attempt** outcome, never a store-integrity flag. Rewriting it to
+  `false` would re-label a store loss as an extraction failure and arm the #2335
+  TRUE-retry gate, so the next same-session POST re-runs extraction and can mint
+  duplicate claims. The shortfall is derivable from graph truth (stored
+  `turn_count` vs the Session's live episodic turn members), which is what the
+  audit reads. **Recorded gap.**
+- **`capture_ok` pre/post-verification-read ordering** — the hosted lane
+  computes `capture_ok` AFTER the post-write verification read (and downgrades
+  on `skipped`); the SDK lane computes it BEFORE. No writer stamps which lane
+  computed it (`harness` is written by both, `capture_extractor` names the
+  extractor, and `machine_id`/`model` are hosted-claimed, not lane markers), so
+  per-record retro-attribution is **not possible**. The class is bounded rather
+  than invented: both lanes compute the same `ok` and the hosted lane can only
+  be equal or more pessimistic, so only `capture_ok = true` records could
+  differ from a re-computation. **Recorded gap.**
+- **`entity_links_created` under-count** — the counter is non-monotone by
+  construction: the capture-time pass writes this capture's numbers and the
+  index-completion re-link (`_relink_sessions_after_index`) overwrites them with
+  that run's, so a session can hold more `aboutObject` edges than the counter
+  records. The counter is per-run **evidence**; rewriting it to the live edge
+  count would destroy what the runs reported. The audit compares the recorded
+  counter against the live edge count and reports the per-session under-count.
+  **Recorded gap.**
+- **`turn_count` with no turn member at all — the store, not a shortfall
+  (#10000)** — after `#10011` the capture writer stores a turn's text and
+  vector in the **record** and writes **no turn node** whenever the record can
+  hold them, so on an armed deployment `turn_count` is truth about Postgres and
+  the graph has no episodic turn member to compare it against. A session with
+  **zero** turn nodes is therefore **ambiguous graph-side** — a correctly-stored
+  armed capture, or a genuine loss — and no query the graph can answer
+  separates them. Such sessions are reported in their own `turns_record_held`
+  bucket with `retro_quantifiable: False` (ids included, so the record can be
+  asked) rather than as a shortfall: the shortfall class is what a
+  retrofit/backfill acts on, and counting every armed capture into it would
+  read as a mandate to write the transcript back into the graph — the placement
+  §9.1/D1 of `STORAGE-ARCHITECTURE.md` forbids. Only the **partial** shortfall
+  (`0 < stored turns < turn_count`, which the graph does witness) stays in the
+  short class. **Not graph-quantifiable.**
+
+Each verdict's `where_recorded` field in `RETROFIT_VERDICTS` points at `docs/ONTOLOGY.md` §4.8
+and at the `#3554 amendment` in
+`docs/plans/2026-08-25-1714-memory-capture-onboarding.md`.
+
+### Goal state — the `guideline` removal status note
+
+> **Status note (2026-11-17, owner-approved — #11824):** `guideline` was
+> **removed** from `goalState`. The owner's #6792 form ruling is **not
+> withdrawn**; it is reassigned — whether a goal is directional with no
+> pass/fail is a question about **priority**, not achievement, and priority has
+> no design yet. So `<10 min of CI` is still a legitimate commitment to make; it
+> is simply no longer expressed as a `goalState` word. The two must not be conflated:
+> a goal that reads `status='met'` is a lifecycle violation, and `goalState` is never
+> `draft`/`live`. Because a **draft Point that is only ever a TARGET is
+> EP-inert** (wiring promotes only the SOURCE, #131) while `converged=True` is
+> still reported, a `goal`-kind **Point** created without an explicit status is
+> **born live** (issue #7856) — a goal that can never influence a verdict must
+> not be creatable by default. The canonical representation of a goal remains
+> an **Object**; the born-live rule is the legacy-Point-leg safety net.
+
+### Layer-2 operating-model relations and `produces` restoration
+
+Four owner-ruled decisions from 2026-12-09 (#15642, implemented in `pack_registry.py` / `relation_write.py`):
+
+1. **`realises`, `serves`, `access` join the closed Layer-2 vocabulary** (13 → 16). Measured
+   symptom behind it: a real business document produced **4 operators for 33 points (~12 %
+   connectivity)** (the run is committed at `docs/evidence/14936/runs/om-probe/narrative.json`; a
+   second probe of the same arm, `runs/narrative.json`, produced 7 for 31 — both minority
+   connectivity) — the set could say what was decided and why, and nothing about who does what for
+   whom. `dependsOn` absorbed both provision ("I do this for you") and use ("I read your data"),
+   which can distinguish neither.
+2. **`dependsOn` is narrowed to PREREQUISITE.** *"The target must exist, or must have happened, for
+   this to work."* Without the narrowing it becomes the next `architecture`: the label the model
+   reaches for because it is vague rather than because it is right.
+3. **Direction is pinned, and the inverse spelling is forbidden.** `serves` records **provider →
+   consumer**; the consumer's dependency is implied. `dependsOn` must not be used as `serves`'s
+   inverse spelling — one fact, one edge.
+4. **`outcome` is a core Object kind** (§5): the REALISED end state — what actually changed and why —
+   distinct from `goal` (intended end), `indicator` (the measure) and a reading of an indicator (one
+   measurement).
+
+**Not adopted, for the record (#14936, `docs/evidence/14936/`):** `constraint` (ArchiMate — the
+standard that invented it — deleted it in 2026, folding it into `requirement`, and our ontology
+already splits it correctly: the limit is a `requirement` Object, the instrument behind it a
+`standard`/`agreement` Object), `principle` (stays under `rule`), `stakeholder` (a `:Subject` plus
+concern statements, linked by `addresses`), `driver`, `value`, `meaning`, `assessment`.
+
+**`produces` restoration (#11083, owner ruling 2026-11-05, citing `#7848`'s `OVERRIDES:`):**
+Restored as a Layer-2 meaning (`<-`, production entity → entity); the pre-#11083 mapping onto
+`causes` changed the meaning and inverted the direction. `funds` remains a Layer-3 predicate (#2766
+/ #7848 correction of 2026-11-08 withdrew its earlier promotion to Layer-2 semantics).
+
+### Recency — the v3.2 deferred-granularity decision log
+
+> **Decision log (v3.2, #398 open question):** temporal decay granularity = **deferred**
+> (per-field / per-sourceType decay curves NOT shipped). Retained: the validated
+> `0.95^years` modulation, T0-exempt, keyed on `sourceDate` else `ingestedAt`, recomputed
+> per EP run via provenance-marked inherited baselines (`baseline_source='inherited-from-source'`,
+> per-point time gate). Differentiated per-tier aging (§10 "ages differently") is a
+> §10-implied follow-up; the extension point is the source-type registry's per-kind
+> default/tier slot.
+
+### Cascading invalidation — the #2488 rebuild-fold merge-blocker
+
+**#2488 merge-blocker:** the rebuild-side fold decay applies to the *supersede*
+fold only. The `PointInvalidated` rebuild fold (`_fold_point_invalidated`) ships
+with **#2488**, so until it lands an invalidate→rebuild cycle **resurrects the
+frozen posterior** (no fold re-applies decay). **#2490** is gated on #2488 and
+adds `decay_clause('n')` to `_fold_point_invalidated`'s SET when it lands.

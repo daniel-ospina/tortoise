@@ -13,6 +13,7 @@ import sys
 import threading
 import time as _time
 from contextvars import ContextVar
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from fastmcp import FastMCP
@@ -27,11 +28,18 @@ from tortoise.config import is_db_uri as _is_db_uri
 from tortoise.sdk import (TortoiseSDK, _type_text,
                           _RESERVED_ACTOR_PROPS, SUPERSEDE_STRUCTURAL_RELS,
                           _supersede_window_end, _now_iso,
+                          _drop_vector_props,  # #15429: the wire shape of a Point row
                           _ledger_record as _ledger_record_page)
 # #11609 P2 review: the UC1 preset has ONE home (`sdk.RECALL_STATE_PRESET`, which
 # `recall_state`'s own defaults mirror), and this module ALIASES it rather than
 # keeping a second copy that could drift from the `recall=True` arm's resolution.
 from tortoise.sdk import RECALL_STATE_PRESET
+#: ⛔ #16026: the BYOK notice on a keyless ingest receipt is the SDK's OWN
+#: sentence — imported, never copied. A hand-copied prefix goes stale the moment
+#: the SDK rewords it, and the failure is silent and fail-OPEN (a tenant starts
+#: seeing "set an extractor provider key" again with every test still green).
+#: Same one-owner rule `hosted_errors` follows for `_CAPTURE_NO_PROVIDER_WARNING`.
+from tortoise.sdk import _INGEST_NO_EXTRACTOR_WARNING
 # ⛔ THE b13-last-door ARCHIVE'S RESTORE DEPENDENCIES (#14919). The frozen handler at
 # `archive/mcp-tools/b13-last-door/tortoise_ingest.py` carries the banner
 # `# ── verbatim from tortoise/mcp_server.py`, and the archive's restore recipe re-inserts
@@ -51,6 +59,20 @@ from tortoise import code_freshness as _code_freshness
 # ``create_direct_edge`` / 2a-DIRECT transfer probe it in this exact order) —
 # imported, never re-listed, so the preview cannot drift from the write.
 from tortoise.live import EPISTEMIC_LABELS
+# #4282 owner decision 2026-12-07: `scope=` names the population on the search door.
+# The vocabulary and the three-part refusal live in `state_intent` (stdlib-only, so
+# no cycle) and are imported at module level rather than inline so the DOOR and the
+# SDK cannot word the same refusal differently.
+from tortoise.state_intent import (
+    SCOPES,
+    SCOPE_CURRENT,
+    SCOPE_CURRENT_LINE,
+    SCOPE_HISTORY,
+    SCOPE_OMITTED_LINE,
+    history_with_query_refusal,
+    include_retracted_conflict_refusal,
+    unknown_scope_refusal,
+)
 # ⛔ `is_terminal_status` is KEPT although no LIVE handler uses it (#11609 lane P12):
 # its one live consumer was `tortoise_query`'s `tag=` arm, and that door was ARCHIVED. The
 # CAPABILITY moved WITH it — `TortoiseSDK.search_knowledge`'s `tag=` arm now asks the
@@ -86,6 +108,9 @@ from tortoise.mcp_auth import ERR_UNAUTHORIZED  # noqa: F401  (archived-handler 
 # FastAPI app — and a patch of the canonical constant reaches this surface.
 from tortoise import mcp_auth as _mcp_auth
 from tortoise import embed_metering as _embed_metering  # #4488 encode measurement
+from tortoise.query_refusal import QueryOmitted as _QueryOmitted
+from tortoise.query_refusal import bind_read_refusal as _bind_read_refusal
+from tortoise.query_refusal import current_transport_signal as _current_transport_signal
 
 _log = logging.getLogger(__name__)
 
@@ -142,7 +167,7 @@ _MCP_INSTRUCTIONS = (
     # answers through the #3883 shim. Both are replaced by their live destinations, read
     # from `RETIRED_USE_INSTEAD` rather than chosen here.
     "tortoise_search_knowledge surfaces durable facts from prior "
-    "sessions; tortoise_mine_knowledge_from_session ingests a session transcript. "
+    "sessions; tortoise_ingest_knowledge ingests a document/text, session transcript, or distilled batch. "
     "Only persist information that is durable, factual, and reusable — "
     "not transient task chatter. Cite what you act on, and prefer the "
     "structured pointKinds over free text. If a search/query returns "
@@ -279,9 +304,10 @@ _pending_telemetry: set = set()
 
 #: Keys under which a tool result carries its item collection, in priority
 #: order. ``result`` is FastMCP's own ``x-fastmcp-wrap-result`` envelope for a
-#: function annotated ``-> list[...]`` — measured against the pinned FastMCP
-#: 3.4.6: every non-dict return is wrapped as ``{"result": value}``, and a
-#: function with no output schema gets no structured payload at all.
+#: function annotated ``-> list[...]`` — measured on FastMCP 4.2.6 (the pin then;
+#: 4.2.7 derives the same shape), where the wrap comes from the OUTPUT SCHEMA's
+#: flag, and a tool with NO schema structures a dict ONLY — an unannotated list
+#: has none (`fastmcp/tools/base.py:537-549`).
 #: ``results`` is ``tortoise_recall``'s non-subgraph envelope and ``nodes`` its
 #: subgraph one; both are on the scorecard's retrieval allowlist, so a shape
 #: that stopped being countable would blind the measurement rather than be
@@ -451,7 +477,7 @@ async def _flush_mcp_telemetry() -> None:
 
 # ── #3834: the MCP-level wait bound ────────────────────────────────
 # The HTTP transport's WaitBoundMiddleware bounds the REST routes, but it is
-# INERT for MCP tool calls: FastMCP 3.4.6 runs Streamable-HTTP in SSE mode and
+# INERT for MCP tool calls: FastMCP 4.2.6 runs Streamable-HTTP in SSE mode and
 # starts the EventSourceResponse BEFORE dispatching the tool
 # (``mcp/server/streamable_http.py`` — "Start the SSE response (this will send
 # headers immediately)"), so ``http.response.start`` is on the wire within
@@ -620,6 +646,13 @@ _WAIT_BOUND_REFUSED_KEY = "_wait_bound_refused"
 #: seam's deadline has not collapsed and it can win the race).
 #: Same literal as ``hosted_api._WAIT_BOUND_COUNTED_STATE``.
 _WAIT_BOUND_COUNTED_KEY = "_wait_bound_counted"
+
+#: #16154 — only these MCP tools may bind a child refusal signal.
+#: Separately named tools (including recall) keep their work live even
+#: when they reach the same collector.
+_QUERY_REFUSAL_TOOLS = frozenset({
+    "tortoise_search_knowledge", "tortoise_issue_insight",
+})
 
 
 def _wait_bound_state() -> dict | None:
@@ -1105,7 +1138,7 @@ def _claim_wait_bound_count() -> bool:
 #: lands while the ABANDONED first write is still running is not a repeat — both
 #: can read absent, and both create. The other two members do not share that
 #: mechanism and are not covered by this caveat: ``create_source`` converges in ONE
-#: conditional statement, `_upsert_source`'s `MERGE (s:Source {url: $url})`
+#: conditional statement, `_upsert_source`'s `MERGE (s:Source {id: $id})`
 #: (`projection/entities.py:6534`; that function's own note there is "pin d").
 #: ⛔ ``onboarding_demo_create`` is NOT one of them, though its seed is
 #: sentinel-gated: the handler then writes its RECEIPT unconditionally
@@ -1484,7 +1517,7 @@ def _write_retry_safety(name: str, arguments=None) -> bool:
 
     The source of truth is the registry entry's own retry-safety declaration:
     ``ToolDefinition.idempotent`` (#4122), read through the derived
-    ``entry.annotations.idempotentHint`` (``annotations_for_risk`` returns the
+    ``entry.annotations.idempotent_hint`` (``annotations_for_risk`` returns the
     declared value when the entry sets one, else the tier's default — ``write``
     defaults to ``False``). It already exists and is already maintained per
     tool: ``tortoise_create_point`` declares ``idempotent=True`` (content-hash
@@ -1503,7 +1536,7 @@ def _write_retry_safety(name: str, arguments=None) -> bool:
     entry = get_tool_by_name().get(name)
     if entry is None:
         return False
-    if not entry.annotations.idempotentHint:
+    if not entry.annotations.idempotent_hint:
         return False
     # The declaration says the OPERATION converges; the ARGUMENTS decide whether
     # this CALL does. Both must hold.
@@ -1667,7 +1700,7 @@ def _wait_bound_refusal_result(name: str | None = None,
 
 
 async def _scoped_dispatch(name: str, arguments, graph_ref: str | None, *,
-                           version, task_meta):
+                           version):
     """Resolve the `graph` argument AND dispatch, inside ONE task (#9762).
 
     The resolution used to run in ``_wrapped_call_tool`` BEFORE the dispatch
@@ -1716,12 +1749,11 @@ async def _scoped_dispatch(name: str, arguments, graph_ref: str | None, *,
     with contextlib.ExitStack() as stack:
         await _resolve_graph_argument(graph_ref, stack)
         return await _original_call_tool(
-            name, arguments, version=version, run_middleware=True,
-            task_meta=task_meta)
+            name, arguments, version=version, run_middleware=True)
 
 
 async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
-                                     task_meta, graph_ref: str | None = None):
+                                     graph_ref: str | None = None):
     """Await the real tool dispatch under the transport wait bound (#3834).
 
     On breach the caller gets a legible refusal that REUSES the shipped
@@ -1803,15 +1835,23 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     # THIS dispatch owns, never a concurrent request's.
     from tortoise.embeddings import request_load_owner
     owner = object()
+    # #16154: capture the per-exchange parent and create an independent child
+    # signal BEFORE task creation, only for a recognized hosted MCP search /
+    # issue read. The child (or None for any other tool / stdio) is bound for
+    # the task's copied context and reset immediately after task creation; the
+    # pending ticket keeps the signal object itself.
+    _parent_refusal = _current_transport_signal()
+    _child_refusal = (
+        _parent_refusal.child()
+        if _parent_refusal is not None and name in _QUERY_REFUSAL_TOOLS
+        else None)
     with request_load_owner(owner):
         # #9762: a graph-bearing dispatch is created from `_scoped_dispatch`,
         # so the resolution rides the task that owns the scope. A call that
         # named no graph dispatches directly — the fast path pays nothing.
         dispatch = (_original_call_tool(
-            name, arguments, version=version, run_middleware=True,
-            task_meta=task_meta) if graph_ref is None else
-            _scoped_dispatch(name, arguments, graph_ref, version=version,
-                             task_meta=task_meta))
+            name, arguments, version=version, run_middleware=True) if graph_ref is None else
+            _scoped_dispatch(name, arguments, graph_ref, version=version))
         # #10749: bind the DEADLINE THIS seam is about to enforce, so a handler that
         # owns its own bounded phases (tortoise_health) can clamp them under it
         # instead of re-deriving a deadline from the arrival stamp — which does not
@@ -1841,7 +1881,8 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # relied on at ``tortoise_session_capture``'s cancellation note.
         bound_token = _WAIT_BOUND_DEADLINE.set(_time.monotonic() + remaining)
         try:
-            task = asyncio.ensure_future(dispatch)
+            with _bind_read_refusal(_child_refusal):
+                task = asyncio.ensure_future(dispatch)
         finally:
             _WAIT_BOUND_DEADLINE.reset(bound_token)
     try:
@@ -1929,6 +1970,11 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
             "MCP tools/call %s refused at the transport while this seam "
             "waited; this seam's refusal is redundant", safe_name)
     else:
+        # #16154: snapshots above are already captured; publish the FINAL inner
+        # timeout for this child before handing off the refusal. A later refusal
+        # can then omit only still-pending inputs of THIS dispatch.
+        if _child_refusal is not None:
+            _child_refusal.publish()
         # The SAME breach writer the REST arm uses — one emit site, one prop
         # vocabulary — scheduled OFF the loop (see
         # ``_emit_mcp_wait_bound_breach_off_loop``): the fast path must not pay
@@ -2063,7 +2109,8 @@ async def _check_mcp_op_budget(name: str, org_id: str) -> None:
         if exc.status_code != 429:
             raise
         raise ToolError(
-            f"{exc.detail} (Retry-After: {exc.headers.get('Retry-After', '3600')}s)",
+            f"{_render_detail(exc.detail)} "
+            f"(Retry-After: {exc.headers.get('Retry-After', '3600')}s)",
         ) from None
 
 
@@ -2071,8 +2118,8 @@ async def _check_mcp_op_budget(name: str, org_id: str) -> None:
 #
 # A tool annotated `-> list[dict]` gets FastMCP's wrap envelope: the output
 # schema becomes `{result: <array schema>, required: [result],
-# x-fastmcp-wrap-result: true}` and `Tool._convert_result` writes
-# `structured_content = {"result": <value>}` (fastmcp/tools/base.py:363-369).
+# x-fastmcp-wrap-result: true}` and `Tool.convert_result` writes
+# `structured_content = {"result": <value>}` (fastmcp/tools/base.py:543-548).
 # The envelope is a promise about the SUCCESS shape, and every conforming
 # client enforces it: the TS SDK validates `structuredContent` against the
 # advertised `outputSchema` whenever that field is PRESENT and refuses the
@@ -2222,10 +2269,18 @@ def _violates_wrap_envelope(schema: dict, structured: Any) -> bool:
        which is why the check is driven by ``required`` and not by the
        declared type alone.
 
-    ``structured is None`` is NOT a violation: FastMCP omits the payload when
-    serialization fails (fastmcp/tools/base.py:352-354). Repairing that would
-    mark a possibly-successful call as an error on a shape this defect has no
-    producer for — a different root, deliberately left alone.
+    ``structured is None`` is NOT a violation, and it cannot reach this predicate
+    from the dispatch path: :func:`_maybe_wrap_envelope_violation` returns early
+    unless the payload is a dict, and :func:`_wrap_envelope_schema` yields a schema
+    only for an ``x-fastmcp-wrap-result`` tool — whose value is wrapped, so a
+    ``None`` return arrives as ``{"result": None}``, a dict. ⛔ FastMCP DOES omit
+    the payload for a schema'd tool that returns ``None`` (measured on 4.2.6: a
+    ``-> dict`` tool returning ``None`` keeps ``output_schema``
+    ``{"type": "object", ...}`` and ships ``structured_content=None``), so "only
+    for a tool with NO output schema" would be false; under a schema a
+    serialization FAILURE raises `ToolError` (`fastmcp/tools/base.py:519-532`)
+    rather than producing ``None``. Repairing either here would mark a
+    possibly-successful call as an error.
     """
     if structured is None:
         return False
@@ -2620,6 +2675,20 @@ def _take_graph_argument(name: str,
 # channel — the `result` VALUE's type — not about extra keys.)
 _GRAPH_DISCLOSURE_KEY = "graph_resolution"
 
+#: The #9494 staleness stamp on a tool reply's ``_meta``. The value is
+#: ``code_freshness.stamp()`` — the SAME shape ``tortoise_health`` serves under
+#: ``server_code`` (both are ``check()``'s dict), deliberately: one stamp, two
+#: doors, so a reader never has to learn a second vocabulary to ask "is this
+#: process serving the repo?". The difference between the two doors is CADENCE,
+#: not shape: health measures on demand, this door republishes at most once per
+#: ``code_freshness.STAMP_TTL_S`` because it is charged to every reply.
+#:
+#: ⛔ AN ABSENT KEY IS NOT "FRESH" — it means the process predates this
+#: measurement (or could not make one). Serving ``{stale: false}`` on a clean
+#: process is what makes that distinction readable; the fleet's rule is that an
+#: absence is not a verdict.
+_SERVER_CODE_META_KEY = "server_code"
+
 
 #: The own-graph selector names, for the seams that must not disclose over a
 #: write that names its own target (`#9340`). Used by
@@ -2945,6 +3014,90 @@ def _manage_sources_call_indexes_into_the_default_graph(
     return bool(spec) and spec.get("connection") == "github"
 
 
+def _disclose_server_code(result: Any) -> Any:
+    """Attach the #9494 staleness stamp to a successful reply's ``_meta``.
+
+    WHY THIS ARM EXISTS AT ALL. `tortoise_health` has carried `server_code` since
+    #9538, and `_safe` answers a symbol-shaped failure on a measured-stale process
+    with the drift + the restart. Both are pull/symptom paths: an agent that never
+    calls health and never hits the `ImportError` learns nothing, so a read-path
+    fix stays invisible for the whole life of its session (#8483) — and the
+    failure it will eventually meet reads as a code defect (#8719). This is the
+    third and only push path: every answer the server gives states what code it
+    gave it from.
+
+    ``_meta`` and NOT a content block. #10084 appends a text block because its
+    disclosure changes what the caller should BELIEVE about their data; this one
+    is a property of the transport process, and appending prose to every answer
+    would (a) change every payload's ``content[0]`` contract that the CLI, the
+    HTTP helpers and the CRM bridge parse, and (b) spend the caller's context on a
+    fact that is almost always ``stale: false``. A client that cares branches on
+    ``meta.tortoise.server_code``; a client that does not sees no change.
+
+    Error results are left UNTOUCHED, and that is not a gap: a refusal is not
+    being served stale DATA, and `_safe`'s stale branch already puts the drift and
+    the restart in the message the caller reads. It also keeps the wait-bound
+    refusal's ``meta`` contract exact (``{tortoise_wait_bound: True}``), which
+    four suites assert as an equality.
+
+    ``code_freshness.stamp()`` AND NOT ``check()`` — this door is paid on EVERY
+    successful dispatch, and ``check()`` sweeps every tracked file (~0.55 ms for
+    80 tracked modules on a laptop, about half of it the ``sys.modules`` walk).
+    Measured on CI, that per-call sweep is not a rounding error: it took the two
+    standing fast-path budgets over their limit — the telemetry wrapper's
+    incremental median (budget **0.5 ms**, measured **1.695 ms**,
+    ``tests/test_mcp_telemetry.py::TestOverhead::
+    test_instrumentation_cost_is_bounded_relative_to_the_seam``) and the
+    wait-bound seam's (budget **1.5 ms**, measured **3.353 ms**,
+    ``tests/test_transport_wait_bound.py::
+    test_mcp_wait_bound_fast_path_overhead_is_bounded``).
+
+    ``stamp()`` is the SAME measurement and the SAME dict, republished at most
+    once per ``code_freshness.STAMP_TTL_S`` (1 s), so the stamp a caller reads is
+    at most one second old (the cache is keyed on when the measurement STARTED,
+    not when it finished — see ``code_freshness.stamp``) and the sweep runs once
+    a second instead of once a call. That lag is invisible for what is being
+    reported — a module file changes when a human or git touches the tree, not
+    between adjacent tool calls — while a per-call sweep is a tax on the whole
+    surface. ``check()`` itself stays EXACT, which is what the pull doors
+    (``tortoise_health``, ``serve_health``) and the freshness tests use: the
+    cadence is the hot path's, not the measurement's.
+
+    ⛔ ``model_copy`` AND NOT ``ToolResult(...)`` — the construction call REBUILDS the
+    payload through pydantic, which is both a cost and a hazard (review finding,
+    both reproduced before fixing):
+
+    * cost — on a 270 KB ``structured_content`` the rebuild measured **2.0 ms** per
+      dispatch, on the event loop, versus **0.007 ms** for ``model_copy``. #10084
+      gets away with the rebuild because it stamps WRITES only; this one rides
+      EVERY successful call, so the difference is a per-call tax on the whole
+      surface rather than on one tool class.
+    * hazard — rebuilding as the base class drops a subclass:
+      ``InputRequiredToolResult`` (SEP-2322 ``input_required``) would silently become
+      a plain ``ToolResult``. ``model_copy`` preserves the class and the
+      ``structured_content`` object identity.
+    """
+    if not isinstance(result, ToolResult) or getattr(result, "is_error", False):
+        return result
+    try:
+        stamp = _code_freshness.stamp()
+    except Exception:  # never turn a measurement bug into a failed tool call
+        _log.debug("code_freshness.stamp failed at the MCP seam", exc_info=True)
+        return result
+    meta = dict(getattr(result, "meta", None) or {})
+    tortoise_meta = meta.get("tortoise")
+    meta["tortoise"] = {
+        **(tortoise_meta if isinstance(tortoise_meta, dict) else {}),
+        _SERVER_CODE_META_KEY: stamp,
+    }
+    try:
+        return result.model_copy(update={"meta": meta})
+    except Exception:  # a result shape we cannot copy: omit the stamp, never fail
+        _log.debug("could not stamp server_code onto %r", type(result).__name__,
+                   exc_info=True)
+        return result
+
+
 def _disclose_graph_resolution(result: Any, name: str,
                                graph_ref: str | None,
                                arguments: dict[str, Any] | None = None) -> Any:
@@ -3109,9 +3262,13 @@ async def _resolve_graph_argument(ref: str | None,
     # same conflation `_await_under_mcp_wait_bound` guards for handler bodies).
     budget = None
     try:
-        # `to_thread` is this layer's existing idiom for a short blocking read
-        # (`mcp_auth` runs the geo check the same way); bounded above, so a slow
-        # control plane cannot hold a worker indefinitely.
+        # `to_thread` is this layer's existing idiom for a short blocking read,
+        # bounded above, so a slow control plane cannot hold a worker
+        # indefinitely. (This used to cite `mcp_auth`'s geo check as the same
+        # pattern; #10720 moved that hook to `monitoring.run_abuse_hook_off_loop`
+        # because a per-request hook must not ride the loop's SHARED default
+        # executor at all — `plan_graph_target` is a HANDLER read, already under
+        # the MCP wait bound, and is the remaining `to_thread` site here.)
         async with asyncio.timeout(lookup_budget) as budget:
             plan = await asyncio.to_thread(
                 _mcp_auth.plan_graph_target, ref)
@@ -3185,25 +3342,66 @@ def _dispatch_graph_name() -> str:
     # `tortoise_session_capture`'s code object (its own local import of the
     # same name compiles differently), which re-stamps an owner-reviewed
     # `served_from` row for a handler this change does not touch.
-    return (_mcp_auth._current_graph_namespace.get()
+    name = (_mcp_auth._current_graph_namespace.get()
             or f"org_{_current_org_id.get()}")
+    # #15138: the fourth open seam, and the one that names its graph ITSELF for a
+    # handler (`tortoise_entity_profile` / `tortoise_traverse` hand this straight
+    # to `navigation`'s `db.select_graph`). It takes the SAME guard as
+    # `_get_org_sdk` and `hosted_api._data_graph_name` — `assert_tenant_locator`,
+    # which is BOTH refusals, not the id shape alone. ⛔ The id-only guard that
+    # stood here was still a fail-open one shape over: a namespace that EMBEDS a
+    # DIFFERENT graph's id is not id-shaped, so it passed while the ACL fell back
+    # to this tenant's derived pattern — an MCP write landing on graph A and filed
+    # under graph B. `_current_org_id` / `_current_graph_id` are already imported
+    # above, so the ids this seam needs are in hand (a `None` graph id — the
+    # default-graph context — behaves exactly as before; `assert_tenant_locator`
+    # states that residual).
+    from tortoise.graph_identity import GraphIdentityError, assert_tenant_locator
+
+    try:
+        return assert_tenant_locator(
+            name, org_id=str(_current_org_id.get() or ""),
+            graph_id=_current_graph_id.get(),
+            where="mcp_server._dispatch_graph_name")
+    except GraphIdentityError as exc:
+        # Refused as an AUTHORIZATION failure for the same reason `_get_org_sdk`
+        # does: the row's namespace is defective, and the sanctioned repair is to
+        # fix the row, never to serve a graph no other surface can name.
+        # ⛔ The REFUSAL is caller-visible; the DIAGNOSIS is not — `exc` names the
+        # offending namespace verbatim, which for a foreign embedded id is another
+        # tenant's locator (see `mcp_auth._get_org_sdk`).
+        _log.error(
+            "mcp_server._dispatch_graph_name: this request names a graph whose "
+            "stored name is not a namespace this workspace may open — row repair "
+            "needed: %s", exc)
+        raise AuthorizationError(
+            "This request names a graph whose stored name is not a storage "
+            "namespace this workspace may open. The graph row needs repair "
+            "before this call can be served.") from exc
 
 
 async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None, *,
-                             version=None, run_middleware: bool = True,
-                             task_meta=None):
+                             version=None, run_middleware: bool = True):
     """Telemetry-instrumented single dispatch point (installed as mcp.call_tool).
 
     Emits one mcp_tool_call analytics event per client tool call — the ``status``
     vocabulary is documented at ``_emit_mcp_tool_call_telemetry`` — with
     latency measured around the tool execution only (transport auth runs
-    before this point and is excluded). Background-task dispatches
-    (task_meta) are measured at scheduling granularity — our tools never use
-    them, and the #888 evidence window runs normal synchronous clients.
+    before this point and is excluded).
+
+    ⛔ NO ``task_meta`` PARAMETER, and its absence is not an oversight: ``mcp`` 2.x
+    removed task-augmented ``tools/call`` from ``FastMCP.call_tool`` (fastmcp 4.x
+    routes background work through Docket instead), so forwarding the argument became
+    a ``TypeError`` on THIS seam — every dispatch that resolved a graph raised before
+    reaching the tool (#15311). Our tools never used task metadata (the #888 evidence
+    window runs normal synchronous clients), so the fix is to mirror the API we
+    wrap rather than keep a parameter nothing can supply.
     """
     if not run_middleware:
+        from tortoise.read_stages import note as _note_stage
+        _note_stage("dispatch")
         return await _original_call_tool(name, arguments, version=version,
-                                         run_middleware=False, task_meta=task_meta)
+                                         run_middleware=False)
     org_id = _current_org_id.get() or ""
     # #2050: budget BEFORE the scope gate — the REST twin charges before its
     # scope check too, so the two surfaces agree on what consumes budget.
@@ -3274,8 +3472,7 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
             result = _wait_bound_refusal_result(name, arguments, dispatched=False)
         else:
             result = await _await_under_mcp_wait_bound(
-                name, arguments, version=version, task_meta=task_meta,
-                graph_ref=graph_ref)
+                name, arguments, version=version, graph_ref=graph_ref)
         # #3675: the items this call RETURNED. Counted here, before the status
         # classification below, so the row carries the result of the dispatch
         # whether that dispatch succeeded or failed: a transport-wait-bound
@@ -3388,6 +3585,10 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         if status == "ok":
             result = _disclose_graph_resolution(
                 result, name, graph_ref, arguments)
+        # #9494: ...and the SERVER'S OWN freshness rides every successful reply.
+        # Applied LAST so it can neither mask nor be masked by any classification
+        # above, and only on a non-error result (see `_disclose_server_code`).
+        result = _disclose_server_code(result)
         return result
     except asyncio.CancelledError:
         # A cancelled dispatch is neither an "ok" nor an exec error — classifying
@@ -3561,7 +3762,8 @@ _QUOTA_GATED: frozenset[str] = frozenset({
     "tortoise_register_source",          # replaces tortoise_create_source
     "tortoise_manage_source_trust",      # replaces tortoise_assess_source + tortoise_set_source_tier
     "tortoise_index_sources_from_directory",   # replaces tortoise_index_files
-    "tortoise_mine_knowledge_from_session",    # replaces tortoise_checkpoint
+    "tortoise_ingest_knowledge",               # replaces tortoise_mine_knowledge_from_session (#15761)
+    "tortoise_mine_knowledge_from_session",    # retired forward into tortoise_ingest_knowledge
     "tortoise_mine_knowledge_from_directory",  # replaces tortoise_mine_conversations
     # #11609 lane P7: the container that ABSORBED `tortoise_create_edge` and
     # `tortoise_create_operator` — both still named above, because this inventory is
@@ -3750,10 +3952,10 @@ def _carry_allowances(limits: dict | None, resource: str) -> dict | None:
     except Exception as e:  # mapped below, never an unmapped 500
         logging.getLogger("tortoise.allowance_gate").error(
             "allowance gate unavailable on the MCP write lane (fail-closed): "
-            "resource=%s error=%r", resource, e)
+            "resource=%s error=%r", resource, e, exc_info=True)
         raise QuotaCheckError(
             f"the allowance gate is unavailable on the MCP {resource!r} lane "
-            f"({type(e).__name__}: {e})") from e
+            "- refusing rather than checking a limit whose guard cannot be imported") from e
     if resource not in ALLOWANCE_GATED_RESOURCES:
         # No declared dimension gates this resource (api_keys/users/graphs), so
         # there is nothing to fill and no control-plane read to pay.
@@ -3995,6 +4197,170 @@ def _scrub_error(msg: str) -> str:
     return _scrub_error_hosts(msg)  # stoplist and why they sit BELOW are below.
 
 
+#: Envelope keys that are OURS, so the door's typed block cannot overwrite them.
+#:
+#: Why the typed block exists at all (#11231). A door refuses with a TYPED `detail` so a
+#: client can branch on the class and read the wait instead of prose-matching the
+#: sentence (REST publishes exactly that: `detail.code`, `detail.retry_after`). The MCP
+#: twin used to keep only the sentence, so the same refusal told a REST caller what to
+#: do and left an MCP agent unable to act: `retry shortly` with no number, and no field
+#: naming the class. A refusal whose third part ("what to do") is unusable on the
+#: surface it is printed on is the AX failure class #10183 names.
+#:
+#: ⛔ EVERY REMAINING KEY IS PROMOTED, not a hand-picked allowlist (review P2). A
+#: whitelist (`scope`, `resource`, `used`, `limit`, `unit`, `retry_after`, `in_flight`)
+#: silently dropped `estimate`/`estimated` from the capture points 402 — the very
+#: REST/MCP asymmetry this exists to remove — and would drop the next field a door
+#: adds. The detail is already the client-facing REST body, so carrying it whole is
+#: parity, not exposure.
+#:
+#: `code` is reserved, deliberately. It already carries the NUMERIC JSON-RPC vocabulary
+#: on this envelope (`ERR_QUOTA = -32006`), and the door's class is a STRING
+#: (`ingest_rate_limited`) — one field cannot hold both without one meaning silently
+#: changing (recorded at `tortoise_session_capture` and `docs/infra-runbook.md`
+#: §4.1.1b). The string class travels as `error_code` instead, which is the house's
+#: existing field for exactly this (the 503 `{error_code, message}` shape,
+#: `selfhost_api`), so neither vocabulary moves.
+#:
+#: ⛔ AND THE SEAM'S OWN KEYS ARE RESERVED TOO (review P2). `_mcp_result_count` reads
+#: `result`/`results`/`nodes` (`_MCP_RESULT_COLLECTION_KEYS`) to emit the scorecard's
+#: `result_count`; a refusal detail carrying one of them would make a FAILED call
+#: report a non-null count — a plausible wrong number in the series whose contract is
+#: "exact or refused". No door sends one today; the reservation is what keeps the
+#: promote-everything decision from ever letting it.
+_ENVELOPE_RESERVED = frozenset({"error", "status", "message", "code", "error_code",
+                                "result", "results", "nodes"})
+
+#: How deep `_jsonable` will walk before answering a placeholder. A refusal detail is
+#: flat in this repo; the bound is what makes a cyclic payload terminate instead of
+#: raising `RecursionError` out of a failure handler (review P2).
+_MAX_DETAIL_DEPTH = 8
+
+
+def _jsonable(value: object, _depth: int = 0) -> object:
+    """A JSON-serialisable copy of a refusal payload — NO container is repr'd.
+
+    `json.dumps` knows `dict`, not `Mapping`, and `default=str` answers a shape it
+    cannot serialise by RE-ENCODING ITS REPR — so a `MappingProxyType` nested one level
+    down came out as `"{'code': 'x'}"` inside otherwise-valid JSON (review P2). This
+    walks the structure itself: mappings and sequences become the matching JSON types,
+    bytes are decoded, sets become lists, a non-finite float becomes its name
+    (`"nan"`, `"inf"`) because strict JSON has no such literal, and only a leaf that
+    is none of those is `str()`-ed.
+    """
+    if _depth > _MAX_DETAIL_DEPTH:
+        return "…(nested too deep to render)"
+    if isinstance(value, Mapping):
+        return {_detail_key_text(k): _jsonable(v, _depth + 1)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_jsonable(v, _depth + 1) for v in value]
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "replace")
+    if isinstance(value, float) and not math.isfinite(value):
+        # `json.dumps` emits bare `NaN`/`Infinity`, which `JSON.parse` rejects — the
+        # message must stay PARSEABLE, so the value travels as its name (review P2).
+        return str(value)
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    return str(value)
+
+
+def _detail_key_text(key: object) -> str:
+    """A mapping KEY as JSON text — a tuple key becomes `["a", "b"]`, not `('a', 'b')`."""
+    if isinstance(key, str):
+        return key
+    return json.dumps(_jsonable(key), ensure_ascii=False)
+
+
+def _render_detail(detail: object) -> str:
+    """Render a caught ``detail`` as the ONE message string on an agent surface.
+
+    ⛔ NEVER ``str(detail)`` ON A CONTAINER. A dict stringifies to a Python repr with
+    `'` quoting that no agent's parser reads, and it buries the sentence the refusal
+    was worded as. Measured on this surface (#11231): a message-less structured
+    detail reached the caller as
+    ``{'code': 'ingest_rate_limited', 'scope': 'org', 'retry_after': 42}`` — and
+    `tortoise_graph_set_recording` published one unconditionally.
+
+    Order: a STRING detail is the message; a mapping's own ``message`` (or ``error``)
+    is the message; any other mapping or SEQUENCE is rendered as **JSON** — parseable
+    by the caller, which is the whole difference between a repr and a payload. A list
+    matters on its own: it is exactly FastAPI's ``detail`` for a 422 validation error,
+    and it was a repr under the old ``str(detail)`` too.
+
+    No container reaches `str()`: `_jsonable` walks it first, bytes included. `str()`
+    is reached only for a NON-container leaf (an int, `None`, an arbitrary object whose
+    only readable form is its own `__str__`).
+
+    The message branches are why a well-worded refusal keeps its exact sentence on
+    the wire (that is the #12992 convention, now enforced here rather than assumed).
+
+    ⛔ AND IT NEVER RAISES (review P2). It runs INSIDE an ``except`` arm, so an escape
+    replaces the refusal with an unhandled exception — the opposite of the job. A
+    virtual ``Mapping`` (registered, so the ABC's ``get``/``items`` mixins are absent)
+    or a mapping whose ``items()`` yields non-pairs used to do exactly that; whatever
+    defeats the reader now degrades to a named placeholder.
+    """
+    try:
+        return _render_detail_text(detail)
+    except Exception:  # the one place a broad catch is the point
+        return f"<unrenderable {type(detail).__name__} detail>"
+
+
+def _render_detail_text(detail: object) -> str:
+    """`_render_detail`'s body — split out so the guard above covers every branch."""
+    if isinstance(detail, str):
+        return detail
+    if isinstance(detail, Mapping):
+        for key in ("message", "error"):
+            value = detail.get(key)
+            if isinstance(value, str) and value:
+                return value
+    if isinstance(detail, (Mapping, list, tuple)):
+        return json.dumps(_jsonable(detail), ensure_ascii=False)
+    return str(_jsonable(detail))
+
+
+def _detail_envelope(status: int, detail: object) -> dict:
+    """The failure envelope for a caught ``detail``: a sentence plus its typed facts.
+
+    ``error`` is always the rendered message (see `_render_detail`); every other key the
+    door's ``detail`` carries is published beside it (see `_ENVELOPE_RESERVED` for what
+    cannot be), and omitted when the detail does not carry it — an untyped refusal keeps
+    the shape it always had.
+
+    ⛔ THE CLASS COMES FROM EITHER HOUSE KEY (review P2). ``code`` is what the capture
+    door and ``quota`` publish; ``error_code`` is what ``hosted_api`` publishes at the
+    control-plane 503s — including ``_capture_control_plane_unavailable``, which is
+    wired onto the capture path. Promoting only ``code`` dropped the class from that
+    one, so the surface whose whole purpose is branchability could not be branched on.
+    """
+    out: dict = {"error": _render_detail(detail), "status": status}
+    if not isinstance(detail, Mapping):
+        return out
+    # ⛔ THE TYPED BLOCK IS GUARDED TOO (review P2). `_render_detail` is total, but this
+    # body reads the SAME mapping with `.get`/`.items` — and a refusal handler that
+    # raises replaces the refusal with a crash. A payload that defeats the reader loses
+    # its typed block; the sentence survives, which is the whole point of `error`.
+    try:
+        code = detail.get("code")
+        if not (isinstance(code, str) and code):
+            code = detail.get("error_code")
+        if isinstance(code, str) and code:
+            out["error_code"] = code
+        for key, value in detail.items():
+            if isinstance(key, str) and key not in _ENVELOPE_RESERVED:
+                # ⛔ NORMALISED, LIKE THE MESSAGE (review P2): a raw non-JSON value here
+                # (`bytes`) makes the MCP seam's own serialisation raise `ToolError`, so a
+                # REFUSAL reaches the client classified as a crash. Both halves of one
+                # envelope must be renderable.
+                out[key] = _jsonable(value)
+    except Exception:  # the second place a broad catch is the point
+        return out
+    return out
+
+
 class _SafeError(dict):
     """Failure result from :func:`_safe` (transport, auth, quota, exception).
 
@@ -4032,6 +4398,23 @@ class _SafeError(dict):
         # Outside a dispatch this is a no-op (see `_note_safe_failure`), which
         # keeps `_safe`'s behaviour identical for every non-MCP caller.
         _note_safe_failure(self)
+
+
+def _is_hosted_mcp() -> bool:
+    """True when this tool call is a HOSTED MULTI-TENANT request (#16026).
+
+    The boundary this module applies is hosted-only, and the test must be the
+    same three-way test the rest of the file uses for "is this a tenant
+    request": the HTTP transport, with a real org — stdio (local/dev), unset
+    context, and ``SELFHOST_ORG_ID`` are all NOT hosted, and every one of them
+    keeps the raw passthrough the SDK contract promises (#2335 WI-2).
+
+    ⛔ ``_transport_mode == "http"`` ALONE is not enough: the self-host daemon
+    also serves HTTP, and stamping ``SELFHOST_ORG_ID`` on it is exactly how it
+    says "no tenant boundary here".
+    """
+    return (_transport_mode.get() == "http"
+            and _current_org_id.get() not in (None, "", SELFHOST_ORG_ID))
 
 
 def _safe(fn, *args, **kwargs):
@@ -4075,6 +4458,10 @@ def _safe(fn, *args, **kwargs):
     try:
         result = fn(*args, **kwargs)
         return result
+    except _QueryOmitted:
+        # #16154: a private omission from an already-refused exchange is not an
+        # SDK failure — never record an error/fault for it.
+        raise
     except Exception as e:
         monitoring.record_error()
         from tortoise.exceptions import BundleValidationError
@@ -4100,7 +4487,24 @@ def _safe(fn, *args, **kwargs):
         if isinstance(e, BudgetExceededError):
             return _SafeError({"error": str(e), "code": ERR_QUOTA})
         if isinstance(e, QuotaCheckError):
-            return _SafeError({"error": str(e), "code": ERR_QUOTA_SERVER})
+            # #16026: the counting fault's own text names the store, the query or
+            # the plan table — a server-side fact. Hosted fails closed with a ref
+            # (the text goes to the log beside it); self-host/stdio keeps the raw
+            # message, which an operator there can act on.
+            if not _is_hosted_mcp():
+                return _SafeError({"error": str(e), "code": ERR_QUOTA_SERVER})
+            from tortoise.hosted_errors import record_hosted_fault
+
+            _ref = record_hosted_fault(
+                surface="mcp_quota_check", raw=e,
+                org_id=_current_org_id.get())
+            return _SafeError({
+                "error": ("The operation was not performed: this team's plan "
+                          f"limits could not be read ({_ref}). Try again in a "
+                          "moment, or quote the reference if you report this."),
+                "code": ERR_QUOTA_SERVER,
+                "error_ref": _ref,
+            })
         from tortoise.exceptions import Phase2Error
         if isinstance(e, Phase2Error):
             # A2: Phase-2 failure — {error, batch_id} with NO code (distinct
@@ -4116,9 +4520,79 @@ def _safe(fn, *args, **kwargs):
         # not, this branch changes nothing and the ImportError keeps reading as
         # the real code defect it is.
         hint = _code_freshness.staleness_hint(e)
-        if hint is not None:
+        # #16026: a symbol-drift hint names our own module/function — a
+        # server-side fact with no action a tenant can take. Hosted therefore
+        # falls through to the boundary below, while self-host/stdio keeps the
+        # full hint, which is written FOR them. The hosted arm passes the hint
+        # into the fault record, so the one MEASURED drift diagnosis (#9494) is
+        # still in front of the operator — it is a derived string, not an
+        # exception attribute, so it cannot be recovered from `e`.
+        if hint is not None and not _is_hosted_mcp():
             return _SafeError({"error": f"{_scrub_error(str(e))}\n\n{hint}",
                                "stale_server": True})
+        # #15761 Slice 3: the tabular parser raises a TYPED refusal carrying the
+        # surface code it wants (ERR_INVALID for a malformed/unsupported
+        # payload, ERR_QUOTA for one that is well-formed but over a bound). Read
+        # it here rather than re-deriving the class from the message text: a
+        # message-shaped classification is the "reads as success" failure the
+        # #9494 hints above exist to avoid.
+        from tortoise.tabular_ingest import TabularIngestError
+        if isinstance(e, TabularIngestError):
+            return _SafeError({
+                "error": _scrub_error(str(e)),
+                "code": ERR_QUOTA if e.code == "ERR_QUOTA" else ERR_INVALID,
+            })
+        # #15761 Slice 2: the document arm carries the same contract — a typed
+        # refusal whose `code` decides the surface token and whose `reason` is one
+        # of a CLOSED set (a scanned PDF stays `scanned_pdf_no_text` at the
+        # boundary, because that is the token a caller can act on; "cannot parse"
+        # is not).
+        from tortoise.document_ingest import DocumentIngestError
+        if isinstance(e, DocumentIngestError):
+            payload = {
+                "error": _scrub_error(str(e)),
+                "code": ERR_QUOTA if e.code == "ERR_QUOTA" else ERR_INVALID,
+            }
+            if e.reason:
+                payload["reason"] = e.reason
+            return _SafeError(payload)
+        # ── the hosted multi-tenant boundary (#16026) ─────────────────────────
+        # Everything above is a caller-actionable refusal we WORDED (a bundle
+        # violation, a quota, a parser's typed reason) — those keep their text on
+        # every transport. Everything below is a catch-all.
+        if _is_hosted_mcp():
+            from tortoise.hosted_errors import (
+                has_internal_error_markers,
+                record_hosted_fault,
+            )
+            # ⛔ The ``ValueError`` split is the one thing that must NOT be a
+            # blanket fail-closed: ``ValueError`` is how the SDK reports invalid
+            # USER INPUT (a malformed field, an unknown state, a bad enum) — 327
+            # call sites' worth. Those sentences are the agent's only route to
+            # fixing its call, so they stay readable. A ``ValueError`` that names
+            # our infrastructure or carries an exception-shaped message is a
+            # server-config fault wearing the same class, and THAT fails closed.
+            # ⛔ AND the user-input half may quote the CALLER'S OWN url or path
+            # (`ValueError(f"Source {url} does not exist")`), which is not
+            # evidence that the text is ours — hence
+            # `ignore_url_and_path_shapes=True`. What still fails closed is a
+            # server fact: a `TypeName:` message, a provider key name, a
+            # `TORTOISE_*` switch.
+            if isinstance(e, ValueError) and not has_internal_error_markers(
+                    str(e), ignore_url_and_path_shapes=True):
+                return _SafeError({"error": _scrub_error(str(e))})
+            _ref = record_hosted_fault(
+                surface="mcp_tool_exception",
+                raw=f"{e}\n\n{hint}" if hint is not None else e,
+                org_id=_current_org_id.get(),
+                extra_tags={"code_freshness": hint} if hint is not None else None,
+                exc_info=True)
+            return _SafeError({
+                "error": ("The operation could not be completed on the "
+                          f"server ({_ref}). Retry it — if this continues, "
+                          "quote the reference when you report it."),
+                "error_ref": _ref,
+            })
         msg = _scrub_error(str(e))
         return _SafeError({"error": msg})
 
@@ -4264,6 +4738,12 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # forged the #2199 provision.
     "ep_alpha", "ep_beta", "baseline_set", "baseline_source",
     "baseline_system_default",
+    # #13207: the record's own names for the author-set prior. Same class — the
+    # dedicated writers (`create_point(credibility=…)`, `set_point_baseline`)
+    # own them, and a caller who forges them writes a "record prior" the EP
+    # scalars beside it contradict. Refused BEFORE the write is attempted, with
+    # `sdk._sanitize_props` as the fail-closed backstop on the direct route.
+    "baseline_alpha", "baseline_beta",
     # #7936 (review P2): the event-name-stub DISCRIMINATOR. `_event_plain_merge`
     # marks its three name stubs `_stub=true` ON CREATE and
     # `_upsert_object`/`_upsert_subject` CLEAR it on adoption; the
@@ -4330,7 +4810,16 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
             _log.warning(
                 "ignoring client-supplied %r at MCP boundary", k)
             props.pop(k)
-    bad = _SERVER_MANAGED_PROPS & set(props or {})
+    # ⛔ #13207: matched on the SNAKE FORM, not the literal spelling. The record
+    # resolves a prop key through `record_projection.snake()`, so the camelCase
+    # alias reaches the same `public.point` COLUMN as its snake spelling — a
+    # spelling list let `baselineAlpha` through this boundary (measured: the
+    # snake form was refused and the camel form was ACCEPTED, and the record then
+    # held a forged author prior the rebuild hydrated into `ep_alpha`).
+    from tortoise.record_projection import snake as _snake  # local: import weight
+    bad = {k for k in (props or {})
+           if k in _SERVER_MANAGED_PROPS
+           or (isinstance(k, str) and _snake(k) in _SERVER_MANAGED_PROPS)}
     if not bad:
         return None
     return ("server-managed field(s) cannot be set via props: "
@@ -4436,39 +4925,23 @@ def _container_abuse_weight(_result, args, _kwargs) -> int:
 
 
 def _container_truth_carried(args, _kwargs) -> bool:
-    """#13829: does THIS `create_entity` call reach the record before the cache?
+    """#13829 / #16385: does THIS `create_entity` call reach the record before the cache?
 
-    `create_entity` is ONE door with SEVERAL write arms, and only two of them are
-    truth-carried. Its `point`/`diary` arms relay to
-    `TortoiseSDK._create_point` (`sdk.py::_absorbed_point_write`), the method the
-    whole `truth_carried` proof was written about: it appends the journal and
-    applies the record projection BEFORE its `CREATE (:Point)` block, and that
-    block consumes `allowance_gate.cache_fold_denial()` so an over-cap cache is
-    SKIPPED rather than the record refused. Both halves are pinned in
-    `tests/test_13829_cache_cap_at_fold.py`.
-
-    Every other arm (`subject`/`object`/`event`/`document`) keeps the door-level
-    refusal, and that is not conservatism — it is what the arms do not have: they
-    reach `_create_entity`, not `_create_point`, so nothing on their path consumes
-    the verdict. Declaring them truth-carried would leave the derived store both
-    unrefused AND uncapped — the cache growing unbounded on the write's only
-    durable copy.
+    Every canonical arm of `create_entity` (`point`, `diary`, `subject`,
+    `object`, `event`, `document`) now writes the record first and consumes
+    `allowance_gate.cache_fold_denial()` before folding into FalkorDB
+    (`_create_point` for `point`/`diary`, `_create_entity` + `_create_document`
+    for `subject`/`object`/`event`/`document`, all wrapped in
+    `cache_fold_denial_scope`). Unrecognised or blank `type=` values stay
+    `False` so invalid arms never opt into a published denial verdict.
 
     A CALLABLE, not a constant (the `type=` argument decides), resolved BEFORE the
     gate — this value decides whether the write is refused. ⛔ Read by `_type_text`,
     CONTENT — never a `str` subclass's `str()` rendering, which declares an arm the
     write never reached (uncapped, #11825); the suite pins both directions.
-
-    ⚠️ The `tortoise_create_point` door that used to carry the declaration is
-    GONE from `tools/list` (`docs/product/canonical-mcp-tools.md`: *"retired
-    FORWARD into `tortoise_create_entity`"*), so before this predicate the whole
-    opt-in was unreachable on the canonical surface: every point write from an
-    over-cap tenant was refused at the door, which is the behaviour the 2026-11-23
-    owner ruling on #13989 rules out (*"the product doesn't refuse on ram
-    alone"*).
     """
     declared = args[0] if args else ""
-    return _type_text(declared) in _POINT_SHAPED_ENTITY_TYPES
+    return _type_text(declared) in _TRUTH_CARRIED_ENTITY_TYPES
 
 
 def tortoise_create_point(kind: str, content: str,
@@ -4926,7 +5399,10 @@ def tortoise_query_points_by_tag(tag: str) -> list[dict]:
     page = rows[:_TAG_ALIAS_LIMIT]
     if page:
         _ledger_record_page("Point", page, kind="lookup")
-    return page
+    # #15429: the accessor returns `properties(p)`, so this response carried the
+    # same raw vectors the `mode="tag"` container did — this alias is the OTHER
+    # door those rows leave by, and a leak fixed on one door is not fixed.
+    return [_drop_vector_props(r) for r in page]
 
 
 def _read_point_served(id: str) -> dict:
@@ -5455,7 +5931,8 @@ def tortoise_update_point(id: str, props: Any) -> dict:
     _reject = _reject_server_managed_props(props)
     if _reject:
         return _SafeError({"error": _reject, "code": ERR_INVALID})
-    return _safe(_quota_gated(_get_org_sdk().update_knowledge, "points"), id, **(props or {}))
+    return _safe(_quota_gated(_get_org_sdk().update_knowledge, "points",
+                              truth_carried=True), id, **(props or {}))
 
 def tortoise_create_operator(op_type: str, source_id: str, target_ids: Any,
                               direction: str = "bidirectional",
@@ -5491,7 +5968,9 @@ def tortoise_create_operator(op_type: str, source_id: str, target_ids: Any,
         return _SafeError({"error": f"create_operator target_ids exceed the cap "
                                     f"({MAX_OPERATOR_TARGETS})",
                            "code": ERR_QUOTA})
-    return _safe(_quota_gated(_get_org_sdk()._create_operator, "points", abuse_weight=1), op_type, source_id, target_ids,
+    return _safe(_quota_gated(_get_org_sdk()._create_operator, "points",
+                              abuse_weight=1, truth_carried=True),
+                 op_type, source_id, target_ids,
                  direction=direction, semantics=semantics)
 
 
@@ -5504,7 +5983,9 @@ def tortoise_annotate_operator(id: str, bias: float, precision: float,
     consistency: 0-1 — stability across contexts.
     directness: 0-1 — how directly source bears on target.
     """
-    return _safe(_get_org_sdk()._annotate_operator, id, bias, precision, consistency, directness)
+    return _safe(_quota_gated(_get_org_sdk()._annotate_operator, "points",
+                              truth_carried=True),
+                 id, bias, precision, consistency, directness)
 
 
 def tortoise_get_operator(id: str) -> dict:
@@ -5568,22 +6049,56 @@ def tortoise_get_operator(id: str) -> dict:
     return point
 
 
-def tortoise_mitigate_operator(id: str, reason: str, strength: float = 0.5,
-                               credibility: str | int | float | None = None) -> dict:
+def tortoise_mitigate_operator(id: str, reason: str,
+                               magnitude: Literal[
+                                   "slight", "moderate", "strong", "decisive"
+                               ] | None = None,
+                               charge: Literal["decrease", "increase"] | None = None,
+                               credibility: str | int | float | None = None,
+                               strength: float | None = None) -> dict:
     """Create a mitigation Point that modulates an operator's edge strength.
 
-    MITIGATION STRENGTH SEMANTICS — single source of truth is the
-    tortoise/weights.py module docstring (#2315; product decision
-    2026-09-07: mitigation is a GRADED DAMPENER, not a refutation).
-    Sanctioned band: [0.10, 0.50] — 0.10 minor caveat (weakest), 0.50
-    major counter-evidence (STRONGEST; never >0.50 — would invert the
-    claim, use NAND). Formula: w_eff = w * (1 - strength); EP reads
-    mitigation_strength via compute_operator_weight (weights.py). Strength
-    is NOT how true the reason is and is NOT fused into the mitigation
-    point's prior. The decide tooling clamps to the band before writing.
+    MITIGATION SEMANTICS — single source of truth is the tortoise/weights.py
+    module docstring (#2315 as AMENDED by the #14936 owner ruling 2026-12-09: a
+    mitigation is a signed MODULATOR of the link's RELEVANCE, neutral exactly
+    1.0 — not a one-way dampener). Two claims can both be true and still be
+    irrelevant to each other, so relevance is its own axis; a mitigation says
+    how much a connection BEARS on the matter, never whether it is true.
 
-    reason: Why the edge is weaker than it appears.
-    strength: dampening strength in [0.10, 0.50] (0.50 = strong).
+    TWO CLOSED CHOICES, NEVER A FREE NUMBER. The magnitude ladder is geometric,
+    so up and down are equal and opposite in log space:
+
+      charge='decrease' (lower the link's relevance)
+          magnitude='slight'    ×0.80   barely less relevant
+          magnitude='moderate'  ×0.625  (DEFAULT)
+          magnitude='strong'    ×0.50   half as relevant
+          magnitude='decisive'  ×0.10   nearly irrelevant
+      charge='increase' (raise the link's relevance)
+          magnitude='slight'    ×1.25
+          magnitude='moderate'  ×1.60
+          magnitude='strong'    ×2.00   as relevant as it gets
+          magnitude='decisive'  REJECTED — no such cell (see below)
+
+    ⛔ `increase` stops at `strong`: relevance has a FLOOR (zero bearing) and no
+    ceiling above "fully bearing", so the asymmetric top is deliberate. Asking
+    for `increase` × `decisive` is REFUSED at this door rather than evaluated,
+    because any number it could return would be a down-shift handed to a caller
+    who asked for up.
+
+    The declared magnitude is the FULL effect; the ACTUAL effect is scaled by
+    how strong the mitigating premise itself is (its own EP confidence, 0.5 =
+    untouched → full effect, lower → shrinks toward neutral, 0 = exactly
+    neutral). A counter-argument against the reason therefore pulls the effect
+    toward neutral from whichever side it was on — doubt means less reason to
+    modulate. The mitigation sends no confidence of its own (ONTOLOGY §2): its
+    confidence is read only as that attenuation scale.
+
+    reason: Why the edge is less (or, on `increase`, more) relevant than it
+      appears.
+    magnitude: how far to move it — one of slight/moderate/strong/decisive
+      (`decisive` is `decrease`-only). Never a numeric magnitude: free 0-100
+      elicitation is measurably misread.
+    charge: 'decrease' (default, the tool's downward default) or 'increase'.
     credibility: optional starting belief for the mitigation reason itself
       (plain-language ladder gold/high/medium/low/unverified, T0-T4, or
       numeric 0-4) — stamped 'set-by-author'. Omit for the #2199 system
@@ -5594,37 +6109,178 @@ def tortoise_mitigate_operator(id: str, reason: str, strength: float = 0.5,
     call mints a NEW mitigation Point and returns its id, because a retraction
     is terminal (#432/#2422) and is never revived by a re-assertion.
     """
-    return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1), id, reason, strength, credibility)
+    # ⛔ THIS DOOR IS RETIRED (#4282 Phase 2) AND STILL SERVED through the #3883
+    # shim, so its OLD `strength=` spelling must keep answering — that is the
+    # contract `tools/surface_capstone_probe.py` probes and
+    # `tests/test_mcp_rename_table.py` pins. The free numeric magnitude is
+    # therefore absent from the LIVE container (`tortoise_adjust_relationship`)
+    # and present here, on the compatibility surface only, exactly as
+    # `tortoise_operator_action` and the `tortoise_delete` shim already are.
+    if strength is not None and (charge is not None or magnitude is not None):
+        return _SafeError({"error": (
+            "mitigate_operator: 'strength' and 'magnitude'/'charge' are the same "
+            "declaration in two spellings — pass the closed pair, or strength "
+            "alone (legacy).")})
+    if strength is not None:
+        return _safe(
+            _quota_gated(_get_org_sdk()._mitigate_operator, "points",
+                         abuse_weight=1, truth_carried=True),
+            id, reason, strength, credibility)
+    from tortoise.weights import MITIGATION_CHARGE_DEFAULT, MITIGATION_MAGNITUDE_DEFAULT
+    return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points",
+                              abuse_weight=1, truth_carried=True),
+                 id, reason,
+                 charge=MITIGATION_CHARGE_DEFAULT if charge is None else charge,
+                 magnitude=(MITIGATION_MAGNITUDE_DEFAULT if magnitude is None
+                            else magnitude),
+                 credibility=credibility)
 
 
 def tortoise_file_decision(options: Any, evidence: Any,
-                           choice: int) -> dict:
+                           choice: int,
+                           option_entities: Any = None) -> dict:
     """File a simple decision directly to the graph.
 
-    Creates decision + options + evidence + IMPL edges atomically.
-    For low-stakes decisions where the answer is clear — no EP,
-    no calibration, no research cycles. Under 5 graph operations.
+    Writes the decision as an ``:Event {eventKind: decision}`` concluded at the
+    chosen option (an ``endedAt``, a ``selectedIn`` edge and the lifecycle word),
+    one ``consideredIn`` participation edge per option, one ``WorkItem`` entity
+    per option description (or — when ``option_entities`` is passed — no new
+    option node at all), and one ``statement`` Point per evidence string with an
+    IMPL edge to the chosen option. No ``pointKind: option`` is minted (#15147
+    S6). Under 5 graph writes per option.
 
     options: list of option descriptions (e.g. ["JSON", "YAML", "TOML"])
     evidence: list of evidence statements supporting the choice
     choice: 0-indexed option index (e.g. 0 = JSON)
+    option_entities: ids of EXISTING entities to use as the options; when this is
+        passed the option lists are read positionally and nothing is created
 
-    Returns {decision_id, option_ids: [...], evidence_ids: [...]}.
+    Returns {decision_id, outcome, option_ids: [...], evidence_ids: [...]}.
     """
     options = _parse(options)
     evidence = _parse(evidence)
+    if option_entities is not None:
+        option_entities = _parse(option_entities)
     # #329 batch caps
     from tortoise.quota import MAX_FILE_DECISION_EVIDENCE, MAX_FILE_DECISION_OPTIONS
-    if isinstance(options, list) and len(options) > MAX_FILE_DECISION_OPTIONS:
-        return _SafeError({"error": f"file_decision options exceed the cap "
-                                    f"({MAX_FILE_DECISION_OPTIONS})",
-                           "code": ERR_QUOTA})
-    if isinstance(evidence, list) and len(evidence) > MAX_FILE_DECISION_EVIDENCE:
-        return _SafeError({"error": f"file_decision evidence exceeds the cap "
-                                    f"({MAX_FILE_DECISION_EVIDENCE})",
-                           "code": ERR_QUOTA})
+
+    #: Containers whose `len` IS the walk — exactly these types, not subclasses.
+    #: `__len__` on anything else is a CLAIM (a container of 51 ids may answer 1),
+    #: and a cap that believes it is a cap the caller writes through.
+    _COUNTED_BY_LEN = frozenset(
+        {list, tuple, dict, set, frozenset, str, bytes, bytearray, range})
+
+    def _menu(value: Any, truth_tested: bool = False) -> tuple[Any, int]:
+        """The value the writer will iterate, and how many items that is.
+
+        ⛔ THE CAP IS A SIZE TEST, NOT A TYPE TEST (#15520 review, rounds 2-6).
+        `isinstance(value, list)` is a cap a caller steps around by wrapping the
+        same ids in another container: `_parse` decodes JSON **strings** only, so
+        a JSON OBJECT arrives as a `dict` and a direct caller can pass a tuple —
+        and `sdk._file_decision` iterates whatever it gets (a dict iterates its
+        KEYS), writing one `consideredIn` edge per element. Measured before this
+        fix: 51 ids as a list → `ERR_QUOTA`, the same 51 as a tuple or as a dict's
+        keys → 51 edges written.
+
+        The count and the value are returned TOGETHER, and they are derived from
+        ONE walk: a value whose type is in `_COUNTED_BY_LEN` is counted by its own
+        `len` (the same number the writer walks — those are the builtins, where
+        `len` IS the truth), and EVERYTHING ELSE is materialised through the
+        ordinary iteration protocol and counted as the list the writer receives.
+        Materialising is what makes the invariant hold rather than merely read
+        well: a `__len__` of the caller's own invention cannot move the count, a
+        generator cannot be counted and then written empty, and the legacy
+        `__getitem__`-only sequence (no `__len__`, no `__iter__`, still iterable)
+        still walks.
+
+        A `str` is sized like any builtin, and NOT exempted: `_parse` has already
+        decoded a real JSON list/object, so a string surviving to here is the
+        un-decoded form the writer iterates one CHARACTER at a time
+        (`labels = list(options)`, `for ev in evidence`) — 51 WorkItems out of one
+        "option", which is the amplification this cap exists to stop.
+
+        A value that cannot be walked at all — a scalar, or a container whose
+        iteration raises — is REFUSED here as `-1`, and the caller answers
+        `ERR_INVALID` (a tool-level param error, never a raise: this helper runs
+        BEFORE `_safe`, so raising would take the exception out of the tool). The
+        refusal is not an over-block: the write would fail on the same walk. It is
+        also not the `#1934` case `_tag_gate` records — that note forbids refusing
+        a NON-list value the SDK writes happily, and this is a value it cannot
+        iterate at all.
+
+        A non-list value that IS walkable is CAPPED, never refused outright, for
+        that same #1934 reason — and `options` alone is exempt when it is FALSY, with
+        a count of 0, because `sdk._file_decision` TRUTH-TESTS it (`if options:`, then
+        labels from the graph) and skips it entirely. `evidence` and
+        `option_entities` are iterated UNCONDITIONALLY (a `for` and a comprehension),
+        so a falsy one is still walked and must still be sized — `truth_tested` says
+        which argument this is, per call.
+
+        The builtin test is IDENTITY, never `in`: a metaclass can define
+        `__eq__`/`__hash__` so that `type(value) in frozenset({list, ...})` is True
+        for its own class — the same `__len__` claim, one level up.
+        """
+        if value is None:
+            return None, 0
+        if any(type(value) is kind for kind in _COUNTED_BY_LEN):
+            return value, len(value)
+        if truth_tested:
+            # ⛔ THE TRUTH TEST COMES FIRST, and it is the WRITER's own test: `options`
+            # is reached through `if options:` and skipped entirely when falsy (labels
+            # then come from the graph). Materialising it before this check would turn
+            # a falsy container into a TRUTHY list — the caller's labels would silently
+            # replace the graph's names — and would charge a cap on items nobody walks.
+            try:
+                if not value:
+                    return value, 0
+            except Exception:  # an uncooperative `__bool__` is not a refusal
+                pass
+        try:
+            walkable = list(value)
+        except Exception:
+            # Not walkable. The WRITER cannot walk it either, so the write would fail
+            # on the same iteration — that is what makes refusal safe for every
+            # argument it iterates.
+            return value, -1
+        return walkable, len(walkable)
+
+    options, n_options = _menu(options, truth_tested=True)
+    evidence, n_evidence = _menu(evidence)
+    if option_entities is not None:
+        option_entities, n_option_entities = _menu(option_entities)
+    else:
+        n_option_entities = 0
+
+    # ONE loop, so the three arguments cannot drift apart in shape: a value the
+    # helper could not read is ERR_INVALID, a walkable one over its cap is
+    # ERR_QUOTA, and the bodies are the ones these doors already answer with.
+    for _name, _n, _cap in (
+            ("options", n_options, MAX_FILE_DECISION_OPTIONS),
+            ("evidence", n_evidence, MAX_FILE_DECISION_EVIDENCE),
+            ("option_entities", n_option_entities, MAX_FILE_DECISION_OPTIONS)):
+        if _n < 0:
+            return _SafeError({"error": f"file_decision {_name} is not a readable "
+                                        "list of items", "code": ERR_INVALID})
+        if _n > _cap:
+            return _SafeError({"error": f"file_decision {_name} exceed the cap "
+                                        f"({_cap})",
+                               "code": ERR_QUOTA})
+    # ⛔ `option_entities` is on the SAME AXIS as `options`: it opens the MENU
+    # instead of the labels (one `consideredIn` edge plus one existence probe per
+    # id, `sdk._file_decision`), and it arrived as a kwarg the two caps above never
+    # saw — 500 ids paid one quota unit and cleared a batch cap the description
+    # path respects. It is in the weight too, because the cap bounds ONE call and
+    # the weight is what the abuse engine sees.
     result = _safe(_quota_gated(_get_org_sdk().write_question, "points",
-                          abuse_weight=lambda r, a, k: 1 + len(a[0] or []) + len(a[1] or [])), options, evidence, choice)
+                          abuse_weight=lambda r, a, k: (
+                              1
+                              + max(len(a[0] or []),
+                                    len((k or {}).get("option_entities") or []))
+                              + len(a[1] or [])),
+                          truth_carried=True),
+                   options, evidence, choice, **(
+                       {} if option_entities is None
+                       else {"option_entities": option_entities}))
     # #3926: gate on the typed failure result, never on key presence.
     if not isinstance(result, _SafeError):
         # #3784: this call IS the observation — a decision was filed.
@@ -5638,22 +6294,23 @@ def tortoise_file_human_approval(approver_id: str, artifact_id: str,
     """File a human approval of a planning artifact to the graph (#531).
 
     Records an Event (eventKind: humanApproval) with full provenance
-    (approver, artifact, approved claims), creates a decision Point
-    (pointKind: humanApproval) that seeds grounding and carries an EP
-    evidence prior, and fans out unidirectional IMPL edges (label
-    approvedBy) from the approval Point to the approved claim Points so
-    dependent claims strengthen.
+    (approver, artifact, approved claims), carries the EP evidence prior on that
+    Event, and fans out unidirectional IMPL edges (label approvedBy) from it to
+    the approved claim Points so dependent claims strengthen. ⛔ No decision
+    Point is created any more (#15147 S7: a decision IS an Event), so
+    `decision_point_id` in the reply is always null.
 
     approver_id: Subject id of the human approving
     artifact_id: Object id, or the url of the document Source, of the artifact
         being approved
     point_ids: claim Point ids being approved
-    decision_content: optional content override for the decision Point
+    decision_content: optional content override for the approval record
 
     Returns {event_id, decision_point_id, impl_operator_ids, confidence_delta}.
     """
     point_ids = _parse(point_ids)
-    return _safe(_quota_gated(_get_org_sdk().record_decision, "points", abuse_weight=1),
+    return _safe(_quota_gated(_get_org_sdk().record_decision, "points",
+                              abuse_weight=1, truth_carried=True),
                  approver_id, artifact_id, point_ids, decision_content)
 
 
@@ -5680,7 +6337,8 @@ def tortoise_invalidate(id: str, corrected_by_id: str,
     """
     if dry_run:
         return _safe(_preview_invalidate, _get_org_sdk(), id, corrected_by_id)
-    return _safe(_quota_gated(_get_org_sdk()._invalidate_point, "points"), id, corrected_by_id)
+    return _safe(_quota_gated(_get_org_sdk()._invalidate_point, "points",
+                              truth_carried=True), id, corrected_by_id)
 
 
 def tortoise_supersede(old_id: str, new_id: str, transfer_edges: bool | None = None,
@@ -5719,7 +6377,8 @@ def tortoise_supersede(old_id: str, new_id: str, transfer_edges: bool | None = N
     if dry_run:
         return _safe(_preview_supersede, _get_org_sdk(),
                      old_id, new_id, transfer_edges)
-    return _safe(_quota_gated(_get_org_sdk().supersede_knowledge, "points"),
+    return _safe(_quota_gated(_get_org_sdk().supersede_knowledge, "points",
+                              truth_carried=True),
                  old_id, new_id, transfer_edges=transfer_edges)
 
 
@@ -5738,7 +6397,8 @@ def tortoise_retract_point(id: str, dry_run: bool = False) -> dict:
     """
     if dry_run:
         return _safe(_preview_retract_point, _get_org_sdk(), id)
-    return _safe(_quota_gated(_get_org_sdk()._retract_point, "points"), id)
+    return _safe(_quota_gated(_get_org_sdk()._retract_point, "points",
+                              truth_carried=True), id)
 
 
 def tortoise_poll_events(after: str | None = None, types: Any = None,
@@ -5924,7 +6584,8 @@ def tortoise_checkpoint(items: Any,
                                     f"({MAX_CHECKPOINT_ITEMS})",
                            "code": ERR_QUOTA})
     return _safe(_quota_gated(_get_org_sdk()._checkpoint, "points",
-                          abuse_weight=lambda r, a, k: int((r or {}).get("filed") or 0)), items,
+                          abuse_weight=lambda r, a, k: int((r or {}).get("filed") or 0),
+                          truth_carried=True), items,
                  agent_name=agent_name, threshold=threshold)
 
 
@@ -6343,12 +7004,21 @@ def tortoise_issue_insight(title: str, body: str | None = None,
     """Return a compact 'there's more in the graph' insight for a would-be issue.
 
     Call BEFORE filing an issue: surfaces cross-session decisions / EP-tagged
-    claims matching the title (semantic stage) plus prior indexed issues for
-    the repo (repo stage, when repo= given). Fail-closed: empty graph ->
-    no_prior_knowledge; populated graph + repo with zero indexed points ->
+    claims matching the title (semantic stage) plus prior imported issues for
+    the repo (repo stage, when repo= given — read from the indexer's issue
+    Objects, identified by the shared import ID, AND the retained pre-#1714
+    GitHub observation Points, #16155/#16172/#16178).
+    Fail-closed: a graph with no Points and no Objects ->
+    no_prior_knowledge; populated graph + repo with zero imported issues ->
     repo_not_indexed. Returns {has_prior, data_points, insight, more_in_graph}.
     """
-    return _safe(_get_org_sdk()._issue_insight, title, body=body, repo=repo, limit=limit)
+    try:
+        return _safe(_get_org_sdk()._issue_insight, title, body=body,
+                     repo=repo, limit=limit)
+    except _QueryOmitted:
+        # #16154: consume the private omission only inside the already-refused
+        # dispatch; the caller already has its final refusal.
+        return {}
 
 
 def tortoise_ingest_corpus(directory: str) -> dict:
@@ -6565,13 +7235,11 @@ def tortoise_create_entity(type: str, name: str, props: Any = None,
                                 # R1 (#308) — the retired doors' abuse weight,
                                 # decided by the arm the call lands on (N2b).
                                 abuse_weight=_container_abuse_weight,
-                                # #13829 — the SAME per-call rule, for a different
-                                # question: `point`/`diary` relay to
-                                # `_create_point`, which is the one writer whose
-                                # proof (truth first + the fold consuming
-                                # `cache_fold_denial`) this declaration rests on.
-                                # The other four arms stay refused at the door,
-                                # because nothing on their path spends the verdict.
+                                # #13829 / #16385 — per-call predicate covering
+                                # all six canonical entity arms (point, diary,
+                                # subject, object, event, document), each of
+                                # which commits record-first and consumes
+                                # `cache_fold_denial`; unknown arms stay False.
                                 truth_carried=_container_truth_carried),
                    type, name, **(props or {}))
     # ⛔ THE ONBOARDING OBSERVATION MOVED WITH THE DOOR (#11609 lane P1).
@@ -6590,22 +7258,32 @@ def tortoise_create_entity(type: str, name: str, props: Any = None,
     # `tortoise_diary_write` — the door `type="diary"` absorbs — never did, so
     # observing for the diary arm would be a product behaviour change smuggled
     # into a retirement (a diary entry flipping the dashboard to Connected).
-    # `subject`/`object`/`event`/`document` never observed either and must not
-    # start. See `_OBSERVING_ENTITY_TYPES` for the recorded set.
+    # `subject`/`object`/`document`/`diary` never observed and must not start;
+    # `event` observes ONLY persisted decision events (#15763) — see below.
     #
     # #3926: gate on the typed failure result, never on key presence — a user
     # prop named "error" must not suppress the observation.
-    if (not isinstance(result, _SafeError)
-            and str(type or "").strip().lower() in _OBSERVING_ENTITY_TYPES):
-        # Read the PERSISTED kind (the arm returns the node it wrote), never the
-        # one that was asked for — the same rule `tortoise_create_point` applies
-        # two hundred lines up, because the kind guard can re-route it (#9287).
+    if not isinstance(result, _SafeError):
+        _entity_type = str(type or "").strip().lower()
         _node = result.get("node") if isinstance(result, dict) else None
-        _recorded_kind = (_node.get("pointKind")
-                          if isinstance(_node, dict) else None)
-        _maybe_onboarding_auto_complete(
-            decision_observed=(str(_recorded_kind or "").strip().lower()
-                               in DECISION_SHAPED_POINT_KINDS))
+        if _entity_type in _OBSERVING_ENTITY_TYPES:
+            # Read the PERSISTED kind (the arm returns the node it wrote), never the
+            # one that was asked for — the same rule `tortoise_create_point` applies
+            # two hundred lines up, because the kind guard can re-route it (#9287).
+            _recorded_kind = (_node.get("pointKind")
+                              if isinstance(_node, dict) else None)
+            _maybe_onboarding_auto_complete(
+                decision_observed=(str(_recorded_kind or "").strip().lower()
+                                   in DECISION_SHAPED_POINT_KINDS))
+        elif _entity_type == "event":
+            # #15763 (#15147): the live decision model records a decision as an
+            # :Event with eventKind 'decision' (or namespaced 'core:decision')
+            # rather than a Point. Observe ONLY persisted decision events so
+            # ordinary events (meeting, deployment, etc.) still observe nothing.
+            _recorded_event_kind = (_node.get("eventKind")
+                                    if isinstance(_node, dict) else None)
+            if _is_decision_event_kind(_recorded_event_kind):
+                _maybe_onboarding_auto_complete(decision_observed=True)
     return result
 
 
@@ -6631,7 +7309,8 @@ def tortoise_update(id: str, props: Any = None) -> dict:
     _reject = _reject_server_managed_props(props)
     if _reject:
         return _SafeError({"error": _reject, "code": ERR_INVALID})
-    return _safe(_quota_gated(_get_org_sdk().update_knowledge, "points"),
+    return _safe(_quota_gated(_get_org_sdk().update_knowledge, "points",
+                              truth_carried=True),
                  id, **(props or {}))
 
 
@@ -6691,10 +7370,22 @@ def tortoise_delete_knowledge(id: str, dry_run: bool = False,
         receipt["edges"] = preview.get("edges", [])
         return receipt
     _deletion.verify(confirmation, target=id)
+    # ⛔ #15195: a delete is not BELIEF-NEUTRAL, and the caller must be told. A
+    # member or a source carries choice-set memberships, and removing one deletes
+    # the couplings (pair operators) that set recorded for it, plus any mitigation
+    # history hanging off them — both irreversible. The SDK cannot see this: its
+    # `delete_knowledge` returns a bool by contract, so the cascade publishes its
+    # receipt on the instance and this door attaches it. Additive: the two keys
+    # that were always here are unchanged, and `choice_sets` appears only when a
+    # cascade actually removed something.
     result = _safe(delete, id)
     if isinstance(result, _SafeError):
         return result
-    return {"deleted": bool(result), "id": id}
+    reply: dict = {"deleted": bool(result), "id": id}
+    _cascade = getattr(sdk, "last_choice_set_receipt", None)
+    if _cascade:
+        reply["choice_sets"] = _cascade
+    return reply
 
 
 def tortoise_delete(id: str, dry_run: bool = False,
@@ -6717,14 +7408,24 @@ def tortoise_operator_action(action: str, id: str, reason: str | None = None,
                              bias: float | None = None,
                              precision: float | None = None,
                              consistency: float | None = None,
-                             directness: float | None = None) -> dict:
+                             directness: float | None = None,
+                             magnitude: str | None = None,
+                             charge: str | None = None) -> dict:
     """Consolidated operator write action — action=mitigate|annotate.
 
-    mitigate: reason (required) + strength (0-1, default 0.5) + credibility (an
-    optional validated label) — creates/updates a CURRENT mitigation Point
+    mitigate: reason (required) + magnitude/charge (the closed choices, see
+    `tortoise_mitigate_operator`) or the LEGACY `strength` (0-1) + credibility
+    (an optional validated label) — creates/updates a CURRENT mitigation Point
     (idempotent only while it is current: a re-assertion after withdrawal mints
     a NEW Point). annotate: bias/precision/consistency/directness (all
     required, 0-1).
+
+    ⛔ `strength` SURVIVES HERE ON PURPOSE (#14936). This is the RETIRED
+    spelling, kept answering through the #3883 shim precisely so an old caller
+    keeps working; `tortoise_mitigate_operator` and `tortoise_adjust_relationship`
+    no longer offer a free numeric magnitude, because those are the doors that
+    ELICIT. Keeping the compatibility arm here is the same asymmetry the
+    `tortoise_delete` shim above already has.
 
     ⛔ `credibility` is CARRIED here, never dropped (#12915 review F4):
     `mitigate_operator` takes it as a validated label, and this handler used to
@@ -6751,22 +7452,54 @@ def tortoise_operator_action(action: str, id: str, reason: str | None = None,
                 f"{', '.join(stray)} — those belong to the 'annotate' arm. "
                 "ONE arm per call: a silent partial write is indistinguishable "
                 "from a full one.")})
-        return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points", abuse_weight=1),
-                     id, reason, 0.5 if strength is None else strength, credibility)
+        # `strength` and the closed pair are the SAME declaration in two
+        # spellings, so declaring both is refused rather than silently letting
+        # one win — the caller cannot tell which the graph recorded (#14936).
+        if strength is not None and (magnitude is not None or charge is not None):
+            return _SafeError({"error": (
+                "operator_action(action='mitigate') cannot record both "
+                "'strength' and 'magnitude'/'charge' — they are the same "
+                "declaration in two spellings. Pass magnitude/charge (the "
+                "closed choices), or strength alone (legacy).")})
+        if magnitude is not None or charge is not None:
+            return _safe(
+                _quota_gated(_get_org_sdk()._mitigate_operator, "points",
+                             abuse_weight=1, truth_carried=True),
+                id, reason,
+                **({} if magnitude is None else {"magnitude": magnitude}),
+                **({} if charge is None else {"charge": charge}),
+                credibility=credibility)
+        if strength is None:
+            # ⛔ NEITHER spelling declared, so the DOCUMENTED DEFAULT governs
+            # (#14936: `decrease` × `moderate`, ×0.625). It must NOT fall through
+            # to the legacy 0.5, which the ladder reads as `strong` (×0.50): that
+            # was the old implicit default, and it is a different effect from the
+            # one every other door advertises.
+            from tortoise.weights import MITIGATION_CHARGE_DEFAULT, MITIGATION_MAGNITUDE_DEFAULT
+            return _safe(
+                _quota_gated(_get_org_sdk()._mitigate_operator, "points",
+                             abuse_weight=1, truth_carried=True),
+                id, reason, charge=MITIGATION_CHARGE_DEFAULT,
+                magnitude=MITIGATION_MAGNITUDE_DEFAULT, credibility=credibility)
+        return _safe(_quota_gated(_get_org_sdk()._mitigate_operator, "points",
+                                  abuse_weight=1, truth_carried=True),
+                     id, reason, strength, credibility)
     if action == "annotate":
         dims = (bias, precision, consistency, directness)
         if any(d is None for d in dims):
             return _SafeError({"error": "operator_action(action='annotate') requires "
                                          "bias, precision, consistency, directness"})
         stray = [name for name, value in zip(
-            ("reason", "strength", "credibility"),
-            (reason, strength, credibility), strict=True) if value is not None]
+            ("reason", "strength", "credibility", "magnitude", "charge"),
+            (reason, strength, credibility, magnitude, charge), strict=True)
+            if value is not None]
         if stray:
             return _SafeError({"error": (
                 f"operator_action(action='annotate') cannot record "
                 f"{', '.join(stray)} — those belong to the 'mitigate' arm. "
                 "ONE arm per call.")})
-        return _safe(_quota_gated(_get_org_sdk()._annotate_operator, "points"),
+        return _safe(_quota_gated(_get_org_sdk()._annotate_operator, "points",
+                                  truth_carried=True),
                      id, *dims)
     return _SafeError({"error": f"operator_action: unknown action {action!r} — "
                                  f"must be 'mitigate' or 'annotate'"})
@@ -6778,7 +7511,8 @@ def tortoise_create_subject(name: str, subjectKind: str, props: Any = None) -> d
     _reject = _reject_server_managed_props(props)
     if _reject:
         return _SafeError({"error": _reject, "code": ERR_INVALID})
-    return _safe(_quota_gated(_get_org_sdk()._create_subject, "points"), name, subjectKind, **(props or {}))
+    return _safe(_quota_gated(_get_org_sdk()._create_subject, "points",
+                              truth_carried=True), name, subjectKind, **(props or {}))
 
 def tortoise_create_object(name: str, objectKind: str,
                           props: Any = None,
@@ -6822,7 +7556,8 @@ def tortoise_create_object(name: str, objectKind: str,
     # validates whichever value won, so an unknown word is refused either way.
     if goalState is not None:
         props = {**(props or {}), "goalState": goalState}
-    return _safe(_quota_gated(_get_org_sdk()._create_object, "points"), name, objectKind, **(props or {}))
+    return _safe(_quota_gated(_get_org_sdk()._create_object, "points",
+                              truth_carried=True), name, objectKind, **(props or {}))
 
 def tortoise_create_event(name: str, eventKind: str, props: Any = None) -> dict:
     """Create an Event node (meeting, decision, deployment, etc.)."""
@@ -6830,7 +7565,8 @@ def tortoise_create_event(name: str, eventKind: str, props: Any = None) -> dict:
     _reject = _reject_server_managed_props(props)
     if _reject:
         return _SafeError({"error": _reject, "code": ERR_INVALID})
-    return _safe(_quota_gated(_get_org_sdk()._create_event, "points"), name, eventKind, **(props or {}))
+    return _safe(_quota_gated(_get_org_sdk()._create_event, "points",
+                              truth_carried=True), name, eventKind, **(props or {}))
 
 
 def tortoise_get_events(eventKind: str | None = None, limit: int = 20) -> list[dict]:
@@ -6906,7 +7642,8 @@ def tortoise_create_document(title: str, documentKind: str, props: Any = None) -
     _reject = _reject_server_managed_props(props)
     if _reject:
         return _SafeError({"error": _reject, "code": ERR_INVALID})
-    return _safe(_quota_gated(_get_org_sdk()._create_document, "points"), title, documentKind, **(props or {}))
+    return _safe(_quota_gated(_get_org_sdk()._create_document, "points",
+                              truth_carried=True), title, documentKind, **(props or {}))
 
 def tortoise_create_source(url: str, sourceKind: str, tier: str | None = None,
                            sourceDate: str | None = None, props: Any = None) -> dict:
@@ -6925,7 +7662,8 @@ def tortoise_create_source(url: str, sourceKind: str, tier: str | None = None,
     # caller passed them there (kwarg wins; avoids TypeError on splat).
     props.pop("tier", None)
     props.pop("sourceDate", None)
-    return _safe(_quota_gated(_get_org_sdk()._create_source, "points"), url, sourceKind,
+    return _safe(_quota_gated(_get_org_sdk()._create_source, "points",
+                              truth_carried=True), url, sourceKind,
                  tier=tier, sourceDate=sourceDate, **props)
 
 
@@ -7002,7 +7740,12 @@ def tortoise_set_source_tier(url: str, tier: str) -> dict:
 
 def tortoise_register_source(url: str, sourceKind: str, tier: str | None = None,
                              sourceDate: str | None = None, props: Any = None) -> dict:
-    """Declare a source exists — row 14. **The URL is its identity.**
+    """Declare a source exists — row 14.
+
+    ⛔ **The `url` is NOT its identity since #15702 slice 2** — the source gets
+    an immutable canonical `id` (`src_…`, returned in the result) and `url` is
+    the lookup property. The `url` COLLISION rule below is unchanged: a second
+    call naming the same identity (by any of its spellings) merges the one node.
 
     Absorbs `tortoise_create_source` (retired, still answering). `tier` (T0-T4)
     overrides the tier the source KIND would derive; `sourceDate` is the
@@ -7016,7 +7759,8 @@ def tortoise_register_source(url: str, sourceKind: str, tier: str | None = None,
     # caller passed them there (kwarg wins; avoids TypeError on splat).
     props.pop("tier", None)
     props.pop("sourceDate", None)
-    return _safe(_quota_gated(_get_org_sdk().register_source, "points"), url, sourceKind,
+    return _safe(_quota_gated(_get_org_sdk().register_source, "points",
+                              truth_carried=True), url, sourceKind,
                  tier=tier, sourceDate=sourceDate, **props)
 
 
@@ -7036,7 +7780,8 @@ def tortoise_manage_source_trust(url: str,
     Absorbs `tortoise_assess_source` and `tortoise_set_source_tier` (retired,
     still answering).
     """
-    return _safe(_quota_gated(_get_org_sdk().manage_source_trust, "points"), url,
+    return _safe(_quota_gated(_get_org_sdk().manage_source_trust, "points",
+                              truth_carried=True), url,
                  tier=tier, assessor=assessor, score=score, rationale=rationale)
 
 
@@ -7091,6 +7836,319 @@ def tortoise_index_sources_from_directory(directory: str,
                  **extra)
 
 
+def tortoise_ingest_knowledge(text: str | None = None,
+                              content_base64: str | None = None,
+                              url: str | None = None,
+                              filename: str | None = None,
+                              title: str | None = None,
+                              source_url: str | None = None,
+                              source_kind: str | None = None,
+                              date: str | None = None,
+                              domain: str | None = None,
+                              conversation: Any = None,
+                              session_id: str | None = None,
+                              harness: str | None = None,
+                              machine_id: str | None = None,
+                              model: str | None = None,
+                              source_id: str | None = None,
+                              extract_entities: bool = True,
+                              content_dedup: bool = True,
+                              session_date: str | None = None,
+                              participants: Any = None,
+                              items: Any = None,
+                              agent_name: str = "checkpoint",
+                              threshold: float = 0.95) -> dict:
+    """Ingest and extract knowledge from text/markdown, a spreadsheet, a document (PDF/DOCX/HTML), a URL, a session, or distilled items (#15761, row 16).
+
+    Dispatch is BY ARGUMENT (mutually exclusive — supply exactly ONE of `text=`,
+    `content_base64=`, `url=`, `conversation=`, or `items=`):
+
+    - `text=` ingests raw plain text or Markdown (<= 100 KB sync cap) on BOTH
+      hosted HTTP and stdio: scrubs secrets (#4911), registers a `:Source` with
+      `contentHash` idempotency, extracts Points + IMPL/NAND operators with
+      `extractedFrom` provenance, and observes onboarding completion when points
+      are filed. Optional metadata: `title`, `source_url`, `source_kind`, `date`,
+      `domain`. With a tabular `filename=` (`.csv`/`.tsv`) the text is parsed as
+      a TABLE instead — see the tabular arm below.
+    - `content_base64=` + `filename=` ingests the file's BYTES. A TABULAR name
+      (`.csv`/`.tsv`/`.xlsx`) takes the Slice 3 two-layer route: the file is
+      registered as a `:Source` carrying its structure (sheets, dimensions,
+      headers, formula count) and only a bounded brief — explicit assumptions,
+      drivers, constraints, labelled totals, and the text cells of qualitative
+      tabs — reaches the extractor, so a 1,000-row model yields a handful of
+      Points rather than one per row. Any OTHER name goes through `#14718`'s
+      parse layer (Slice 2): PDF, DOCX and HTML are read as documents, and a
+      scanned/encrypted/corrupt file is refused BY NAME (`scanned_pdf_no_text`,
+      …) rather than filed as an empty `:Source`. `filename=` is REQUIRED.
+      ⛔ The hosted HTTP carrier caps a request body at
+      `RequestBodySizeMiddleware.MAX_BODY` (1 MB), so a base64 payload is in
+      practice bounded near 730 KB decoded there — larger payloads go through
+      the SDK or stdio (cap `MAX_TABULAR_BYTES` 5 MB for workbooks,
+      `MAX_INGEST_BINARY_BYTES` 10 MB for documents) or through `url=`.
+    - `url=` fetches a PUBLIC http(s) URL and ingests what it serves (Slice 2).
+      SSRF-guarded (scheme/host policy, resolve-then-pin, every redirect
+      re-validated and re-pinned) and bounded (10 MB, 15 s, 3 redirects). The
+      bytes go through `#14718`'s parse layer, so a served PDF/DOCX/HTML is
+      distilled as a document and a scanned/encrypted/corrupt one is refused BY
+      NAME — never filed as an empty `:Source`.
+    - `conversation=` files an agent session turn list (same gates/attribution as
+      `tortoise_session_capture`), or a raw transcript string with `source_id=`
+      (stdio/CLI only).
+    - `items=` files an already-distilled batch ({wing, room, content}) with
+      two-tier dedup (`agent_name`, `threshold`).
+
+    Absorbs `tortoise_mine_knowledge_from_session`, `tortoise_checkpoint`,
+    `tortoise_session_capture`, and the single-transcript arm of
+    `tortoise_mine_conversations` (all retired forward via #3883, still answering).
+    """
+    provided = [
+        name for name, val in (
+            ("text", text), ("content_base64", content_base64), ("url", url),
+            ("conversation", conversation), ("items", items),
+        )
+        if val is not None
+    ]
+    if len(provided) > 1:
+        return _SafeError({"error": f"pass only ONE of text=, content_base64=, "
+                                    f"url=, conversation=, or items= "
+                                    f"(got {', '.join(provided)}) — they are different pipelines",
+                           "code": ERR_INVALID})
+    if source_id is not None and not isinstance(conversation, str):
+        # `source_id` addresses the RAW-TRANSCRIPT arm only; on the capture or
+        # text arms it would be accepted and ignored, which is the silent-drop
+        # shape this container exists to avoid.
+        return _SafeError({"error": "source_id= belongs to the raw-transcript arm: pass "
+                                    "conversation= as a transcript STRING, or drop "
+                                    "source_id= (the text arm uses source_url= and the "
+                                    "capture arm keys on session_id=)",
+                           "code": ERR_INVALID})
+    if filename is not None and content_base64 is None and text is None and url is None:
+        # A `filename=` with nothing to name is accepted-and-ignored by a
+        # permissive signature — the silent-drop shape this container exists to
+        # refuse.
+        return _SafeError({
+            "error": "filename= needs the payload it describes: pass "
+                     "content_base64= (base64 .csv/.tsv/.xlsx/.pdf/.docx/.html) or "
+                     "text= (inline CSV table)",
+            "code": ERR_INVALID})
+    if filename is not None and content_base64 is not None:
+        # A tabular variant we RECOGNISE and cannot read is refused by name, on
+        # both arms. For a non-tabular name `content_base64=` now takes the
+        # document route (Slice 2), which decides the format by content.
+        from tortoise.tabular_ingest import unsupported_tabular_reason
+        unsupported = unsupported_tabular_reason(filename)
+        if unsupported is not None:
+            return _SafeError({"error": f"cannot ingest {filename!r}: {unsupported}",
+                               "code": ERR_INVALID})
+    if content_base64 is not None:
+        if not filename:
+            return _SafeError({
+                "error": "content_base64= needs filename= — the filename is what "
+                         "selects the parser (.csv, .tsv, .xlsx for spreadsheets; "
+                         ".pdf, .docx, .html or any text file for documents)",
+                "code": ERR_INVALID})
+        if not isinstance(content_base64, str) or not content_base64.strip():
+            return _SafeError({"error": "content_base64= must be a non-empty "
+                                        "base64 string", "code": ERR_INVALID})
+        # Bound the ENCODED form BEFORE decoding, and name the transport's own
+        # cap: on the hosted carrier a body over `MAX_BODY` is rejected by the
+        # ASGI middleware with a bare 413 before this function runs, so a
+        # caller who only ever reads this tool would otherwise conclude the
+        # cap figure is reachable there. It is not.
+        #
+        # The bound is the ARM's own (#15761 Slice 2): a workbook is measured
+        # against MAX_TABULAR_BYTES, a document against MAX_INGEST_BINARY_BYTES.
+        # One shared number would either refuse a 6 MB workbook the tabular
+        # parser accepts or promise a document cap the parser refuses.
+        from tortoise import mcp_auth as _auth_limits
+        from tortoise.document_ingest import MAX_INGEST_BINARY_BYTES
+        from tortoise.tabular_ingest import (
+            MAX_TABULAR_BYTES,
+        )
+        from tortoise.tabular_ingest import (
+            is_tabular_filename as _is_tabular_payload,
+        )
+        wire_cap = getattr(
+            getattr(_auth_limits, "RequestBodySizeMiddleware", None),
+            "MAX_BODY", 0) or 0
+        is_table = _is_tabular_payload(filename)
+        payload_cap = MAX_TABULAR_BYTES if is_table else MAX_INGEST_BINARY_BYTES
+        what = "workbook" if is_table else "document"
+        encoded_bound = payload_cap * 4 // 3 + 16
+        if len(content_base64) > encoded_bound:
+            return _SafeError({
+                "error": (
+                    f"content_base64= is {len(content_base64):,} characters, over "
+                    f"the {encoded_bound:,}-character bound implied by the "
+                    f"{payload_cap:,}-byte {what} cap; split the {what} "
+                    + ("by tab and ingest each part" if is_table else
+                       "and ingest each part, or pass its `url=`")
+                ),
+                "code": ERR_QUOTA,
+                "transport_body_cap_bytes": wire_cap or None,
+            })
+        if wire_cap and _transport_mode.get() == "http" and len(content_base64) > wire_cap:
+            decoded_hint = wire_cap * 3 // 4
+            if is_table:
+                remedy = (
+                    "use the SDK "
+                    "(`TortoiseSDK.ingest_knowledge(content_base64=...)`) or "
+                    f"stdio, whose cap is {MAX_TABULAR_BYTES:,} bytes")
+            else:
+                remedy = (
+                    "use the SDK "
+                    "(`TortoiseSDK.ingest_knowledge(content_base64=...)`), stdio "
+                    f"(cap {MAX_INGEST_BINARY_BYTES:,} bytes), or pass the "
+                    "document's `url=` so its bytes never ride the request body")
+            return _SafeError({
+                "error": (
+                    f"content_base64= is {len(content_base64):,} characters, over "
+                    f"the hosted HTTP carrier's {wire_cap:,}-byte request-body cap "
+                    f"(base64 inflates by 4/3, so ~{decoded_hint:,} bytes of "
+                    f"{what}); {remedy}"
+                ),
+                "code": ERR_QUOTA,
+                "transport_body_cap_bytes": wire_cap,
+            })
+        tabular = _safe(
+            _quota_gated(
+                _get_org_sdk().ingest_knowledge,
+                "points",
+                abuse_weight=lambda r, a, k: int((r or {}).get("points") or 0),
+                truth_carried=True,
+            ),
+            content_base64=content_base64,
+            filename=filename,
+            title=title,
+            source_url=source_url,
+            source_kind=source_kind,
+            date=date,
+            domain=domain,
+        )
+        if not isinstance(tabular, _SafeError) and int((tabular or {}).get("points") or 0) > 0:
+            _maybe_onboarding_auto_complete()
+        # #16026: hosted arm 1 of 3 — the receipt's warnings pass the boundary.
+        return _sanitize_hosted_ingest_result(tabular)
+    if url is not None:
+        # The `url=` arm (#15761 Slice 2). Everything security-relevant happens
+        # BELOW this boundary, in `document_ingest.fetch_document` (one SSRF
+        # policy, resolve-then-pin, every redirect re-validated) — so this arm
+        # validates only the SHAPE of its own arguments and keeps the tool's
+        # contract (one pipeline per call, an honest typed refusal, onboarding
+        # observed after extraction).
+        if not isinstance(url, str) or not url.strip():
+            return _SafeError({"error": "url= must be a non-empty string",
+                               "code": ERR_INVALID})
+        stripped_url = url.strip()
+        if stripped_url.lower().startswith(("file:", "ftp:", "data:", "gopher:")):
+            # A named early refusal for the schemes a caller most plausibly
+            # reaches for: `fetch_document` would refuse them anyway, but its
+            # refusal is about the URL policy, while the useful sentence here is
+            # "we fetch http(s) only".
+            from tortoise.document_ingest import REASON_URL_REFUSED
+            return _SafeError({
+                "error": f"url= must be an http(s) URL, not {stripped_url.split(':', 1)[0]}: "
+                         "— only public http/https documents can be fetched",
+                "code": ERR_INVALID,
+                "reason": REASON_URL_REFUSED,
+            })
+        fetched = _safe(
+            _quota_gated(
+                _get_org_sdk().ingest_knowledge,
+                "points",
+                abuse_weight=lambda r, a, k: int((r or {}).get("points") or 0),
+                truth_carried=True,
+            ),
+            url=url,
+            filename=filename,
+            title=title,
+            source_url=source_url,
+            source_kind=source_kind,
+            date=date,
+            domain=domain,
+        )
+        if not isinstance(fetched, _SafeError) and int((fetched or {}).get("points") or 0) > 0:
+            _maybe_onboarding_auto_complete()
+        # #16026: hosted arm 2 of 3 (see arm 1).
+        return _sanitize_hosted_ingest_result(fetched)
+    if text is not None:
+        if not isinstance(text, str) or not text.strip():
+            return _SafeError({"error": "text= must be a non-empty string",
+                               "code": ERR_INVALID})
+        from tortoise.quota import MAX_INGEST_TEXT_BYTES
+        raw_bytes = len(text.encode("utf-8"))
+        if raw_bytes > MAX_INGEST_TEXT_BYTES:
+            return _SafeError({
+                "error": (
+                    f"text exceeds the {MAX_INGEST_TEXT_BYTES:,}-byte synchronous "
+                    f"ingest cap ({raw_bytes:,} bytes); split the document by "
+                    "section and ingest each part"
+                ),
+                "code": ERR_QUOTA,
+            })
+        result = _safe(
+            _quota_gated(
+                _get_org_sdk().ingest_knowledge,
+                "points",
+                abuse_weight=lambda r, a, k: int((r or {}).get("points") or 0),
+                truth_carried=True,
+            ),
+            text=text,
+            filename=filename,
+            title=title,
+            source_url=source_url,
+            source_kind=source_kind,
+            date=date,
+            domain=domain,
+        )
+        if not isinstance(result, _SafeError) and int((result or {}).get("points") or 0) > 0:
+            _maybe_onboarding_auto_complete()
+        # #16026: hosted arm 3 of 3 (see arm 1).
+        return _sanitize_hosted_ingest_result(result)
+    if items is not None:
+        items = _parse(items)
+        # #329 batch cap: one call must not create unbounded nodes
+        from tortoise.quota import MAX_CHECKPOINT_ITEMS
+        if isinstance(items, list) and len(items) > MAX_CHECKPOINT_ITEMS:
+            return _SafeError({"error": f"items exceed the batch cap "
+                                        f"({MAX_CHECKPOINT_ITEMS})",
+                               "code": ERR_QUOTA})
+        return _safe(_quota_gated(_get_org_sdk().ingest_knowledge,
+                                  "points",
+                                  abuse_weight=lambda r, a, k: int((r or {}).get("filed") or 0),
+                                  truth_carried=True),
+            items=items, agent_name=agent_name, threshold=threshold)
+    if conversation is not None:
+        if isinstance(conversation, str):
+            if _transport_mode.get() == "http":
+                return _SafeError({"error": "the raw-transcript arm (conversation= as a "
+                                            "transcript STRING with source_id=) is stdio/CLI "
+                                            "only — it keeps the retired conversations-"
+                                            "mining door's tenant-HTTP exclusion. Pass "
+                                            "text= for document/text ingestion, conversation= "
+                                            "as a turn list (the capture arm), or items= over HTTP.",
+                                   "code": ERR_INVALID})
+            if not source_id:
+                return _SafeError({"error": "conversation= given as a transcript string "
+                                            "needs source_id= — the source the transcript "
+                                            "came from. (Pass conversation= as a turn list "
+                                            "for the capture arm, or text= for a document.)",
+                                   "code": ERR_INVALID})
+            return tortoise_mine_conversations(
+                transcript=conversation, source_id=source_id,
+                extract_entities=extract_entities, content_dedup=content_dedup,
+                session_date=session_date, participants=participants)
+        return tortoise_session_capture(conversation, harness=harness,
+                                        session_id=session_id,
+                                        machine_id=machine_id, model=model)
+    return _SafeError({"error": "nothing to ingest — pass text= for a document, note "
+                                "or inline CSV table, content_base64=+filename= for a "
+                                "spreadsheet or document (PDF/DOCX/HTML), url= for a "
+                                "public document URL, conversation= for a session "
+                                "transcript, or items= for a distilled batch",
+                       "code": ERR_INVALID})
+
+
 def tortoise_mine_knowledge_from_session(conversation: Any = None,
                                          session_id: str | None = None,
                                          harness: str | None = None,
@@ -7104,100 +8162,27 @@ def tortoise_mine_knowledge_from_session(conversation: Any = None,
                                          items: Any = None,
                                          agent_name: str = "checkpoint",
                                          threshold: float = 0.95) -> dict:
-    """Mine ONE session — row 16. Dispatch is BY ARGUMENT.
+    """Retired forward into `tortoise_ingest_knowledge` (#15761 / #3883).
 
-    `conversation=` files an agent session (turns → episodic Points, LLM
-    extraction → epistemic Points). **The backend is the target graph's
-    configuration**, so this arm goes through the SAME door as
-    `tortoise_session_capture`, with its gates: 429 capacity, 409 duplicate /
-    recording-off, 400 turn cap, 422 empty transcript, 402 quota. The server's
-    turn cap is the gate's, not a caller knob — that is why `max_turns` is on
-    the SDK method and not here. `machine_id`/`model` are the capture's
-    attribution claims and are FORWARDED: dropping them let a migrating
-    `tortoise_session_capture` caller lose its attribution silently (#12948
-    review P2-2; the base door sanitized and stamped both).
-
-    ⛔ `conversation=` ALSO takes a RAW TRANSCRIPT STRING (with `source_id=`),
-    which is the other mode the retired `tortoise_mine_conversations` had: a
-    single transcript mined by `mine_conversation`, not the turn-list capture
-    pipeline. `content_dedup`/`session_date`/`participants`/`extract_entities`
-    are that arm's own knobs. A door that absorbed `tortoise_mine_conversations`
-    but could only mine a FOLDER would send every single-transcript caller to a
-    name that cannot perform their call (#12948 review P2-1).
-
-    `items=` files an already-distilled batch ({wing, room, content}) with
-    two-tier dedup; `agent_name` and `threshold` are the batch's own knobs.
-    Supplying two arms at once is refused — extraction and batch-filing are
-    different pipelines.
-
-    Absorbs `tortoise_checkpoint`, `tortoise_session_capture` and the
-    single-transcript arm of `tortoise_mine_conversations` (all retired, still
-    answering).
+    Delegates directly to `tortoise_ingest_knowledge` so existing callers keep
+    working identically while `_RetiredToolTransform` surfaces the migration
+    warning pointing to `tortoise_ingest_knowledge`.
     """
-    if items is not None and conversation is not None:
-        return _SafeError({"error": "pass conversation= (a transcript to extract from) "
-                                    "OR items= (a distilled batch to file) — they are "
-                                    "different pipelines", "code": ERR_INVALID})
-    if source_id is not None and not isinstance(conversation, str):
-        # `source_id` addresses the RAW-TRANSCRIPT arm only; on the capture arm it
-        # would be accepted and ignored, which is the silent-drop shape this
-        # container exists to avoid.
-        return _SafeError({"error": "source_id= belongs to the raw-transcript arm: pass "
-                                    "conversation= as a transcript STRING, or drop "
-                                    "source_id= (the capture arm keys on session_id=)",
-                           "code": ERR_INVALID})
-    if items is not None:
-        items = _parse(items)
-        # #329 batch cap: one call must not create unbounded nodes
-        from tortoise.quota import MAX_CHECKPOINT_ITEMS
-        if isinstance(items, list) and len(items) > MAX_CHECKPOINT_ITEMS:
-            return _SafeError({"error": f"items exceed the batch cap "
-                                        f"({MAX_CHECKPOINT_ITEMS})",
-                               "code": ERR_QUOTA})
-        return _safe(_quota_gated(_get_org_sdk().mine_knowledge_from_session,
-                                  "points",
-                                  abuse_weight=lambda r, a, k: int((r or {}).get("filed") or 0)),
-            items=items, agent_name=agent_name, threshold=threshold)
-    if conversation is not None:
-        if isinstance(conversation, str):
-            # The RAW-TRANSCRIPT arm of the retired `tortoise_mine_conversations`
-            # (`transcript=` + `source_id=`). Delegated to that retired body rather
-            # than re-implemented: it IS the pipeline, and a copy would be a second
-            # implementation of the same write to keep in sync.
-            #
-            # ⛔ Transport: the retired door was excluded from tenant HTTP as a
-            # WHOLE (its corpus mode walks the server filesystem with a
-            # caller-supplied path), so its transcript arm never answered over HTTP.
-            # This arm keeps that posture instead of silently widening the HTTP
-            # surface — and refuses with a message about THIS ARM, because the
-            # retired body's blanket refusal would tell an HTTP caller the whole
-            # container is unavailable, including the capture/`items=` arms that do
-            # work here (#12948 review round 2).
-            if _transport_mode.get() == "http":
-                return _SafeError({"error": "the raw-transcript arm (conversation= as a "
-                                            "transcript STRING with source_id=) is stdio/CLI "
-                                            "only — it keeps the retired conversations-"
-                                            "mining door's tenant-HTTP exclusion. The "
-                                            "capture arm (conversation= as a turn list) and "
-                                            "items= ARE available over HTTP.",
-                                   "code": ERR_INVALID})
-            if not source_id:
-                return _SafeError({"error": "conversation= given as a transcript string "
-                                            "needs source_id= — the source the transcript "
-                                            "came from. (Pass conversation= as a turn list "
-                                            "for the capture arm.)",
-                                   "code": ERR_INVALID})
-            return tortoise_mine_conversations(
-                transcript=conversation, source_id=source_id,
-                extract_entities=extract_entities, content_dedup=content_dedup,
-                session_date=session_date, participants=participants)
-        return tortoise_session_capture(conversation, harness=harness,
-                                        session_id=session_id,
-                                        machine_id=machine_id, model=model)
-    return _SafeError({"error": "nothing to mine — pass conversation= for one session "
-                                "transcript (a turn list, or a raw transcript string "
-                                "with source_id=), or items= for a distilled batch",
-                       "code": ERR_INVALID})
+    return tortoise_ingest_knowledge(
+        conversation=conversation,
+        session_id=session_id,
+        harness=harness,
+        machine_id=machine_id,
+        model=model,
+        source_id=source_id,
+        extract_entities=extract_entities,
+        content_dedup=content_dedup,
+        session_date=session_date,
+        participants=participants,
+        items=items,
+        agent_name=agent_name,
+        threshold=threshold,
+    )
 
 
 def tortoise_mine_knowledge_from_directory(directory: str,
@@ -7278,7 +8263,8 @@ def tortoise_update_entity(id: str, props: Any = None) -> dict:
     _reject = _reject_server_managed_props(props)
     if _reject:
         return _SafeError({"error": _reject, "code": ERR_INVALID})
-    return _safe(_quota_gated(_get_org_sdk().update_knowledge, "points"), id, **(props or {}))
+    return _safe(_quota_gated(_get_org_sdk().update_knowledge, "points",
+                              truth_carried=True), id, **(props or {}))
 
 def tortoise_delete_entity(id: str, dry_run: bool = False) -> dict | bool:
     """Delete any entity by ID.
@@ -7327,6 +8313,20 @@ def _link_entities_scalar_abuse_weight(result, args, kwargs) -> int:
     except Exception:  # metering must never block the write
         return 0
     return 1 if (upper in epistemic or kwargs.get("operator") is True) else 0
+
+
+def _link_entities_truth_carried(args: tuple, kwargs: dict) -> bool:
+    """Does this scalar ``link_entities`` call reach a record-first writer (#16385)?
+
+    Every arm of ``TortoiseSDK.link_entities`` commits to Postgres/journal
+    before FalkorDB EXCEPT the provenance arm (which calls
+    ``proj.link_source_to_entity`` directly with no journal record). No other
+    arm honors ``entity_label`` (every other arm refuses it), and an omitted
+    ``relation=""`` with ``entity_label`` can infer ``"references"`` and route
+    to the provenance arm — so any truthy ``entity_label`` fails closed at the
+    gate without publishing a ``CacheFoldDenial``.
+    """
+    return not bool(kwargs.get("entity_label"))
 
 
 def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
@@ -7476,7 +8476,8 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
                     "code": ERR_INVALID})
             op_type, semantics = SEMANTICS_MECHANISMS[door_meaning], door_meaning
         return _safe(
-            _quota_gated(sdk._create_operator, "points", abuse_weight=1),
+            _quota_gated(sdk._create_operator, "points",
+                         abuse_weight=1, truth_carried=True),
             op_type, from_id, targets, label=label,
             direction=direction or "bidirectional",
             promote_source=promote_source, semantics=semantics)
@@ -7507,7 +8508,8 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
     # majority; passing none under-counts the operator half. The helper reads the SDK's
     # own dispatch table, so the two spellings cannot drift.
     return _safe(_quota_gated(sdk.link_entities, "points",
-                              abuse_weight=_link_entities_scalar_abuse_weight),
+                              abuse_weight=_link_entities_scalar_abuse_weight,
+                              truth_carried=_link_entities_truth_carried),
                  relation, from_id, targets[0],
                  operator=op_flag, direction=direction, confidence=confidence,
                  weight=weight, label=label, batch_id=batch_id,
@@ -7539,12 +8541,49 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
     and the payload's `declaredBetweenTheseKinds` names what those are.
     (Param order kept from the legacy surface:
     source_id, target_id, predicate → SDK create_edge(relation, from_id, to_id).)
+
+    ⛔ A QUALIFIED PREDICATE IS REFUSED here as on every generic door (#14936
+    review P1-C): `access` carries `read`/`write`/`read-write`, and this door has
+    no qualifier parameter, so writing it would assert `uses` under another name.
+    It is written from the RELATION RECORD (extraction/narrative), where the
+    qualifier is validated (`pack_registry.validate_relation_qualifier`).
     """
-    return _safe(_quota_gated(_get_org_sdk()._create_edge, "points"),
+    from tortoise.pack_registry import bare_edge_refusal
+    _bare_refusal = bare_edge_refusal(predicate)
+    if _bare_refusal is not None:
+        return _SafeError({"error": _bare_refusal, "code": ERR_INVALID})
+    return _safe(_quota_gated(_get_org_sdk()._create_edge, "points",
+                              truth_carried=True),
                  predicate, source_id, target_id)
 
 
-def tortoise_get_governance(subject_id: str) -> list:
+# ⛔ THE ANNOTATION IS PARAMETRIZED (`list[dict]`, not bare `list`) AND THAT IS THE
+# WIRE SHAPE, not style. This door is a pass-through whose rows are dicts
+# (`TortoiseSDK._get_owned_entities` returns `[{**dict(row), "direction": …}]`), and
+# FastMCP derives the `x-fastmcp-wrap-result` envelope from THIS annotation.
+# MEASURED: on fastmcp 3.4.6 a BARE `-> list` still got the envelope
+# (`{"result": {"type": "array", "items": {}}}`), and on fastmcp 4.2.6 — the pin this
+# tree carried from #15311 until the 4.2.7 bump, and still measured so on 4.2.7 — it
+# derives NO output schema at all, so the door shipped
+# a bare text block instead of `{"result": [...]}`: the #10085 shape, where a caller
+# has to parse JSON twice and the failure arms lose the envelope the seam repairs.
+# `tests/test_mcp_wrap_envelope_error_8482.py`'s class sweep is what caught it (typed
+# carriers 15 against the floor 16).
+# ⛔ SCOPE — this restores ONE door's ENVELOPE, and its declared item type is narrower than
+# the pre-bump one (`items: {}` under 3.4.6 against `{type: object, additionalProperties:
+# true}` here — every row IS a dict, so no real payload can fail it). It does not close the class.
+# The nine `-> Any` container doors (`get`, `get_entity`, `overview`, `graph_overview`,
+# `search_knowledge`, `list_knowledge`, `check_confidence`, `explore_connections`,
+# `review_link_candidates`) all derive no output schema under fastmcp 4, but only THREE of
+# them ship a bare text block for a list return — `get`, `get_entity` and
+# `review_link_candidates`. SIX build `{"result": …}` by hand at the container boundary
+# (`_row_section_envelope`: `overview` — which `graph_overview` delegates to —
+# `search_knowledge`, `list_knowledge`, `check_confidence`, `explore_connections`), so
+# they are already correct on the wire and typing them would REPLACE a working
+# hand-built envelope on live contract doors. Typing any of them is an
+# ADVERTISED-output-schema change without an owner approval behind it, so the scope here
+# is stated as three doors, not nine: it is not a tidy-up for this lane.
+def tortoise_get_governance(subject_id: str) -> list[dict]:
     """Every entity joined to a Subject by an ownedBy edge, each with its direction.
 
     Alias → get(id, type='governance') (epic #888 W3). Each row carries
@@ -7577,6 +8616,10 @@ _OVERVIEW_SECTIONS = (
     # advertised door onto that read would also give one SDK method two different
     # defaults — the container's shared `limit=50` against the door's `limit=2`.
     "validate_domain", "audit", "dream_health",
+    # #15195 — the choice-set landscape. A READ section only: the write door is
+    # `tortoise_choices`, because a write and an orientation read answer
+    # different questions (#4282's one-door-per-question rule).
+    "choices",
 )
 # ⛔ This tuple is the approved container's set (`TortoiseSDK.GRAPH_OVERVIEW_SECTIONS`)
 # PLUS `_OVERVIEW_TRANSPORT_ONLY_SECTIONS` below, and NOTHING else. It was an
@@ -7624,17 +8667,26 @@ _OVERVIEW_TRANSPORT_ONLY_SECTIONS = ("graphs", "health")
 
 #: Sections that REQUIRE an argument, so the no-`section` combined summary cannot
 #: call them. `topics` was the only one; #4282 added `validate_domain` (needs
-#: `domain`). `audit` and `dream_health` take no argument but are ALSO kept out of
-#: the default summary on purpose: the summary a caller gets with no `section` must
-#: stay byte-identical to what `tortoise_overview` returned before this
+#: `domain`). `audit`, `dream_health` and #15195's `choices` take no argument but are
+#: ALSO kept out of the default summary on purpose: the summary a caller gets with no
+#: `section` must stay byte-identical to what `tortoise_overview` returned before this
 #: consolidation, and adding keys to it is a behaviour change nobody asked for.
 #: Pass the section explicitly for any of them.
+#:
+#: ⛔ `choices` was approved as a SECTION (#15519, owner ruling 2026-12-07) — it is
+#: dispatchable and named by the refusal like every other value. It is NOT part of the
+#: default envelope: the approval covered the read, not a twelfth key on the summary
+#: that every no-argument `tortoise_graph_overview()` call returns. Adding it there
+#: would have changed what the door answers without anyone asking, which is the one
+#: thing this set exists to prevent — so it is listed here and the eleven-key envelope
+#: below is untouched.
 #:
 #: PINNED LITERALLY, not derived: `_OVERVIEW_DEFAULT_SUMMARY_KEYS` below is the
 #: assertable form of "the default envelope did not move", and a test compares it to
 #: the pinned tuple — a derivation from these two constants would agree with any
 #: edit to them and could never fail.
-_OVERVIEW_SUMMARY_SKIP = frozenset({"topics", "validate_domain", "audit", "dream_health"})
+_OVERVIEW_SUMMARY_SKIP = frozenset({"topics", "validate_domain", "audit", "dream_health",
+                                  "choices"})
 
 #: The exact keys (in dispatch order) the no-`section` summary returns. 11 before
 #: #4282 and 11 after it — that equality is the claim this constant makes testable.
@@ -7769,7 +8821,11 @@ def _overview_summary(rows: Any, group_field: str, out_field: str,
 def _overview_section(section: str, entity_id: str | None,
                       days: int, limit: int,
                       domain: str | None = None,
-                      point_kinds: list[str] | None = None) -> Any:
+                      point_kinds: list[str] | None = None,
+                      read: str | None = None,
+                      source: str | None = None,
+                      set: str | None = None,
+                      decision: str | None = None) -> Any:
     """Dispatch one overview section to its original tool body."""
     if section == "taxonomy":
         return tortoise_taxonomy()
@@ -7813,9 +8869,51 @@ def _overview_section(section: str, entity_id: str | None,
         # member excluded from tenant HTTP (`http_policy=False`), and the guard
         # that refuses it there lives in the handler, not in the registry.
         return tortoise_dream_health()
+    if section == "choices":
+        # #15195. `read` DEFAULTS to `browse` — an omitted selector must not fail
+        # the call, because "show me the choices" IS the orientation question
+        # (AX: the intent is legible and only the selector is missing).
+        return _safe(
+            _get_org_sdk().graph_overview,
+            section="choices", read=read or "browse", source=source,
+            set_id=set, decision=decision)
     return _SafeError(
         {"error": f"overview: unknown section {section!r}. "
                   f"Valid sections: {', '.join(_OVERVIEW_SECTIONS)}"})
+
+
+def tortoise_choices(operation: str = "add",
+                     word: str | None = None,
+                     source: str | None = None,
+                     members: list[str] | None = None,
+                     retire: list[str] | None = None,
+                     set: str | None = None) -> Any:
+    """Record and edit a SET of things that are alternatives or collaborators.
+
+    #15195. One door, selected by `operation` (#4282's shape): a set has a SOURCE
+    and a WORD, and the word alone decides how much belief the set carries.
+
+    ⛔ `operation` DEFAULTS to `add` — the additive arm — so an omitted operation
+    cannot retire anything.
+
+    The reply is a receipt (§6.3) or a refusal (§7.6); a refusal is a VALUE,
+    not an exception, because the fifteen states each carry a third part saying
+    what to do next.
+    """
+    try:
+        # ⛔ The seam's parameter is `set` (the door's own spelling), NOT `set_id`:
+        # `read_choices` takes `set_id`, so the two differ on purpose and a
+        # copy-paste between them is a TypeError the caller sees as `{"error": ...}`
+        # instead of a receipt. Measured: it answered exactly that on the first
+        # served call.
+        return _get_org_sdk()._choice_set_write(
+            operation=operation, word=word, source=source,
+            members=members, retire=retire, set=set)
+    except Exception as exc:
+        # A SCHEMA usage error is not one of the fifteen states (§7.1 pins those as
+        # emitting no refusal text), so it is surfaced verbatim rather than dressed
+        # as a receipt a caller could mistake for guidance.
+        return _SafeError({"error": str(exc)})
 
 
 def _row_section_envelope(result: Any) -> Any:
@@ -7878,25 +8976,68 @@ def _row_section_envelope(result: Any) -> Any:
     )
 
 
+def _with_scope_note(payload: Any, note: str) -> Any:
+    """Add the ONE-LINE `scope` notice to the shape the arm returned (#15563).
+
+    ⛔ WHY THIS EXISTS INSTEAD OF A DICT SPREAD. The first cut did
+    `{**payload, "scopeNote": note}` behind an `isinstance(payload, dict)` gate, and
+    `_row_section_envelope` turns every LIST arm into a `ToolResult` — so `hybrid`,
+    the only arm whose PAGE is the routed population, never carried the note while the
+    dict-shaped `issue_insight` arm (which runs its own search behind a relevance
+    gate) did. A reviewer measured it end to
+    end: `hybrid: type=ToolResult note=None`. The advertised feature was therefore
+    absent from the surface it was written for.
+
+    ⛔ SO THE MAPPING BRANCH IS GONE (#15583 review, P2 — measured): every call site is
+    gated on the arm applying `scope`, and the ONE arm that does (`hybrid`) calls
+    `_tortoise_fts_query`, which returns rows — so a successful payload is ALWAYS a
+    ``ToolResult``, and a ``dict`` here is always a refusal (returned untouched).
+    Keeping `{**payload, "scopeNote": note}` alive as a second branch would be a path
+    no call can reach, which is exactly what a reader would take as evidence that some
+    arm still answers a mapping.
+
+    The note rides ``structured_content``, next to the ``result`` rows
+    ``_row_section_envelope`` put there. ⚠️ The ``content`` text is the rows' JSON and
+    stays a LIST: making it an object to carry a notice would change the wire shape of
+    every search reply, which is the kind of collateral a notice does not get to cause.
+
+    A refusal (``_SafeError``) is returned untouched — it already carries the reason.
+    """
+    if isinstance(payload, dict):
+        return payload
+    structured = getattr(payload, "structured_content", None)
+    # ⛔ NO `"error"` TEST HERE (#15583 review, P2): a refusal is a `_SafeError`, which IS
+    # a dict and returns above, and `_row_section_envelope` builds this dict as
+    # `{"result": rows}` — so an error key can never be on this path.
+    if isinstance(structured, dict):
+        return payload.model_copy(
+            update={"structured_content": {**structured, "scopeNote": note}})
+    return payload
+
+
 def tortoise_overview(section: str | None = None,
                       entity_id: str | None = None,
                       days: int = 30,
                       limit: int = 50,
                       domain: str | None = None,
-                      point_kinds: list[str] | None = None) -> Any:
+                      point_kinds: list[str] | None = None,
+                      read: str | None = None,
+                      source: str | None = None,
+                      set: str | None = None,
+                      decision: str | None = None) -> Any:
     """Graph orientation in one call — consolidates the list_*/status/health/
     taxonomy/structure zoo (epic #888 W3, PR #912).
 
     section selects one orient surface. The full set is `_OVERVIEW_SECTIONS`:
       taxonomy | structure | structure_check | pointkinds | tags | sources |
       namespaces | graphs | topics | health | status | stale | validate_domain |
-      audit | dream_health
+      audit | dream_health | choices
     Each section returns exactly what the legacy tool returned.
 
     Omit section → compact combined summary: {section: result} for every section NOT in
-    `_OVERVIEW_SUMMARY_SKIP` — `topics` (requires entity_id) and the three #4282 additions
-    are excluded, so the default envelope stays the eleven keys it has always had
-    (`_OVERVIEW_DEFAULT_SUMMARY_KEYS`). The UNCAPPED sections
+    `_OVERVIEW_SUMMARY_SKIP` — `topics` (requires entity_id), the three #4282 additions
+    and #15195's `choices` are excluded, so the default envelope stays the eleven keys
+    it has always had (`_OVERVIEW_DEFAULT_SUMMARY_KEYS`). The UNCAPPED sections
     whose size grows with the graph's ROWS rather than its shape (a fixed
     vocabulary) are reported as bounded counts, never as rows, so the summary
     stays compact as the graph grows (#3510). Each number in a section's
@@ -7922,7 +9063,9 @@ def tortoise_overview(section: str | None = None,
                 # requires an argument, or is deliberately not part of the
                 # default summary — see `_OVERVIEW_SUMMARY_SKIP`.
                 continue
-            result = _overview_section(sec, entity_id, days, limit)
+            result = _overview_section(sec, entity_id, days, limit,
+                                       read=read, source=source, set=set,
+                                       decision=decision)
             if isinstance(result, _SafeError):
                 # #11153: a section that was REFUSED is remembered, not buried.
                 # Folding it into `combined[sec]` puts the failure one level down
@@ -7970,6 +9113,8 @@ def tortoise_overview(section: str | None = None,
         return _SafeError({"error": f"overview: section must be a string, got "
                                     f"{type(section).__name__}"})
     result = _overview_section(section.strip().lower(), entity_id, days, limit,
+                               read=read, source=source, set=set,
+                               decision=decision,
                                domain=domain, point_kinds=point_kinds)
     # #10085: a ROW section (a list) needs the structured payload its own alias
     # ships; see `_row_section_envelope`. Deliberately written as `return
@@ -7987,7 +9132,11 @@ def tortoise_graph_overview(section: str | None = None,
                             days: int = 30,
                             limit: int = 50,
                             domain: str | None = None,
-                            point_kinds: list[str] | None = None) -> Any:
+                            point_kinds: list[str] | None = None,
+                            read: str | None = None,
+                            source: str | None = None,
+                            set: str | None = None,
+                            decision: str | None = None) -> Any:
     """What is in this memory graph and how it is shaped (#4282 row 6).
 
     The approved container name for the orientation family. `section` selects the
@@ -8017,7 +9166,8 @@ def tortoise_graph_overview(section: str | None = None,
     """
     return tortoise_overview(section=section, entity_id=entity_id, days=days,
                              limit=limit, domain=domain,
-                             point_kinds=point_kinds)
+                             point_kinds=point_kinds, read=read, source=source,
+                             set=set, decision=decision)
 
 
 # ── #11609 Phase 2 — the READ/QUERY containers (#4282) ────────────────────────
@@ -8048,6 +9198,7 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
                               limit: int | None = None,
                               offset: int = 0,
                               include_retracted: bool = False,
+                              scope: str | None = None,
                               min_confidence: float = 0.0,
                               order_by: str = "relevance",
                               threshold: float = 0.0,
@@ -8063,9 +9214,108 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     """Find things by text — full-text and hybrid (#4282 row 3).
 
     One search door; `mode` selects the question (hybrid | full_text | tag |
-    sessions | entry_points | issue_insight). Every arm answers with the rows its
-    own read returned, and an unknown mode refuses naming the valid set.
+    sessions | entry_points | issue_insight). `scope` names the POPULATION
+    (current | history | all). Every arm answers with the rows its own read
+    returned, and an unknown mode or scope refuses naming the valid set.
     """
+    # ── `scope=` — the caller-named population (owner decision 2026-12-07) ──
+    #
+    # ⛔ `scope: str | None = None` in the SIGNATURE, with `default: "current"`
+    # advertised by `_with_search_scope_help` (tool_registry). `None` is what makes
+    # "the caller never named a word" OBSERVABLE, which is the precondition for the
+    # one-line notice below — with a `"current"` literal in the signature, an
+    # explicit `scope='current'` would be indistinguishable from an omission and the
+    # notice would fire on a caller who had already said exactly what they meant.
+    # The SERVED schema is still the approved `scope="current"` (see the helper),
+    # so a caller reading the tool sees the default the decision specified.
+    scope_omitted = scope is None or (isinstance(scope, str) and not scope.strip())
+    # ⛔ VALIDATED HERE *AND* IN THE SDK, deliberately: this door refuses before the
+    # read so the sentence a caller sees is the `scope` one rather than an arm-guard
+    # sentence about a different argument, and the SDK keeps its own guard for
+    # non-MCP callers. Both render the SAME functions, so they cannot disagree.
+    if not scope_omitted and (not isinstance(scope, str) or scope.strip().lower() not in SCOPES):
+        return _SafeError({"error": unknown_scope_refusal(scope)})
+    _scope_word = SCOPE_CURRENT if scope_omitted else scope.strip().lower()
+    # ⛔ `history` IS AN ENUMERATION AND CANNOT CARRY A `query` (#15563 review, P1).
+    # Refused at the DOOR, through the shared sentence, so the caller is told about
+    # the word they passed — reaching the SDK instead produces a sentence about
+    # `ended_scope`, a parameter this door does not expose.
+    # ⛔ `query is not None`, NOT truthiness: `""` was SENT, and it is counted as
+    # sent by the very list the arm refuses by (`_retrieval_knobs` reads
+    # `query is not None`), so a truthy gate let `query=""` slip past this sentence
+    # and reach `ended_scope`'s — the "parameter this door does not expose" sentence
+    # this guard exists to prevent (#15563 review, P2).
+    # ⛔ AND ONLY WHERE `scope` IS APPLIED (#15563 review, P2 — measured): on the arms
+    # that refuse `scope`, this sentence's own remedy is refused as well, so firing it
+    # there costs a second round trip where the arm's sentence names the mode. Read
+    # from the SDK's table, never a literal, so the two cannot drift.
+    #
+    # ⛔ AND ONLY FOR A FAMILY THE ENDED READ SERVES (#15583 review, P2 — measured).
+    # `history` maps to `enumerate_ended`, which REFUSES a family with no lifecycle
+    # (`event`/`operator`/`source` — `tortoise/ended.py`), and the router gates on the
+    # same table. Firing this sentence for `entity_type='event'` therefore prescribes
+    # "keep `scope='history'`, omit `query`" — a call that arm REFUSES — which is the
+    # two-hop repair this sentence exists to remove. The table is READ, not re-typed.
+    #
+    # ⛔ THE LOOKUP IS TYPED BEFORE IT NORMALISES (#15563 review, P2 — measured).
+    # `(mode or "hybrid").strip().lower()` is the SDK's own expression and there it runs
+    # INSIDE `_safe`, which converts a truthy non-str `mode` into an error payload; the
+    # same expression here ran OUTSIDE `_safe`, so `mode=5` raised `AttributeError` out of
+    # the tool body — a new un-funnelled crash path for a value the served schema cannot
+    # describe (it types `mode` as a string, so only an in-process caller reaches it).
+    # ⛔ IT MIRRORS `(mode or "hybrid")`, FALSY SPELLINGS INCLUDED (#15583 review, P2 —
+    # measured): a plain `isinstance(mode, str)` guard dropped `mode=0`/`False`/`[]` from
+    # the arm lookup, where the SDK reads every falsy value as `hybrid` and routes — so a
+    # history-shaped question with `mode=0` lost its notice, condition 1's silence for a
+    # spelling the SDK accepts. A TRUTHY non-str names no arm, so no `scope` guard fires
+    # and the caller gets the funnelled `_safe` payload — as `main` did.
+    _mode_or_default = mode or "hybrid"
+    _arm_mode = (_mode_or_default.strip().lower()
+                 if isinstance(_mode_or_default, str) else None)
+    if _arm_mode is None:
+        _scope_applies = False
+    else:
+        _scope_applies = "scope" in TortoiseSDK.SEARCH_ARM_ARGUMENTS.get(
+            _arm_mode, frozenset())
+    # The families `enumerate_ended`, the state router and `scope='history'` all serve —
+    # one table (`tortoise/ended.FAMILIES`), read here so a sentence cannot prescribe a
+    # value the read refuses on this `entity_type` (#15583 review, P2 — measured).
+    from tortoise.ended import FAMILIES as _ENDED_FAMILIES
+    # ⛔ TYPED BEFORE IT HASHES (#15583 review, P2 — measured): `entity_type in <dict>`
+    # raises `TypeError: unhashable type: 'list'` for a list/dict, OUTSIDE `_safe` — the
+    # same escape round 2 closed for `mode`. A non-str `entity_type` is served by no arm,
+    # so no `scope` guard fires and the SDK's own `entity_type` sentence answers from
+    # inside `_safe`, which is where `main` put it.
+    _history_served = isinstance(entity_type, str) and entity_type in _ENDED_FAMILIES
+    if (_scope_applies and _history_served and _scope_word == SCOPE_HISTORY
+            and query is not None):
+        return _SafeError({"error": history_with_query_refusal(
+            include_retracted=bool(include_retracted))})
+    # ⛔ ARM-GATED LIKE ITS SIBLING ABOVE (#15563 review, P2 — measured). Without
+    # `_scope_applies`, `mode='sessions'` + `include_retracted=True` + a CONFLICTING
+    # scope (`history`) was answered with "Pass `scope='all'` for both" — a call that arm
+    # REFUSES — while the arm's own "cannot be applied on mode" sentence (the one-hop
+    # repair) never got to speak.
+    #
+    # ⛔ AND `current` IS NOT A CONFLICT (#15563 review, P1 — measured). `current` is the
+    # schema's advertised `default`, so a client that MATERIALISES that default sent
+    # `scope='current'` beside `include_retracted=True` — a call `main` SERVED (resolved to
+    # `all`) and that the first cut refused, against the owner decision's condition 2 ("the
+    # deprecated spelling keeps an existing call's read"). The advertised default is read
+    # as "the caller named no DIFFERENT population", and the deprecation resolves it to
+    # `all` as before. `history` still conflicts: no client can restate it by materialising
+    # a default, and it means a population `include_retracted` cannot widen.
+    # ⛔ `history` IS THE ONLY REACHABLE CONFLICT (#15583 review, P2): an OMITTED word
+    # IS `SCOPE_CURRENT` and `all` agrees with the alias, so `not in (all, current)`
+    # was two conjuncts saying what this one value says.
+    if (_scope_applies and include_retracted and _scope_word == SCOPE_HISTORY):
+        return _SafeError({"error": include_retracted_conflict_refusal(
+            scope, history_served=_history_served)})
+    # ⛔ `scope` FORWARDED AS `None` WHEN OMITTED, never as `"current"`: the SDK
+    # distinguishes the two (an explicit `current` suppresses the ENDED route, an
+    # omission keeps today's behaviour), and collapsing them here would make the
+    # served help false for one of the two spellings (#15563 review, P2).
+    _scope_fwd = None if scope_omitted else _scope_word
     # ⛔ #12582 CARRIED TO THIS DOOR FROM THE ARCHIVED `tortoise_query` (#11609 lane
     # P12). A `kind` that is SET but not a string (`True`, `1`, `5`, `["statement"]`)
     # can never MATCH: the accessor builds an equality against a string property, so
@@ -8096,14 +9346,93 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     # the list arms (`hybrid`, `sessions`, `entry_points`) ship `{"result": [...]}`
     # exactly as the doors they absorbed did; the dict arms (`tag`'s page,
     # `issue_insight`) and any `_SafeError` refusal pass through untouched.
-    return _row_section_envelope(_safe(
-        _get_org_sdk().search_knowledge, query, mode, kind=kind, tag=tag,
-        entity_type=entity_type, limit=limit, offset=offset,
-        include_retracted=include_retracted, min_confidence=min_confidence,
-        order_by=order_by, threshold=threshold,
-        relationship_filter=relationship_filter,
-        traversal_path=traversal_path, agent=agent, topics=topics, after=after,
-        before=before, title=title, body=body, repo=repo))
+    try:
+        _search_result = _safe(
+            _get_org_sdk().search_knowledge, query, mode, kind=kind, tag=tag,
+            entity_type=entity_type, limit=limit, offset=offset,
+            include_retracted=include_retracted, scope=_scope_fwd,
+            min_confidence=min_confidence,
+            order_by=order_by, threshold=threshold,
+            relationship_filter=relationship_filter,
+            traversal_path=traversal_path, agent=agent, topics=topics,
+            after=after, before=before, title=title, body=body, repo=repo)
+    except _QueryOmitted:
+        # #16154: consume the private omission only inside the already-refused
+        # dispatch; end this abandoned tool branch before any notice/envelope.
+        return {}
+    payload = _row_section_envelope(_search_result)
+    # ── THE UNCERTAINTY LINE (owner decision 2026-12-07, condition 1) ──
+    #
+    # "Omitting it must never be wrong silently." When the caller never named a
+    # `scope` and the question LOOKS like a history question, say so in one line and
+    # name the word — the caller learns the explicit spelling from the reply that
+    # used the implicit one.
+    #
+    # ⛔ IT CLAIMS ONLY WHAT IS CERTAIN. The SDK's router fires only for a PLAIN
+    # question (a retrieval knob at a non-default value suppresses it), and this note
+    # does not know that gate's outcome — so it says the question LOOKS like a
+    # history question and names the word. It must NOT claim "it was answered from
+    # the ended population": with `threshold=0.3` that sentence would be false, and a
+    # wrong cause is worse than no note.
+    #
+    # ⛔ IT MUST REACH THE SHAPE THE ARM ACTUALLY RETURNS (#15563 review, P1). The
+    # first cut gated on `isinstance(payload, dict)`, and `_row_section_envelope`
+    # turns every LIST arm into a `ToolResult` — so `hybrid` (the only arm whose PAGE
+    # is the routed population; `entry_points`/`issue_insight` also reach the router,
+    # then drop or gate its rows) never carried the note, while the dict-shaped
+    # `issue_insight` arm, which the gate let through, did. Measured by a reviewer end
+    # to end: `hybrid: type=ToolResult note=None`. The note now goes into
+    # `structured_content` for a `ToolResult`; a mapping on this path is a REFUSAL and
+    # is returned untouched (`_with_scope_note`), so there is no second shape.
+    #
+    # ⛔ ADDITIVE AND ONLY ON A WORD THAT DOES NOT ROUTE: a caller who named `history` or
+    # `all` has nothing to be told — they already chose a population. `_SafeError` payloads
+    # carry the refusal instead, and a non-`scope` arm has no population to report.
+    #
+    # ⛔ AND AN EXPLICIT `current` GETS ITS OWN LINE (#15563 review, P1 — measured).
+    # `current` is the schema's advertised `default`, and NAMING it suppresses the ENDED
+    # route (the LIVE commitments population still routes)
+    # — so the client that materialises the advertised default holds a DIFFERENT read from
+    # the one an omission gets, and the first cut said nothing at all about it
+    # (`explicit current -> scopeNote: None`). That is condition 1's silence one spelling
+    # over. `SCOPE_OMITTED_LINE` cannot be reused: it begins "`scope` was not given", which
+    # is FALSE here, and a wrong cause is worse than no note.
+    #
+    # ⛔ AND ONLY ON AN ARM THAT APPLIES `scope` (#15563 review, P1 — measured).
+    # `scope` is in ONE arm's argument set (`TortoiseSDK.SEARCH_ARM_ARGUMENTS`), so the
+    # note's own prescription (`scope='all'`) is REFUSED on the other five — the reply
+    # that told a caller to act would hand them an error. (Not "nothing routes there":
+    # `entry_points` and `issue_insight` do reach the router; they just do not apply a
+    # population, which is why their replies cannot be prescribed one.)
+    # The table is READ, not re-typed: a second literal would be a second home, and
+    # the note would outlive the set it describes.
+    # ⛔ AND NOT BESIDE `include_retracted` (#15583 review, P1 — measured). The
+    # deprecated flag resolves the read to `all` (`sdk.py` floors `scope_word` to
+    # `SCOPE_ALL`), so on that path BOTH notes would be false: the omitted one tells a
+    # caller holding both populations to pass `scope='all'`, and the explicit one says
+    # the live graph was named while the read carried the ended rows too. A wrong cause
+    # is worse than no note — and here the caller's read was never live-only, so there
+    # is no silence to close either.
+    # ⛔ AND ONLY FOR A FAMILY `scope='history'` SERVES (#15583 review, P2 — measured):
+    # both notes name that value as one of the two ways out, and `enumerate_ended`
+    # refuses a family with no lifecycle, so for `entity_type='event'` the note would
+    # prescribe a call the read rejects. There is no silence to close on that path
+    # either — the population does not exist for the family, so the relevance read is
+    # the only answer. (The router's `missed_route` report exists but this door has no
+    # sink for it, so there is no remedy a note could offer that the read accepts.)
+    # ⛔ NORMALISED THE WAY THE SDK NORMALISES IT (#15563 review, P2 — measured):
+    # `search_knowledge` does `(mode or "hybrid").strip().lower()`, and the served
+    # `mode` is an unconstrained string, so `mode='Hybrid'` / `' hybrid '` route and
+    # serve the ended rows — and an un-normalised lookup here dropped the note, which
+    # is condition 1's silence for a spelling the SDK accepts.
+    if (_scope_applies and _history_served and query and not include_retracted
+            and _scope_word == SCOPE_CURRENT):
+        from tortoise.state_intent import ENDED, detect_state_question
+        if detect_state_question(query).population == ENDED:
+            payload = _with_scope_note(
+                payload,
+                SCOPE_OMITTED_LINE if scope_omitted else SCOPE_CURRENT_LINE)
+    return payload
 
 
 def tortoise_list_knowledge(kind: str = "claim",
@@ -8488,7 +9817,8 @@ def tortoise_update_knowledge(id: str, props: Any = None,
         end = invalid_at if invalid_at is not None else valid_until
         if dry_run:
             return _safe(_preview_invalidate, _get_org_sdk(), id, corrected_by_id)
-        return _safe(_quota_gated(_get_org_sdk()._invalidate_point, "points"),
+        return _safe(_quota_gated(_get_org_sdk()._invalidate_point, "points",
+                                  truth_carried=True),
                      id, corrected_by_id, valid_to=end)
 
     if arms["temporal"]:
@@ -8503,7 +9833,8 @@ def tortoise_update_knowledge(id: str, props: Any = None,
         end = invalid_at if invalid_at is not None else valid_until
         if dry_run:
             return _safe(_preview_retract_point, _get_org_sdk(), id)
-        return _safe(_quota_gated(_get_org_sdk()._retract_point, "points"),
+        return _safe(_quota_gated(_get_org_sdk()._retract_point, "points",
+                                  truth_carried=True),
                      id, valid_to=end)
 
     if dry_run:
@@ -8559,7 +9890,10 @@ def tortoise_supersede_knowledge(old_id: str, new_id: str,
 
 def tortoise_adjust_relationship(id: str,
                                  reason: str | None = None,
-                                 strength: float | None = None,
+                                 magnitude: Literal[
+                                     "slight", "moderate", "strong", "decisive"
+                                 ] | None = None,
+                                 charge: Literal["decrease", "increase"] | None = None,
                                  credibility: str | int | float | None = None,
                                  bias: float | None = None,
                                  precision: float | None = None,
@@ -8570,8 +9904,10 @@ def tortoise_adjust_relationship(id: str,
 
     Dispatches on the ADJUSTMENT:
 
-      reason=/strength=/credibility=  → MITIGATE (the graded dampener). Was
-                                        `tortoise_mitigate_operator`.
+      reason=/magnitude=/charge=/credibility=
+                                      → MODULATE the link's relevance (the
+                                        signed modulator, neutral exactly 1.0).
+                                        Was `tortoise_mitigate_operator`.
       bias/precision/consistency/directness
                                       → ANNOTATE the four dimensions. Was
                                         `tortoise_annotate_operator`.
@@ -8580,6 +9916,14 @@ def tortoise_adjust_relationship(id: str,
     published, and selects the same two arms explicitly — so that door retires
     here as well, with no third code path. An unknown `action` is refused with the
     two values that exist (never defaulted: a wrong arm writes the wrong thing).
+
+    ⛔ `strength` is GONE from this door (#14936). It was a free numeric
+    magnitude, and this is the door the onboarding document TEACHES — so leaving
+    it here kept the unusable elicitation alive on the surface that a reader
+    actually follows. `charge`/`magnitude` are closed choices with the ladder
+    bracketed in `tortoise_mitigate_operator`'s description; the numeric spelling
+    still answers on the retired `tortoise_operator_action` shim and on the SDK
+    method, which the ingest connection contract depends on.
 
     ⛔ Annotating a link IS `update_knowledge` on it (`beta-sdk-surface.md` row 25,
     which states it in both directions) — the container accepts it because the
@@ -8591,8 +9935,9 @@ def tortoise_adjust_relationship(id: str,
         if action not in ("mitigate", "annotate"):
             return _SafeError({
                 "error": (f"adjust_relationship: unknown action {action!r} — the "
-                          "documented values are 'mitigate' (reason=/strength=) "
-                          "and 'annotate' (bias/precision/consistency/directness)."),
+                          "documented values are 'mitigate' (reason=/magnitude=/"
+                          "charge=) and 'annotate' "
+                          "(bias/precision/consistency/directness)."),
                 "code": ERR_INVALID})
         if action == "annotate" and any(d is None for d in dims):
             return _SafeError({
@@ -8607,13 +9952,14 @@ def tortoise_adjust_relationship(id: str,
         # ⛔ ONE arm per call — the SAME rule the fields-only spelling below
         # enforces. A keyword the chosen arm cannot record is REFUSED here, not
         # dropped: the `action=` spelling used to hand `credibility` (and
-        # `bias..directness` under 'mitigate', `reason`/`strength` under
+        # `bias..directness` under 'mitigate', `reason`/`magnitude` under
         # 'annotate') to `tortoise_operator_action`, which discarded whatever its
         # single branch did not read and returned success (#12915 review F4).
         if action == "annotate":
             stray = [name for name, value in
-                     (("reason", reason), ("strength", strength),
-                      ("credibility", credibility)) if value is not None]
+                     (("reason", reason), ("magnitude", magnitude),
+                      ("charge", charge), ("credibility", credibility))
+                     if value is not None]
         else:
             stray = [name for name, value in zip(
                 ("bias", "precision", "consistency", "directness"), dims,
@@ -8629,13 +9975,21 @@ def tortoise_adjust_relationship(id: str,
                           "from a full one."),
                 "code": ERR_INVALID})
         if action == "mitigate":
+            # Routed through the retired shim, exactly as before (#14936 kept the
+            # ROUTE and changed the KEYWORDS): `tortoise_operator_action` owns the
+            # one-arm rules for this arm, and sending this spelling straight to
+            # `tortoise_mitigate_operator` would leave the two doors disagreeing
+            # again — the #12915 F4 defect this routing exists to close. The shim
+            # still accepts the legacy numeric `strength` for old callers; this
+            # door does not offer it, so it is never forwarded.
             return tortoise_operator_action(
                 action, id, reason=reason,
-                strength=0.5 if strength is None else strength,
+                **({} if magnitude is None else {"magnitude": magnitude}),
+                **({} if charge is None else {"charge": charge}),
                 credibility=credibility)
-        # The annotate arm takes the four dimensions and NOTHING else: `strength`
-        # has a mitigate-side default, so forwarding it here would hand the
-        # annotate branch a keyword it must refuse (#12915 review).
+        # The annotate arm takes the four dimensions and NOTHING else: every
+        # mitigate-side keyword has a default, so forwarding one here would hand
+        # the annotate branch a keyword it must refuse (#12915 review).
         return tortoise_operator_action(
             action, id, bias=bias, precision=precision, consistency=consistency,
             directness=directness)
@@ -8651,28 +10005,34 @@ def tortoise_adjust_relationship(id: str,
                       "so pass all four or none."),
             "code": ERR_INVALID})
     if named_dims:
-        if reason is not None or strength is not None or credibility is not None:
+        if (reason is not None or magnitude is not None or charge is not None
+                or credibility is not None):
             return _SafeError({
                 "error": ("adjust_relationship: ONE arm per call — the annotation "
-                          "arm records the four dimensions and the mitigation arm "
-                          "records a reason + strength. Send them as two calls."),
+                          "arm records the four dimensions and the modulation arm "
+                          "records a reason + magnitude/charge. Send them as two "
+                          "calls."),
                 "code": ERR_INVALID})
         return tortoise_annotate_operator(id, bias, precision, consistency,
                                          directness)
 
-    if reason is not None or strength is not None or credibility is not None:
+    if (reason is not None or magnitude is not None or charge is not None
+            or credibility is not None):
         if not reason:
             return _SafeError({
-                "error": ("adjust_relationship: the mitigation arm requires "
-                          "'reason' — strength= alone says how much weaker the "
-                          "edge is without saying why."),
+                "error": ("adjust_relationship: the modulation arm requires "
+                          "'reason' — magnitude=/charge= alone says how far to "
+                          "move the edge without saying why."),
                 "code": ERR_INVALID})
         return tortoise_mitigate_operator(
-            id, reason, 0.5 if strength is None else strength, credibility)
+            id, reason,
+            **({} if magnitude is None else {"magnitude": magnitude}),
+            **({} if charge is None else {"charge": charge}),
+            credibility=credibility)
 
     return _SafeError({
-        "error": ("adjust_relationship: nothing to adjust — pass reason=/strength= "
-                  "to mitigate the edge, or all four of bias/precision/"
+        "error": ("adjust_relationship: nothing to adjust — pass reason=/magnitude=/"
+                  "charge= to modulate the edge, or all four of bias/precision/"
                   "consistency/directness to annotate it."),
         "code": ERR_INVALID})
 
@@ -8830,28 +10190,63 @@ def tortoise_refresh_confidence(scope: str | None = None,
     return tortoise_set_point_baseline(point_id, alpha, beta)
 
 
-def tortoise_write_question(options: Any, evidence: Any, choice: int) -> dict:
+def tortoise_write_question(options: Any, evidence: Any, choice: int,
+                            option_entities: Any = None) -> dict:
     """File a QUESTION with its options and the evidence behind them (#4282 row 20).
 
     Was `tortoise_file_decision` — it was filing a *question* and calling it a
-    decision (`beta-sdk-surface.md`). The body is that handler, unchanged: a
-    question Point, one Point per option, one per evidence statement, and the IMPL
-    edges between them, written atomically.
+    decision (`beta-sdk-surface.md`). The body is that handler, and since #15147
+    S6 it writes the decision MODEL rather than the retired one: the decision is
+    an `:Event {eventKind: decision}` concluded at the chosen option, each option
+    is an ENTITY joined by a `consideredIn` participation edge (one draft
+    `WorkItem` per description, or the existing ids in `option_entities`), and the
+    evidence statements are `statement` Points IMPL'd to the CHOSEN OPTION —
+    reasons never hang off the decision (`ONTOLOGY.md` §2). No `pointKind: option`
+    is written.
+
+    Returns {decision_id, outcome, option_ids, evidence_ids}.
     """
-    return tortoise_file_decision(options, evidence, choice)
+    if option_entities is None:
+        return tortoise_file_decision(options, evidence, choice)
+    return tortoise_file_decision(options, evidence, choice,
+                                  option_entities=option_entities)
 
 
 def tortoise_record_decision(approver_id: str, artifact_id: str, point_ids: Any,
                              decision_content: str | None = None) -> dict:
     """Record that a question was resolved — the human-approval record (#4282 row 21).
 
-    Was `tortoise_file_human_approval`. The body is that handler, unchanged: an
-    Event (eventKind humanApproval) with full provenance, a decision Point that
-    carries an EP evidence prior, and unidirectional IMPL (approvedBy) edges to
-    the approved claims.
+    Was `tortoise_file_human_approval`. The body is that handler: an Event
+    (eventKind humanApproval) with full provenance, the EP evidence prior carried
+    on that Event, and unidirectional IMPL (approvedBy) edges to the approved
+    claims. ⛔ It no longer creates a decision Point (#15147 S7), so
+    `decision_point_id` in the reply is null.
     """
     return tortoise_file_human_approval(approver_id, artifact_id, point_ids,
                                         decision_content)
+
+
+def tortoise_rank_options(decision: str) -> dict:
+    """Rank the options one decision is weighing, against each other (#15147 S9).
+
+    Read-only: a what-if scenario over the decision's committed neighbourhood plus
+    its own drafts, boundary held still, writing no posterior, no edge message, no
+    journal record and no dirty flag. Each row is
+    {option_id, rank, confidence, role, basis}, and `basis` is mandatory — it says
+    the number came from a `scenario`, which per-node basis it stood on, and the
+    `ep_version` it stood on, so a what-if number can never be read as this
+    graph's belief. `role` (considered / selected / rejected) is DERIVED from the
+    decision's `selectedIn` edges, never stored.
+
+    `decision` takes a decision Event's id (or eventId). Anything that is not
+    `eventKind: decision` is refused — including a retired `pointKind: decision`
+    Point, which is named as such rather than silently ranked.
+
+    Returns {decision_id, selected, options, menu, basis, boundary, scope,
+    non_participating, unresolved}. `selected` is a LIST: a decision may ratify
+    more than one option (#15195), so a single value could not report it.
+    """
+    return _safe(_get_org_sdk()._rank_options, decision)
 
 
 _GET_TYPES = ("point", "operator", "entity", "event", "session",
@@ -8997,7 +10392,14 @@ def tortoise_mine_conversations(transcript: str | None = None,
         api = EventAPI(log, initiated_by="extractor", agent_id="mcp",
                        projection=sdk._get_proj())
     except Exception as exc:
-        return _SafeError({"error": f"mine setup failed: {exc}"})
+        # This `try` builds a `tempfile.mkdtemp()` path and opens an `EventLog`,
+        # so an `OSError` here stringifies with an absolute server path.
+        # `_scrub_error` removes hosts, NOT paths — so the fault is logged with
+        # its traceback and the caller gets the curated refusal (#15356).
+        _log.error("mine setup failed: %s", exc, exc_info=True)
+        return _SafeError({
+            "error": "mine setup failed - the miner could not be initialised; "
+                     "the cause is in the server log"})
     return _safe(mine_conversation, transcript, source_id, api,
                  extract_entities=extract_entities,
                  content_dedup=content_dedup,
@@ -9037,7 +10439,8 @@ def tortoise_list_dedup_candidates(candidate_type: str = "content",
 
 
 def tortoise_approve_merge(candidate_id: str,
-                           action: str = "merge") -> dict:
+                           action: str = "merge",
+                           target_id: str | None = None) -> dict:
     """Review a dedup/temporal candidate (W-2/W-4, #787).
 
     action='merge' → content: wire the alreadyDecided IMPL (draft prior) or
@@ -9045,13 +10448,19 @@ def tortoise_approve_merge(candidate_id: str,
     promotion. action='reject' → the candidate stays separate and is no
     longer surfaced.
 
+    ``target_id`` (#15708) names the survivor explicitly — a USER-FORCED merge.
+    The merged-away name/content is preserved as a searchable alias on the
+    survivor (entities: ``aliases[]``; Points: ``aliases[]`` + ``_aliasText``).
+    Valid only with ``action='merge'``. Additive: no new tool, no new method.
+
     ⛔ NOT idempotent for every branch: the temporal branch guards a repeat of the
     same action, but the dedup branch emits its DedupeRecorded/DedupeRejected
     event unconditionally after the already-linked check — so a retry is visible
     twice to poll_events.
     """
 
-    return _safe(_get_org_sdk().approve_merge, candidate_id, action=action)
+    return _safe(_get_org_sdk().approve_merge, candidate_id, action=action,
+                 target_id=target_id)
 
 
 def tortoise_promote_point(point_id: str) -> dict:
@@ -9067,11 +10476,19 @@ def tortoise_promote_point(point_id: str) -> dict:
 
 
 def tortoise_belief_timeline(topic: str, limit: int = 50) -> dict:
-    """Dated, ordered belief chain for a topic (J-4, #786/#787).
+    """Dated, ordered chain of DECISIONS about a topic (J-4, #786/#787).
 
-    Decision Points aboutObject-connected to the topic entity, validFrom-
-    ordered (superseded priors kept visible via the CORRECTS chain), each
-    with {content, pointKind, validFrom, status, linked_by, related}.
+    Concluded decision Events (`eventKind: decision`, `endedAt` set and at least
+    one `selectedIn` edge) aboutObject-connected to the topic entity, oldest first,
+    each with {decision_id, content, eventKind, endedAt, status, selected}. Since
+    #15147 S7 the population is decision EVENTS, not Decision Points — a decision is
+    an Event now, so a Point-shaped read silently stopped matching new decisions.
+    `selected` is a list, because a decision may choose more than one option
+    (#15195 retired the single-valued `outcome`).
+    `status` lets a concluded-then-replaced decision read as replaced, which is
+    how "which superseded which" is answered; a decision that ended WITHOUT a
+    selection (called off, or replaced before concluding) did not conclude and is
+    not in the chain. `limit` is a newest-end window.
 
     ⛔ The rows are returned INSIDE ``{"result": [...]}``, and the annotation
     stays ``-> dict``, because `TortoiseSDK.belief_timeline` returns a LIST
@@ -9165,6 +10582,18 @@ _ONBOARDING_STATE_TTL = 60.0
 # set: both protocols file them as REASONS, and a bare reason is no decision.
 DECISION_SHAPED_POINT_KINDS = frozenset({"decision", "option"})
 
+# #15763 (#15147): the live decision model records decisions as :Event nodes
+# with eventKind 'decision' (or namespaced 'core:decision'), matching
+# `tortoise/onboarding/state.py::DECISION_EVIDENCE_EVENT_KINDS`.
+DECISION_SHAPED_EVENT_KINDS = frozenset({"decision"})
+
+
+def _is_decision_event_kind(kind: Any) -> bool:
+    """True iff `kind` is a persisted decision Event kind (local name match)."""
+    if not isinstance(kind, str) or not kind.strip():
+        return False
+    return kind.strip().lower().rsplit(":", 1)[-1] in DECISION_SHAPED_EVENT_KINDS
+
 #: The `create_entity` discriminators that are POINT-SHAPED — i.e. the arms that
 #: relay to `create_point` (#11609 lane P1). They carry the point write's
 #: obligations — the #329 tag cap/value validation and the R1 point_create abuse
@@ -9173,6 +10602,12 @@ DECISION_SHAPED_POINT_KINDS = frozenset({"decision", "option"})
 #: narrower for a reason. Kept as a named set, not an inline tuple, so the
 #: handler's guards and their tests read the SAME list.
 _POINT_SHAPED_ENTITY_TYPES = frozenset({"point", "diary"})
+
+#: The `create_entity` discriminators whose write carries truth in the record
+#: before folding into FalkorDB (#13829 / #16385).
+_TRUTH_CARRIED_ENTITY_TYPES = frozenset({
+    "point", "diary", "subject", "object", "event", "document",
+})
 
 #: The `create_entity` discriminators whose write carries the ONBOARDING
 #: completion signal. `point` ALONE, and deliberately not the whole point-shaped
@@ -9364,10 +10799,25 @@ def tortoise_onboarding_seed(org_name: str | None = None,
     except _HTTPException as exc:
         # 503 graph-down (fail-loud FLOW write) etc. — surfaced honestly,
         # never a silent skip (agent retries when the graph is back).
-        return _SafeError({"error": str(exc.detail),
-                           "status": getattr(exc, "status_code", 500)})
+        # ⛔ RENDERED, NOT `str()` (#11231): the 503's detail is
+        # `{error_code, message}`, which `str()` turned into a Python repr.
+        # ⚠️ THIS HANDLER IS NOT REGISTERED ON THE MCP SURFACE TODAY — `seed` moved
+        # off it by the owner's 2026-09-22 ruling, so the repr this fixes was not
+        # agent-visible here (a review P2 corrected an earlier claim that it was).
+        # It is converted anyway because the renderer is the module's ONE contract:
+        # leaving one `str()` beside it is how a re-registration reintroduces the
+        # defect, and its `error_code` is now carried like every other refusal's.
+        return _SafeError(_detail_envelope(
+            getattr(exc, "status_code", 500), exc.detail))
     except Exception as exc:  # pragma: no cover - defensive
-        return _SafeError({"error": f"seed failed: {exc}"})
+        # Not surface-reachable today (see the note above), converted anyway:
+        # leaving one raw `str()` beside the renderer is how a re-registration
+        # reintroduces the defect (#15356). `_scrub_error` removes hosts, not
+        # paths, so the curated refusal is what the caller gets.
+        _log.error("seed failed: %s", exc, exc_info=True)
+        return _SafeError({
+            "error": "seed failed - the seed could not be applied; the "
+                     "cause is in the server log"})
 
 
 def tortoise_onboarding_session_recording(enabled: bool) -> dict:
@@ -10055,15 +11505,14 @@ def _maybe_onboarding_auto_complete(*,
       first memory").
     - ``decide-completed`` (label: "Make your first decision"): filed ONLY
       when the caller observed a decision-shaped write —
-      ``tortoise_file_decision`` succeeded, or ``tortoise_create_point``
+      ``tortoise_file_decision`` / ``tortoise_write_question`` succeeded,
+      ``tortoise_create_point`` / ``tortoise_create_entity(type="point")``
       PERSISTED a pointKind in ``DECISION_SHAPED_POINT_KINDS`` (``decision``
-      or ``option``). BOTH documented decide protocols are observed: the
-      generic MCP-tool protocol (``tortoise/onboarding/SKILL.md`` §7) files
-      one ``decision`` point per option, and the ``tortoise-decide`` skill
-      files each option as ``option`` — the same node under two labels
-      (#3916). A plain point write (e.g. the setup prompt's ``statement``)
-      observes no decision and must not claim one; ``criterion``/``evidence``
-      alone observe none either (a reason is not a decision).
+      or ``option``), or ``tortoise_create_entity(type="event")`` PERSISTED an
+      eventKind matching ``DECISION_SHAPED_EVENT_KINDS`` (``decision`` or
+      ``core:decision``, #15763). Ordinary events (meeting, deployment, etc.),
+      plain ``statement`` points, and ``criterion``/``evidence`` alone observe
+      no decision (a reason is not a decision).
     - ``catalog-presented`` (label: "Review the catalog"): NEVER inferred
       from a write. Its presentation is observed by the agent catalog
       checkpoint (``hosted_api._CHECKPOINT_STEPS``), or asserted by an
@@ -10274,6 +11723,9 @@ def tortoise_session_capture(conversation: list[dict],
         _stored_session_harness,
         _submit_off_loop,
     )
+    from tortoise.hosted_api import (
+        HTTPException as _HTTPException,
+    )
     limits = _current_org_limits.get() or {}
     org = {"org_id": org_id, "tier": limits.get("tier", "free"),
             "key_id": None}
@@ -10303,32 +11755,13 @@ def tortoise_session_capture(conversation: list[dict],
     # kill, and it would make MCP capture succeed where REST 500s).
     if "max_sessions" in limits:
         org["max_sessions"] = limits["max_sessions"]
-    # #9567 D11/D12: carry the RULED-dimension allowance keys through the SAME
-    # bridge. Enumerated from `ALLOWANCE_KEYS` (declared in `allowance_gate`),
-    # not hand-listed: a hand-list is how the MCP capture lane would keep
-    # spending past a configured token allowance while REST refused — the gate
-    # reads the dict it is GIVEN, so a key this bridge drops reads as UNLIMITED.
-    # Only keys the resolver actually produced are carried (absent = unlimited,
-    # which is the gate's own declared default).
-    # ⚠️ The import is GUARDED, for the reason `quota.enforce_org_limit` states
-    # in-line about the SAME import: the gate's own drift check is deliberately
-    # LOUD at import (a renamed/removed declared dimension raises there), and an
-    # unguarded import would let that loudness escape this tool as an unmapped
-    # 500/ImportError instead of the documented fail-closed refusal (#4051). A
-    # capture whose allowance gate cannot be loaded is REFUSED, never served —
-    # serving is what a dropped key would do.
-    try:
-        from tortoise.allowance_gate import (
-            carry_allowance_keys as _carry_allowance_keys,
-        )
-    except Exception as e:  # mapped to the refusal below, never an unmapped 500
-        logging.getLogger("tortoise.allowance_gate").error(
-            "capture allowance gate unavailable (fail-closed, capture "
-            "refused): team=%s error=%r", org_id, e)
-        return _SafeError({
-            "error": f"capture allowance gate unavailable: {e}",
-            "status": 500})
-    _carry_allowance_keys(org, limits)
+    # #9567 D11/D12: the ruled-dimension keys ride the SAME bridge, and its
+    # import is guarded — see `_carry_capture_allowance_keys` for why a capture
+    # whose gate cannot be loaded is REFUSED rather than served, and why the
+    # import fault is never interpolated into the agent-visible text.
+    _allowance_refusal = _carry_capture_allowance_keys(org, limits, org_id)
+    if _allowance_refusal is not None:
+        return _SafeError(_allowance_refusal)
     try:
         body = SessionRequest(conversation=conversation, harness=harness,
                               session_id=session_id,
@@ -10365,7 +11798,13 @@ def tortoise_session_capture(conversation: list[dict],
             # review). Kept because the cost is nil and a future async tool or
             # a cancellation-capable dispatcher would need it — see the
             # residual sentinel issue for real MCP abandonment coverage.
-            if _state.get("attempted") and not _state.get("finalized"):
+            _attempt = _state.get("attempt")
+            if _attempt is not None:
+                # #14280: the attempt's completion boundary sequences pending
+                # status writes before cleanup and holds the session key.
+                _attempt.mark_cancelled()
+                _attempt.finish_inline()
+            elif _state.get("attempted") and not _state.get("finalized"):
                 # Off-loop, key held until it lands (see the REST endpoint and
                 # hosted_api._CaptureSlot.hold_until).
                 try:
@@ -10378,9 +11817,17 @@ def tortoise_session_capture(conversation: list[dict],
             raise
         finally:
             slot.release()
-    except Exception as e:
-        status = getattr(e, "status_code", 500)
-        detail = getattr(e, "detail", str(e))
+    except _HTTPException as e:
+        # ⛔ #16026 — THE SPLIT IS THE FIX. A `HTTPException` is a refusal WE
+        # raised, so its status and detail are ours, and only its 402 is a quota
+        # refusal. The `except Exception` arm below used to read `.status_code`
+        # off ANY exception, so an upstream provider's own 402 (DeepSeek
+        # "Payment Required", an OpenRouter-style balance refusal surfaced as
+        # `httpx.HTTPError(status_code=402)`) was reported to the customer as
+        # THEIR quota exhaustion (`ERR_QUOTA`) — a false billing statement with no
+        # action behind it. Foreign exceptions are no longer classifiable.
+        status = e.status_code
+        detail = e.detail
         # #3060: the capacity 429 is a SERVER condition, not an org capture
         # failure — never paint it on the dashboard (REST does the same).
         # #3129: likewise the in-flight 409.
@@ -10430,47 +11877,58 @@ def tortoise_session_capture(conversation: list[dict],
         # One mapping site covers every 402 this impl can raise, so REST and
         # MCP cannot drift on the class of a refusal.
         #
-        # ⛔ A TYPED `detail` IS RENDERED AS ITS MESSAGE (#12992 review P2), WITH
-        # THE WHOLE-VALUE `str()` KEPT AS A FALLBACK — and that fallback IS a repr
-        # for a dict with no truthy `message`, so this is a CONVENTION the refusal
-        # shapes happen to satisfy, not an invariant this line enforces. Say it that
-        # way rather than claiming more: the capture door's 429s became dicts — the
-        # capacity refusal in this PR, and ``ingest_rate_limited`` before it — so
-        # `str(detail)` reached this tool surface as
-        # `"{'code': 'capture_capacity_saturated', 'message': '…', …}"`: a repr,
-        # not JSON, with `'` quoting that an agent's parser cannot read, and the
-        # plain sentence the refusal was worded as lost inside it. Every `detail=`
-        # the capture door can build at this head carries a `message` (the capacity
-        # 429, `_ingest_rate_limited`, `quota_refusal_payload`, the 503's
-        # `{error_code, message}` and the 403/404 shapes), so no in-repo refusal
-        # reaches the fallback — a NEW dict detail without one would.
-        # This is the SAME rule `hosted_api._record_capture_last_error` already
-        # records for the dashboard sub-line ("a Python repr would leak structure.
-        # Stringify to the message") — one file, one convention, so the two
-        # consumers of one detail cannot disagree about it.
-        error_text = (str(detail.get("message") or detail)
-                      if isinstance(detail, dict) else str(detail))
-        out = _SafeError({"error": error_text, "status": status})
-        # ⛔ A 429 IS DELIBERATELY NOT TYPED HERE, and the reason is the vocabulary,
-        # not an oversight (#12992 review P2). `code` on this surface is the NUMERIC
-        # JSON-RPC vocabulary (`ERR_QUOTA = -32006` above), so there is no field on
-        # this envelope that can carry the door's STRING code
-        # (`capture_capacity_saturated`) without one of the two meanings silently
-        # changing — and a `retry_after` beside a numeric `code` would be a second
-        # spellings of one contract. The capacity refusal therefore reaches this
-        # surface as `status: 429` plus the sentence; REST (`detail.code` /
-        # `detail.retry_after` / the `Retry-After` header) is the typed surface, and
-        # `docs/infra-runbook.md` §4.1.1b publishes it there. ⚠️ A `retry_after` key
-        # on this result dict — a response FIELD — is NOT the approval-gated MCP/SDK
-        # surface change AGENTS.md names: that rule covers adding, removing or
-        # renaming a TOOL (`TOOL_REGISTRY`) or a public SDK method, and
-        # `tools/surface_manifest.py` classifies `response_fields` as "outside the
-        # gated surface". So a typed arm here is a CONTRACT change that needs its own
-        # review, not an owner-approval gate; it is deferred for SCOPE (#12992 types
-        # the REST body, the counter and `/health`), not because a gate forbids it.
+        # ⛔ THE DETAIL IS RENDERED BY `_render_detail`, NEVER BY `str()` (#11231).
+        # A dict's `str()` is a Python repr — `"{'code': 'capture_capacity_saturated',
+        # 'message': '…', …}"` — which an agent's parser cannot read, and it buries
+        # the sentence the refusal was worded as (#12992 review P2 measured the
+        # repr). The renderer also covers the shapes that have no `message` at all
+        # (a NEW dict detail), which `detail.get("message") or detail` did not: that
+        # fell through to the same repr.
+        #
+        # ⛔ AND THE REFUSAL'S TYPED FACTS TRAVEL WITH IT (#11231). REST publishes
+        # `detail.code` / `detail.retry_after` so a client branches on the class and
+        # waits the advertised delay; this surface published neither, so the same
+        # refusal told a REST caller what to do and left an MCP agent with the words
+        # "retry shortly" and no number — a third part it could not act on (#10183).
+        # `_detail_envelope` now publishes them beside `error`.
+        #
+        # ⛔ WHY THE CLASS IS `error_code` AND NOT `code` — the vocabulary, settled
+        # in #12992's review and unchanged here. `code` on this surface is the NUMERIC
+        # JSON-RPC vocabulary (`ERR_QUOTA = -32006` below), and the door's class is a
+        # STRING (`capture_capacity_saturated`, `ingest_rate_limited`); putting the
+        # string in `code` would silently change one of the two meanings. `error_code`
+        # is the house's existing field for a string class (the 503's
+        # `{error_code, message}`, `selfhost_api`), so the two vocabularies stay
+        # separate and a caller branches on `error_code` + `retry_after`.
+        out = _SafeError(_detail_envelope(status, detail))
         if status == 402:
             out["code"] = ERR_QUOTA
         return out
+    except Exception as e:
+        # #16026: an UNEXPECTED exception is not one of our refusals — it is a
+        # server-side fault, and its text names our plumbing. Fail closed with a
+        # ref; the raw text (and traceback) go to the log/Sentry beside it. The
+        # dashboard sub-line gets the same ref, never the provider's words.
+        from tortoise.hosted_errors import record_hosted_fault
+
+        ref = record_hosted_fault(
+            surface="mcp_session_capture", raw=e, org_id=org_id,
+            session_id=session_id, exc_info=True)
+        with contextlib.suppress(Exception):
+            _record_capture_last_error(
+                org_id,
+                _observed_capture_harness(
+                    org, harness,
+                    asyncio.run(_stored_session_harness(org, session_id))),
+                f"internal capture error ({ref}) — quote this reference if "
+                f"you report this")
+        return _SafeError({
+            "error": ("The capture could not be completed on the server "
+                      f"({ref}). Retry it — if this continues, quote the "
+                      "reference when you report it."),
+            "status": 500,
+            "error_ref": ref,
+        })
 
 
 def tortoise_graph_set_recording(recording: bool | None,
@@ -10524,6 +11982,9 @@ def tortoise_graph_set_recording(recording: bool | None,
         GraphRecordingPatch,
         _apply_graph_recording_override,
     )
+    from tortoise.hosted_api import (
+        HTTPException as _HTTPException,
+    )
     key_ctx = {
         "org_id": org_id,
         "key_id": "mcp",
@@ -10541,10 +12002,90 @@ def tortoise_graph_set_recording(recording: bool | None,
         import asyncio
         return asyncio.run(
             _apply_graph_recording_override(gid, body, org_id, key_ctx))
+    except _HTTPException as e:
+        # #16026: split from the catch-all below for the same reason as the
+        # capture tool — a refusal WE raised keeps its status/detail; a foreign
+        # exception carries neither and must not be classified by
+        # `.status_code` off an arbitrary object.
+        #
+        # ⛔ RENDERED, NOT `str()` (#11231): a dict detail stringified to a Python
+        # repr on an agent surface, and the typed facts (the class, the wait) were
+        # dropped. One renderer for every `detail` this module surfaces.
+        return _SafeError(_detail_envelope(e.status_code, e.detail))
     except Exception as e:
-        status = getattr(e, "status_code", 500)
-        detail = getattr(e, "detail", str(e))
-        return _SafeError({"error": str(detail), "status": status})
+        # #16026: fail closed. The raw text is a control-plane/graph message.
+        from tortoise.hosted_errors import record_hosted_fault
+
+        ref = record_hosted_fault(
+            surface="mcp_graph_set_recording", raw=e, org_id=org_id,
+            exc_info=True)
+        return _SafeError({
+            "error": ("The recording setting could not be changed on the "
+                      f"server ({ref}). Retry it — if this continues, quote "
+                      "the reference when you report it."),
+            "status": 500,
+            "error_ref": ref,
+        })
+
+
+def _sanitize_hosted_ingest_result(result):
+    """#16026: a hosted ``tortoise_ingest_knowledge`` result, customer-safe.
+
+    The SDK's ingest receipt is written for SELF-HOSTERS: when no extractor
+    provider is configured it says so by name ("set an extractor provider
+    key"), which is a server-side deployment task — a hosted tenant cannot
+    perform it, so the instruction is both useless and an internals disclosure.
+    The same applies to any warning an underlying write appended in
+    ``TypeName: …`` shape.
+
+    Returns the result UNCHANGED when it is not a plain dict success payload:
+    ``_SafeError`` must keep its identity (the onboarding observer gates on
+    ``isinstance``, #3926), and a non-dict is not ours to rewrite.
+    """
+    if not _is_hosted_mcp() or isinstance(result, _SafeError):
+        return result
+    if not isinstance(result, dict):
+        return result
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list) or not warnings:
+        return result
+    from tortoise.hosted_errors import (
+        has_internal_error_markers,
+        record_hosted_fault,
+    )
+
+    org_id = _current_org_id.get()
+    safe_warnings: list[str] = []
+    changed = False
+    seen: set[str] = set()
+    for raw in warnings:
+        text = str(raw)
+        if text == _INGEST_NO_EXTRACTOR_WARNING:
+            ref = record_hosted_fault(
+                surface="mcp_ingest_no_extractor", raw=text, org_id=org_id,
+                level="warning")
+            keep = ("The document was registered, but its claims could not be "
+                    f"extracted ({ref}) — extraction is not available for this "
+                    "team right now. Your document is searchable. Quote the "
+                    "reference if you report this.")
+            changed = True
+        elif has_internal_error_markers(text):
+            ref = record_hosted_fault(
+                surface="mcp_ingest_warning", raw=text, org_id=org_id,
+                level="warning")
+            keep = ("Part of this ingest did not complete "
+                    f"({ref}). Quote the reference if you report this.")
+            changed = True
+        else:
+            keep = text
+        if keep not in seen:
+            seen.add(keep)
+            safe_warnings.append(keep)
+    if not changed:
+        return result
+    out = dict(result)
+    out["warnings"] = safe_warnings
+    return out
 
 
 def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
@@ -10601,17 +12142,35 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # ── HTTP Streamable transport (#236) ─────────────────────────────
 
 # ── #3656: say WHY a `tools/call` is rejected ────────────────────
-# The ONLY producer of the observed signature -- HTTP 200 carrying
-# ``-32602 "Invalid request parameters"`` with ``data: ""`` -- is the MCP SDK's
-# session receive loop (``mcp/shared/session.py``), whose blanket
-# ``except Exception`` around request admission converts EVERY failure there
-# into that one message. Two consequences follow, and both are tortoise's to
-# fix:
+# The producer of the observed signature -- HTTP 200 carrying
+# ``-32602 "Invalid request parameters"`` with ``data: ""`` -- is the SDK's
+# admission path, and on MCP SDK v2 that path is two steps; the SECOND lands on
+# that same wire form only for an `MCPError` carrying it or a `ValidationError`
+# (the same mapping renders both so, not only in step 1); every exception that
+# is NEITHER maps differently -- see "WHAT THIS CANNOT REACH" below (v1 MEASURED; the 2.3.0 wire
+# form is read from the mapping's source, not executed). (The v1 framing named
+# ``mcp/shared/session.py`` and ``BaseSession._receive_loop``; v2 deleted that
+# module and that class -- the corrected v2 chain is stated here, and the stale
+# names are not repeated.):
 #
-#   1. The reason is DISCARDED. The SDK logs it (``Failed to validate
-#      request: ...``) and puts nothing actionable on the wire, which is
-#      exactly the harm #3656 reports -- "the client learns nothing
-#      actionable".
+#   1. ``mcp/server/runner.py`` runs the method's params validation; a
+#      ``pydantic.ValidationError`` is turned into error data by
+#      ``mcp/shared/jsonrpc_dispatcher.py::handler_exception_to_error_data``,
+#      whose ValidationError branch renders exactly ``-32602 "Invalid request
+#      parameters"`` with ``data: ""`` -- the wire form #3656 observed.
+#   2. The same wire form can also arrive from a handler that RAISES an
+#      ``MCPError`` carrying it, or a ``pydantic.ValidationError`` -- the mapping
+#      renders BOTH to that form wherever they are raised, not only in step 1 --
+#      on that path, for a well-formed request, with no params validator involved.
+#      Every escaping exception that is NEITHER maps elsewhere (``code=0``
+#      legacy / ``-32603`` modern): the arm re-derivation #15318 owes.
+#
+# Two consequences follow, and both are tortoise's to fix:
+#
+#   1. The reason is DISCARDED — and on 2.3.0 SILENTLY, which is worse than the v1
+#      framing this block carried: v1 logged ``Failed to validate request: ...``,
+#      and no such server-side log exists now; both mapping call sites skip their
+#      ``logger.exception``. So #3656's harm stands, not lessened.
 #   2. The signature is unclassifiable after the fact. #3656 could only be
 #      reported as an observation because no artifact said which member the
 #      server objected to.
@@ -10620,43 +12179,65 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # the transport layer, the only way this signature appears is the request
 # reaching the session and being rejected there.
 #
-# WHAT THIS CANNOT REACH (measured, not assumed): the same ``except Exception``
-# has a SECOND arm -- any exception escaping ``ServerSession._handle_incoming``
-# (demonstrated: ``anyio.BrokenResourceError`` when the session's
-# incoming-message stream is already broken) is ALSO answered with this exact
-# ``-32602`` / ``data: ""``, for a perfectly well-formed request, with no
-# validator involved. That arm is reproduced at the SDK-session level (see
+# WHAT THIS CANNOT REACH (measured, not assumed): on v1, an exception of any
+# ``Exception`` type -- the ``except`` names no SDK class there -- escaping the
+# SESSION'S HANDOFF to the server loop (``_handle_incoming``'s responder write;
+# ``BrokenResourceError`` once that stream was closed -- NOT a handler, which v1
+# answered ``code=0`` too) was ALSO answered with this exact ``-32602`` / ``data: ""``.
+# ⛔ ``except Exception`` is still a TYPE test (a ``CancelledError`` propagates); it
+# has no SDK-CLASS discrimination: an internal failure as INVALID_PARAMS.
+#
+# ⛔ THAT ARM'S REACHABILITY IS UNMEASURED ON MCP SDK v2, and its wire form is
+# NOT the v1 one -- read from the mapping's source on 2.3.0, not executed: an
+# exception the mapping returns ``None`` for is NOT reported as INVALID_PARAMS
+# any more (``code=0`` legacy / ``-32603`` modern), so #15318 must measure it.
+# ``mcp.shared.jsonrpc_dispatcher.handler_exception_to_error_data`` maps a
+# ``pydantic.ValidationError`` to the ``-32602`` / ``data: ""`` form and passes an
+# ``MCPError`` through with its OWN ``ErrorData`` (which can carry that same
+# signature, so "no validator involved" does not make the signature
+# validator-owned); every OTHER exception returns ``None`` there, and the two
+# request-agnostic sites then answer differently from each other -- the legacy
+# dispatcher emits ``code=0, message=str(e)`` and ``mcp/server/runner.py``'s
+# modern path emits ``-32603`` ``INTERNAL_ERROR``.
+#
+# The v1 session this was reproduced against is gone as well (v2 deleted
+# `BaseSession` / `_receive_loop` / `ServerSession._handle_incoming`;
+# `mcp/shared/session.py` does not exist), so
 # tests/test_mcp_http.py::TestToolCallAdmissionBoundary::
-# test_second_arm_of_the_signature_is_a_broken_incoming_stream), where the
-# session's write stream is alive and the error IS written back; it is NOT
-# reproduced through the HTTP surface, and nothing here shows the transport can
-# reach that state -- so whether it is client-visible on ``/mcp`` is
-# unestablished. It is therefore reported rather than papered over -- there is
-# no "member" to name in that arm, and inventing one would be a lie. The
-# underlying defect there is the SDK's, not tortoise's: an internal failure is
-# reported as INVALID_PARAMS.
+# test_second_arm_of_the_signature_is_a_broken_incoming_stream -- arm (c), its
+# name predating the census -- now SKIPS and fails loudly if the seam returns.
+# Nothing here shows the transport can reach that state, so whether it is
+# client-visible on ``/mcp`` is unestablished. It is
+# reported rather than papered over: there is no "member" to name in that arm, and
+# inventing one would be a lie.
 #
 # The fix runs the SDK's OWN model for the ENVELOPE VERDICT, so an envelope is
-# never refused that the session would serve. That guarantee is exact for the
-# envelope and is pinned against a live ``ServerSession`` in
-# tests/test_mcp_http.py::TestToolCallAdmissionBoundary. It is NOT a claim about
-# the transport gates, which are a transcription with a documented drift edge --
-# see `_transport_would_dispatch_jsonrpc_post`.
-def _tools_call_rejection(raw: Any) -> list[dict[str, Any]] | None:
+# never refused that the session would serve. That guarantee is pinned in
+# tests/test_mcp_http.py::TestToolCallAdmissionBoundary against the SDK's own
+# decode + ``parse_client_request`` (``_sdk_session_verdict``) -- NOT against a
+# live ``ServerSession``: mcp 2.3 KEEPS the class but replaced its stream pair
+# with ``(DispatchContext, Connection)``, so it drives no incoming-message stream
+# and the test class records the arm as unmeasurable here. That oracle cannot detect SDK-side
+# drift (it calls the same functions the guard calls); what it pins is this
+# guard's USE of them. It is NOT a claim about the transport gates, which are a
+# transcription with a documented drift edge -- see
+# `_transport_would_dispatch_jsonrpc_post`.
+def _tools_call_rejection(raw: Any, *,
+                          version: str | None = None) -> list[dict[str, Any]] | None:
     """The SDK's own validation errors for a ``tools/call`` envelope, or None.
 
-    Gate 3 is the producer of the arm this guard names (the receive loop is the
-    one exception SITE, and it has a second arm this guard cannot reach -- see
-    the module comment above). These are the SDK's own expressions, in the
-    order the SDK runs them:
+    These are the SDK's own functions, in the order the SDK runs them -- not
+    restatements of its expressions, so the guard cannot drift from its oracle:
 
-    1. ``JSONRPCMessage.model_validate(raw)`` -- the transport's pure-format
-       check. On failure the transport owns the answer (its 400 carrying
-       ``-32602 Validation error: ...``; ``-32700`` is the earlier
+    1. ``jsonrpc_message_adapter.validate_python(raw)`` -- the SDK's exported
+       ``TypeAdapter`` for the ``JSONRPCMessage`` union (v2 made that union, and
+       ``ClientRequest``, plain ``UnionType`` ALIASES: ``.model_validate`` and
+       ``.root`` are gone). On failure the transport owns the answer (its 400
+       carrying ``-32602 Validation error: ...``; ``-32700`` is the earlier
        ``json.loads`` failure), so this returns None and the request passes
        through untouched.
-    2. ``isinstance(message.root, JSONRPCRequest)`` -- the transport dispatches
-       ONLY a request; a notification / response / error body is answered
+    2. ``isinstance(message, JSONRPCRequest)`` -- the transport dispatches ONLY
+       a request; a notification / response / error body is answered
        ``202 Accepted`` (`mcp/server/streamable_http.py`). This gate is
        load-bearing for a body carrying ``method``/``id`` **and an ``error``
        member**, which the union resolves to ``JSONRPCError`` (measured: a
@@ -10664,70 +12245,145 @@ def _tools_call_rejection(raw: Any) -> list[dict[str, Any]] | None:
        rejection reason and is handled by gate 3). Without this gate the guard
        would replace that body's 202 with a ``-32602`` -- the over-strict
        direction, which breaks a working caller.
-    3. ``ClientRequest.model_validate(<root re-dumped by_alias/exclude_none>)``
-       -- what ``BaseSession._receive_loop`` runs, and the producer of the
-       opaque ``-32602 "Invalid request parameters"`` this guard exists to
-       replace.
+    3. ``mcp_types.methods.parse_client_request(method, version, params)`` --
+       the SDK's own TWO-STAGE composition, which is what a v2 request path
+       actually runs (`mcp/server/runner.py`): stage 1 validates against the
+       per-version SURFACE model, stage 2 against the MONOLITH params model
+       (``entry.params_type``, e.g. ``mcp_types.CallToolRequestParams``). EITHER
+       stage raising becomes the same ``-32602`` / ``data: ""``, so the guard has
+       to run both or it stays blind to one of them. Its ``loc`` paths are
+       already the member paths this guard renders.
 
-    Those three gates gate the arm this guard is for: an envelope the SDK
-    rejects. The same SDK ``except`` also answers a well-formed request when
-    ``_handle_incoming`` raises, and there is no member to name in that arm --
-    the caller passes through and the SDK keeps the last word, which is why this
-    guard is a message fix and not a fix for #3656's transient (see the module
-    comment above).
+    ⛔ GATE 3 MUST BE THE COMPOSITION, NOT EITHER STAGE ALONE (measured against
+    the installed mcp 2.3.0). Stage 1 alone ADMITS payloads the server refuses:
+    ``{"name": …, "inputResponses": {"a": 1}}`` and ``{"name": …,
+    "requestState": 5}`` both pass ``validate_client_request`` (the surface
+    ignores extras and does not declare ``requestState``) and are then rejected
+    by stage 2 -- so a surface-only guard leaves #3656's opaque ``-32602`` /
+    ``data: ""`` in place for a real, client-reachable body. Judging the
+    envelope with the monolith REQUEST model alone (``client_request_adapter``)
+    is the other mistake: it carries no per-version surface at all. A previous
+    revision of this docstring claimed the surface admitted a mapping/float
+    ``_meta.progressToken`` -- measured, it REJECTS both (``progressToken`` is
+    ``str | int``), and it admits ``meta`` only because that misspelling is an
+    ignored extra. The claim is recorded here in its corrected form.
 
-    The REASON comes from ``CallToolRequest``, the one variant that
-    ``method == "tools/call"`` discriminates to. A union failure reports every
-    variant's errors (a 30-entry dump naming ``PingRequest``, ``GetTaskRequest``
-    and the rest), which is noise on the wire; the concrete variant reports only
-    the members of THIS call -- ``params.name``, ``params.arguments``, ... If the
-    concrete variant unexpectedly validates anyway, the union's own errors are
-    used rather than a fabricated reason.
+    Gate 3 is also the producer of the arms this guard names (one exception SITE,
+    with TWO arms it cannot reach -- arms (b) and (c); see the module comment).
+    On v2 that site is ``JSONRPCDispatcher._handle_request``'s ``except
+    Exception`` (``mcp/shared/jsonrpc_dispatcher.py``), which answers a
+    well-formed request out of the same mapping when a handler raises, and there
+    is no member to name in that arm -- the caller passes through and the SDK
+    keeps the last word, which is why this guard is a message fix and not a fix
+    for #3656's transient. ⛔ The v1 names for this site (``BaseSession`` /
+    ``_receive_loop`` / ``ServerSession._handle_incoming``) are DELETED in v2 and
+    are not used as if they existed: ``grep -rn _handle_incoming`` over mcp 2.3.0
+    and fastmcp 4.2.6 returns nothing.
+
+    ``version`` is the request's ``mcp-protocol-version`` HEADER (the middleware
+    passes it); absent means ``DEFAULT_NEGOTIATED_VERSION``, which is what the
+    transport substitutes for era routing.
+
+    ⛔ THAT HEADER IS THE SAME DATUM THE SERVER VALIDATES AGAINST — measured, not
+    assumed. ``mcp/server/runner.py`` reads
+    ``version = self.connection.protocol_version``, and on the surface this guard
+    is installed on that connection is NOT negotiated: ``create_http_app`` runs
+    the transport stateless (``stateless_http=True``), and mcp 2.3.0's
+    ``StreamableHTTPSessionManager._handle_stateless_request`` builds
+    ``Connection.from_envelope(pv if pv is not None else
+    DEFAULT_NEGOTIATED_VERSION, …)`` from this very header, and
+    ``mcp/server/runner.py`` then reads ``connection.protocol_version``. So guard
+    and server path see the identical string — measured on the guard's side by
+    spying ``parse_client_request`` across real HTTP posts, which reports
+    ``'2025-11-25'`` for a ``tools/call`` carrying that header and
+    ``'2025-03-26'`` for one carrying none (the same default the transport
+    substitutes); on the server's side the value is read from the code path
+    above, not from a spy (``runner.py`` calls ``validate_client_request``, which
+    ``parse_client_request`` calls INTO — the direction does not run both ways).
+    There is no over-strict case here to design around. (What makes the verdict
+    insensitive to the VALUE is that every version in
+    ``HANDSHAKE_PROTOCOL_VERSIONS`` resolves ``tools/call`` to one surface class;
+    modern versions never reach this guard at all — era routing sends them to
+    ``handle_modern_request``, see ``_transport_would_dispatch_jsonrpc_post``.)
 
     Returns None when the envelope is one the SDK admits -- and ALSO whenever
-    the reproduction cannot be made (models unavailable, an unexpected
-    exception). A guard that cannot reproduce the SDK's verdict must never
-    invent one: pass-through is the fail-safe direction, and it is why a stale
-    copy of these expressions can rename an error but can never refuse a
-    request the SDK would have served.
+    the reproduction cannot be made (funcs unavailable, a version whose surface
+    has no ``tools/call``, an unexpected exception). A guard that cannot
+    reproduce the SDK's verdict must never invent one: pass-through is the
+    fail-safe direction, and it is why this guard can rename an error but can
+    never refuse a request the SDK would have served.
     """
     try:
-        from mcp.types import (CallToolRequest, ClientRequest,  # noqa: I001
-                               JSONRPCRequest, JSONRPCMessage)
+        from mcp.types import JSONRPCRequest, jsonrpc_message_adapter  # noqa: I001
+        from mcp.types import DEFAULT_NEGOTIATED_VERSION
+        from mcp_types import methods as _methods
         from pydantic import ValidationError as _PydanticValidationError
     except Exception:  # pragma: no cover - import guard, never a request failure
         return None
 
     def _errors(exc) -> list[dict[str, Any]]:
-        return [
-            {
-                "loc": [str(part) for part in err.get("loc", ())],
+        # ⛔ FIRST ERROR PER OFFENDING MEMBER. `parse_client_request`'s stage 2
+        # validates ``inputResponses`` against a UNION of response types, so one
+        # bad value fans out into one error per union variant (measured: 4 errors,
+        # all under ``params.inputResponses.a``). Rendering the fan-out would bury
+        # the member a client can fix under its own union variants, so the first
+        # error per member is kept -- keyed three deep when there IS a third
+        # element, so ``inputResponses.a`` and ``inputResponses.b`` stay SEPARATE
+        # (measured: both are reported by the SDK, and keying two deep dropped
+        # ``b``). Distinct members are therefore never collapsed; only the union
+        # variants of the same member are.
+        rendered, seen = [], set()
+        for err in exc.errors():
+            loc = [str(part) for part in err.get("loc", ())]
+            if loc[:1] == ["params"]:
+                key = tuple(loc[:3]) if len(loc) > 2 else tuple(loc[:2])
+            else:
+                key = tuple(loc[:1])
+            if key in seen:
+                continue
+            seen.add(key)
+            rendered.append({
+                "loc": loc,
                 "msg": str(err.get("msg", "invalid")),
                 "type": str(err.get("type", "value_error")),
-            }
-            for err in exc.errors()
-        ]
+            })
+        return rendered
 
     try:
-        message = JSONRPCMessage.model_validate(raw)
+        # ⛔ MCP SDK v2 made `JSONRPCMessage` and `ClientRequest` UnionType
+        # ALIASES, so the v1 `JSONRPCMessage.model_validate(raw)` /
+        # `ClientRequest.model_validate(dumped)` calls here raised
+        # `AttributeError: 'types.UnionType' object has no attribute
+        # 'model_validate'` — swallowed by this guard's own `except Exception`.
+        # The feature was therefore OFF for EVERY body, and the tests that assert
+        # `is None` kept passing VACUOUSLY, which is why nothing noticed. v2's own
+        # way to decode these unions is the exported TypeAdapter, which returns the
+        # MEMBER model directly (there is no `.root` wrapper).
+        message = jsonrpc_message_adapter.validate_python(raw)
         # Gate 2: the transport dispatches only a REQUEST. A notification /
         # response / error body is answered 202, not "invalid params".
-        if not isinstance(message.root, JSONRPCRequest):
+        if not isinstance(message, JSONRPCRequest):
             return None
-        dumped = message.root.model_dump(by_alias=True, mode="json",
-                                        exclude_none=True)
     except Exception:
         return None  # the transport owns this failure; do not pre-empt it
     try:
-        ClientRequest.model_validate(dumped)
-    except _PydanticValidationError as union_exc:
-        try:
-            CallToolRequest.model_validate(dumped)
-        except _PydanticValidationError as concrete_exc:
-            return _errors(concrete_exc)
-        except Exception:  # pragma: no cover - fall back to the union dump
-            return _errors(union_exc)
-        return _errors(union_exc)  # pragma: no cover - unreachable in practice
+        # ⛔ TWO STAGES, not one: `parse_client_request` runs the per-version
+        # SURFACE model and then the MONOLITH params model, which is the pair
+        # `mcp/server/runner.py` runs before any handler. Stage 1 alone admits
+        # `inputResponses` and a numeric `requestState` that stage 2 then refuses
+        # with the same opaque `-32602` / `data: ""` (measured).
+        _methods.parse_client_request(
+            message.method,
+            version or DEFAULT_NEGOTIATED_VERSION,
+            message.params)
+    except KeyError:
+        # (method, version) is absent from that version's surface (measured:
+        # `parse_client_request('nope/nope', …)` raises
+        # `KeyError(('nope/nope', '2025-11-25'))`): the SDK's answer is -32601
+        # "Method not found", which is not a shape error.
+        return None
+    except _PydanticValidationError as exc:
+        return _errors(exc)
     except Exception:  # pragma: no cover - never invent a reason
         return None
     return None
@@ -10772,11 +12428,17 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
       ``application/json`` part in the ``;``/``,``-split (its 415), so
       ``application/jsonx`` keeps the 415 that the prefix gate above let
       through.
-    * ``_check_accept_headers`` -- both media types, because this app is built
-      with ``json_response=False`` (SSE responses); otherwise the transport
-      answers 406.
-    * ``_validate_protocol_version`` -- absent means the negotiated default, an
-      unsupported value is the transport's 400 ``-32600``.
+    * ``StreamableHTTPServerTransport._validate_accept_header`` (which delegates
+      to the module-level ``check_accept_headers``) -- both media types, because
+      this app is built with ``json_response=False`` (SSE responses); otherwise
+      the transport answers 406.
+    * the VERSION clause -- absent means the negotiated default
+      (``DEFAULT_NEGOTIATED_VERSION``, which IS in the handshake set); a value
+      outside ``HANDSHAKE_PROTOCOL_VERSIONS`` never reaches the legacy transport
+      at all, because the manager routes it to ``handle_modern_request``
+      (``mcp/server/streamable_http_manager.py``), whose gates are a different
+      ladder this predicate does not reproduce. The guard therefore stands down
+      (returns False) for those, rather than judging them against legacy framing.
     * ``RequestBodyLimitMiddleware`` -- a DECLARED length within
       ``DEFAULT_MAX_REQUEST_BODY_SIZE``; without the bound this middleware would
       buffer an unbounded body and then replace that limit's 413. In THIS app
@@ -10810,13 +12472,36 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
     transport refuses. The tests pin the gates enumerated below; a new upstream
     gate is not detectable from here.
     """
+    # ⛔ MCP SDK v2 DELETED `mcp.shared.version` (its names moved to
+    # `mcp_types.version`) and SPLIT the list in two: the legacy transport serves
+    # `HANDSHAKE_PROTOCOL_VERSIONS`, and every other value is routed to the modern
+    # entry, which validates it itself ("the legacy version-gate is gone",
+    # `mcp/server/streamable_http.py::_validate_request_headers`). Importing the v1
+    # module name made THIS whole `try` raise, so the guard returned False for every
+    # request — the #3656 middleware became inert and the opaque `-32602` /
+    # `data: ""` came back, which is the exact regression the tests in
+    # `tests/test_mcp_http.py::TestToolCallAdmissionBoundary` red on.
+    #
+    # ⛔ HANDSHAKE ONLY, NOT THE UNION. This predicate reproduces the LEGACY
+    # transport, and v2 routes every version outside `HANDSHAKE_PROTOCOL_VERSIONS`
+    # to `handle_modern_request` (`mcp/server/streamable_http_manager.py`), whose
+    # gates are a DIFFERENT ladder — the `_meta` envelope pair, `Mcp-Method` /
+    # `Mcp-Name` matching, `-32020` — answered as JSON with a mapped status, not
+    # the SSE/200 framing this predicate's answer belongs to. Including MODERN
+    # versions made the guard answer for requests the legacy transport never
+    # dispatches, in the wrong framing; and with gate 3 now the SDK's two-stage
+    # composition it would also judge those bodies against a surface requiring a
+    # `_meta` envelope that only the arm the SDK handles itself carries. An
+    # ABSENT header is fine: the transport substitutes
+    # `DEFAULT_NEGOTIATED_VERSION` ('2025-03-26'), which IS in HANDSHAKE.
     try:
         from mcp.server.streamable_http import CONTENT_TYPE_JSON, CONTENT_TYPE_SSE
         from mcp.server.streamable_http_manager import DEFAULT_MAX_REQUEST_BODY_SIZE
-        from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
         from mcp.types import DEFAULT_NEGOTIATED_VERSION
+        from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
     except Exception:  # pragma: no cover - never pre-empt on an import failure
         return False
+    known_protocol_versions = frozenset(HANDSHAKE_PROTOCOL_VERSIONS)
     if path != endpoint:  # ── the route: anything else is the router's 404
         return False
     # ── the transport's own gates, in its own order ──
@@ -10826,17 +12511,36 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
     parts = [p.strip() for p in content_type.split(";")[0].split(",")]
     if not any(p == CONTENT_TYPE_JSON for p in parts):
         return False  # _check_content_type: 415
-    accepted = [m.strip() for m in headers.get("accept", "").split(",")]
-    has_json = any(m.startswith(CONTENT_TYPE_JSON) for m in accepted)
-    has_sse = any(m.startswith(CONTENT_TYPE_SSE) for m in accepted)
+    # ⛔ RFC 7231 wildcards + case/parameter normalisation, mirroring the SDK's
+    # own `check_accept_headers` (`mcp/server/streamable_http.py`). v1 compared
+    # the raw comma parts with `startswith`, so a pre-bump transcription matched
+    # it exactly; v2 normalises (`;`-params stripped, lower-cased) and honours
+    # `*/*` (both types), `application/*` (JSON) and `text/*` (SSE). Without this
+    # the guard returned False for every wildcard client — `*/*` is what several
+    # real clients send — so the middleware was skipped and the SDK answered with
+    # #3656's opaque `-32602` / `data: ""`: the feature off for those callers,
+    # silently. `tests/test_mcp_http.py` pins the equivalence against the SDK's
+    # function for these shapes.
+    accepted = [m.strip().split(";")[0].strip().lower()
+                for m in headers.get("accept", "").split(",")]
+    has_wildcard = "*/*" in accepted
+    has_json = has_wildcard or any(
+        t in (CONTENT_TYPE_JSON, "application/*") for t in accepted)
+    has_sse = has_wildcard or any(
+        t in (CONTENT_TYPE_SSE, "text/*") for t in accepted)
     if not (has_json and has_sse):
-        return False  # _validate_accept_header: 406
-    # The SDK substitutes the default only when the header is ABSENT (`is
-    # None`), so a present-but-empty value is its 400 -- `.get(k, default)`, not
-    # `or`, or an empty header would be silently upgraded to the default.
+        return False  # _validate_accept_header (check_accept_headers): 406
+    # `.get(k, default)`, not `or`: the SDK substitutes its default only when the
+    # header is ABSENT (`is None`), so a present-but-empty value must stay `""`
+    # rather than be silently upgraded. It is then a non-handshake version like
+    # any other unknown one, so the manager routes it to `handle_modern_request`
+    # (below) and the modern ladder answers its 400 -- never the legacy transport.
     version = headers.get("mcp-protocol-version", DEFAULT_NEGOTIATED_VERSION)
-    if version not in SUPPORTED_PROTOCOL_VERSIONS:
-        return False  # _validate_protocol_version: 400 -32600
+    if version not in known_protocol_versions:
+        # NOT a 400 of ours: v2 routes every non-handshake version to the modern
+        # entry (see the bullet above), so the legacy transport never sees it and
+        # this guard must not answer for a request it does not dispatch.
+        return False
     declared = headers.get("content-length")
     if declared is None:
         return False  # chunked: RequestBodyLimitMiddleware counts the bytes
@@ -11048,7 +12752,8 @@ def create_http_app(*, allowed_origins: list[str] | None = None,
             if (raw.get("jsonrpc") != "2.0" or "id" not in raw
                     or raw.get("method") != "tools/call"):
                 return await call_next(request)
-            errors = _tools_call_rejection(raw)
+            errors = _tools_call_rejection(
+                raw, version=request.headers.get("mcp-protocol-version"))
             if errors is None:
                 return await call_next(request)
             from starlette.responses import Response
@@ -11187,7 +12892,8 @@ def _preview_delete_edges(sdk, internal_ids: list) -> list[dict]:
     if not internal_ids:
         return []
     rows = sdk._get_proj().g.query(
-        "MATCH (a)-[r]-(b) WHERE ID(a) IN $nids OR ID(b) IN $nids "
+        "MATCH (a)-[r]-(b) WHERE (ID(a) IN $nids OR ID(b) IN $nids) "
+        "AND NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
         "RETURN ID(r), type(r), "
         "coalesce(startNode(r).id, startNode(r).eventId, startNode(r).name, startNode(r).url), "
         "coalesce(endNode(r).id, endNode(r).eventId, endNode(r).name, endNode(r).url)",
@@ -11204,23 +12910,9 @@ def _preview_delete_edges(sdk, internal_ids: list) -> list[dict]:
 
 
 def _preview_orphan_tags(sdk, internal_ids: list) -> list[str]:
-    """Tags the writer's orphan-GC would delete alongside the Points.
-
-    `delete_point` runs, when the deleted point had any TAGGED edge, a
-    graph-wide `MATCH (t:Tag) WHERE NOT (t)<-[:TAGGED]-() DELETE t`. A tag is
-    removed iff it has no TAGGED edge from a SURVIVING point — which also
-    catches pre-existing orphans. (Only `delete_point` does this;
-    `_delete_entity` does not.)
-    """
-    if not internal_ids:
-        return []
-    rows = sdk._get_proj().g.query(
-        "MATCH (t:Tag) OPTIONAL MATCH (t)<-[:TAGGED]-(q) "
-        "WITH t, [x IN collect(ID(q)) WHERE NOT x IN $nids] AS survivors "
-        "WHERE size(survivors) = 0 RETURN coalesce(t.name, t.id, t.tag)",
-        params={"nids": internal_ids},
-    ).result_set
-    return [r[0] for r in rows]
+    """OD-4 (#3856 / #15782): Topic Concepts are durable and never orphan-GC'd."""
+    _ = sdk, internal_ids
+    return []
 
 
 def _preview_delete_point(sdk, id: str) -> dict:
@@ -11834,7 +13526,9 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     # The writer ADDS only `(new)-[:CORRECTS]->(old)` (reported separately), and
     # that edge does not exist yet, so it is correctly absent here.
     incident_at_old = proj.g.query(
-        "MATCH (o:Point {id:$old})-[r]-() RETURN count(r)",
+        "MATCH (o:Point {id:$old})-[r]-() "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+        "RETURN count(r)",
         params={"old": old_id},
     ).result_set[0][0]
     return _preview_result(
@@ -12033,24 +13727,24 @@ _code_freshness.observe(deep=True)
 #
 # ⛔ WHY THESE LIVE HERE, BELOW `_scrub_error` AND ABOVE THE `__main__` GUARD —
 # the same reason `live_write.py` carries the #14163 arm-naming helpers. This
-# module's line count is itself cited by the prose corpus: 187 `mcp_server.py:<line>`
-# references under `docs/` (measured 2026-11-29 at this head AND at `origin/main`,
-# which agree: `git grep -oh -E 'mcp_server\.py:[0-9]+' <rev> -- docs` → 187
-# occurrences over 55 files, 171 matching lines, 115 distinct addresses; the count
-# is occurrences, not lines — summing `git grep -c` gives 171). The highest docs
-# address is `:8137` (the highest LINE-NUMBER address anywhere in the tree is
-# `:10879`, in a TEST row — `tests/test_capture_session.py:6833` — and the SAME
-# PATTERN RUN OVER THE WHOLE TREE returns two larger hits, both `served_from:`
-# git shas at `config/surface-manifest.yml:2002,2270`, not line numbers; the cite
-# suites grade neither, they grade `sdk.py` rows and symbol-anchored anchors),
-# addressed by NUMBER and re-derived
-# by no test, so a shift in this file reddens NOTHING while every address past it
+# module's line count is itself cited by the prose corpus. Re-measured at this head
+# (`git grep -oh -E 'mcp_server\.py:[0-9]+' HEAD -- docs`): 192 occurrences over 56
+# files (176 matching lines — a line can carry two cites), 118 distinct addresses.
+# The highest docs address is
+# `:8137`, and it IS the highest LINE-NUMBER address anywhere in the tree: #15348
+# re-keyed both higher ones to symbols (`tests/test_capture_session.py`'s `:10879`
+# and `tests/test_13036_capstone_v2.py`'s `:8220`). The SAME PATTERN RUN OVER THE
+# WHOLE TREE returns two larger hits, both `served_from:` git shas at `config/surface-manifest.yml:2146,2388`,
+# not line numbers; the cite suites grade `sdk.py` rows and symbol-anchored anchors,
+# and of THIS file's addresses they re-derive only the `:4568`/`:4676` rows that
+# `tests/test_12184_shifted_cites.py` pins by content. Every OTHER address here is
+# re-derived by no test, so a shift reddens those rows while every other address past it
 # silently points at different code (fresh-context review of #14846, measured: a
 # 19-line block at `_scrub_error` moved 35 of them, e.g. the D10 retirement prose
-# cited as `:4543` and living at `:4561`).
+# cited as `:4543`, now at `:4676`).
 #
 # ⛔ THE INVARIANT IS LINE-COUNT NEUTRALITY ABOVE THIS BLOCK, NOT BYTE-IDENTITY:
-# `_scrub_error`'s own body IS rewritten (two lines for two, at `:3925-3926`),
+# `_scrub_error`'s own body IS rewritten (two lines for two, at `:4003-4004`),
 # which is exactly why the COUNT is what has to hold — and nothing mechanically
 # checks it, so a comment claiming more than that would read as if something did.
 #
@@ -12226,6 +13920,69 @@ def _spend_on_meted_raise_13829(org_id, truth_carried: bool):
 
             _discard_published_cache_fold_denial()
         raise
+
+
+def _carry_capture_allowance_keys(
+        org: dict, limits: dict, org_id: str | None) -> dict | None:
+    """The CAPTURE bridge for #9567 D11/D12, and its guarded import.
+
+    Carries the RULED-dimension allowance keys through the SAME bridge as the
+    write lane. Enumerated from ``ALLOWANCE_KEYS`` (declared in
+    ``allowance_gate``), not hand-listed: a hand-list is how the MCP capture
+    lane would keep spending past a configured token allowance while REST
+    refused — the gate reads the dict it is GIVEN, so a key this bridge drops
+    reads as UNLIMITED. Only keys the resolver actually produced are carried
+    (absent = unlimited, which is the gate's own declared default).
+
+    ⚠️ The import is GUARDED, for the reason ``quota.enforce_org_limit`` states
+    in-line about the SAME import: the gate's own drift check is deliberately
+    LOUD at import (a renamed/removed declared dimension raises there), and an
+    unguarded import would let that loudness escape the tool as an unmapped
+    500/ImportError instead of the documented fail-closed refusal (#4051). A
+    capture whose allowance gate cannot be loaded is REFUSED, never served —
+    serving is what a dropped key would do.
+
+    Returns ``None`` when the keys were carried, or the refusal payload the
+    caller must return.
+
+    ⛔ DEFINED HERE, at the END of the module, for the LINE-COUNT reason stated
+    at the ``_scrub_error`` block above: docs cite ``mcp_server.py:<line>`` by
+    absolute address (the highest is ``:8137``), so a helper placed beside its
+    caller at ~``:3920`` moves every one of them. Nothing mechanically checks
+    that count — the placement IS the control. A module-level helper rather than
+    an inline block inside ``tortoise_session_capture`` makes the refusal's SHAPE
+    reachable from a test without an org/auth context, which is why the fifth
+    arm of this seam sat both unfixed and unpinned (#15559 review cycle 2).
+
+    ⛔ THE SEAM'S RULE, for every arm of it (#15356): the ALLOWANCE-GATE IMPORT
+    FAULT IS NEVER INTERPOLATED into caller-facing text. There are four arms, all
+    pinned by ``tests/test_allowance_gate.py::test_a_missing_allowance_gate_module
+    _is_the_documented_500`` — ``quota.enforce_org_limit``,
+    ``hosted_api._carry_allowances``, ``mcp_server._carry_allowances`` (the write
+    lane) and this capture bridge. Re-adding ``({type(e).__name__}: {e})`` to any
+    one of them reds that test: an import-time ``OSError``/``SyntaxError``
+    carries an absolute server path, and the cause is already logged at ERROR
+    with its traceback.
+    """
+    try:
+        from tortoise.allowance_gate import (
+            carry_allowance_keys as _carry_allowance_keys,
+        )
+    except Exception as e:  # mapped to the refusal, never an unmapped 500
+        logging.getLogger("tortoise.allowance_gate").error(
+            "capture allowance gate unavailable (fail-closed, capture "
+            "refused): team=%s error=%r", org_id, e, exc_info=True)
+        return {
+            # ⛔ NEVER interpolate the import fault (#15356): this text is
+            # returned to the calling agent as the tool's `error`, and an
+            # import-time `OSError`/`SyntaxError` carries an absolute server
+            # path in its message. The cause is already logged at ERROR above.
+            "error": "capture allowance gate unavailable - refusing rather "
+                     "than serving a capture whose guard cannot be imported",
+            "status": 500,
+        }
+    _carry_allowance_keys(org, limits)
+    return None
 
 
 if __name__ == "__main__":

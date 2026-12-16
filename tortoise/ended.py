@@ -80,8 +80,8 @@ from .live import _terminal_expression
 #: carriers (an Object's label is its ``name``, a Point's is its ``content``),
 #: and ``about`` is the edge its occurrences are wired with — so the enumeration
 #: reads each family by ITS OWN spellings instead of one family's, generalised.
-#: Only knowledge kinds are here: an Event has no lifecycle (design §8) and an
-#: Operator/Source has no ending this model defines.
+#: Only knowledge kinds are here: an Event's `status`/`endedAt` IS the decision
+#: lifecycle (#15147), read by its own surface; an Operator/Source has no ending.
 FAMILIES: dict[str, dict[str, str]] = {
     "point": {
         "label": "Point",
@@ -345,9 +345,9 @@ def enumerate_ended(graph, *, entity_type: str = "point", kind: str | None = Non
     if entity_type not in FAMILIES:
         raise ValueError(
             f"ended_scope answers for the knowledge kinds that have a lifecycle "
-            f"({', '.join(sorted(FAMILIES))}) — not {entity_type!r}. An Event has "
-            f"no lifecycle (design §8) and an Operator/Source has no ending this "
-            f"model defines, so there is no ended population to enumerate."
+            f"({', '.join(sorted(FAMILIES))}) — not {entity_type!r}. An Event's "
+            f"ending is the DECISION lifecycle's (`endedAt`/`status`, #15147) and "
+            f"has its own read; an Operator/Source has no ending here at all."
         )
     # ``kind`` is NARROWED ON, never ignored: a caller that named one kind and
     # got the whole family back would read an enumeration of everything as the

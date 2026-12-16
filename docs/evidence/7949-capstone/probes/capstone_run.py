@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """The extractor-v4 capstone run — S0 → S6 on the pre-registered corpus (#9080).
 
+⛔ **STATUS (#15731, 2026-12).** Every `tests/test_7949_*` reference BELOW this header names a file
+that change DELETED, with the rest of the `#7949`/`#9075` document-pin suite, under the `#14948` ruling
+("measuring the artifact is not measuring the product — delete it"), as did
+`tools/capstone_preregistration_check.py`. Read the present-tense "pinned by …" / "enforces …"
+sentences as a RECORD of what was pinned when this probe was written, not as a live claim: nothing in
+the tree asserts them now. This file is kept as ARCHIVAL EVIDENCE.
+
 This is the first half of the issue's own acceptance command. It exists because
 the epic owns no implementation and its closing rule is an *execution*:
 *"Close this epic only when E1–E5 all have evidence attached to this issue —
@@ -24,33 +31,34 @@ the corrected reading:
 1. **A single entry point DOES exist.** The body says *"whether any single
    entry point … can drive all eight in one pass"* is an open question. It can:
    ``TortoiseSDK.capture_session`` → ``sdk._extract_session_v2``
-   (the ``def`` at ``sdk.py:21275``, called at ``:20151``) →
-   ``extractor_v2.extract_session_v2`` (``extractor_v2.py:15292``) calls
-   ``_edus_from_conversation`` (S0, ``:15420``) and then ``_arm_extract`` — the
+   (the ``def`` at ``sdk.py:21410``, called at ``:20286``) →
+   ``extractor_v2.extract_session_v2`` (``extractor_v2.py:15529``) calls
+   ``_edus_from_conversation`` (S0, ``:15657``) and then ``_arm_extract`` — the
    S1→S2→S2.2 prefix, which it calls twice since `#11002`: the first arm and the
-   retry — and that one function drives ``run_s1`` (S1, ``:19162``), ``run_s2``
-   (S2.1, ``:19194``) and ``_run_vet_pass`` (S2.2, ``:19248``).
+   retry — and that one function drives ``run_s1`` (S1, ``:19417``), ``run_s2``
+   (S2.1, ``:19449``) and ``_run_vet_pass`` (S2.2, ``:19503``).
    ``extract_session_v2`` itself calls ``kind_classifier.classify_items`` (S2.3,
-   ``:15874``), ``_apply_classify_kinds`` (S2.3, ``:15875``), ``search_graph``
-   (S3, ``:15891``), ``run_s4`` (the gap filler, ``:15912``), and
-   ``execute_embed`` (S5+S6, ``:16617``). ONE cite per symbol, on the line that symbol is on:
+   ``:16111``), ``_apply_classify_kinds`` (S2.3, ``:16112``), ``search_graph``
+   (S3, ``:16128``), ``run_s4`` (the gap filler, ``:16149``), and
+   ``execute_embed`` (S5+S6, ``:16854``). ONE cite per symbol, on the line that symbol is on:
    S2.3 makes TWO calls two lines apart, and the single ``:NNNN`` a
    ``a``/``b`` pair cite could carry is only ever checkable for one of them —
    that pair form is how ONE number came to stand for BOTH of S2.3's calls, two lines apart,
    while the README's one-symbol row was right. The
-   SYMBOL is authoritative and the line is a convenience — the three
-   FILE-NAMED cites above are resolved against the tree by the bundle's pin,
-   and EACH of the nine bare step cites is resolved by the same pin
+   SYMBOL is authoritative and the line is a convenience — the two
+   FILE-NAMED cites above were resolved against the tree by the bundle's sweep
+   (``_bundle_sweep``, also deleted 2026-12-06), the bare ``:20151`` by a
+   probe-cite pin that is deleted too, and each of the nine bare step
+   cites USED to be resolved by a pin
    (``tests/test_7949_capstone_verdict_check.py::
-   test_the_probes_line_citations_resolve_too``, which requires the cited line
-   to carry the symbol it is cited for), so a merge that moves them reds a
-   registered test instead of shipping a number that names unrelated code.
-   They need that separate leg because a bare ``:NNNN`` carries no filename, so
-   the bundle's own sweep (``_BUNDLE_CITE``) cannot see them: ``#10243`` moved
-   ``extractor_v2.py`` by +88 and every cite in the list went stale while every
-   other pin stayed green, which an earlier sentence here used to deny by
-   pointing at a README cross-pin ``#10211`` had already invalidated. No line in
-   that list is claimed to be self-detecting on its own. (No derivation head is
+   test_the_probes_line_citations_resolve_too``, which required the cited line
+   to carry the symbol it is cited for). That pin family was DELETED 2026-12-06,
+   with the rest of the line-number pins: an absolute line number is derived data,
+   so it reddens on any insertion above it and its only repair is to type a new
+   number (AGENTS.md, "Measuring the artifact is not measuring the product — delete
+   it"; the family ``#15330``/``#15350`` deleted). So the LABEL and the SYMBOL are
+   the claim, and the number beside them is a convenience that may lag `main` by a
+   few lines — nothing asserts it. (No derivation head is
    named here on purpose: the
    stamps such a sentence used to name re-staled the moment `main` moved, and a
    claim that can only re-stale is not worth keeping.) So the capstone drives

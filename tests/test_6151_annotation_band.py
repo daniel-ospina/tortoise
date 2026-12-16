@@ -181,8 +181,10 @@ def test_the_band_is_symmetric_and_bounded():
 # ── the documented bounds, pinned against the real weight path ────────────────
 #
 # `compute_operator_weight` applies, in order: the NAND base (8.0) → ×2 when
-# the target is itself an operator → `annotation_factor` → mitigation → the
-# final `[0.1, 10.0]` clamp. So an operator-targeting NAND sits at a NEUTRAL
+# the target is itself an operator → `annotation_factor` → the STRUCTURAL
+# `[0.1, 10.0]` clamp. Since #14936 the mitigation modulator is applied AFTER
+# that clamp, into a band-expanded ceiling (`10.0 × 2.00`), so a rating and a
+# mitigation are independent axes and neither squeezes the other. So an operator-targeting NAND sits at a NEUTRAL
 # 16.0 — already ON the ceiling — and the onboarding skill
 # (`tortoise/onboarding/SKILL.md`, step 5) documents the consequence.
 #
@@ -218,7 +220,11 @@ class _FakeProjection:
         self._rows = [
             [[op_type, *rating]],
             [[op_targets]],
-            [[m] for m in mitigations],
+            # #14936: the mitigation row is (strength, charge, magnitude,
+            # confidence). A LEGACY call site (`mitigate_operator(strength=…)`)
+            # is what this file exercises, so only the strength column is set —
+            # the read path then maps it onto the `decrease` ladder.
+            [[m, None, None, None] for m in mitigations],
         ]
 
     def query(self, cypher, params=None):
@@ -282,11 +288,17 @@ def test_the_documented_ceiling_absorbs_the_band_by_magnitude_not_direction():
     # below the ceiling rather than 50%.
     assert _weight("NAND", _rating(0.0)) == pytest.approx(8.0)
 
-    # A mitigation below the annotation RESTORES headroom — the reason the
-    # document scopes its claim to "no mitigation on that 16.0 base":
-    # 16.0 × 2.0 × 0.5 = 16.0 → 10.0 against a neutral 16.0 × 0.5 = 8.0.
-    assert _weight("NAND", _rating(0.5), mitigations=(0.50,)) == pytest.approx(8.0)
-    assert _weight("NAND", _rating(1.0), mitigations=(0.50,)) == pytest.approx(CEILING)
+    # ⚠️ RE-KEYED at #14936, and the change is the point. The modulator is now
+    # applied AFTER the structural clamp, so a mitigation no longer competes
+    # with a rating for the same headroom: the structural weight clamps to the
+    # ceiling (neutral 16.0 → 10.0; best 32.0 → 10.0) and `strong` (legacy 0.50)
+    # then halves BOTH, exactly, to 5.0. The old reading here — "a mitigation
+    # below the annotation RESTORES headroom (10.0 vs 8.0)" — was the arithmetic
+    # of a mitigation that was itself being clamped away, i.e. the defect #14936
+    # removed. A minimum (5.0) is asserted, not just a difference, so a
+    # re-introduced clamp cannot pass by landing either side of 10.0.
+    assert _weight("NAND", _rating(0.5), mitigations=(0.50,)) == pytest.approx(5.0)
+    assert _weight("NAND", _rating(1.0), mitigations=(0.50,)) == pytest.approx(5.0)
 
     # Nothing escapes the documented [0.1, 10.0] range on any reading.
     for op_type in ("IMPL", "NAND"):
@@ -571,7 +583,7 @@ def test_a_malformed_stored_value_cannot_abort_the_reader(monkeypatch):
         assert 0.1 <= got <= 10.0, f"NaN mitigation strength gave {got}"
 
         # 5. An INFINITE strength must still CLAMP to the band edge, not be
-        #    dropped to the mid-band default: `mitigation_dampening_factor`
+        #    dropped to the mid-band default: `legacy_strength_grade`
         #    promises that, and dropping it would silently turn a maximum-damping
         #    `inf` into the milder fallback. This is the behaviour a NaN-only
         #    filter preserves and an isfinite filter does not.

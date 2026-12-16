@@ -28,7 +28,13 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tools.ci_selection import (  # noqa: I001
+#: #15408: the fork-PR skip guard, stripped before a GATING pin reads a job's `if:`. The pins
+#: below grade whether a leg is DIFF-GATED (`slow_run`), unconditional, or free of an event
+#: filter; the guard is orthogonal to all three (it skips FORK PRs only, so a member PR's gate
+#: is untouched), and a pin comparing the raw string would red a correct change.
+from tests._fork_guard import gates_a_mergeable_pr as _gates_a_mergeable_pr  # noqa: I001
+from tests._fork_guard import without_fork_guard as _without_fork_guard
+from tools.ci_selection import (
     SOURCE_PATTERNS, SHARED_MODULES, load_manifest, select, integrity, slow_file_issues,
     unlisted_tests, register_tests, register, classify_test_file,  # noqa: F401
     surface_audit, render_surface_audit, duplicate_entries,
@@ -62,6 +68,31 @@ def _frozen_nodeids(name: str) -> list[str]:
 
 def _sel(changed, event="pull_request"):
     return select(changed, event, load_manifest())
+
+
+#: #15007: the surface PAIR a `*_record_*.sql`-only diff resolves, in one place
+#: because five tests assert it. `select()`'s record-family rule claims `core`
+#: (the record pins live there) AND `ci_tooling` (the family's COMPLETENESS pin is
+#: `tests/test_ci_selection.py`, which moved onto its own surface — a gate whose
+#: pin cannot be selected is not a gate, #10704 review). Adding a surface to that
+#: rule is therefore a ONE-LINE edit here rather than five.
+RECORD_MIGRATION_SURFACES = ["ci_tooling", "core"]
+
+#: #15007: the five HEAVY suites the `ci_tooling` surface exists to take off the
+#: product path — the population its pin is about. It is an explicit tuple rather
+#: than "every member" because the surface also carries repo-wide guards
+#: (`test_stdlib_shadow_guard.py`) that are registered on EVERY surface on purpose
+#: and MUST keep running on a product diff; deriving the population from membership
+#: alone would either include them (and red on a correct registration) or drift
+#: silently when a member is re-registered. Each name is asserted to exist below, so
+#: a rename reds instead of shrinking the pin.
+CI_TOOLING_SUITES = (
+    "test_collision_preflight.py",
+    "test_ci_selection.py",
+    "test_ci_timing.py",
+    "test_ci_manifest.py",
+    "test_uri_requiring_selection.py",
+)
 
 
 #: A string literal that IS a path to the operator runbook — the shape a test
@@ -153,23 +184,6 @@ def test_docs_scanning_gates_stay_in_tier1():
         "and a docs-only edit runs only tier1; without this pin a re-staled "
         "`found`-omission claim merges green (#4309 class)"
     )
-    assert "test_10191_record_move_doc_pin.py" in tier1, (
-        "#10244 review (P3): the #10191 record-side MOVE pin must be in tier1 — "
-        "it guards `docs/INGEST_CONTRACT.md`, which is in NON_PYTHON_PREFIXES "
-        "and matches no SOURCE_PATTERNS entry, so an INGEST-only diff selects "
-        "no surface and runs tier1 ONLY. The `core` row and the `durations` row "
-        "both survive a dropped `tier1` row, so nothing would red: the manifest "
-        "stays internally consistent while the pin sleeps on the exact edit it "
-        "exists to catch (#4309/#8474 class, the hole #10244 closed)"
-    )
-    assert "test_fly_secret_drift.py" in tier1, (
-        "#8614: the runbook's secret-drift guards read docs/infra-runbook.md "
-        "(`docs/` is in NON_PYTHON_PREFIXES and the runbook matches no "
-        "SOURCE_PATTERNS entry), so a runbook-only diff runs tier1 only — "
-        "without this registration a re-introduced `—` in a `gh-secret:` row "
-        "or a `fly secrets set NAME=$(openssl rand …)` recipe merges green "
-        "(#4309 class)"
-    )
     assert "test_cross_subdomain_cookie_sync.py" in tier1, (
         "#8701 review (P1): the key-routing adapter registry-completeness gate "
         "must be in tier1 — it scans for a new adapter copy, but a new file "
@@ -196,30 +210,6 @@ def test_docs_scanning_gates_stay_in_tier1():
         "`_ALLOWED_TRANSITIONS` merges green (#4309 class, same as #8495's "
         "sibling row)"
     )
-    assert "test_v4_declared_mechanisms.py" in tier1, (
-        "#9778 review (P1): the declared-mechanism MEMBERSHIP gate derives the "
-        "declared set from the `<!-- v4-mechanism: <id> state: <state> -->` markers in "
-        "docs/architecture/**/*.md and docs/epics/**/*.md — `docs/` is in "
-        "NON_PYTHON_PREFIXES, so a "
-        "docs-only diff runs tier1 only (EXTRACTOR-V4-ARCHITECTURE.md takes "
-        "the early return, STORAGE-ARCHITECTURE.md selects `onboarding`, an "
-        "epic plan takes the empty-surface return too, and "
-        "`core` is added only when NOTHING matched); registered in `core` "
-        "alone, deleting or renaming a marker merged green while the gate was "
-        "red on main (#4309/#3616 class, same dual registration as the six "
-        "sibling test_extractor_v4_* doc guards)"
-    )
-    assert "test_7949_e5_section10_writeback.py" in tier1, (
-        "#10108 review (P1): the E5 write-back pin binds "
-        "docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md §10's replicated-run "
-        "table to a fresh run of the registered scorer — `docs/` is in "
-        "NON_PYTHON_PREFIXES and that document matches no SOURCE_PATTERNS "
-        "entry, so a docs-only edit of §10 runs tier1 only; registered in "
-        "`core` alone, retyping one digit or deleting the subsection merged "
-        "green while #7949/#7947 went on citing it (#4309 class, same dual "
-        "registration as the sibling capstone rows above)"
-    )
-
 
     assert "test_problem_map_2820.py" in tier1, (
         "#2820: the problem map's drift guard must be in tier1 — the map IS a "
@@ -229,127 +219,22 @@ def test_docs_scanning_gates_stay_in_tier1():
         "status rows selects no surface and runs tier1 ONLY"
     )
 
-    assert "test_substrate_map.py" in tier1, (
-        "#5086 review (P1-2): the substrate map's drift guard must be in tier1 — "
-        "the map IS a document (`docs/architecture/SUBSTRATE-REBUILD-MAP.md`), "
-        "and `docs/` is in NON_PYTHON_PREFIXES and the map matches no "
-        "SOURCE_PATTERNS entry, so the docs-only edit that let the map go stale "
-        "three times selects no surface and runs tier1 ONLY. Registered in "
-        "`core` alone it ran on `tortoise/` diffs, i.e. on the one half of the "
-        "map that is not the artifact that went stale (#4309 class, same dual "
-        "registration as the sibling doc guards above). ⚠️ This row is the MAP's "
-        "arm only: `docs/00_index.md`, the other file the guard reads, is in "
-        "`CORE_ALSO`, so an index-only edit measures `surfaces=['core']` and "
-        "needs no tier1 row (#5086 review P3, cycle 6)"
-    )
 
-    assert "test_12184_shifted_cites.py" in tier1, (
-        "#12184: the evidence-cite pin binds `file:line` citations in "
-        "docs/architecture/SUBSTRATE-REBUILD-MAP.md, the #12298 M3 recall brief, "
-        "the #13083 census README, docs/architecture/ENTITY-VERDICT-BANDS.md, "
-        "docs/00_index.md and the #4997 vector-index-parity plan, and `docs/` is in "
-        "NON_PYTHON_PREFIXES "
-        "while none of those documents matches a SOURCE_PATTERNS entry — so a "
-        "docs-only diff takes the tier1-only early return and a `core`-only row "
-        "ran the pin ZERO times on exactly the change class that re-points a "
-        "cite (measured: `--changed-files "
-        "docs/architecture/SUBSTRATE-REBUILD-MAP.md` -> `surfaces: []` and the "
-        "file ABSENT from `test_files`). It shipped `core`-only with a comment "
-        "claiming the opposite, which is the #4309/#11739/#11810 silent-drop "
-        "class — same dual registration as the sibling doc guards above"
-    )
+def test_narrative_carrier_pin_runs_on_the_doc_diffs_it_guards():
+    """#10980 review (P2): the §9.4/§12.1b doc pins must run on a docs-only diff.
 
-
-def test_v4_membership_gate_runs_on_both_architecture_docs():
-    """#9778 review (P2): pin the SELECTION, not just the manifest string.
-
-    The `tier1` assertion above catches a deleted row, but the load-bearing half
-    of the reasoning had no test: `STORAGE-ARCHITECTURE.md` matches the
-    `onboarding` SOURCE_PATTERNS entry, so its plan is `surfaces=['onboarding']`
-    — a surface that does NOT contain the gate and whose `tier1` union is the
-    only thing that runs it. That is why `core` alone is insufficient, and this
-    file's idiom for such a registration is a behavioural assertion (as at
-    :func:`test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff`).
-
-    Measured at this head: 182 files for the STORAGE diff, 100 for the EXTRACTOR
-    diff (empty surfaces, the early return); the gate is in the selected set in
-    both, and dropping the `tier1` row removes it from both. ⚠️ BOTH are
-    measurements, not constants, and they move for DIFFERENT reasons:
-
-    * the **182** is `onboarding` ∪ `tier1` **minus 14** — the union is 196 at
-      this head (102 + 100 − 6 shared) and `select()` drops 3 `carve_out` and 11
-      `uri_requiring` files, so it is the union minus those, never the union;
-    * the **100** is `tier1`'s own size — the entire set an empty-surface diff
-      selects. It is NOT "the whole `full`-less fast pool" — that is a
-      DIFFERENT measurement, `len(fast_pool(manifest))`, and this bullet
-      deliberately carries no figure for it: these three registrations do not
-      change it (all three files were already classified), and it moves for
-      other reasons again, so re-derive it rather than reading this sentence.
-      ⚠️ And `fast_pool` subtracts `ENV_BROKEN_FILES`
-      itself, so a hand count of the classification sets lands one high — which
-      is how a figure re-derived by counting can look like it disagrees with the
-      code that produced it (#11064 review r15, P3).
-      The `60` this sentence carried was that same `tier1` set **as it stood when
-      the line was written** (measured: `len(tier1)` is 60 at `609eb72d3`, the
-      commit that wrote it), i.e. the very "a past state quoted as a
-      current one"
-      defect the line below warns about — and the constant it used to publish
-      decayed in three consecutive commits, which is why the figure is gone
-      rather than corrected again (#11064 review r15, r16 P2, r17 P2). The
-      `84` this sentence named had decayed the same way before #12184 reached
-      it — the `tier1` set was already larger than the number the sentence
-      stated — which is what makes re-measuring, and not correcting again, the
-      rule here.
-
-    Re-derive both (`ci_selection.py` reports `len(test_files)`) rather than
-    trusting either — the assertions below are the pin, this
-    sentence is a note.
+    Both subjects are DOCUMENTS and `docs/` is in NON_PYTHON_PREFIXES, but they
+    reach `tier1` by DIFFERENT routes — which is the whole point of pinning the
+    selection rather than the manifest string: `STORAGE-ARCHITECTURE.md` matches
+    the `onboarding` SOURCE_PATTERNS entry (`surfaces == ["onboarding"]`), while
+    its CHANGELOG takes `select()`'s early return (`surfaces == []`). NEITHER
+    surface carries this module, so the `tier1` row is the only arm that reaches
+    it from a docs-only diff. The assertions below pin that SELECTION instead of
+    trusting the rows' own comments (the #9778/#4309 silent-drop class).
     """
     storage = _sel(["docs/architecture/STORAGE-ARCHITECTURE.md"])
     assert storage["surfaces"] == ["onboarding"], storage["surfaces"]
     assert storage["full"] is False
-    assert "test_v4_declared_mechanisms.py" in storage["test_files"]
-
-    extractor = _sel(["docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md"])
-    assert extractor["surfaces"] == [], extractor["surfaces"]
-    assert "test_v4_declared_mechanisms.py" in extractor["test_files"]
-
-    # ⛔ AND THE FAST-POOL CLAUSE STATES NO FIGURE — EXECUTED (#11064 review r15,
-    # P3, r16 P2). That clause carried `1109`, a number no tree returned (#11064
-    # review r15). Its replacement published a different one, which was already
-    # stale on `main` when it was written and moved twice more inside this single
-    # lane — once when an unrelated test file landed on `main`, once when
-    # `origin/main` was integrated — so the figure is now GONE rather than
-    # corrected a third time, exactly as was done for `1109` (#11064 review r16,
-    # P2). (A hand count of the classification sets lands one high anyway, because
-    # `fast_pool` subtracts `ENV_BROKEN_FILES` itself.) A pool size is a
-    # measurement with several independent reasons to move, so restating it is the
-    # decay this docstring warns about; the derivation pointer is the durable form
-    # and this pin holds it there.
-    # ⛔ THE WINDOW IS THE WHOLE BULLET, not 600 characters (#11064 review r17,
-    # P2). The short window ended at "…so re-derive it", several hundred
-    # characters BEFORE the sentence that carried the `1111`, so the digit
-    # assertion below could not see the figure it exists to keep out — a pin that
-    # reads the wrong span is a false GREEN. It now runs to the next paragraph
-    # (`Re-derive both`), which is the bullet's real end.
-    _doc = test_v4_membership_gate_runs_on_both_architecture_docs.__doc__ or ""
-    _clause = re.search(r"full`-less fast pool(.+?)(?=Re-derive both)", _doc, re.S)
-    assert _clause, (
-        "the fast-pool clause lost its `len(fast_pool(manifest))` derivation "
-        "pointer — without it the sentence has no referent and a reader must "
-        "invent the pool size (#11064 review r15, P3)"
-    )
-    # ... and the digit test is scoped to FIGURES: the widened window also
-    # reaches `#<issue>` refs and shas, which are not measurements. A bare
-    # 3+-digit numeral is. (`\b` alone does not separate them — `#11064` starts a
-    # bare match, which is why this strips them rather than trusting the boundary.)
-    _figures = re.sub(r"#[0-9]+|`[0-9a-f]{7,40}`", "", _clause.group(0))
-    assert not re.search(r"\b\d{3,}\b", _figures), (
-        "the fast-pool clause states a figure again, and a pool size is a "
-        "measurement that moves for three reasons — keep the derivation "
-        "pointer instead of a number (#11064 review r15, P3: the figure this "
-        "clause carried matched no tree when it was read)"
-    )
 
     # #10980 review (P2): the §9.4/§12.1b source-vector pin lives in the
     # narrative-home module, and it guards the SAME document — so a STORAGE-only
@@ -397,102 +282,13 @@ def test_v4_membership_gate_runs_on_both_architecture_docs():
     )
 
 
-def test_7949_e5_section10_writeback_runs_on_a_docs_only_diff():
-    """#10108 review (P1): pin the SELECTION, not just the manifest string.
-
-    `tests/test_7949_e5_section10_writeback.py` compares §10's published
-    replicated-run figures against a fresh run of the registered scorer. The one
-    change that can red it is a docs-only edit of
-    `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` — the diff class on which
-    `docs/` is filtered out by NON_PYTHON_PREFIXES, the document matches no
-    SOURCE_PATTERNS entry, `changed` empties and `select()` takes the docs-only
-    early return, so tier1 is the ONLY surface that runs.
-
-    Measured before the fix: the document's plan was `surfaces=[]`, the tier-1
-    set (64 files) did not contain this file, and the pin was registered in
-    `core` alone — asleep on the exact change it exists to catch. The manifest
-    assertion in :func:`test_docs_scanning_gates_stay_in_tier1` catches a deleted
-    row; this catches a row that is present but no longer reaches the file
-    (#9778 review P2 made the same point for the declared-mechanism gate).
-    """
-    r = _sel(["docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == [], r["surfaces"]
-    assert "test_7949_e5_section10_writeback.py" in r["test_files"], (
-        "a docs-only edit of §10's replicated-run passage must select the pin "
-        "that binds it to the scorer — otherwise the table can be retyped, "
-        "edited one digit, or deleted and merge green (#10108 review P1, "
-        "#4309 class)"
-    )
-
-
-def test_substrate_map_guard_runs_on_the_diffs_it_guards():
-    """#5086 review (P1-2): pin the SELECTION on all four arms, not the string.
-
-    `tests/test_substrate_map.py` re-measures
-    `docs/architecture/SUBSTRATE-REBUILD-MAP.md` against the tree. Four distinct
-    diffs can break it, and before this fix NONE of them selected it — the row had
-    been appended to the `ep:` list rather than `core:`, and neither `core` nor
-    the early return reaches the file anyway:
-
-    - a **docs-only** edit of the map → measured `surfaces=[]`, tier-1 set WITHOUT
-      the pin; `tier1` is the only surface that runs, so the row above is the
-      whole fix. (This is the arm that went stale three times, and the ONLY one
-      that needs `tier1`.)
-    - a **tool-only** edit of `tools/substrate_map_check.py` → measured
-      `surfaces=[]` (a flat `NON_PYTHON_PREFIXES` entry, no `SOURCE_PATTERNS`
-      match), so the tool's own test never ran on the PR editing the tool. Closed
-      by `CORE_ALSO` in `tools/ci_selection.py` (#1349/#3332/#3616 class).
-    - a **`docs/00_index.md`** edit — the OTHER file the guard reads for the
-      registration claim — is `CORE_ALSO` too, so it measures
-      `surfaces=['core']` and reaches the pin through the `core` row. Pinned here
-      because the fix-pass notes and the `tier1` comment both claimed this arm was
-      a docs-only early return; it is not (#5086 review P3, cycle 6).
-    - a **`tortoise/`** symbol move (what the interface map places) → `core`,
-      through the `tortoise/` prefix fallback.
-
-    Measured after the fix: docs `surfaces=[]` + pin present, tool
-    `surfaces=['core']` + pin present, index `surfaces=['core']` + pin present,
-    `tortoise/projection/edges.py` `surfaces=['core', ...]` + pin present.
-    """
-    docs = _sel(["docs/architecture/SUBSTRATE-REBUILD-MAP.md"])
-    assert docs["full"] is False
-    assert docs["surfaces"] == [], docs["surfaces"]
-    assert "test_substrate_map.py" in docs["test_files"], (
-        "a docs-only edit of the map must run the guard that re-measures it — "
-        "otherwise it goes stale a fourth time with every gate green"
-    )
-
-    tool = _sel(["tools/substrate_map_check.py"])
-    assert tool["full"] is False
-    assert "test_substrate_map.py" in tool["test_files"], (
-        "a tool-only edit must run the tool's own negative controls — `tools/` "
-        "is swallowed by NON_PYTHON_PREFIXES, so CORE_ALSO is the only thing "
-        "that keeps this out of the docs-only early return"
-    )
-
-    index = _sel(["docs/00_index.md"])
-    assert index["surfaces"] == ["core"], index["surfaces"]
-    assert "test_substrate_map.py" in index["test_files"], (
-        "the registration claim reads `docs/00_index.md`, and that path is in "
-        "CORE_ALSO — so an index-only edit is `core`, NOT the docs-only early "
-        "return the `tier1` comment used to describe it (#5086 review P3, "
-        "cycle 6: measured, not reasoned)"
-    )
-
-    symbol_move = _sel(["tortoise/projection/edges.py"])
-    assert "core" in symbol_move["surfaces"], symbol_move["surfaces"]
-    assert "test_substrate_map.py" in symbol_move["test_files"]
-
-
 def test_problem_map_guard_runs_on_the_diffs_it_guards():
     """#2820 review (P3): pin the SELECTION of the problem-map guard on all arms.
 
     `tests/test_problem_map_2820.py` re-measures
     `docs/architecture/MEMORY-SUBSTRATE-PROBLEM-MAP.md` against the tree, and four
-    distinct diffs can make it wrong. This mirrors
-    `test_substrate_map_guard_runs_on_the_diffs_it_guards` — the #5086 lane's own
-    recorded lesson, which this guard's registration inherited but did not pin:
+    distinct diffs can make it wrong. This applies the #5086 lane's recorded
+    lesson — a guard's registration must be pinned, not just its manifest string:
     with no ``assert "test_problem_map_2820.py" in tier1`` a later re-cut could
     drop the row and every registered check would stay green while the map's own
     controls stopped running on the one change class that can falsify it.
@@ -500,9 +296,10 @@ def test_problem_map_guard_runs_on_the_diffs_it_guards():
     Measured at this head: a docs-only edit of the map gives ``surfaces == []``
     with the pin present (the ``tier1`` row is the whole fix for that arm, and it
     is the arm that matters — the map IS a document); a tool-only edit resolves
-    through ``CORE_ALSO`` (the entry beside its `substrate_map_check.py` sibling,
-    added in review round 11 — before it, that arm reached the pin only through
-    ``tier1``, which is thinner than the sentence above implies); and an
+    through ``CORE_ALSO`` (the entry added in review round 11, which used to sit beside
+    its `substrate_map_check.py` sibling that `#14948` retired — before it, that arm
+    reached the pin only through ``tier1``, which is thinner than the sentence above
+    implies); and an
     index-only edit is ``core`` for the same reason.
     """
     docs = _sel(["docs/architecture/MEMORY-SUBSTRATE-PROBLEM-MAP.md"])
@@ -617,6 +414,18 @@ def test_a_graphevent_census_tool_only_diff_selects_its_pins():
         "that can weaken them (a refused read returning 1, a dropped READERS "
         "row, an event-type set that stopped matching `sdk._GRAPH_EVENT_TYPES`)"
     )
+    # #15857: the SAME arm for the CUTOVER instrument. Its write half — a preview
+    # that stopped being the default, a `strip` that lost the same-process census,
+    # its digest binding or its `record_only` precondition — is exactly the diff
+    # class that must not merge with every falsifier asleep.
+    cut = _sel(["tools/graphevent_cutover.py"])
+    assert cut["full"] is False
+    assert cut["surfaces"] == ["core"], (
+        "the cutover instrument's own entry is what keeps a tool-only diff out "
+        f"of the docs-only early return; got {cut['surfaces']!r}")
+    assert "test_13094_graphevent_cutover.py" in cut["test_files"], (
+        "the entry exists so the write half's refusals run on the only diff "
+        "class that can weaken them")
 
 
 def test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff():
@@ -656,84 +465,6 @@ def test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff():
     )
 
 
-def test_the_shifted_cite_pin_runs_on_a_docs_only_diff():
-    """#12184: the cite pin must run on the DIFF that re-points a cite.
-
-    `tests/test_12184_shifted_cites.py` binds `file:line` citations in six living
-    documents (`docs/architecture/SUBSTRATE-REBUILD-MAP.md`, the #12298 M3 recall
-    brief, the #13083 census README, `docs/architecture/ENTITY-VERDICT-BANDS.md`,
-    `docs/00_index.md` and the #4997 vector-index-parity plan; the
-    `CAPABILITY-PLACEMENT-AUDIT.md` it also bound was deleted with its arms, #14428)
-    to the CONTENT of the line each names — the defect it
-    was written for was a FALSE CORRECTION (a correct `:4549` re-pointed to `:4552`
-    by applying the branch's `+3` twice), and no delta or marker can prove a number
-    right. The file shipped registered on `core` only, whose comment stated the
-    mechanism backwards: a docs-only diff selects NO surface and runs `tier1` ONLY,
-    so the pin ran zero times on the one edit class that can re-point a citation.
-
-    Measured before the fix: `select(["docs/architecture/SUBSTRATE-REBUILD-"
-    "MAP.md"], "pull_request", …)["test_files"]` did not contain this file, while
-    the sibling `test_substrate_map.py` (dual-registered for the same map) did.
-    Dropping the `tier1` row re-opens that hole (#4309 silent-drop class).
-    """
-    r = _sel(["docs/architecture/SUBSTRATE-REBUILD-MAP.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == [], r["surfaces"]
-    assert "test_12184_shifted_cites.py" in r["test_files"], (
-        "a docs-only edit of a document this pin guards must select the pin — "
-        "otherwise a cite can be re-pointed and merge green (#12184, #4309 class)"
-    )
-
-
-def test_the_cache_projection_cite_pin_runs_on_a_docs_only_diff():
-    """#13439 review P3: the cited-legs arm must run on the diff that adds a cite.
-
-    `tests/test_10000_cache_projection_cite_pin.py` is the ONE arm of the retired
-    `test_10000_cache_projection_doc_pin.py` that `#13439`'s own rule keeps —
-    invariant-protecting, "a cited symbol still exists" — and it is the only thing
-    that can see the epic artifact's `### The pin` section cite a test name no
-    longer defined. A docs-only diff selects NO surface and runs `tier1` ONLY, so
-    the `core` row alone would leave the arm asleep on exactly the edit class that
-    adds a citation. Dropping the `tier1` row re-opens that hole (#4309
-    silent-drop class).
-    """
-    r = _sel(["docs/epics/2026-10-10-7879-postgres-record/06-cache-projection.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == [], r["surfaces"]
-    assert "test_10000_cache_projection_cite_pin.py" in r["test_files"], (
-        "a docs-only edit of the artifact whose `### The pin` section this arm "
-        "guards must select the arm — otherwise a dangling cite can merge green "
-        "(#13439 review P3, #4309 class)"
-    )
-
-
-def test_fly_secret_drift_gate_runs_on_a_runbook_only_diff():
-    """#8614 review (P2): the runbook's own guards must run on the runbook.
-
-    `tests/test_fly_secret_drift.py` binds prose claims in
-    `docs/infra-runbook.md` (the Secrets Matrix GitHub column, §1/§2 never
-    giving a `gh-secret:` name a value minted on Fly, and §2's account of which
-    `workflow` names the deploy re-stages — the set grows with the file, so this
-    names the binding rather than counting it). `docs/` is in
-    NON_PYTHON_PREFIXES and `docs/infra-runbook.md` matches no SOURCE_PATTERNS
-    entry, so a runbook-only diff filtered to `changed == []` and took the
-    docs-only early return — tier1 ONLY. Registered in `core` but not in
-    `tier1`, the guards were therefore asleep on the only change that can break
-    them: the pre-#8614 state (`—` in the FASTAPI_INTERNAL_KEY /
-    TORTOISE_SECRET_PEPPER rows) would have merged green and only reddened
-    `main` post-merge. Dropping the tier1 entry re-opens that hole (#4309
-    silent-drop class).
-    """
-    r = _sel(["docs/infra-runbook.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == []
-    assert "test_fly_secret_drift.py" in r["test_files"], (
-        "a docs/infra-runbook.md-only diff must select the guards that bind its "
-        "prose (`test_fly_secret_drift.py`) — otherwise a docs-only edit that "
-        "re-breaks a claim it pins merges green (#8614 review, #4309 class)"
-    )
-
-
 def test_the_record_arming_runbook_pins_run_on_a_runbook_only_diff():
     """#9548 review (P1): the arming section's pins must run on the runbook.
 
@@ -762,13 +493,6 @@ def test_the_record_arming_runbook_pins_run_on_a_runbook_only_diff():
         "docs-only edit that restores the 9090/metrics recipe or the absolute "
         "`record_write_failures == 0` bar merges green (#9548 review, #4309 "
         "class)"
-    )
-    # ... and the pre-existing runbook owner must stay selected alongside it:
-    # the two files pin DIFFERENT halves of the same doc (Secrets Matrix +
-    # rotation recipes vs. the arming section), so neither substitutes.
-    assert "test_fly_secret_drift.py" in r["test_files"], (
-        "the #8614 runbook owner must stay in tier1 — #9548 adds a second "
-        "runbook reader, it does not replace the first"
     )
 
 
@@ -868,7 +592,6 @@ def test_the_record_schema_placement_pins_run_on_a_doc_only_diff():
         "test_13192_consent_bookkeeping.py",
         "test_deploy_workflow.py",
         "test_durability_posture.py",
-        "test_fly_secret_drift.py",
         "test_record_backup.py",
         "test_record_schema_placement.py",
         "test_retention_promise.py",
@@ -982,60 +705,6 @@ def test_the_supabase_applier_guard_runs_on_a_readme_only_diff():
     )
 
 
-def test_the_8503_docs_pins_run_on_a_docs_only_diff():
-    """#8503 round 9 (P1): the bundle's own pins must run on the bundle.
-
-    `tests/test_evidence_8503_claims.py` binds two DOC claims: the single
-    `docs/00_index.md` row that routes a reader into
-    `docs/evidence/8503/README.md`, and that README's verdict banner (the zero
-    operator-drop count `does NOT make every edge_missing a selection miss`;
-    the pre-fix banner said the opposite). `docs/` is in
-    NON_PYTHON_PREFIXES and `docs/evidence/8503/` matches no CORE_ALSO entry,
-    so a bundle-README-only diff filters to `changed == []` and takes the
-    docs-only early return — tier1 ONLY, measured: `surfaces == []`,
-    `slow_run is False`, 63 test files.
-
-    Both pins used to live in `tests/test_extractor_v2.py`, registered `core`
-    AND a `slow_files` member — and slow files are SUBTRACTED from tier1, so
-    on that diff they ran in NO leg (adding them to tier1 there would have
-    been a no-op). Deleting the index row, or restoring the banner's
-    "so no edge_missing is an extractor-side drop" over-claim, therefore
-    merged GREEN and only reddened `main` post-merge — the #1349/#3332/#3616/
-    #4309 silent-drop class, the same shape as `test_fly_secret_drift.py`
-    above.
-
-    Non-vacuity: dropping the `tier1` entry below re-opens exactly that hole,
-    and the second half asserts it by driving `select()` on a manifest copy
-    with the entry removed.
-    """
-    r = _sel(["docs/evidence/8503/README.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == []
-    assert "test_evidence_8503_claims.py" in r["test_files"], (
-        "a bundle-README-only diff must select the pins that bind its prose "
-        "(`test_evidence_8503_claims.py`) — otherwise a docs-only edit that "
-        "deletes the index row or restores the banner's over-claim merges "
-        "green (#8503 round 9, #4309 class)"
-    )
-    # the `docs/00_index.md` half rides the same lane
-    idx = _sel(["docs/00_index.md"])
-    assert "test_evidence_8503_claims.py" in idx["test_files"], (
-        "a docs/00_index.md-only diff must select the row pin too"
-    )
-    # ... and the pre-fix home must NOT be relied on: it is a slow file, which
-    # tier1 subtracts, so it cannot cover the docs-only lane.
-    assert "test_extractor_v2.py" not in r["test_files"]
-
-    # non-vacuity: without the `tier1` entry the pin is asleep again.
-    m = copy.deepcopy(load_manifest())
-    m["tier1"] = [f for f in m["tier1"] if f != "test_evidence_8503_claims.py"]
-    blind = select(["docs/evidence/8503/README.md"], "pull_request", m)
-    assert "test_evidence_8503_claims.py" not in blind["test_files"], (
-        "the tier1 registration is what makes this pin run on a docs-only "
-        "diff; `core` alone does not reach that lane"
-    )
-
-
 def test_b7_runbook_ok_semantics_gate_runs_on_a_runbook_only_diff():
     """#8135 review (P1, two reviews): the runbook's `ok` pin must run on the runbook.
 
@@ -1112,7 +781,8 @@ def test_the_end_customer_credential_design_guard_runs_on_its_doc_only_diff():
     Asserted as `surfaces == []` on purpose, not just "the guard is present": the
     docs-only early return is the whole reason this registration is needed, and a
     Python path creeping into the selection would mask the loss of the tier1
-    entry (`test_fly_secret_drift_gate_runs_on_a_runbook_only_diff` shape above).
+    entry (`test_the_record_arming_runbook_pins_run_on_a_runbook_only_diff` shape
+    above).
     """
     root = Path(__file__).resolve().parents[1]
     changed = "docs/scoping/2026-10-19-8693-end-customer-credential-design.md"
@@ -1593,7 +1263,6 @@ def test_the_site_icon_set_and_card_select_the_guard_that_reads_their_bytes():
         assert r["slow_run"] is False, f"{asset} must not pull a slow leg"
 
 
-
 def test_the_own_site_fragment_guard_is_selected_by_every_tree_it_scans():
     """PR #14726: the guard must RUN on the diffs that break it, not only on `core`.
 
@@ -1647,7 +1316,9 @@ def test_the_crawler_surface_selects_the_guard_that_reads_it():
     `website/` is in NON_PYTHON_PREFIXES, so `_keep_changed` drops every non-Python path
     no `SOURCE_PATTERNS` row names. MEASURED before the entries, with the CI's own
     selector: `select(["website/sitemap.xml"], "pull_request", load_manifest())` ->
-    `surfaces: []`, and `test_website_docs_consistency.py` was NOT in `test_files` — so
+    `surfaces: []`, and the sitemap contract (`test_website_docs_consistency.py` then;
+    `test_website_sitemap_contract.py` since `#14948` wave 2 deleted that suite) was NOT
+    in `test_files` — so
     the diff that deletes the conventional `/sitemap.xml` (the 404 that opened #11615),
     drops a `Sitemap:` line from robots.txt, or adds a `<loc>` for a page that no longer
     exists would merge with the guard ABSENT, and then RED the next website diff. That is
@@ -1666,7 +1337,7 @@ def test_the_crawler_surface_selects_the_guard_that_reads_it():
     # top-level `website/sitemap-*.xml`, so the glob above cannot reach it, and leaving it
     # out is how "every sitemap the tree serves" would quietly mean "the ones we listed".
     # It is advertised by the app project's OWN `apps/dashboard/public/robots.txt`, and
-    # `test_every_advertised_sitemap_is_servable_from_this_tree` resolves it — that is what
+    # `test_every_served_sitemap_is_advertised_and_every_advertised_one_exists` resolves it — that is what
     # makes it a subject of the same contract. ⛔ NOT the marketing `website/robots.txt`:
     # since #11766 that file names only the index on its own host, so a reader expecting the
     # cross-submission there would be reading a claim about a shape this repo no longer ships.
@@ -1699,8 +1370,8 @@ def test_the_crawler_surface_selects_the_guard_that_reads_it():
             f"{changed} selects {r['surfaces']} — a crawler file under website/ matches "
             "no SOURCE_PATTERNS row and falls to the docs-only early return, so the "
             "sitemap contract never runs on the one diff that can break it (#11615)")
-        assert "test_website_docs_consistency.py" in r["test_files"], (
-            f"{changed} does not select test_website_docs_consistency.py, which holds "
+        assert "test_website_sitemap_contract.py" in r["test_files"], (
+            f"{changed} does not select test_website_sitemap_contract.py, which holds "
             "the sitemap/robots contract")
         assert r["slow_run"] is False, f"{changed} must not pull a slow leg"
 
@@ -1708,10 +1379,12 @@ def test_public_site_surface_change_selects_onboarding_and_skips_slow():
     """#3332: a public *site surface* change selects `onboarding`.
 
     Each path listed in SOURCE_PATTERNS is a file some guard test in the
-    onboarding surface reads — most importantly test_website_docs_consistency.py
-    (checks each public page against its canonical source: POINT_STATUS_VALUES in
-    tortoise/sdk.py, the EP mechanism, the ontology link) and test_website_static.py
-    (pins product.html's pricing surface). Before #3332 every `website/` path was
+    onboarding surface reads — most importantly `test_website_sitemap_contract.py`
+    (the crawler surface: a same-host sitemap index and a closed served/advertised
+    graph) and `test_website_static.py` (pins product.html's pricing surface).
+    ⛔ `test_website_docs_consistency.py` — which checked each public page's COPY
+    against its canonical source — was deleted by `#14948` (wave 2) as a wording
+    pin; no guard reads page copy now. Before #3332 every `website/` path was
     filtered out by NON_PYTHON_PREFIXES *before* SOURCE_PATTERNS was consulted, so
     changed == [] -> tier-1 smoke: those guard tests never ran for the files
     they guard.
@@ -1720,17 +1393,16 @@ def test_public_site_surface_change_selects_onboarding_and_skips_slow():
     added; no slow leg, no carve-out leg. That is a property of the SURFACE, not
     of these nine paths: `onboarding` owns none of the slow-leg files
     (`slow_leg_by_surface()` returns no `onboarding` key), which is why the
-    docs/drafts deferral in `test_every_guard_input_is_selectable_by_ci` cannot
-    cite the slow leg as the cost of pinning them (PR #9623 review P3). The
+    docs/drafts deferral that `test_every_guard_input_is_selectable_by_ci` used to
+    record (that arm was deleted with `test_website_docs_consistency.py` in `#14948`
+    wave 2) cannot cite the slow leg as the cost of pinning them (PR #9623 review P3). The
     assertion below keeps that docstring claim honest: if a slow file ever lands
     in `onboarding`, this REDS and the paragraph must be re-measured.
     """
     assert not slow_leg_by_surface(load_manifest()).get("onboarding"), (
         "`onboarding` now owns slow-leg files, so an onboarding-pinned docs/drafts "
         "path DOES flip slow_run. Re-measure and update the 'Known remaining "
-        "hole' paragraph in test_website_docs_consistency.py's "
-        "test_every_guard_input_is_selectable_by_ci, which currently records the "
-        "opposite."
+        "surface grows a slow leg."
     )
     for changed in (["website/docs.html"], ["website/faq.html"],
                     ["website/apps/dashboard/public/welcome.html"],
@@ -1745,7 +1417,13 @@ def test_public_site_surface_change_selects_onboarding_and_skips_slow():
         assert r["slow_run"] is False
         assert r["carve_out_run"] is False
         assert r["slow_selected"] == []
-        assert "test_website_docs_consistency.py" in r["test_files"], changed
+        # ⛔ #14948 (wave 2) deleted `test_website_docs_consistency.py`, the page-copy
+        # pins these paths selected. What is asserted now is the SURFACE, plus one
+        # onboarding-registered guard a website diff still reaches —
+        # `test_website_static.py` (product.html's pricing surface). A page-COPY edit is
+        # no longer graded by anything, deliberately: a wording pin reds on any copy
+        # change and its only repair is re-wording it.
+        assert "test_website_static.py" in r["test_files"], changed
 
 
 def test_product_root_marker_guard_runs_on_a_legal_pages_only_diff():
@@ -1963,60 +1641,6 @@ def test_the_2684_census_is_selected_on_every_surface_that_moves_it():
             f"{changed} selects {guard} again — a non-gating lane file is back "
             "on a pre-merge leg, which is the regression #10194 exists to "
             f"prevent (selected: {sorted(selected)[:8]} ...)"
-        )
-
-
-def test_7949_c2_door_runs_on_both_surfaces_that_can_move_it():
-    """#10983 review round 11: the DOOR pin must run on EVERY diff that moves it.
-
-    `tests/test_7949_c2_door.py` pins the fleet's capture lane:
-    `hosted_api._capture_lane()` -> `sdk._extract_session_v2` ->
-    `extractor_v2.extract_session_v2`. Two modules can move that lane and they
-    fall on DIFFERENT surfaces:
-
-      * `tortoise/hosted_api.py` is an EXACT `SOURCE_PATTERNS["api"]` entry that
-        REPLACES the `core` fallback in `select()` (measured: surfaces
-        `['api','onboarding']`), so the file's `core` registration alone runs on
-        NO leg — a diff flipping `else "v2"` to another lane would ship green
-        with the assertion that names the door never executed;
-      * `tortoise/extractor_v2.py` matches no SOURCE_PATTERN and falls through to
-        `core` (measured: surfaces `['core']`).
-
-    MEASURED before the fix, on the head this pin was added at:
-    `--changed-files tortoise/hosted_api.py` -> the file is NOT in
-    `slow_selected` and NOT in `test_files`, i.e. the #1349/#2938 silent-drop
-    class in its harmful direction, and nothing else in `tests/` reds on that
-    mutation.
-
-    The second assertion is not cosmetic: the file is named by TWO surfaces, so
-    it must stay in the FAST pool. A `slow_files` entry named by a second
-    surface is dropped from the fast set AND never re-added to `slow_selected`
-    (first-match ownership — #6234, `test_every_slow_file_a_second_surface_
-    names_runs_for_that_surface`), so "register the `api` row" taken alone
-    would have moved the hole from the `hosted_api.py` diff to the
-    `extractor_v2.py` one. Asserting BOTH surfaces here is what makes a
-    partial fix red.
-    """
-    door = "test_7949_c2_door.py"
-    assert door not in set(load_manifest()["slow_files"]), (
-        f"{door} is back in `slow_files` while named by two surfaces — it will "
-        "run on NEITHER leg for one of them (#6234)"
-    )
-    for changed, surface in (
-            ("tortoise/hosted_api.py", "api"),
-            ("tortoise/extractor_v2.py", "core")):
-        assert (REPO / changed).exists(), f"pinned file is gone: {changed}"
-        r = _sel([changed])
-        assert surface in r["surfaces"], (
-            f"{changed} selects {r['surfaces']}, not {surface} — the premise "
-            "of this pin changed; re-derive it"
-        )
-        selected = set(r["test_files"]) if r["test_files"] != "ALL" else set()
-        selected |= set(r["slow_selected"])
-        assert door in selected, (
-            f"{changed} does not run the door pin {door} — the pin that names "
-            "the capture lane sleeps on a diff that can move it "
-            f"(surfaces={r['surfaces']}, selected slow={r['slow_selected']})"
         )
 
 
@@ -2470,9 +2094,11 @@ def test_source_patterns_all_name_something_real():
     path still matches its OWN pattern, so it "runs" its surface fine — there is
     simply nothing left that can edit it. This is a third FORWARD check
     (entry -> exists), NOT the reverse direction (guarded path -> has an entry),
-    which is still hand-pinned per guard wherever an author remembered to (see
-    `test_website_docs_consistency.py::test_every_guard_input_is_selectable_by_ci`).
-    The reverse direction remains the open half of this class.
+    which is still hand-pinned per guard wherever an author remembered to. The one
+    file-wide witness for it
+    (`test_website_docs_consistency.py::test_every_guard_input_is_selectable_by_ci`) went
+    with that suite in `#14948` (wave 2), so the reverse direction is now the open half of
+    this class with NO aggregate witness — stated here rather than left implied covered.
 
     Existence is checked against the tracked set with the SAME predicate `select()`
     uses — `startswith`. That is the whole point of a forward check: an entry is
@@ -2789,7 +2415,8 @@ def test_unrelated_website_change_stays_tier1():
 
     The witness is `website/robots.txt` NO LONGER (#11615): its `Sitemap:` lines are the
     discovery half of the sitemap/robots contract asserted by
-    `test_website_docs_consistency.py`, so a change to it must select that guard. When
+    `test_website_sitemap_contract.py` (it was `test_website_docs_consistency.py` until
+    `#14948` wave 2 deleted that suite), so a change to it must select that guard. When
     this subject next gains a guard, move the witness again rather than deleting the
     test — the property under test (an unguarded website path stays tier-1) is what keeps
     unrelated website diffs cheap, and a file chosen because "nothing reads it" is only
@@ -4071,57 +3698,6 @@ def test_the_dashboard_price_guard_runs_on_a_spec_only_diff():
         "so the static price check cannot fire on the drift it names (#11767)")
 
 
-def test_the_csp_plan_doc_guard_runs_on_its_plan_doc_too():
-    """#8334 review (P2, Finding 1): the doc guard's own subject must select it.
-
-    `test_csp_plan_doc_consistency.py` guards
-    `docs/plans/2026-09-22-3525-csp-no-store.md` — the artifact a lane reads before
-    touching the CSP. `docs/` is in NON_PYTHON_PREFIXES and is not itself a
-    SOURCE_PATTERNS pattern, so without the concrete `docs/plans/...` entry a
-    docs-only edit selects NO surface (`surfaces=[]`) and the guard never sees the
-    doc it guards — while the `config/ci-surfaces.yml` registration comment claimed
-    the coverage existed. Same silent-drop class as the #3524 docs records above.
-    """
-    root = Path(__file__).resolve().parents[1]
-    changed = "docs/plans/2026-09-22-3525-csp-no-store.md"
-    assert (root / changed).exists(), f"guarded plan doc is gone: {changed}"
-    r = _sel([changed])
-    assert r["full"] is False
-    assert "onboarding" in r["surfaces"], (
-        f"{changed} selects {r['surfaces']} — a docs-only edit to the plan doc runs "
-        "the guard nowhere"
-    )
-    assert "test_csp_plan_doc_consistency.py" in r["test_files"], (
-        f"a docs-only edit to {changed} does not run "
-        "tests/test_csp_plan_doc_consistency.py, so its doc guard cannot fire (#8334)"
-    )
-
-
-def test_the_blog_authoring_doc_guard_runs_on_its_doc_too():
-    """#8379 (finding 2): the authoring-doc guard's own subject must select it.
-
-    `test_blog_authoring_doc.py` renders `docs/blog-authoring.md` with a real
-    CommonMark parser (markdownlint cannot see an unterminated fence). `docs/` is
-    in NON_PYTHON_PREFIXES and is not itself a SOURCE_PATTERNS pattern, so without
-    the concrete `docs/blog-authoring.md` entry a docs-only edit selects NO surface
-    and the guard never sees the page it guards — the same silent-drop class as the
-    #3524 docs records and the #8334 plan doc above.
-    """
-    root = Path(__file__).resolve().parents[1]
-    changed = "docs/blog-authoring.md"
-    assert (root / changed).exists(), f"guarded docs record is gone: {changed}"
-    r = _sel([changed])
-    assert r["full"] is False
-    assert "onboarding" in r["surfaces"], (
-        f"{changed} selects {r['surfaces']} — the guard is not in tier1, so a "
-        "docs-only edit to the authoring contract runs it nowhere"
-    )
-    assert "test_blog_authoring_doc.py" in r["test_files"], (
-        f"a docs-only edit to {changed} does not run tests/test_blog_authoring_doc.py, "
-        "so its render guard cannot fire on the change it pins (#8379)"
-    )
-
-
 def test_the_session_declaration_guard_runs_on_its_docs_subjects_too():
     """#3554 review (P2, Finding 2): the guard's `docs/` subjects must select it.
 
@@ -4136,13 +3712,14 @@ def test_the_session_declaration_guard_runs_on_its_docs_subjects_too():
     a name in a surface's test_files only runs when that surface is ALREADY
     selected.
 
-    #3554 review (P2): the THIRD subject — `docs/ONTOLOGY-CHANGELOG.md`, read by
-    `test_section_4_8_changelog_entry_sits_under_its_own_version_block` — was
-    omitted from this list and from `CORE_ALSO`, so a docs-only edit that moved
-    the `§4.8 (added by #3554` bullet back under the wrong `Changelog vX.Y`
-    header (the exact defect that test exists to prevent) selected no surface and
-    ran a 45-file smoke set without the guard. The sibling changelog readers are
-    covered only because they sit in tier1; this module is not.
+    #3554 review (P2): the THIRD subject — `docs/ONTOLOGY-CHANGELOG.md` — was
+    omitted from this list and from `CORE_ALSO`, so a docs-only edit to the
+    changelog selected no surface and ran a 45-file smoke set without
+    `tests/test_session_schema_3554.py`, the module that reads it (it still pins
+    the changelog's §4.3 lifecycle quote; the §4.8 bullet/citation pins were
+    deleted as artifact-about-the-product machinery, which does not remove the
+    doc from this tuple). The sibling changelog readers are covered only because
+    they sit in tier1; this module is not.
     """
     root = Path(__file__).resolve().parents[1]
     for changed in ("docs/ONTOLOGY.md",
@@ -4299,50 +3876,114 @@ def test_push_and_schedule_are_full():
     assert _sel([], "schedule")["full"] is True
 
 
-def test_integrity_covers_all_test_files():
-    # every tests/**/test_*.py (except tests/e2e/) must be classified — the
-    # drift trap (scope v5 dec 2/5; rglob since #1349)
-    assert integrity(load_manifest()) == []
+def test_existing_test_files_are_derived_at_read_time(monkeypatch, tmp_path):
+    """#1431 owner ruling / #2876: test-file EXISTENCE is derived at read time.
 
-
-def test_integrity_rglob_flags_unregistered_subdir(monkeypatch, tmp_path):
-    # a subdir test file absent from the manifest is drift-flagged — the
-    # non-recursive glob used to miss subdir files entirely (#1349)
+    A test file that exists on disk and no surface lists is included in `core`
+    automatically, so `--integrity` no longer reds repo-wide and the file runs
+    instead of landing unselected. The derivation is EQUIVALENT to declaring
+    the file under `core` (measured through the real selector), and it never
+    touches LANE membership — an on_demand file stays out of every surface and
+    tests/e2e/** is skipped.
+    """
     import tools.ci_selection as cs
-    (tmp_path / "test_top.py").write_text("")
+
+    (tmp_path / "test_known.py").write_text("")
+    (tmp_path / "test_new_guard.py").write_text("")
     (tmp_path / "bench").mkdir()
     (tmp_path / "bench" / "test_bench_x.py").write_text("")
-    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
-    manifest = load_manifest()
-    manifest["surfaces"]["core"].append("test_top.py")
-    missing = cs.integrity(manifest)
-    assert "bench/test_bench_x.py" in missing
-    assert "test_top.py" not in missing
-
-
-def test_integrity_rglob_registered_subdir_clean(monkeypatch, tmp_path):
-    # registering the subdir file (relative-path key) clears the flag
-    import tools.ci_selection as cs
-    (tmp_path / "test_top.py").write_text("")
-    (tmp_path / "bench").mkdir()
-    (tmp_path / "bench" / "test_bench_x.py").write_text("")
-    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
-    manifest = load_manifest()
-    manifest["surfaces"]["core"].append("test_top.py")
-    manifest["surfaces"]["eval"].append("bench/test_bench_x.py")
-    assert cs.integrity(manifest) == []
-
-
-def test_integrity_rglob_skips_e2e(monkeypatch, tmp_path):
-    # tests/e2e/ (4 direct + 13 hosted) is deliberately NOT registered —
-    # covered by welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES
-    import tools.ci_selection as cs
+    (tmp_path / "eval").mkdir()
+    (tmp_path / "eval" / "test_laned.py").write_text("")
     (tmp_path / "e2e").mkdir()
     (tmp_path / "e2e" / "test_browser.py").write_text("")
-    (tmp_path / "e2e" / "hosted").mkdir()
-    (tmp_path / "e2e" / "hosted" / "test_01_signup.py").write_text("")
     monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
-    assert cs.integrity(load_manifest()) == []
+
+    surfaces = {
+        surface: [f"test_hold_{surface}.py"]
+        for surface in cs.REGISTERABLE_SURFACES
+    }
+    surfaces["core"] = ["test_known.py"]
+    raw = {
+        "surfaces": surfaces,
+        "tier1": ["test_known.py"],
+        "slow_files": [],
+        "on_demand": ["eval/**"],
+    }
+    derived = cs.derived_unlisted_tests(raw)
+    assert derived == ["bench/test_bench_x.py", "test_new_guard.py"], derived
+
+    # The gate no longer flags an existing unlisted file (existence is derived),
+    # and the effective manifest puts it in `core`.
+    assert cs.integrity(raw) == []
+    effective = cs.effective_manifest(raw)
+    assert "test_new_guard.py" in effective["surfaces"]["core"]
+    assert "bench/test_bench_x.py" in effective["surfaces"]["core"]
+
+    # Guardrail: lane membership and tests/e2e/** are NEVER derived.
+    assert cs.classify_test_file("eval/test_laned.py", effective) is None
+    assert "eval/test_laned.py" not in effective["surfaces"]["core"]
+    assert cs.classify_test_file("e2e/test_browser.py", effective) is None
+    assert effective["on_demand"] == ["eval/**"]
+
+    # Equivalence: the derived selection is exactly the explicit-core one.
+    explicit = {
+        **raw,
+        "surfaces": {**surfaces, "core": ["test_known.py", *derived]},
+    }
+    assert cs.select(["tortoise/search_engine.py"], "pull_request", effective) \
+        == cs.select(["tortoise/search_engine.py"], "pull_request", explicit)
+
+    # A broken declaration is NOT repaired by derivation: missing/null/list/
+    # empty surfaces and a deleted SOURCE_PATTERNS surface block still red the
+    # gate (otherwise a dropped `api:` block would silently lose its coverage).
+    broken = {**raw, "surfaces": None}
+    assert cs.effective_manifest(broken) is broken
+    assert cs.integrity(broken), "a missing surfaces mapping must red"
+    dropped = {
+        **raw,
+        "surfaces": {k: v for k, v in surfaces.items() if k != "api"},
+    }
+    issues = cs.integrity(dropped)
+    assert any("`api:`" in i for i in issues), issues
+    # An EMPTIED/null/scalar surface block is equally a red (a diff matching
+    # that surface would select no tests while derivation words its files into
+    # `core`).
+    for bad_value in ([], None, "test_scalar.py"):
+        emptied = {**raw, "surfaces": {**surfaces, "api": bad_value}}
+        assert any("`api:`" in i and "empty or malformed" in i
+                   for i in cs.integrity(emptied)), (bad_value, cs.integrity(emptied))
+    # A deleted `core:` block must red even through the EFFECTIVE manifest
+    # (effective_manifest synthesizes core for derivation, and the declaration
+    # check recovers the declared view so derivation cannot mask it).
+    no_core = {
+        **raw,
+        "surfaces": {k: v for k, v in surfaces.items() if k != "core"},
+    }
+    eff_no_core = cs.effective_manifest(no_core)
+    assert "core" in eff_no_core["surfaces"]
+    assert any("`core:`" in i for i in cs.integrity(eff_no_core)), \
+        cs.integrity(eff_no_core)
+
+    # Carve-out classification is graded on the declared view too: dropping a
+    # carve-out file's surface row is not masked by derivation into `core`.
+    (tmp_path / "test_carve.py").write_text("")
+    carve_raw = {**raw, "carve_out": ["test_carve.py"]}
+    eff_carve = cs.effective_manifest(carve_raw)
+    assert cs.classify_test_file("test_carve.py", eff_carve) == "core"
+    assert any("carve-out test_carve.py is not classified" in i
+               for i in cs.leg_coverage_issues(eff_carve)), \
+        cs.leg_coverage_issues(eff_carve)
+
+    # `uri_requiring` is subtracted from every pre-merge leg by select(), so a
+    # dropped surface row must red on the declared view too (otherwise the file
+    # runs in NO leg while --integrity exits 0).
+    (tmp_path / "test_uri.py").write_text("")
+    uri_raw = {**raw, "uri_requiring": ["test_uri.py"]}
+    eff_uri = cs.effective_manifest(uri_raw)
+    assert cs.classify_test_file("test_uri.py", eff_uri) == "core"
+    assert any("uri_requiring test_uri.py is not classified" in i
+               for i in cs.leg_coverage_issues(eff_uri)), \
+        cs.leg_coverage_issues(eff_uri)
 
 
 def test_classify_relative_path_and_basename_backcompat():
@@ -4797,6 +4438,40 @@ def test_issue_process_lint_tool_change_selects_core_not_tier1():
     assert "test_issue_process_lint.py" in d["test_files"], d
 
 
+def test_partial_close_guard_tool_change_selects_core_not_tier1():
+    """A change to the partial-close WRITER must run the cases pinning it reverse-safe (#13946).
+
+    `tests/test_partial_close_guard.py` is registered on the `core` surface and owns the whole
+    safety envelope of the one surface that reverses a close: the stale-ref window (a HAND close
+    must never be reopened — measured on the filing instance, whose two closing refs are sixteen
+    days apart), the one-reopen cap (a guard that argues with a human), the reopen-before-comment
+    order (the marker is what makes a re-run idempotent, so a comment posted first turns a failed
+    reopen into a silent "already handled"), and UNMEASURED never reading as clean. That
+    registration is INERT for a tool-only diff: `tools/` is a flat NON_PYTHON_PREFIXES entry and no
+    SOURCE_PATTERNS row matches `tools/partial_close_guard.py`, so `select()` returns NO surface,
+    takes the docs-only early return and falls back to the tier-1 smoke set, where the file is not
+    registered — so the PR that widens the close window, drops the marker check, or reorders the
+    writes would be the ONE PR that never ran its own pins. The #1349/#3332/#3616 silent-drop class.
+
+    Mutation check: removing the CORE_ALSO entry fails the FIRST assert (`"core" in r["surfaces"]`)
+    and the second; the docs-only early return also yields `full: False`, so the third passes
+    unexercised. MEASURED both ways in-process (not by editing the tuple): without the entry
+    `surfaces=[]  full=False  test_partial_close_guard.py ABSENT`; with it `surfaces=['core']` and
+    the file PRESENT.
+    """
+    r = _sel(["tools/partial_close_guard.py"])
+    assert "core" in r["surfaces"], r
+    assert "test_partial_close_guard.py" in r["test_files"], r
+    assert r["full"] is False, r
+    # ⛔ NO `.github/` ASSERTION HERE (review P3, #15887). The first cut also asserted
+    # `_sel([".github/workflows/partial-close-guard.yml"])["full"] is True` — and NO mutation of this
+    # diff can redden it, because ANY `.github/` path selects `full: True` by rule, not by anything
+    # this PR adds. A test that cannot vary is dead weight in a row whose other two asserts are
+    # load-bearing; the mount's real pin is the suite that reads the workflow's triggers and grants
+    # (`tests/test_partial_close_guard.py::test_the_guard_is_mounted_on_a_workflow_that_runs_and_grants_the_write`),
+    # and the job's `ensure gh` contract is pinned by `test_runner_tool_contract.py::GH_JOBS`.
+
+
 def test_ci_catch_history_tool_change_selects_core_not_tier1():
     """A change to the catch-history instrument must run the rules it pins (#10131 review P1).
 
@@ -4939,15 +4614,19 @@ def test_extractor_tooling_change_selects_core_and_ep_not_tier1():
 def test_e1_e2_evidence_bundle_change_selects_core_not_the_docs_only_return():
     # #9076: the E1+E2 evidence bundle (`docs/evidence/7949-capstone/` — the probe,
     # the corpus JSON + builder, the evidence log) and its structural checker
-    # (`tools/e1_e2_census_check.py`) own `tests/test_e1_e2_measurement.py`,
-    # registered `core`. MEASURED before the CORE_ALSO entries: all three paths
-    # returned `surfaces=[]`, `full=False`, 50 files — `docs/` and `tools/` are
-    # flat NON_PYTHON_PREFIXES entries, so the changed list came back empty and
-    # select() took the docs-only early return (tier-1 smoke). The pin ran there
-    # only because this PR dual-registers it in `tier1`; `tier1` is a CURATED
-    # list, so the guard's owning surface was nominal and one tier1 edit from
-    # dropping it silently. These asserts are on the `core` arm, which is what the
-    # entries create: after the change, `surfaces=['core']` and the pin is present.
+    # (`tools/e1_e2_census_check.py`) keep the `core` surface selected. MEASURED
+    # before the CORE_ALSO entries: all three paths returned `surfaces=[]`,
+    # `full=False`, 50 files — `docs/` and `tools/` are flat NON_PYTHON_PREFIXES
+    # entries, so the changed list came back empty and select() took the docs-only
+    # early return (tier-1 smoke), where the artifact's other pins do not run.
+    # After the change, `surfaces=['core']` and the core pool is present.
+    #
+    # ⚠️ The pin this test used to name (`tests/test_e1_e2_measurement.py`) was
+    # DELETED with the rest of the `#7949`/`#9075` document-pin suite (#15731) — so
+    # the third assert below names `tests/test_9889_capstone_probes.py`, which is
+    # `core`-registered and still reads this bundle's probes. The surface assert is
+    # what carries the claim; the named file is the reader that makes it
+    # descriptive.
     # Mutation check: removing either CORE_ALSO entry restores `surfaces=[]` and
     # fails the FIRST assert (`"core" in r["surfaces"]`), which is the one that
     # names the owning surface. The second assert (`full is False`) still PASSES on
@@ -4960,13 +4639,15 @@ def test_e1_e2_evidence_bundle_change_selects_core_not_the_docs_only_return():
         r = _sel([path])
         assert "core" in r["surfaces"], (path, r["surfaces"])
         assert r["full"] is False, (path, r)
-        assert "test_e1_e2_measurement.py" in r["test_files"], (path, r)
+        assert "test_9889_capstone_probes.py" in r["test_files"], (path, r)
 
 
-def test_quadrature_change_keeps_the_core_pool_and_runs_the_formula_guard():
+def test_quadrature_change_selects_the_onboarding_surface_and_keeps_the_core_pool():
     # #9607 review P2: the quadrature fix has TWO halves and only ONE of them was
     # pinned. `SOURCE_PATTERNS["onboarding"]` admits `tortoise/quadrature.py`, so
-    # the /docs formula guard (`test_website_docs_consistency.py`) runs; the
+    # the `onboarding` surface is selected (its /docs formula guard was
+    # `test_website_docs_consistency.py`, DELETED by `#14948` wave 2 — the surface
+    # entry outlives its reader and is recorded in the assertion below); the
     # `CORE_ALSO` entry keeps the `core` pool that a named-surface match REPLACES
     # (#2938). Dropping the `CORE_ALSO` half is SILENT: the guard still runs, so a
     # reachability assert alone stays green while the core pool disappears
@@ -4977,8 +4658,8 @@ def test_quadrature_change_keeps_the_core_pool_and_runs_the_formula_guard():
     # silently — same class as #9621, filed as #9646).
     #
     # Each assert names a file registered ONLY in the surface its half adds
-    # (`load_manifest()`: `test_website_docs_consistency.py` is `onboarding`,
-    # `test_record_schema_placement.py` is `core`), so a lost half cannot be
+    # (`load_manifest()`: `test_website_static.py` is `onboarding`-only,
+    # `test_record_schema_placement.py` is `core`-only), so a lost half cannot be
     # masked by the other one.
     #
     # The descriptive `test_files` assert comes BEFORE the bare `surfaces` assert
@@ -4991,28 +4672,30 @@ def test_quadrature_change_keeps_the_core_pool_and_runs_the_formula_guard():
     # Mutation check, both measured: removing "tortoise/quadrature.py" from
     # `CORE_ALSO` fails the `test_record_schema_placement.py` assert (682 files ->
     # 125, the `onboarding` set alone); removing it from
-    # `SOURCE_PATTERNS["onboarding"]` fails the `test_website_docs_consistency.py`
-    # assert (682 -> 633, the `core` pool alone) — counts are dated anchors.
+    # `SOURCE_PATTERNS["onboarding"]` fails the `onboarding` surface assert
+    # (682 -> 633, the `core` pool alone) — counts are dated anchors.
     #
     # The coverage asserts tolerate the FULL matrix: `test_files` is then the STRING
     # "ALL", so a bare `in` test reads False. Promoting `tortoise/quadrature.py` to
     # `SHARED_MODULES` is a strictly WIDER selection, and reding this pin for it
     # would hand the next developer a red gate for better coverage (#9623 review
-    # P3). `full` is therefore treated as "runs everything", mirroring
-    # `tests/test_website_docs_consistency.py::_guard_reachable_for`'s treatment of
-    # the sentinel; the `surfaces` asserts hold under `full` too, which returns
-    # every surface.
+    # P3). `full` is therefore treated as "runs everything"; the `surfaces` asserts
+    # hold under `full` too, which returns every surface.
     r = _sel(["tortoise/quadrature.py"])
 
     def runs(name: str) -> bool:
         return r["full"] is True or name in r["test_files"]
 
-    assert runs("test_website_docs_consistency.py"), (
-        "the /docs formula guard is not selected by a change to the module it "
-        "derives its expected factors from (SOURCE_PATTERNS entry missing?)", r)
+    # ⛔ #14948 (wave 2) deleted the `/docs` formula guard
+    # (`tests/test_website_docs_consistency.py::test_docs_states_the_formulas_quadrature_
+    # actually_computes`) — it was a PROSE pin on `website/docs.html`. The surface assert
+    # stays because the `SOURCE_PATTERNS["onboarding"]` entry for `tortoise/quadrature.py`
+    # is still in the manifest; a surface a quadrature-only diff selects with no reader is
+    # a cost question, not a correctness one, and it is recorded rather than silently
+    # dropped here.
     assert "onboarding" in r["surfaces"], (
-        "the guard ran from some other surface — a quadrature-only diff must "
-        "select `onboarding`, which is where the guard is registered",
+        "a quadrature-only diff must select `onboarding` while the SOURCE_PATTERNS entry "
+        "for `tortoise/quadrature.py` stands",
         r["surfaces"])
     assert runs("test_record_schema_placement.py"), (
         "the core-registered pool is missing from a quadrature-only selection "
@@ -5022,50 +4705,44 @@ def test_quadrature_change_keeps_the_core_pool_and_runs_the_formula_guard():
         r["surfaces"])
 
 
-def test_commit_schema_change_keeps_the_core_pool_and_runs_the_docs_guard():
+def test_commit_schema_change_selects_the_onboarding_surface_and_keeps_the_core_pool():
     # #9607 review P2 (round 5): the SIBLING of the quadrature arm one test up, and
     # the reason an enumeration claiming to be exhaustive was wrong. The /docs
-    # guard imports `Point` / `point_content_id` from `tortoise/commit_schema.py`
-    # (in `tests/test_website_docs_consistency.py` — cited WITHOUT a line number on
-    # purpose, as `test_a_fold_never_moves_the_canary_producer_row`'s docstring
-    # does for its runbook row: that import lives in a block every branch appends
-    # to, so a `path:line` decays silently the moment one import is added above it.
-    # Measured 2026-11-09: #11623's sitemap contract added
-    # `from xml.etree import ElementTree` at the TOP of that file, the import moved
-    # 56 -> 57, and the harness pin redded on `main` with this paragraph unchanged.
-    # The sentinel that verifies the import still exists lives in
-    # `tests/test_ci_runner_x64_install.py`'s `symbol_citations`) and derives an
-    # asserted expectation from it — `test_commit_schema_requires_a_source_on_every_extracted_
-    # claim` is the evidence under the FAQ's PUBLISHED traceability sentence — but
-    # a commit_schema-only diff selected `surfaces=['core']`, where that guard is
-    # not registered. So relaxing `Point.source_ref` reds the contract tests, gets
-    # its author to edit them, and never runs the pin on the page that publishes
-    # the claim.
+    # guard imported `Point` / `point_content_id` from `tortoise/commit_schema.py`
+    # and derived an asserted expectation from it — the evidence under the FAQ's
+    # PUBLISHED traceability sentence — but a commit_schema-only diff selected
+    # `surfaces=['core']`, where that guard was not registered. So relaxing
+    # `Point.source_ref` red the contract tests, got its author to edit them, and
+    # never ran the pin on the page publishing the claim.
+    # ⛔ THAT GUARD IS GONE: `#14948` (wave 2) deleted
+    # `tests/test_website_docs_consistency.py` (page-COPY pins). The onboarding
+    # surface is still asserted below while the SOURCE_PATTERNS entry stands, and
+    # the commit-path provenance contract itself is covered by
+    # `tests/test_commit_schema.py`.
     #
     # Same two halves as quadrature, and for the same reason (#2938): the
     # `SOURCE_PATTERNS["onboarding"]` entry makes the guard run, and the
     # `CORE_ALSO` entry keeps the `core` pool the match would otherwise REPLACE.
     # Each half is named by a file registered ONLY in the surface it adds
-    # (`test_website_docs_consistency.py` is `onboarding`-only,
+    # (`test_website_static.py` is `onboarding`-only,
     # `test_record_schema_placement.py` is `core`-only), so neither can mask the
     # other.
     #
     # Mutation check, both measured: removing "tortoise/commit_schema.py" from
     # `CORE_ALSO` fails the `test_record_schema_placement.py` assert (the selection
     # collapses to the `onboarding` set alone); removing it from
-    # `SOURCE_PATTERNS["onboarding"]` fails the `test_website_docs_consistency.py`
-    # assert (the selection is the `core` pool alone).
+    # `SOURCE_PATTERNS["onboarding"]` fails the `onboarding` surface assert (the
+    # selection is the `core` pool alone).
     r = _sel(["tortoise/commit_schema.py"])
     files = r["test_files"]
-    docs_guard_runs = r["full"] is True or "test_website_docs_consistency.py" in files
     core_pool_runs = r["full"] is True or "test_record_schema_placement.py" in files
-    assert docs_guard_runs, (
-        "the /docs guard is not selected by a change to `tortoise/commit_schema.py`, "
-        "whose `Point` contract it asserts the FAQ sentence against "
-        "(SOURCE_PATTERNS entry missing?)", r)
+    # ⛔ #14948 (wave 2) deleted the `/docs` guard this arm's onboarding half named
+    # (`tests/test_website_docs_consistency.py::test_commit_schema_requires_a_source_on_
+    # every_extracted_claim`), so only the `core` half is still graded. The commit-path
+    # provenance contract itself is covered by `tests/test_commit_schema.py`.
     assert "onboarding" in r["surfaces"], (
-        "a commit_schema-only diff must select `onboarding`, where the guard is "
-        "registered", r["surfaces"])
+        "a commit_schema-only diff must select `onboarding` while the SOURCE_PATTERNS "
+        "entry for `tortoise/commit_schema.py` stands", r["surfaces"])
     assert core_pool_runs, (
         "the core-registered pool is missing from a commit_schema-only selection "
         "(CORE_ALSO entry removed?)", r)
@@ -5112,8 +4789,9 @@ def test_temporal_leg_change_runs_its_pins_and_keeps_the_core_pool():
     # `test_files` is the STRING "ALL" under the FULL matrix, so the coverage
     # asserts go through `runs()` rather than a bare `in` — promoting the module
     # to `SHARED_MODULES` is a strictly WIDER selection and must not red this pin
-    # (the treatment `test_quadrature_change_keeps_the_core_pool_and_runs_the_
-    # formula_guard` established).
+    # (the treatment
+    # `test_quadrature_change_selects_the_onboarding_surface_and_keeps_the_core_pool`
+    # established).
     r = _sel(["tortoise/temporal_leg.py"])
 
     def runs(name: str) -> bool:
@@ -5441,7 +5119,15 @@ def test_record_schema_pin_runs_on_migration_or_doc_change():
     ):
         r = _sel([changed])
         assert r["full"] is False, (changed, r)
-        assert r["surfaces"] == ["core"], (changed, r)
+        # `core` is the claim this tuple exists to prove (a `surfaces: []` return
+        # is what removing an entry produces), so it is asserted by MEMBERSHIP
+        # rather than by exact equality — #15007 added a second surface to every
+        # record-MIGRATION member below (the family rule co-selects `ci_tooling`,
+        # where the family's completeness pin lives), while the doc members stay
+        # `core`-only because nothing claims them structurally.
+        assert "core" in r["surfaces"], (changed, r)
+        if changed.startswith("supabase/migrations/"):
+            assert "ci_tooling" in r["surfaces"], (changed, r)
         assert "test_record_schema_placement.py" in r["test_files"], (changed, r)
         assert "test_record_projection.py" in r["test_files"], (changed, r)
 
@@ -5463,7 +5149,7 @@ def test_the_semantic_id_key_migration_selects_every_reader_of_the_contract():
     r = _sel([changed])
 
     assert r["full"] is False, r
-    assert r["surfaces"] == ["core"], r
+    assert r["surfaces"] == RECORD_MIGRATION_SURFACES, r
     for reader in (
         "test_record_schema_placement.py",  # the CHECK pins read from disk
         "test_record_projection.py",  # key_properties()
@@ -5588,7 +5274,7 @@ def test_every_record_migration_selects_core_and_its_readers():
     for name in migrations:
         r = _sel([f"supabase/migrations/{name}"])
         assert r["full"] is False, (name, r)
-        assert r["surfaces"] == ["core"], (name, r)
+        assert r["surfaces"] == RECORD_MIGRATION_SURFACES, (name, r)
         for reader in readers:
             assert reader in r["test_files"], (name, reader, r)
 
@@ -5598,7 +5284,7 @@ def test_every_record_migration_selects_core_and_its_readers():
     # inert on exactly the diff it exists to catch.
     future = "supabase/migrations/20990101000000_record_future_thing.sql"
     rf = _sel([future])
-    assert rf["surfaces"] == ["core"], rf
+    assert rf["surfaces"] == RECORD_MIGRATION_SURFACES, rf
     assert rf["slow_run"] is True, rf
     assert any("test_ci_selection.py" in s for s in rf["slow_selected"]), rf
     # …and the same must hold for a REGISTERED record migration alone, not only
@@ -5718,7 +5404,7 @@ def test_the_tenancy_migration_selects_the_posture_pins():
     r = _sel([changed])
 
     assert r["full"] is False, r
-    assert r["surfaces"] == ["core"], r
+    assert r["surfaces"] == RECORD_MIGRATION_SURFACES, r
     assert "test_record_tenancy_guc.py" in r["test_files"], r
 
 
@@ -5743,7 +5429,7 @@ def test_the_source_canonical_index_migration_selects_the_resolver_pins():
     r = _sel([changed])
 
     assert r["full"] is False, r
-    assert r["surfaces"] == ["core"], r
+    assert r["surfaces"] == RECORD_MIGRATION_SURFACES, r
     # The resolver itself, and the two suites that pin it to the migration
     # REGISTRY — the closures this file's absence broke (#9967 review 1a/1b).
     for pin in (
@@ -6146,52 +5832,25 @@ def test_capstone_probe_change_selects_core_not_tier1():
 
 
 def test_the_capstone_gate_change_selects_core_not_tier1():
-    # #9089 review P2: the GATE itself (tools/capstone_verdict_check.py) owns
-    # tests/test_7949_capstone_verdict_check.py, which is registered `core` —
-    # and `config/ci-surfaces.yml` names `core` as its home. Before the
-    # CORE_ALSO row a gate-only diff came back with NO surface at all and the
-    # pin ran only because it also sits in the `tier1` curated list, so `core`
-    # was nominal and one `tier1` edit would have dropped the pin silently
-    # (the #1349/#3332/#3616 class, reached through the docs-only early return
-    # rather than through `_selection_relevant`).
+    # #9089 review P2 / #15731: the GATE itself (`tools/capstone_verdict_check.py`)
+    # is a manual closing-rule gate that still ships, and `core` is its home. Its
+    # pin suite (`tests/test_7949_capstone_verdict_check.py`) was deleted with the
+    # rest of the #7949/#9075 document pins, so this arm names the surviving
+    # `core` reader instead — `tests/test_9889_capstone_probes.py`, which is
+    # `core`-registered and NOT in `tier1`, so a lost CORE_ALSO row cannot be
+    # masked by the curated list.
     #
-    # MEASURED before the row (2026-10-20, `select()` in-process):
-    # `_sel(["tools/capstone_verdict_check.py"])` -> surfaces=[], full=False.
-    # Mutation check: removing the CORE_ALSO row fails assert 1 below.
+    # ⛔ MEASURED at this head (in-process `select()`): as shipped
+    # `_sel=["tools/capstone_verdict_check.py"]` -> surfaces=['core'],
+    # full=False, the pin present; with the CORE_ALSO row dropped it is
+    # surfaces=[], full=False, 93 files and the pin ABSENT. `tools/` is a flat
+    # NON_PYTHON_PREFIXES entry, so without the row a gate-only diff takes the
+    # docs-only early return — the #1349/#3332/#3616 silent-drop class.
+    # Mutation check: removing the CORE_ALSO row fails the first assert.
     r = _sel(["tools/capstone_verdict_check.py"])
     assert "core" in r["surfaces"], r
-    assert "test_7949_capstone_verdict_check.py" in r["test_files"], r
+    assert "test_9889_capstone_probes.py" in r["test_files"], r
     assert r["full"] is False, r
-
-
-def test_the_capstone_preregistration_gate_change_selects_core_not_tier1():
-    # #10982 review F2 (P2): the OTHER capstone gate,
-    # `tools/capstone_preregistration_check.py`, owns the arms in
-    # `tests/test_capstone_a_rows_10982.py` — the closed `REGISTERED_NON_BAR_ROWS`
-    # register, the completeness arms and the floor-clause comparators. That file
-    # was registered `core` ONLY (its three siblings are dual core + tier1), and
-    # `tools/` is a flat NON_PYTHON_PREFIXES entry matching no SOURCE_PATTERNS row,
-    # so a diff touching ONLY the gate came back `changed == []`, took `select()`'s
-    # docs-only early return and selected NO surface — the arms that pin the gate's
-    # own false-PASS fix never ran on the edit that changes it. Reachable, not
-    # hypothetical: §7 item 1 of the record says registering a further bar-less row
-    # is a TOOL change, i.e. exactly this diff.
-    #
-    # MEASURED before the rows (2026-11-07, `select()` in-process):
-    # `_sel(["tools/capstone_preregistration_check.py"])` -> surfaces=[],
-    # full=False, `test_capstone_a_rows_10982.py` ABSENT.
-    # Mutation check: removing the CORE_ALSO row fails assert 1; removing the
-    # `tier1` row fails the docs-only leg below.
-    r = _sel(["tools/capstone_preregistration_check.py"])
-    assert "core" in r["surfaces"], r
-    assert "test_capstone_a_rows_10982.py" in r["test_files"], r
-    assert r["full"] is False, r
-    # …and the docs-only leg: a PR that selects NO surface still runs the arms, via
-    # the curated `tier1` list — the case the `core` registration alone cannot cover
-    # (a surface's `test_files` only run when that surface is selected).
-    docs_only = _sel(["docs/architecture/S2-DECISION-SEAM.md"])
-    assert docs_only["surfaces"] == [], docs_only
-    assert "test_capstone_a_rows_10982.py" in docs_only["test_files"], docs_only
 
 
 def test_the_capstone_evidence_bundle_selects_core_not_tier1():
@@ -6284,9 +5943,14 @@ def test_the_capstone_census_pin_runs_on_a_main_py_change():
 
 
 def test_7949_capstone_probe_change_selects_core_not_tier1():
-    # #9080: docs/evidence/7949-capstone/probes/capstone_run.py owns
-    # tests/test_7949_capstone_verdict_check.py (`core`), the DB-free pin on the
-    # run's refusal chain and the pure observers every row is derived from.
+    # #9080: a diff to `docs/evidence/7949-capstone/probes/capstone_run.py` keeps
+    # the `core` surface selected, where the surviving capstone pins live.
+    #
+    # ⚠️ The pin this test used to name (`tests/test_7949_capstone_verdict_check.py`)
+    # was DELETED with the rest of the `#7949`/`#9075` document-pin suite (#15731),
+    # so the third assert names `tests/test_9889_capstone_probes.py` — `core`-
+    # registered, still reading this bundle's probes. The surface assert is the
+    # claim; the named file keeps the failure descriptive.
     #
     # ⛔ The entry that keeps this `core` is the BUNDLE prefix
     # (`docs/evidence/7949-capstone/`, added by #9076), NOT a `probes/` row.
@@ -6306,7 +5970,7 @@ def test_7949_capstone_probe_change_selects_core_not_tier1():
     ):
         r = _sel([path])
         assert "core" in r["surfaces"], (path, r)
-        assert "test_7949_capstone_verdict_check.py" in r["test_files"], (path, r)
+        assert "test_9889_capstone_probes.py" in r["test_files"], (path, r)
         assert r["full"] is False, (path, r)
 
 
@@ -6988,6 +6652,114 @@ def test_ci_timing_tool_change_fails_closed_to_full():
     assert r["full"] is True
     assert r["test_files"] == "ALL"
     assert "core" in r["surfaces"]
+
+
+def test_every_surface_is_registerable():
+    """#15007: `--register --surface` must accept every surface the manifest declares.
+
+    `--register`'s own default is `core`, and `REGISTERABLE_SURFACES` is a literal
+    because argparse is constructed before the manifest is parsed. So a surface
+    added to `config/ci-surfaces.yml` and not to that list is UNREACHABLE by the
+    tool — and a new CI/tooling suite registered by the tool then lands on `core`,
+    which is the exact cost `ci_tooling` exists to remove. Measured before this
+    pin: `--register --surface ci_tooling --dry-run` exited 2 with
+    "invalid choice: 'ci_tooling'".
+    """
+    manifest = load_manifest()
+    missing = sorted(set(manifest["surfaces"]) - set(cs.REGISTERABLE_SURFACES))
+    assert not missing, (
+        f"surface(s) {missing} are declared in config/ci-surfaces.yml but cannot be "
+        f"named to `--register --surface`, so the tool would put their new files on "
+        f"`core` instead — add them to `REGISTERABLE_SURFACES`")
+
+
+def test_a_manifest_only_diff_runs_the_tooling_suites_and_keeps_core():
+    """#15007/#14948: the `ci_tooling` path filter, in BOTH directions.
+
+    The five suites that grade the selector, the timing census and the `durations`
+    map were registered on `core`/`sdk`, so EVERY product PR paid them (committed
+    weights: 195.0 + 185.6 + 155.5 + 128.1 + 14.0 = 678.2 s) while a `tortoise/`
+    diff can break none of them. They now sit on `ci_tooling`.
+
+    This is the arm a registration cannot provide: `--integrity` only asks whether
+    a test file is CLASSIFIED, so it stays green whether the file is selected by
+    every diff or by none. Both directions are asserted here because each one
+    alone is a defect — a filter that never excludes saves nothing, and a filter
+    that never selects is a suite that silently stopped running.
+
+    ⛔ The `core` half is NOT decoration. `config/ci-surfaces.yml` is matched by
+    `SOURCE_PATTERNS["ci_tooling"]`, and a named-surface match REPLACES the
+    `config/` -> `core` fallback, so without the `CORE_ALSO` row beside it the
+    manifest edit would lose the `core` selection it has always taken — a
+    narrowing of exactly the diff that re-writes every rule.
+
+    ⛔ The five are an EXPLICIT tuple (`CI_TOOLING_SUITES`), not "every member":
+    the surface also carries repo-wide guards registered on every surface on
+    purpose, and those MUST keep running on a product diff. Each of the five is
+    asserted SINGLE-OWNED, because `classify_test_file` returns the FIRST surface
+    that names a file — a re-registration on an earlier-ordered surface would
+    silently re-add the suite to that surface's diffs while `--integrity` stayed
+    green (the file is still classified).
+    """
+    manifest = load_manifest()
+    members = set(cs._surface_members(manifest["surfaces"]["ci_tooling"]))
+    assert members, "`ci_tooling` selects nothing — the surface would be decorative"
+    suites = set(CI_TOOLING_SUITES)
+    assert suites <= members, sorted(suites - members)
+    for name in sorted(suites):
+        owners = [surface for surface, value in manifest["surfaces"].items()
+                  if name in cs._surface_members(value)]
+        assert owners == ["ci_tooling"], (name, owners)
+        assert classify_test_file(name, manifest) == "ci_tooling", (name, owners)
+
+    product = _sel(["tortoise/extractor_v2.py"])
+    assert product["surfaces"] == ["core"], product["surfaces"]
+    # The slow member can only show up in `slow_selected` (a `slow_files` member is
+    # removed from `test_files` by `files -= slow`), so both sets are checked.
+    assert not (suites & set(product["test_files"])), sorted(
+        suites & set(product["test_files"]))
+    assert not (suites & set(product["slow_selected"])), sorted(
+        suites & set(product["slow_selected"]))
+
+    manifest_only = _sel(["config/ci-surfaces.yml"])
+    assert manifest_only["surfaces"] == ["ci_tooling", "core"], manifest_only["surfaces"]
+    selected = set(manifest_only["test_files"]) | set(manifest_only["slow_selected"])
+    assert members <= selected, sorted(members - selected)
+    # …and `core` still carries the pool it always did. DERIVED, not a size
+    # literal: a product diff's `core` selection plus this surface's members must
+    # equal what the manifest edit selects — i.e. the pair is exactly a UNION, with
+    # no member lost on either side.
+    assert set(product["test_files"]) | members <= selected, sorted(
+        (set(product["test_files"]) | members) - selected)
+    assert set(product["slow_selected"]) <= set(manifest_only["slow_selected"]), sorted(
+        set(product["slow_selected"]) - set(manifest_only["slow_selected"]))
+
+    # The owning paths, each of which must still run its suite. Three are
+    # fail-closed FULL-matrix paths (a `TOOL_CARVEOUTS` member or an unknown path),
+    # which is a SUPERSET of this surface — the reason `SOURCE_PATTERNS` needs no
+    # `tools/` row and deliberately has none (that row would PRE-EMPT the
+    # unknown-path branch and DOWNGRADE `tools/ci_selection.py` from the whole
+    # matrix to these five files).
+    for owner in ("tools/ci_selection.py", "tools/collision_preflight.py",
+                  "tools/ci_timing.py", ".github/workflows/python-ci.yml",
+                  "scripts/any.sh"):
+        r = _sel([owner])
+        assert r["full"] is True, (owner, r["surfaces"])
+    # …and the record-migration family, whose COMPLETENESS pin is this file's own
+    # (`test_every_record_migration_selects_core_and_its_readers` re-derives it
+    # from the tree), so a `*_record_*.sql`-only edit must still reach it.
+    mig = _sel(["supabase/migrations/20261109000001_record_embedding_vector.sql"])
+    assert mig["surfaces"] == ["ci_tooling", "core"], mig["surfaces"]
+    assert "test_ci_selection.py" in mig["slow_selected"], mig["slow_selected"]
+
+    # …and a `tests/`-tree edit, because two members grade the TREE: adding a test
+    # module is what can invalidate the `uri_requiring` declaration and a
+    # `durations` row's case count. Measured at the merge base: a `core`-classified
+    # test edit ran both of them; without this arm it ran neither.
+    tree = _sel(["tests/test_extractor_v2.py"])
+    assert "ci_tooling" in tree["surfaces"], tree["surfaces"]
+    assert members <= set(tree["test_files"]) | set(tree["slow_selected"]), sorted(
+        members - (set(tree["test_files"]) | set(tree["slow_selected"])))
 
 
 def test_ci_check_repair_tool_change_fails_closed_to_full():
@@ -7757,6 +7529,30 @@ def test_register_default_surface_is_core():
         register_tests(m, td, "core", manifest)
         manifest2 = yaml.safe_load(m.read_text())
         assert "test_new_default.py" in manifest2["surfaces"]["core"]
+
+
+def test_register_cli_dry_run_reads_the_declared_manifest(monkeypatch, tmp_path, capsys):
+    """#2876 review F3: `--register --dry-run` must see the DECLARED manifest.
+
+    Read-time derivation already classifies every existing test file, so a
+    dry-run over the derived manifest would always print "nothing to register"
+    and the convenience writer would silently stop working. Drive the CLI over
+    a fixture manifest with one unlisted top-level test file.
+    """
+    from tools import ci_selection as cs
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_new_things.py").write_text("")
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text("surfaces:\n  core: []\ntier1: []\n")
+    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path / "tests")
+    monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(sys, "argv", ["ci_selection.py", "--register", "--dry-run"])
+    assert cs.main() == 0
+    out = capsys.readouterr().out
+    assert "would register" in out and "test_new_things.py" in out, out
+    assert manifest_file.read_text() == "surfaces:\n  core: []\ntier1: []\n", (
+        "--dry-run must not write the manifest")
 
 
 # ── #2913: comment-safe insertion + duplicate-safe registration ──────────
@@ -9201,128 +8997,22 @@ def test_shard_labels_are_a_superset_when_s_changes():
 #: above — re-derive them with that verb rather than trusting them", and the same block
 #: had gone stale before this guard existed (#11298 review cycle 5, #14015, #14296) —
 #: and it has been caught going stale AGAIN since (#14434's and #14220's registrations
-#: each re-packed the bins), which is what this guard is for. ⛔ No tally is carried here
+#: each re-packed the bins), which is what the emission guard was for until it was retired
+#: as an artifact pin under `AGENTS.md`'s artifact rule. ⛔ No tally is carried here
 #: on purpose: the number of times moves with every landing, so the instances are named
-#: and the count is left to whoever re-derives it. A promise in prose is not a
-#: guard, so the sentence is graded against the live emission here instead.
+#: and the count is left to whoever re-derives it. A promise in prose is not a guard, and
+#: the arm that graded that sentence against the live emission is gone — what survives
+#: here is the count-word arm below, which grades ONE carried figure about the block.
 #:
-#: Shard names are read in BOTH spellings this map uses — an explicit list (`f, h`)
-#: and a range (`a–e`) — and the count may be a word (`nine`) as the surrounding prose
-#: prefers. A guard that only reads one spelling turns the other into an unread claim,
-#: which is how the sibling head-total guard above became inert three times.
+#: The count may be a word (`nine`) as the surrounding prose prefers; a guard that
+#: only reads digits turns the word into an unread claim, which is how the sibling
+#: head-total guard above became inert three times. ⛔ The name-EXPANSION half
+#: (`a–e` as a range) went with the emission guard retired under `AGENTS.md`'s
+#: artifact rule — no live arm parses a shard-name list any more.
 _EMISSION_COUNT_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
     "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
 }
-_EMISSION_CLAUSE_RE = re.compile(
-    r"(?P<n>\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
-    r"(?: shards?)? at (?P<est>\d+\.\d) s \((?P<names>[a-z][a-z,\s\u2013\u2014-]*)\)")
-_EMISSION_CEIL_RE = re.compile(
-    r"`ceil\((?P<est>\d+\.\d)/60 x (?P<headroom>\d+(?:\.\d+)?)\)` = (?P<minutes>\d+) m")
-#: The STATED HEADROOM RATIO that sits in the same sentence — `(1680 / 827.6 = 2.0300)`. ⛔ It is a
-#: FOURTH claim in that sentence and it was graded by NOTHING (#14623 review round 29, P3): mutating
-#: `2.0300` to `2.0400` left every `fast_shards`/emission/manifest/integrity arm GREEN (measured, 36
-#: passed). Read here so the ratio is DERIVED like its neighbours rather than asserted once by hand.
-#: Absence is legal (the block's doctrine is GRADED-OR-ABSENT — deleting the parenthetical drops the
-#: claim without falsifying it); a PRESENT ratio must be the one the code computes.
-_EMISSION_RATIO_RE = re.compile(
-    # ⛔ THE CONNECTORS ARE NOT ENUMERATED, because enumerating them only moves the escape to the
-    # next spelling and this arm's job is to grade a FIGURE. Measured on the first two cuts of this
-    # pattern: `/`+`=` only missed `÷` with a FALSE quotient (`52 passed`); adding `÷`/`per`/`≈`
-    # then missed `—`, `→`, `is` and `:` with a FALSE quotient (whole file green, #14623 round 31,
-    # P1). A connector is therefore ANY short non-digit token, which costs nothing: the value
-    # check below is what grades the claim, and an unrecognised connector can no longer make a
-    # false figure unread.
-    # ⛔ The optional `s` is admitted on EVERY operand, including the window (#14623 round 31, P2):
-    # `1680 / 827.6 s` was read while `1680 s / 827.6 s` — the same figures with units stated
-    # consistently — was refused as "a figure nobody reads", a false block on TRUE prose.
-    r"\((?P<window>\d[\d,]*(?:\.\d+)?)\s*s?\s*(?P<sep>[^\d\s]{1,6})\s*(?P<est>\d+\.\d+)\s*s?\s*"
-    r"(?P<rel>[^\d\s]{1,6})\s*(?P<ratio>\d+\.\d+)\s*s?\)")
-#: ⛔ THE SEPARATOR AND THE RELATION ARE OPEN SPELLINGS, not literals. The first cut of the pattern
-#: above admitted only `/` and `=`, so a PRESENT, FALSE ratio re-spelled `(1680 ÷ 827.6 = 2.0400)` —
-#: ONE character — passed every arm (measured, 52 passed; #14623 review round 30, P2). Widening the
-#: separator alone would just move the escape to the next spelling, so it is paired with a SHAPE
-#: detector below: a ratio-shaped parenthetical the reader does not consume REDs as a figure nobody
-#: reads, which is the same no-op-gate class `_EMISSION_UNREAD_SENTENCE_RE` closes for shard
-#: sentences. ⛔ The shape requires a DECIMAL ON BOTH SIDES of the relation, so ordinary prose
-#: parentheticals in this block ("(measured at 90.0 s = the row's weight)") do not trip it —
-#: measured: the live block carries exactly ONE such parenthetical, the real ratio.
-#: The two `key: value` figures the same sentence prints beside the derivation —
-#: `` `watchdog_minutes: 28` `` and `` `watchdog_headroom: 2.03` ``. ⛔ THEY WERE GRADED BY NOTHING
-#: (#14623 round 36, P2): mutating either to `29` / `2.04` left the WHOLE FILE green (`503 passed, 1
-#: skipped`), while the two figures BESIDE them (`= 28 m` and `(1680 / 827.6 = 2.0300)`) both RED when
-#: falsified — so the sentence read as fully graded and was not. The block asserts that “a carried
-#: figure reds a required leg instead of shipping”; these ARE carried figures, and nothing redded. Read
-#: here and compared to the live emission, under the same GRADED-OR-ABSENT rule the ratio uses:
-#: deleting them is legal, printing a different number is not.
-#: ⛔ AND THE `key` ITSELF IS GRADED, NOT SPELLED (#14623 round 37, measured). The first cut of this
-#: reader required the exact form `` `watchdog_minutes: 28` `` — lower case, backticked, no space
-#: before the colon — so the SAME figure re-spelled one keystroke away was not merely tolerated, it
-#: was read as ABSENT: `Watchdog_minutes: 29` and `watchdog_minutes : 29` each left the whole file
-#: GREEN over a falsified figure, which is the "a figure nobody reads is not an absent figure" class
-#: the comment above names. The key is therefore read case-insensitively with whitespace around the
-#: colon admitted (TRUE prose must not be refused for its spacing — that is the false-block twin),
-#: and `_EMISSION_KEY_SHAPE_RE` below is the backstop that refuses a spelling nobody consumed.
-#: ⛔ THE SEPARATOR IS `\W{0,8}`, NOT `\s*:\s*` (#14623 round 37, measured). The colon-only form
-#: still let the SAME figure through under `=` and under the emitted JSON spelling —
-#: `watchdog_headroom = 2.04` and `"watchdog_headroom": 2.04` matched NEITHER the reader nor the
-#: backstop (the backstop carried the same `\s*:`), so a falsified figure passed every arm. A
-#: separator of up to eight non-word characters admits all three without turning the pattern into
-#: a prose matcher. ⛔ RESIDUAL, declared: a key followed by a WORD for its figure
-#: (`watchdog_minutes: twenty-eight`) is not read by the READER, but the backstop catches it — by
-#: design, since an unread figure must RED rather than pass as absence.
-_EMISSION_MINUTES_KEY_RE = re.compile(
-    r"\bwatchdog_minutes\b[^\w()]{0,8}(?P<minutes>\d+)", re.IGNORECASE)
-_EMISSION_HEADROOM_KEY_RE = re.compile(
-    r"\bwatchdog_headroom\b[^\w()]{0,8}(?P<headroom>\d+(?:\.\d+)?)", re.IGNORECASE)
-#: ⛔ THE SHAPE BACKSTOP for the two keys — the sibling of `_EMISSION_RATIO_SHAPE_RE` below, and the
-#: half the round-36 arm was missing. Every occurrence of EITHER key must be consumed by the reader
-#: anchored at the same offset; a re-spelling that is not REDs as a figure nobody reads instead of
-#: passing as absence — INCLUDING a word-spelled figure (`watchdog_minutes: twenty-eight`), which is
-#: why the backstop carries no digit lookahead. The cost, stated: prose that mentions one of these
-#: keys without any figure would RED. MEASURED on this block — `_emission_block_header` on the live
-#: manifest — each key occurs ONCE, and that one mention carries its figure (`watchdog_minutes: 28`,
-#: `watchdog_headroom: 2.03`), so the cost is not paid here. No count is quoted beyond that: a
-#: spelling of the count is still a count nothing grades.
-_EMISSION_KEY_SHAPE_RE = re.compile(
-    r"\bwatchdog_(?P<which>minutes|headroom)\b[^\w()]{0,8}(?=\w)", re.IGNORECASE)
-_EMISSION_RATIO_SHAPE_RE = re.compile(
-    # Anchored on an unambiguous DIVISION SIGN (`/`, `÷`) rather than on a relation glyph: a stated
-    # headroom ratio IS a quotient, so this catches a division statement the reader did not consume
-    # however its relation is spelled. The trailing `[^()]*\d+\.\d+` requires a third figure, so a
-    # bare two-figure parenthetical — the live block carries `(827.4/827.5)` as a shrunk pair with
-    # no relation — does not trip it (measured: exactly ONE shape in the live header, the real
-    # ratio).
-    r"\([^()]*\d+\s*s?\s*(?:/|\u00f7)\s*\d+\.\d+[^()]*\d+\.\d+[^()]*\)")
-#: ⛔ THE RESIDUAL, declared rather than papered over: the reader above takes a ONE-TOKEN connector
-#: (any non-digit run up to six characters), so a ratio re-spelled with a WORDY connector — `(1680
-#: divided by 827.6 equals 2.0300)` — is not consumed, and the shape backstop only fires on a
-#: division SIGN, so that spelling passes as absence. Widening the reader to swallow spaces is what
-#: would turn it into a prose matcher, and every wider cut of it has either missed a glyph (measured:
-#: `÷`, then `—`, `→`, `is`, `:`) or begun refusing TRUE sentences. So the RULE is: a ratio stated
-#: in this block is spaced as `<window> <sign> <est> <sign> <ratio>`; anything else is not graded,
-#: and that is a residual of reading arithmetic with a pattern rather than a property this arm can
-#: keep. Named here so the next round widens it knowingly instead of re-deriving it.
-_EMISSION_RANGE_RE = re.compile(r"(?P<lo>[a-z])\s*[\u2013\u2014-]\s*(?P<hi>[a-z])")
-#: A shard-figure sentence the CLAUSE parser above cannot read: a seconds figure
-#: immediately followed by a shard-name list opener. `_EMISSION_CLAUSE_RE` needs one
-#: decimal place and a closing `)`, so a block can state a figure this guard never
-#: grades — measured 2026-11-23 on the rebase this guard was cut onto: `main`'s cut of
-#: this paragraph spelled "ALL ELEVEN shards at 835.8-835.9 s (a-k; two runs" (a RANGE of
-#: seconds and a semicolon in the name list, so no clause match), the rebase kept BOTH
-#: parents' sentences, and the readable clause was graded while that one was invisible.
-#: A figure nobody reads is the same no-op-gate class as a pattern that matches nothing.
-_EMISSION_UNREAD_SENTENCE_RE = re.compile(r"\d\.\d+\s*s\s*\([a-z]")
-#: A watch-minute DERIVATION, anchored on the OPERAND (`X.X/60`) rather than on a spelling.
-#: `_EMISSION_CEIL_RE` above reads exactly one spelling of it, so any other spelling in the block
-#: is a minute graded by NOTHING — the no-op-gate class `_EMISSION_UNREAD_SENTENCE_RE` covers on
-#: the partition side. Measured 2026-11-23 against the real manifest, with the partition untouched:
-#: `` `ceil(837.0/60 * 2)` = 29 m ``, `836.9/60 x 2 → 30 m` and the prose `… rounds 837.0/60 x 2.0
-#: up to 29 m` each kept BOTH rows green while the block claimed two different minutes. A first
-#: attempt matched `[x\u00d7X]` and `=|up to` and was itself spelling-bound (it missed `*`, `→`,
-#: `->`, `=>`), which is why this one anchors on the operand and reads the first `N m` after it.
-_EMISSION_DERIVATION_RE = re.compile(r"(?P<est>\d+\.\d)\s*/\s*60")
-_EMISSION_MINUTE_AFTER_RE = re.compile(r"(?P<minutes>\d+)\s*m\b")
 #: A PER-FILE shard letter: a file named, then a `shard`/`bin`/`half` word, then one letter.
 #: The letter is a measurement of the greedy packer, so it rots on EVERY fold — measured
 #: 2026-11-24 on this PR: one sweep deleted seven of eight false letters from the block and
@@ -9388,10 +9078,6 @@ _HISTORICAL_POOL_CENSUS_RE = re.compile(
 #: PASS; that read the wrong artifact — over the joined header the pre-existing pattern matches.
 _POOL_CENSUS_RE = re.compile(
     r"`fast_pool\(\)`\s+(?:holds|held|carries|carried)\s+\*{0,2}\d+\*{0,2}\s+(?:files|entries)")
-#: How far past an operand its stated minute may sit. The `rounds …/60 x 2.0 up to … m` prose
-#: form (the header's own history clause until #14415 folded it away, reproduced by the fixture
-#: below) puts it 14 characters after the operand.
-_DERIVATION_LOOKAHEAD = 60
 #: A test file the block calls a `durations` ROW. The map's own vocabulary separates a ROW (an
 #: entry in `durations`) from a surface REGISTRATION, and calling a registration a row is a false
 #: claim about the map. ⛔ A registration is an entry on ANY `surfaces` key — `fast_pool()` folds
@@ -9745,22 +9431,6 @@ def _row_claims(header: str) -> list[str]:
     return sorted(found)
 
 
-def _emission_names(phrase: str) -> set[str]:
-    """Expand a shard-name phrase: `a–e, i, j` -> {a,b,c,d,e,i,j}."""
-    names: set[str] = set()
-    for part in phrase.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        span = _EMISSION_RANGE_RE.fullmatch(part)
-        if span:
-            names |= {chr(c) for c in range(
-                ord(span.group("lo")), ord(span.group("hi")) + 1)}
-        else:
-            names.add(part)
-    return names
-
-
 def _emission_block_header(manifest_text: str) -> str:
     """The `fast_shards` block, bounded at the key and joined into one string.
 
@@ -10010,445 +9680,36 @@ def _splice_divergences(header: str) -> list[tuple[str, str]]:
     return sorted(found)
 
 
-def _emission_block_claims(
-        manifest_text: str) -> tuple[dict[float, set[str]], float, int] | None:
-    """Read the `fast_shards` header block's stated emission.
-
-    Returns `{est_seconds -> shard names}`, the `ceil(...)` operand and the minutes it
-    states; `None` when the block (the text above the `fast_shards:` key) states none, or
-    when it carries a correct `ceil(...)` derivation but no partition clause to grade.
-
-    ⛔ It RAISES rather than returning `None` on THREE conditions, so the caller reds with the
-    real reason instead of the generic "states no emission" message: an `AssertionError` if
-    the manifest carries no `fast_shards:` key (the bound would otherwise be the whole map),
-    one if any `ceil(...)` multiplier is not
-    `ci_selection.WATCHDOG_HEADROOM` — the block would then state an arithmetic the code does
-    not perform — and one if an est this block GRADES is derived to a different minute in a
-    spelling `_EMISSION_CEIL_RE` cannot read (so that minute would be graded by nobody). The
-    headroom check runs BEFORE the empty-partition return on purpose, so a
-    wrong multiplier is never reported as an absent sentence.
-    """
-    header = _emission_block_header(manifest_text)
-    groups: dict[float, set[str]] = {}
-    for m in _EMISSION_CLAUSE_RE.finditer(header):
-        names = _emission_names(m.group("names"))
-        raw_n = m.group("n")
-        stated_n = int(raw_n) if raw_n.isdigit() else _EMISSION_COUNT_WORDS[raw_n]
-        if stated_n != len(names):
-            # The COUNT and the SET are two statements of one fact. A sentence that
-            # disagrees with itself is graded as claiming a set it does not name, so
-            # the caller reds rather than silently believing one side.
-            names = names | {f"<count says {stated_n}>"}
-        est = float(m.group("est"))
-        if est in groups:
-            # A SECOND clause at the same `est` merges under `|` into a claim LARGER than
-            # either sentence makes, so a restatement of a subset (`two at 835.7 s (a, k)`
-            # beside the clause that already names five) would be invisible, and a
-            # duplicated one would grade as if it were a single statement. Mark the repeat
-            # so the caller reds rather than believing a claim the block does not make.
-            groups[est] = groups[est] | {f"<est {est} stated twice>"}
-        else:
-            groups[est] = set()
-        # `|` rather than `set.update`: a `.update(` on a receiver this sweep cannot
-        # type is one more member of the `tools/sdk_privatise.py` residue pin, and a
-        # test is not a reason to move a pinned count.
-        groups[est] = groups[est] | names
-    ceil_matches = _EMISSION_CEIL_RE.findall(header)
-    if not ceil_matches:
-        return None
-    # The multiplier is `ci_selection.WATCHDOG_HEADROOM`, not a literal this guard owns. Read
-    # from the code so a change there REDS here with an accurate reason instead of returning
-    # `None` (which the caller reports as "states no emission the guard can read" — fail-closed,
-    # but it would send the next reader looking for a missing sentence rather than a moved
-    # constant). ⛔ This runs BEFORE the empty-`groups` check on purpose: a header carrying a
-    # wrong multiplier but NO partition clause must raise for the headroom, not fall down the
-    # generic `None` path this check exists to avoid. The `not ceil_matches` guard above stays
-    # ahead of it, because a block that states no derivation at all must read as `None` rather
-    # than being redded for a headroom it never used.
-    # ⛔ Compare the headroom NUMERICALLY, not as a spelling. `f"{2.0:g}"` is `"2"`, so a string
-    # comparison reds a block that writes `x 2.0` — the same multiplier, and the spelling the
-    # header's history clause used (`shard_watchdog_minutes()` rounds `… /60 x 2.0` up to `… m`;
-    # the fixture below keeps that form after #14415 folded the clause away). A false block is the
-    # one failure this check must not produce.
-    headrooms = {float(h) for _est, h, _minutes in ceil_matches}
-    assert headrooms == {float(cs.WATCHDOG_HEADROOM)}, (
-        f"the block derives its watchdog with headroom {sorted(headrooms)}, but the code uses "
-        f"`ci_selection.WATCHDOG_HEADROOM` = {cs.WATCHDOG_HEADROOM:g} — the `ceil(...)` operand "
-        "no longer states the code's own multiplier, so the figures beside it are not the ones "
-        "anything computes. Update the sentence, or the constant moved and the block is stale.")
-    # ⛔ THE STATED HEADROOM RATIO, checked against the code rather than trusted. The window is the
-    # emitted budget (`minutes x 60`) and the quotient is `ci_selection.watchdog_headroom`, so a
-    # block stating the right figure against the wrong estimate — or a hand-typed ratio that drifted
-    # — reds here instead of reading as verified. Tolerance is half the stated precision, so the
-    # block may round to as many places as it likes without the arm owning a spelling.
-    ceil_by_est = {float(e): int(m) for e, _h, m in ceil_matches}
-    # ⛔ THE `key: value` FIGURES BESIDE THE DERIVATION, graded against the live emission (#14623 round
-    # 36, P2). They sat in the same sentence as two figures that DO red when falsified (`= 28 m`, the
-    # ratio), so the sentence read as fully graded while these two were read by nothing: `28` -> `29`
-    # and `2.03` -> `2.04` each left the whole file green. GRADED-OR-ABSENT: no match = no claim, which
-    # is legal; a match that disagrees with what the tree emits is not.
-    if ceil_by_est:
-        governing_est = max(ceil_by_est)
-        governing_minutes = ceil_by_est[governing_est]
-        for stated_minutes in _EMISSION_MINUTES_KEY_RE.findall(header):
-            assert int(stated_minutes) == governing_minutes, (
-                f"the block prints `watchdog_minutes: {stated_minutes}` beside a derivation that emits "
-                f"{governing_minutes} for its governing estimate ({governing_est} s) — the printed key "
-                "is a carried figure, and the block's own claim is that a carried figure reds a "
-                "required leg rather than shipping. Re-emit it with the verb.")
-        for headroom_match in _EMISSION_HEADROOM_KEY_RE.finditer(header):
-            stated_headroom = headroom_match.group("headroom")
-            expected_headroom = round(cs.watchdog_headroom(governing_est, governing_minutes), 2)
-            assert abs(float(stated_headroom) - expected_headroom) < 1e-9, (
-                # ⛔ QUOTE THE MATCHED SPAN, not a reconstruction (#14623 round 38, P3): rebuilding
-                # `watchdog_headroom: {value}` printed a line that may not be in the manifest at all.
-                f"the block prints {headroom_match.group(0)!r} but "
-                f"`round(ci_selection.watchdog_headroom({governing_est}, {governing_minutes}), 2)` is "
-                f"{expected_headroom} — the printed key is a carried figure graded by nothing else in "
-                "the tree (`rg 'watchdog_headroom: 2'` outside this file finds no reader). Re-emit it "
-                "with the verb.")
-    # ⛔ AND A KEY THE READER DID NOT CONSUME IS A FIGURE NOBODY GRADES (#14623 round 37, MEASURED).
-    # The loops above only see the spelling the reader accepts; everything else ranged over this
-    # sentence reached nothing at all. Measured at the pre-fix head with the live block mutated in
-    # place: `Watchdog_minutes: 29` (one case change) and `watchdog_minutes : 29` (one space) each
-    # left the WHOLE arm GREEN over a falsified figure, while the ratio twenty words away RED its own
-    # false value — so the sentence's "GRADED-OR-ABSENT, like the ratio beside them" claim was true
-    # of the ratio and false of these two. The ratio's answer is the one used here: a grammar the
-    # reader cannot read REDs as UNREAD, never as absent, and the message names the spelling to use
-    # so the repair is mechanical rather than a re-derivation.
-    for shaped in _EMISSION_KEY_SHAPE_RE.finditer(header):
-        reader = (_EMISSION_MINUTES_KEY_RE if shaped.group("which").lower() == "minutes"
-                  else _EMISSION_HEADROOM_KEY_RE)
-        assert reader.match(header, shaped.start()) is not None, (
-            f"the block states `{shaped.group(0).strip()}` in a spelling the emission reader does "
-            "not consume, so that figure is graded by nothing — the same no-op-gate class as a "
-            "ratio-shaped parenthetical nobody reads. Spell it `watchdog_minutes: <int>` / "
-            "`watchdog_headroom: <decimal>` (case-insensitive, and `=`, quotes or `:` accepted as "
-            "the separator), or delete the WHOLE `key: value` span — an ABSENT figure is legal, an "
-            "ungraded one is not. Deleting only the value keeps the key, which is still an unread "
-            "claim.")
-    # ⛔ A FIGURE NOBODY READS IS NOT AN ABSENT FIGURE. Every ratio-SHAPED parenthetical must be
-    # CONSUMED by the reader below; one that is not is a live claim graded by nothing, which is this
-    # block's whole subject. This is what makes the widening above safe rather than one more
-    # spelling to escape: a future re-spelling REDs here as unread instead of passing as absence.
-    for shaped in _EMISSION_RATIO_SHAPE_RE.finditer(header):
-        assert _EMISSION_RATIO_RE.search(shaped.group(0)) is not None, (
-            "the block states a headroom ratio in a spelling the reader does not consume "
-            f"({shaped.group(0)!r}), so that figure is graded by NOTHING — the same no-op-gate "
-            "class `_EMISSION_UNREAD_SENTENCE_RE` closes for the shard sentences. Re-spell it in "
-            "the reader's form, or widen `_EMISSION_RATIO_RE` (this detector then covers the next "
-            "one).")
-    for ratio_match in _EMISSION_RATIO_RE.finditer(header):
-        window_str = ratio_match.group("window")
-        ratio_est = float(ratio_match.group("est"))
-        ratio_str = ratio_match.group("ratio")
-        assert ratio_est in ceil_by_est, (
-            f"the block states a headroom ratio for {ratio_est} s, which no `ceil(...)` clause in "
-            "the same block derives — the ratio is arithmetic on a budget nothing states, so it is "
-            "checked against nothing. Re-derive it beside the emission that produced it.")
-        minutes = ceil_by_est[ratio_est]
-        # ⛔ The WINDOW admits digit grouping and a decimal (`1,680`, `1680.0`), because the shape
-        # backstop below matches those and refusing them was a FALSE BLOCK on TRUE prose: the same
-        # figure, twice, refused as "a figure nobody reads" (#14623 round 32, P3).
-        # ⛔ COMPARED AS A FLOAT, never truncated. `int(float(...))` was the first cut and it made
-        # `1680.9`, `1,680.5` and `1680.99` — all FALSE windows — read as the budget, so the widening
-        # that removed a false block simultaneously converted three false figures from RED to GREEN
-        # (measured; #14623 round 33, P2). Equality keeps every legal spelling and refuses every
-        # figure that is not the budget.
-        assert float(window_str.replace(",", "")) == minutes * 60, (
-            f"the block states the headroom window as {window_str} s, but the emitted budget beside "
-            f"it is {minutes} m = {minutes * 60} s — the numerator is not the budget it divides.")
-        expected = cs.watchdog_headroom(ratio_est, minutes)
-        decimals = len(ratio_str.split(".")[1])
-        assert abs(float(ratio_str) - expected) <= 0.5 * 10 ** (-decimals), (
-            # ⛔ The QUOTED sentence is the matched text, not a reconstruction: rebuilding it from the
-            # named groups silently re-spelled the author's own separator (`÷` came back as `/`), so
-            # a reader searching the manifest for the diagnostic's quotation found nothing
-            # (#14623 round 31, P3).
-            f"the block states the headroom ratio as {ratio_match.group(0)!r}, "
-            f"but `ci_selection.watchdog_headroom({ratio_est}, {minutes})` is {expected:.6f} "
-            f"(={expected:.{decimals}f}) — the figure beside the emission is not the one the code "
-            "computes, so it will read as verified while it rots. Re-emit it with the verb.")
-    if not groups:
-        return None
-    est_str, _headroom, minutes_str = ceil_matches[0]
-    if len(ceil_matches) > 1:
-        # A SECOND `ceil(...)` clause is a repeat, not a second statement of one fact — the same
-        # doctrine as `<est X stated twice>` for the partition clauses, which also fires on an
-        # IDENTICAL second clause at one `est` (measured, not assumed). Here it needs its own arm
-        # because `.search()` used to take the FIRST match: measured 2026-11-23, a block stating
-        # both `ceil(836.4/60 x 2)` = 28 m and `= 29 m` read as `(836.4, 28)` and BOTH guard rows
-        # stayed green while the block visibly claimed two different minutes. That is exactly the
-        # shape a rebase produces (two sides of one paragraph interleaved).
-        #
-        # ⛔ This is deliberately ANY second clause, an exact restatement included, so that this
-        # helper has ONE rule for repeats rather than an exception nobody would remember — a block
-        # that states its derivation twice is redundancy in a paragraph this tight, whatever the
-        # two clauses say. Both shapes are pinned in the vacuity test.
-        groups = {est: names | {f"<ceil stated {len(ceil_matches)} times>"}
-                  for est, names in groups.items()}
-    else:
-        # ⛔ …and the ests this block GRADES must carry ONE minute in EVERY spelling they are
-        # derived in. A derivation `_EMISSION_CEIL_RE` cannot read is graded by nobody, so the
-        # block can claim two different watchdog minutes and still read as one.
-        #
-        # ⛔ Scoped to the GRADED ests — the partition's own operands plus the derived one —
-        # because a header may legitimately quote HISTORY at other operands (the S=10 paragraph's
-        # `…/60 x 2.0 up to … m` clause, which #14415 removed from the block and the fixture below
-        # still exercises). Measured: an unscoped version reds a real block carrying one, which is
-        # the one failure this check must not produce.
-        graded = {float(est_str)} | {float(est) for est in groups}
-        conflicting: dict[float, int] = {}
-        for operand in _EMISSION_DERIVATION_RE.finditer(header):
-            minute = _EMISSION_MINUTE_AFTER_RE.search(
-                header[operand.end():operand.end() + _DERIVATION_LOOKAHEAD])
-            if minute is None:
-                continue
-            est, stated = float(operand.group("est")), int(minute.group("minutes"))
-            if est in graded and stated != int(minutes_str):
-                conflicting[est] = stated
-        assert not conflicting, (
-            f"the block derives {sorted(conflicting)} s to {sorted(conflicting.values())} m in a "
-            f"spelling `_EMISSION_CEIL_RE` cannot read, but its graded clause says {minutes_str} m "
-            "— a derivation nothing grades is how a block claims two different watchdog minutes "
-            "and still reads as one. Spell every derivation of these ests the way "
-            "`_EMISSION_CEIL_RE` reads it, or delete the extra one.")
-    return groups, float(est_str), int(minutes_str)
+#: ⛔ THE COUNT WORD IS A CARRIED FIGURE TOO (#15138 review round 21, P2): the emission arm graded
+#: every number it could parse — `est_seconds`, the `ceil(...)` minute, the headroom ratio (that
+#: arm is retired as an artifact pin; this one is not) — but "on every one of the TWELVE
+#: shards" sits in the same sentence and NOTHING read its word, so a re-pack
+#: that left `twelve` behind while `fast_shards: 13` packed thirteen shipped green (measured: the
+#: whole file passed with one word changed). `fast_shards` has moved 9→10→11→12 in this block's own
+#: history, which is exactly the edit during which the word is carried. The tool knows the answer,
+#: so the word is DERIVED like its neighbours rather than asserted once by hand.
+_ALL_SHARDS_CLAIM_RE = re.compile(
+    r"\bon\s+every\s+one\s+of\s+the\s+"
+    r"(?P<word>one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+)\s+shards?\b",
+    re.IGNORECASE)
 
 
-def _live_fast_shard_emission() -> tuple[dict[float, set[str]], int]:
-    """The emission the block claims to quote: `{est_seconds -> names}` and the
-    watchdog the emitted shards carry."""
-    legs = cs.push_legs(cs.load_manifest())
-    groups: dict[float, set[str]] = {}
-    for shard in legs["shards"]:
-        groups.setdefault(float(shard["est_seconds"]), set()).add(shard["name"])
-    return groups, max(s["watchdog_minutes"] for s in legs["shards"])
-
-
-def test_the_fast_shards_header_block_states_the_measured_emission():
-    """#14296: the block restates the emission and must BE the emission.
-
-    Measured at the pre-fix head `2d57abb3e98c`: the block stated nine shards at 721.8 s (`a`–`e`,
-    `g`, `i`–`k`) and two at 721.7 s (`f`, `h`), while `push_legs` packed **seven** at
-    **722.0** (`a`–`e`, `i`, `j`) and **four** at **721.9** (`f`, `g`, `h`, `k`) — the
-    `origin/main` merge moved the pool and the sentence was carried instead of
-    re-emitted, which is the third time this block went stale. The watchdog is
-    unaffected (25 m either way), so arithmetic on the minute could not catch it: only
-    the `est_seconds` figures can.
-    """
-    claims = _emission_block_claims(cs.MANIFEST.read_text(encoding="utf-8"))
-    assert claims is not None, (
-        "the `fast_shards` header block states no emission the guard can read — this "
-        "is a no-op gate over an empty subject set, not a clean map. Re-point "
-        "`_EMISSION_CLAUSE_RE` / `_EMISSION_CEIL_RE` at the sentence the block "
-        "actually uses, or retire this guard rather than leaving it reading nothing.")
-    groups, ceil_est, ceil_minutes = claims
-    live_groups, live_minutes = _live_fast_shard_emission()
-    assert groups == live_groups, (
-        "the `fast_shards` header block quotes a `--emit-push-matrix` this tree does "
-        f"not emit — stated {groups}, emitted {live_groups}. Re-run the verb and paste "
-        "its figures; a carried emission is the class this block exists to warn "
-        "about — and the reason this guard grades it instead of trusting it.")
-    assert (ceil_est, ceil_minutes) == (max(live_groups), live_minutes), (
-        "the block's watchdog derivation disagrees with the emission — stated "
-        f"`ceil({ceil_est}/60 x 2)` = {ceil_minutes} m, emitted worst "
-        f"{max(live_groups)} s at {live_minutes} m. The block claims the two agree "
-        "by construction rather than by a hand re-read; this is that check.")
-    # ⛔ A shard-figure sentence the clause parser cannot read is a figure NO row grades —
-    # and this block states one exactly when a rebase splices two parents' re-derivations
-    # together. Measured 2026-11-23 on the rebase this guard was cut onto: both parents had
-    # rewritten this paragraph, git kept BOTH spellings, and the readable clause was graded
-    # while the stale one was invisible. An unread figure is the same no-op-gate class as a
-    # pattern that matches nothing, so the count of sentences is graded too, not only the
-    # clauses that happen to parse.
+def test_the_header_block_counts_the_shards_it_says_it_counts():
+    """The `every one of the N shards` count must be the emission's own count."""
     header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
-    unread = _EMISSION_UNREAD_SENTENCE_RE.findall(header)
-    assert len(unread) == len(_EMISSION_CLAUSE_RE.findall(header)), (
-        "the `fast_shards` header states a shard-figure sentence the clause parser "
-        f"cannot read ({unread}), so that figure is graded by NOTHING while its "
-        "neighbours are graded by this test — re-spell it as `N shards at S.S s "
-        "(names)`, or delete it. A rebase that splices two re-derivations is how it "
-        "gets there.")
-    # ⛔ THE STATED HEADROOM RATIO, driven in BOTH directions and across SPELLINGS.
-    # The first cut of `_EMISSION_RATIO_RE` admitted only `/` and `=`, so a PRESENT, FALSE ratio
-    # re-spelled `(1680 ÷ 827.6 = 2.0400)` — ONE character — passed every arm (measured, 52 passed;
-    # #14623 review round 30, P2). These fixtures are what stop a re-narrowing going silent again:
-    # the reader must CONSUME each legal spelling (so it is graded, not skipped) and the SHAPE
-    # detector must RED an illegal one as "a figure nobody reads" rather than read it as absence.
-    def _ratio_header(rationale: str) -> str:
-        return ("# eleven shards at 827.6 s (a, b, c, d, e, f, g, h, i, j, k), so "\
-                "`ceil(827.6/60 x 2)` = 28 m governs " + rationale + "\n\nfast_shards: 11\n")
-
-    # ⛔ EVERY CONNECTOR GLYPH AND SHORT WORD the reviewer measured as an escape is now READ, and
-    # that is the point of the generic connector: enumerating `/`+`=` missed `÷` with a false
-    # quotient, then adding `÷`/`per`/`≈` missed `—`, `→`, `is` and `:` with a false quotient
-    # (whole file green, #14623 round 31, P1). The list below is those exact escapes, so a return to
-    # an enumerated connector REDs here.
-    for legal in ("(1680 / 827.6 = 2.0300)",
-                  "(1680 ÷ 827.6 = 2.0300)",
-                  "(1680 per 827.6 ≈ 2.0300)",
-                  "(1680 / 827.6 = 2.03)",
-                  "(1680 — 827.6 — 2.0300)",
-                  "(1680 → 827.6 → 2.0300)",
-                  "(1680 is 827.6 is 2.0300)",
-                  "(1680: 827.6: 2.0300)",
-                  # ⛔ THE UNIT IS ADMITTED ON EVERY OPERAND, including the window (#14623 round 31,
-                  # P2): `1680 / 827.6 s` was read while `1680 s / 827.6 s` — the same figures,
-                  # stated consistently — was REFUSED as "a figure nobody reads". A false block on
-                  # TRUE prose, so the symmetric spelling is pinned here.
-                  "(1680 s / 827.6 s = 2.0300)",
-                  "(1680 s / 827.6 = 2.03 s)",
-                  # ⛔ THE WINDOW'S NUMBER FORMAT, admitted so the shape backstop cannot refuse a
-                  # TRUE sentence on its digit grouping (#14623 round 32, P3).
-                  "(1,680 / 827.6 = 2.0300)",
-                  "(1680.0 / 827.6 = 2.0300)",
-                  "(1,680.0 / 827.6 = 2.0300)"):
-        # ⛔ ASSERT THE READ, not merely that the block parsed. The pre-fix assertion was
-        # `_emission_block_claims(...) is not None`, which is TRUE whenever the `ceil(...)` clause
-        # parses — so it passed over spellings the ratio reader never saw (measured: `(1680 divided
-        # by 827.6 equals 2.0300)` and `(1680 amounts 827.6 amounts 2.0300)` both returned non-None
-        # while `_EMISSION_RATIO_RE.search` returned None), and an enumerated connector could be
-        # restored with this arm GREEN. That is the fixture failing to discriminate — the very defect
-        # class the fixture exists to pin (#14623 round 32, P2).
-        matched = _EMISSION_RATIO_RE.search(legal)
-        assert matched is not None and float(matched.group("ratio")) == 2.03, (
-            f"the ratio reader did not READ the legal spelling {legal!r} (match={matched!r}), so this "
-            "fixture pins nothing about it — the assertion below only proves an unrelated clause "
-            "parsed. Re-point `_EMISSION_RATIO_RE` at the spelling, or widen its connector")
-        assert _emission_block_claims(_ratio_header(legal)) is not None, (
-            f"`_emission_block_claims` refuses the legal ratio spelling {legal!r}, so the arm "
-            "skips a figure it should grade — a widening that refused true prose would be the "
-            "false-block twin of the round-30 finding")
-    # ⛔ THE BACKSTOP STILL FIRES where the reader genuinely cannot parse: a DIVISION SIGN with a
-    # third figure the reader did not consume is a figure nobody reads, not an absent one.
-    for unread in ("(1680 ÷ 827.6 = and 2.0300 more)",
-                   "(1680 / 827.6 = or 2.0300 more)"):
-        try:
-            _emission_block_claims(_ratio_header(unread))
-        except AssertionError as exc:
-            assert "does not consume" in str(exc), (
-                f"the ratio {unread!r} was refused for the wrong reason — it must be reported as "
-                f"a figure nobody READS, not as a bad value: {exc}")
-        else:
-            raise AssertionError(
-                f"a ratio-shaped parenthetical in a spelling the reader does not consume "
-                f"({unread!r}) was read as ABSENT, so that figure is graded by nothing — the "
-                "class this PR exists to remove")
-    # …and the VALUE is still checked under a widened spelling, so the widening traded no grading
-    # for its tolerance: a false quotient must RED as a wrong figure under EACH connector.
-    for wrong in ("(1680 ÷ 827.6 = 2.0400)", "(1680 — 827.6 — 2.0400)",
-                  "(1680 is 827.6 is 2.0400)", "(1680 s / 827.6 s = 2.0400)"):
-        try:
-            _emission_block_claims(_ratio_header(wrong))
-        except AssertionError as exc:
-            assert "watchdog_headroom" in str(exc), (
-                f"the wrong quotient {wrong!r} was refused for the wrong reason: {exc}")
-        else:
-            raise AssertionError(
-                f"a FALSE quotient re-spelled as {wrong!r} passed every check — the widening "
-                "admitted the spelling without grading the figure, which is the round-30 P2 itself")
-    # ⛔ THE WINDOW IS REFUSED WHEN IT IS NOT THE BUDGET, including the truncation escape (#14623
-    # round 33, P2): `int(float(...))` made every `1680.x` a match, so these three FALSE windows
-    # passed GREEN under a comment claiming the numerator is checked. Pinned so equality cannot be
-    # traded back for truncation.
-    for not_the_budget in ("(1680.9 / 827.6 = 2.0300)",
-                           "(1,680.5 / 827.6 = 2.0300)",
-                           "(1680.99 / 827.6 = 2.0300)",
-                           "(16800 / 827.6 = 2.0300)"):
-        try:
-            _emission_block_claims(_ratio_header(not_the_budget))
-        except AssertionError as exc:
-            assert "numerator is not the budget" in str(exc), (
-                f"the window {not_the_budget!r} was refused for the wrong reason: {exc}")
-        else:
-            raise AssertionError(
-                f"a FALSE window {not_the_budget!r} passed as the emitted budget — the numerator is "
-                "truncated rather than compared, so a figure that is not the budget reads as "
-                "verified (#14623 round 33, P2)")
-    # ⛔ THE DIAGNOSTIC QUOTES THE AUTHOR'S OWN TEXT (#14623 round 31, P3): rebuilding the
-    # sentence from named groups silently re-spelled `÷` back to `/`, so a reader searching the
-    # manifest for the quoted figure found nothing.
-    try:
-        _emission_block_claims(_ratio_header("(1680 ÷ 827.6 = 2.0400)"))
-    except AssertionError as exc:
-        assert "÷" in str(exc), (
-            f"the failure message does not quote the spelling that is actually in the block, so it "
-            f"sends the reader looking for text that is not there: {exc}")
-    # ⛔ THE TWO `key: value` FIGURES: GRADED, NOT SPELLED (#14623 round 37, MEASURED). The round-36
-    # arm read only the exact form `` `watchdog_minutes: 28` `` — lower case, backticked, no space
-    # before the colon — so the SAME figure one keystroke away was read as ABSENT. Measured on the
-    # live block before this round: `Watchdog_minutes: 29` and `watchdog_minutes : 29` each left the
-    # whole file GREEN over a falsified figure, while the ratio twenty words away RED its own false
-    # value. Each direction is pinned below, so narrowing the reader back to a spelling, or dropping
-    # the shape backstop, REDs here instead of going silent.
-    def _key_header(keys: str) -> str:
-        return ("# eleven shards at 827.6 s (a, b, c, d, e, f, g, h, i, j, k), so "\
-                "`ceil(827.6/60 x 2)` = 28 m governs " + keys + "\n\nfast_shards: 11\n")
-
-    for legal_keys in ("`watchdog_minutes: 28` with `watchdog_headroom: 2.03`",
-                       "`Watchdog_Minutes: 28` with `WATCHDOG_HEADROOM: 2.03`",
-                       "`watchdog_minutes : 28` with `watchdog_headroom:2.03`",
-                       # ⛔ THE SEPARATORS THIS ROUND ADDED, fixtured (#14623 round 38, P2).
-                       # Reverting `[^\w()]{0,8}` to `\s*:\s*` left the WHOLE FILE green, because
-                       # every spelling below a colon was already pinned and none of these was.
-                       "`watchdog_minutes` = 28 with `watchdog_headroom` = 2.03",
-                       '"watchdog_minutes": 28 with "watchdog_headroom": 2.03',
-                       "`watchdog_minutes`=28 with `watchdog_headroom`=2.03"):
-        # ASSERT THE READ first: a fixture whose spelling the reader never consumes pins nothing
-        # about grading it (`_emission_block_claims` still returns non-None, because absence is
-        # legal) — the exact non-discriminating shape round 32 filed against this arm's sibling.
-        assert _EMISSION_MINUTES_KEY_RE.search(legal_keys) is not None, (
-            f"the minutes reader did not READ the legal spelling {legal_keys!r}, so the fixture "
-            "below pins nothing — widen `_EMISSION_MINUTES_KEY_RE`")
-        assert _EMISSION_HEADROOM_KEY_RE.search(legal_keys) is not None, (
-            f"the headroom reader did not READ the legal spelling {legal_keys!r} — widen "
-            "`_EMISSION_HEADROOM_KEY_RE`")
-        assert _emission_block_claims(_key_header(legal_keys)) is not None, (
-            f"`_emission_block_claims` REFUSED the legal key spelling {legal_keys!r} — a widening "
-            "that reds true prose is the false-block twin of the fail-open it closes")
-    # …and the VALUE is graded under EVERY spelling, so tolerating the spelling bought no tolerance
-    # for the figure.
-    for wrong_keys, blame in (
-            ("`Watchdog_minutes: 29` with `watchdog_headroom: 2.03`", "watchdog_minutes"),
-            ("`watchdog_minutes : 29` with `watchdog_headroom: 2.03`", "watchdog_minutes"),
-            ("`watchdog_minutes: 28` with `watchdog_headroom: 2.04`", "watchdog_headroom"),
-            ("`watchdog_minutes: 28` with `Watchdog_Headroom : 2.04`", "watchdog_headroom"),
-            # ⛔ AND UNDER THE `=` / JSON SEPARATORS (#14623 round 38, P2). Measured before this
-            # fixture existed: `watchdog_headroom = 2.04` and `"watchdog_headroom": 2.04` were read
-            # by NEITHER the reader nor the backstop, so a falsified figure passed as absence.
-            ("`watchdog_minutes` = 28 with `watchdog_headroom` = 2.04", "watchdog_headroom"),
-            ('"watchdog_minutes": 28 with "watchdog_headroom": 2.04', "watchdog_headroom"),
-            ("`watchdog_minutes` = 29 with `watchdog_headroom` = 2.03", "watchdog_minutes")):
-        try:
-            _emission_block_claims(_key_header(wrong_keys))
-        except AssertionError as exc:
-            assert blame in str(exc), (
-                f"the false key figure in {wrong_keys!r} was refused for the wrong reason: {exc}")
-        else:
-            raise AssertionError(
-                f"a FALSE `{blame}` figure re-spelled as {wrong_keys!r} passed every check — the "
-                "key spelling is tolerated while the figure it states is graded by nothing, which "
-                "is the round-36 P2 itself (measured GREEN at that head)")
-    # ⛔ A KEY THE READER CANNOT READ IS UNREAD, NOT ABSENT — the shape backstop's own direction.
-    for unread_keys in ("`watchdog_minutes: twenty-eight` with `watchdog_headroom: 2.03`",
-                        "`watchdog_minutes: 28` with `watchdog_headroom: two-point-oh-three`"):
-        try:
-            _emission_block_claims(_key_header(unread_keys))
-        except AssertionError as exc:
-            assert "does not consume" in str(exc), (
-                f"the unreadable key figure {unread_keys!r} was refused for the wrong reason — it "
-                f"must be reported as a figure nobody READS: {exc}")
-        else:
-            raise AssertionError(
-                f"a `key: value` figure in a spelling the reader does not consume "
-                f"({unread_keys!r}) was read as ABSENT, so that figure is graded by nothing — the "
-                "class this PR exists to remove")
-    # …and DELETING the keys is still legal: GRADED-OR-ABSENT, not "must print them".
-    assert _emission_block_claims(
-        _key_header("(1680 / 827.6 = 2.0300)")) is not None, (
-        "the arm now refuses a block that prints no `key: value` figures at all — an ABSENT figure "
-        "is legal and only an UNGRADED one is not")
+    stated = _ALL_SHARDS_CLAIM_RE.search(header)
+    assert stated is not None, (
+        "the `fast_shards` header block no longer states `on every one of the N shards` — "
+        "absence is legal, but if the claim comes back it must be graded, so re-point this "
+        "guard rather than deleting it")
+    word = stated.group("word").lower()
+    claimed = int(word) if word.isdigit() else _EMISSION_COUNT_WORDS[word]
+    live = len(cs.push_legs(cs.load_manifest())["shards"])
+    assert claimed == live, (
+        f"the `fast_shards` header block says its figures hold `on every one of the {word} "
+        f"shards`, but `--emit-push-matrix` packs {live}. The count word is a carried figure "
+        "in the same sentence as the emission — re-emit it with the verb, do not leave the "
+        "previous pack's word behind.")
 
 
 def test_the_derivation_surface_claims_are_graded_against_the_manifest():
@@ -10510,8 +9771,10 @@ def test_the_fast_shards_header_block_states_no_span_twice():
     two comment lines in the file, so a line-based `grep` finds its halves and neither the whole.
     Measured: THREE passages arrived twice on the `45dd35ba9a` fold while every arm stayed GREEN: the
     fold applies both parents' hunks, raises no conflict marker, and the duplicated span is prose
-    rather than a shard figure, so `test_the_fast_shards_header_block_states_the_measured_emission`
-    reads the one graded clause and passes. The de-splice rounds used a rule of their own — "no
+    rather than a shard figure, so nothing redded: the one arm that compared this block's partition
+    to the live emission read the single shard figure it parsed and passed (it too is retired now,
+    as an artifact pin under `AGENTS.md`; no surviving arm compares the block's PARTITION to the
+    emission). The de-splice rounds used a rule of their own — "no
     duplicated non-trivial LINE in the header block" — and it MISSED ALL THREE (measured at that
     fold: 0 duplicate non-trivial lines against 10 repeated spans), because both copies re-wrap onto
     different lines; that rule is graded below instead of remembered.
@@ -10716,6 +9979,11 @@ fast_shards: 11
     assert _repeated_header_spans(balanced), (
         "a spliced block whose quotes are BALANCED must still be reported — otherwise the parity "
         "check has become a way for a spliced header to pass")
+    # ⛔ AND THE BOUND IS FAIL-CLOSED, which was witnessed ONLY by the emission guard retired
+    # under `AGENTS.md`'s artifact rule: without this arm a RENAMED `fast_shards:` key silently
+    # widens the subject from the block to the WHOLE manifest for every guard in this family.
+    with pytest.raises(AssertionError, match="carries no `fast_shards:` key"):
+        _emission_block_header("fast_shards_x: 11\n# five shards at 835.7 s (a, c, d, e, k)\n")
 
 
 def test_the_fast_shards_header_block_calls_a_row_only_what_has_one():
@@ -13299,32 +12567,6 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
         "subject does not own")
 
 
-#: A claim that this tree's pool, surface lists and weights are IDENTICAL to `main`'s. It is FALSE on
-#: any tree whose lane REGISTERS a row, and it there CONTRADICTS the block's own re-derivation, which
-#: states the pool delta as exactly this lane's file. `2e9c5cdfbbdf` carried the sentence in from a
-#: fold where it was TRUE of the PR that wrote it (#14612/#14623 touched no surface list and no
-#: selector), and no arm read it — the carried-claim class this block exists to prevent, one level in.
-#: Matched on masked text (`_unquoted_block`), so the QUOTED record of the deleted spelling is not
-#: read as the live claim it corrects.
-_ZERO_DELTA_CLAIM_RE = re.compile(
-    r"zero\s+differing"
-    # ⛔ THE SPELLINGS THIS BLOCK ACTUALLY USES (#15163 review F9, MEASURED). The two
-    # alternatives above recognised only `zero differing` and `compare EQUAL to `main`'s`, while
-    # the live block spelled the same claim `zero KEYS differing`, `IDENTICAL row for row` and
-    # `both maps hold the same keys` — none of which the matcher read, so a block that was
-    # provably not identical to `main` stayed GREEN over the exact contradiction this arm names.
-    # A matcher that recognises a spelling the block no longer uses is a no-op gate.
-    r"|zero\s+keys?\s+differ(?:ing|s)?"
-    r"|compare\s+EQUAL\s+to\s+`main`'s"
-    # ⛔ THE TWO MAPPING-BLIND SPELLINGS ARE DELIBERATELY **NOT** HERE (#15163 review F9/P3 and
-    # round-3 F5, both MEASURED): `IDENTICAL row for row` and `both maps hold the same keys` name no
-    # map, and the collections this head leaves identical ARE identical to `main`'s
-    # (`durations_floors`, `tier1`,
-    # `slow_files`, `carve_out`) — so reading them unconditionally reds TRUE prose about a map that
-    # really is identical. They are read by `_zero_delta_claim` below, which requires the claim's OWN
-    # SENTENCE to name a map that is NOT identical here.
-    , re.IGNORECASE)
-
 #: The MAPPING-BLIND zero-delta spellings.
 _ZERO_DELTA_MAPPED_CLAIM_RE = re.compile(
     r"IDENTICAL\s+row\s+for\s+row"
@@ -13353,9 +12595,22 @@ _DIFFERING_MAP_NAME_RE = re.compile(
 #: `push_extra` and `uri_requiring`, which the block's prose does not name but a reader could).
 #: ⚠️ THIS LIST IS A CONVENIENCE, NOT THE INVARIANT: the invariant that keeps the arm sound is that a
 #: claim MENTIONING a differing map is READ whatever else it names (see `_zero_delta_claim`), so
-#: membership here cannot manufacture an escape WITHIN THE SPELLINGS THIS GUARD DECLARES (see the
-#: residual in `_zero_delta_claim`: a paraphrase of the claim verb or the map noun is outside the
-#: class, and no such spelling appears in this block). ⚠️ A collection that STOPS being identical must be
+#: membership here cannot manufacture an escape WITHIN THE SPELLINGS THIS GUARD DECLARES. ⛔ THE
+#: RESIDUAL IS REAL AND NOW MEASURED, not "no such spelling appears in this block": a paraphrase of
+#: the claim verb or the map noun is OUTSIDE the class, and `#15287` shipped EIGHT of them green;
+#: the six quoted here are —
+#: "THIS head's manifest contribution is NONE", "The delta THIS head carries is NONE", "the SET
+#: DIFFERENCE against `origin/main` is EMPTY in both directions", "BOTH directions are `[]`", "the
+#: pool difference IS empty", "the delta against `main` is EMPTY" — every one of them FALSE at its
+#: head (the forward difference there was that lane's own added `core` registration) and read by
+#: NOTHING here, because this family matches only the three spellings in `_ZERO_DELTA_CLAIM_RE`.
+#: They were found by a fresh-context REVIEW, not by this arm. Widening is not a one-line change:
+#: `_ZERO_DELTA_CLAIM_RE` is matched against the WHOLE block with no sentence scoping (unlike the
+#: mapped pair above), so a broad pattern reads this block's many HISTORICAL zero-delta sentences —
+#: true of the trees that measured them — as live claims and false-blocks them. That redesign is
+#: tracked at `#15232` (siblings: `#14903`, `#15169`, `#15225`); until it lands, a survivor must be
+#: corrected at the source.
+#: ⚠️ A collection that STOPS being identical must be
 #: removed from here, or a true-prose red follows.
 _IDENTICAL_MAP_NAME_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:durations_floors|tier1|slow_files|carve_out|durations_held_equal"
@@ -13387,78 +12642,34 @@ def _enclosing_sentence(text: str, start: int, end: int) -> str:
     if _next is not None:
         _hi = _next.start()
     return text[_lo:_hi]
-
-
-def _zero_delta_claim(text: str):
-    """The zero-delta family in *text*, or ``None`` — narrowed to what is actually gradeable.
-
-    ⛔ WHY THIS IS NOT JUST ``_ZERO_DELTA_CLAIM_RE.search`` (#15163 reviews F9/P3 and round-3 F5,
-    both MEASURED): the blanket spellings a zero-delta claim is WRITTEN in name no map, and several
-    collections this head leaves unchanged compare equal to `main`'s — so reading them
-    unconditionally reds TRUE
-    prose. Reading them only where `durations` is named lets a FALSE claim about `surfaces` through.
-    So the mapping-blind pair is read when the claim's OWN SENTENCE names a map the block measures as
-    DIFFERING (`durations`, `surfaces`, or the prose spelling ``the surface map``), **or names no map
-    at all** — the blanket form F9 was filed about. The sentence, not a character window, is the
-    scope: a proximity window leaked a neighbouring sentence's `durations` into a `durations_floors`
-    claim. The ONLY case passed over is a sentence naming an identical collection and no differing
-    one — measured TRUE, and refusing it would push the repair onto correct prose (#15163 F9/P3).
-    """
-    # ⛔ THE SCOPE IS A SENTENCE OF THE TEXT IT IS GIVEN, NOT A LINE OF IT (#15163 round-6 F1,
-    # MEASURED). Round 3 scoped the claim by newline, and `_emission_block_header` JOINS the whole
-    # comment block into ONE line — so on the artifact this guard actually grades `_sentence` was the
-    # entire 66 KB block, which always names `durations` and `surfaces`: the accept branch could
-    # never fire there, and a TRUE per-collection sentence written into the block RED the required
-    # leg. A sentence boundary is derived from the text, so the same code scopes a wrapped comment
-    # block and a one-line fixture identically.
-    for _m in _ZERO_DELTA_MAPPED_CLAIM_RE.finditer(text):
-        _sentence = _enclosing_sentence(text, _m.start(), _m.end())
-        if _DIFFERING_MAP_NAME_RE.search(_sentence):
-            return _m
-        # ⛔ A BLANKET CLAIM THAT NAMES NO MAP IS THE FORM F9 WAS FILED ABOUT, so it is READ. What is
-        # passed over is ONLY a sentence that names an identical collection and names NO differing
-        # one (the branch above) — that claim is TRUE here, and refusing it would push the repair onto
-        # correct prose (#15163 round-3 F5). ⚠️ The skip is a statement about THIS sentence, not a
-        # licence: a false claim that names a differing map is read above whichever identical
-        # collection it also mentions (#15163 round-4 F3, which shipped a false claim through the
-        # other order).
-        if not _IDENTICAL_MAP_NAME_RE.search(_sentence):
-            return _m
-    return _ZERO_DELTA_CLAIM_RE.search(text)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
 #: `64b80cef57`): the block states its delta as "the pool gains ONE `core` registration over
 #: `origin/main`", which matched NONE of the three alternatives below — so `_zero_delta_contradiction`
-#: returned `None` with a zero-delta claim INJECTED into the live block
-#: (`…compare EQUAL to `main`'s, zero differing` → None), i.e. this arm could not red over the very
-#: sentence the block ships. A matcher that recognises a spelling the block no longer uses is a
-#: no-op gate, and it stays a no-op until the LIVE spelling is the one it reads.
+#: returned `None` with a zero-delta claim INJECTED into the live block, i.e. this arm could not red
+#: over the very sentence the block ships. The noun is OPTIONAL and the count word is OPEN (#15138
+#: round 6, P2): a lane that registers nothing writes "the pool gains NO `core` registration", so a
+#: negated count is excluded rather than read as a delta.
 _DELTA_CLAIM_RE = re.compile(
     r"puts\s+ONE\s+more\s+file\s+in\s+`fast_pool\(\)`"
     r"|returns\s+exactly\s+ONE\s+entry"
     r"|the\s+row\s+this\s+lane\s+registers"
-    # the fold paragraph: "the pool gains ONE `core` registration over `origin/main`" — the count is
-    # spelled as a word, and the noun may be bare or in backticks. ⛔ THE NEGATED COUNT IS EXCLUDED:
-    # "the pool gains NO `core` registration" is a ZERO-delta sentence, and matching it here made the
-    # widening red self-consistent TRUE prose — the one spelling a lane that registers nothing would
-    # naturally write (measured 2026-12-04; the `zero-only` fixture below survives only because it
-    # omits the `gains …` clause, so it could not have caught this).
-    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+`?core`?\s+registration"
-    # ⛔ THE SPELLINGS THIS BLOCK ACTUALLY USES (#15163 round-3 review F5, MEASURED — and this is the
-    # SAME no-op-gate class F9 named, one family over): every alternative above is a spelling the
-    # block no longer carries, so `_DELTA_CLAIM_RE.search(<live block>)` returned `None`, `_zero_
-    # delta_contradiction` returned `None` for EVERY input, and the arm was GREEN over a live block
-    # that states its delta — i.e. it could not fire at all. These six are the phrasings the block
-    # ships today, one per clause that states the delta:
-    #   :170 "THIS lane's POOL delta is TWO added rows"
-    #   :240 "the forward difference is TWO members"
-    #   :314 "the same operation returns TWO members and THREE head-only `durations` keys"
-    #   :244 "the two `durations` maps differ by exactly THREE head-only keys"
-    #   :507 "`surfaces` DIFFERS FROM `main`'s BY TWO ROWS"
-    #   :272 "EXCEPT FOR THIS LANE'S OWN ROWS: TWO registrations"
-    # A count spelled as a word or digits is accepted; the number is NOT graded here (the delta's
-    # SIZE is graded by the set-difference arms), only the CLAIM that it is non-empty.
+    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+(?:`?core`?\s+)?(?:registrations?|rows?)\b"
+    # ⛔ AND THE DELTA RESTATEMENTS (#15138 round 13, P1): a lane that re-words its own delta turned
+    # the whole arm off — `ADDS two core registrations`, `fast_pool() grows by TWO files`, `the delta
+    # against origin/main is TWO core rows`, `registers a core row`, `one more pool row`.
+    r"|\badds?\s+\w+\s+(?:`?core`?\s+)?(?:registrations?|rows?|files?)\b"
+    r"|\b(?:fast_)?pool\b[^.;]{0,24}?\bgrows?\b[^.;]{0,24}?\b(?:files?|rows?)\b"
+    r"|\bdelta\s+against\s+`?(?:origin/)?main`?\s+is\b"
+    r"|\bregisters?\s+a\s+`?core`?\s+row\b"
+    r"|\bone\s+more\s+(?:pool\s+)?row\b"
+    # ⛔ AND THE DELTA SPELLINGS THE OTHER BLOCK SHIPS (#15163 round-3 review F5, MEASURED THERE).
+    # UNIONED rather than dropped: a matcher widens by ADDING a spelling, this arm reads BOTH
+    # blocks' registers, and dropping one side's alternatives would silently re-open the no-op-gate
+    # class each side closed — a family bound to a retired spelling returns `None`, and `None` is
+    # also the arm's CLEAN verdict. The numbers are NOT graded here (the set-difference arms grade
+    # the delta's size); only the CLAIM that it is non-empty.
     r"|the\s+forward\s+difference\s+is\s+\w+\s+members?"
     r"|pool\s+delta\s+is\s+\w+\s+added"
     r"|returns\s+\w+\s+members?\s+and\s+\w+\s+head-only"
@@ -13466,10 +12677,429 @@ _DELTA_CLAIM_RE = re.compile(
     r"|DIFFERS\s+FROM\s+`main`'s\s+BY\s+\w+\s+ROWS"
     r"|EXCEPT\s+FOR\s+THIS\s+LANE'S\s+OWN\s+ROWS:\s+\w+\s+registrations", re.IGNORECASE)
 
-#: ⛔ THE DELTA FAMILY MUST READ THE **LIVE** BLOCK, or the contradiction arm cannot fire at all
-#: (#15163 round-3 review F5). This is asserted in the test below rather than trusted, because the
-#: failure is silent: a matcher bound to retired spellings returns `None`, and `None` is also the
-#: arm's CLEAN verdict.
+#: ⛔ ONE STRUCTURAL PREDICATE FOR THE ZERO-DELTA HALF (#15138 rounds 5-12). Every earlier cut was a
+#: list of PHRASINGS, and each round measured the next synonym slipping past it: round 5 missed
+#: `` `durations` is identical to `main`'s ``; round 6 missed the delta noun; round 10 missed
+#: `zero keys differing` / `nothing differs`; round 11 missed `origin/main`'s, the bare
+#: `row for row`, and `no differences`; round 12 missed the VERB — `zero keys differ`,
+#: `contain the same keys`, `matches `main`'s exactly`, `are the same`, `unchanged from`,
+#: `nothing has changed` were all silent, i.e. one inflection away from a spelling this arm reds on.
+#: So the family is the PROPOSITION, not the wording: an identity predicate (identical / `row for
+#: row` / `same` / `matches` / `holds|contains the same keys` / `compare EQUAL`) or a
+#: differ/change/move predicate under a `zero|no|none|nothing` quantifier. The two DECISIONS that
+#: used to live in parallel lists — negation and per-key scope — are applied to every candidate by
+#: ONE loop in `_zero_delta_claim_in`, so a claim cannot bypass them by choosing a different verb.
+#: The quantified noun every branch shares: a graph-level countable thing, optionally backticked and
+#: optionally qualified ("keys", "`durations` keys", "shared `durations` entries").
+_QUALIFIED_NOUN = (r"(?:`?\w+`?\s+){0,4}?"
+                   r"(?:keys?|rows?|entries?|values?|nodes?|lines?|registrations?)")
+
+#: The comparison complements that make `same` an IDENTITY claim rather than an attributive
+#: one. `row for row` / `value for value` is this file's own canonical spelling (see
+#: `identical\s+(?:row|value)\s+for\s+(?:row|value)` above), so it belongs here too —
+#: without it the narrowed branch LOST "the two maps are the same row for row" (#15141
+#: merge review, P1).
+_SAME_COMPLEMENT = (
+    r"(?:\s+(?:as|to|for|in|throughout)\b"
+    r"|\s+(?:row|value|key|one)\s+for\s+(?:row|value|key|one)\b"
+    r"|(?=[\s]*[,.;:!?\u2014\u2013]|\s*$))")
+
+#: The narrower set for `identical|equal|alike|unchanged|untouched|byte-identical`.
+#: `in`/`for` are DELIBERATELY absent: "equal in weight" is how an ATTRIBUTIVE claim is
+#: spelled. `from` is present because "untouched from `main`'s" is an identity claim this
+#: file already reads, and `row for row` because it is this file's own idiom.
+_IDENTITY_COMPLEMENT = (
+    r"(?:\s+(?:as|to|from)\b"
+    r"|\s+(?:row|value|key|one)\s+for\s+(?:row|value|key|one)\b"
+    r"|(?=[\s]*[,.;:!?\u2014\u2013]|\s*$))")
+
+#: The SUBJECTS a zero-delta sentence in THIS block can be about. Used to bind the bare-copula
+#: branch: `(is|are) the same` unqualified reads ordinary prose — the block's own neighbours say
+#: "That is the same rot in the other direction" and "is the same possessive ... exists to
+#: grade" — and refused the live block (#15141 merge review, measured on the shipped text). The
+#: claim SHAPE is `<graded subject> is/are [the] same`, so the subject is required here exactly as
+#: the identity-verb branches below require a `main` reference in the same clause.
+_SAME_SUBJECT_NOUN = (
+    r"(?:`?\w+`?\s+){0,2}?"
+    # ⛔ ONE VOCABULARY, NOT A SECOND CLOSED LIST (#14707/#15141 merge review, P2):
+    # an earlier cut of this narrowing shipped a 9-noun list that omitted the
+    # block's own subjects, so "the set is the same as `main`'s" — the most
+    # natural restatement of a claim about a SET DIFFERENCE — was unread while
+    # the replaced unqualified branch had read it. The list below now carries
+    # `_GRAPH_SUBJECT_RE`'s vocabulary (durations / durations_floors / tier1 /
+    # fast_pool / pool / maps / weights / rows / selector / manifest /
+    # registrations / surface lists) plus the shapes a lane actually writes
+    # about the pool (sets, numbers, counts, totals, layouts, registry).
+    # ⛔ DECLARED RESIDUAL: a PRONOUN-ONLY subject stays unread — "the two are the
+    # same", "they are the same" — because the unqualified copula that read it
+    # also refused the block's own TRUE prose ("That is the same rot in the
+    # other direction"), which is the false block this narrowing removed.
+    # Widening to a bare pronoun needs the tense/attribution distinction this
+    # arm already declines to model (#15232), not another noun.
+    r"(?:maps?|surfaces?|surface\s+lists?|pools?|weights?|partitions?|shards?"
+    r"|sets?|rows?|keys?|entries|values?|registrations?|registr(?:y|ies)"
+    r"|numbers?|counts?|totals?|layouts?"
+    r"|durations|durations_floors|tier1|selector|manifests?|fast_pool(?:\(\))?)")
+
+_ZERO_DELTA_CLAIM_RE = re.compile(
+    r"identical\s+to\s+`?(?:origin/)?main`?'s"
+    r"|identical\s+(?:row|value)\s+for\s+(?:row|value)"
+    # ⛔ `no … difference` ALONE IS TOO LOOSE (#15138 round 12 measured it on the LIVE block): the
+    # header says "no set difference here can name it", a sentence about set membership that asserts
+    # nothing about the maps, and a bare `no\s+…difference` read it as a zero-delta claim and REFUSED
+    # the live block. Each alternative below is bound to a claim SHAPE — a noun under the quantifier
+    # plus a differ/change predicate, or `no difference(s)` followed by the verb/preposition that
+    # makes it a comparison.
+    r"|\bno\s+(?:\w+\s+){0,2}?differences?\s+(?:remain|remains|between|in|from|versus|vs)\b"
+    # ⛔ ONE QUALIFIED-NOUN GRAMMAR, SHARED (#15138 round 14, P2): the backtick fix was applied to
+    # the `no … has a different value` branch and NOT to this one, so "zero `durations` keys
+    # differing" — the retracted sentence's own family with the noun spelled the way this block
+    # spells it — was accepted while its unbackticked control was refused. Both branches now read
+    # `_QUALIFIED_NOUN`, so they cannot drift apart one edit at a time.
+    rf"|\b(?:zero|no|none)\s+{_QUALIFIED_NOUN}\s+differ(?:s|ing|ed|ent)?\b"
+    # ⛔ AND THE BACKTICKED NOUN, AND `no` (#15138 round 18, P2): the sibling differ branch has read
+    # `zero|no|none` with `_QUALIFIED_NOUN` since round 14, and THIS pair did not — so the block's
+    # own retracted wording, "no key changed value", was unreadable beside a stated delta, and
+    # `nothing in `durations` differs` failed on the backtick `\w+` cannot span. Measured by planting
+    # both into the LIVE header: the test stayed green.
+    rf"|\bnothing\s+(?:`?\w+`?\s+){{0,3}}?(?:differs?|changed|has\s+changed)\b"
+    # ⛔ THE VERB FORM ONLY (#15138 round 12): `none … this change ADDS` is a sentence about file
+    # membership, and a bare `chang(e|es|ed)` read its noun as a change claim and refused the LIVE
+    # block. `changed`/`changes`/`changing` are the predicates; `change` as a noun is not one.
+    rf"|\b(?:zero|no|none|nothing)\s+{_QUALIFIED_NOUN}\s+chang(?:ed|es|ing)\b"
+    # ⛔ AND THE CHANGE NOUN, AND THE DELTA NOUN (#15138 round 19, P2): "no changes to `durations`
+    # against `main`" and "the `durations` delta against `main` is zero" are both zero-delta claims a
+    # lane writes, and the verb-only branch (kept verb-only in round 12 so `this change ADDS` is not
+    # read) never saw the first, while `no delta` was read only in that exact order.
+    r"|\bno\s+changes?\s+(?:to|in|against)\b"
+
+    r"|unchanged\s+from"
+    # ⛔ THE BARE COPULA, SUBJECT-BOUND (#15138 round 15 added it unqualified; #15141's merge
+    # review measured the cost). The claim shape is a GRADED SUBJECT — the maps, the weights,
+    # the pool — followed by `is/are [the] same`; a bare copula also reads prose that asserts
+    # nothing about the compared maps ("That is the same rot in the other direction," "…is the
+    # same possessive `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to
+    # grade"), which refused the block the arm must PASS. A restatement of the retracted sentence
+    # ("the two `durations` maps are the same, value by value") is still read.
+    rf"|(?<![\w-])\b{_SAME_SUBJECT_NOUN}\b[^.;]{{0,40}}?\b(?:is|are)\s+(?:the\s+)?same\b"
+    # ⛔ AND THE COMPLEMENT, because the subject alone is not the whole claim (#15141
+    # merge review, P2). `the same <NOUN>` is ATTRIBUTIVE prose — "the set is the same
+    # size as last run", "the layouts are the same shape" — which compares nothing, and
+    # the widened noun list made those refusable beside the block's own delta (the
+    # round-1 false-BLOCK class, reached through the new nouns). A zero-delta claim says
+    # "the same AS/TO X" or stands at the clause end; the attributive form does not.
+    # Measured: the six attributive probes above are now accepted, while
+    # "the set is the same as `main`'s." and "the two `durations` maps are the same,
+    # value by value." still read, and the live block is still accepted.
+    rf"(?:{_SAME_COMPLEMENT})"
+    # ⛔ AND THE BARE COPULA (#15138 round 15, P2) — the hole with a live-block proof: deleting the
+    # single word `NOT` from the shipped sentence ("so the two maps are NOT identical") made the
+    # header assert exactly the retracted claim, and this arm stayed GREEN, because `identical` was
+    # only ever read with an explicit complement (`to `main`'s`, `row for row`). `identical` is this
+    # family's canonical word and `is/are` its own copula, so a restatement that puts the subject
+    # first — "the two maps are identical, value by value" — must be read too. A `main` reference is
+    # NOT required: the shipped sentence compares to `main` over the following two lines, and a
+    # `main` requirement here would re-open the live-block mutation.
+
+    # ⛔ THE THIRD BRANCH TOO (#15138 round 15, P3): round 14 hoisted `_QUALIFIED_NOUN` for the two
+    # quantifier branches and left this one spelling `keys`, so "holds the same ENTRIES" was accepted
+    # while "holds the same keys" was refused — the drift the hoist exists to prevent.
+    # ⛔ `has|have` TOO (#15138 round 16, P2): "the `durations` map HAS the same keys as `main`'s" is
+    # the possessive spelling of the same claim and only `hold|contain` were read.
+    # ⛔ `carry|carries` TOO (#15138 round 17, P3): it is this block's OWN verb ("each carries a
+    # flat-2.0 `durations` row"), so reading the family by enumerated spelling landed one verb short
+    # of its own rule — "the map carries the same keys as `main`'s" was accepted.
+    rf"|\b(?:hold|contain|carry|carries|has|have)s?\s+the\s+same\s+{_QUALIFIED_NOUN}\b"
+    # ⛔ THE POSSESSIVE IS OPTIONAL (#15138 round 20, P3): "…match `main`, value by value" is the
+    # MORE natural spelling of the sentence the block records as retracted, and requiring `'s`
+    # accepted it beside the stated delta. The possessive-PREDICATE form ("the pool is `main`'s") is
+    # read by the subject-gated family below, since it needs the subject test like the others.
+    r"|\bmatch(?:es)?\s+`?(?:origin/)?main`?(?:'s)?\b"
+    r"|\bcompares?\s+EQUAL\s+to\b"
+    # ⛔ THE IDENTITY VERBS (#15138 round 13, P1): `equal`, `equals`, `agree`, `untouched`,
+    # `byte-for-byte` and `a strict match` state the same proposition as `identical`, and every one
+    # of them was silent beside a stated delta. Bound to a copula/verb shape so a bare `equal` in
+    # "an equal share" is not read as a claim.
+    # ⛔ AND EACH IS BOUND TO THIS BLOCK'S SUBJECT (#15138 round 13, measured): the live header says
+    # "so the two agree by construction" about the SHARDS and the emitted figures, not about `main`,
+    # so a bare `agree` refused the live block. These verbs only ever state a zero delta here when
+    # the comparison is WITH `main`, so the `main` reference is required in the same clause.
+    r"|(?=[^.;]{0,90}?\b(?:origin/)?main\b)\b(?:is|are|was|were)\s+(?:an?\s+)?(?:strict\s+)?"
+    r"(?:exact\s+)?(?:match|equal)\b"
+    r"|(?=[^.;]{0,90}?\b(?:origin/)?main\b)(?:\bequals\b|\bagrees?\b|\buntouched\b"
+    r"|\bbyte-for-byte\b|\bstrict\s+match\b)"
+    # ⛔ AND THE NEGATED-DIFFERENCE SPELLINGS (#15138 round 13, P1): "did not change" and "no key
+    # has a different value" ASSERT identity, and a design that vetoes on the presence of a negator
+    # can never read them — the arm now reads them as the zero-delta claims they are.
+    # ⛔ AND THE ADJECTIVE (#15138 round 14, P3): "are not different from `main`'s" asserts identity,
+    # and `differ(?:ed)?` read only the verb form — one inflection away, the class rounds 12-14 name.
+    r"|\b(?:did|does|do|was|were|is|are|has|have)\s+not\s+(?:change[sd]?|differ(?:ed|ent)?)\b"
+    r"|\bnothing\s+(?:`?\w+`?\s+){0,4}?mov(?:ed|es)\b"
+    # ⛔ the quantified noun may be BACKTICKED (`no `durations` key`), and `\w+` does not span a
+    # backtick — measured: the pattern without it was a no-op on the very fixture it was added for.
+    rf"|\bno\s+{_QUALIFIED_NOUN}\s+has\s+a\s+different\s+value\b"
+    r"|\bno\s+delta\b"
+    # the bare `zero differing` tail (no noun between) is the spelling the arm's own live-delta
+    # fixture uses — dropping it in the consolidation made that fixture unreadable (measured).
+    r"|\bzero\s+(?:\w+\s+){0,2}?differing\b",
+    re.IGNORECASE)
+
+_NEGATION_TOKEN_RE = re.compile(
+    # ⛔ `n't` is its own alternative, WITHOUT a leading `\b`: in "isn't" the `n` follows the word
+    # character `s`, so no boundary exists there and the contracted forms all read as positive
+    # (measured — `isn't identical` RED, the round-7/8 regression reintroduced by the rewrite).
+    # ⛔ `unlike` is NOT here (#15138 round 11, P2): it contrasts two SUBJECTS ("the `durations` map
+    # — unlike `durations_floors` — is identical to `main`'s"), so reading it as a negation of the
+    # phrase swallowed a blanket claim. It can never negate the literal phrase.
+    r"\b(?:not|never|none|null|nothing|nobody|nowhere|cannot|can't|hardly|barely|scarcely|"
+    r"without|by\s+no\s+means|far\s+from|anything\s+but|no\s+way)\b"
+    r"|n't\b|\bno\s+longer\b|\bnon-",
+    re.IGNORECASE)
+#: A predicate that makes the segment its OWN clause — so the negation belongs to it, not to the
+#: claim that follows. Deliberately about MEANING (`different`, `fewer`, `changed`), not about
+#: syntax: `not different — identical …` asserts equality (positive), while
+#: `not — as measured — identical …` denies it.
+_PREDICATE_AFTER_NEGATION_RE = re.compile(
+    r"\b(?:different|differs?|differed|differing|fewer|more|equal|equals|same|changed|changes|"
+    r"matches?|matched|moved|moves)\b", re.IGNORECASE)
+#: ⛔ A DECIMAL POINT IS NOT A SENTENCE BOUNDARY (#15138 round 12, P3): this block is dense with
+#: `0.96 m` / `2.0361`, so a negator sitting before a figure was severed from its phrase and
+#: "the map is not, at 0.96 m of drift, identical to `main`'s" — TRUE prose — was refused. And a
+#: DOTTED TOKEN is not one either (#15138 round 13): `tools/ci_selection.py` inside the window cut a
+#: negator from its claim, and 123 of the block's 392 boundaries were dots inside paths — so the
+#: boundary is a period that CLOSES a word and is followed by whitespace or the end.
+_SENTENCE_BREAK_RE = re.compile(r"(?<!\d)\.(?!\d)(?=\s|$)|[;?!]")
+
+#: ⛔ PER-KEY SCOPE IS A QUALIFICATION ON THE CLAIM, not a noun near a quantifier (#15138 rounds
+#: 10-12). A claim about the pinned tables, or about "every shared key", is a per-key reading — TRUE
+#: on this tree (both compare equal while the pool gains two rows) and it must not be refused. A
+#: claim about the POOL is the opposite: the pool is precisely where the delta is (1371 → 1373), so
+#: "every file in `fast_pool()` is identical to `main`'s" must RED even though it carries an `every`
+#: and the noun `file` (round 12 measured it accepted).
+_PER_KEY_SUBJECT_RE = re.compile(r"\b(?:durations_floors|tier1)\b")
+#: ⛔ A SINGULAR KEY IS A PER-KEY SUBJECT (#15138 round 17, measured on the LIVE block): the header
+#: says "its `ep` key alone was identical" — TRUE, a per-key reading — and a subject gate that knew
+#: only the two pinned TABLE names refused the live block. A phrase ending in `key(s)`/`entry` is the
+#: same scope as `durations_floors`: one entry, not the map.
+#: ⛔ BUT NOT "the same keys" (#15138 round 17, measured): "both maps hold the same keys" is a
+#: BLANKET comparison, and reading the noun `keys` as a per-key subject exempted it — the round-5
+#: fixture ("`durations` … IDENTICAL to `main`'s … both maps hold the same keys") went green. The
+#: token before the noun must not be `same`.
+_PER_KEY_NOUN_RE = re.compile(
+    r"(?<!same )(?<!same\s)\b`?\w+`?\s+(?:keys?|entries|entry)\b", re.IGNORECASE)
+_PER_KEY_QUANTIFIER_RE = re.compile(
+    r"\b(?:every|each|all)\b[^.;]{0,40}?\bshared\b[^.;]{0,24}?\bkeys?\b"
+    r"|\b(?:every|each)\s+keys?\b", re.IGNORECASE)
+#: The subject whose delta the whole arm is about — so it can never be exempted as per-key.
+_POOL_SUBJECT_RE = re.compile(r"\b(?:fast_)?pool\b|\bfast_pool\(\)", re.IGNORECASE)
+#: A contrast marker between a per-key table name and the phrase means the table is the YARDSTICK,
+#: not the subject — so the sentence is a blanket claim about the other map.
+#: ⛔ THE YARDSTICK REGISTER INCLUDES ANALOGY (#15138 round 14, P3): `like`, `as with` and
+#: `just as` put a per-key table in the SAME role as `unlike` — the comparison, with the map as the
+#: sentence's subject — so without them "the `durations` map, like `durations_floors`, is identical
+#: to `main`'s" was exempted as a per-key reading. `\blike\b` cannot match inside `unlike`.
+_CONTRAST_RE = re.compile(
+    r"\b(?:unlike|but|whereas|while|although|instead|like|as\s+with|just\s+as)\b",
+    re.IGNORECASE)
+
+
+def _subject_before(text: str, pos: int, window: int = 140) -> str:
+    """The text of the SENTENCE *pos* sits in, up to *pos* — the claim's own subject."""
+    segment = text[max(0, pos - window):pos]
+    cuts = list(_SENTENCE_BREAK_RE.finditer(segment))
+    return segment[cuts[-1].end():] if cuts else segment
+
+
+#: ⛔ THE BARE COPULA, read SEPARATELY because it needs a SUBJECT GATE (#15138 round 15, P2). The
+#: live-block proof for this hole: deleting the single word `NOT` from the shipped sentence ("so the
+#: two maps are NOT identical") made the header assert the retracted claim and the arm stayed GREEN —
+#: `identical` was only ever read with an explicit complement. But the same copula appears in true
+#: prose about something else entirely ("The MINUTE is identical across the recent spellings"), which
+#: is why this family is not in `_ZERO_DELTA_CLAIM_RE`: every match must carry a GRAPH-LEVEL subject
+#: in its own clause.
+#: ⛔ ONE RULE OVER THE IDENTITY PREDICATE (#15138 round 16, P2): round 15 added only
+#: `identical|equal|alike` here, so the SAME live-block mutation (`NOT` deleted from the shipped
+#: sentence) was reachable one word away — "so the two maps are unchanged" asserted the retracted
+#: claim and the arm stayed green, and `unchanged`/`untouched` are the register this header's own
+#: retraction uses ("leaves the selector untouched"). Every adjective/participle that asserts
+#: sameness belongs to this family; the subject gate below keeps it off true prose about other things.
+#: ⛔ STATED RESIDUAL, not hidden: the ADD/REMOVE family ("no `durations` keys were ADDED") is a
+#: different predicate and is NOT read here — it asserts a delta by negation rather than identity, and
+#: folding it in needs its own polarity rule. A lane writing that sentence beside the block's stated
+#: delta would not be caught by this arm (measured 2026-12-04, round 16).
+#: ⛔ AND THE VERBS THAT CARRY THE ADJECTIVE (#15138 round 17, P2): the block's own retracted
+#: sentence does not use a copula — "leaves the selector untouched" — and `carries identical values`
+#: states the same proposition, so reading only `is|are|was|were|remains` left both green.
+#: ⛔ TWO FAMILIES, because their SUBJECTS sit on opposite sides: a copula is preceded by its subject
+#: ("the MINUTE is identical"), while these verbs are FOLLOWED by theirs ("leaves the selector
+#: untouched"). One window for both read the MINUTE sentence's tail as a subject and refused it.
+_BARE_COPULA_RE = re.compile(
+    # ⛔ AN ADVERB DOES NOT CHANGE THE PROPOSITION (#15138 round 19, P2): "is completely unchanged"
+    # is the same claim, and a pattern with no modifier slot accepted it beside the stated delta.
+    # ⛔ BUT NOT A NEGATING ADVERB (#15138 round 19, measured): the modifier slot read "hardly
+    # identical" as a positive claim and refused TRUE prose — `hardly`/`barely`/`scarcely`/`rarely`
+    # are in `_NEGATION_TOKEN_RE`'s family and must keep negating from INSIDE the match.
+    r"\b(?:is|are|was|were|remains?)\s+(?:the\s+)?"
+    r"(?!(?:hardly|barely|scarcely|rarely|seldom)\b)(?:\w+ly\s+)?"
+    r"(?:identical|equal|alike|unchanged|untouched|byte-identical)\b"
+    rf"(?:{_IDENTITY_COMPLEMENT})", re.IGNORECASE)
+
+#: ⛔ `same` IS READ HERE, NOT IN `_BARE_COPULA_RE` (#15141 merge review, P2):
+#: `the same <NOUN>` is ATTRIBUTIVE prose that compares nothing — "the maps are the same
+#: size as last run" — and in the copula family it was refused beside the block's delta.
+#: It needs a comparison complement: `same AS/TO/FOR/IN/THROUGHOUT X`, this file's own
+#: `row for row` idiom, or a clause boundary. Measured: "the maps are the same size as
+#: last run" and "the two `durations` maps are the same shape as `main`'s" are now
+#: accepted, while "the maps are the same as before", "the two maps are the same row for
+#: row" and "the two `durations` maps are the same — value by value" are read.
+#: ⛔ THE SAME COMPLEMENT NOW GATES `identical|equal` TOO (#15141 merge review, P2): the
+#: claim that they were "not attributive-prone" was false — "the maps are the identical
+#: size as last run" and "equal in weight" are the same construal, and "identical APART
+#: FROM the two rows this lane adds" is TRUE prose that the ungated family refused.
+#: Their complement is narrower (`_IDENTITY_COMPLEMENT`: no `in`/`for`), which accepts
+#: "identical apart from" and "equal in weight" while still reading "identical to
+#: `main`'s", "identical row for row" and "untouched from `main`'s".
+_BARE_SAME_RE = re.compile(
+    r"\b(?:is|are|was|were|remains?)\s+(?:the\s+)?"
+    r"(?!(?:hardly|barely|scarcely|rarely|seldom)\b)(?:\w+ly\s+)?"
+    rf"same\b(?:{_SAME_COMPLEMENT})", re.IGNORECASE)
+#: ⛔ THE DELTA NOUN, gated on its SUBJECT (#15138 round 19, measured): "the `durations` delta
+#: against `main` is zero" is a zero-delta claim, but the live block also says "the delta against
+#: `main` is EMPTY" about ONE row's gift — TRUE prose — so this family is not in the flat regex; the
+#: match must name a graph-level subject just before it.
+#: ⛔ STATED RESIDUAL — the possessive PREDICATE ("the `durations` map is `main`'s") is NOT read
+#: (#15138 round 20): it states the same identity, but the same surface is how this block ATTRIBUTES a
+#: test file to `main` — "so it is `main`'s and nothing this head can measure attributes it" — which
+#: is TRUE and must stay accepted, and no subject test separated the two (the live sentence carries
+#: "the pool" two words earlier). Reading it correctly needs the ATTRIBUTION/IDENTITY distinction,
+#: which is not a token test; a gate that reds on the block's true prose is worse than this hole.
+_POSSESSIVE_PREDICATE_RESIDUAL = True
+_DELTA_IS_EMPTY_RE = re.compile(
+    r"\bdelta\s+(?:against\s+`?(?:origin/)?main`?\s+)?is\s+(?:zero|empty|nil)\b", re.IGNORECASE)
+_BARE_VERB_RE = re.compile(
+    r"\b(?:leaves?|left|keep|keeps|kept)\b[^.;]{0,40}?\b(?:untouched|unchanged|identical|same)\b"
+    r"|\bcarr(?:y|ies)\s+(?:the\s+)?(?:identical|same|equal)\b", re.IGNORECASE)
+#: The subjects a bare identity copula must be ABOUT for it to be a claim about this tree.
+#: ⛔ AND THE SUBJECT LIST WAS A CLOSED LIST TOO (#15138 round 17, P2). The block records TWO claims
+#: as RETRACTED, and both were re-shippable green solely because their subject was not on this list:
+#: "this PR adds no test file and leaves THE SELECTOR untouched" (`config/ci-surfaces.yml` §the
+#: identical-to-`main` claim this note used to carry) and "THE TWO MANIFESTS are byte-identical"
+#: (the §74 note). Both are FALSE on this tree (the pool delta is exactly two rows), and both are
+#: spellings a lane would write because the block wrote them once. The list now carries the block's
+#: own subject vocabulary, and the fixture below un-quotes each recorded-retracted sentence and
+#: requires the arm to RED on it — so the next subject the block admits is graded without a review.
+_GRAPH_SUBJECT_RE = re.compile(
+    r"`?durations`?|`?durations_floors`?|`?tier1`?|`?fast_pool\(\)`?|\bpool\b|\bmaps?\b"
+    r"|\bweights\b|\brows?\b|\bselector\b|\bmanifests?\b|\bsurface\s+lists?\b"
+    r"|\bregistrations?\b", re.IGNORECASE)
+
+
+def _is_negated(segment: str) -> bool:
+    """Does a negation token in *segment* govern the claim that FOLLOWS it?
+
+    Structural: the token negates the claim unless the text between them carries a predicate of its
+    own (`not different — identical …` is a positive restatement). See `_NEGATION_TOKEN_RE`.
+    """
+    tokens = list(_NEGATION_TOKEN_RE.finditer(segment))
+    if not tokens:
+        return False
+    return not _PREDICATE_AFTER_NEGATION_RE.search(segment[tokens[-1].end():])
+
+
+def _is_per_key_reading(subject: str, tail: str = "") -> bool:
+    """Is this claim about per-key entries rather than about the map (or the pool) as a unit?
+
+    ⛔ THE POOL ONLY DISQUALIFIES AS THE **SUBJECT** (#15138 round 12, P3): every per-key sentence in
+    this block ends with its own delta clause ("… — the pool gains TWO rows"), so scanning the tail
+    for `pool` marked every per-key reading a pool claim and refused all of them.
+    """
+    if _POOL_SUBJECT_RE.search(subject):
+        return False  # the pool is where the delta IS — never exempt it
+    for segment in (subject, tail):
+        if _PER_KEY_QUANTIFIER_RE.search(segment):
+            return True
+        if _PER_KEY_SUBJECT_RE.search(segment) and not _CONTRAST_RE.search(segment):
+            return True
+        if _PER_KEY_NOUN_RE.search(segment):
+            return True
+    return False
+
+
+def _zero_delta_claim(text: str):
+    """The first BLANKET zero-delta claim in *text*, or `None`.
+
+    ⛔ ONE LOOP APPLIES BOTH DECISIONS (#15138 round 12, P2). The negation test lived inside the
+    `identical` helper and the per-key skip lived in this loop, while the `no difference` spelling
+    was returned on the way OUT — so it obeyed NEITHER: "no difference between `durations_floors`
+    here and `main`'s" was refused while the same claim spelled with `identical` was accepted, and
+    the refusal told the lane to delete a TRUE sentence. Every candidate now takes the same two
+    tests, so no spelling can arrive on a path that skips them.
+    """
+    # ⛔ EACH CANDIDATE CARRIES ITS FAMILY (#15163's mapping-blind pair is a DIFFERENT
+    # accept rule, not a different spelling): see the loop below.
+    candidates = [(m, False) for m in _ZERO_DELTA_CLAIM_RE.finditer(text)]
+    # ⛔ THE MAPPING-BLIND FAMILY (#15163) is contributed as its OWN candidates as well, because
+    # its ACCEPT rule differs from the structural pattern's: `IDENTICAL row for row` and
+    # `both maps hold the same keys` name no map, so whether they assert a false zero delta depends
+    # on the sentence that carries them (see the sentence-scoped skip in the loop below).
+    candidates.extend((m, True) for m in _ZERO_DELTA_MAPPED_CLAIM_RE.finditer(text))
+    # the subject gate: a copula about "the MINUTE" is not a claim about this tree's maps — its
+    # subject precedes it, so only the text BEFORE the match is read.
+    for copula in _BARE_COPULA_RE.finditer(text):
+        if _GRAPH_SUBJECT_RE.search(_subject_before(text, copula.start())):
+            candidates.append((copula, False))
+    # ⛔ `same` carries its own comparison-complement test (#15141 merge review, P2).
+    for same in _BARE_SAME_RE.finditer(text):
+        if _GRAPH_SUBJECT_RE.search(_subject_before(text, same.start())):
+            candidates.append((same, False))
+    # …and the verb forms are followed by their subject ("leaves the SELECTOR untouched"), so both
+    # sides are read — the round-17 retracted sentence is exactly this shape.
+    for verb in _BARE_VERB_RE.finditer(text):
+        if _GRAPH_SUBJECT_RE.search(text[max(0, verb.start() - 40):verb.end() + 80]):
+            candidates.append((verb, False))
+    # …and the delta noun, whose subject precedes it ("the `durations` delta … is zero").
+    for d in _DELTA_IS_EMPTY_RE.finditer(text):
+        if _GRAPH_SUBJECT_RE.search(text[max(0, d.start() - 60):d.start()]):
+            candidates.append((d, False))
+    for match, blind in sorted(candidates, key=lambda c: c[0].start()):
+        subject = _subject_before(text, match.start())
+        if _is_negated(subject):
+            continue
+        # ⛔ A CLAIM THE ENCLOSING SENTENCE PLACES ON AN IDENTICAL MAP IS TRUE PROSE (#15163
+        # round-4 F2, and the reason the SKIP is ordered AFTER the differing-map test): several
+        # collections this tree leaves identical compare equal to `main`'s, so refusing a claim
+        # about one of them reds a TRUE sentence. The scope is the SENTENCE — `_emission_block_header`
+        # JOINs the block into ONE line, so a newline scope was the whole ~66 KB block, which always
+        # names `durations` and `surfaces`. A sentence that names a DIFFERING map is READ whatever
+        # identical collection it also mentions (round-4 F3, which shipped a false claim by taking
+        # the two tests in the other order).
+        sentence = _enclosing_sentence(text, match.start(), match.end())
+        _names_differing = _DIFFERING_MAP_NAME_RE.search(sentence) is not None
+        if not _names_differing and _IDENTICAL_MAP_NAME_RE.search(sentence):
+            continue
+        # ⛔ A MAPPING-BLIND CLAIM WHOSE SENTENCE NAMES A DIFFERING MAP IS READ (#15163 round-3
+        # F5 / round-4 F3, ordered BEFORE the per-key exemption): a sentence naming `tier1`
+        # AND the surface map mentions an identical collection, and the per-key rule fell
+        # on that mention and passed over the false half — the surface map DOES differ here.
+        # The exemption is for a claim ABOUT a per-key collection, which this family is not.
+        if blind and _names_differing:
+            return match
+        # ⛔ THE SCOPE IS READ FROM BOTH SIDES (#15138 round 12, P3): a `no difference BETWEEN X and Y`
+        # claim names its subject AFTER the quantifier, so a scope test that only reads the text
+        # before the match refused the per-key form ("no difference between `durations_floors` here
+        # and `main`'s") while accepting the same claim spelled with `identical`.
+        # ⛔ THE TAIL IS READ ONLY FOR A QUANTIFIER-LED CLAIM (#15138 round 17, measured): a
+        # `no difference BETWEEN X and Y` claim names its subject after the quantifier, so its tail
+        # must be read — but doing that for every claim let the NEXT clause's per-key qualifier
+        # exempt a blanket one ("… IDENTICAL to `main`'s … both maps hold the same keys, no key
+        # changed value" went green on the strength of the second clause).
+        tail = (text[match.end():match.end() + 90]
+                if re.match(r"(?:no|zero|none|nothing)\b", match.group(0), re.IGNORECASE)
+                else "")
+        if _is_per_key_reading(subject, tail):
+            continue
+        return match
+    return None
 
 
 def _zero_delta_contradiction(header: str) -> str | None:
@@ -13578,6 +13208,138 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "`core` registration`), so injecting a zero-delta claim beside it stays GREEN — the "
         "no-op gate this widening exists to close (#5373 class): a matcher bound to a spelling "
         "the block no longer uses grades nothing")
+    # ⛔ THE `durations`-IDENTICAL SPELLING TOO, in both directions (#15138 round 5, P2). The block
+    # shipped "`durations` on this tree is IDENTICAL to `main`'s … both maps hold the same keys"
+    # beside "returns ONE added `core` row", and this arm returned `None` for the pair — a matcher
+    # bound to two spellings the block had stopped using grades nothing (the no-op gate this whole
+    # test exists to close). Measured on the shipped block before the fix: `None`.
+    durations_identical = (
+        "`durations` on this tree is IDENTICAL to `main`'s, row for row — measured: both maps hold "
+        "the same keys, no key changed value. The pool gains ONE `core` registration over "
+        "`origin/main`.\nfast_shards: 11\n"
+    )
+    # ⛔ THE CLAUSE BOUNDARY, refused direction: a `not` in the PREVIOUS clause does not negate this
+    # claim, so each of these IS a zero-delta assertion beside a stated delta and must RED. Round 7
+    # read both as negated (measured), i.e. the arm was blind exactly where the prose was wordiest.
+    # ⛔ THE BLANKET SPELLINGS THE BLOCK'S OWN RETRACTION RECORD USES (#15138 round 10, P2): the
+    # sentence the header quotes as retracted reads `zero keys differing`, and
+    # `_ZERO_DELTA_CLAIM_RE` matched only `zero differing`, so re-shipping it live would have
+    # passed this gate. ⛔ CITED BY FRAGMENT, NOT BY LINE: an earlier cut pinned it to `:301`, which
+    # carries a `set(durations[main])` row — the fragment is three lines further down, and a line
+    # number in this file rots on the next fold (#15138 round 11, P3).
+    for blanket in (
+        "the two `durations` maps are IDENTICAL row for row, measured, zero keys differing in either direction. The pool gains TWO rows.",
+        "zero rows differing in either direction. The pool gains TWO rows.",
+        "nothing differs from `main`'s. The pool gains TWO rows.",
+        "no key differs from `main`'s. The pool gains TWO rows.",
+        "both `durations` maps match `main`'s row for row. The pool gains TWO rows.",
+        "the `durations` maps hold the same keys. The pool gains TWO rows.",
+        # ⛔ AND THE FOUR ROUND-11 SPELLINGS (#15138 round 11, P2), each measured to be a false
+        # negative: the retracted sentence with its trailing clause TRIMMED (a lane rewrites that
+        # clause first), the delta's own noun (`origin/main`), the bare `row for row` predicate that
+        # needs no `to \`main\`'s` at all, and the claim with no `identical` in it.
+        "the two `durations` maps are IDENTICAL row for row, measured. The pool gains TWO rows.",
+        "`durations` is identical to `origin/main`'s, row for row. The pool gains TWO rows.",
+        "no differences remain between the two `durations` maps. The pool gains TWO rows.",
+        # …and the CONTRAST case: naming a per-key table as the yardstick does not make a claim
+        # about the map a per-key reading (round 10's exemption swallowed this one).
+        "the `durations` map -- unlike `durations_floors` -- is identical to `main`'s row for row. The pool gains TWO rows.",
+        # ⛔ AND THE ROUND-12 SPELLINGS (#15138 round 12, P2): the same proposition by a different
+        # VERB, and one inflection away from a spelling already here — plus three claims about the
+        # POOL, which is where the delta is, so the per-key exemption must never reach them.
+        "the two `durations` maps contain the same keys as `main`'s. The pool gains TWO rows.",
+        "the `durations` map is unchanged from `main`'s. The pool gains TWO rows.",
+        "zero keys differ from `main`'s. The pool gains TWO rows.",
+        "`durations` matches `main`'s exactly. The pool gains TWO rows.",
+        "the two `durations` maps are the same. The pool gains TWO rows.",
+        "nothing has changed in `durations`. The pool gains TWO rows.",
+        "every file in `fast_pool()` is identical to `main`'s. The pool gains TWO rows.",
+        "all pool rows compare EQUAL to `main`'s. The pool gains TWO rows.",
+        "each entry of `fast_pool()` is identical to `main`'s. The pool gains TWO rows.",
+        # ⛔ AND THE ROUND-13 IDENTITY VERBS (#15138 round 13, P1): each states the same proposition
+        # as `identical` and every one was silent beside a stated delta — `equal`, `equals`, `agree`,
+        # `untouched`/`byte-for-byte`, the NEGATED-difference spellings ("did not change", "no key
+        # has a different value", "nothing moved"), and "no delta".
+        "the two `durations` maps are equal to `main`'s. The pool gains TWO rows.",
+        "`durations` equals `main`'s. The pool gains TWO rows.",
+        "the two maps agree with `main`'s. The pool gains TWO rows.",
+        "`durations` did not change from `main`'s. The pool gains TWO rows.",
+        "no `durations` key has a different value from `main`'s. The pool gains TWO rows.",
+        "nothing about the `durations` weights moved. The pool gains TWO rows.",
+        "the weights are untouched from `main`. The pool gains TWO rows.",
+        "there is no delta between the two maps. The pool gains TWO rows.",
+        # ⛔ ROUND 14 (#15138): the three holes were all ONE INFLECTION OR REGISTER away from a
+        # spelling already here — the backticked quantified noun (the retracted sentence's own
+        # family), the ADJECTIVE form of a negated difference, and the ANALOGY yardstick, which
+        # plays the same role as `unlike` and so must not exempt a claim about the other map.
+        "zero `durations` keys differing in either direction. The pool gains TWO rows.",
+        "no `durations` key has a different value from `main`'s. The pool gains TWO rows.",
+        "the two `durations` maps are not different from `main`'s. The pool gains TWO rows.",
+        "the `durations` map, like `durations_floors`, is identical to `main`'s row for row. The pool gains TWO rows.",
+        "just as with `durations_floors`, the `durations` map is identical to `main`'s. The pool gains TWO rows.",
+        # ⛔ ROUND 15 (#15138), and the FIRST of these has a live-block proof: deleting the single
+        # word `NOT` from the shipped sentence ("so the two maps are NOT identical") made the header
+        # assert the retracted claim and this arm stayed GREEN, because `identical` was only read with
+        # an explicit complement. The other two are the third branch left on a spelled-out noun
+        # (`holds the same ENTRIES`) that round 14's shared grammar did not reach.
+        "the two `durations` maps are identical, value by value. The pool gains TWO rows.",
+        "the `durations` map here and `main`'s are equal. The pool gains TWO rows.",
+        "the `durations` map holds the same entries as `main`'s. The pool gains TWO rows.",
+        # ⛔ ROUND 16 (#15138): the SAME live-block mutation, one word further — `unchanged` is the
+        # register the header's own retraction uses ("leaves the selector untouched") — plus the
+        # possessive spelling of the same-keys branch.
+        "the `durations` map is unchanged. The pool gains TWO rows.",
+        "the `durations` map is untouched from `main`'s. The pool gains TWO rows.",
+        "the `durations` map has the same keys as `main`'s. The pool gains TWO rows.",
+        # ⛔ ROUND 18 (#15138): the change branch lacked `no` and the backtick-tolerant noun, so the
+        # block's OWN retracted wording — "no key changed value" — was unreadable beside the delta.
+        "No `durations` key changed value against `main`. The pool gains TWO rows.",
+        "Nothing in `durations` differs from `main`'s. The pool gains TWO rows.",
+        # ⛔ ROUND 19 (#15138): a modifier between the copula and the adjective, the change NOUN,
+        # and the delta NOUN — three registers a lane writes and the arm could not read.
+        "the `durations` map is completely unchanged. The pool gains TWO rows.",
+        "no changes to `durations` against `main`. The pool gains TWO rows.",
+        "the `durations` delta against `main` is zero. The pool gains TWO rows.",
+        # ⛔ ROUND 20 (#15138): the possessive is OPTIONAL on "match" — this is the more natural
+        # spelling of the sentence the block records as retracted.
+        "The pool and the parse on this tree match `main`, value by value. "
+        "The pool gains TWO rows.",
+    ):
+        assert _zero_delta_contradiction(
+            _emission_block_header(blanket + "\nfast_shards: 11\n")) is not None, (
+            f"a BLANKET zero-delta paragraph was accepted beside its own delta: {blanket!r} — "
+            "the arm cannot fire on this spelling, so a lane could re-ship the retracted sentence")
+    for previous_clause in (
+        "the durations are not different — identical to `main`'s",
+        "the durations are not fewer, they are identical to `main`'s",
+    ):
+        assert _zero_delta_contradiction(_emission_block_header(
+            previous_clause + ", and the pool gains TWO rows.\nfast_shards: 11\n")) is not None, (
+            f"a POSITIVE `identical to `main`'s` was read as negated because an EARLIER clause "
+            f"carried the `not`: {previous_clause!r} — the negation test must be clause-bound")
+    assert _zero_delta_contradiction(_emission_block_header(durations_identical)) is not None, (
+        "the checker does not read the `durations`-IDENTICAL spelling, so the block can ship "
+        "\"both maps hold the same keys\" beside its own added row and stay GREEN — verified on "
+        "the shipped block before #15138's round-5 fix, where this returned `None`")
+    # ⛔ THE PAIR PLANTED INTO THE LIVE BLOCK — the only fixture that cannot go stale with a
+    # rewording, because it grades the delta spelling THIS tree ships (#15138 round 6, P2). The
+    # synthetic fixtures above are bound to spellings the block has stopped using; a matcher that
+    # reads `gains ONE `core` registration` and misses `gains TWO registrations` is the no-op gate
+    # this whole test exists to close, and it shipped that way once already.
+    live_text = cs.MANIFEST.read_text(encoding="utf-8")
+    planted = live_text.replace(
+        "\nfast_shards:",
+        "\n# every surface list compares EQUAL to `main`'s, value by value, zero differing.\n"
+        "\nfast_shards:", 1)
+    assert planted != live_text, "the fixture could not find the `fast_shards` key to plant beside"
+    assert _zero_delta_contradiction(_emission_block_header(planted)) is not None, (
+        "the zero-delta arm cannot fire on THIS tree's own delta spelling — inject the "
+        "zero-delta sentence into the live header and it is not read, so the arm is "
+        "decoration over the one block it exists to grade")
+    # …while the live block itself states ONE family (the measured delta), so it is accepted.
+    assert _zero_delta_contradiction(header) is None, (
+        "the live block is refused by the arm it must pass — the widening reads a claim this "
+        "block does not make")
     # ⛔ AND THE RESIDUE IS NON-EMPTY WHEN THE DELTA SPELLING COMES FIRST — the window used to run
     # from `zero.start()` to `delta.end()`, which is the EMPTY STRING once the two sit more than
     # 120 characters apart in that order, and `""` is falsy: a consumer writing
@@ -13701,11 +13463,180 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # the QUOTED record of the deleted spelling is not a live claim — `_unquoted_block` masks it
         "It read \"every surface list, every `durations` row, value by value, zero differing\", "
         "which was that fold's reading. This lane registers one `core` row.\nfast_shards: 11\n",
+        # ⛔ AND THE CORRECTED `durations` SENTENCE IS ACCEPTED — the negation must not read as a
+        # zero-delta claim, or the widening reds on the very repair it asks for (#15138 round 5).
+        "`durations` on this tree is NOT identical to `main`'s — ONE key is present here and absent "
+        "there, and the pool gains TWO `core` registrations over `origin/main`.\nfast_shards: 11\n",
+        # ⛔ AND EVERY OTHER NEGATION SPELLING, driven because a FIXED-WIDTH lookbehind could not read
+        # them (#15138 round 7, P2: `NEVER identical`, `isn't identical` and `not byte-identical` each
+        # returned a contradiction over truthful prose). The negation is now an open shape in the
+        # window before the phrase, so these must be ACCEPTED while the bare spelling is REFUSED.
+        "`durations` here is NEVER identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "`durations` isn't identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is not byte-identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is no longer identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND THE POSSIBILITY-NEGATIONS plus the CLAUSE-BOUND cases (#15138 round 8, P2): the
+        # first three are negations the round-7 enumeration missed (they false-RED), the last two
+        # are POSITIVE claims whose preceding clause carries the `not` (they must RED, and round 7
+        # read them as negated).
+        "the map cannot be identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is nothing like identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is hardly identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND THE ROUND-9 SPELLINGS (#15138 round 9, P3): two idiom negations, and two where a
+        # PARENTHETICAL sits between the negator and its phrase — em-dash and comma, this repo's house
+        # style. A clause-boundary rule severed the negator from the phrase in both, so a truthful
+        # sentence false-RED; the structural rule below decides by the ABSENCE of a predicate for the
+        # negator to govern, so it does not care what sits in between.
+        "the map is by no means identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is far from identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is anything but identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is not — as measured on this tree — identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is not, as measured on this tree, identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "`durations` doesn't appear identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND THE ROUND-10 SPELLINGS (#15138 round 10, P2), which the three alternatives did not
+        # match: the block's own RETRACTED sentence (`zero keys differing`), the three other ways a
+        # lane states the same blanket claim, and — in the direction this arm had wrong — the
+        # PER-KEY readings, which are TRUE on this tree and were being refused with an instruction
+        # to delete the durable sentence the block prescribes.
+        "`durations_floors` and `tier1` are identical to `main`'s, value by value — the pool gains TWO rows.\nfast_shards: 11\n",
+        "`durations_floors` and `tier1` compare EQUAL to `main`'s — the pool gains TWO rows.\nfast_shards: 11\n",
+        "every `durations_floors` entry and `tier1`, value by value, zero differing — the pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND THE SHARED-KEY READING (#15138 round 11, P2): TRUE here — no shared `durations` key
+        # holds a different value, and one key is present on this tree alone — so it is a per-key
+        # claim beside a true delta, and refusing it told the lane to delete the durable sentence.
+        "every shared `durations` key holds a value identical to `main`'s — ONE key is present here and absent there. The pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND THE ROUND-12 FALSE BLOCKS (#15138 round 12, P2/P3), each TRUE on this tree:
+        # (a) the `no difference` spelling of a per-key reading — it names its subject AFTER the
+        # quantifier, so a scope test reading only the text before the match refused it while the
+        # same claim spelled `identical` was accepted; (b) a DECIMAL between a negator and its
+        # phrase — this block is dense with `0.96 m` figures, and a bare `.` severed the negator.
+        "no difference between `durations_floors` here and `main`'s, entry for entry. The pool gains TWO rows.\nfast_shards: 11\n",
+        "no difference in `durations_floors`: every entry is `main`'s. The pool gains TWO rows.\nfast_shards: 11\n",
+        "the `durations` map is not, at 0.96 m of drift, identical to `main`'s. The pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND A DOTTED TOKEN IS NOT A SENTENCE BOUNDARY (#15138 round 13, P2): the block is built
+        # out of file paths, and a bare `.` inside `tools/ci_selection.py` cut a negator (or a
+        # per-key qualifier) from its claim — 123 of the block's 392 boundaries were such dots.
+        "`durations` is not, per `tools/ci_selection.py`, identical to `main`'s. The pool gains TWO rows.\nfast_shards: 11\n",
+        "every shared `durations` key, per `tools/ci_selection.py`, holds a value identical to `main`'s — ONE key is present here and absent there. The pool gains TWO rows.\nfast_shards: 11\n",
+        # …and a bare `agree` between the SHARDS and the emitted figures is not a claim about
+        # `main`, which is why the identity verbs require a `main` reference in their clause.
+        "the emitted figures and the shards agree by construction. The pool gains TWO rows.\nfast_shards: 11\n",
+        # …and a bare identity copula about something that is NOT a graph-level subject is not a
+        # claim about this tree — the live header says exactly this about MINUTES.
+        "The MINUTE is identical across the recent spellings. The pool gains TWO rows.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "
             "this block does not make, and a guard that reds on true prose pushes the repair onto "
             "the wrong sentence")
+
+
+def test_the_copula_reader_reads_claims_and_accepts_attributive_prose():
+    """Pins BOTH directions of the subject-bound `same` reader (#15141 merge review, P2).
+
+    ⛔ NEITHER DIRECTION WAS PINNED, and that was measured: deleting the complement guard
+    changed nothing across all 515 tests, so the narrowing could silently regress into the
+    round-1 false BLOCK (ordinary prose refused, and the refusal tells the lane to delete a
+    TRUE sentence), and the widening could silently regress into a no-op. Each shape below
+    runs through the real arm with the live block's delta spelling beside it.
+
+    The attributive group is the one the guard exists for: `the same <NOUN>` compares
+    nothing, and the block's own register is attributive ("the same defect", "the same
+    rule"). It is pinned with GRAPH subjects too, because `_BARE_COPULA_RE` read `same`
+    without a complement from that side and refused them — the same mechanism, one family
+    over.
+    """
+    tail = " The pool gains TWO rows.\nfast_shards: 11\n"
+    reads = (
+        "the set is the same.",
+        "the set is the same as `main`'s.",
+        "the registry is the same as `main`'s.",
+        "the numbers are the same.",
+        "the counts are the same.",
+        "the totals are the same.",
+        "the layouts are the same.",
+        "the two `durations` maps are the same, value by value.",
+        "the two `durations` maps are the same — value by value.",
+        "the two maps are the same row for row.",
+        "the two `durations` maps are the same value for value.",
+        "the two maps are the same in every respect.",
+        "the two maps are the same throughout.",
+        # carried only by `_SAME_SUBJECT_NOUN` (counts is not a `_GRAPH_SUBJECT_RE` noun),
+        # so it is the shape that pins the DASH in the subject-bound branch
+        "the counts are the same — ten each.",
+        # the identity family, now gated by `_IDENTITY_COMPLEMENT`
+        "the two maps are identical to `main`'s.",
+        "the two maps are identical row for row.",
+        "the `durations` map is untouched from `main`'s.",
+        "fast_pool is the same as `main`'s.",
+        "`fast_pool` is the same as `main`'s.",
+        "every file in fast_pool is the same as `main`'s.",
+        # the copula family must read `same` too, not only the subject-bound branch
+        "the maps are the same as before.",
+    )
+    accepts = (
+        # pronoun-only: the declared residual
+        "the two are the same.",
+        # the block's own true prose
+        "That is the same rot in the other direction.",
+        "which is false and is the same possessive `x` exists to grade",
+        # ATTRIBUTIVE — `the same <NOUN>` compares nothing
+        "the set is the same size as last run.",
+        "the counts are the same width.",
+        "the totals are the same colour as before.",
+        "the layouts are the same shape.",
+        "the values are the same sign.",
+        "the registry is the same format as the manifest.",
+        # …and the same attributive shape on GRAPH subjects, which `_BARE_COPULA_RE` refused
+        "the maps are the same size as last run.",
+        "the two `durations` maps are the same shape as `main`'s.",
+        "the `durations` rows are the same width as `main`'s.",
+        # …and the identity family's attributive forms, which it refused ungated
+        "the maps are the identical size as last run.",
+        "the two `durations` maps are identical apart from the two rows this lane adds.",
+        "the maps are equal in weight.",
+    )
+    for sentence in reads:
+        assert _zero_delta_contradiction(
+            _emission_block_header(sentence + tail)) is not None, (
+            f"the arm is BLIND to a zero-delta claim it used to read: {sentence!r} — a"
+            " narrowing that loses coverage is the no-op gate this arm is named for")
+    for sentence in accepts:
+        assert _zero_delta_contradiction(
+            _emission_block_header(sentence + tail)) is None, (
+            f"the arm REFUSES prose that asserts no zero delta: {sentence!r} — a guard that"
+            " reds on true prose pushes the repair onto the wrong sentence")
+
+
+def test_every_sentence_the_block_records_as_RETRACTED_is_refused():
+    """The arm must REFUSE the claims the header itself records as false (#15138 round 17, P2).
+
+    ⛔ This is the closure for the whole "closed list" class, and it came out of a measured failure:
+    the block QUOTES two claims as retracted — "this PR adds no test file and leaves the selector
+    untouched" and "the two manifests are byte-identical" — and BOTH re-shipped green, because the
+    bare-copula family's subject gate was a hand-written list that did not contain `selector` or
+    `manifest`. Adding the two words would fix those two sentences and leave the third. Un-quoting
+    what the block already calls false is a fixture that grades the NEXT subject the block admits,
+    with no review needed: whatever a lane re-ships, the header has already written down why it is
+    wrong, so the arm is required to read it.
+    """
+    live = cs.MANIFEST.read_text(encoding="utf-8")
+    delta = " The pool gains TWO rows over `origin/main`.\nfast_shards: 11\n"
+    recorded = [
+        # the block's own retraction register: each of these is quoted as a claim that is FALSE here
+        "this PR adds no test file and leaves the selector untouched.",
+        "the two manifests are byte-identical.",
+        "the pool and the parse on this tree compare EQUAL to `main`'s.",
+    ]
+    for sentence in recorded:
+        assert _zero_delta_contradiction(_emission_block_header(sentence + delta)) is not None, (
+            f"the header records this as RETRACTED, and the arm accepts it re-shipped: {sentence!r} "
+            "— a lane restoring the sentence the block already refuted would pass this gate")
+    # …and the block records them, so this fixture is not inventing sentences
+    for fragment in ("leaves the selector untouched", "manifests are byte-identical"):
+        assert fragment in live, (
+            f"this fixture quotes {fragment!r} as a sentence the block records as retracted, but the "
+            "block no longer carries it — update the fixture with the sentence that replaced it")
 
 
 #: The ISSUE shorthand a row item may be spelled with — `` `#14560`'s `` — and the rule the block
@@ -14004,267 +13935,6 @@ def test_the_derivation_list_spells_a_path_beside_every_row_label():
         f"`#14730` files: {_derivation_row_labels_without_path(_derivation_list(registration))!r}")
 
 
-def test_the_emission_block_guard_is_not_vacuous():
-    """The guard must bite on a carried emission and stay quiet on this tree's.
-
-    The stale sentence is the block's own pre-fix text (721.8/721.7, nine/two), kept
-    here as the measured instrument: it must NOT read as this tree's emission. If a
-    future edit widens a pattern until it matches anything, this arm stops redding
-    and the sibling guard above becomes decoration.
-    """
-    stale = (
-        "# carried: `--emit-push-matrix` at THIS head packs 9 shards at 721.8 s "
-        "(a, b, c, d, e, g, i, j, k) and 2 shards at 721.7 s (f, h), so\n"
-        "# `ceil(721.8/60 x 2)` = 25 m governs\n"
-        "\nfast_shards: 11\n")
-    stale_claims = _emission_block_claims(stale)
-    live_groups, live_minutes = _live_fast_shard_emission()
-    assert stale_claims is not None
-    assert (stale_claims[0], stale_claims[1], stale_claims[2]) != (
-        live_groups, max(live_groups), live_minutes), (
-        "the pre-fix sentence reads as this tree's emission — the guard cannot "
-        "distinguish a carried figure from a re-measured one")
-    # A sentence is bounded to the header: a shard-count line BELOW `fast_shards:`
-    # (the carve-out / slow-leg comments quote their own shard counts) is not this
-    # block's claim and must not be joined into it. The `ceil(...)` clause is what makes
-    # this fixture a WITNESS for the bound rather than only a True/True: without it
-    # `None` arrives for two independent reasons (an EMPTY bounded header, or a missing
-    # ceil, which the unbounded read also lacks) and a revert of the truncation would
-    # pass. With it, the bounded read returns `None` and the unbounded one returns a
-    # claim — so the row reds on that revert and only that revert.
-    assert _emission_block_claims(
-        "fast_shards: 11\n# packs 2 shards at 700.0 s (a, b)\n"
-        "# `ceil(700.0/60 x 2)` = 24 m\n") is None, (
-        "a shard-count comment BELOW `fast_shards:` was read as this block's claim — the "
-        "subject is not truncated at the key")
-    # A RENAMED key must not silently widen the subject to the whole file: the bound is
-    # `manifest_text[:key.start()]` for the `key` `re.search(r"^fast_shards:")` returned, and an
-    # absent key yields NO bound at all (the whole file) — so a renamed key used to hand the guard
-    # every shard-count sentence in the map and still return a readable claim. It fails closed on
-    # the bound itself now, before it reads a single clause.
-    with pytest.raises(AssertionError, match="carries no `fast_shards:` key"):
-        _emission_block_claims(
-            "fast_shards_x: 11\n# five shards at 835.7 s (a, c, d, e, k)\n")
-    # A COUNT that disagrees with the names beside it is graded as claiming a set it does not name
-    # (`<count says N>`), so the caller reds rather than believing one side of a sentence that
-    # disagrees with itself. Without this fixture the arm is live on the artifact but graded by
-    # nothing: measurably, with the arm disabled (`if False:`) BOTH rows above stay green and a
-    # count-word-only edit (`five` -> `four`, names intact) ships silently (agent-infra#3442 rule 3).
-    disagreed = _emission_block_claims(
-        "# four shards at 835.7 s (a, c, d, e, k) and six at 835.6 s (b, f, g, h, i, j)\n"
-        "# `ceil(835.7/60 x 2)` = 28 m\n"
-        "\nfast_shards: 11\n")
-    assert disagreed is not None
-    assert disagreed[0][835.7] == {
-        "a", "c", "d", "e", "k", "<count says 4>"}, (
-        "a COUNT that disagrees with the names beside it was read as the names alone — the count arm "
-        f"is the only thing that reds a `five` -> `four` edit: {disagreed[0][835.7]}")
-    # A SECOND clause at the same `est` is a repeat, not a second statement of one fact:
-    # `|` would absorb a subset (`two at 835.7 s (a, k)` beside the clause naming five)
-    # into a claim the block does not make, invisibly. The repeat is marked instead.
-    repeated = _emission_block_claims(
-        "# five shards at 835.7 s (a, c, d, e, k) and six at 835.6 s (b, f, g, h, i, j)\n"
-        "# and two at 835.7 s (a, k) — `ceil(835.7/60 x 2)` = 28 m\n"
-        "\nfast_shards: 11\n")
-    assert repeated is not None
-    assert repeated[0][835.7] == {
-        "a", "c", "d", "e", "k", "<est 835.7 stated twice>"}, (
-        "a subset restated at the same est was absorbed into the group beside it — the "
-        f"guard would grade a claim the block does not make: {repeated[0][835.7]}")
-    # A SUPERSET restatement reds by the same marker — it is not the subset case's leftover.
-    # Measured through the guard itself (2026-11-23): a stray clause naming all five PLUS two
-    # more at 835.7 leaves `{…, '<est 835.7 stated twice>'}` against a live group of five, so
-    # the partition comparison reds. Stated because the fix commit's own record claimed this
-    # shape was absorbed, which was wrong.
-    superset_repeat = _emission_block_claims(
-        "# five shards at 835.7 s (a, c, d, e, k) and six at 835.6 s (b, f, g, h, i, j)\n"
-        "# and seven at 835.7 s (a, c, d, e, i, j, k) — `ceil(835.7/60 x 2)` = 28 m\n"
-        "\nfast_shards: 11\n")
-    assert superset_repeat is not None
-    assert "<est 835.7 stated twice>" in superset_repeat[0][835.7], (
-        "a SUPERSET restated at the same est was absorbed — the repeat marker must fire on "
-        f"ANY second clause at one est, not only on a subset: {superset_repeat[0][835.7]}")
-    # A SECOND `ceil(...)` clause is that same repeat one line over — and it was UNGRADED while the
-    # reader used `.search()`: measured 2026-11-23, a block stating both `ceil(836.4/60 x 2)` = 28 m
-    # and `= 29 m` returned `(836.4, 28)` and BOTH guard rows stayed green, so the block visibly
-    # claimed two different minutes and nothing redded. That is precisely the shape a rebase
-    # produces when it interleaves the two sides of one paragraph, so it needs its own witness.
-    duplicate_ceil = _emission_block_claims(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-        "# `ceil(836.4/60 x 2)` = 28 m\n# `ceil(836.4/60 x 2)` = 29 m\n\nfast_shards: 11\n")
-    assert duplicate_ceil is not None
-    # ⛔ The witness is the MARKER, and its paired NEGATIVE — not `partition != live_groups`. That
-    # comparison is satisfied by any live-emission drift as well, so it would stop witnessing the
-    # arm exactly when the block went stale (which it has been caught doing again since this
-    # guard landed — #14434's and #14220's registrations each re-packed the bins): an assertion
-    # that cannot fail for the
-    # reason it names is the class this file keeps re-learning. The single-clause block below
-    # proves the marker is caused by the duplicate.
-    assert all("<ceil stated 2 times>" in names for names in duplicate_ceil[0].values()), (
-        "the duplicate `ceil(...)` marker did not reach EVERY group — an arm that marks one group "
-        "and not the other still leaves a live-looking partition beside a marked one, and "
-        f"`next(iter(...))` would not have seen it: {duplicate_ceil[0]}")
-    single_ceil = _emission_block_claims(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-        "# `ceil(836.4/60 x 2)` = 28 m\n\nfast_shards: 11\n")
-    assert single_ceil is not None and not any(
-        marker.startswith("<ceil")
-        for names in single_ceil[0].values() for marker in names), (
-        "ONE `ceil(...)` clause picked up the duplicate marker — the arm fires on the count of "
-        f"clauses, not on a repeat: {single_ceil[0]}")
-    # An EXACT restatement is a repeat too, and it is pinned rather than left to chance: the sibling
-    # `<est X stated twice>` arm also reds on an identical second clause at one `est` (measured), so
-    # the helper has ONE rule for repeats instead of an exception nobody would remember.
-    exact_repeat = _emission_block_claims(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-        "# `ceil(836.4/60 x 2)` = 28 m\n# `ceil(836.4/60 x 2)` = 28 m\n\nfast_shards: 11\n")
-    assert exact_repeat is not None and all(
-        "<ceil stated 2 times>" in names for names in exact_repeat[0].values()), (
-        "an EXACT restatement of the derivation was read as one statement — the same repeat rule "
-        f"as the partition clauses must apply to every group: {exact_repeat[0]}")
-    # ⛔ A SECOND DERIVATION of a GRADED est in a spelling `_EMISSION_CEIL_RE` cannot read is the
-    # same false PASS one spelling over, and it is NOT covered by the repeat marker above: the
-    # marker counts canonical matches, so an alternate spelling is a minute nothing grades.
-    # Measured 2026-11-23 against the real manifest with the partition untouched (so only the
-    # minute could differ), each of these kept BOTH rows green before this check existed. The set
-    # deliberately includes `*` and `→` — the first attempt at this arm matched `[x×X]` and
-    # `=|up to` and was itself spelling-bound.
-    for alt_spelling in (
-            "# `ceil(836.4 / 60 x 2)` = 29 m\n",
-            "# `ceil(836.4/60 \u00d7 2)` = 29 m\n",
-            "# `ceil (836.4/60 X 2)` = 29 m\n",
-            "# `ceil(836.4/60 * 2)` = 29 m\n",
-            "# 836.4/60 x 2 \u2192 29 m\n",
-            "# 836.4/60 x 2 -> 29 m\n",
-            "# and `shard_watchdog_minutes()` rounds 836.4/60 x 2.0 up to 29 m\n"):
-        with pytest.raises(AssertionError, match="derivation nothing grades"):
-            _emission_block_claims(
-                "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at "
-                "836.3 s (f, g, i)\n"
-                "# `ceil(836.4/60 x 2)` = 28 m\n" + alt_spelling + "\nfast_shards: 11\n")
-    # …and a derivation at an est the block's own PARTITION names is graded too: `836.3` below is a
-    # live group, so a conflicting minute on it must red rather than be excused as "historical".
-    with pytest.raises(AssertionError, match="derivation nothing grades"):
-        _emission_block_claims(
-            "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-            "# `ceil(836.4/60 x 2)` = 28 m\n# 836.3/60 x 2 \u2192 30 m\n\nfast_shards: 11\n")
-    # …and the check is SCOPED to the est the block grades, so a historical derivation at a
-    # DIFFERENT operand — the `840.2 s` clause the header carried until #14415 folded it away,
-    # which is prose about a tree that is not this one — must NOT red. Without this negative the
-    # arm could be satisfied by a pattern that simply rejects any block carrying history.
-    historical = _emission_block_claims(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-        "# `ceil(836.4/60 x 2)` = 28 m\n"
-        "# (an earlier split was 840.2 s, and `shard_watchdog_minutes()` rounds 840.2/60 x 2.0 "
-        "up to 29 m)\n\nfast_shards: 11\n")
-    assert historical is not None and (historical[1], historical[2]) == (836.4, 28), (
-        "a historical derivation at a DIFFERENT operand is legitimate prose about another tree "
-        f"and must not red: {historical}")
-    # …and the multiplier is the CODE's constant, not a literal this guard owns. A block deriving
-    # with a different headroom does not state what `ci_selection.WATCHDOG_HEADROOM` computes, so
-    # it reds with that reason rather than reading as "no emission stated".
-    with pytest.raises(AssertionError, match="WATCHDOG_HEADROOM"):
-        _emission_block_claims(
-            "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-            "# `ceil(836.4/60 x 3)` = 42 m\n\nfast_shards: 11\n")
-    # …but the comparison is NUMERIC, so the same multiplier spelled `2.0` — the spelling the
-    # header's history clause used (`shard_watchdog_minutes()` rounds `… /60 x 2.0` up to `… m`)
-    # — must NOT red. A false block is the one failure that check must never produce, and a string
-    # compare would produce it.
-    spelled = _emission_block_claims(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
-        "# `ceil(836.4/60 x 2.0)` = 28 m\n\nfast_shards: 11\n")
-    assert spelled is not None and (spelled[1], spelled[2]) == (836.4, 28), (
-        "`x 2.0` is the same multiplier as `x 2` and must read identically — a spelling-sensitive "
-        f"comparison would refuse a CORRECT block: {spelled}")
-    # A clause WRAPPED across two comment lines must still be read. The block itself wrapped exactly
-    # there at `2d57abb3e98c` (`… and two at` / `# 721.7 s (f, h)`), so without the comment-line join
-    # the `721.7` group is silently lost and the guard REDS A CORRECT BLOCK. Nothing else in this
-    # suite reaches the join branch, so without this fixture `re.sub(r"\n\s*#\s?", " ", …)` can be
-    # deleted with both rows still green (measured against the live manifest: identical claim).
-    wrapped = _emission_block_claims(
-        "# nine shards at 721.8 s (a–e, g, i–k) and two at\n"
-        "# 721.7 s (f, h)\n"
-        "# `ceil(721.8/60 x 2)` = 25 m\n\nfast_shards: 11\n")
-    assert wrapped is not None and wrapped[0] == {
-        721.8: set("abcdegijk"), 721.7: {"f", "h"}}, (
-        "a clause wrapped across two comment lines was not joined into one sentence — a figure that "
-        f"happens to land on the next line then makes a claim unread: {wrapped}")
-    # ⛔ ROUND 5 SPLIT THE GUARD, so BOTH halves of the split need a witness or the split is
-    # reversible with everything green. The measurement was taken BEFORE these two fixtures
-    # existed (restoring the pre-round-5 order left this suite at 2 passed, and deleting the
-    # `not groups` return did too); with them present BOTH mutants now red — which is the whole
-    # point, so the numbers are stated with the state they belong to rather than in the present
-    # tense, where a reader re-measuring here would get the opposite answer. These two fixtures
-    # carry a `ceil(...)` clause and NO partition clause — the shape that makes the two branches
-    # disagree.
-    #   1. wrong multiplier → MUST raise for the headroom, not fall down the generic `None` path
-    #      this check exists to avoid (that is the whole reason the assert now precedes the
-    #      empty-`groups` return);
-    #   2. correct multiplier → MUST be `None`, because the block states no emission to grade.
-    with pytest.raises(AssertionError, match="WATCHDOG_HEADROOM"):
-        _emission_block_claims("# `ceil(836.4/60 x 3)` = 42 m\n\nfast_shards: 11\n")
-    assert _emission_block_claims(
-        "# `ceil(836.4/60 x 2)` = 28 m\n\nfast_shards: 11\n") is None, (
-        "a block with a correct derivation but NO partition clause states no emission to grade — "
-        "it must read as `None`, not as a claim")
-    # The RANGE spelling this block ITSELF used at `4ff7964acc` (`a–e, g, i–k`) and
-    # `29a2da4c9c` (`a–e, i, j`). ⛔ `wrapped` above reaches this same arm with the `a–e, g, i–k`
-    # mix, so this fixture deliberately uses the OTHER historical spelling — otherwise the two
-    # would be the same test twice, and the claim that it pins `29a2da4c9c`'s spelling would be
-    # prose about a string the file never contains (which is what an earlier cut of this comment
-    # did). ⛔ `ranged` is NOT the sole witness for the range arm: `wrapped` above reds on the same
-    # mutation (measured — deleting this fixture and neutering `_EMISSION_RANGE_RE` leaves one
-    # failure, at `wrapped`). It is kept as the single-line control that pins `29a2da4c9c`'s
-    # spelling specifically, and both assertions red when the pattern is neutered.
-    ranged = _emission_block_claims(
-        "# seven shards at 721.8 s (a–e, i, j) and two at 721.7 s (f, h)\n"
-        "# `ceil(721.8/60 x 2)` = 25 m\n\nfast_shards: 11\n")
-    assert ranged is not None and ranged[0][721.8] == set("abcdeij"), (
-        "the RANGE spelling this block used at `29a2da4c9c` (`a–e, i, j`) is unread — an arm "
-        "that only reads explicit lists turns the map's other spelling into an unread claim: "
-        f"{ranged}")
-    # A SHARD FIGURE the clause parser cannot read is invisible to the row above — and this
-    # is not hypothetical: it is the shape the rebase onto `origin/main` on 2026-11-23 actually
-    # produced (`_EMISSION_UNREAD_SENTENCE_RE` records the same event above; #14430's body
-    # measures it), where the block held this branch's readable clause AND a stale one that
-    # spelled a RANGE of seconds with a semicolon in its name list. The readable clause was
-    # graded, the stale one was graded by nothing, so the guard could sit GREEN over a block
-    # stating two different emissions.
-    #
-    # ⛔ CITE A SHA THAT RESOLVES. This comment first cited `b766b779af`, which no reader can
-    # resolve: `git cat-file -t b766b779af` -> fatal, `git rev-list --all | grep -c b766b779` -> 0
-    # (it is in no history this clone holds), and it is no advertised TIP on `origin`
-    # (`git ls-remote origin | grep b766b779` -> 0 matches). ⛔ Neither command settles
-    # reachability on its own, and quoting the wrong one is how a sound conclusion gets an
-    # unsound proof: `ls-remote` lists TIPS, so its grep can only show a sha is not a tip — an
-    # ancestor of any tip is fetched by every clone without ever matching that grep (e.g.
-    # `bbe54363ad` is in `origin/main`'s history and greps 0 there), while a bare `cat-file`
-    # measures the BOX, not the citation, because a local-only ref such as `refs/preserved/*`
-    # can hold an object no reader has. It was then rewritten to say the splice
-    # is at "no reachable commit" — which is also false, so the correction repeated the very
-    # defect it was removing. The half that IS citable was measured with this module's own helpers:
-    # `dc42c55baa` (on `integration/14296-on-new-main`) is the RANGE-with-semicolon spelling —
-    # FOUR clauses parse against FIVE shard-figure sentences, so exactly one figure there is graded
-    # by nothing (`_EMISSION_UNREAD_SENTENCE_RE` also matches the tail of every readable clause, so
-    # this arm's two counts agree only when EVERY sentence parses). ⛔ The OTHER half — four groups
-    # spliced out of two parents' readable clauses by `merge=union` — has no sha named here on
-    # purpose: it existed only on this branch's own pre-rebase merge commits, and a rebase leaves no
-    # ref resolving to them, so citing one would be the same uncheckable-sha defect this note
-    # removes. The `spliced` fixture below is a HAND-BUILT string, not a checkout of any commit; the
-    # one commit above is named so the arm is motivated by a shape a reader can go and check.
-    spliced = _emission_block_header(
-        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s "
-        "(f, g, i),\n"
-        "# `ceil(836.4/60 x 2)` = 28 m — and packs ALL ELEVEN shards at 835.8-835.9 s "
-        "(a-k; two runs,\n"
-        "\nfast_shards: 11\n")
-    assert len(_EMISSION_UNREAD_SENTENCE_RE.findall(spliced)) > len(
-        _EMISSION_CLAUSE_RE.findall(spliced)), (
-        "a spliced block's unreadable shard-figure sentence went undetected — that is the "
-        f"fail-open this arm exists for: {spliced}")
-
-
 def test_the_fast_shards_header_block_records_no_per_file_shard_letter():
     """#14481: a per-file shard letter is a measurement the next fold falsifies.
 
@@ -14289,8 +13959,10 @@ def test_the_fast_shards_header_block_records_no_per_file_shard_letter():
     assert found == [], (
         "the `fast_shards` header states a per-file shard letter outside the fenced history: "
         f"{found}. A letter is a measurement of the greedy packer, so it is false one fold "
-        "later and no test reads it; state the RULE and let the graded partition sentence "
-        "above carry the names, or cite the sha you measured the letter at inside the fence.")
+        "later and no test reads it; state the RULE and let the partition sentence above "
+        "carry the names (nothing compares that sentence to the emission any more — see "
+        "`test_the_fast_shards_header_block_states_no_span_twice`), or cite the sha you "
+        "measured the letter at inside the fence.")
 
 
 def test_the_per_file_shard_letter_guard_is_not_vacuous():
@@ -14755,7 +14427,7 @@ def test_no_required_check_names_a_fast_leg():
     # (#9984 kept it that way on purpose — the two checkouts, this repo and the pinned
     # agent-infra holding the shared predicate, live in the SEPARATE
     # `ci-introduced-failure` job, because a `uses:`/`with:`/`env:` step added to this
-    # aggregate would widen the shim defence the capstone pin enforces). So the pin
+    # aggregate would widen the shim defence THIS test's one-step assertion enforces). So the pin
     # names the property that matters — exactly one step, and exactly one reader of
     # the join — instead of a positional index. (A previous revision of this comment
     # claimed the two checkouts sat ahead of the rollup in THIS job; they never did,
@@ -15019,7 +14691,7 @@ def test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job():
     The env is asserted through `_effective_step_env` (job + step, merged per
     step) and additionally, at STEP scope alone, by
     `test_the_changes_job_carries_no_job_scope_env` —
-    job scope is barred by the capstone pin; the emitter set is DISCOVERED from
+    job scope is barred by that same test; the emitter set is DISCOVERED from
     the run commands rather than named, so a THIRD emitter added later cannot
     silently miss the lever either.
     """
@@ -15064,7 +14736,7 @@ def test_the_fold_lever_reaches_every_matrix_emitter_in_the_changes_job():
     on tier-2 PRs, so wiring one and not the other is the #10186 defect exactly.
 
     Job scope stays barred (`test_the_changes_job_carries_no_job_scope_env`): the
-    capstone gate lives in this job.
+    matrix emitters this test grades live in this job.
 
     The EXACT expression is pinned for `CI_PR_LABELS`, not a substring: a value
     that merely CONTAINS the word `labels` (a raw label list, a step output of
@@ -15295,57 +14967,38 @@ def test_a_warning_names_an_unusable_declaration(capsys):
 def test_the_changes_job_carries_no_job_scope_env():
     """#10186 review ISSUE 1 (blocking): the lever may NOT live at JOB scope.
 
-    `changes` also owns the capstone pre-registration gate step, and
-    `tests/test_capstone_preregistration_9075.py` refuses ANY `env:` key in a
-    scope above that step — `_SAFE_JOB_ENV` is empty for every job — because a
-    key there can hook the gate's interpreter or shell (`BASH_ENV`, a
-    `PYTHONPATH` `sitecustomize.py`, `LD_PRELOAD`, `PATH`) so `python3` exits 0
-    with the real check never running. A job-scope lever therefore reds a
-    required FAST shard: measured at head `3eaf43fda`, that pin reported 44
-    failures (`ci_ordering_half_violations` returned one violation, and the
-    unmutated-workflow assertion runs once per silencing-idiom parametrization).
+    `changes` also owns BOTH matrix emitters (`Emit push matrix`, `Tier-2 duration
+    split`), and ANY `env:` key in a scope above them can hook the `python3` that
+    COMPUTES the emitted matrix (`BASH_ENV`, a `PYTHONPATH` `sitecustomize.py`,
+    `LD_PRELOAD`, `PATH`), so a required leg can be left out of the set the
+    aggregate then certifies. A job-scope lever therefore reds a
+    required FAST shard: measured at head `3eaf43fda`, the pin that then read this
+    rule reported 44 failures.
 
-    So the rule is DERIVED from the pin instead of restated: whatever
-    `_SAFE_JOB_ENV` permits for `changes` is the entire allowance, and the lever
-    is carried by each emitter STEP's own `env:` instead. A future pin edit that
-    permits a key here loosens this test automatically, which is the point —
-    one rule, two readers.
+    The allowance is EMPTY — the lever is carried by each emitter STEP's own `env:`
+    instead. It used to be imported from the capstone pin's `_SAFE_JOB_ENV`; that
+    `env:` allow-list was deleted with the rest of the CI-shape pin, so the empty
+    allowance is now stated here, at its only reader.
 
     Non-vacuous: at `3eaf43fda` the job carried
     `env: {CI_SHARD_ROUTING: ...}` and NEITHER emitter step carried it, so both
     assertions below fail on that tree.
 
-    ⛔ THE NAME IS A REFERENCE SURFACE, not decoration. `docs/ops/ci-runner-x64.md:907`
-    and the capstone pin's re-cut history (in `tests/test_capstone_preregistration_9075.py`,
-    the comment ending "… and job scope is now forbidden by
-    `test_the_changes_job_carries_no_job_scope_env`.") both send an operator here by name, and
-    both advertised
+    ⛔ THE NAME IS A REFERENCE SURFACE, not decoration. `docs/ops/ci-runner-x64.md:1040`
+    sends an operator here by name, and it advertised
     `test_the_changes_job_carries_no_job_scope_env` while the function carried a
     longer, unrelated name — so `pytest -k test_the_changes_job_carries_no_job_scope_env`
     collected ZERO tests and its green "no tests ran" read as confirmation
-    (#10186 review, FINDING 1). Renamed to the name the documents already
-    advertise; `test_every_test_name_the_runbook_names_exists` in
+    (#10186 review, FINDING 1). Renamed to the name the document already
+    advertises; `test_every_test_name_the_runbook_names_exists` in
     `tests/test_ci_runner_x64_install.py` now keeps the two in sync.
-
-    ⛔ THE CAPSTONE RELAY IS CITED BY SYMBOL, NOT BY `path:line`, AND THE REASON IS MEASURED. The
-    number was re-derived seven times (1590 → 1596 → 1673 → 1682 → 1693 → 1701 → 1703) because
-    that file is the one this branch edits, and the eighth falsification came from the very commit
-    that added the paragraph arguing against re-deriving numbers: it inserted 56 lines above the
-    sentence and left this cite pointing at an unrelated `#:` line, so
-    `test_the_relays_a_sibling_test_file_makes_land_on_what_they_name` redded. A bare number here
-    is asserted by nothing between edits, so it goes stale silently; the sentence below does not.
-    The pin anchors this relay on that sentence (must match exactly once in the target) instead of
-    on a line index.
     """
-    from tests.test_capstone_preregistration_9075 import _SAFE_JOB_ENV
-
     wf = _load_python_ci()
     job = wf["jobs"]["changes"]
-    allowed = set(_SAFE_JOB_ENV.get("changes", frozenset()))
-    extra = sorted(set(job.get("env") or {}) - allowed)
+    extra = sorted(set(job.get("env") or {}))
     assert not extra, (
-        "the `changes` job must not carry `env:` keys above the capstone gate "
-        f"step (#10186); only {sorted(allowed)} are permitted, found {extra}")
+        "the `changes` job must carry no job-scope `env:` at all above the matrix "
+        f"emitters (#10186); found {extra}")
     emitters = [s for s in job["steps"]
                 if "--emit-push-matrix" in str(s.get("run") or "")
                 or "--split" in str(s.get("run") or "")]
@@ -15355,8 +15008,8 @@ def test_the_changes_job_carries_no_job_scope_env():
             not in str((s.get("env") or {}).get("CI_SHARD_ROUTING", ""))]
     assert not bare, (
         "each matrix emitter must carry `CI_SHARD_ROUTING` in its OWN `env:` "
-        "(step scope) — inheriting it from the job is what reds the capstone "
-        f"gate pin (#10186): {bare}")
+        "(step scope) — inheriting it from the job is what the `extra` assertion above "
+        f"refuses (#10186): {bare}")
 
 
 def test_carve_out_mirrors_test_no_redirect_stems():
@@ -15465,7 +15118,7 @@ def _duration_manifest(heavy: dict[str, float],
 # #2148 (the batch fold's PR #10726) review P3: the map's own ENTRY RULE is that a
 # fast file added by a PR must carry a `durations:` row at all — "a default is not a
 # reading" — and the coverage FLOOR cannot police it, because the floor is a RATIO
-# (`duration_coverage_issues()` against 0.90, ~70 files of headroom here). Nothing reds
+# (`duration_coverage_issues()` against 0.90, large headroom here). Nothing reds
 # on a missing row today, which is exactly why it needs a pin: the rule was enforced by
 # hand once (`test_substrate_map.py`) and silently missed twice.
 #
@@ -15501,6 +15154,14 @@ ROWED_BY_THIS_FOLD = (
     # entry-rule pin sees it and a later edit cannot drop its `durations:` row
     # silently (the defect `#13110` and `#13826` each shipped).
     "test_relation_orientation_14304.py",
+    # #15565 — the mcp-SELECTION eval's gate. A file this fold ADDED, so it cannot have a
+    # row from anywhere else; named here so the entry-rule pin sees it and a later edit
+    # cannot drop its `durations:` row silently.
+    "test_mcp_selection_eval.py",
+    # #15761 Slice 2 — the document + `url=` arms of `tortoise_ingest_knowledge`.
+    # A file this lane ADDED, so it cannot have a row from anywhere else; named
+    # here so a later edit cannot drop its `durations:` row silently.
+    "test_15761_slice2_documents_and_urls.py",
     # #14852 — the structural reads' DIRECTION, the consumer half of #14304: the
     # per-hop edge endpoints on `navigation._hop_query` and the ownership door's
     # two-orientation read. A file this lane ADDED, so it cannot have a row from
@@ -15520,6 +15181,16 @@ ROWED_BY_THIS_FOLD = (
     # ⛔ The rebase onto #13144 earlier made this fold's own `durations:` copy a DUPLICATE
     # mapping key, which `--integrity` reds rather than silently keeping the last value.
     "test_13110_goalstate_doors.py",
+    # #15738 — the RECORD-side vector backfill (`record_derivation`'s repair, the leg
+    # `STORAGE-ARCHITECTURE.md` §17.2 recorded as having no operator CLI). A file this
+    # PR ADDED, so it cannot have a `durations:` row from anywhere else; named here so
+    # the entry-rule pin sees it and a later edit cannot drop the row silently.
+    "test_15738_record_vector_backfill.py",
+    # #13103 (this PR) — the fault-in CONTENT pins. Hermetic (a stub graph handle
+    # and an injected searcher), registered on `core`, and shipped WITH its
+    # `durations:` row; listed here because the ENTRY-RULE pin iterates this
+    # EXPLICIT tuple, so a file nobody listed has no row and nothing reds.
+    "test_13103_fault_in.py",
     "test_13034_currency_rule_reads_position.py",
     # #7879 — the epic's acceptance-line guard. A file this PR ADDED and registered
     # on `core` because its subjects (`tortoise/record_writer.py`,
@@ -15596,6 +15267,27 @@ ROWED_BY_THIS_FOLD = (
     # iterates this EXPLICIT tuple, so a file nobody listed has no `durations:` row and
     # deleting the row this PR adds reds nothing.
     "test_13722_projection_open_round_trips.py",
+    # #13722 (PR #15886) - the `/health` `capacity` block's pins, a file this fold ADDED.
+    # Same rule as the row above: the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file
+    # nobody lists here has a `durations:` row nothing defends — deleting it reds nothing
+    # (#15886 review, P3; the defect that survived a round at #13110 and again at
+    # #13422/#13854).
+    "test_13722_health_capacity.py",
+    # #15734 (PR #15814) — `:Event` canonical `id` identity & heal contract pins.
+    "test_15734_event_canonical_id.py",
+    # #15735 (parent #15702 slice 2) — `:Source` on the immutable canonical id.
+    # Explicit for the reason this tuple's header gives: this pin iterates a
+    # LITERAL, so a file nobody lists is a file whose row can be deleted without
+    # a red.
+    "test_15735_source_canonical_id.py",
+    # #15736 (parent #15702 slice 3) — Entity identity and structural edge replay.
+    "test_15736_identity_residuals.py",
+    # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation.
+    "test_15781_skos_concept_foundation.py",
+    # #15783 (#15705 Phase 3) — SKOS Type Schemes unification & ontology-aligned hierarchy.
+    "test_15783_skos_type_schemes.py",
+    # #15782 (#15705 Phase 2) — SKOS Topic Concepts across 5 layers, resolver & Dream consolidation.
+    "test_15782_skos_topic_concepts.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,
@@ -15723,6 +15415,10 @@ ROWED_BY_THIS_FOLD = (
     # every entry above states: the ENTRY-RULE pin iterates this EXPLICIT tuple, so a
     # file nobody listed has no `durations:` row and nothing reds.
     "test_14232_ingest_ack_split.py",
+    # #14280 — captured completion/shutdown; dual-registered on `api` + `core` with a
+    # flat-default `durations:` row in the same commit.
+    "test_capture_shutdown.py",
+    "test_capture_shutdown_process.py",
     # #14219 F4 (PR #14415) — the batch-ingest pair. A fold this PR ADDED, and the
     # registration half was incomplete in the FIRST cut of the merge fix: both files
     # went on `core` only, while they drive `tortoise/hosted_api.py` (an EXACT `api`
@@ -15735,6 +15431,10 @@ ROWED_BY_THIS_FOLD = (
     # `durations:` row and nothing reds.
     "test_14219_batch_ingest.py",
     "test_14219_batches_api.py",
+    # #14718 review F3 — dual-registered on `api` + `core`; carries a `durations:` row.
+    "test_14718_doc_parser_and_bulk_ingest.py",
+    # #15853 (#15761 Slice 3) — dual-registered on `api` + `core`; carries a `durations:` row.
+    "test_15761_tabular_ingest.py",
     # #14185 (PR #14222) — the record fold's OWN loop: the projection worker and the seven
     # conditions under which a write may be deferred (four correctness arms, the
     # unimportable loop, and the two switches). A file this fold ADDED and registered
@@ -15762,7 +15462,7 @@ ROWED_BY_THIS_FOLD = (
     # coerce, compact changes only the layout, the read is per CALL). A file this fold
     # ADDED and registered on `core`, which is what puts it in `fast_pool()`, and it
     # shipped WITHOUT a `durations:` row — `--integrity` stays green over the absence (a
-    # 0.90 RATIO check with ~70 files of headroom), so nothing reddened and the file packed
+    # 0.90 RATIO check with large headroom), so nothing reddened and the file packed
     # at `DEFAULT_FAST_WEIGHT` as an unread default, the #3400 regression this ENTRY RULE
     # exists for. Found by the review that rebuilt `integrity()`'s predicate from the head
     # manifest instead of reading the diff; the same defect its two sibling rows above
@@ -15836,7 +15536,8 @@ ROWED_BY_THIS_FOLD = (
     # real graph: a pure `create_operator` carries no `embedding` in either store, a hybrid
     # `create_point(op_type=…)` carries one in BOTH, `_label_vector_count("operator")`
     # reads the operator SLICE while `("point")` still reads the whole `:Point` label, and
-    # `:Point`'s DR-restore drop is HELD until `#13971`'s per-ID ask. A file this fold
+    # `:Point`'s DR-restore drop asks the PER-ID record read (`#13971`), so the hold is
+    # EMPTY. A file this fold
     # ADDED, and its first cut shipped with NO surface row and NO `durations:` row at all —
     # `--integrity` redded the required `manifest-integrity` leg
     # (`manifest drift: ['test_14560_operator_vectors.py']`), and the larger half is the
@@ -15857,34 +15558,30 @@ ROWED_BY_THIS_FOLD = (
     # named here, which a review caught. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not a local
     # reading (`#3400/#4348`).
     "test_own_site_fragment_targets.py",
-    # #14691 (PR #14723) — the T6 structure bundle's falsifiers. A file this fold ADDED,
-    # and its first cut shipped with NO surface row and NO `durations:` row at all: the
-    # required `manifest-integrity` leg redded (`manifest drift:
-    # ['test_14691_structure_evidence.py']`), and the larger half is the `#13826` shape
-    # recorded above — selection is surface->membership, so a file in no surface is
-    # selected by no diff class and the file's falsifiers would have run in NO CI leg,
-    # leaving the bundle's five verdicts guarded by nothing but prose. Listed here for
-    # the reason every row above states: the ENTRY-RULE pin iterates this EXPLICIT
-    # tuple, so a file nobody listed has no `durations:` row and nothing reds. ⛔ The row
-    # is the flat `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples
-    # push-to-main runs, so a file a PR ADDS cannot have a junit figure yet
-    # (`#3400/#4348`).
-    "test_14691_structure_evidence.py",
-    # #14691 (PR #14812) — the T1-T5 noise bundle's falsifiers, the SIBLING of the row
-    # above and named for the same reason. It IS registered in both `surfaces[core]` and
+    # #14948 — `test_14691_structure_evidence.py`'s row is GONE with the file: the T6
+    # structure bundle's prose-vs-JSON pin measured an evidence REPORT rather than the
+    # product, which is the class `#14948` deletes (#15732 carries the deletion).
+    # `test_14691_noise_evidence.py` below is a DIFFERENT file and is KEPT — it is
+    # #14948's stated exception (the customer-facing noise proof, T1–T5).
+    # #14691 (PR #14812) — the T1-T5 noise bundle's falsifiers, named for the same reason
+    # the T6 row was (the two are SIBLINGS; the T6 one is the row deleted above). It IS registered in both `surfaces[core]` and
     # `durations:` (so `manifest-integrity` is green and selection reaches it), but its
     # `durations:` row was not listed here, so deleting that row redded nothing — the
     # ENTRY-RULE pin iterates this EXPLICIT tuple, which is the only place a row's
-    # EXISTENCE is graded (the coverage floor is a ratio with ~70 files of headroom, as
-    # the block comment above records). Benign only by accident today: the value equals
-    # `DEFAULT_FAST_WEIGHT`, so the shard weight would not move if the row vanished —
-    # and a shard weight that cannot move is not a pin. ⛔ The row is the flat
-    # `DEFAULT_FAST_WEIGHT`, not a local reading (`#3400/#4348`).
+    # EXISTENCE is graded (the coverage floor is a ratio with large headroom, as
+    # the block comment above records). ⚠️ WHEN THIS BLOCK WAS WRITTEN the value equalled
+    # `DEFAULT_FAST_WEIGHT` and the shard weight would not have moved had the row
+    # vanished; the 2026-12-07 sweep has since given it a measured reading
+    # (`durations: test_14691_noise_evidence.py: 1.4`, against
+    # `DEFAULT_FAST_WEIGHT = 2.0`), so the weight WOULD move now — which is why the
+    # ENTRY-RULE pin is the thing that grades the row, not the weight. ⛔ The row was
+    # the flat `DEFAULT_FAST_WEIGHT` when it was added, not a local reading
+    # (`#3400/#4348`).
     "test_14691_noise_evidence.py",
     # #5058 (this PR) — the cost-attribution pins. Registered in `surfaces[core]`,
     # `surfaces[api]`, `surfaces[eval]` and `durations:` (so `manifest-integrity` is green
     # and a diff to any of the three surfaces reaches it), but a `durations:` row nobody
-    # lists here is graded by NOTHING: the coverage floor is a ratio with ~70 files of
+    # lists here is graded by NOTHING: the coverage floor is a ratio with large
     # headroom, and the ENTRY-RULE pin iterates this EXPLICIT tuple — which is the only
     # place a row's EXISTENCE is graded. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not
     # a local reading (a file a PR ADDS cannot have a junit figure yet, `#3400/#4348`).
@@ -15908,6 +15605,28 @@ ROWED_BY_THIS_FOLD = (
     # `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples push-to-main runs, so a
     # file a PR ADDS cannot have a junit figure yet (`#3400/#4348`).
     "test_14904_pi_loader_path.py",
+    # #15284 (review round 2, P2) — the pip-constraint drift gate's own suite. A
+    # file THIS lane ADDED, so it cannot have a row from anywhere else; named here
+    # so the ENTRY-RULE pin sees it and a later edit cannot drop its `durations:`
+    # row silently (the defect `#13110`/`#13422`/`#13826`/`#14086` each shipped).
+    "test_pip_constraints_gate.py",
+    "test_install_cpu_torch_constraint_15284.py",
+    # #13036 surface-eval (PR #15434) — the one-table MCP surface assertion: one
+    # `CASES` line per live tool, each grading the seeded ANSWER rather than the
+    # status code. A file this lane ADDED and registered on `api` + `core` (both
+    # rows carry their own reason in the manifest), so it cannot have a
+    # `durations:` row from anywhere else; named here so the ENTRY-RULE pin sees it
+    # and a later edit cannot drop that row silently (the defect
+    # `#13110`/`#13422`/`#13826`/`#14086` each shipped). The row's value is the flat
+    # `DEFAULT_FAST_WEIGHT` — a file a PR adds cannot carry a junit reading yet
+    # (`#3400/#4348`).
+    "test_mcp_surface_eval.py",
+    # #16382 — the fix-python-runpath.py DT_RUNPATH healer. A file this PR ADDS,
+    # registered on `core` with its `durations:` row in the same commit. Listed
+    # here because the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file
+    # nobody lists is invisible to it and a dropped `durations:` row would be
+    # silent.
+    "test_fix_python_runpath.py",
 )
 
 
@@ -15932,7 +15651,7 @@ def test_every_fast_file_this_fold_rows_carries_a_durations_row():
     (`test_the_eviction_suite_is_in_the_entry_rule_set_13123`, `…_14357_…_14362`,
     `…_record_chain_suite_…_7879`, the `_13110` pair) each cover ONE row, so the
     remaining members were uncovered: dropping one of their rows left `--integrity`
-    green (its coverage check is a 0.90 RATIO with ~70 files of headroom) and nothing
+    green (its coverage check is a 0.90 RATIO with large headroom) and nothing
     reded. The header states an enforcement, so the enforcement must exist.
 
     Red on a dropped row: delete any `durations:` entry this tuple names.
@@ -16162,7 +15881,9 @@ def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
 
     ⛔ It was not inert. `push_legs()` packs greedily, so the weight re-packed the
     `fast_shards` partition and moved the graded `est_seconds` name sets in the header
-    block — a graded claim resting on a number no run measured. At the flat default the
+    block — a graded claim THEN, resting on a number no run measured (the arm that
+    compared that partition to the emission is retired as an artifact pin; see
+    `test_the_fast_shards_header_block_states_no_span_twice`). At the flat default the
     row is equivalent to no row at all (which is the point: it packages nothing the
     default does not already supply), and only the documentation stays.
 
@@ -16199,7 +15920,7 @@ def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
         f"({DEFAULT_FAST_WEIGHT!r} s) — a file a PR ADDS cannot carry a junit reading "
         "yet (#3400/#4348), so any other figure without an adopted-sweep tail is a "
         f"hand-picked shard-layout input, and the packer re-packs every bin around it "
-        "(moving the graded `fast_shards` partition this map states). The two escapes "
+        "(moving the `fast_shards` partition this map states). The two escapes "
         "are the flat default and an adopted-sweep BASIS in the refresher's own "
         "`ci-timing junit-census+top-15 <date> (run …)` tail shape; a note that merely "
         f"promises a future sweep is not one. The row says: "
@@ -16229,6 +15950,89 @@ def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
     assert _ADOPTED_SWEEP_BASIS_RE.search(held), (
         "the adopted-sweep escape does not recognise this map's own HELD tail "
         f"({held[-120:]!r}), so a correct `kept` refresh would red this pin")
+    holed = {k: v for k, v in real.items() if k != name}
+    assert [f for f in ROWED_BY_THIS_FOLD if f not in holed] == [name], (
+        "dropping THIS row from the live map must name exactly this file as rowless; "
+        "if another member of the guarded set is missing a row this pin cannot "
+        "distinguish that state from the one it guards")
+
+
+def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
+    """#15434 review P2-2, the value half: the row's VALUE is graded, not just its existence.
+
+    ⛔ THE MEMBERSHIP HALF IS GRADED HERE TOO, and it has to be: the entry above is a
+    COMMENT, and a comment pins nothing. MEASURED on the review head by deleting
+    `test_mcp_surface_eval.py` from `ROWED_BY_THIS_FOLD` while KEEPING its `durations:`
+    row — every arm stayed green (`9 passed, 0 failed`), because
+    `test_every_fast_file_this_fold_rows_carries_a_durations_row` ITERATES the tuple (a
+    removed member is out of its scope) and the set-wide pins are tuple-relative. So
+    without the two asserts below, the row could be dropped again with nothing red,
+    which is precisely the P2-2 defect. Both arms therefore mirror
+    `test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722` above.
+
+    The VALUE arm covers the other half of P2-2's finding: the row read
+    `test_mcp_surface_eval.py: 25.2` — a one-off LOCAL reading for a file **this PR
+    adds**, so no push-to-main junit sweep can have measured it (the refresher samples
+    those runs only, `#3400`/`#4348`). The reviewer re-ran the same command minutes
+    later and got **28.80 s** against the row's 25.22 s: a 14 % move, and the weight is
+    a greedy shard-packer input, so a figure that unstable re-packs the `fast_shards`
+    partition on a number nobody sampled.
+
+    MEASURED at this head (row mutated `2.0` → `25.2`, no other edit): these arms red —
+    this one, `test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading`,
+    `test_the_flat_default_value_pin_bites_on_the_pre_fix_row_and_spares_a_ci_reading`,
+    `test_no_durations_row_claims_the_flat_default_at_a_measured_value` and
+    `test_the_pre_fix_reconstruction_clears_the_tail_a_sweep_would_adopt` — plus, until it
+    was retired as an artifact pin, `test_the_fast_shards_header_block_states_the_measured_emission`
+    (so a reader re-running this today sees one arm fewer) — while
+    `ci_selection.py --integrity` stays GREEN. ⛔ The NAMED arms are the figure and no count is
+    quoted on purpose — an earlier cut quoted pass/skip integers that were stale by one
+    skip-vs-pass split, which is this file's own reason for not quoting counts — and a
+    narrower `-k` selection sees only a subset, so a full-file run is the one that sees every
+    arm named above. ⛔ THE EARLIER CUT ALSO SAID "every other
+    arm stays GREEN … no other arm reads a value", and that was true only on the
+    PRE-FIX head: there the row was outside `ROWED_BY_THIS_FOLD`, so the generic value
+    arm could not see it. The membership entry this same PR adds is what brings it into
+    that population.
+
+    ⛔ WHAT THAT MEANS FOR THE VALUE ARM: once the MEMBERSHIP half is in,
+    `test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading` already
+    grades this row's value generically (it iterates `ROWED_BY_THIS_FOLD` through
+    `_added_files_off_the_flat_default`), so the value assert below is REDUNDANT with
+    a `main`-side arm. It is kept deliberately rather than dropped: this arm states
+    the `#15434` reason for the weight at the row it is about, and the membership
+    assert above is the half that is NOT redundant — MEASURED, deleting the tuple
+    entry while keeping the `durations:` row reds exactly this arm and nothing else.
+
+    ⛔ THE VALUE ARM EXPIRES WITH ITS OWN PREMISE, exactly as #13722's does: "a file a
+    PR ADDS takes the flat default" holds only UNTIL the `durations` refresher has swept
+    it. A measured figure is then the correct one, so a non-default value is accepted
+    when the row states an adopted-sweep tail in the refresher's own `ci-timing
+    junit-census+top-15 <date> (run …)` shape — and nothing else is, so a note that
+    merely MENTIONS or PROMISES the refresher cannot carry a hand-picked weight.
+    """
+    from tools.ci_selection import DEFAULT_FAST_WEIGHT, load_manifest
+
+    name = "test_mcp_surface_eval.py"
+    assert name in ROWED_BY_THIS_FOLD, (
+        f"#15434 registers {name} in two fast surfaces, but it is not in "
+        "ROWED_BY_THIS_FOLD — nothing then grades its `durations:` row, so dropping it "
+        "(or re-introducing a hand-picked weight) would be silent")
+    real = load_manifest()["durations"]
+    assert name in real, (
+        f"#15434 put {name} in a fast surface but ships no `durations:` row, so it "
+        "packs at the flat default with nothing recording what the weight covers")
+    assert real[name] == DEFAULT_FAST_WEIGHT or _ADOPTED_SWEEP_BASIS_RE.search(
+        _durations_row_comment(name)), (
+        f"{name} carries {real[name]!r} s, not the flat `DEFAULT_FAST_WEIGHT` "
+        f"({DEFAULT_FAST_WEIGHT!r} s) — a file a PR ADDS cannot carry a junit reading "
+        "yet (#3400/#4348), so any other figure without an adopted-sweep tail is a "
+        "hand-picked shard-layout input, and the packer re-packs every bin around it "
+        "(moving the `fast_shards` partition this map states). The two escapes "
+        "are the flat default and an adopted-sweep BASIS in the refresher's own "
+        "`ci-timing junit-census+top-15 <date> (run …)` tail shape; a note that merely "
+        f"promises a future sweep is not one. The row says: "
+        f"{_durations_row_comment(name)[:160]!r}")
     holed = {k: v for k, v in real.items() if k != name}
     assert [f for f in ROWED_BY_THIS_FOLD if f not in holed] == [name], (
         "dropping THIS row from the live map must name exactly this file as rowless; "
@@ -16290,8 +16094,8 @@ def test_the_entry_rule_bites_on_the_two_rows_this_fold_registered():
     Reconstructed from the LIVE map by dropping rows, the same way the #2148 pin above
     reconstructs its own pre-fix state: the assertion is then about the map this PR
     shipped, and a later reader can re-derive it without an invented fixture.
-    `--integrity` cannot stand in for this: the coverage check is a 0.90 RATIO with ~70
-    files of headroom, so it was green over both missing rows.
+    `--integrity` cannot stand in for this: the coverage check is a 0.90 RATIO with large
+    headroom, so it was green over both missing rows.
 
     ⛔ ONE row at a time, never both together. `pre_fix = {k: v for k, v in real.items()
     if k not in added}` removes both names UNCONDITIONALLY, so both are absent from the
@@ -16683,7 +16487,7 @@ def test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading():
     durations-map arithmetic cut, #14419) stayed green through it, because a local
     reading is a row like any other; the coverage floor could not see it either
     (it is a RATIO
-    with ~70 files of headroom). Nothing reds on a hand-picked shard weight, which
+    with large headroom). Nothing reds on a hand-picked shard weight, which
     is precisely why it needs its own pin — `test_state_value_verbatim_10360.py` is
     the settled shape: state the local reading as a sanity bound and keep the flat
     default as the weight.
@@ -18612,12 +18416,6 @@ def test_carve_out_shard_bounds_clear_the_committed_work_without_dwarfing_it():
         f"this work is exactly the defect #3239 reports")
 
 
-#: §2 of `docs/ops/ci-wall-clock.md` states the emitted per-shard watchdog as
-#: "the emitted **<N> m** per-shard watchdog" — two spellings, both read.
-_EMITTED_WATCHDOG_CLAIM_RE = re.compile(
-    r"the emitted \*\*(\d+) m\*\* per-shard|the emitted (\d+) m per-shard")
-
-
 def _cache_refs_of(step: dict) -> str:
     """EVERY cache key a step names: its primary `key:` AND its `restore-keys:`.
 
@@ -18657,97 +18455,6 @@ def _test_job_pre_phase_watchdog_minutes(steps: list) -> int:
         f"<N>m` watchdogs {found}m — the pre-phase term of the arm-2 SUM is "
         "ambiguous; sum them here deliberately, or keep one")
     return found[0]
-
-
-#: The citation the `cache:`-family enumeration in
-#: `test_the_test_job_carries_no_unbounded_cache_post_step` carries, keyed on the token that
-#: makes it unique in this file (`test-track-b`). It is read OUT of the source rather than
-#: repeated as a literal here: a pin that hard-codes the number it is guarding only ever
-#: agrees with itself, and the number is the thing that drifts.
-_CACHE_FAMILY_CITATION_RE = re.compile(r"`python-ci\.yml:(\d+)-(\d+)`, `test-track-b`")
-
-
-def test_the_cache_family_citation_lands_on_the_setup_python_input_it_names():
-    """#11602 review (P3): the citation named a span two lines short of its construct.
-
-    The comment enumerates the ways a cache save can be armed and cites the ONE live
-    instance in this workflow — `setup-python`'s `cache:` input, in `test-track-b`. That
-    citation was re-cut by the #11602 render from `3125-3128` to `3226-3228`, and at the
-    #11602 head `3226` was `- uses: actions/checkout@v4`, `3227` the `setup-python` step,
-    `3228` its `with:` — the `cache:` input itself was `3230`. So a reader following the
-    citation landed one line ABOVE the offending input and saw no `cache:` key at all, which
-    is exactly the "resolves, but to the wrong construct" shape the window's other citation
-    pins exist to prevent (`tests/test_ci_runner_x64_install.py::_WALL_CLOCK_CITATION_ANCHORS`
-    pins the same `cache:` line, so one construct had two locations in the tree and only one
-    of them was under a pin). At THIS head that construct is `3239-3242`, and the citation in
-    the comment below was re-cut to `3239-3242` for it — the span was re-derived from the
-    workflow, not shifted by hand.
-
-    Three arms, because the sentence makes three claims:
-
-    1. the span NAMES the construct — its first line is the `setup-python` step's `uses:`
-       and it contains that step's `cache:` input;
-    2. "the ONLY `cache:`-family input in this workflow" — checked by PARSING every job's
-       steps (not by trusting the citation, and not by grepping for one spelling);
-    3. the span ENDS on that input's own line, so "resolves somewhere in the step" cannot
-       stand in for "resolves on the key the sentence is about".
-
-    Non-vacuity is DERIVED from the citation rather than hard-coded (a hard-coded pre-fix
-    span rots with the next insert above it): the two-lines-short shape this fix replaced
-    is `(start - 1, end - 2)`, and the last arm asserts that span FAILS arm 1.
-    """
-    source = Path(__file__).read_text(encoding="utf-8")
-    match = _CACHE_FAMILY_CITATION_RE.search(source)
-    assert match is not None, (
-        "the `cache:`-family enumeration no longer cites `python-ci.yml:<span>`, "
-        "`test-track-b` — if the sentence was reworded, re-point "
-        "`_CACHE_FAMILY_CITATION_RE` at the new wording so the citation stays pinned "
-        "instead of becoming an unchecked claim")
-    start, end = int(match.group(1)), int(match.group(2))
-    lines = (REPO / ".github" / "workflows" / "python-ci.yml").read_text(
-        encoding="utf-8").splitlines()
-    assert 1 <= start <= end <= len(lines), (
-        f"the citation `python-ci.yml:{start}-{end}` is outside the workflow "
-        f"(1-{len(lines)} lines) — an insert above it moved the step")
-
-    def _names_the_construct(a: int, b: int) -> bool:
-        """Is `a-b` the `setup-python` step's `uses:` through its `cache:` input?"""
-        span = lines[a - 1:b]
-        if not span:
-            return False
-        return (span[0].strip().startswith("- uses: actions/setup-python@")
-                and any(re.match(r"\s+cache:\s*['\"]?pip\b", _l) for _l in span))
-
-    assert _names_the_construct(start, end), (
-        f"the cache-family citation `python-ci.yml:{start}-{end}` does not name the "
-        "`actions/setup-python` step AND its `cache:` input. The span at this head is "
-        + repr("\n".join(lines[start - 1:end]))
-        + ". A citation that resolves to the `with:` header (or to the `checkout` step) "
-        "sends the reader one line short of the construct it is about (#11602 review, P3)")
-
-    workflow = _load_python_ci()
-    armed = [(job_name, str(step.get("uses") or ""))
-             for job_name, job in (workflow.get("jobs") or {}).items()
-             for step in (job.get("steps") or [])
-             if any(str(_k).strip().lower() == "cache"
-                    for _k in (step.get("with") or {}))]
-    assert armed == [("test-track-b", "actions/setup-python@v5")], (
-        "the enumeration says `test-track-b` carries the ONLY `cache:`-family input in "
-        f"`python-ci.yml`; the parsed workflow carries {armed}. Either the comment's "
-        "claim or the workflow moved — the citation below is only correct for the shape "
-        "the sentence describes")
-
-    input_lines = [_i for _i, _l in enumerate(lines, 1)
-                   if re.match(r"\s+cache:\s*['\"]?pip\b", _l)]
-    assert input_lines == [end], (
-        f"the `cache:` input this sentence is about sits at python-ci.yml:{input_lines}, "
-        f"but the citation ends at :{end} — the span does not land on the key it names "
-        "(#11602 review, P3: `3226-3228` stopped at the `with:` header of `3230`)")
-
-    assert not _names_the_construct(start - 1, end - 2), (
-        "the two-lines-short span this fix replaced now PASSES the guard above, so the "
-        "guard no longer distinguishes a citation that names the construct from one "
-        "that stops above it (#11602 review, P3)")
 
 
 _TEST_JOB_CACHE_SECTION_HDR = "Dependency caches: read the big half, bound the write"
@@ -18943,7 +18650,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         that no longer exist), not a single-environment cache, and it is not
         claimed as a size bound: the fail-open time bound is what bounds the write.
       * TIME — 1 m for the prune and 7 m for the save, both `continue-on-error`,
-        the save additionally gated on `cache-hit != 'true'` (the output is
+        both gated on `!cancelled()` (#15856: `always()` also runs on a CANCELLED
+        run, where a just-started `save-only/index.js` is SIGKILLed with its worker
+        and orphaned at PPID=1 — the write must not start once cancellation has
+        begun), the save additionally gated on `cache-hit != 'true'` (the output is
         `'true'` only on an exact primary-key match; `'false'` on a
         `restore-keys` match, unset on a full miss). An aborted save is a MISS:
         it can never red the leg and can never withhold a required check.
@@ -19000,8 +18710,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     #   (a) a `cache:`-family input on a `setup-*` action installs that action's own
     #       post step — `actions/setup-python@v5` + `cache: 'pip'` saves `~/.cache/pip`,
     #       the 3.6 GB half, in a post step with no timeout. It is used one job away
-    #       (`python-ci.yml:3239-3242`, `test-track-b` — the ONLY `cache:`-family input in
-    #       this workflow), so this is a live shape, not a hypothetical;
+    #       (`python-ci.yml`'s `test-track-b` job — the ONLY `cache:`-family input in
+    #       this workflow; cited by job name rather than by line, since a line number here
+    #       re-stales on the next insert above it), so this is a live shape, not a
+    #       hypothetical;
     #   (b) a LOCAL composite action is a second `uses:` indirection whose body can
     #       call `actions/cache`, arm a `cache:` input, or use a cache-capable setup
     #       action — expanded TWO levels below, and parsed (not grepped) so all three
@@ -19081,7 +18793,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # arming unless the step states an explicit off (#11065 cycle 8 review, P2).
     # ⚠️ `auto` resolves to OFF when `RUNNER_ENVIRONMENT !== "github-hosted"`
     # (`src/utils/inputs.ts:61-66`, at the **v7** ref this repo actually uses), and
-    # `python-ci.yml:858-861` records that
+    # `python-ci.yml:840-843` records that
     # `scripts/ci_runner_gate.sh` attaches `ubuntu-latest` to the SELF-HOSTED pool — which is
     # the runner class the measured incident ran on. So on this repo's own pool the bare
     # form is inert, and this arm is CONSERVATIVE there rather than derived; it is derived
@@ -19324,10 +19036,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # omitting `test-d14-hosted-api` and `test-record-postgres` (#11065 cycle 4).
     # (`test-carve-out` is not in the population at all: its pip step is
     # restore-only by `test_the_carve_out_job_restores_the_pip_cache_without_saving_it`.)
-    test_gate = str(job.get("if") or "").strip()
+    test_gate = _without_fork_guard(job.get("if"))
 
     def _gate_of(job_id: str) -> str:
-        return str((wf["jobs"].get(job_id) or {}).get("if") or "").strip()
+        return _without_fork_guard((wf["jobs"].get(job_id) or {}).get("if"))
 
     # ⛔ EXACT gate strings, never a prefix. `always() && needs.changes.result ==
     # 'success' && needs.changes.outputs.carve_out_run == 'true'` STARTS WITH
@@ -19441,10 +19153,14 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "save's `if:` cannot reference its outcome — a leg that died inside "
         "`uv sync` would then write a partial archive into an immutable key")
     expected_gate = (
-        f"always() && steps.{uv_restore.get('id')}.outputs.cache-hit != 'true'"
-        f" && steps.{install_id}.outcome == 'success'")
+        f"${{{{ !cancelled() && steps.{uv_restore.get('id')}.outputs.cache-hit != 'true'"
+        f" && steps.{install_id}.outcome == 'success' }}}}")
     assert gate == expected_gate, (
         f"the uv save's `if:` is {gate!r}; it must be exactly {expected_gate!r}. "
+        "`!cancelled()` — not `always()` — is the only gate that runs on success "
+        "AND failure (so a red suite still warms the cache) while refusing to "
+        "start on a CANCELLED run, where a just-started `save-only/index.js` is "
+        "SIGKILLed with its worker and orphaned at PPID=1 (#15856). "
         "`cache-hit` is `'true'` ONLY on an exact primary-key match (`'false'` on a "
         "`restore-keys` match, unset on a full miss), so any other spelling either "
         "re-saves on every hit or never saves on a miss — a substring match is not "
@@ -19477,17 +19193,21 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "lines are searched, so a commented-out prune does not satisfy this arm.")
     prune = pruners[0]
     prune_code = "\n".join(_code_lines(prune))
-    # ⛔ `always()`, and asserted — the SAVE runs unconditionally, so a prune left
-    # on GitHub's default `success()` gate is SKIPPED on any earlier failure while
-    # the save still writes: a red-suite run would then archive the UNPRUNED
+    # ⛔ `!cancelled()`, and asserted — the SAVE runs on a RED suite too, so a prune
+    # left on GitHub's default `success()` gate is SKIPPED on any earlier failure
+    # while the save still writes: a red-suite run would then archive the UNPRUNED
     # accumulation into an immutable key, which is the case #11063 exists to bound
-    # (#11065 cycle 6, finding 2).
-    assert str(prune.get("if") or "").strip() == "always()", (
+    # (#11065 cycle 6, finding 2). It is NOT `always()`: a CANCELLED run must not
+    # start either writer (#15856 — a doomed `uv`/`save-only` process is orphaned
+    # on the runner when the worker is SIGKILLed at its cancellation timeout).
+    assert str(prune.get("if") or "").strip() == "${{ !cancelled() }}", (
         f"the uv prune's `if:` is {str(prune.get('if') or '').strip()!r}; it must be "
-        "`always()`, the same status function the uv save carries. On the default "
-        "`success()` gate a run whose suite FAILED still saves (the save is "
-        "`always() && …`) but skips the prune, so an unpruned archive lands in a "
-        "key that can never be overwritten.")
+        "`${{ !cancelled() }}`, the same status function the uv save carries. On the "
+        "default `success()` gate a run whose suite FAILED still saves (the save is "
+        "`!cancelled() && …`) but skips the prune, so an unpruned archive lands in a "
+        "key that can never be overwritten. `always()` would also run it on a "
+        "CANCELLED run, which is the #15856 orphan: the save/prune must not start "
+        "once cancellation has begun.")
     # ⛔ The `OVERRIDES:` departure is PLAIN `prune`, and an unguarded substring
     # let the vendor's `--ci` variant read green (#11065 cycle 5, finding 4) —
     # which deletes the pre-built registry wheels `uv sync --frozen` re-resolves
@@ -19498,7 +19218,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "distributions\" — the dev-group registry wheels that `uv sync --frozen` "
         "re-resolves cold on every shard are what this cache exists to keep (NOT "
         "the torch set: that is `pip`'s cache, which this job restores read-only). "
-        "The `OVERRIDES:` line at .github/workflows/python-ci.yml:1024-1031 records "
+        "The `OVERRIDES:` line at .github/workflows/python-ci.yml:1006-1013 records "
         "why this job departs from the vendor's CI recommendation; use plain "
         "`uv cache prune`.")
 
@@ -19728,6 +19448,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # repo-relative tree — read GREEN: the exact #11063 shape, one path over. Naming
     # the admitted exception makes the NEXT writer red instead of invisible.
     _ADMITTED_OUTSIDE_CACHE = "Save pytest last-failed state (#6142)"
+    # ⛔ KEEP SEPARATE: `tests/test_ci_last_failed.py` owns #6142's PR-ONLY contract
+    # (this step stays `pull_request`-gated and non-gating); the workflow-wide
+    # cancel-guard census below owns every cache writer's `if:` — one contract per
+    # file, no second copy (#15856).
     _outside = {s.get("name") for s in steps
                 if _is_writer(s) and "~/.cache" not in _path_of(s)}
     # ⛔ `map(str, …)` because unnamed steps are NORMAL in this job: the mixed set raised
@@ -19757,6 +19481,414 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             f"the cache write {s.get('name')!r} must be `continue-on-error: true`: "
             "a save aborted at its bound is a MISS, and a missing cache must never "
             "red a shard whose suite passed (#5219)")
+
+    # ── NO EXPLICIT CACHE WRITE MAY START ON A CANCELLED RUN (#15856) ───────
+    #
+    # A cancelled run is NOT over when it is cancelled on a persistent
+    # self-hosted runner: `Runner.Listener` SIGKILLs `Runner.Worker` at its
+    # cancellation timeout (exit 137), so the worker's `RUNNER_TRACKING_ID`
+    # orphan sweep never runs, and a `save-only/index.js` it had just started is
+    # reparented to PID 1 and spins CPU forever (measured: 49 such processes over
+    # 16 days on one host, pegging the host). So the cache writers — the explicit
+    # `actions/cache/save@v4` steps and the `uv cache prune` that bounds the uv
+    # upload — are pinned to `!cancelled()` on the POPULATION, every job, not
+    # merely on the `test` job's own steps.
+    #
+    # ⛔ KEEP SEPARATE (one owner per contract, no second copy):
+    # `tests/test_ci_last_failed.py` owns #6142's PR-ONLY contract on the
+    # last-failed step (`pull_request`-gated, `continue-on-error`); THIS arm owns
+    # the workflow-wide cancel-guard CENSUS — every job's own steps, every cache writer, one
+    # question each: can a cancelled run start it? Restating either contract in
+    # the other file is how the two drift apart.
+    #
+    # `!cancelled()` means "success OR failure", so it PRESERVES the #6142/#11063
+    # behaviour (a red suite still saves, and still prunes before saving) while
+    # excluding the one status that must not start a write. An OMITTED `if:` is
+    # accepted (GitHub's default `success()` is strictly narrower); an unnegated
+    # `cancelled()` is not, and neither is any even number of negations on it.
+    # `always()` is refused as a HOUSE RULE, not as a hazard claim: bare `always()`
+    # does run on a cancelled run, while `always() && !cancelled()` is safe but
+    # re-arms the `grep 'always()'` false positive this fix has to survive.
+    def _cancel_guarded(gate: str) -> str | None:
+        """None when this step's `if:` refuses to run on an already-CANCELLED job.
+
+        Otherwise it returns WHY it cannot certify the gate. The reason is part of the
+        contract, not decoration: telling the author of `!(cancelled() && X)` that "the
+        term is not negated" sends them to the wrong repair, and a red that lies about
+        the risk is the #12069 class (#15865 cycle 6, P3).
+
+        CERTIFIED: `!cancelled()`, `!cancelled() && …`, `!(cancelled())`,
+        `!((cancelled()))`, an `if:` naming no status check function at all (implicit
+        `success()`, strictly narrower), and an omitted `if:`.
+
+        REFUSED: bare `cancelled()`; `failure() || cancelled()`; `!success()`; bare
+        `failure()`; an EVEN negation count (`!!cancelled()`, `!(!cancelled())`); ANY
+        `||`; ANY `!` that scopes over more than the call (`!(cancelled() && X)` is
+        `!cancelled() || !X`); and a COMPARISON or RELATIONAL operator binding to the
+        call on EITHER side (`!cancelled() == false` is `false == false`, and
+        `false == !cancelled()` is the same value — both TRUE exactly when the run IS
+        cancelled). Every one of those is a measured fail-open, not a precaution.
+
+        CERTIFICATION IS POSITIVE: a `cancelled()` term is accepted only as the exact
+        `!`-negated conjunct, after redundant grouping is stripped. A gate is refused
+        because it is NOT that shape — not because a heuristic failed to notice a
+        hazard. See the block below each branch for the spellings that made that
+        necessary.
+
+        `always() && !cancelled()` is cancellation-SAFE and is refused anyway: the
+        census keeps ONE spelling so the `grep 'always()'` audit stays clean and a
+        later edit that drops the `!cancelled()` term cannot re-introduce the
+        defect silently (#15856). The refusal says so, and never claims such a
+        gate can start on a cancelled run.
+        """
+        # The comparison / relational operator set. `!` binds tighter than all of
+        # them, so any of these binding to the `cancelled()` term can invert it.
+        _CMP = r"(?:===|!==|==|!=|<=|>=|<|>)"
+        if re.search(r"\balways\s*\(", gate, re.IGNORECASE):
+            return "always()"
+        # ⛔ `||` IS REFUSED AS AN EXPRESSION, not term by term (#15865 review
+        # cycle 2, P2 — measured: `${{ !cancelled() || failure() }}` certified
+        # GREEN while it is TRUE on a failed-then-cancelled run, which is exactly
+        # how a superseded PR push cancels). A disjunction is true on a cancelled
+        # run whenever ANY other term is, so no polarity count can certify it:
+        # `!cancelled()` must be a CONJUNCT. A future `!cancelled() && (a || b)` is
+        # refused too — over-blocking, the safe direction for a cancellation guard,
+        # and no gate carries one.
+        if "||" in gate:
+            return "||"
+        # A gate naming NO `cancelled()` term can only be safe through GitHub's
+        # implicit `success()` default, and that default applies ONLY when the
+        # `if:` names no status check function at all. `!success()` names one and
+        # is TRUE on a cancelled run; so is bare `failure()` on a run whose earlier
+        # step failed before the cancellation arrived — the superseded-PR shape
+        # (#15865 review cycle 3, P2, measured GREEN before this branch). A plain
+        # expression (`startsWith(…)`, `github.event_name == …`) keeps the default
+        # and is certified.
+        calls = list(re.finditer(r"\bcancelled\s*\(", gate, re.IGNORECASE))
+        if not calls:
+            # Only the UNSAFE status spellings, (#15865 cycle 9, P3, measured). Bare
+            # `success()` is STRICTLY NARROWER than GitHub's implicit default on a
+            # cancelled run — refusing it was an over-block on the safest spelling
+            # there is, and it told the author about `!success()`/`failure()` hazards
+            # that were not in their expression (the #12069 class). `!success()` is
+            # true on a cancelled run, and bare `failure()` is true on the
+            # failed-then-cancelled shape, so both stay refused.
+            if re.search(r"\bfailure\s*\(", gate, re.IGNORECASE):
+                return "no-cancelled-term"
+            # `success()` is safe only as a PLAIN conjunct: it is false on a cancelled
+            # run, so negating it, or comparing it, can invert that. Refusing only
+            # `!success()` was not closed under equivalence — `success() == false`,
+            # `success() != true` and `!((success()))` are the same value and were
+            # certified (#15865 cycle 10, P2, each measured GREEN).
+            if re.search(r"\bsuccess\s*\(", gate, re.IGNORECASE) and (
+                    re.search(r"!\s*(?:\(\s*)*success\s*\(", gate, re.IGNORECASE)
+                    or re.search(_CMP + r"\s*(?:\(\s*)*success\s*\(",
+                                 gate, re.IGNORECASE)
+                    or re.search(r"\bsuccess\s*\(\s*\)\s*" + _CMP,
+                                 gate, re.IGNORECASE)):
+                return "no-cancelled-term"
+            return None
+        # ⛔ CERTIFY BY POSITIVE GRAMMAR, NOT BY ABSENCE OF A DETECTED HAZARD
+        # (#15865 cycle 10, P2). Four earlier cycles each closed one bad spelling with
+        # a cursor and opened another: a backward `!` count, then a scope check, then a
+        # comparison test on one side, then on both, then on all three cursors — and
+        # cycle 10 MEASURED `!((cancelled() && x))` and `((!cancelled()) == false)`
+        # certifying GREEN through the gaps between them, because every one of those
+        # arms asks "did I SEE a hazard", and a paren it did not model answers no.
+        # The question is therefore inverted: a `cancelled()` term may appear ONLY as a
+        # `!`-negated conjunct whose operand is exactly the call. Everything else fails
+        # closed, including shapes nobody has thought of yet.
+        _NEG_TERM = re.compile(
+            r"^!\s*(?:\(\s*)*cancelled\s*\(\s*\)\s*(?:\)\s*)*$", re.IGNORECASE)
+
+        def _strip_grouping(expr: str) -> str:
+            """Drop parentheses that wrap the WHOLE expression, repeatedly."""
+            expr = expr.strip()
+            while len(expr) >= 2 and expr.startswith("(") and expr.endswith(")"):
+                depth, wraps = 0, True
+                for k, ch in enumerate(expr):
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0 and k != len(expr) - 1:
+                            wraps = False
+                            break
+                if not wraps:
+                    break
+                expr = expr[1:-1].strip()
+            return expr
+
+        def _conjuncts(expr: str) -> list[str]:
+            """Split on TOP-LEVEL `&&` only, so a `&&` inside a group stays inside it."""
+            out, cur, depth, k = [], "", 0, 0
+            while k < len(expr):
+                ch = expr[k]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                if depth == 0 and expr[k:k + 2] == "&&":
+                    out.append(cur)
+                    cur = ""
+                    k += 2
+                    continue
+                cur += ch
+                k += 1
+            out.append(cur)
+            return out
+
+        def _refusal(expr: str) -> str | None:
+            """None iff every `cancelled()` in `expr` is a `!`-negated conjunct term."""
+            # ⛔ UNWRAP GITHUB'S `${{ \u2026 }}` FIRST. Every gate in the workflow carries it,
+            # and without this the expression starts with `$` rather than the term, so
+            # the anchoring below refuses the gate this PR itself installs (measured:
+            # `${{ !cancelled() && github.event_name == 'pull_request' }}` came back as
+            # `scope-conjunction`). Applied at every depth, because the recursion below
+            # hands back wrapped pieces too.
+            expr = expr.strip()
+            _wrapped = re.match(r"^\$\{\{(.*)\}\}$", expr, re.DOTALL)
+            if _wrapped:
+                expr = _wrapped.group(1).strip()
+            expr = _strip_grouping(expr)
+            # A gate this guard cannot even PARSE must not be certified. The
+            # `"unbalanced"` message existed but no code could produce it (#15865
+            # cycle 11, P3), while `!cancelled(` was misreported as a conjunction and
+            # `!cancelled())` was CERTIFIED because the trailing `)` was absorbed.
+            _depth = 0
+            for _ch in expr:
+                if _ch == "(":
+                    _depth += 1
+                elif _ch == ")":
+                    _depth -= 1
+                    if _depth < 0:
+                        return "unbalanced"
+            if _depth:
+                return "unbalanced"
+            pieces = _conjuncts(expr)
+            if len(pieces) > 1:
+                for piece in pieces:
+                    # Only a `cancelled()` CALL is a term. A piece whose only mention
+                    # is the STRING `'cancelled'` — `steps.tests.outcome != 'cancelled'`
+                    # — is a legitimate conjunct and was refused before this
+                    # (#15865 cycle 11, P3: a false red on a spellable gate).
+                    if not re.search(r"\bcancelled\s*\(", piece, re.IGNORECASE):
+                        continue
+                    why = _refusal(piece)
+                    if why is not None:
+                        return why
+                return None
+            if not re.search(r"\bcancelled\s*\(", expr, re.IGNORECASE):
+                return None
+            term = expr.strip()
+            if _NEG_TERM.match(term):
+                return None
+            # Not the certified term — name the ACTUAL fault, so the message never
+            # describes a shape the gate does not have (#15865 cycle 6/8, P3).
+            low = term.lower()
+            neg_at = low.find("!")
+            if neg_at < 0:
+                return "not-negated"
+            if re.search(_CMP + r"\s*$", term[:neg_at].rstrip()):
+                return "comparison"            # comparison BEFORE the term
+            after = re.sub(r"^cancelled\s*\(\s*\)", "",
+                           term[low.index("cancelled"):], flags=re.IGNORECASE)
+            core = re.sub(r"^[)\s]+", "", after)
+            if re.match(_CMP, core):
+                return "comparison"            # comparison AFTER the term
+            # `scope-conjunction` only when the operand really HAS a top-level `&&`.
+            # `!!cancelled()` and `!(!cancelled())` have none, and were told about a
+            # conjunction they do not contain (#15865 cycle 11, P3).
+            if len(_conjuncts(re.sub(r"^!\s*(?:\(\s*)*", "", term))) > 1:
+                return "scope-conjunction"
+            if re.match(_CMP, core.lstrip("(")):
+                return "scope-comparison"
+            return "not-negated"
+
+        return _refusal(gate)
+
+    # ⛔ THE ARMS THIS GUARD KEEPS TRADING OFF, PINNED (#15865 cycles 7-9). Each of the
+    # last three cycles fixed one spelling by breaking another, and NOTHING in the file
+    # noticed: the census below only exercises the workflow's own three gates, so a
+    # regression in any OTHER spelling stayed invisible until a fresh reviewer found it
+    # (cycle 8 lost the grouped-comparison arm while fixing a false red; cycle 9 measured
+    # `(!cancelled()) == false` certifying GREEN, which is the #15856 hazard itself).
+    # One table, coarse grain, every arm represented — this pins BEHAVIOUR (which
+    # spellings are certified), not the walk's implementation.
+    for _gate, _certified in (
+        # CERTIFIED — spellings an author may legitimately write.
+        ("!cancelled()", True),
+        # The PER-CONJUNCT recursion, pinned (#15865 cycle 11, P2). Without these two
+        # rows the recursion can be deleted with the whole suite green, and
+        # `!cancelled() && cancelled()` then certifies — measured.
+        ("!cancelled() && cancelled()", False),
+        ("!cancelled() && !(!cancelled())", False),
+        # The `${{ … }}` unwrap, pinned here rather than left to the workflow gates.
+        ("${{ !cancelled() && github.event_name == 'push' }}", True),
+        # Parse refusals: a gate the guard cannot read is certified by nothing.
+        ("!cancelled(", False),
+        ("!cancelled())", False),
+        # A conjunct that merely NAMES the word is not a term.
+        ("!cancelled() && steps.tests.outcome != 'cancelled'", True),
+        ("!cancelled() && github.event_name == 'pull_request'", True),
+        ("!cancelled() && steps.uv-cache.outputs.cache-hit != 'true'", True),  # != on ANOTHER term
+        ("!cancelled() && steps.install-extras.outcome == 'success'", True),
+        ("!(cancelled())", True),
+        ("!((cancelled()))", True),
+        ("(!cancelled() && steps.x.outcome == 'failure')", True),      # enclosing group
+        ("github.event_name == 'push' && !cancelled()", True),
+        ("success()", True),      # strictly narrower than the implicit default
+        ("startsWith(github.ref, 'refs/heads/')", True),
+        # REFUSED — every one of these is TRUE on a cancelled run, except the two the
+        # census refuses as HOUSE RULES (`always()`, `||`), which are marked below.
+        ("cancelled()", False),
+        ("!!cancelled()", False),
+        ("!(!cancelled())", False),
+        ("failure()", False),        # true on the failed-then-cancelled shape
+        ("!success()", False),
+        ("always() && !cancelled()", False),   # house rule, safe, one spelling only
+        ("!cancelled() || failure()", False),  # house rule: a disjunction cannot be certified
+        # ⛔ THE `||` ARM IS LOAD-BEARING AND ONLY THIS ROW PINS IT (#15865 cycle 12,
+        # P3; measured). The row above does NOT: with the arm neutered that spelling is
+        # still refused, as `not-negated`. `&&` binds tighter than `||`, so
+        # `!cancelled() && x || y` is `(!cancelled() && x) || y` — TRUE on a cancelled run
+        # whenever `y` is — and it certifies the moment the arm is deleted.
+        ("!cancelled() && x || y", False),
+        # cycle-10 additions: the redundant-grouping and success-equivalence fail-opens.
+        ("!((cancelled()))", True),             # redundant grouping is the SAME term
+        ("((!cancelled()))", True),
+        ("success() && github.event_name == 'push'", True),
+        ("(!cancelled()) == false", False),     # comparison on a GROUPED negation
+        ("!((cancelled() && x))", False),        # redundant parens around a conjunction
+        ("!((cancelled() == false))", False),    # redundant parens around a comparison
+        ("success() == false", False),           # same value as the refused !success()
+        ("!( ( success()) )", False),            # spaced nested parens, same value
+        ("(false == success())", False),
+        ("!success()", False),
+        ("!cancelled() == false", False),      # comparison AFTER the term
+        ("false == !cancelled()", False),      # comparison BEFORE the term
+        ("(!cancelled()) == false", False),    # comparison on an ENCLOSING GROUP
+        ("(!cancelled() == false)", False),    # comparison INSIDE the group
+        ("!(cancelled() && x)", False),        # `!` wraps a CONJUNCTION
+        ("!(cancelled() == false)", False),    # `!` wraps a COMPARISON
+    ):
+        _verdict = _cancel_guarded(_gate)
+        assert (_verdict is None) is _certified, (
+            f"cancel-guard census regression on `{_gate}`: expected "
+            f"{'CERTIFIED' if _certified else 'REFUSED'}, got {_verdict!r}. Each row of "
+            "this table was a MEASURED fail-open or a MEASURED false-red in review "
+            "cycles 7-9; repairing one arm must not drop another (#15856).")
+
+    # The refusal texts, keyed by the token `_cancel_guarded` returns. Each one names the
+    # ACTUAL cause of that refusal, so the reader is sent to the right repair (#15865
+    # cycle 6, P3). The `always()`/`||`/implicit-default branches keep their own wording
+    # at the call site because they are house-style and implicit-`success()` rules, not
+    # polarity findings.
+    _REFUSAL = {
+        "unbalanced": (
+            "its `cancelled()` call has unbalanced parentheses, so this census cannot "
+            "evaluate it. Write `!cancelled() && …`."),
+        "scope-conjunction": (
+            "its `!` wraps a CONJUNCTION, so the gate is TRUE on a cancelled run "
+            "whenever the other term is false (`!(cancelled() && X)` is "
+            "`!cancelled() || !X`). This is a FAIL-OPEN, not a style choice. Negate "
+            "the term alone: `!cancelled() && …`."),
+        "scope-comparison": (
+            "its `!` wraps a COMPARISON on the call, so the gate can be TRUE exactly "
+            "when the run IS cancelled — `!(cancelled() == false)` is "
+            "`!(true == false)`. This is a FAIL-OPEN. Negate the term alone: "
+            "`!cancelled() && …`."),
+        "comparison": (
+            "a COMPARISON or RELATIONAL operator is applied to the `cancelled()` call, "
+            "on one side or the other, which can make the gate TRUE exactly when the "
+            "run IS cancelled: `!` binds tighter than every comparison, so "
+            "`!cancelled() == false` is `false == false`, `true != !cancelled()` is "
+            "`true != false`, and `!cancelled() < true` is `false < true`. This is a "
+            "FAIL-OPEN. Use `!cancelled() && …` with no operator applied to the term."),
+        "not-negated": (
+            "its `cancelled()` term is not negated with `!` — or is negated an even "
+            "number of times (`!!cancelled()`, `!(!cancelled())`), the same truth "
+            "value — so this arm cannot certify that the gate excludes an "
+            "already-cancelled run. `!cancelled()` is accepted, with or without "
+            "redundant grouping (`!(cancelled())`, `!((cancelled()))`)."),
+        # `always()` and `||` are HOUSE RULES, not polarity findings — neither may claim
+        # the gate can start on a cancelled run. They live here rather than at the call
+        # site so `_REFUSAL[reason]` is TOTAL: a wording edit that made a local `why`
+        # falsy would otherwise turn a real refusal into a KeyError that hides it
+        # (#15865 cycle 7, P3).
+        "||": (
+            "its `if:` contains a DISJUNCTION (`||`), which cannot be certified "
+            "term by term: `!cancelled() || <other>` is TRUE on a cancelled run "
+            "whenever `<other>` is — and a superseded PR push cancels the run "
+            "exactly when an earlier step has already failed, which is the "
+            "state `failure()` is true in. `!cancelled()` must be a CONJUNCT: "
+            "hoist the alternatives into separate steps, or flatten the "
+            "expression into `&&` terms."),
+        "always()": (
+            "it carries `always()`, which this census refuses by HOUSE RULE: "
+            "`!cancelled()` is the one spelling. `always() && !cancelled()` is "
+            "cancellation-SAFE, but it re-arms the `grep 'always()'` false "
+            "positive this audit exists to survive, and a later edit that "
+            "drops the `!cancelled()` term would re-introduce the defect with "
+            "nothing left to catch it."),
+        "no-cancelled-term": (
+            "it names no `cancelled()` term AND names a status check function "
+            "(`success()`/`failure()`), which disables GitHub's implicit "
+            "`success()` default. `!success()` is TRUE on a cancelled run, and "
+            "so is bare `failure()` on a run whose earlier step had already "
+            "failed when the cancellation arrived — the superseded-PR shape. "
+            "Rely on the implicit default (naming a status function is what "
+            "removes it) or write `!cancelled() && …`."),
+    }
+
+    cancel_writers = []
+    for job_id, job_def in wf["jobs"].items():
+        for st in (job_def.get("steps") or []):
+            is_save = (_uses_of(st).split("@")[0].strip().lower()
+                       == "actions/cache/save")
+            is_prune = any("uv cache prune" in ln for ln in _code_lines(st))
+            if is_save or is_prune:
+                cancel_writers.append((job_id, st))
+    # SCOPE, stated rather than implied (#15865 review cycle 3 P3, corrected in
+    # cycle 5 P3). The POPULATION IS NARROWER THAN "every cache write", and the
+    # count says so: this loop matches an EXPLICIT `actions/cache/save` step, or a
+    # `uv cache prune` line. That is 3 steps today (two `actions/cache/save@v4`
+    # plus the prune), all in the `test` job — NOT the five monolith
+    # `actions/cache@v4` steps (`test-slow` ×2, `test-concurrency-falkor`,
+    # `test-carve-out`, `test-d14-hosted-api`). Those are out of scope by
+    # CONSTRUCTION, not by oversight: their save is an implicit POST step governed
+    # by the action's own `post-if: success()`, which is already narrower than
+    # `!cancelled()` — the hazard this census guards is a save whose ONLY gate is
+    # the step `if:`, which is the `/save` form's shape. Widening this loop to the
+    # monolith family is a different measurement; do it deliberately, and expect
+    # its `if:`-less steps to be certified by the implicit-`success()` arm below.
+    # A write reached through a local composite action (`uses: ./…`) is NOT
+    # expanded HERE — the `test`-job arms above do expand composites, this census
+    # does not — so a future cache write hidden inside one is invisible to THIS
+    # CENSUS only. Extend this loop with the same expansion before adding one.
+    # Non-vacuous: a scan that matches nothing certifies nothing, and this
+    # workflow ships two `actions/cache/save@v4` steps plus the uv prune.
+    assert len(cancel_writers) >= 3, (
+        f"the cancel-guard census found {len(cancel_writers)} cache writer(s) in the "
+        "jobs' own steps; `python-ci.yml` carries two `actions/cache/save@v4` steps "
+        "and one `uv cache prune`. A scan that finds fewer is INERT — it would "
+        "certify a workflow it cannot see (#15856, and the `_CACHE_WRITING_ACTIONS` "
+        "lesson: a table that stops matching silently stops enforcing).")
+    for job_id, st in cancel_writers:
+        gate = str(st.get("if") or "").strip()
+        reason = _cancel_guarded(gate)
+        assert reason is None, (
+            f"`{job_id}`'s cache write {st.get('name')!r} is not "
+            f"`!cancelled()`-gated: `if: {gate}` — {_REFUSAL[reason]} "
+            "#15856: a cache save started after cancellation is doomed — "
+            "`Runner.Listener` SIGKILLs `Runner.Worker` at its cancellation timeout "
+            "(exit 137), the orphan sweep never runs, and the just-started "
+            "`save-only/index.js` is reparented to PID 1 and spins CPU forever. Use "
+            "`if: ${{ !cancelled() && … }}`: it still runs on success AND failure "
+            "(a RED suite keeps saving, #6142/#11063) and skips only cancelled. "
+            "⛔ This does NOT cover teardown that holds a HOST resource: `Stop "
+            "FalkorDB services (#6673)` keeps `always()` on purpose — a container "
+            "left holding memory is a host-level fault, not a cache write.")
 
     # The HF key takes the READ-ONLY remedy: three sibling jobs write it.
     hf_here = [s for s in steps if "~/.cache/huggingface" in _path_of(s)]
@@ -19885,27 +20017,6 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "The pre-suite terms are the ones to shrink: raising the cap instead "
         "re-opens #3239's stale-head exposure.")
 
-    # The §2 row's OWN watchdog figure must be the one the tool emits. `df8adb90a`
-    # restated 27 m while `--emit-push-matrix` emitted 26 m, so the doc and the pin
-    # disagreed by a minute on the same SUM and neither was checkable at a glance
-    # (#11065 cycle 2, finding 3). Parsed from the doc, compared to the emission:
-    # prose restating a computed constant is exactly how a constant goes stale.
-    wall = (Path(__file__).resolve().parents[1]
-            / "docs" / "ops" / "ci-wall-clock.md").read_text()
-    stated = _EMITTED_WATCHDOG_CLAIM_RE.search(wall)
-    assert stated, (
-        "docs/ops/ci-wall-clock.md §2 no longer states the emitted per-shard "
-        "watchdog in a form this pin can read (`the emitted <N> m per-shard`), so "
-        "the doc and the emission cannot be compared — restore the phrase or "
-        "update this arm with it")
-    stated_n = int(stated.group(1) or stated.group(2))
-    assert stated_n == worst_watchdog, (
-        f"docs/ops/ci-wall-clock.md §2 states the emitted per-shard watchdog as "
-        f"{stated_n} m, but `--emit-push-matrix` emits {worst_watchdog} m. The "
-        "row's SUM, and the headroom the workflow comment quotes from it, are "
-        "computed from this term: a doc that restates it wrongly makes the "
-        "arithmetic unfalsifiable (#11065 cycle 2, finding 3).")
-
     # An `id:` on a cache step is a CONTRACT (`steps.<id>.outputs.cache-hit`,
     # `steps.<id>.outcome`) — `actions/cache` exposes nothing else through it. An id
     # nothing reads is either a leftover or a consumer somebody meant to write, and
@@ -20017,7 +20128,6 @@ def test_the_overrides_arm_is_anchored_to_the_block_it_governs():
     inside = wf_lines[:hdr + 1] + decoy + wf_lines[hdr + 1:]
     with pytest.raises(AssertionError, match="carries 2"):
         _test_job_cache_overrides_block(inside, prune_name)
-
 
 
 def test_the_cache_key_scan_reads_restore_keys_and_not_key_alone():
@@ -21081,7 +21191,7 @@ def test_diff_gated_jobs_consume_changes_outputs():
     carve-out minus the non-gating lane since #10194)."""
     wf = _load_python_ci()
     # job-level gates
-    assert wf["jobs"]["test-slow"]["if"] == \
+    assert _without_fork_guard(wf["jobs"]["test-slow"]["if"]) == \
         "needs.changes.outputs.slow_run == 'true'", \
         "test-slow must diff-gate on slow_run (#2148)"
     cj_if = wf["jobs"]["test-carve-out"]["if"]
@@ -21919,9 +22029,17 @@ def test_drift_gate_cannot_skip_the_test_matrix():
         "would skip the check itself")
     assert runs_integrity("manifest-integrity"), \
         "the drift job must actually run the integrity check"
-    assert drift.get("if", "always()") in _always, (
-        "the drift job must be unconditional (push/PR) — an `if:` "
-        "would silently drop drift enforcement on the events it excludes")
+    # ⛔ `gates_a_mergeable_pr`, NOT `_without_fork_guard(...) or "always()"` (#15408
+    # review). The strip maps EVERY falsy `if:` to `""`, so `if: false`, `if: 0`, `if: ''`
+    # and an explicit YAML null all became `"always()"` and satisfied "unconditional" —
+    # a pin whose subject is "the drift job always runs" accepting the one shape that
+    # disables it. `gates_a_mergeable_pr` checks key presence FIRST and only a non-empty
+    # STRING can be a guard, which is the same fix this branch applied to four other pins.
+    assert not _gates_a_mergeable_pr(drift), (
+        "the drift job must be unconditional (push/PR) — an `if:` would silently drop drift "
+        "enforcement on the events it excludes, and `if: false` is the extreme case of that. "
+        "The #15408 fork guard is the ONE admitted predicate: it skips FORK PRs only, so the "
+        "drift job still runs on every event that can reach main")
     assert not drift.get("continue-on-error"), (
         "the drift job must not be continue-on-error: a failed check would "
         "report success and the required aggregate would go green (#2656)")
@@ -21945,10 +22063,25 @@ def test_drift_gate_cannot_skip_the_test_matrix():
     assert registry_validator_steps, (
         "the drift job must also run the union registry validator (#5373): the "
         "unioned registries are only safe while a validator fails closed on them")
+    # #15284 review round 2 (P2): the pip-constraint drift gate is the THIRD
+    # fail-closed gate in this job and it was outside this contract entirely — it
+    # matches neither selector above, so it could be deleted outright, given
+    # `continue-on-error: true`, or handed a `|| true` tail with every check in the
+    # tree staying green ("an inert enforcer", the shape the two peers are pinned
+    # against). It is a SEPARATE STEP rather than chained onto the integrity gate
+    # precisely so this exact-invocation rule can hold it.
+    pip_constraints_steps = [s for s in drift.get("steps", [])
+                             if ".github/scripts/pip-constraints-check.py" in _code(s)]
+    assert pip_constraints_steps, (
+        "the drift job must run the pip-constraint drift gate (#15284): without "
+        "it the constraint file can stop agreeing with the lock, or stop being "
+        "exported, while every leg reads green")
     # Each step is paired with the EXACT non-comment invocation it must make.
     checked_gate_steps = [
         *((s, "python3 tools/ci_selection.py --integrity") for s in drift_gate_steps),
         *((s, "python3 tools/registry_integrity.py") for s in registry_validator_steps),
+        *((s, "python3 .github/scripts/pip-constraints-check.py")
+          for s in pip_constraints_steps),
     ]
     for step, expected in checked_gate_steps:
         run = step["run"].replace("\\\n", " ")
@@ -22107,7 +22240,8 @@ def test_drift_gate_cannot_skip_the_test_matrix():
                     f"`{leg}`'s row must gate on `{selector}` — the output its "
                     f"own `if:` reads; got {rows[leg]!r}")
 
-        def _render(results: dict, selected: dict, extra=(), src=None) -> str:
+        def _render(results: dict, selected: dict, extra=(), src=None,
+                    fork: bool = False) -> str:
             """Render the aggregate's GitHub expressions into literal values.
 
             `extra` appends result words to the `needs.*.result` join WITHOUT
@@ -22129,6 +22263,17 @@ def test_drift_gate_cannot_skip_the_test_matrix():
             rendered = re.sub(
                 r"\$\{\{\s*needs\.changes\.outputs\.(\w+)\s*\}\}",
                 lambda m: selected.get(m.group(1), ""), rendered)
+            # #15408: the aggregate reads the EVENT to tell a FORK PR (where every job
+            # is intentionally skipped) from a member PR (where a skipped always-run
+            # leg is a lost shard, #5219). Both sides are rendered, because this
+            # harness refuses an unrendered expression rather than proving nothing.
+            rendered = re.sub(r"\$\{\{\s*github\.event_name\s*\}\}",
+                              lambda m: "pull_request", rendered)
+            rendered = re.sub(r"\$\{\{\s*github\.repository\s*\}\}",
+                              lambda m: "daniel-ospina/tortoise", rendered)
+            rendered = re.sub(
+                r"\$\{\{\s*github\.event\.pull_request\.head\.repo\.full_name\s*\}\}",
+                lambda m: "outsider/fork" if fork else "daniel-ospina/tortoise", rendered)
             unrendered = re.findall(r"\$\{\{[^}]*\}\}", rendered)
             assert not unrendered, (
                 "this harness must render every GitHub expression the aggregate "
@@ -22136,7 +22281,7 @@ def test_drift_gate_cannot_skip_the_test_matrix():
             return rendered
 
         def _verdict(results: dict, selected: dict | None = None,
-                     extra=(), src=None) -> tuple[int, str]:
+                     extra=(), src=None, fork: bool = False) -> tuple[int, str]:
             """Render and RUN the aggregate. Returns `(exit code, output)`.
 
             The OUTPUT is half the contract: a red that does not NAME the leg
@@ -22166,7 +22311,7 @@ def test_drift_gate_cannot_skip_the_test_matrix():
             sel.update(selected or {})
             proc = subprocess.run(
                 ["bash", "-eo", "pipefail", "-c",
-                 _render(results, sel, extra, src)],
+                 _render(results, sel, extra, src, fork)],
                 capture_output=True, text=True)
             return proc.returncode, proc.stdout + proc.stderr
 
@@ -22347,6 +22492,52 @@ def test_drift_gate_cannot_skip_the_test_matrix():
                 "shard and must red the required check")
             assert f"::error::leg '{leg}'" in out and "SKIPPED" in out, (
                 f"a `skipped` {leg} must be named as SKIPPED; got {out!r}")
+        # …but a FORK PR is the ONE shape where all of that is by design: #15408's
+        # guard skips `changes`, every leg `needs:` it, so nothing is scheduled and
+        # the required context must POST a non-red conclusion — a skipped required
+        # check is a green check the rail counts non-red (#10911), i.e. a bypass, and
+        # a red one contradicts the declaration (`ci.yml`: "a fork PR must not show a
+        # red X"). Keyed on FORK-NESS, never on "changes was skipped": the member-PR
+        # lost-shard vector asserted immediately above stays red, which is what proves
+        # this exception cannot be reached from a member PR.
+        fork_skips = {name: "skipped" for name in job_names}
+        rc, out = _verdict(fork_skips, fork=True)
+        assert rc == 0, (
+            "every leg skipping on a FORK PR is the intended #15408 skip, not a lost "
+            f"shard — the required check must not red on it; got {out!r}")
+        assert "::error::" not in out, (
+            f"a fork PR's intended skip must not emit an error annotation; got {out!r}")
+        # …and the exception is NARROW: a fork PR where a leg actually FAILED or was
+        # CANCELLED still reds, so the fork arm cannot launder a real verdict.
+        for red_leg, verdict in (("manifest-integrity", "failure"),
+                                 ("surface-guard", "cancelled")):
+            fork_red = dict(fork_skips)
+            fork_red[red_leg] = verdict
+            rc, out = _verdict(fork_red, fork=True)
+            assert rc == 1, (
+                f"a `{verdict}` leg on a fork PR must still red the aggregate; got {out!r}")
+        # ⛔ AND THE EXCEPTION MUST NOT CERTIFY WHAT NEVER CERTIFIED IT (#15408
+        # review). "The leg failed" and "something adjudicated it" are two facts; a
+        # DEFERRABLE leg is delegated to `ci-introduced-failure`, and on a fork PR that
+        # job's own row is `-` and therefore SKIPPED by the arm above — so a fork PR with
+        # a failed test arm used to reach the verdict and print "certified every failing
+        # id as main's own pre-existing red" over a job that never executed. Unreachable
+        # today only because every deferrable leg carries the guard too; the invariant is
+        # not a property of the legs, so it is pinned here. THIS FILE's case (d) states
+        # the rule: an absent verdict is not a clean one (#9984 constraint 1).
+        assert DECLINABLE, "the aggregate must have deferrable legs to assert on"
+        for leg in DECLINABLE:
+            fork_delegated = dict(fork_skips)
+            fork_delegated[leg] = "failure"
+            rc, out = _verdict(fork_delegated, fork=True)
+            assert rc == 1, (
+                f"`{leg}` failed on a fork PR while {PREDICATE} was SKIPPED — a failed arm "
+                f"with no verdict certifying it must red the required check; got {out!r}")
+            assert f"::error::leg '{leg}'" in out, (
+                f"the unadjudicated failure must be named, not just counted; got {out!r}")
+            assert "certified every failing id" not in out, (
+                "the aggregate must never report a certification that never ran; got "
+                f"{out!r}")
         # A leg the selector DID select reporting `skipped` is a lost shard...
         for leg, selector in DECLINABLE.items():
             lost = dict(green)
@@ -22471,6 +22662,105 @@ def test_drift_gate_cannot_skip_the_test_matrix():
         assert "no leg row named it" in out, out
 
 
+#: The only `if:` forms that do not drop enforcement.
+_ALWAYS_FORMS = (None, "always()", "${{ always() }}")
+
+#: `env:` keys that hook the interpreter or the shell BEFORE the command runs. At the job's own
+#: scope the rule is stricter and simpler — no `env:` at all — so this set governs only the
+#: WORKFLOW scope, where an allow-list is deliberate rather than a treadmill: enumeration fails
+#: OPEN on the next key, and `BASH_FUNC_<name>%%=() { exit 0; }` is a live bash hook whose name
+#: no deny-list of bare keys can hold without matching a PREFIX. A new key here is a security
+#: edit, not a routine one.
+_SAFE_WORKFLOW_ENV = frozenset(
+    {"TORTOISE_SECRET_PEPPER", "TORTOISE_FAST_ATEXIT", "PYTEST_XDIST_WORKERS", "PIP_CONSTRAINT"}
+)
+
+#: The runner classes the aggregate may use. GitHub-hosted today: a self-hosted/pool label on the
+#: only required check is a context that can sit queued (#10911) or a shell whose `python3` is a stub.
+_HOSTED_RUNNERS = ("ubuntu-latest", "ubuntu-24.04")
+
+
+def test_the_required_aggregate_cannot_be_silenced():
+    """`python-ci-gate` is the ONE required check, so its silence is a FALSE PASS.
+
+    ⛔ THIS TEST'S CAPSTONE HALF IS GONE (#15731, 2026-12), and deliberately. Until then it also
+    graded the `#9075` pre-registration step — the ordering half of the deleted epic `#7949` —
+    with an allow-list over that step's job (read-only git subcommands, `uses:`,
+    `working-directory:`, the evidence-corpus write arms, `fetch-depth`/`ref:`/`repository:`)
+    plus the property arms that had replaced a 1,026-line workflow digest pin (#15489). The
+    step, the tool it invoked and the whole `#7949`/`#9075` suite were deleted under the owner
+    ruling on `#14948` ("measuring the artifact is not measuring the product — delete it"), so
+    every arm whose subject was that step now has no subject to grade.
+
+    What survives is the aggregate half, which was never about the capstone: a silencing key on
+    the aggregate's one step, an `if:` that drops it, a job-scope `env:`/`defaults`/`container`,
+    or a workflow-scope `env:` key each let `python-ci-gate` conclude success without grading
+    the legs it certifies, and a pool/self-hosted runner label is the wedge (#10911).
+
+    ⛔ Do NOT re-add a step-shaped arm here without a step to grade: an arm whose subject does
+    not exist is the inert enforcer this file's own history names as the defect.
+    """
+    wf = _load_python_ci()
+    jobs = wf["jobs"]
+
+    aggregate = jobs["python-ci-gate"]
+    assert aggregate.get("runs-on") in _HOSTED_RUNNERS, (
+        "`python-ci-gate` must stay on a GitHub-hosted runner — a self-hosted/pool label on the "
+        f"only required check is a context that can wedge, or a stub shell: "
+        f"{aggregate.get('runs-on')!r}")
+    # ⛔ `changes` IS NOT CAPSTONE RESIDUE — it classified the diff long before #9075's step was
+    # added to it and it still does. Its outputs (`slow_run`, `carve_out_run`, `full`, the two
+    # shard matrices) decide whether the slow and carve-out legs run AT ALL: a stub `python3`
+    # there emits EMPTY outputs, and the aggregate reads a leg declined by an empty selector as
+    # skipped — which its own table passes (#5219). So a pool/self-hosted label on this job is
+    # the #10911 wedge (a context that sits `queued` on a job the one required check waits on),
+    # and it is the runner rule of the arm this PR reduced, whose subject was the JOB and not the
+    # deleted step. MEASURED: no OTHER test reads `_HOSTED_RUNNERS` (`git grep` at this head), and the
+    # generic runner snapshot does already pin this job — `tests/test_fork_pr_pool_guard.py`'s
+    # `_RUNS_ON_SNAPSHOT` carries `"python-ci.yml:changes": 'ubuntu-latest'`. What this arm adds is the
+    # RULE, stated on the job the reduction touched, rather than only in a snapshot key (#15731 review round 4).
+    assert jobs["changes"].get("runs-on") in _HOSTED_RUNNERS, (
+        "`changes` must stay on a GitHub-hosted runner — a stub shell there emits empty selector "
+        "outputs, which the required aggregate reads as legs it may skip: "
+        f"{jobs['changes'].get('runs-on')!r}")
+    # ⛔ THE OTHER SILENCING KEY ON THIS SAME JOB — the arm the #15731 reduction dropped. main graded
+    # `continue-on-error` on `gate_job_id`, and `gate_job_id` WAS `changes` (it was the job carrying
+    # the deleted #9075 step); the step went, the JOB did not, and this key silences the same three
+    # legs by a different route: a failed emitter becomes a `success` conclusion carrying the same
+    # EMPTY outputs, which the aggregate reads as a leg declined-and-skipped, which its own table
+    # passes (#5219). MEASURED at this head BEFORE the arm was restored: mutating `changes` to
+    # `continue-on-error: true` left this test green (`1 passed, 506 deselected`), so the dropped arm
+    # was the only thing that redded it. Re-measured after: this assertion is the row that reds.
+    assert not jobs["changes"].get("continue-on-error"), (
+        "`changes` must not be continue-on-error — a failed emitter would report SUCCESS with empty "
+        "selector outputs, and the required aggregate reads a leg declined by an empty selector as "
+        f"skipped, which its own table passes (#5219): {jobs['changes'].get('continue-on-error')!r}")
+    assert aggregate.get("steps") and len(aggregate["steps"]) == 1, (
+        "the required aggregate must stay ONE step (the `len(gate['steps']) == 1` arm lives in "
+        f"`test_no_required_check_names_a_fast_leg`): {[s.get('name') for s in aggregate.get('steps') or []]}")
+    step = aggregate["steps"][0]
+    assert set(step) <= {"name", "run", "id", "timeout-minutes", "if"}, (
+        f"the aggregate step may carry NO silencing key: {sorted(step)}")
+    assert step.get("if") in _ALWAYS_FORMS, (
+        "the aggregate's ONE step must run unconditionally — a step-level `if: false` skips it and "
+        f"the job still concludes success: {step.get('if')!r}")
+    # (No `step["env"]` arm: the key allow-list two assertions up refuses the `env` KEY outright,
+    # so an arm about its VALUE could never be the row that reds — dead weight by the same rule.)
+    assert not aggregate.get("env"), (
+        "`python-ci-gate` must carry no job-scope `env:` either — the aggregate is the ONE required "
+        f"check, so a `BASH_ENV`/`PATH` key at ITS scope is the same false PASS: {sorted(aggregate.get('env') or {})}")
+    assert not aggregate.get("defaults") and not aggregate.get("container"), (
+        f"`python-ci-gate` must carry no `defaults.run.*` and no `container:`: {sorted(aggregate)}")
+
+    assert not wf.get("defaults") and not wf.get("container"), (
+        "the workflow must carry no `defaults.run.*` and no `container:` — both apply to the "
+        f"aggregate too: {sorted(k for k in ('defaults', 'container') if wf.get(k))}")
+    extra = sorted(set(wf.get("env") or {}) - _SAFE_WORKFLOW_ENV)
+    assert not extra, (
+        "a workflow-scope `env:` key reaches the gate step; the allowance is an ALLOW-list because "
+        f"a deny-list fails open on the next key: {extra}")
+
+
 def test_required_gate_covers_the_long_legs():
     """#5219: the required check must OBSERVE every shard it certifies.
 
@@ -22566,7 +22856,9 @@ def test_required_gate_covers_the_long_legs():
         # per-leg `github.event_name` filter is the exact regression to refuse.
         # And job-level `continue-on-error` is not enough — a silenced STEP
         # inside the job produces the same missing signal.
-        assert "github.event_name" not in str(spec.get("if") or ""), (
+        # (#15408's fork guard is stripped first — it is not a push-only filter: it skips
+        # FORK PRs and runs on every member PR, which is what this arm protects.)
+        assert "github.event_name" not in _without_fork_guard(spec.get("if")), (
             f"{leg} must not carry an event filter (e.g. push-only): a "
             "`skipped` shard is not coverage, and the `--admin` rail's lane "
             "parity (`ADMIN_MERGE_LANE_PARITY=require`) refuses a merge when "
@@ -22617,7 +22909,7 @@ def _audit_manifest(**surfaces: list[str]) -> dict:
     """A manifest carrying every surface the real one has (empty unless
     overridden) so assertions can address any surface."""
     base: dict[str, list[str]] = {
-        s: [] for s in ("api", "battery", "classify", "core", "ep",
+        s: [] for s in ("api", "battery", "classify", "ci_tooling", "core", "ep",
                         "eval", "onboarding", "sdk")}
     base.update(surfaces)
     return {"surfaces": base, "tier1": []}
@@ -23624,7 +23916,7 @@ def test_integrity_prints_a_promoted_stamp_once_with_red_wording(
 # the second diff's flag, so a flagless `--name-status` read clean (#4378).
 _SHELL_SEPARATORS = re.compile(r"\|\||&&|;|\||&")
 
-# The spellings that make a `git diff` a changed-set computation. `--name-only` is
+# The spellings that make a `git diff`/`git log` a changed-set computation. `--name-only` is
 # the one `changed_set_git_diff_commands` parses; the other two are listed so the
 # raw-line cross-check (`unparsed_changed_set_diff_lines`) reports a future site
 # that uses them as UNPARSED — a loud failure — instead of letting it pass.
@@ -23830,18 +24122,30 @@ def _shell_tokens(command: str) -> list[str]:
 
 
 def changed_set_git_diff_commands(text: str) -> list[tuple[int, str]]:
-    """The changed-set diff invocations in `text`.
+    """The changed-set path-listing invocations in `text`.
 
-    A command qualifies when its tokens contain `git` AND `diff` AND
+    A command qualifies when its tokens contain `git` AND (`diff` or `log`) AND
     `--name-only`. Token-based, not `"git diff" in command`, so
     `git -c <cfg> diff ...` is recognised, as is a diff living in a command
     substitution — both the unquoted `CHANGED=$(git diff ...)` form and the
     quoted `CHANGED="$(git diff ...)"` house style.
+
+    ⛔ `git log --name-only` IS A CHANGED-SET SELECTION TOO, and it needs the same
+    flag for the same reason: on a RANGE it enumerates every path any commit in
+    that range touched, so without `--no-renames` a rename reports only its
+    DESTINATION and the moved file's guard silently never runs — #4378 in the
+    `log` spelling. It was unparsed until `security.yml` began enumerating its
+    gitleaks policy-probe paths this way, where the fail-closed net below
+    reported a CORRECT change as "unparsed" rather than grading its flag.
     """
     found: list[tuple[int, str]] = []
     for lineno, command in iter_shell_commands(text):
         tokens = _shell_tokens(command)
-        if "git" in tokens and "diff" in tokens and "--name-only" in tokens:
+        if (
+            "git" in tokens
+            and ("diff" in tokens or "log" in tokens)
+            and "--name-only" in tokens
+        ):
             found.append((lineno, command))
     return found
 
@@ -23871,7 +24175,8 @@ def changed_set_git_diff_offenders(text: str) -> list[tuple[int, str]]:
     """Changed-set diff commands that do NOT actually disable rename detection.
 
     An offender is a parsed command where `--no-renames` is ABSENT, or present
-    only after the first `--` (where git ignores it).
+    only after the first `--` (where git ignores it). Applies to the `git log` spelling as
+    well — see `changed_set_git_diff_commands`.
     """
     return [
         (lineno, command)
@@ -23906,8 +24211,8 @@ def unparsed_changed_set_diff_lines(text: str) -> list[tuple[int, str]]:
     """Comment-stripped raw lines that carry a changed-set spelling the parser MISSED.
 
     This is the pin's fail-closed net. `changed_set_git_diff_commands` recognises
-    exactly one spelling (`git diff … --name-only`); any other way of writing a
-    changed-set diff (`--name-status`, `--diff-filter`, an `eval`/`sh -c` whose
+    two spellings (`git diff … --name-only` and `git log … --name-only`); any other
+    way of writing a changed-set diff (`--name-status`, `--diff-filter`, an `eval`/`sh -c` whose
     quoted argument names the command, a spelling added after this file was
     written) yields no parsed command, so before this check it passed silently —
     the failure mode every review cycle of #4378 kept re-closing one spelling at a
@@ -24132,6 +24437,31 @@ def test_changed_set_parser_reads_commands_not_lines():
         '|| git diff --no-renames --name-only "$BASE" HEAD)\n'
     )
     assert changed_set_git_diff_offenders(both_flagged) == []
+
+
+def test_changed_set_parser_reads_git_log_enumerations():
+    """#4378 in the `git log` spelling: a range enumeration needs `--no-renames` too.
+
+    `git log --name-only A..B` lists every path any commit in the range touched,
+    so a rename without `--no-renames` reports only its DESTINATION and the moved
+    file's guard never runs — the same defect as the `git diff` spelling, reached
+    through a command the parser did not recognise until `security.yml` enumerated
+    its gitleaks policy-probe paths this way. Unrecognised, a CORRECT line reached
+    the fail-closed net as "unparsed" (a red on a good change) instead of having
+    its flag graded. Both directions are pinned here.
+    """
+    flagged = (
+        "changed=$(git log --name-only --no-renames --diff-merges=first-parent "
+        '--pretty=format: "${range}" | awk \'NF\')\n'
+    )
+    assert len(changed_set_git_diff_commands(flagged)) == 1, flagged
+    assert changed_set_git_diff_offenders(flagged) == []
+    flagless = (
+        "changed=$(git log --name-only --diff-merges=first-parent "
+        '--pretty=format: "${range}" | awk \'NF\')\n'
+    )
+    assert len(changed_set_git_diff_commands(flagless)) == 1, flagless
+    assert len(changed_set_git_diff_offenders(flagless)) == 1, flagless
 
 
 def test_changed_set_parser_splits_on_every_documented_separator():
@@ -25301,41 +25631,48 @@ def test_the_lane_files_duration_key_is_classified_not_drift():
     # The counterfactual is the load-bearing half: with the lane removed the
     # SAME key IS drift, which proves the assertion above is testing the lane
     # and not merely an empty guard that would pass for any manifest.
+    import tools.ci_selection as cs
+
     m = load_manifest()
     assert duration_issues(m) == [], (
         "the lane's declared duration must not read as unclassified drift")
-    without = dict(m)
-    without.pop("on_demand")
-    assert any(THE_EXPENSIVE_EVAL in i for i in duration_issues(without)), (
-        "control: with the lane absent this key IS drift — if this passes too, "
-        "the guard above is vacuous")
+    effective = cs.effective_manifest(m)
+    assert THE_EXPENSIVE_EVAL not in effective["surfaces"]["core"], (
+        "the lane keeps the file OUT of every surface — that is what makes it "
+        "non-gating")
+    assert THE_EXPENSIVE_EVAL not in cs.fast_pool(effective), (
+        "the lane keeps the file out of the fast pool")
+    # Control: with the lane removed the file is no longer non-gating. Its
+    # EXISTENCE is derived into `core` (not drift), so it returns to the gate
+    # and its duration key stays classified.
+    without = {**m, "on_demand": []}
+    eff_without = cs.effective_manifest(without)
+    assert THE_EXPENSIVE_EVAL in eff_without["surfaces"]["core"], (
+        "removing the lane must put the file back on the gate via derivation")
+    assert THE_EXPENSIVE_EVAL in cs.fast_pool(eff_without)
+    assert duration_issues(eff_without) == []
 
 
-def test_the_lane_is_a_classification_for_integrity_too():
-    # Same defect, other guard: `integrity()` asks "is this test file
-    # classified?". A lane file is deliberately absent from every surface, so
-    # without the lane it reads as DRIFT (a test file nobody registered) and
-    # `--integrity` reds. This is the guard whose failure would be "fixed" by
-    # re-registering the file into a surface — silently putting it back on the
-    # gate. Counterfactual pinned the same way.
-    assert integrity(load_manifest()) == [], (
-        "the lane's file must not read as unregistered drift")
+def test_the_lane_stays_out_of_surfaces_until_its_lane_entry_is_removed():
+    # #1431/#2876: existence is derived at read time, but a LANE file stays
+    # out of every surface; the lane is what keeps it off the gate, and
+    # removing the lane returns it to the gate via derivation into `core`.
+    import tools.ci_selection as cs
+
     assert classify_test_file(THE_EXPENSIVE_EVAL, load_manifest()) is None, (
         "the file is deliberately in NO surface — that is what makes the lane "
         "necessary rather than decorative; if it acquires a surface, the "
         "exclusion in fast_pool becomes the only thing keeping it off the gate")
-    # The counterfactual, ASSERTED. The docstring above claimed this test pinned
-    # one "the same way" as its sibling, and it did not — the sibling pops the
-    # lane and asserts drift while this test asserted only the clean direction.
-    # With the lane removed the file IS unregistered drift; without that half,
-    # a `integrity()` that simply returned [] for everything would pass here.
-    without = dict(load_manifest())
-    without.pop("on_demand")
-    assert THE_EXPENSIVE_EVAL in integrity(without), (
-        "control: with the lane absent the file really is unregistered drift — "
-        "if this also passes, the assertion above is vacuous")
-    assert THE_EXPENSIVE_EVAL not in integrity(load_manifest()), (
-        "and with the lane present it is classified, which is the actual claim")
+    # With the lane present the file is in a lane, NOT derived into a surface.
+    assert THE_EXPENSIVE_EVAL not in cs.effective_manifest(
+        load_manifest())["surfaces"]["core"], (
+        "a laned file must not be derived into a surface")
+    # Control: with the lane absent the file returns to the gate by
+    # read-time derivation into `core` rather than becoming manifest drift.
+    without = dict(load_manifest(), on_demand=[])
+    assert cs.classify_test_file(
+        THE_EXPENSIVE_EVAL, cs.effective_manifest(without)) == "core", (
+        "control: removing the lane puts the file back on the gate")
 
 
 def test_a_null_on_demand_key_is_reported_not_a_traceback():
@@ -25355,19 +25692,20 @@ def test_a_null_on_demand_key_is_reported_not_a_traceback():
     assert any("present but EMPTY" in i for i in leg_coverage_issues(m)), (
         "the guard must still FIRE for the state a human actually types")
     # Every other consumer must survive the null form too — they each called
-    # on_demand_files() and each raised. They must RETURN (fail closed with a
-    # report), not merely not-crash: with the lane nulled the file is genuinely
-    # unclassified, so drift IS the correct answer here and asserting an empty
-    # list would pin the wrong behaviour.
-    assert isinstance(integrity(m), list), "must report drift, not raise"
-    assert any(THE_EXPENSIVE_EVAL in x for x in integrity(m)), (
-        "with the lane nulled the file really is unclassified — the guard must "
-        "say so rather than crash")
+    # on_demand_files() and each raised. The null-lane guard is pinned by the
+    # derivation assertion below, which puts the existing eval file back into
+    # `core` when the lane reads empty (plus the two consumers that call
+    # on_demand_files below, neither of which may raise).
+    import tools.ci_selection as cs
+
+    assert cs.classify_test_file(
+        THE_EXPENSIVE_EVAL, cs.effective_manifest(m)) == "core", (
+        "a null lane excludes nothing, so the file is derived into the gate")
     assert isinstance(duration_issues(m), list)
     assert isinstance(fast_pool(m), list), "must not raise on a null lane"
 
 
-def test_the_surface_audit_separates_the_lane_from_drift():
+def test_the_surface_audit_separates_the_lane_from_drift(tmp_path):
     # The lane file is unregistered ON PURPOSE — that is what the lane means.
     # Listing it under "files in NO surface" reads as drift, and the obvious
     # fix for that reading is to re-register the file into a surface, which
@@ -25377,16 +25715,97 @@ def test_the_surface_audit_separates_the_lane_from_drift():
     # first version of the render fix read `report["manifest"]` — a key the
     # report does not carry — so it silently evaluated to an empty list and
     # the note never appeared. A fix that cannot fail is not a fix.
-    r = surface_audit(load_manifest())
+    #
+    # ⛔ A FIXTURE TREE, NOT `tests/` ITSELF (#14948 / #14775). This row used to
+    # call `surface_audit(load_manifest())` with the REAL manifest and the REAL
+    # tests tree, so every run AST-scanned the whole population the audit walks
+    # (`tests_dir.rglob("test_*.py")` minus `tests/e2e/` = 1,553 files at
+    # `b3d19b63e4`; not the 1,694 that the whole `*.py` tree holds, which is the
+    # count an earlier draft of this comment quoted — corrected by review P2).
+    # Measured cost: 50.18 s call + 4.21 s setup here (16-core, quiet) and 363 s
+    # on the box that reported #14775 — against this item's own 300 s budget on
+    # that box, i.e. a permanent false red on whichever lane ran it. The cost was
+    # recomputed on every unrelated landing too — the audit walks the tree, so a
+    # new test file anywhere raised it. The two CLAIMS are about classification,
+    # not about the size of the tree, so they ride the same synthetic repo the
+    # rest of this family uses (`_audit_repo`) with the REAL manifest: the lane
+    # file is classified into the lane and never into drift, and the renderer
+    # names the lane.
+    repo = _audit_repo(tmp_path, {
+        f"tests/{THE_EXPENSIVE_EVAL}": "import os\n",
+        "tests/test_unregistered.py": "import os\n",
+    })
+    m = load_manifest()
+    assert THE_EXPENSIVE_EVAL in on_demand_files(m), (
+        "setup: the REAL manifest must lane the file, or the arm below is vacuous")
+    r = surface_audit(m, repo=repo, tests_dir=repo / "tests")
     assert THE_EXPENSIVE_EVAL not in r["no_surface"], (
         "a lane file is not drift — it is classified, into a lane")
     assert THE_EXPENSIVE_EVAL in r["on_demand"], (
         "the report must carry the lane, or the renderer cannot show it")
+    # Non-vacuity: an unregistered file with no lane IS drift in the same report.
+    assert "test_unregistered.py" in r["no_surface"], (
+        "control: the same fixture must report an unlaned, unregistered file as "
+        "drift — if this passes, `no_surface` is empty for everything")
     rendered = render_surface_audit(r)
     assert "in the on_demand lane" in rendered, (
         "the rendered audit must name the lane; the fix that read a missing key "
         "produced no line at all and still passed its own test")
     assert THE_EXPENSIVE_EVAL in rendered
+
+def test_surface_audit_cli_grades_the_declared_manifest(monkeypatch, tmp_path, capsys):
+    """#2876 review: `--surface-audit` must read the DECLARED manifest.
+
+    Read-time derivation classifies every existing test file into `core`, so
+    auditing the DERIVED manifest makes `no_surface` structurally empty and an
+    unregistered file disappears from the report. Drive the CLI over a fixture
+    repo/tree with one unregistered test file.
+    """
+    import tools.ci_selection as cs
+
+    repo = _audit_repo(tmp_path, {"tests/test_unregistered.py": "import os\n"})
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text(yaml.safe_dump(_audit_manifest()))
+    monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(cs, "REPO", repo)
+    monkeypatch.setattr(cs, "TESTS_DIR", repo / "tests")
+    monkeypatch.setattr(sys, "argv", ["ci_selection.py", "--surface-audit"])
+    assert cs.main() == 0
+    out = capsys.readouterr().out
+    assert "files in NO surface (1)" in out, out
+    assert "test_unregistered.py" in out, out
+
+
+def test_integrity_cli_grades_a_slow_file_on_the_declared_manifest(
+        monkeypatch, tmp_path, capsys):
+    """#2876 review F2: `slow_file_issues` in `--integrity` reads the DECLARED map.
+
+    A hand-edit adding an existing file to `slow_files` without a surface row is
+    a NAMED red ("slow file ... is not in any surface"). Read-time derivation
+    would place the existing file in `core` and mask that red, so the CLI must
+    grade the declared manifest for this leg.
+    """
+    import tools.ci_selection as cs
+
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    for name in ("test_known.py", "test_slow.py"):
+        (tests_dir / name).write_text("")
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text(
+        "surfaces:\n"
+        + "".join(f"  {s}: []\n" for s in cs.SOURCE_PATTERNS if s != "core")
+        + "  core:\n  - test_known.py\n"
+        "tier1:\n- test_known.py\n"
+        "slow_files:\n- test_slow.py\n"
+    )
+    monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(cs, "TESTS_DIR", tests_dir)
+    monkeypatch.setattr(sys, "argv", ["ci_selection.py", "--integrity"])
+    assert cs.main() == 1
+    out = capsys.readouterr().out
+    assert "slow file test_slow.py is not in any surface" in out, out
+
 
 def test_a_dead_on_demand_entry_is_reported():
     # The guard this replaces was VACUOUS: `classified` had just been updated
@@ -26201,55 +26620,38 @@ def test_the_write_path_cost_instrument_and_its_evidence_select_the_pin():
         assert r["full"] is False, (subject, r)
 
 
-def test_the_cypher_census_tool_and_doc_select_the_census_suite():
-    # #13098: `tests/test_13098_cypher_inventory.py` is `core`-registered, and its pins
-    # compare `tools/cypher_inventory.py`'s own count against the counts PINNED IN THE
-    # CENSUS SOURCE — so the tool, its harness, that TRACKED source and the RENDERED
-    # document are ALL subjects of the suite. ⛔ BOTH `.md` paths are entries, for two
-    # DIFFERENT diffs: `CYPHER-INVENTORY.src.md` (tracked) for the ordinary edit, and
-    # `CYPHER-INVENTORY.md` (the rendered, gitignored document) for the one diff that
-    # CAN carry it — a modify/delete conflict resolved by "keep our version" RE-STAGES
-    # the gitignored file. So it is NOT "a file no diff carries": `.gitignore` keeps it
-    # out of every OTHER diff, which is why its entry is inert there — and the reading
-    # this comment used to state ("no diff carries it") is the one round 11 falsified.
-    # Without the CORE_ALSO entries this was the #3261/#6388 silent-drop
-    # class: `tools/` is in `NON_PYTHON_PREFIXES`, so a tool-only diff was filtered out
-    # BEFORE the `core` fallback and took the docs-only early return, and the harness's
-    # exit-code contract was graded by nothing.
+def test_the_cypher_inventory_tool_selects_its_write_safety_guard():
+    # #14948 (wave 2): `tests/test_cypher_inventory_write_safety.py` is `core`-registered
+    # and its subject is `tools/cypher_inventory.py` — the `--render` verb that refuses to
+    # write over its own source, over git metadata and over any tracked path. `tools/` is
+    # in `NON_PYTHON_PREFIXES`, so without the CORE_ALSO entry a tool-only diff is
+    # filtered out BEFORE the `core` fallback and takes the docs-only early return: the
+    # destructive-write guard would be unrun on the one diff that can break it.
     #
-    # Mutation check: removing any ONE of the entries below empties `surfaces` for that
-    # path and drops the suite from `test_files` — measured at the reviewed head. The
-    # rendered document's re-stage diff is the one where that is most misleading: the
-    # path still takes the docs-only early return, so the outcome is `surfaces: []` with
-    # a docs-only remainder — the census suite is ABSENT, the selection is NOT empty
-    # (measured WITH THAT ENTRY REMOVED: `select(["docs/architecture/CYPHER-INVENTORY.md"], …)`
-    # -> `surfaces=[]` and a `test_files` set that does NOT contain this suite, while a docs
-    # path that DOES match a named surface — `STORAGE-ARCHITECTURE.md`, which the manifest
-    # maps to `onboarding` — still selects a non-empty set; with the entry in place the same
-    # call answers `surfaces=['core']` and INCLUDES the suite).
-    # ⛔ No `test_files` TOTAL is typed on either side, deliberately: it is a population that
-    # moves every time a `core` test file lands. An earlier revision of this comment typed the
-    # then-current total and a merge moved it (the merge brought
-    # `tests/test_expansion_fusion_14344.py`, itself a `core` member, into the selection),
-    # which is the rot this file's neighbours de-rot for the same reason. Re-derive from
-    # `_sel`, never copy.
-    for subject in (
-        "tools/cypher_inventory.py",
-        "tools/cypher_diff_harness.py",
-        "docs/architecture/CYPHER-INVENTORY.src.md",
-        # ⛔ THE RENDERED DOCUMENT IS ITS OWN SUBJECT, and it is the one that matters
-        # for the failure this split exists to remove: a modify/delete conflict
-        # resolved by "keep our version" RE-STAGES the gitignored file, and
-        # `test_the_rendered_document_is_not_tracked` is the only thing that reds on
-        # it. With this entry removed, that diff selects `surfaces: []` and the suite
-        # is ABSENT — measured at #13098 review round 11 — so the arm was unscheduled
-        # for the exact re-add it was written to catch. On every other diff the entry
-        # is inert: `.gitignore` keeps the path out of the changed set.
-        "docs/architecture/CYPHER-INVENTORY.md",
+    # ⛔ THE DOC AND HARNESS SUBJECTS ARE GONE, deliberately. `test_13098_cypher_inventory.py`
+    # (deleted here) read `docs/architecture/CYPHER-INVENTORY.src.md`, the rendered
+    # `CYPHER-INVENTORY.md` and `tools/cypher_diff_harness.py`, and each of those needed its
+    # own CORE_ALSO entry or its diff selected NO surface. No surviving test reads any of
+    # them, so the entries went with the suite rather than pulling all of `core` (~879
+    # files) for a diff nothing grades. The document is still graded — by
+    # `tools/cypher_inventory.py --check`, a TOOL step in `cypher-diff.yml`.
+    #
+    # ⛔ AND THE HARNESS IS A SEPARATE SUBJECT with its own survivor
+    # (`tests/test_cypher_diff_harness_safety.py`): it was dropped from `CORE_ALSO` in this
+    # PR on the FALSE premise that "no surviving test reads it". A harness-only diff then
+    # took the docs-only early return — tier-1 smoke, survivor ABSENT — so a regression in
+    # `_refuse_a_foreign_graph`'s call site, the ambient-store guard, `_redact` or the
+    # exit-code boundary would merge with no test evidence. Both paths are asserted here.
+    #
+    # Mutation check: removing either CORE_ALSO entry empties `surfaces` for that path and
+    # drops its guard from `test_files` — the first assert of its pair is the row that reds.
+    for subject, guard in (
+        ("tools/cypher_inventory.py", "test_cypher_inventory_write_safety.py"),
+        ("tools/cypher_diff_harness.py", "test_cypher_diff_harness_safety.py"),
     ):
         r = _sel([subject])
         assert "core" in r["surfaces"], (subject, r)
-        assert "test_13098_cypher_inventory.py" in r["test_files"], (subject, r)
+        assert guard in r["test_files"], (subject, r)
         assert r["full"] is False, (subject, r)
 
 
@@ -26406,11 +26808,14 @@ def test_gh_read_cache_guard_is_REGISTERED_so_the_required_gate_can_see_it():
     # in NO surface, so the REQUIRED `manifest-integrity` leg redded on every run
     # (measured at 695c2277f: `manifest drift: ['test_gh_read_cache.py']`) AND no
     # leg selected the suite — the two harms have one root and one fix.
-    m = load_manifest()
+    # Inspect the DECLARED manifest (`derive=False`): read-time derivation would
+    # put the existed file back into `core` and keep this pin green even if the
+    # row were deleted (#2876 review F1).
+    m = load_manifest(derive=False)
     assert "test_gh_read_cache.py" in m["surfaces"]["core"], (
-        "the file must be a `core` member or `--integrity` reds the required gate"
+        "the file must be a declared `core` member, or the registration row "
+        "is missing and only read-time derivation is masking it"
     )
-    assert integrity(m) == [], integrity(m)
     # A PR-added fast-pool file needs a `durations` row at all (the #3400/#4348
     # trap); the VALUE is the flat default only until junit measures it.
     assert "test_gh_read_cache.py" in m.get("durations", {}), (
@@ -27038,14 +27443,21 @@ def test_the_committed_map_still_declares_its_three_caps():
     `test_lane_stash.py` 355.0 -> 25.4.
 
     WHY THIS PIN LIVES HERE, and not beside the mechanism in `test_ci_timing.py`.
-    `tests/test_ci_timing.py` already asserts `floors` is non-empty — but a PR that
-    edits ONLY `config/ci-surfaces.yml` does not select it. Measured with the map's
-    own selector (`ci_selection.py --changed-files config/ci-surfaces.yml`):
-    `full=False`, `surfaces=['core']`, and `test_ci_timing.py` is in NEITHER
-    `test_files` NOR `slow_selected` — while `test_ci_selection.py` IS in
-    `slow_selected`, in every diff shape that touches the map (map alone, map+code,
-    map+docs, map+`.gitattributes`). So the map's only pin on its own caps is this
-    file's, and a gate whose pin cannot be selected is not a gate (#10704 review).
+    `tests/test_ci_timing.py` already asserts `floors` is non-empty — and #15007
+    MOVED that file off `core` onto the `ci_tooling` surface, whose whole point is
+    that it is not selected by a product diff. What keeps this pin reachable on
+    the map's own edits is the `CORE_ALSO` row for `config/ci-surfaces.yml`
+    (`tools/ci_selection.py`): measured with the map's own selector
+    (`ci_selection.py --changed-files config/ci-surfaces.yml`), `full=False`,
+    `surfaces=['ci_tooling', 'core']`, and `test_ci_timing.py` is now in
+    `test_files` — while before #15007 it was in NEITHER `test_files` NOR
+    `slow_selected` (it was `sdk`-registered only), which is the gap that made this
+    file's own pin the map's only reachable one. `test_ci_selection.py` IS still in
+    `slow_selected` on every diff shape that touches the map (map alone, map+code,
+    map+docs) — and, since #15007, on a `*_record_*.sql`-only diff too, because the
+    family rule co-selects `ci_tooling`. A gate whose pin cannot be selected is not
+    a gate (#10704 review), so this paragraph is the record of WHICH selections
+    carry it.
 
     DELETING the block was measured, not assumed: with it removed, `ci_manifest.py`,
     `registry_integrity.py`, `ci_selection.py --integrity` and
@@ -27155,7 +27567,6 @@ def test_the_workflow_matrix_is_derived_and_the_watchdog_is_per_shard():
     dl = next(s for s in wf["jobs"]["canary-streak"]["steps"]
               if s.get("name", "").startswith("Download producer-shard"))
     assert dl["with"]["name"] == "pytest-canary-producer"
-
 
 
 # ── a record that says an arm is GONE must agree with the tree ────────────────
@@ -27322,7 +27733,11 @@ _CUT_CLAIM_FILES = (
     # source records, so none of them was graded — the same "a record nothing grades"
     # defect this pin exists for, one level up.
     "tests/test_ci_timing.py",
-    "tests/test_capstone_preregistration_9075.py",
+    # ⛔ `tests/test_capstone_preregistration_9075.py` was here (a docstring calling a restored
+    # arm a B7 casualty). The CI-shape pin that paragraph belonged to was DELETED 2026-12-06 as a
+    # re-cut treadmill, and with it the file's last CUT claim — so the entry goes too. The scan's
+    # scope is a list of RECORDS; a source whose last verdict is gone is not one, and leaving it
+    # here would ask the scan to grade silence.
 )
 
 

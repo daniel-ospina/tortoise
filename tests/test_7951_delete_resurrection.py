@@ -102,6 +102,24 @@ def _source_count(proj, sid: str) -> int:
                 url=f"session:{sid}")
 
 
+def _session_assignments(proj, sid: str) -> set[str]:
+    return set(_one(proj, "MATCH (m:Meta {kind:$kind}) RETURN collect(m.key)",
+                    kind=f"custom-{sid}"))
+
+
+def _assign_session_types(proj, sid: str) -> None:
+    """Explicit types are independent of the cache nodes they describe."""
+    from tortoise.projection import _replay_write_scope
+
+    with _replay_write_scope():
+        for label, prop, value in (
+            ("Point", "id", _ha._capture_turn_id(sid, 0)),
+            ("Event", "eventId", _ha._session_capture_event_id(sid)),
+            ("Source", "url", f"session:{sid}"),
+        ):
+            proj._apply_type_pins(label, prop, value, {"kind": f"custom-{sid}"})
+
+
 def _nodes_edges(proj) -> tuple[set, set]:
     """Full node + edge identity sets (no properties/ids that a replay may
     legitimately re-derive). An engine-agreement check must compare EDGES as
@@ -413,8 +431,14 @@ class TestDeletedSessionDoesNotResurrect:
         proj = sdk._get_proj()
         _capture(tc, SID)
         _capture(tc, SIBLING)
+        _assign_session_types(proj, SID)
+        _assign_session_types(proj, SIBLING)
+        sibling_types = _session_assignments(proj, SIBLING)
+        assert len(_session_assignments(proj, SID)) == len(sibling_types) == 3
 
         _delete(tc, SID)
+        assert not _session_assignments(proj, SID)
+        assert _session_assignments(proj, SIBLING) == sibling_types
         proj.rebuild_all(_log_dir(sdk), confirm_destructive=True)
 
         assert _session_count(proj, SID) == 0, "deleted session resurrected"
@@ -552,6 +576,37 @@ class TestReplaySourceMintAnchorIsDerived:
             "session:some-new-path": 7,
             "session:created-not-merged": 7,
         }, "the mint observer is not structurally tied to the write"
+
+    def test_observer_reads_the_url_from_an_id_keyed_mint(self):
+        """`#15735` moved the url OUT of the MERGE pattern: a `:Source` is keyed
+        on its immutable `id`, and the url is written as the LOOKUP property in
+        the statement's SET list. The anchor asks "did a later record
+        re-materialise `session:<id>`?", so it must read the url from the
+        write's own assignment — otherwise the anchor is silently DISARMED while
+        this suite's structural claim ("keys off the write") still looks true.
+
+        Both real spellings are covered, because both exist in the tree: the
+        plain `s.url=$url` (``_mint_source_stub``) and the
+        `SET s.url=coalesce(s.url, $did)` the hosted transcript writer issues,
+        whose url param is not even called `url`.
+        """
+        from tortoise.projection import FalkorProjection
+
+        proj = object.__new__(FalkorProjection)
+        proj._replay_mint_seq = {}
+        proj._replay_seq = 4
+        proj._observe_replay_mint(
+            "MERGE (s:Source {id:$id}) ON CREATE SET s.url=$url, "
+            "s.canonicalUrl=$cu",
+            {"id": "src_abc", "url": "session:id-keyed", "cu": "session:id-keyed"})
+        proj._observe_replay_mint(
+            "MERGE (s:Source {id:$did}) SET s.url=coalesce(s.url, $did), "
+            "s.title=$title",
+            {"did": "session:coalesced", "title": "t"})
+        assert proj._replay_mint_seq == {
+            "session:id-keyed": 4,
+            "session:coalesced": 4,
+        }, "an id-keyed mint escaped the Source anchor (#15735)"
 
     def test_observer_records_any_session_minting_statement(self):
         """Round 3: the CONTAINER anchor is derived the same way — every
@@ -980,59 +1035,29 @@ class TestOrphanedWriteSweepIsJournaled:
         """The delete-during-capture sweep removes this capture's orphaned
         turn Points / Event / Source and must journal each removal.
 
-        Deterministic white-box trigger (mirroring
-        ``test_onboarding_w6_capture_disclosure``'s guard test): every
-        Session-existence probe reports the Session already gone (so the
-        capture takes its dead branch and calls the sweep), and the sweep's
-        guarded delete is answered with a matched count of 1 — the state the
-        real race produces when the guard lets an orphan through. The
-        assertion is on the EMISSION (the sweep's guard semantics are pinned
-        separately by ``test_phase_f_sweep_event_delete_session_guard``)."""
+        Remove just the container before the receipt probe. The actual
+        guarded deletes must remove the orphans and their explicit types."""
+        from tortoise.projection import _GuardedGraph, _replay_write_scope
+
         tc, sdk = hosted
-        real_proj = sdk._get_proj()
-        real_query = real_proj.g.query
+        proj = sdk._get_proj()
         sid = "s-7951-sweep"
+        real_query = _GuardedGraph.query
+        before = set()
 
-        def fake_query(query, params=None, **kw):
-            merged = dict(params or {})
-            merged.update(kw)  # state helpers pass params as **kwargs
-            if ("DETACH DELETE" in query
-                    and ("p.id IN $ids" in query
-                         or "e.eventId = $eid" in query
-                         or "src:Source {url:$url}" in query)):
-                # the sweep's guard let the orphan through: one row removed.
-                return type("Rows", (), {"result_set": [[1]]})()
-            if "count(s)" in query and "{id:$sid}" in query:
-                # "the delete already won": 0 Sessions, null state columns.
-                return type("Rows", (), {
-                    "result_set": [[0, None, None, None]]})()
-            return real_query(query, params=merged)
+        def racing_query(self, query, params=None, **kw):
+            if query == "MATCH (s:Session {id:$sid}) RETURN count(s)" and not before:
+                _assign_session_types(proj, sid)
+                before.update(_session_assignments(proj, sid))
+                with _replay_write_scope():
+                    real_query(self, "MATCH (s:Session {id:$sid}) DETACH DELETE s",
+                               params={"sid": sid})
+            return real_query(self, query, params=params, **kw)
 
-        class _FakeProj:
-            g = type("G", (), {"query": staticmethod(fake_query)})()
-            query = staticmethod(fake_query)
-
-            def __getattr__(self, name):  # delegate everything else
-                return getattr(real_proj, name)
-
-        class _GuardSdk:
-            def _get_proj(self):
-                return _FakeProj()
-
-            def __getattr__(self, name):
-                return getattr(sdk, name)
-
-        real_make_sdk = _ha._make_sdk
-
-        def patched_make_sdk(namespace=None, **kw):
-            if namespace == TEAM_ID:
-                return _GuardSdk()
-            return real_make_sdk(namespace=namespace, **kw)
-
-        monkeypatch.setattr(_ha, "_make_sdk", patched_make_sdk)
-        r = tc.post("/v1/sessions", json={"conversation": CONV,
-                                          "session_id": sid})
-        assert r.status_code == 200, r.text
+        monkeypatch.setattr(_GuardedGraph, "query", racing_query)
+        _capture(tc, sid)
+        assert len(before) == 3
+        assert not _session_assignments(proj, sid)
 
         recs = _journal(sdk)
         swept = [
@@ -1095,8 +1120,14 @@ class TestOrphanedWriteSweepIsJournaled:
                 return type("Rows", (), {"result_set": [[1]]})()
             if "count(s)" in query and "{id:$sid}" in query:
                 # "the delete already won": 0 Sessions, null state columns.
+                # ⛔ ONE COLUMN PER SELECTED COLUMN, not "the few I care about":
+                # #15541 appends `s.capture_diagnostics` to this probe (the
+                # replay-diagnostic read), so a short fake row now raises
+                # IndexError out of the capture instead of taking the
+                # gone-branch. Order: count(s), capture_ok, capture_extractor,
+                # harness, capture_diagnostics.
                 return type("Rows", (), {
-                    "result_set": [[0, None, None, None]]})()
+                    "result_set": [[0, None, None, None, None]]})()
             return real_query(query, params=merged)
 
         class _FakeProj:
@@ -1170,7 +1201,7 @@ class TestOrphanedWriteSweepIsJournaled:
                 # Dead-branch reads see the Session gone (4 columns — the
                 # capture's session-state read indexes all of them).
                 return type("Rows", (), {
-                    "result_set": [[0, None, None, None]]})()
+                    "result_set": [[0, None, None, None, None]]})()
             return real_query(query, params=merged)
 
         class _FakeProj:

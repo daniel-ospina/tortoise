@@ -375,15 +375,19 @@ class TestDeprovisionOnDelete:
     def test_an_uncertified_acl_walk_DROPS_what_it_saw_and_says_SO(self, monkeypatch, caplog):
         """The policy is best-effort — recorded by C4 in `e2131c6847`, "Best-effort per
         graph (a committed purge never fails on a drop)" — so an uncertified walk
-        must NOT raise. It must be LOUD instead: the ids it saw are a LOWER
-        BOUND, and the credential on any graph past it outlives every way to name
-        it (the operator can only drop it by hand if the bound is announced).
+        must NOT raise. It must be LOUD instead, and it must return a verdict the
+        CALLER refuses on (#13287): the ids it saw are a LOWER BOUND, so the
+        users it saw are still dropped (best-effort, `e2131c6847`), but the
+        graphs those ids do NOT cover may never be deleted — after
+        `purge_org_control_plane` nothing can name them.
 
-        Mutant: delete the `if not complete:` block — the drop still happens, so
-        this reds on the LOG assertion, which is why the assertion is the log and
-        not the exception: making this raise would reverse that policy (`e2131c6847`),
-        which is a docstring review finding, NOT a decision stated on #2113 (see the
-        function's own docstring).
+        ⛔ THE TWO HALVES DID NOT CONFLICT: `e2131c6847` is a DROP policy (a
+        committed purge never fails on a drop), and #13287 is about the READ.
+        This function still does not raise, which is what that policy governs;
+        the caller refuses on `False`, which is the new contract.
+
+        Mutant: `return complete` → `return True` — reds on the verdict assertion.
+        Mutant: delete the `if not complete:` warning — reds on the log assertion.
         """
         from tortoise import hosted_api as ha
 
@@ -402,10 +406,11 @@ class TestDeprovisionOnDelete:
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
                             lambda: _CP())
         caplog.set_level(logging.WARNING, logger="tortoise.hosted_api")
-        ha._drop_org_acl_users("o1")           # must NOT raise (`e2131c6847`)
+        assert ha._drop_org_acl_users("o1") is False  # no raise (`e2131c6847`)
         assert dropped == ["g_1"], dropped     # best-effort still drops what it saw
         text = " ".join(r.getMessage() for r in caplog.records)
         assert "LOWER BOUND" in text and "o1" in text, text
+        assert "REFUSED" in text, text          # the caller's refusal is announced
 
     def test_a_seam_without_query_all_is_ANNOUNCED_not_silent(self, monkeypatch, caplog):
         """⛔ THE FAILURE MODE THE DELETED `getattr` SEAM INTRODUCED (#13205
@@ -425,7 +430,8 @@ class TestDeprovisionOnDelete:
 
         Mutant: delete the `_logger.warning` in the handler (keep the `return`)
         — reds on the log assertion here, while the sweep still does not raise
-        (`e2131c6847`; not a decision stated on #2113).
+        from THIS function (`e2131c6847`; not a decision stated on #2113). Since
+        #13287 it returns False, so the CALLER refuses the graph drops.
         """
         from tortoise import hosted_api as ha
 
@@ -443,21 +449,21 @@ class TestDeprovisionOnDelete:
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
                             lambda: _NoWalker())
         caplog.set_level(logging.WARNING, logger="tortoise.hosted_api")
-        ha._drop_org_acl_users("o1")       # must NOT raise (`e2131c6847`)
+        assert ha._drop_org_acl_users("o1") is False  # no raise (`e2131c6847`)
         assert dropped == [], dropped      # nothing was named, nothing dropped
         text = " ".join(r.getMessage() for r in caplog.records)
         assert "ACL-user enumeration failed" in text and "o1" in text, text
         assert "query_all" in text, text   # names the seam that cannot walk
 
     def test_a_FAILED_acl_enumeration_is_ANNOUNCED_and_not_silent(self, monkeypatch, caplog):
-        """⛔ The `except` arm is a fail-open that #13287 owns, and it is the
-        WORSE of the two: `query_all` RAISES on an outage by contract, so this arm
-        returns with `ids == []` and the caller still drops EVERY graph and
-        cascades the naming rows. It cannot refuse (`e2131c6847`, best-effort), so the
-        least it must do is SAY so — and it never reaches the `LOWER BOUND`
-        warning below, so without a sentence of its own the total loss of every
-        `tenant_<gid>` credential is completely silent.
+        """⛔ The `except` arm was THE FAIL-OPEN #13287 filed, and the WORSE of the
+        two: `query_all` RAISES on an outage by contract, so this arm returned
+        with `ids == []` while the caller went on to drop EVERY graph and cascade
+        the rows naming them. It now returns False and the caller raises, so the
+        org row stays as the #926 retry anchor — and it is still LOUD, because
+        nothing else announces that this pass enumerated nothing at all.
 
+        Mutant: `return False` → `return True` — reds on the verdict assertion.
         Mutant: restore the bare `"team ACL-user enumeration failed … : %s"`
         message — this reds on the missing clause.
         """
@@ -472,10 +478,10 @@ class TestDeprovisionOnDelete:
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
                             lambda: _Broken())
         caplog.set_level(logging.WARNING, logger="tortoise.hosted_api")
-        assert ha._drop_org_acl_users("o1") is None   # must not raise (`e2131c6847`)
+        assert ha._drop_org_acl_users("o1") is False  # no raise (`e2131c6847`)
         text = " ".join(r.getMessage() for r in caplog.records)
-        assert "NOT blocked" in text, text
-        assert "tenant_*" in text and "13287" in text, text
+        assert "REFUSED" in text, text
+        assert "tenant_<gid>" in text and "13287" in text, text
 
 
     def test_an_unreadable_enumeration_REFUSES_rather_than_erasing_a_subset(self, monkeypatch):
@@ -540,13 +546,173 @@ class TestDeprovisionOnDelete:
                             lambda: True)
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
                             lambda: _CP())
-        monkeypatch.setattr(ha, "_drop_org_acl_users", lambda oid: None)
+        monkeypatch.setattr(ha, "_drop_org_acl_users", lambda oid: True)
         monkeypatch.setattr("tortoise.supabase_control.purge_org_control_plane",
                             lambda cp, oid: purged.append(oid))
         ha._purge_deleted_orgs()
         assert purged == [], (
             "the control-plane rows were deleted after a failed enumeration — "
             "the custom graphs are now unrecoverable")
+
+    def _purge_with(self, monkeypatch, *, acl_verdict, acl_ids=("g_1",)):
+        """Drive the REAL sweep for one past-grace org with a fake control plane.
+
+        Returns ``events`` — every irreversible effect the purge performed, in the
+        order it performed it — so ONE assertion can pin a CROSS-effect order.
+
+        ⛔ ONE list, not one list per effect (round-2 review): three separate
+        lists cannot express an order *between* the halves, so a mutant that
+        hoists the graph drop above the ACL gate left all three green while the
+        docstring, the test name and the PR body all claimed the order was
+        pinned. The single log is the shape this file already uses
+        (``test_a_custom_graph_drops_its_acl_user_before_the_graph``), and the
+        same reason ``unittest.mock`` records its children's calls in the one
+        ordered ``mock_calls`` list: order BETWEEN collaborators is only
+        expressible in a shared sequence.
+        """
+        from tortoise import hosted_api as ha
+
+        rows = [{"id": "o1", "graph_name": "org_o1",
+                 "deleted_at": "2000-01-01T00:00:00+00:00", "grace_hours": 0}]
+        events: list[str] = []
+
+        class _CP:
+            def query(self, table, **kw):
+                return rows if table == "organizations" else []
+
+            def query_all(self, table, **kw):
+                assert kw.get("cursor") == "id", kw.get("cursor")
+                if acl_verdict is None:
+                    raise RuntimeError("postgrest 503 on the graphs walk")
+                return [{"id": gid} for gid in acl_ids], acl_verdict
+
+        monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                            lambda: True)
+        monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
+                            lambda: _CP())
+        monkeypatch.setattr(ha, "_acl_user_drop_hook",
+                            lambda gid: events.append(f"acl:{gid}"))
+        monkeypatch.setattr(ha, "_drop_org_graphs_strict",
+                            lambda oid, gn=None: events.append(f"graph:{oid}"))
+        monkeypatch.setattr("tortoise.supabase_control.purge_org_control_plane",
+                            lambda cp, oid: events.append(f"rows:{oid}"))
+        ha._purge_deleted_orgs()
+        return events
+
+    def test_an_OUTAGE_in_the_acl_walk_refuses_the_graphs_and_the_cascade(self, monkeypatch):
+        """⛔ THE ISSUE'S OWN FAILURE, END TO END, pinned (#13287).
+
+        `query_all` raises on an outage by contract (`supabase_control`:
+        "Failures RAISE … an outage is not an incomplete result"), so the ACL
+        pass enumerates NOTHING. Before the fix the sweep went on to drop EVERY
+        graph and cascade the rows that carried their gids one statement later —
+        every `tenant_<gid>` credential of the org orphaned, and the purge had
+        COMMITTED, so the #926 retry anchor was gone too.
+
+        What protects the invariant is the ORDER, not just the refusal: the ACL
+        pass runs first, so refusing there is refusing before anything is
+        irreversible.
+
+        Mutant: `return False` → `return True` in `_drop_org_acl_users` (or a
+        caller that ignores the verdict) — reds on the graph-drop AND the
+        cascade, both visible in the one ordered log.
+        """
+        events = self._purge_with(monkeypatch, acl_verdict=None)
+        assert events == [], (
+            "the graphs were dropped / the rows cascaded after an ACL "
+            "enumeration that certified nothing — those graphs' "
+            "`tenant_<gid>` credentials are now orphaned with the rows that "
+            "named them gone (#13287)")
+
+    def test_an_UNCERTIFIED_acl_walk_refuses_the_graphs_and_the_cascade(self, monkeypatch):
+        """⛔ #13287's second arm — the partial one (its comment (b)).
+
+        `complete=False` is an anomaly the client DETECTED (a page not strictly
+        ascending, or a filter the server did not apply), so the ids it returned
+        are a LOWER BOUND and the graphs past it were never enumerated. The users
+        it saw are still dropped (best-effort per graph, `e2131c6847`) — but the
+        graphs may not be deleted on a gid set that is missing some, because the
+        row cascade then erases the only record of the missing ones.
+
+        Mutant: `return complete` → `return True` — reds on the graph-drop and
+        the cascade (the leading `acl:g_1` entry is unchanged by that mutant and
+        is there to keep the C4 best-effort DROP policy honest).
+        """
+        events = self._purge_with(monkeypatch, acl_verdict=False)
+        # The users it DID see are still dropped (best-effort, `e2131c6847`) —
+        # and nothing irreversible follows them.
+        assert events == ["acl:g_1"], events
+
+    def test_a_CERTIFIED_acl_walk_still_purges_org_acls_then_graphs_then_rows(self, monkeypatch):
+        """NO OVER-BLOCK: the refusal above must not stall a healthy purge.
+
+        The certified arm is the one every real purge takes, so the fix would be
+        worthless if it refused here — and the ORDER is load-bearing for a
+        reason that has to be stated precisely, because the round-1 wording was
+        wrong:
+
+        - The ACL pass comes before the ROW CASCADE because the walk READS the
+          control plane's `graphs` rows, and `purge_org_control_plane` is what
+          removes them. That is the half whose order this lane depends on.
+        - The row cascade is LAST: the org row is the #926 retry anchor.
+        - The graph drop sitting *between* them is **not** load-bearing here:
+          `_drop_org_graph_impl` deletes only the FalkorDB graph and never the
+          `graphs` rows the walk reads, so ordering it after the ACL pass is not
+          what protects the enumeration. (It IS load-bearing on the REGISTRY
+          lane, where the `Graph` nodes are where the namespaces are named —
+          that is the lane below, and its `queries == []` row.)
+
+        The single ordered log is what makes the sequence assertable at all.
+
+        Mutants, each with the row it reds: refuse on the certified verdict too
+        (`if not complete or True:`) → no events at all; hoist
+        `_drop_org_graphs_strict` above the ACL gate → `graph:o1` before
+        `acl:g_1`; move `purge_org_control_plane` above the ACL gate → `rows:o1`
+        first, which is the reversal that actually breaks the read.
+        """
+        events = self._purge_with(monkeypatch, acl_verdict=True)
+        assert events == ["acl:g_1", "graph:o1", "rows:o1"], events
+
+    def test_the_REGISTRY_lane_refuses_before_it_deletes_its_nodes(self, monkeypatch):
+        """#13287 on the registry lane: the ``Graph`` nodes are the only place the
+        custom namespaces are named, so an uncertified ACL pass must refuse
+        BEFORE the ``DETACH DELETE``s — after them, both lists are gone and the
+        cascade has committed.
+
+        Mutant: ignore the verdict in `_purge_registry_org`, or move the gate
+        BELOW the four `DETACH DELETE`s — reds on the `RuntimeError` and on
+        `queries` respectively.
+
+        ⛔ `_org_graph_names` is patched to `[]` (round-2 review): without it the
+        `queries` row was not reachable by its mutant at all. `_org_graph_names`
+        builds its own SDK (`_make_sdk(namespace="registry")`), so it never sees
+        the injected `_SDK` double — whether it returned or raised depended on
+        the lane's real store, and an enumeration FAILURE would have reddened
+        this test on an unrelated row (the message does not match
+        "could not be certified"). Pinning it to `[]` makes the four deletes the
+        first thing the gate-lowered mutant reaches, so `queries == []` is the
+        row that reds.
+        """
+        from tortoise import hosted_api as ha
+
+        queries: list[str] = []
+
+        class _Reg:
+            def query(self, statement, **kw):
+                queries.append(statement)
+                return type("R", (), {"result_set": []})()
+
+        class _SDK:
+            def _get_registry(self):
+                return _Reg()
+
+        monkeypatch.setattr(ha, "_drop_org_acl_users", lambda oid: False)
+        monkeypatch.setattr(ha, "_org_graph_names", lambda *a, **k: [])
+        with pytest.raises(RuntimeError, match="could not be certified"):
+            ha._purge_registry_org(_SDK(), "o1", "org_o1")
+        assert queries == [], (
+            "the registry nodes were deleted after an ACL enumeration that "
+            "certified nothing — the custom namespaces are gone (#13287)")
 
     def test_the_whole_org_is_ACTUALLY_GONE_from_a_live_store(self, monkeypatch):
         """THE FALSIFIER for the ordering rule — a live store, the real seam.
@@ -1303,6 +1469,66 @@ class TestReaperRefusesRatherThanGuesses:
         assert bucket == reaper.BUCKET_REFUSED_UNRESOLVED, bucket
         assert "disagrees" in reason, reason
 
+    @pytest.mark.parametrize("spelling", ["org_{}_g_x", "team_{}_g_x"])
+    def test_a_foreign_graph_name_never_makes_a_customer_graph_reapable(
+            self, spelling):
+        """⛔ #13306 — a CUSTOMER's graph deleted, with its credential left live.
+
+        `organizations.graph_name` was indexed verbatim with `gid: None`, so a
+        test/agent org pointing its own pointer at `org_{customer}_g_x` made the
+        CUSTOMER's graph `reapable`: `reap()` deleted it and skipped the `DELUSER`
+        because it had no gid. Both invariants at once, on the rowless estate this
+        tool is run against (the customer's `graphs` row is GONE — ``graphs=[]``).
+
+        Driven end to end on purpose (`build_report` → `reap`), because the
+        defect is only visible as a DELETION: an index-only assertion would pass
+        on a classification that still reached `reap()`. The emptiness read is
+        faked at the store, not at the classifier, so 0 nodes is real evidence.
+        """
+        customer_ns = spelling.format("cust-1")
+        cp = _FakeCP(
+            orgs=[{"id": "agent-1", "name": "agent-signup", "email": None,
+                   "graph_name": customer_ns},
+                  {"id": "cust-1", "name": "Daylight Computer Co",
+                   "email": None, "graph_name": "org_cust-1"}],
+            graphs=[])
+        proj = _EmptyStore([customer_ns])
+
+        report = reaper.build_report(cp=cp, proj=proj)
+        row = next(r for r in report["graphs"] if r["graph"] == customer_ns)
+        assert row["bucket"] == reaper.BUCKET_REFUSED_UNRESOLVED, row
+        assert "ANOTHER org" in row["reason"], row
+
+        assert reaper.reap(report, proj=proj) == [], "a customer graph was reaped"
+        assert proj.deleted == [], proj.deleted
+
+        # The independent gate is prefix-AGNOSTIC too, so the safety does not rest
+        # on this one claim path staying the only way in (#13306).
+        assert reaper._looks_custom(
+            customer_ns, _org("agent-1", "agent-signup")) is True
+
+    def test_a_foreign_pointer_cannot_get_the_real_tenants_graph_refused(self):
+        """The other direction of #13306: refusing the CUSTOMER instead would be a
+        false refusal, and a false refusal is a leak left running.
+
+        `org_cust-1_g_x` is claimed by two orgs — the customer, whose `graphs` row
+        says it is theirs, and a test org whose `graph_name` names it foreignly.
+        Only the owner's claim survives, so the graph is filed as a customer's
+        (`kept-not-test-org`) rather than as nobody's. Before #13306 the foreign
+        row's presence made the name AMBIGUOUS and it read as an orphan.
+        """
+        cp = _FakeCP(
+            orgs=[{"id": "agent-1", "name": "agent-signup", "email": None,
+                   "graph_name": "org_cust-1_g_x"},
+                  {"id": "cust-1", "name": "Daylight Computer Co",
+                   "email": None, "graph_name": "org_cust-1"}],
+            graphs=[{"id": "g_x", "org_id": "cust-1",
+                     "namespace": "org_cust-1_g_x", "status": "active"}])
+        report = reaper.build_report(cp=cp, proj=_EmptyStore(["org_cust-1_g_x"]))
+        row = report["graphs"][0]
+        assert row["org_id"] == "cust-1", row
+        assert row["bucket"] == reaper.BUCKET_KEPT_NOT_TEST_ORG, row
+
     def test_a_registry_lane_graph_name_is_not_over_refused(self):
         """`organizations.graph_name` is authoritative VERBATIM, and for an SDK-lane
         org it is `org_{name}` with name != id (#2023). That namespace embeds no
@@ -1386,6 +1612,41 @@ class TestReaperRefusesRatherThanGuesses:
 
 def _boom(*a, **k):
     raise AssertionError("dry run must not construct the data-plane SDK")
+
+
+def _EmptyStore(names):
+    """A projection over graphs that all hold ZERO nodes, so `build_report`'s
+    emptiness read is exercised at the store boundary rather than stubbed out at
+    the classifier — a stubbed `node_count` proves nothing about a deletion."""
+
+    class _Graph:
+        def __init__(self, name):
+            self.name = name
+
+        def query(self, _cypher):
+            return type("R", (), {"result_set": [[0]]})()
+
+        def delete(self):
+            self.owner.deleted.append(self.name)
+
+    class _DB:
+        def __init__(self, owner):
+            self.owner = owner
+
+        def list_graphs(self):
+            return list(names)
+
+        def select_graph(self, name):
+            g = _Graph(name)
+            g.owner = self.owner
+            return g
+
+    class _Proj:
+        def __init__(self):
+            self.deleted: list[str] = []
+            self.db = _DB(self)
+
+    return _Proj()
 
 
 def _real_report(proj):

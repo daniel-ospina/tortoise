@@ -3,7 +3,8 @@
 
 METHOD RULE (inherited from #14592/#14606/#14721, reused not rebuilt): every
 write goes through the product's own SDK door —
-``TortoiseSDK.mine_knowledge_from_session`` — and every read (``probe_door.py``)
+``TortoiseSDK.ingest_knowledge`` (the row-16 door `mine_knowledge_from_session`
+was retired forward into, #15842) — and every read (``probe_door.py``)
 goes through the real MCP server over stdio. Nothing here builds Cypher.
 
 The corpus is READ from the committed evidence bundle and is not re-authored:
@@ -68,7 +69,7 @@ def main() -> int:
             "turns": len(doc["turns"]),
         }
         try:
-            res = sdk.mine_knowledge_from_session(
+            res = sdk.ingest_knowledge(
                 conversation=doc["turns"],
                 session_id=doc["doc_id"],
                 agent_name="14721-door-validation",

@@ -251,7 +251,14 @@ def test_status_and_last_error_agree(status_client, monkeypatch):
     assert status == "stored-extraction-failed" and last_error, (
         f"status={status!r} must AGREE with last_error={last_error!r} — a "
         "non-processed session may not clear its own failure")
-    assert "provider returned 500" in last_error, last_error
+    # #16026: this string is rendered on the dashboard, so it is a public
+    # surface — the provider's own words ("RuntimeError: provider returned
+    # 500") are replaced by a curated sentence plus a quotable ref, and the raw
+    # text reaches the server log beside that same ref.
+    assert "provider returned 500" not in last_error, last_error
+    assert "RuntimeError" not in last_error, last_error
+    ref = re.search(r"err_[0-9a-zA-Z]+", last_error)
+    assert ref, f"the sub-line must carry a quotable ref: {last_error!r}"
 
     # ── the SUCCESS half: 2xx, processed status, and a CLEARED error ─────────
     restore()  # back to the healthy mock lane (NOT monkeypatch.undo())
@@ -675,4 +682,8 @@ def test_new_columns_appended_at_end():
         "s.turn_max_index",
         # #14232: APPENDED after the tail witness — same rule, same reason.
         "s.capture_extraction_phase", "s.capture_extraction_phase_at",
+        # #15541: APPENDED after the phase pair — the persisted #15473 capture
+        # diagnostic, served PARSED (a caller must not depend on the storage
+        # encoding). Same rule, same reason: a new column goes at the END.
+        "s.capture_diagnostics",
     ], detail_sel

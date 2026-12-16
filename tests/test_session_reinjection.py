@@ -379,7 +379,19 @@ def _seed_graph(sdk, *, n_a: int = 6, n_turns: int = 2,
     """A fresh dedicated graph in the PRODUCT's shape: ``:Session`` nodes
     with PER-SESSION ``CONTAINS`` edges (the membership the C4 fetch scopes
     on — a product turn Point carries no ``session_id`` property), episodic
-    turn Points whose body is ``[role] …``, and raw chunks."""
+    turn Points whose body is ``[role] …``, and raw chunks.
+
+    ⛔ ``dedup=False`` ON EVERY SEED, and it is the FIXTURE's requirement rather
+    than a product claim: this fixture's premise IS repetition — SIX
+    byte-identical turns in session A, one in B, two identical off-pool turns —
+    because the reinjection mechanics it exercises are about a POOL of equally
+    scored rows. Since #15700 ``create_point`` dedups identical content by
+    default, so the inherited default folded those eleven points into three and
+    the post-condition below read ``got 3``. What is under test is the fetch /
+    guard / merge arithmetic over a pool, not the write door's identity rule
+    (that rule is `tests/test_15700_unified_dedup.py`'s subject), so the seed
+    asks for the twin explicitly and every assertion is unchanged.
+    """
     for sid in (SR_A, SR_B):
         sdk._get_proj().g.query(
             "MERGE (s:Session {id:$sid}) SET s.is_episodic=true",
@@ -387,19 +399,20 @@ def _seed_graph(sdk, *, n_a: int = 6, n_turns: int = 2,
     for i in range(n_a):
         sdk._create_point("event", TURN_PREFIX + MATCH_CONTENT,
                          id=f"srAp{i}", session_id=SR_A, speaker="user",
-                         is_episodic=True, status="draft")
+                         is_episodic=True, status="draft", dedup=False)
     sdk._create_point("event", TURN_PREFIX + MATCH_CONTENT, id="srBp0",
                      session_id=SR_B, speaker="user",
-                     is_episodic=True, status="draft")
+                     is_episodic=True, status="draft", dedup=False)
     # the session's OWN other turns — off-pool, so the fetch has
     # genuinely-new TURN material to inject at the product's default grain
     for i in range(n_turns):
         sdk._create_point("event", TURN_PREFIX + OFF_POOL_TURN_CONTENT,
                          id=f"srAq{i}", session_id=SR_A, speaker="user",
-                         is_episodic=True, status="draft")
+                         is_episodic=True, status="draft", dedup=False)
     for i in range(n_chunks):
         sdk._create_point("session-transcript", CHUNK_CONTENT,
-                         id=f"srAc{i}", session_id=SR_A, status="draft")
+                         id=f"srAc{i}", session_id=SR_A, status="draft",
+                         dedup=False)
     _link_sessions(sdk)
     # POST-CONDITION: membership is PER SESSION (exactly one CONTAINS edge
     # per seeded point). The fixture used to write the CARTESIAN product

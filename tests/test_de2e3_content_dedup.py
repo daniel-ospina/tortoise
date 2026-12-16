@@ -188,9 +188,9 @@ class TestDe2e3:
 
     def test_checkpoint_back_compat(self, sdk):
         """R14: checkpoint() behavior is unchanged (checkpoint-item scoping)."""
-        r1 = sdk.mine_knowledge_from_session(items=[{"wing": "w", "room": "r", "content": "hello dedup"}])
+        r1 = sdk.ingest_knowledge(items=[{"wing": "w", "room": "r", "content": "hello dedup"}])
         assert r1["filed"] == 1 and r1["duplicates"] == 0
-        r2 = sdk.mine_knowledge_from_session(items=[{"wing": "w", "room": "r", "content": "hello dedup"}])
+        r2 = sdk.ingest_knowledge(items=[{"wing": "w", "room": "r", "content": "hello dedup"}])
         assert r2["filed"] == 0 and r2["duplicates"] == 1
 
     def test_7951_checkpoint_provenance_event_reaches_journal_and_replays(
@@ -203,7 +203,7 @@ class TestDe2e3:
         ``EventRecorded/pointAdded`` and ``rebuild_all`` drops the Event."""
         from tortoise.log import EventLog
 
-        sdk.mine_knowledge_from_session(items=[{"wing": "w", "room": "r", "content": "prov"}])
+        sdk.ingest_knowledge(items=[{"wing": "w", "room": "r", "content": "prov"}])
         proj = sdk._get_proj()
         journal = EventLog(str(tmp_path / "events.jsonl")).read_all()
         prov = [e for e in journal
@@ -232,7 +232,7 @@ class TestDe2e3:
         main's #2795 D2 now RECOMPUTES ``content_hash`` on replay, so this
         test constructs the condition explicitly instead of depending on it."""
         content = "the rebuilt graph must not duplicate this checkpoint item"
-        first = sdk.mine_knowledge_from_session(items=[{"wing": "w", "room": "r", "content": content}], threshold=1.0)
+        first = sdk.ingest_knowledge(items=[{"wing": "w", "room": "r", "content": content}], threshold=1.0)
         assert first == {"filed": 1, "duplicates": 0}
         pid = sdk._query(kind="checkpoint-item")[0]["id"]
 
@@ -260,7 +260,7 @@ class TestDe2e3:
         assert sdk._content_exists(content) == pid
         # And Tier-1 dedup must reject the re-file (threshold=1.0 disables the
         # Tier-2 semantic tier so only the hash gate is under test).
-        second = sdk.mine_knowledge_from_session(items=[{"wing": "w", "room": "r", "content": content}], threshold=1.0)
+        second = sdk.ingest_knowledge(items=[{"wing": "w", "room": "r", "content": content}], threshold=1.0)
         assert second == {"filed": 0, "duplicates": 1}, second
         count = sdk._get_proj().g.query(
             "MATCH (n:Point {content:$c}) RETURN count(n)",

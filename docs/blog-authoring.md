@@ -6,8 +6,9 @@ the contract: what the body may contain, and what each construct renders as.
 
 > Verified against `website/functions/blog/_lib.ts`, which is the source of truth. If a construct is
 > missing from this page, assume it is **not** supported rather than assuming it works. The page's own
-> section structure is guarded by `tests/test_blog_authoring_doc.py` (rendered with a real CommonMark
-> parser — markdownlint cannot see an unterminated fence).
+> section structure was guarded by `tests/test_blog_authoring_doc.py` until `#14924` deleted it as a
+> document-shape pin (it rendered this page with a real CommonMark parser); nothing polices this
+> page's structure now, so treat a broken fence as yours to fix in the page.
 
 ---
 

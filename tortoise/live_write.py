@@ -937,12 +937,42 @@ def not_landed_arm_detail(write_sink: list | None) -> str:
             "the record owns this graph's positions (#14002), so this write is "
             "in NEITHER store and no journal replay can heal it; the remedy is "
             "the record itself (record_allocator_cli status, then a re-emit)")
+    # #12822/#15094: carry the failing class the refusal already recorded on
+    # the outcome. ``/health``'s aggregate counters cannot attribute ONE failed
+    # operation, so a caller that only sees ``refusal='write_failed'`` cannot
+    # tell a constraint violation from a missing migration or a connect fault —
+    # and the remedy differs for each. Read defensively via getattr so a stand-
+    # in outcome without the field (and an arm that holds no exception, whose
+    # cause is None) keeps the message byte-identical.
+    cause = getattr(getattr(write, "record", None), "cause", None)
+    cause_clause = f", cause={cause!r}" if cause else ""
     return (
-        f"the RECORD refused this write (refusal={refusal!r}); the journal "
+        f"the RECORD refused this write (refusal={refusal!r}{cause_clause}); "
+        f"the journal "
         f"append was SKIPPED because the record owns this graph's positions "
         f"(#14002), so no journal line exists that the record could have "
         f"failed — the failure is the RECORD's, and journal_write_failures "
         f"staying 0 is the healthy shape of this arm, not a false green")
+
+
+def replay_seed_events(
+    events: list[dict[str, Any]],
+    record_conn: Any,
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+) -> int:
+    """Project deterministic SKOS Type Scheme seed events into Postgres (#15783).
+
+    Routed through :mod:`tortoise.live_write` so ``tortoise/live_write.py`` and
+    ``tortoise/sdk.py`` remain the sole shipped callers of the record write seam
+    (#13331 / ``tools/record_wiring_check.py``), with literal ``position=False``
+    because taxonomy seeding emits no journal ordinal (#9190).
+    """
+    from .record_projection import replay
+
+    replay(events, record_conn, org_id=org_id, graph_id=graph_id, position=False)
+    return len(events)
 
 
 def raise_write_not_landed(point_id: str, graph: str | None,

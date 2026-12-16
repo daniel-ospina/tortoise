@@ -144,6 +144,9 @@ const DEP_NAMES = [
   'api', 'fetch', 'supabaseClient', 'sessionTokenRef', 'orgIdRef',
   'onboardingRefreshSeqRef', 'onboardingTeamQ', 'onboardingStaleRef',
   'setOnboarding', 'setOnboardingComplete', 'setOnboardingLoading',
+  // #14907 wave 3: the ref that mirrors the projection this function APPLIES, so
+  // the advance handler can decide from the fresh read instead of the closure.
+  'onboardingLatestRef',
 ]
 
 const SERVER_PAYLOAD = Object.freeze({
@@ -174,6 +177,7 @@ function environment(overrides = {}) {
     onboardingRefreshSeqRef: { current: 0 },
     onboardingTeamQ: () => '?org_id=org-A',
     onboardingStaleRef: { current: false },
+    onboardingLatestRef: { current: null },
     // P1 regression (cycle 10): record BOTH the record-time SNAPSHOT (`next`)
     // and the LIVE reference (`ref`). The snapshot closes `mutate → set →
     // revert`; the live reference closes `set → mutate in place` (the handler

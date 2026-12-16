@@ -85,6 +85,30 @@ class TestValidateRelType:
         missing = inventory - KNOWN_REL_TYPES
         assert not missing, f"Edge types used in code but missing from KNOWN_REL_TYPES: {missing}"
 
+    def test_known_rel_types_covers_the_writable_structural_vocabulary(self):
+        """The half the INVENTORY scan cannot see (#15147 S4, measured).
+
+        The scan above greps LITERAL `-[:TYPE]` spellings, and the structural
+        mint interpolates its type (`MERGE (s)-[:{predicate}]->(t)` in
+        `projection/edges.py::create_edge`) — so a predicate added to
+        `_VALID_EDGE_PREDICATES` without a `KNOWN_REL_TYPES` row is invisible to
+        it. That is not cosmetic: `rebuild_all`'s `DirectEdgeCreated` fold calls
+        `validate_rel_type` on every journaled edge type, so the divergence is
+        *live write succeeds, replay RAISES* — a recovery path that fails on the
+        journal it exists to restore.
+
+        Measured while landing this predicate: `consideredIn` written live,
+        `rebuild_all` → `ValueError: Invalid relationship type: 'consideredIn'`,
+        with this suite green.
+        """
+        from tortoise.projection.edges import _VALID_EDGE_PREDICATES
+
+        missing = set(_VALID_EDGE_PREDICATES) - KNOWN_REL_TYPES
+        assert not missing, (
+            "predicates the structural mint can WRITE but the replay validator "
+            "would REFUSE — a journal carrying one makes `rebuild_all` raise: "
+            f"{sorted(missing)}")
+
 
 # ── validate_entity_type ───────────────────────────────────────────────────
 
@@ -175,6 +199,30 @@ class TestResolveUnderBase:
         # relative candidate that escapes base when resolved against base's CWD
         assert resolve_under_base("../evil.md", str(base)) is None
 
+    def test_base_itself_is_not_under_base(self, tmp_path):
+        """#15262: the docstring says STRICTLY inside, so the base itself must be
+        refused — ``relative_to`` succeeds for equality, so it used to pass.
+
+        Not a style point: the one destructive consumer
+        (``batch_ingest._discard_staged``) unlinks every child of the resolved
+        directory and then rmdirs it, so a base that resolved as "safe" would
+        have been emptied. Unreachable today only because its caller
+        (``BatchCoordinator.submit``) rejects ``""``/``"."`` — the guard must
+        hold on its own, because `base/.` and `base/..` both resolve TO the base
+        and a caller validating the raw string does not see that.
+        """
+        base = tmp_path / "base"
+        base.mkdir()
+        (base / "keep.md").write_text("x")
+        assert resolve_under_base(str(base), str(base)) is None
+        assert resolve_under_base(str(base / "."), str(base)) is None
+        assert resolve_under_base(str(base / ".." / base.name), str(base)) is None
+        # Non-vacuity in the other direction: a real child still resolves, and a
+        # sibling that merely PREFIXES the base name still does not.
+        assert resolve_under_base(str(base / "keep.md"), str(base)) == \
+            (base / "keep.md").resolve()
+        assert resolve_under_base(str(base) + "_x/keep.md", str(base)) is None
+
 
 # ── ingest_dir_is_safe ─────────────────────────────────────────────────────
 
@@ -200,6 +248,18 @@ class TestIngestDirIsSafe:
         outside.mkdir()
         assert ingest_dir_is_safe(str(inside), str(base)) is True
         assert ingest_dir_is_safe(str(outside), str(base)) is False
+
+    def test_the_base_dir_itself_is_still_walkable(self, tmp_path):
+        """#15262: ``resolve_under_base`` now refuses equality, but THIS guard is
+        READ-only — walking the base cannot escape it, and
+        ``TORTOISE_INGEST_BASE_DIR=X`` + ``ingest_corpus(X)`` is the natural use.
+        Kept green deliberately, so the strict fix does not become a user-facing
+        refusal. The escape legs stay refused."""
+        base = tmp_path / "corpus"
+        base.mkdir()
+        assert ingest_dir_is_safe(str(base), str(base)) is True
+        assert ingest_dir_is_safe(str(base / "."), str(base)) is True
+        assert ingest_dir_is_safe(str(base / ".." / "corpus_x"), str(base)) is False
 
     def test_empty_rejected(self):
         assert ingest_dir_is_safe("", None) is False
@@ -229,6 +289,10 @@ _FAKE_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 
 class TestRedactForPublication:
     """The boundary control for PUBLIC sinks (issue bodies, chat messages)."""
+
+    # A Cloudflare-shaped account id: exactly 32 lowercase hex, the width the R2
+    # endpoint host carries (#15352).
+    _R2_ACCOUNT = "9f2c1a4b8e7d6c5b4a3f2e1d0c9b8a7f"
 
     def test_redacts_credential_shaped_token(self):
         out = redact_for_publication(f"R2 config error: SECRET_ACCESS_KEY={_FAKE_TOKEN}")
@@ -300,6 +364,20 @@ class TestRedactForPublication:
             f"https://h/x?X-Amz-Signature=deadbeefdeadbeef1234 key={_FAKE_TOKEN}"
         )
         assert redact_for_publication(once) == once
+        # The R2 endpoint-host shape gets its own explicit pin (#15352): its marker
+        # carries no THIRTY-TWO-character hex run and no `.r2.cloudflarestorage.com`
+        # suffix, so the rule cannot re-match its own output — which is exactly the
+        # property that makes a second pass over an already-scrubbed body safe.
+        # (The marker does contain short hex-ish fragments — "edac", "ed", "2" — which
+        # is why the width matters and "carries no hex" would be false.) Pinned under
+        # `redact_paths=False` too, because that is the tier the DR boundary uses.
+        host = redact_for_publication(
+            "connect "
+            f"https://{self._R2_ACCOUNT}.r2.cloudflarestorage.com/b/k failed",
+            redact_paths=False,
+        )
+        assert self._R2_ACCOUNT not in host
+        assert redact_for_publication(host, redact_paths=False) == host
 
     def test_never_returns_non_str(self):
         assert redact_for_publication(None) == ""  # type: ignore[arg-type]

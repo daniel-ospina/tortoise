@@ -333,8 +333,8 @@ class TestTheShippedPacks:
     # `docs/epics/2026-11-05-5087-extractor-v4/06-pack-logic-decisions.md`
     # §KIN-2 approved three connections on 2026-11-05 and NO child declared
     # them, so the census reported `goal` as a kind the graph can hold and
-    # cannot connect (`docs/evidence/11083/pack-relation-census.json`: 0 of 42
-    # declared connections named it as an endpoint, `owner: None`).
+    # cannot connect (`docs/evidence/11083/pack-relation-census.json`: 0 of the 42
+    # declared rows at that stamp named it as an endpoint, `owner: None`).
     #
     # `goal` is a CORE kind and there is no `packs/core/manifest.yaml`, so the
     # declarations live in `dev` — the pack that owns `epic`/`indicator`/`theme`

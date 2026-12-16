@@ -24,9 +24,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests.eval.write_path import runner, schema
 from tortoise.sdk import TortoiseSDK
 
+#: ⛔ The turns have to NAME what the offline seam's canned payload claims.
+#: `_V2SessionMock` (`tortoise/sdk.py`) always emits the entity `the strategy`
+#: and the point `the new strategy is durable`, and #15710's raw-source
+#: grounding arm demotes an entity that traces to no mention in the transcript
+#: — so a transcript that says only "auth dead-end" / "ok" mints no Object at
+#: all, and this census has nothing to count (#15758).
 CONV = [
     {"role": "user", "content": "I think the auth dead-end is the top issue. "
-                                "We decided to ship serve --http first."},
+                                "We decided to ship serve --http first, and "
+                                "the strategy is to land it before the launch."},
     {"role": "assistant", "content": "Agreed. Evidence suggests the website "
                                      "config is the root cause."},
     {"role": "user", "content": "ok"},

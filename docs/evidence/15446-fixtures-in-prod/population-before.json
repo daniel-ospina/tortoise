@@ -1,0 +1,808 @@
+{
+ "api": "https://api.premiselabs.co",
+ "measured_at_utc": "2026-12-06T17:09:21.312825+00:00",
+ "prefixes_checked": [
+  "det-",
+  "ctrl-",
+  "test-",
+  "seed-",
+  "e2e-",
+  "fixture-"
+ ],
+ "synthetic_machine_ids": [
+  "ctrl-box",
+  "det-box"
+ ],
+ "record": {
+  "rows_in_window": 50,
+  "fixture_rows_in_window": [],
+  "per_id": [
+   {
+    "id": "ctrl-Datadog-a-1796573569",
+    "record": "present",
+    "created_at": "2026-12-06T16:14:47.446962+00:00",
+    "turns": 2,
+    "extracted": 2,
+    "machine_id": "ctrl-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=ctrl-box",
+     "id-prefix=ctrl-"
+    ],
+    "points": [
+     "pt_53c75b7bf488e49ca2e4eaa7717da111a4ed67936d5eb109bb8450af2dcbc2",
+     "pt_ab54f40978274103ea3f4c64d1bdcb21cd0a06fadd24b8ad75c73265c906ec"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "For Datadog, the log retention period is 15 days."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "ctrl-Datadog-b-1796573569",
+    "record": "present",
+    "created_at": "2026-12-06T16:15:14.320256+00:00",
+    "turns": 2,
+    "extracted": 4,
+    "machine_id": "ctrl-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=ctrl-box",
+     "id-prefix=ctrl-"
+    ],
+    "points": [
+     "pt_53c75b7bf488e49ca2e4eaa7717da111a4ed67936d5eb109bb8450af2dcbc2",
+     "pt_b40873f8342425c9dd89df7070c9860e3b2ce616e3c2b63585b275477ac189",
+     "pt_65583e4d544c209f31becdd478b1de3048c9a392ea6108b88b72459d30f92c",
+     "pt_17b09ec2b99aebe3c1119e90761ed0376d7febd572dbbc775eac322f5ea261"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "For Datadog, the log retention period is 30 days."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "ctrl-Kubernetes-a-1796573569",
+    "record": "absent"
+   },
+   {
+    "id": "ctrl-Kubernetes-b-1796573569",
+    "record": "present",
+    "created_at": "2026-12-06T16:16:07.429057+00:00",
+    "turns": 2,
+    "extracted": 3,
+    "machine_id": "ctrl-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=ctrl-box",
+     "id-prefix=ctrl-"
+    ],
+    "points": [
+     "pt_91d11eb2930ae1d2caad2f983a777bdf5efcd5c90eae27e25ef4302dd1069b",
+     "pt_a16ca54454ef5ea390f1b6c7adc13ef38ce60709e8f4085fae2da58624dfa1",
+     "pt_19cbd34f3310578261f966229754f7142559170a5c67b32abaa9050cf237e9"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "For Kubernetes, the default pod restart policy is Never."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "ctrl-PostgreSQL-a-1796573569",
+    "record": "present",
+    "created_at": "2026-12-06T16:12:50.179981+00:00",
+    "turns": 2,
+    "extracted": 1,
+    "machine_id": "ctrl-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=ctrl-box",
+     "id-prefix=ctrl-"
+    ],
+    "points": [
+     "pt_0044877c65847d05f40dbe8482de73708be4f5b9e7420c741042370a6f34db"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "For PostgreSQL, the default connection pool size is 20 connections."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "ctrl-PostgreSQL-b-1796573569",
+    "record": "present",
+    "created_at": "2026-12-06T16:13:17.227653+00:00",
+    "turns": 2,
+    "extracted": 2,
+    "machine_id": "ctrl-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=ctrl-box",
+     "id-prefix=ctrl-"
+    ],
+    "points": [
+     "pt_0044877c65847d05f40dbe8482de73708be4f5b9e7420c741042370a6f34db",
+     "pt_5a1eb1d7b3fe6c6113bfa682888d5872d34c013a71d40400c388c0e298cf7c"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "For PostgreSQL, the default connection pool size is 100 connections."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "ctrl-Sentry-a-1796573569",
+    "record": "present",
+    "created_at": "2026-12-06T16:13:51.732077+00:00",
+    "turns": 2,
+    "extracted": 1,
+    "machine_id": "ctrl-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=ctrl-box",
+     "id-prefix=ctrl-"
+    ],
+    "points": [
+     "pt_7607d2f069b85def9f37823a958c75495d8f6703f1860933f92901e8b4ac84"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "For Sentry, the error sampling rate is 10 percent."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "ctrl-Sentry-b-1796573569",
+    "record": "present",
+    "created_at": "2026-12-06T16:14:20.857626+00:00",
+    "turns": 2,
+    "extracted": 1,
+    "machine_id": "ctrl-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=ctrl-box",
+     "id-prefix=ctrl-"
+    ],
+    "points": [
+     "pt_6819c354dd49631d46fce606b4aff4af8589ec81a73ecdd8f69e82502037cc"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "For Sentry, the error sampling rate is 50 percent."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "ctrl-Stripe-a-1796573569",
+    "record": "present",
+    "created_at": "2026-12-06T16:16:33.896849+00:00",
+    "turns": 2,
+    "extracted": 2,
+    "machine_id": "ctrl-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=ctrl-box",
+     "id-prefix=ctrl-"
+    ],
+    "points": [
+     "pt_fc433496068031cf7c612e3dce63da9c907c10e98d50b7fedd05d5e992b637",
+     "pt_2a1c18d13202d91aa7a4b8d3b3751844cb2bc81030e482c2712d0b06c095c2"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "For Stripe, the webhook retry window is 3 days."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "ctrl-Stripe-b-1796573569",
+    "record": "present",
+    "created_at": "2026-12-06T16:17:00.571182+00:00",
+    "turns": 2,
+    "extracted": 3,
+    "machine_id": "ctrl-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=ctrl-box",
+     "id-prefix=ctrl-"
+    ],
+    "points": [
+     "pt_fc433496068031cf7c612e3dce63da9c907c10e98d50b7fedd05d5e992b637",
+     "pt_3249e57b7b86deebf7f8c3acfe55c6ae6e0305f15b16ec0f04dcf179663b04",
+     "pt_004b021178cd1dce43892d95dbdebfe730f707aca68176d4313170ead9c0d2"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "For Stripe, the webhook retry window is 7 days."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "det-Aldergate-a-1796570902",
+    "record": "present",
+    "created_at": "2026-12-06T15:31:57.128941+00:00",
+    "turns": 2,
+    "extracted": 2,
+    "machine_id": "det-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=det-box",
+     "id-prefix=det-"
+    ],
+    "points": [
+     "pt_b5aaaa8aac1e08fc7efbe194bd62e853ec0340d31c24281cba4878dab4b6c6",
+     "pt_b4bd93fb4c78d90167bd1d4a1e9e7c192535d1f3cfb59f4c36d174aa8b6ea7"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "Aldergate deploys to staging."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "det-Aldergate-b-1796570902",
+    "record": "present",
+    "created_at": "2026-12-06T15:32:23.786336+00:00",
+    "turns": 2,
+    "extracted": 2,
+    "machine_id": "det-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=det-box",
+     "id-prefix=det-"
+    ],
+    "points": [
+     "pt_c07cb12d31e5197b99285cec9d8fd0d53e751ff65119af329e83799dceccc8",
+     "pt_fe2c1784a9046bdbb7fc3414d3ed2067f7a91cb5ee924403b831f725dfeb6b"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "Aldergate deploys to production."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "det-Vexmoor-a-1796570902",
+    "record": "present",
+    "created_at": "2026-12-06T15:28:24.562852+00:00",
+    "turns": 2,
+    "extracted": 2,
+    "machine_id": "det-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=det-box",
+     "id-prefix=det-"
+    ],
+    "points": [
+     "pt_0a64b2c78c23310975ec8a650394629405a7150c40f3ace39eb2ab50d8c1dc",
+     "pt_11df3f9d79109e0cb3dbd6404edddff80515341fc9dfff3f15d2cdc655e195"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "Vexmoor deploys to staging."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "det-Vexmoor-b-1796570902",
+    "record": "present",
+    "created_at": "2026-12-06T15:28:51.244121+00:00",
+    "turns": 2,
+    "extracted": 2,
+    "machine_id": "det-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=det-box",
+     "id-prefix=det-"
+    ],
+    "points": [
+     "pt_409342e0931d43bdeb0b76fb276d236b4fee9f10470eb67d13eb0af357606e",
+     "pt_e245c46031b5b184c5994dadc68cd087ff24267f292c21e67d74694e91b7f3"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "Vexmoor deploys to production."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "det-Wexbridge-a-1796570902",
+    "record": "present",
+    "created_at": "2026-12-06T15:29:17.973586+00:00",
+    "turns": 2,
+    "extracted": 1,
+    "machine_id": "det-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=det-box",
+     "id-prefix=det-"
+    ],
+    "points": [
+     "pt_c5f46bf2059e95fbeffd2e6f5d88633924f2596ecb7484144d747473a31e9a"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "Wexbridge deploys to staging."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "det-Wexbridge-b-1796570902",
+    "record": "present",
+    "created_at": "2026-12-06T15:29:44.491343+00:00",
+    "turns": 2,
+    "extracted": 2,
+    "machine_id": "det-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=det-box",
+     "id-prefix=det-"
+    ],
+    "points": [
+     "pt_d7b7ad25ea499f00dd1bb25b256179b8dd17301131f572142b7a4d726bb651",
+     "pt_6f1e113c26f2748a153fbac91041c5abb452a2ea8e35f9db7e19880a5fc528"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "Wexbridge deploys to production."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "det-Yardley-a-1796570902",
+    "record": "present",
+    "created_at": "2026-12-06T15:30:11.023947+00:00",
+    "turns": 2,
+    "extracted": 2,
+    "machine_id": "det-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=det-box",
+     "id-prefix=det-"
+    ],
+    "points": [
+     "pt_c86e96b9bad95adedea481b9e00e3fb4a4468e29f0a8c5aeb0ce22979c4a23",
+     "pt_60a0d47dd860e5f5821e74f499c6092afd6a8ed7945328e10e7d94419a2bed"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "Yardley deploys to staging."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "det-Yardley-b-1796570902",
+    "record": "present",
+    "created_at": "2026-12-06T15:30:37.665248+00:00",
+    "turns": 2,
+    "extracted": 2,
+    "machine_id": "det-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=det-box",
+     "id-prefix=det-"
+    ],
+    "points": [
+     "pt_0baa3c2fce87b89329d19770302603210c6922092cc827d0c1835f3b13a65e",
+     "pt_bc69037d10a738ab1799badad3bb10b761f5e9179f1971075092afea006957"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "Yardley deploys to production."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "det-Zenworth-a-1796570902",
+    "record": "present",
+    "created_at": "2026-12-06T15:31:04.296353+00:00",
+    "turns": 2,
+    "extracted": 0,
+    "machine_id": "det-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=det-box",
+     "id-prefix=det-"
+    ],
+    "points": [],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "Zenworth deploys to staging."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "det-Zenworth-b-1796570902",
+    "record": "present",
+    "created_at": "2026-12-06T15:31:30.735329+00:00",
+    "turns": 2,
+    "extracted": 3,
+    "machine_id": "det-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=det-box",
+     "id-prefix=det-"
+    ],
+    "points": [
+     "pt_532c212d8f287b5edef0cd8bddb2130bde84f03a45a9c716802a056dde4518",
+     "pt_44e63cbdaf60741ae16694bb59344234936bde5540e343d6cbaececaa47237",
+     "pt_280e350bbddd6d6ad40413a4f661c1e401f00147cc19217de72149825519ba"
+    ],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "Zenworth deploys to production."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   }
+  ],
+  "fixture_session_ids": [
+   "ctrl-Datadog-a-1796573569",
+   "ctrl-Datadog-b-1796573569",
+   "ctrl-Kubernetes-a-1796573569",
+   "ctrl-Kubernetes-b-1796573569",
+   "ctrl-PostgreSQL-a-1796573569",
+   "ctrl-PostgreSQL-b-1796573569",
+   "ctrl-Sentry-a-1796573569",
+   "ctrl-Sentry-b-1796573569",
+   "ctrl-Stripe-a-1796573569",
+   "ctrl-Stripe-b-1796573569",
+   "det-Aldergate-a-1796570902",
+   "det-Aldergate-b-1796570902",
+   "det-Vexmoor-a-1796570902",
+   "det-Vexmoor-b-1796570902",
+   "det-Wexbridge-a-1796570902",
+   "det-Wexbridge-b-1796570902",
+   "det-Yardley-a-1796570902",
+   "det-Yardley-b-1796570902",
+   "det-Zenworth-a-1796570902",
+   "det-Zenworth-b-1796570902"
+  ],
+  "present_in_record": 19,
+  "absent_from_record": 1,
+  "fixture_turns": 38,
+  "fixture_extracted_points": 37
+ },
+ "graph": {
+  "read_ok": true,
+  "error": null,
+  "fixture_sources": [
+   {
+    "session_id": "ctrl-Datadog-a-1796573569",
+    "source": "session:ctrl-Datadog-a-1796573569",
+    "points": 2
+   },
+   {
+    "session_id": "ctrl-Datadog-b-1796573569",
+    "source": "session:ctrl-Datadog-b-1796573569",
+    "points": 3
+   },
+   {
+    "session_id": "ctrl-Kubernetes-a-1796573569",
+    "source": "session:ctrl-Kubernetes-a-1796573569",
+    "points": 1
+   },
+   {
+    "session_id": "ctrl-Kubernetes-b-1796573569",
+    "source": "session:ctrl-Kubernetes-b-1796573569",
+    "points": 3
+   },
+   {
+    "session_id": "ctrl-PostgreSQL-a-1796573569",
+    "source": "session:ctrl-PostgreSQL-a-1796573569",
+    "points": 1
+   },
+   {
+    "session_id": "ctrl-PostgreSQL-b-1796573569",
+    "source": "session:ctrl-PostgreSQL-b-1796573569",
+    "points": 1
+   },
+   {
+    "session_id": "ctrl-Sentry-a-1796573569",
+    "source": "session:ctrl-Sentry-a-1796573569",
+    "points": 1
+   },
+   {
+    "session_id": "ctrl-Sentry-b-1796573569",
+    "source": "session:ctrl-Sentry-b-1796573569",
+    "points": 1
+   },
+   {
+    "session_id": "ctrl-Stripe-a-1796573569",
+    "source": "session:ctrl-Stripe-a-1796573569",
+    "points": 2
+   },
+   {
+    "session_id": "ctrl-Stripe-b-1796573569",
+    "source": "session:ctrl-Stripe-b-1796573569",
+    "points": 2
+   },
+   {
+    "session_id": "det-Aldergate-a-1796570902",
+    "source": "session:det-Aldergate-a-1796570902",
+    "points": 2
+   },
+   {
+    "session_id": "det-Aldergate-b-1796570902",
+    "source": "session:det-Aldergate-b-1796570902",
+    "points": 2
+   },
+   {
+    "session_id": "det-Vexmoor-a-1796570902",
+    "source": "session:det-Vexmoor-a-1796570902",
+    "points": 2
+   },
+   {
+    "session_id": "det-Vexmoor-b-1796570902",
+    "source": "session:det-Vexmoor-b-1796570902",
+    "points": 2
+   },
+   {
+    "session_id": "det-Wexbridge-a-1796570902",
+    "source": "session:det-Wexbridge-a-1796570902",
+    "points": 1
+   },
+   {
+    "session_id": "det-Wexbridge-b-1796570902",
+    "source": "session:det-Wexbridge-b-1796570902",
+    "points": 2
+   },
+   {
+    "session_id": "det-Yardley-a-1796570902",
+    "source": "session:det-Yardley-a-1796570902",
+    "points": 2
+   },
+   {
+    "session_id": "det-Yardley-b-1796570902",
+    "source": "session:det-Yardley-b-1796570902",
+    "points": 2
+   },
+   {
+    "session_id": "det-Zenworth-a-1796570902",
+    "source": "session:det-Zenworth-a-1796570902",
+    "points": 0
+   },
+   {
+    "session_id": "det-Zenworth-b-1796570902",
+    "source": "session:det-Zenworth-b-1796570902",
+    "points": 3
+   }
+  ],
+  "fixture_source_count": 20,
+  "fixture_points": 35
+ },
+ "in_record_not_in_graph": [],
+ "in_graph_not_in_record": [
+  "ctrl-Kubernetes-a-1796573569"
+ ]
+}

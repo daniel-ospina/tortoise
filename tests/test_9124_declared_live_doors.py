@@ -259,7 +259,7 @@ _APPLY_FIRST_DOORS = {
     # ⛔ #12901 privatised these four; the inventory is keyed on the census's
     # FUNCTION name, which is the `def` in `sdk.py`.
     "_compute_confidence",    # SET n.confidence per row, then ConfidenceChanged
-    "_mitigate_operator",     # CREATE the mitigation, then its records
+    # #16385: `_mitigate_operator` inverted to record-first (`_live_write_scope`)
     "_promote_point",         # CAS SET status='live', then PointPromoted
     "_set_point_baseline",    # SET the baseline, then its record
 }
@@ -272,6 +272,10 @@ _APPLY_FIRST_HELPERS = {
     "_dedup_content_candidates",   # marks the candidate, then records it
     "_embedding_repair_attempt",
     "_promote_incident_operators",
+    # ⛔ `_preserve_point_merge_alias` LEFT this set with #15708’s review fix:
+    # its write is now the projection’s `_persist_extra_props` lane, not a
+    # hand-rolled mutating handle call, so the census entry named a call that
+    # no longer exists here (the arm’s own remedy: delete the entry).
     "_session_event_write",
     "_stamp_batch_id",             # SET n.batch_id, then _emit_batch_id_record
 }
@@ -367,10 +371,6 @@ _NO_JOURNAL = {
     # `test_the_inventories_hold_no_stale_entry` reds on. A door that no longer
     # exists has no lane to name.
     "_ingest",   # #12901: the door moved to the private spelling
-    # ⛔ #12948 renamed the public `set_source_tier` to `_set_source_tier` (the container
-    # `manage_source_trust` is the door now), so the entry moves with the rename for the
-    # same measured reason as `_assess_source` above.
-    "_set_source_tier",
 }
 
 #: A statement the enumerator cannot PROVE read-only, in a function that appends
@@ -549,6 +549,59 @@ _UNRESOLVED = {
     # appends no record of its own, and writes nothing.
     "_capture_stamp_targets",
     "_read_capture_passthrough_props",
+    # #15691: `_belief_point_ids` fills the LABEL and the matched KEY into its
+    # statement (both taken from the module's own identity table, never from a
+    # caller), so the resolver reports '<unresolved>' and cannot unfold it.
+    # Checked by hand: the rendered statement is ONE query per landed label —
+    # `MATCH (n:<label> {<key>:$id}) WHERE n:Point RETURN n.id AS id` UNION
+    # `MATCH (n:<label> {<key>:$id}) MATCH (p:Point)-[:<about*|…>]-(n)
+    #  RETURN p.id AS id` — the self-mark asks the NODE, not the door's arm, so
+    # a `:Point:Event` addressed by `eventId` still marks itself (#15768 review
+    # 2). A read, with no SET/CREATE/MERGE/DELETE/REMOVE and no write procedure,
+    # appending no record. It is this function's ONLY handle reach: it exists to
+    # resolve the ids `_mark_dirty` must stamp, and the stamp itself happens
+    # inside `_mark_dirty` under the calling door's lane.
+    "_belief_point_ids",
+    # #15691: `_claims_only` is the substitution half of that resolution — it
+    # drops the ids no pass can clear, substitutes their `IMPL|NAND` targets, and
+    # drops the EP-INERT ids a pass can never AFFECT. It issues FOUR statements,
+    # all reads:
+    #  (1) the substitution `UNWIND $ops AS oid MATCH (o:Point {id: oid})-[:IMPL|NAND]->
+    #      (c:Point) WHERE coalesce(o.is_operator = true, false)
+    #      AND <_live_only(o.status)> AND <ep._non_operator(c)>
+    #      RETURN DISTINCT c.id`;
+    #  (2) `UNWIND $ids AS pid MATCH (n:Point {id: pid})
+    #      WHERE NOT <_live_only(n.status)> RETURN DISTINCT n.id`;
+    #  (3) `UNWIND $ids AS pid MATCH (n:Point {id: pid})
+    #      MATCH (o)-[:IMPL|NAND]-(n) WHERE <epistemic_disjunction(o)>
+    #      AND <operator-ish o> AND NOT <live real operator> RETURN DISTINCT n.id`
+    #      — the inert-NEIGHBOUR half;
+    #  (4) the same edge UNDIRECTED with `NOT (…)`, the rescuing half.
+    # ⛔ BOTH read the edge UNDIRECTED and with `epistemic_disjunction(o)` rather
+    # than `(o:Point)`: the operator-less direct-edge factor is shared by BOTH
+    # endpoints, so an OUTGOING plain edge makes the claim affectable, and
+    # `:Subject`/`:Object`/`:Event` are epistemic too (#15768 review 2, after
+    # review 1's label half — each was a separate measured defect).
+    # None has a SET/CREATE/MERGE/DELETE/REMOVE, a write procedure, or a record
+    # appended (one more handle reach is through `_never_clearable_roots`, the row
+    # below). Same posture as the row above: it exists to decide what `_mark_dirty`
+    # should stamp, and the stamp happens in `_mark_dirty` under the calling
+    # door's lane.
+    "_claims_only",
+    # #15691: `_never_clearable_roots` is the classification half — it answers
+    # which candidate ids no converged pass can clear. `_unsweepable_dirty_roots`
+    # cannot be reused for it: that one derives its candidates from
+    # `self._dirty_roots`, not from an argument. It issues TWO statements, both
+    # anchored on the id batch:
+    # `UNWIND $ids MATCH (n:Point {id: pid}) WHERE ((n.is_operator = true) OR
+    #  n.op_type IS NOT NULL) RETURN DISTINCT n.id` and
+    # `UNWIND $ids MATCH (o:Point)-[:IMPL|NAND]->(n:Point {id: pid}) WHERE
+    #  o.is_operator = true OR (<operator-ish o> AND <shaped n>)
+    #  RETURN DISTINCT n.id` — reads, with no
+    # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and no record appended.
+    # It decides what `_mark_dirty` should stamp; the stamp happens in
+    # `_mark_dirty` under the calling door's lane.
+    "_never_clearable_roots",
     # #11823/#12116: both are pure READ censuses whose statements interpolate a
     # shared predicate builder (`epistemic_disjunction`; `_propagation_counts`
     # also `ep_has_belief_cypher`), so the resolver reports '<unresolved>' and
@@ -577,6 +630,14 @@ _UNRESOLVED = {
     # the function still performs one id scan per call.
     "_edged_claim_ids",
     "_propagation_counts",
+    # #11935 L4: `_stamp_counts` interpolates `live._live_only('n.status')`
+    # into its population query, so the census cannot unfold the statement and
+    # counts it as unresolved. Checked by hand: the only handle reach is that
+    # ONE `MATCH (n:Point) WHERE … RETURN count(n), sum(…)` read — no
+    # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and it appends no
+    # record. It is the cheap O(points) population probe two surfaces share
+    # (`coverage_pct`, and `_propagation_counts` via `stamp_pair`).
+    "_stamp_counts",
     # #3590: `_refuse_ambiguous_rename` interpolates the LABEL into its probe
     # (`f"MATCH (n:{label} {{id: $id}}) RETURN n.name"` over a literal
     # `("Object", "Subject")` loop), so the resolver cannot unfold the
@@ -1021,6 +1082,14 @@ def enumerate_handle_surface(source: str, filename: str = "<src>") -> dict:
                     # ContextVar for the REST of this context (it is not released
                     # until an outer scope resets it), so it covers to the end.
                     fact["scope_spans"].append((node.lineno, fact["end_lineno"]))
+            elif (isinstance(node.func, ast.Attribute)
+                  and isinstance(node.func.value, ast.Name)
+                  and node.func.value.id == "proj"
+                  and node.func.attr in {"_delete", "_delete_typed_entity"}):
+                # These projection calls delete the entity and its type assignment
+                # together. Count the caller's write at the same control depth
+                # as a direct handle call, including inside a retry callback.
+                fact["writes"].append((node.lineno, node.func.attr, "DETACH DELETE", cond))
             elif isinstance(node.func, ast.Attribute) \
                     and node.func.attr in _HANDLE_MUTATING_VERBS \
                     and _is_handle_ref(node.func.value, fact["aliases"],
@@ -3926,8 +3995,8 @@ _APPLY_FIRST_DECLARED_DOORS = {
     # The mechanical apply-first doors (#9206): their record is built from the
     # node they just wrote, so the append cannot precede the write without
     # changing the door's commit contract (#9124 part 2).
-    "_create_operator",
-    "_create_direct_edge",
+    # #16385: `_create_operator` and `_create_direct_edge` inverted to
+    # record-first (`@_declares_live_write_lane`) and left this set.
     "_update_entity",
     "_delete_entity",
     "_write_capture_turns",
@@ -4265,6 +4334,8 @@ _DECLARED_DOOR_NESTED_INVENTORIED = {
     "_invalidate_point": {"_mark_dirty"},
     "_retract_point": {"_mark_dirty"},
     "_supersede_point": {"_mark_dirty"},
+    "_create_operator": {"_mark_dirty"},
+    "_create_direct_edge": {"_mark_dirty"},
     # #9206 (apply-first doors, + the capture writer whose turn store is the
     # nested apply-first claim). MEASURED, not assumed: every one of these
     # reaches `_mark_dirty`, which is inventoried `_NO_JOURNAL` — so the lane
@@ -4274,12 +4345,15 @@ _DECLARED_DOOR_NESTED_INVENTORIED = {
     # inventoried rather than journaled.
     "_update_point": {"_mark_dirty"},
     "_delete_point": {"_mark_dirty"},
-    "_create_operator": {"_mark_dirty"},
-    "_create_direct_edge": {"_mark_dirty"},
+    # #15691: the props door now reaches `_mark_dirty` too, so a content
+    # correction through `update_knowledge`/`_update_entity` marks the belief
+    # network instead of leaving it believing the old content. Reviewed line:
+    # the nested write is the same re-derivable EP marking the sibling doors
+    # above carry (ep_dirty flags + the graph-wide epoch, no journal record).
+    "_update_entity": {"_mark_dirty"},
     # Declared doors that reach NO inventoried helper — listed explicitly so a
     # future nested no-journal call reds HERE rather than being absorbed by an
     # unpinned door (a door absent from this dict is not measured at all).
-    "_update_entity": set(),
     "_delete_entity": set(),
     "_materialize_session_source": set(),
     "_write_capture_turns": set(),
@@ -4429,10 +4503,13 @@ def test_the_event_store_declares_every_writer():
             f"{name}:{fact['lineno']} {fact['writes'][0][1]}: "
             f"{fact['writes'][0][2]!r}" for name, fact in undeclared.items()))
     # The store is small enough to pin exactly: a NEW write here must be a
-    # deliberate declaration, never an accident.
+    # deliberate declaration, never an accident. `#15857` consolidated
+    # `purge_expired`, `purge_overflow`, and `delete_graph_events`'s `:GraphEvent`
+    # delete call into the single `_delete_graph_events` helper (which declares
+    # `_graph_metadata_write_scope`).
     assert set(surface) == {
         "ensure_event_schema", "next_seq", "reestablish_watermark",
-        "append_event", "purge_expired", "purge_overflow", "_refresh_first_seq",
+        "append_event", "_delete_graph_events", "_refresh_first_seq",
     }, f"unexpected event_store handle surface: {sorted(surface)}"
 
 
@@ -4971,6 +5048,46 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # reason the `_hydrate_evidence` entry above gives: that inventory satisfies
     # the census test but leaves the flip gate permanently unproven.
     ("tortoise/sdk.py", "TortoiseSDK._endpoint_kind_map"),
+    # #15147 S7: the belief timeline's ONLY handle reach is one READ, and the
+    # enumerator cannot flatten it. The statement is `MATCH (s)-[:selectedIn]->
+    # (e:Event)-[:aboutObject]->(o:Object) WHERE … RETURN …`; its WHERE interpolates
+    # `entity_predicate`, built at run time from `name_key_space_same_entity` and
+    # `_terminal_excluded('o.status')` (the canonical terminal vocabulary, which this
+    # row must NOT hand-roll into a literal — the #2901 defect class those predicates
+    # exist to stop), and its kind clause interpolates `DECISION_EVENT_KIND`, imported
+    # INSIDE the function so it is not a module constant the resolver can read. Checked
+    # by hand: no SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and it appends no
+    # record — the chain is read and returned, and the only other writes behind it are
+    # the SDK doors that already carry their own rows. ⛔ NOT an `_UNRESOLVED` row, for
+    # the reason the `_hydrate_evidence` entry above gives: that inventory satisfies the
+    # census test but leaves the flip gate permanently unproven. ⛔ The verb is
+    # `ro_query`, which this entry PINS — the read used the graph-creating `query` until
+    # #15520's de-conflicted head, and it is §17.1's own subject that a READ must not
+    # reach the write handle.
+    ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"),
+    # #15700 Rung 2 — the CLAIM-candidate window an authored write folds onto.
+    # Its ONLY handle reach is one `ro_query` (the vendor's READ verb):
+    # `MATCH (n:Point) WHERE <the caller's pointKind + the shared non-operator
+    # predicate> AND n.content IS NOT NULL RETURN n.id, n.content,
+    # n.content_hash, n.status ORDER BY n.updatedAt DESC LIMIT $limit`. No
+    # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and the function
+    # appends no record — it returns the candidate rows the dedup service then
+    # judges. ⛔ NOT an `_UNRESOLVED` row, for the reason the `_hydrate_evidence`
+    # entry above gives: that inventory satisfies the census test but leaves the
+    # flip gate permanently unproven. The statement is BUILT (its WHERE clause is
+    # `" AND ".join(clauses)`), which is why the census cannot flatten it — the
+    # clauses themselves are `_dedup_match_clauses`', the one identity predicate
+    # the fold and the probe share.
+    ("tortoise/sdk.py", "TortoiseSDK._claim_candidate_rows"),
+    # #16385 Slice 1: read-only pre-write probes extracted out of journal-first
+    # doors (`_create_operator`, `_mitigate_operator`, `_create_direct_edge`,
+    # `_create_structural_edge_with_denial`). Each issues `ro_query` MATCH…RETURN
+    # statements only, with no SET/CREATE/MERGE/DELETE/REMOVE and no record emit.
+    ("tortoise/sdk.py", "TortoiseSDK._probe_operator_endpoints"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_endpoints"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_exists"),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_owned_by_cycle"),
 }
 
 #: WHAT WAS PROVEN, not only whose statement was — keyed like `_PROVEN_READS`,
@@ -5030,6 +5147,21 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     # back into a literal is the #2901 defect class the shared predicate exists to stop, so
     # the CODE is not the thing to change here; the systemic resolver work is #9387.
     ("tortoise/sdk.py", "TortoiseSDK._hydrate_dirty_roots"): ("query",),
+    # ONE `ro_query`, resolving to the selectedIn/`aboutObject` chain read that
+    # serves the belief timeline (#15147 S7). Measured with the module's own
+    # enumerator on this head: `writes == [(29977, 'ro_query', '<unresolved>', 0)]`,
+    # `_is_unresolved_only` True.
+    ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"): ("ro_query",),
+    # ONE, and it is the claim-candidate window's only handle reach (#15700
+    # Rung 2). The verb is `ro_query` for the same reason `_belief_timeline`'s
+    # is: a READ must not reach the write handle (§17.1's own subject).
+    ("tortoise/sdk.py", "TortoiseSDK._claim_candidate_rows"): ("ro_query",),
+    # #16385 Slice 1 read-only probes (all `ro_query` MATCH…RETURN):
+    ("tortoise/sdk.py", "TortoiseSDK._probe_operator_endpoints"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_endpoints"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_exists"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_owned_by_cycle"): ("ro_query",),
 }
 
 
@@ -5297,13 +5429,13 @@ def test_a_proven_read_entry_must_be_unproven_and_undeclared(monkeypatch):
     # unproven read.
     declared = sorted(key for key, fact in sdk.items() if fact["scopes"])
     assert declared, "the census found no declared SDK door — the probe is stale"
-    monkeypatch.setattr("test_9124_declared_live_doors._PROVEN_READS",
+    monkeypatch.setattr(f"{__name__}._PROVEN_READS",
                         {("tortoise/sdk.py", declared[0])})
     with pytest.raises(AssertionError, match="is not an UNPROVEN, undeclared"):
         test_every_proven_read_names_a_real_census_entry()
     # ...and the FORM clause still refuses a bare name.
     monkeypatch.setattr(
-        "test_9124_declared_live_doors._PROVEN_READS",
+        f"{__name__}._PROVEN_READS",
         {("tortoise/sdk.py", declared[0].split(".")[-1])})
     with pytest.raises(AssertionError, match="names no census entry"):
         test_every_proven_read_names_a_real_census_entry()
@@ -5312,18 +5444,18 @@ def test_a_proven_read_entry_must_be_unproven_and_undeclared(monkeypatch):
     assert real_register, (
         "`_PROVEN_READS` is empty, so the extent probe below would pass "
         "vacuously — it is only meaningful while a verdict spans statements")
-    monkeypatch.setattr("test_9124_declared_live_doors._PROVEN_READS", real_register)
+    monkeypatch.setattr(f"{__name__}._PROVEN_READS", real_register)
     grown = dict(real_statements)
     first = sorted(grown)[0]
     # A SECOND statement appeared in a function blessed as read-only: the verdict
     # no longer covers it, and the pin must say so.
     grown[first] = grown[first] + ("query",)
-    monkeypatch.setattr("test_9124_declared_live_doors._PROVEN_READ_STATEMENTS", grown)
+    monkeypatch.setattr(f"{__name__}._PROVEN_READ_STATEMENTS", grown)
     with pytest.raises(AssertionError, match="read-only verdict no longer covers"):
         test_every_proven_read_names_a_real_census_entry()
     # A registered name with NO pinned extent is refused the other way round.
     monkeypatch.setattr(
-        "test_9124_declared_live_doors._PROVEN_READ_STATEMENTS",
+        f"{__name__}._PROVEN_READ_STATEMENTS",
         {key: value for key, value in real_statements.items() if key != first})
     with pytest.raises(AssertionError, match="every proven read must pin its statements"):
         test_every_proven_read_names_a_real_census_entry()

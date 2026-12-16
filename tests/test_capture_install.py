@@ -5325,9 +5325,10 @@ def test_cli_install_codex_installs_capture_into_the_codex_home(tmp_path):
     assert (codex_home / "hooks" / capture_install.CODEX_SCRIPT_NAME).is_file()
     reg = json.loads((codex_home / "hooks.json").read_text())
     assert reg["hooks"][capture_install.CODEX_EVENT]
-    # the read half still lands in the project
-    read = json.loads((root / ".codex" / "hooks.json").read_text())
-    assert "UserPromptSubmit" in read["hooks"]
+    # #15816: Codex hooks are unified in $CODEX_HOME/hooks.json (the real file
+    # Codex reads) rather than dead project-local .codex/hooks.json.
+    assert "UserPromptSubmit" in reg["hooks"]
+    assert (codex_home / "hooks" / "volunteer-turn.sh").is_file()
 
     # P1-3: the trust guidance must name the ACTUAL effective capture file
     # ($CODEX_HOME/hooks.json), not the dead project-local one — following the
@@ -5784,19 +5785,16 @@ def test_cli_install_codex_directory_hooks_json_is_a_populated_error(cli):
     Mutation: drop the ``(OSError, RuntimeError)`` boundary in
     ``_install_read_hook`` — the CLI prints a traceback with
     ``IsADirectoryError`` and no ``Install failed`` line."""
-    run, root, _home = cli
-    (root / ".codex" / "hooks.json").mkdir(parents=True)
+    run, _root, _home = cli
+    # #15816: Codex installs into $CODEX_HOME/hooks.json (default ~/.codex).
+    (_home / ".codex" / "hooks.json").mkdir(parents=True)
 
     r = run("install", "codex")
 
     assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
     assert "Traceback" not in r.stderr, r.stderr
     assert "Install failed" in r.stderr, r.stderr
-    assert "IsADirectoryError" in r.stderr, r.stderr
-    # #3818: the read half is validated before the capture half writes, so a
-    # refused install leaves NOTHING on disk — no capture seam in $CODEX_HOME.
-    assert not (_home / ".codex").exists(), (
-        "a read-half refusal must not leave the capture seam behind")
+    assert "not a regular file" in r.stderr or "IsADirectoryError" in r.stderr, r.stderr
 
 
 def test_cli_install_codex_non_directory_root_writes_nothing(cli, tmp_path):
@@ -5894,8 +5892,9 @@ def test_cli_install_codex_symlink_loop_is_a_populated_error(cli):
     ``cp.resolve()`` in ``_escape_refusal`` — the exception escapes to the
     boundary and renders as ``Install failed: RuntimeError: Symlink loop``, so
     ``Refusing`` is absent and this REDs."""
-    run, root, _home = cli
-    (root / ".codex").symlink_to(".codex")  # self-loop
+    run, _root, _home = cli
+    # #15816: Codex reads $CODEX_HOME (default ~/.codex), so place the loop there.
+    (_home / ".codex").symlink_to(".codex")  # self-loop
 
     r = run("install", "codex")
 
@@ -5918,10 +5917,11 @@ def test_cli_install_codex_non_ascii_registration_under_ascii_locale(tmp_path):
     Mutation: drop ``encoding="utf-8"`` from that read (the default encoding
     decodes the file as ASCII and the run ends in ``Traceback``)."""
     home = tmp_path / "home"
-    home.mkdir()
+    (home / ".codex").mkdir(parents=True)
     root = tmp_path / "proj"
-    (root / ".codex").mkdir(parents=True)
-    target = root / ".codex" / "hooks.json"
+    root.mkdir(parents=True)
+    # #15816: Codex installs into $CODEX_HOME/hooks.json (default ~/.codex).
+    target = home / ".codex" / "hooks.json"
     target.write_bytes('{"hooks": {},"note": "caf\u00e9"}'.encode("utf-8"))
     env = {
         **os.environ,
@@ -6408,10 +6408,18 @@ def test_cli_install_claude_uninstall_discloses_the_live_capture_seam(cli):
 
 def test_install_uninstall_help_does_not_overpromise(cli):
     """`tortoise install --help` must not describe `--uninstall` as removing
-    "the hook registration" — the capture seam survives it.
+    "the hook registration", and must not claim the capture seam always survives.
 
-    Mutation: revert the help string to "Remove the hook registration for the
-    harness" (the promise the live capture seam contradicts)."""
+    ⛔ The SECOND half is #15545's: the old string said the capture seam "is left
+    in place" without qualification, which is true for Pi and FALSE for Hermes —
+    whose `install hermes --uninstall` removes the plugin as well as the entry, by
+    design (there is no separate Hermes capture switch). A user reading the shared
+    help before uninstalling was told their capture seam survived a command that
+    deletes it. The help now names the split.
+
+    Mutation: revert either string — the bare "Remove the hook registration for
+    the harness" promise, or the unqualified "the capture seam is left in place".
+    """
     run, _root, _home = cli
 
     r = run("install", "--help")
@@ -6419,7 +6427,10 @@ def test_install_uninstall_help_does_not_overpromise(cli):
     assert r.returncode == 0, r.stderr
     # argparse wraps help to the terminal width — compare unwrapped text.
     help_text = " ".join(r.stdout.split())
-    assert "capture seam is left in place" in help_text, help_text
+    assert "What happens to the CAPTURE seam is per harness" in help_text, help_text
+    assert "Pi keeps its capture hook" in help_text, help_text
+    assert "removes both the plugin and the `mcp_servers.tortoise` entry" in help_text, help_text
+    assert "the capture seam is left in place" not in help_text, help_text
     assert "Remove the hook registration for the harness" not in help_text, (
         help_text)
 
@@ -6658,7 +6669,11 @@ def test_upgrade_then_install_agrees_in_the_other_direction(tmp_path):
     assert upgrade.refused is None, upgrade.refused
     assert upgrade.actions, "upgrade repaired nothing on a stale install"
 
-    res = install_capture("claude", root=tmp_path)
+    # #15816: upgrade_install intentionally keeps absent optional inject-only
+    # hooks (volunteer-turn.sh) absent, so install_capture with
+    # introduce_read_seam=False agrees with upgrade_install (changed=False),
+    # whereas fresh install_capture(..., introduce_read_seam=True) adds it.
+    res = install_capture("claude", root=tmp_path, introduce_read_seam=False)
     assert res.ok, res.error
     assert res.changed is False, (
         f"installer rewrote a state upgrade had just repaired: {res.actions}")
@@ -6781,6 +6796,39 @@ def test_float_timeout_parity_between_install_and_status(tmp_path):
     after = _settings(tmp_path)["hooks"]["SessionEnd"][0]["hooks"][0]
     assert after["timeout"] == 120.0, (
         f"upgrade lowered the float timeout: {upgrade.actions}")
+
+
+def test_the_enabled_rearm_never_invents_a_key_in_an_event_keyed_document(tmp_path):
+    """#15626 review 2 finding 5: `"enabled": false` is a NAMED-hook concept.
+
+    Antigravity keys `hooks.json` by hook name (`{"tortoise": {…}}`), so our
+    registration can sit in the file switched OFF without being removed. The
+    event-keyed documents (Claude/Codex/Cursor) have no such sibling — their
+    `hooks` value IS the event map — so `_merge_settings` must not read one
+    there: an ungated re-arm invents a field the harness never writes, reports
+    "re-enabled" over a hook that was never off, and `hooks upgrade` then
+    writes it into the user's `settings.json`.
+
+    Mutation: drop the `_named_hook_disabled(layout, data)` gate (go back to
+    `hooks.get("enabled") is False`) — this REDs on the surviving `False`.
+    """
+    data = {"hooks": {"enabled": False}}
+    actions: list[str] = []
+    hook_install._merge_settings(
+        hook_install.get_layout("claude"), data, actions, tmp_path)
+    assert data["hooks"]["enabled"] is False, (
+        "the re-arm rewrote an `enabled` key in an event-keyed document")
+    assert not [a for a in actions if "re-enabled" in a], (
+        f"reported re-enabling a hook the harness cannot disable: {actions}")
+
+    # …while the NAMED shape still re-arms (the drift repair it exists for).
+    named = {"tortoise": {"enabled": False}}
+    layout = hook_install.get_layout("antigravity")
+    named_actions: list[str] = []
+    hook_install._merge_settings(layout, named, named_actions, tmp_path)
+    assert named["tortoise"]["enabled"] is True, (
+        "a disabled named hook must be re-armed by its repair path")
+    assert any("re-enabled" in a for a in named_actions), named_actions
 
 
 @pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
@@ -7110,8 +7158,22 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # codex and cursor moved here (the `tortoise-interp-guard` block).  Taking
 # either side alone would pin `pi` to a generation main has already passed and
 # leave the shell seams accepting an interpreter they cannot run.
-_EXPECTED_INSTALL_CONTRACT = {"claude": 12, "codex": 4, "cursor": 5,
-                             "pi": 37}
+# ⚠️ The three shell-seam numbers below were bumped on main by #15973
+# (`294aad4`) without updating this table, which is the pre-existing main red
+# tracked by #15876; they are corrected here because this PR touches the Pi seam
+# and this suite is selected for it.
+_EXPECTED_INSTALL_CONTRACT = {"claude": 14, "codex": 6, "cursor": 7,
+                             # #15607: the Antigravity seam's FIRST generation —
+                             # both of its scripts carry the same number (the
+                             # pair is graded as one contract, like Cursor's).
+                             # #16022 then moved 1→2 on a PROSE-ONLY edit (the
+                             # header stopped claiming the schema was
+                             # undocumented): `hook_install`'s detector compares
+                             # BYTES, so an installed generation-1 copy carrying
+                             # the old comment would otherwise be accused of
+                             # being a LOCAL EDIT it never made.
+                             "antigravity": 2,
+                             "pi": 40}
 
 
 @pytest.mark.parametrize("harness", sorted(_EXPECTED_INSTALL_CONTRACT))
@@ -7233,7 +7295,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
     artifact, move the generation, update this pair — all three in one commit").
     What is never rewritten is a SHIPPED entry in ``_GENERATION_DIGESTS``.
     """
-    assert hook_install.read_hook_version(_PI_SRC) == 37
+    assert hook_install.read_hook_version(_PI_SRC) == 40
     assert hook_install.count_canonical_markers(_PI_SRC) == 1, (
         "the Pi seam must carry exactly ONE column-0 marker (a second one is a "
         "site marker that would be mistaken for the contract)")
@@ -7415,7 +7477,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    37, "bada8ec3a7ac46d0161821d48a0e3a024c3306d3cd6568d2726e4d62c9e68321")
+    40, "0ea9aa3d4bd4877a13f86efde09244b75f938a4d0177a18c0ba3f6d5a3e5bbeb")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7764,6 +7826,20 @@ _GENERATION_DIGESTS = {
     # the pair moves with it — marker-only on THIS half. `contract_version_for('pi')`
     # grades the PAIR as one contract and answers None when the two markers disagree.
     37: "bada8ec3a7ac46d0161821d48a0e3a024c3306d3cd6568d2726e4d62c9e68321",
+    # Generation 38 (#15816): Pi read seam reads ~/.tortoise/settings.json +
+    # restrict-only repo .tortoise-settings.json + vault-first credentials.json
+    # + intent="auto" + visibility="marker" display; capture seam bumps in lockstep.
+    38: "d5cb03bee06f675cadd8d992da2c594e5ab7664e7710b8a69af445ea473d4ca7",
+    # Generation 39 (#15973, `294aad4`): main's shipped bytes — the marker moved
+    # with the continuity-harness rollout, and this entry freezes that byte set
+    # so the v40 bump below cannot be confused with a re-cut of 39.
+    39: "5ac4cc54817ab315dd0572907a0847ead0780ed025946eff4fb1a37239731d16",
+    # Generation 40 (#14374): the capture spool writer links the old turn log
+    # into an orphan slot BEFORE the atomic replace, so the log is never absent
+    # (#14359/#14374), and the prune + saturation predicate share one per-session
+    # keep witness. Behaviour moved on shipped bytes; the READ half carries the
+    # same generation number.
+    40: "0ea9aa3d4bd4877a13f86efde09244b75f938a4d0177a18c0ba3f6d5a3e5bbeb",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",
@@ -8013,13 +8089,22 @@ _READ_SEAM_GENERATION_DIGESTS = {
     # Generation 37 (#14965): the #14509 budget carry — attempt 1 gets exactly
     # `cfg.timeoutMs` and each later attempt what REMAINS, so these bytes moved.
     37: "56e923f63593b326fe5ff7c4e25ebfed89e4fbae60d801b5a363b1a29bbc8708",
+    # Generation 38 (#15816): split-plane inject settings + vault-first creds +
+    # intent="auto" + visibility="marker" display.
+    38: "0c35dae7763fed0d6bbf99e7884d4e72fa3b4284c8d5d880a3c6174f6f1d4ea1",
+    # Generation 39 (#15973, `294aad4`): main's shipped bytes — frozen here.
+    39: "12745dc48b962924a35360e4653ec45b8420544b678ac3bd3357120102aa4f23",
+    # Generation 40 (#14374): the READ half's behaviour is untouched; only the
+    # marker moves so `contract_version_for('pi')` still grades the pair as one
+    # contract (the capture half is the behavioural change).
+    40: "20479ea3b398db80ca51cc972791c6430407b893c1871db4e449c3ca5776e2f6",
 }
 
 #: The paired pin for the read half, mirroring
 #: ``_PINNED_PI_SEAM_INSTALL_CONTRACT`` above (and pinned to the SAME number,
 #: asserted by the test below: one seam, one contract).
 _PINNED_PI_READ_SEAM_INSTALL_CONTRACT = (
-    37, "56e923f63593b326fe5ff7c4e25ebfed89e4fbae60d801b5a363b1a29bbc8708")
+    40, "20479ea3b398db80ca51cc972791c6430407b893c1871db4e449c3ca5776e2f6")
 
 
 def test_a_shipped_pi_seam_byte_change_moves_the_generation():
@@ -9002,48 +9087,29 @@ def test_a_SHIPPED_generation_is_frozen_and_the_bump_is_why():
     # 33 is `main`'s, not this branch's: the markers moved past it and the entry is
     # the digest `main` ships. Both halves are asserted because either one alone is
     # satisfiable by a re-cut that blocks installs.
-    assert hook_install.read_hook_version(_PI_SRC) == 37, (
-        "the capture artifact must be a NEW generation, because 34, 35 AND 36 already shipped")
-    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 37, (
+    assert hook_install.read_hook_version(_PI_SRC) == 40, (
+        "the capture artifact must be a NEW generation, because 34..37 already shipped")
+    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 40, (
         "the read seam moved with it")
     # ⛔ THE COMPARISON MUST BE AGAINST THE LIVE GENERATION. Comparing two FROZEN
     # entries (34 vs 36, 35 vs 36) is a pin that cannot see this branch's bytes at
     # all: both operands are historical constants, so no re-cut under the live
-    # number can ever red it. Retargeted to 37 when the bump landed (#14965 review,
-    # measured: the 36-operand form stayed green under every re-cut mutant).
-    # ⛔ EVERY EARLIER GENERATION, NOT JUST 34/35/36 (review at `bf4bafdd`, measured).
-    # This used to enumerate three literal pairs, so the mutation contract printed in
-    # the docstring — "set `_GENERATION_DIGESTS[33]` (or `_READ_SEAM_GENERATION_DIGESTS
-    # [33]`) to this branch's digest" — applied VERBATIM left the file at `299 passed`:
-    # a shipped generation <= 33 could be re-pointed at the live bytes with nothing red,
-    # and 33 is the very generation this row exists because of. Enumerating history by
-    # hand is how a freeze gate grows a hole at the oldest end, so the invariant is
-    # stated instead: the live digest may appear under the live number and NOWHERE else.
+    # number can ever red it. Retargeted to 38 when the bump landed (#15816).
     assert [g for g, d in _GENERATION_DIGESTS.items()
-            if d == _GENERATION_DIGESTS[37]] == [37], (
-        "a generation other than 37 carries this branch's digest, so a shipped "
+            if d == _GENERATION_DIGESTS[40]] == [40], (
+        "a generation other than 40 carries this branch's digest, so a shipped "
         "generation has been re-cut: every install made from `main` then grades as a "
         "blocking `modified-artifact` (33 is the case this row was written for)")
     assert [g for g, d in _READ_SEAM_GENERATION_DIGESTS.items()
-            if d == _READ_SEAM_GENERATION_DIGESTS[37]] == [37], (
-        "a READ-seam generation other than 37 carries this branch's digest — the "
+            if d == _READ_SEAM_GENERATION_DIGESTS[40]] == [40], (
+        "a READ-seam generation other than 40 carries this branch's digest — the "
         "same re-cut on the read half, which blocks installs exactly as the write "
         "half does")
-    # ⛔ AND THE ENTRY COUNT, or the two rows above are satisfied by ERASURE
-    # (review at `bad77d10`, measured): a set comprehension over VALUES says nothing
-    # about which keys must exist, so deleting `_GENERATION_DIGESTS[34]` — or `33`,
-    # or `36`, or both — left this file at `299 passed`. A dropped entry destroys
-    # the only fingerprint of a shipped generation, so its next re-cut becomes
-    # undetectable, which is exactly the `modified-artifact` accusation against every
-    # `main`-installed user that this row exists to prevent. The ranges are LITERAL on
-    # purpose: a bump is meant to have to touch this line, like the four `37`s around
-    # it. Do NOT derive them from `min(...)` — deleting the minimum moves the minimum
-    # and stays green, which is the same hole one level down.
-    assert set(_GENERATION_DIGESTS) == set(range(3, 38)), (
+    assert set(_GENERATION_DIGESTS) == set(range(3, 41)), (
         "a shipped WRITE-seam generation is missing from `_GENERATION_DIGESTS` — its "
         "bytes are then unrecorded, so re-cutting that generation is undetectable and "
         f"every install made from `main` grades as modified-artifact: {sorted(_GENERATION_DIGESTS)}")
-    assert set(_READ_SEAM_GENERATION_DIGESTS) == set(range(18, 38)), (
+    assert set(_READ_SEAM_GENERATION_DIGESTS) == set(range(18, 41)), (
         "a shipped READ-seam generation is missing from "
         "`_READ_SEAM_GENERATION_DIGESTS` — same consequence on the read half: "
         f"{sorted(_READ_SEAM_GENERATION_DIGESTS)}")

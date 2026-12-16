@@ -171,7 +171,7 @@ makes the later spend cheap.
 | **S6 Second instance for survivability** | ≈ +$25/mo | a restart stops being an outage. After `#14067` (snapshot invalidation, merged) |
 | **S7 Embedder as its own deployment** (S1's payoff) | ~+$25/mo | API never embeds inline; scale it independently |
 | **S8 Replicas scaled on queue depth** (S1+S3 payoff) | variable | the Mem0 posture |
-| **S9 Keyword leg to Postgres** (`#14000`), tokenisation first | free | cost per GB of searchable text drops **584×** (pure rate) / **778.7×** (density-adjusted, 75 % packing) at the **1 GB tier we run** — `STORAGE-ARCHITECTURE.md` §17.4.4; the `350×`/`467×` pair is that section's *8 GB PRO* row, a tier we are not on |
+| **S9 Keyword leg to Postgres** (`#14000`), tokenisation first | free | cost per GB of searchable text drops **584×** (pure rate) / **778.7×** (density-adjusted, 75 % packing) at the **1 GB tier we run** — `STORAGE-ARCHITECTURE.md` §17.4.4; that section's *8 GB PRO* row is a tier we are not on, and its two ratios are **withheld** there because they invert to the cost basis (`#15605`) |
 
 **Sequencing rule (cheap first, not "wait for permission"):** S1–S4 **and S9** proceed **in parallel with** Track F because all five are free and they are the foundation (S9 is code only — no new spend). S5–S8 wait only on **a measurement**, never on "we don't need it yet".
 

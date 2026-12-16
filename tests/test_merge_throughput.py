@@ -31,7 +31,13 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import merge_throughput as mt  # noqa: E402
 
-from tests._docs_drift_step import EXPECTED_DOCS_DRIFT_STEP  # noqa: E402
+from tests._docs_drift_step import (  # noqa: E402
+    EXPECTED_DOCS_DRIFT_STEP,
+    GATE_ENV_ALLOWANCE,
+    gate_env_violations,
+    gate_scope_violations,
+)
+from tests._fork_guard import gates_a_mergeable_pr  # noqa: E402
 
 
 def run_check(name, json=None, **opts):
@@ -1826,13 +1832,30 @@ def test_payload_from_input_unwraps_a_check_map():
     assert mt._payload_from_input(record, "drain-rate") == {"merges_per_hour": 12.5}
 
 
-def test_fast_files_collector_matches_integrity():
+def test_fast_files_collector_grades_the_declared_manifest(tmp_path, monkeypatch):
+    """The collector must ask the DECLARED manifest, not the derived one.
+
+    Read-time derivation puts every existing non-lane file into `core`, so a
+    collector that loads with the default `derive=True` reports `[]` even when
+    an on-disk test file is declared nowhere. Point both `REPO` and the
+    selection manifest at a fixture with one unlisted test file.
+    """
     import sys as _sys
-    _sys.path.insert(0, str(mt.REPO / "tools"))
-    import ci_selection as cs
-    manifest = cs.load_manifest()
+
+    from tools import ci_selection as cs
+
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_known.py").write_text("")
+    (tests / "test_unlisted.py").write_text("")
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text("surfaces:\n  core:\n  - test_known.py\n")
+    monkeypatch.setattr(mt, "REPO", tmp_path)
+    monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(cs, "TESTS_DIR", tests)
+    monkeypatch.setitem(_sys.modules, "ci_selection", cs)
     collect = mt.collect_fast_files_unclassified()
-    assert collect["fast_files_unclassified"] == cs.integrity(manifest)
+    assert collect["fast_files_unclassified"] == ["test_unlisted.py"], collect
 
 
 def test_cli_each_numeric_flag_refuses_on_a_real_payload(tmp_path):
@@ -3887,6 +3910,98 @@ def test_strict_main_gate_resolves_the_prefixed_main_health_name(monkeypatch):
     assert run_check("main-gate", json=payload, strict=True) == 2
 
 
+def test_a_declared_pr_only_context_is_excluded_but_an_undeclared_skipped_one_is_not(capsys):
+    """#15291: a required context that CANNOT report on `main` must not red the gate forever.
+
+    `dependencies (dependency-review)` is `if: github.event_name == 'pull_request'`, so a push
+    to `main` produces a `completed/skipped` check-run. While the context was ADVISORY that was
+    invisible to S1; promoting it to required made `check main-gate --strict` return 2 forever —
+    the "instrument that can never report green" class (measured on main `b3d19b63e4`).
+
+    Discriminating in BOTH directions: the declared name is excluded, and an undeclared
+    `skipped` is still `soft`, so this cannot become a global laundering of `skipped`. A RED for
+    the declared name still returns 1, and a set of ONLY the excluded name still returns 2 — the
+    non-vacuity guard is not drained by the exclusion.
+
+    ⛔ THE TWO-GROUP ARM IS THE ONE THAT MATTERS. `(app, workflow, name)` is the grouping key, so
+    one name can span several groups (a second workflow publishing it, or an unresolvable workflow
+    on one attempt). The first cut of this fix keyed the exclusion on the whole-list NEWEST
+    attempt, so a `skipped` in one group masked a `failure` in another and the gate returned 0
+    over a red context — a false PASS. The second cut keyed it on each group's NEWEST, which still
+    let a `failure` and a LATER `skipped` in the SAME group read as a skip. The grain is now every
+    ATTEMPT: the context is excluded only when every attempt ever recorded for it is `skipped`.
+    """
+    ctx = "dependencies (dependency-review)"
+    assert ctx in mt.PR_ONLY_CONTEXTS, "the declared map lost the promotion's PR-only context"
+    live_main = [_gcheck("docs", "success"), _gcheck("secrets (gitleaks)", "success")]
+    required = ["docs", "secrets (gitleaks)", ctx]
+
+    # The real shape on a main push: reports, skips, and is excluded with its reason.
+    assert run_check("main-gate", json=_gate([*live_main, _gcheck(ctx, "skipped")], required),
+                     strict=True) == 0
+    # Control: an UNLISTED skipped context is still the misconfigured-check case → 2.
+    assert run_check("main-gate",
+                     json=_gate([*live_main, _gcheck("mystery", "skipped")],
+                                [*required[:2], "mystery"]), strict=True) == 2
+    # Control: the exclusion is for `skipped` only — a RED is still a RED.
+    assert run_check("main-gate", json=_gate([*live_main, _gcheck(ctx, "failure")], required),
+                     strict=True) == 1
+    # Control: a set of ONLY the excluded name observes no success → 2 (non-vacuity intact).
+    assert run_check("main-gate", json=_gate([_gcheck(ctx, "skipped")], [ctx]), strict=True) == 2
+    # ⛔ THE FALSE-PASS ARM: one group RED, a second group `skipped` with the HIGHER id, so the
+    # whole-list newest is `skipped`. Before the per-group fix this returned 0 over a red context.
+    split = [_gcheck(ctx, "failure", wf="wfA.yml", id=100),
+             _gcheck(ctx, "skipped", wf="wfB.yml", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *split], required), strict=True) == 1
+    # ... and the mirror: EVERY group skipped is a declared PR-only skip, so it IS excluded.
+    both_skipped = [_gcheck(ctx, "skipped", wf="wfA.yml", id=100),
+                    _gcheck(ctx, "skipped", wf="wfB.yml", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *both_skipped], required),
+                     strict=True) == 0
+    # ⛔ THE SAME-GROUP MASK (review cycle 6): a `failure` and a LATER `skipped` in ONE group.
+    # Newest-per-group reads only the skip, so this returned 0 over a check-run that failed, and
+    # 2 once the grain was `every ATTEMPT skipped` — neither told the reader a check had failed.
+    # A declared name is excluded only if EVERY attempt is `skipped`; a RED attempt is a RED.
+    masked = [_gcheck(ctx, "failure", id=100), _gcheck(ctx, "skipped", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *masked], required), strict=True) == 1
+    # ...while a re-run that really succeeded is still a pass, so the strict reading is not a
+    # blanket "any past failure blocks" — only a RED that nothing non-skipped has answered.
+    rerun = [_gcheck(ctx, "failure", id=100), _gcheck(ctx, "success", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *rerun], required), strict=True) == 0
+    # ⛔ AN UNCOMPLETED ATTEMPT IS NOT A RED (cycle 7). `_conclusion_token` yields the `in_flight`
+    # sentinel for a non-completed run and `_token_verdict` calls anything outside its allow-lists
+    # RED, so a declared name that is merely STILL RUNNING must stay UNKNOWN(2) — reporting it as
+    # a failing check would be a false "main is red", the inverse of the false pass above.
+    running = [{"name": ctx, "status": "in_progress", "conclusion": None,
+                "details_url": "x", "app": {"slug": "g"}, "workflow": "w", "id": 100},
+               _gcheck(ctx, "skipped", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *running], required), strict=True) == 2
+    only_running = [{"name": ctx, "status": "in_progress", "conclusion": None,
+                     "details_url": "x", "app": {"slug": "g"}, "workflow": "w", "id": 100}]
+    assert run_check("main-gate", json=_gate([*live_main, *only_running], required),
+                     strict=True) == 2
+    # ...but a COMPLETED run with a null conclusion IS a red under this module's polarity, even
+    # with a newer `skipped` beside it — the `None` sentinel that a `next(..., None)` would use
+    # cannot tell "no red attempt" from "a red that reported null", and demoting the second to
+    # `soft` is the wrong answer (cycle 7).
+    nulled = [_gcheck(ctx, None, id=100), _gcheck(ctx, "skipped", id=300)]
+    assert run_check("main-gate", json=_gate([*live_main, *nulled], required), strict=True) == 1
+    # ...and the MESSAGE must name the conclusion that failed, never the newest attempt's token.
+    # It printed `=skipped` inside the sentence "has a failing check" for exactly this payload, so
+    # the exit code was right while the stated cause was the opposite of the verdict (#15480
+    # cycle 7). Nothing pinned the sentence before this arm.
+    # ⛔ DRAIN FIRST (cycle 8): `capsys.readouterr()` returns everything printed SINCE THE LAST
+    # READ, and the arms above already print `...={ctx}=failure` under the CORRECT code — so
+    # without this drain the assertion below passed even with the newest-token bug restored
+    # (measured by reinstating `hard.append(f"{name}={token}")`: the suite still went green).
+    # An arm that cannot fail is worse than no arm: it reads as coverage.
+    capsys.readouterr()
+    masked_rc = run_check("main-gate", json=_gate([*live_main, *masked], required), strict=True)
+    masked_out = capsys.readouterr().out
+    assert masked_rc == 1
+    assert masked_out.strip() == f"1: required gate has a failing check: {ctx}=failure", masked_out
+
+
 def test_ci_yml_declares_the_main_health_workflow_call_input():
     on = _on_block(_load_workflow("ci.yml"))
     assert "pull_request" in on, "the PR trigger must remain"
@@ -3907,7 +4022,13 @@ def test_the_five_required_jobs_always_run_and_are_not_name_shadowed():
         # skipped required job reports SUCCESS (#2055) — a green signal that
         # never ran. The main-health call relies on these always running.
         assert "needs" not in job, f"{ctx} must not be needs-gated"
-        assert "if" not in job, f"{ctx} must not be if-gated"
+        # ⛔ #15408's fork guard is the ONE accepted `if:`: it skips FORK PRs only, so a member
+        # PR — the path this pin protects — still always runs. Any OTHER gate is the #2055
+        # defect. Asked of the JOB: a falsy `if:` (`false`, null, empty) SKIPS it, and the
+        # stripper maps every falsy value to `""`.
+        assert not gates_a_mergeable_pr(job), (
+            f"{ctx} must not be if-gated (the only accepted `if:` is #15408's fork-PR guard)"
+        )
         # A `name:` changes the emitted check-run name away from the required
         # context (emitter-map rule: `name` wins over job id).
         assert job.get("name") in (None, ctx), (
@@ -4092,28 +4213,12 @@ def test_docs_job_guards_tracked_generated_artifacts_on_every_pr():
         f"{_extra_keys}. Any other Actions step key is a silencing vector (#2656)"
     )
     docs_job = workflow["jobs"]["docs"]
-    for scope, label in ((workflow, "ci.yml"), (docs_job, "the docs job")):
-        _run_defaults = (scope.get("defaults") or {}).get("run") or {}
-        for key in ("shell", "working-directory"):
-            assert not _run_defaults.get(key), (
-                f"a `defaults.run.{key}` on {label} can swallow the drift check's "
-                "exit code or run it against a stub tree (#2656)"
-            )
-        # Neither of these is a key ON the drift step, so the allow-list above
-        # cannot see them, and each shims `python3` for the whole scope beneath it.
-        assert "if" not in scope, (
-            f"an `if:` on {label} can skip the guard entirely — the `docs` job is a "
-            "REQUIRED context and a skipped job never runs the `--check`s (#2656)"
-        )
-        assert not scope.get("env"), (
-            f"an `env:` on {label} can shim PATH for every step beneath it — "
-            "including the drift check (#2656)"
-        )
-        assert "container" not in scope, (
-            f"a `container:` on {label} replaces the image the `--check`s run in; "
-            "with a doctored image they pass vacuously and the drift step's own "
-            "shape stays clean (#2656)"
-        )
+    # The scope-level knobs (`defaults.run`, `if:`, `env:`, `container:`) on the workflow and on the
+    # `docs` job are ONE policy shared with `tests/test_mcp_rename_table.py`, so it lives in
+    # `tests/_docs_drift_step.py` beside `EXPECTED_DOCS_DRIFT_STEP` for the same #11412 reason: a
+    # policy stated twice reds two shards on the next correct edit.
+    _scope_violations = gate_scope_violations(workflow, docs_job)
+    assert not _scope_violations, "\n".join(_scope_violations)
     # A sibling step can install the shim without touching the drift step:
     # appending a directory holding an `exit 0` stub named `python3` to
     # `$GITHUB_PATH` leaves the drift step's own shape pristine. This scan reds
@@ -4183,6 +4288,120 @@ def test_docs_job_guards_tracked_generated_artifacts_on_every_pr():
     # absent, the command exits 1). Its tracked-input validation is reachable only
     # via `--out` to a rendered copy, which `tests/test_sdk_rename_table.py` does.
     assert "sdk_rename_table" not in code
+
+
+def test_the_workflow_env_allowance_admits_exactly_the_pinned_pair():
+    """#15284: the `ci.yml` `env:` allowance is a GATE, not a hole in one.
+
+    The guard above used to refuse any workflow-scope `env:` outright, which was right while nothing
+    needed one. `PIP_CONSTRAINT` now does (this job's drift step opens with `pip install -e .`), so
+    the refusal became an allow-list plus a pinned VALUE — and the teeth are what this test proves:
+    a second key, and the admitted key carrying any other value, must both stay violations.
+    """
+    pinned = "${{ github.workspace }}/.github/pip-constraints.txt"
+    assert {"PIP_CONSTRAINT": pinned} == GATE_ENV_ALLOWANCE, (
+        "the ci.yml allowance is one pinned pair; widening it is a deliberate edit here, not a "
+        "silent one (#2656, #15284)"
+    )
+    # The real workflow is admitted (no violation), so the guard above is not passing vacuously.
+    assert not gate_env_violations(
+        {"env": {"PIP_CONSTRAINT": pinned}}, "ci.yml", GATE_ENV_ALLOWANCE
+    ), "the pinned pair must be admitted, or the guard refuses the tree it is meant to allow"
+    # A key beside it — any key — is a shim vector: `PATH` to shadow `python3`, `BASH_ENV`/
+    # `PYTHONPATH`/`LD_PRELOAD` to hook it without touching `PATH`.
+    for smuggled in ({"PATH": "/tmp/stub"}, {"BASH_ENV": "/tmp/hook.sh"},
+                     {"PYTHONPATH": "/tmp"}, {"LD_PRELOAD": "/tmp/x.so"}):
+        env = {"PIP_CONSTRAINT": pinned, **smuggled}
+        assert gate_env_violations({"env": env}, "ci.yml", GATE_ENV_ALLOWANCE), (
+            f"`{next(iter(smuggled))}` beside the pinned key must be refused — every key above the "
+            "drift step can hook its interpreter without touching `PATH` (#2656)"
+        )
+    # The admitted key with a free value is the SAME lever one step removed: pip honours index
+    # options inside a constraints file, so a decoy file can pull a wheel that runs at startup.
+    assert gate_env_violations(
+        {"env": {"PIP_CONSTRAINT": "/tmp/decoy.txt"}}, "ci.yml", GATE_ENV_ALLOWANCE
+    ), "`PIP_CONSTRAINT` with any other value must be refused (#15284)"
+    # A scope that may carry none (the docs job) refuses even the pair, so the allowance cannot be
+    # moved one scope down without a deliberate edit.
+    assert gate_env_violations(
+        {"env": {"PIP_CONSTRAINT": pinned}}, "the docs job", {}
+    ), "a scope passed an empty allowance must refuse the pinned pair too"
+    # …and that empty allowance is what `gate_scope_violations` actually PASSES for the docs job.
+    # Without this the wiring could be reversed (`(docs_job, "the docs job", GATE_ENV_ALLOWANCE)`)
+    # with every arm above still green, because they exercise the function, not the call.
+    assert gate_scope_violations({}, {"env": {"PIP_CONSTRAINT": pinned}}), (
+        "`gate_scope_violations` must hand the docs job an EMPTY allowance — with the workflow-scope "
+        "allowance it would silently admit a job-level copy of the pin (#15284)"
+    )
+
+
+#: The four scope-level knobs `gate_scope_violations` refuses, covered by FIVE mutants: `defaults.run`
+#: contributes two keys (`shell`, `working-directory`), and `if`/`env`/`container` one each. The
+#: `defaults.run` keys swallow the exit code or relocate the step (`if`/`container` are whole-job
+#: mutations), so every one is proven against a real `docs` job rather than read off the code.
+_SCOPE_MUTANTS = (
+    ("defaults", {"defaults": {"run": {"shell": "bash -x"}}}, "defaults.run.shell"),
+    ("defaults", {"defaults": {"run": {"working-directory": "/tmp/stub"}}},
+     "defaults.run.working-directory"),
+    ("if", {"if": "false"}, "if"),
+    ("env", {"env": {"PATH": "/tmp/stub"}}, "env"),
+    ("container", {"container": "debian:12"}, "container"),
+)
+
+
+def test_the_scope_policy_refuses_every_knob_it_names():
+    """#2656: the SHARED scope policy is a gate — each knob it names actually reds.
+
+    `gate_scope_violations` replaced a block that was written out twice, so a mutation arm here
+    covers both guards. Each mutant is applied to the real `docs` job from `ci.yml`, one knob at a
+    time, and the unmutated job must stay clean — otherwise the arms would pass vacuously.
+    """
+    workflow = _load_workflow("ci.yml")
+    docs_job = workflow["jobs"]["docs"]
+    assert not gate_scope_violations(workflow, docs_job), (
+        "the real ci.yml must satisfy the scope policy: "
+        f"{gate_scope_violations(workflow, docs_job)}"
+    )
+    for knob, mutation, named in _SCOPE_MUTANTS:
+        mutated = {**docs_job, **mutation}
+        found = gate_scope_violations(workflow, mutated)
+        assert found, f"a `{knob}` on the docs job must be refused (#2656)"
+        assert any(named in violation for violation in found), (
+            f"the `{knob}` mutant must be named in its violation, so a red points at the knob; "
+            f"got {found}"
+        )
+
+
+def test_the_allowance_value_is_the_spelling_the_pip_gate_accepts():
+    """#15284: the docs guard's pinned value is the spelling the pip gate's OWNER accepts.
+
+    `.github/scripts/pip-constraints-check.py` decides the one accepted spelling and refuses a
+    workflow that stops exporting the file. The same value is stated in two places by necessity
+    (that gate and `tests/_docs_drift_step.py` — the third, the capstone pin for `python-ci.yml`,
+    went with the CI-shape pin this repo deleted), so a change
+    to the spelling has to move both — and this arm makes the coupling mechanical: the gate's
+    own `_accepted_value()` is fed this constant, so a spelling this guard pins but the gate would
+    refuse reds HERE, at the guard that would have false-blocked the tree.
+    """
+    import importlib.util  # local: this module's stdlib-only import set is deliberate
+
+    gate_path = ROOT / ".github/scripts/pip-constraints-check.py"
+    spec = importlib.util.spec_from_file_location("_pip_constraints_gate_for_docs_pin", gate_path)
+    assert spec and spec.loader, f"cannot load the pip gate at {gate_path}"
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    value = GATE_ENV_ALLOWANCE["PIP_CONSTRAINT"]
+    assert gate._accepted_value(value), (
+        f"the docs guard pins {value!r}, which `.github/scripts/pip-constraints-check.py` does not "
+        "accept (`_EXPORT_PREFIXES` + `_accepted_value`, exact match) — the guard would "
+        "false-block a tree the pip gate passes (#15284)"
+    )
+    # Negative control: the gate's acceptance is what discriminates, not a tautology — a bare
+    # relative path is the spelling the gate's own comment records as REJECTED.
+    assert not gate._accepted_value(".github/pip-constraints.txt"), (
+        "the bare relative path must be refused by the gate, or the positive arm above proves "
+        "nothing (#15284 review round 3)"
+    )
 
 
 def test_docs_job_pr_path_never_interpolates_filenames():

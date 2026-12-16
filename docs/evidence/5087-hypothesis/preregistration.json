@@ -3,7 +3,7 @@
   "issue": 10463,
   "epic": 5087,
   "document": "docs/evidence/5087-hypothesis/PRE-REGISTRATION.md",
-  "document_sha256": "sha256:70264efe738d5ee8d1721735f92077f0cae18e813e2b1102deecc4bd3c560156",
+  "document_sha256": "sha256:bca548b41218af9a4651aa61e762c9b2cd0082f4d7a9c512047b099ac8da1e14",
   "written_before_any_scored_run": true,
   "written_before_any_scored_run_basis": "No SCORED run exists at this commit: docs/evidence/5087-hypothesis/ carries no log at all. The only log in the tree's evidence bundles that predates this record is docs/evidence/7949-capstone/e1-e2.log, which is UNPREREGISTERED by its own lines (prereg=UNPREREGISTERED, every verdict=UNPREREGISTERED, result=UNPREREGISTERED, exit=3) and scores a DIFFERENT criterion set on this same corpus. No arm of this experiment had been run when these bars were frozen; the author had seen no created-node count for either arm.",
   "unscored_runs_before_this_registration": [],

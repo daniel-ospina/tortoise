@@ -547,7 +547,7 @@ def is_terminal_status(status, outdated: bool = False, *,
 MITIGATION_REASON_PREFIX = "[MITIGATION] "
 
 #: The strength a mitigation with NO stored ``mitigation_strength`` prices at.
-#: ``weights.mitigation_dampening_factor`` is the reader that OWNS this rule (a
+#: ``weights.legacy_strength_grade`` is the reader that OWNS this rule (a
 #: pre-convention import may omit the property) and re-exports this name; the
 #: declaration lives HERE because assertion IDENTITY has to agree with that read
 #: rule — a redelivery at the documented default must match the withdrawn node —
@@ -604,7 +604,7 @@ def same_mitigation_assertion(stored_content, stored_strength,
     STRENGTH identity follows the same read rule the dampener uses, so the two
     cannot disagree about what the graph records: a mitigation with NO stored
     ``mitigation_strength`` is priced at ``MITIGATION_STRENGTH_DEFAULT`` (0.30)
-    by ``weights.mitigation_dampening_factor``, so its assertion IS
+    by ``weights.legacy_strength_grade``, so its assertion IS
     ``(reason, 0.30)`` and a redelivery at 0.30 matches it. Reading an absent
     strength as "different" left the one hole in "a human ``retract_point`` is
     never undone by a machine redelivery": the guard fell through and
@@ -800,21 +800,22 @@ def _live_only(clause: str, include_draft: bool = False) -> str:
 #: lookup in every id-anchored sweep.
 EPISTEMIC_LABELS = ("Point", "Subject", "Object", "Event")
 
-#: The epistemic labels whose layer CARRIES a ``status`` family — every one but
-#: ``:Event``, which has NO lifecycle at all: a dated fact does not end, and the
-#: write door refuses a ``status`` on it (#13100). ``eventStatus`` is the ingest
-#: marker (``pending`` / ``indexed``), not a lifecycle word, and a
-#: ``status``-rendering read deliberately does not mix it in.
+#: The epistemic labels whose layer CARRIES a ``status`` family — ALL FOUR
+#: since #15147. Before the reversal ``:Event`` was deliberately absent ("a
+#: dated fact does not end", #13100); the owner reversed that on 2026-12-03
+#: because a deliberation is one record whose pre-open, open, concluded and
+#: called-off states must read through the same id, so an Event carries the same
+#: four words every knowledge kind does. ``eventStatus`` is a DIFFERENT field
+#: (the ingest marker, ``pending`` / ``indexed``) and is deliberately not mixed
+#: in.
 #:
 #: This is the declaration behind the ``related_status`` / ``provenance``
 #: contract: an ABSENT status READS live (``_terminal_excluded``'s NULL arm, and
-#: since #9974 R1 also the ordinary birth state of an Object/Subject) on these
-#: three, while ``:Event`` reports ``""`` — "this layer exposes no ``status``",
-#: the conflation #6976's widening was added to end. ⛔ Do NOT flatten the two
-#: into one ``value or 'live'`` at a call site: that reports ``live`` for an
-#: ``:Event`` peer, i.e. it invents a lifecycle state on the one label that has
-#: none. Use :func:`status_as_reported`.
-STATUS_CARRYING_EPISTEMIC_LABELS = frozenset({"Point", "Subject", "Object"})
+#: since #9974 R1 also the ordinary birth state of an Object/Subject) on all four
+#: labels. ⛔ Do NOT flatten that into a ``value or 'live'`` at a call site — the
+#: rule is per-label and this declaration is its one home. Use
+#: :func:`status_as_reported`.
+STATUS_CARRYING_EPISTEMIC_LABELS = frozenset({"Point", "Subject", "Object", "Event"})
 
 
 def status_as_reported(value: str | None, *, label: str | None = None) -> str:
@@ -830,9 +831,11 @@ def status_as_reported(value: str | None, *, label: str | None = None) -> str:
 
     ``label`` — the node's epistemic label, when the caller knows it. Omit it
     only where the label is fixed by construction (e.g. a ``:Subject``-anchored
-    lookup). An UNNAMED label is treated as status-carrying: that is right for
-    ``:Point``/``:Subject``/``:Object``, and can only be wrong for an
-    ``:Event`` the caller failed to name.
+    lookup). Since #15147 all FOUR epistemic labels carry the family, so the
+    label no longer changes the ANSWER for a knowledge kind; it is kept because a
+    caller that failed to name a label must not be silently treated as one that
+    did, and because ``""`` still means "this peer's layer exposes no status"
+    for a non-epistemic label.
     """
     if value is not None:
         return value
@@ -841,31 +844,55 @@ def status_as_reported(value: str | None, *, label: str | None = None) -> str:
     return "live"
 
 
-#: The ONE refusal predicate behind #13100 (was #11825's terminal half), as a
-#: sentence so every door that imports it cannot drift in what it claims to
-#: enforce.
+#: The ONE predicate behind #13100 (was #11825's terminal half) and, since
+#: #15147, the DECISION STATE TABLE's write door — as a sentence so every door
+#: that imports it cannot drift in what it claims to enforce.
+#:
+#: ⛔ **THE RULE CHANGED; THE DOORS DID NOT.** The text below used to say *"an
+#: :Event carries NO lifecycle"*. That decision was REVERSED by the owner on
+#: 2026-12-03 (#15147, design of record
+#: `docs/plans/2026-12-03-decision-process-and-options.md` §1.1) because a
+#: deliberation is **one record whose pre-open, open, concluded and called-off
+#: states must read through the same id**, and the shipped plan+event pair split
+#: it at exactly the state that matters. The doors that raise this were right;
+#: only what they enforce changed. The ``OVERRIDES`` lines live on #15147 and on
+#: #13100, and this constant is where a future lane meets the departure.
 _EVENT_LIFECYCLE_STATE_REFUSAL = (
-    "an :Event is a dated fact and carries NO lifecycle (#13100 / S7: the "
-    "approved model, §8 — `there is no third case`). A thing that has not "
-    "happened yet is not an event. "
-    "WHAT TO DO: if it has not happened, create a PLAN (`core:plan`, "
-    "`tortoise/planned_occurrence.py`) and settle it when it does; when it "
-    "happens, write a NEW :Event and link it to the plan (`aboutObject`). To "
-    "record a correction, write a NEW :Event — a dated fact is corrected by a "
-    "later fact, never by a status flip on an earlier one. For ingest "
-    "bookkeeping use `eventStatus` (`pending` -> `indexed`), which is a plain "
-    "prop and not a lifecycle. To un-mark a legacy status on a plain :Event, "
-    "pass `status=None` to the UPDATE door (`update_knowledge`) — ⛔ it is the "
-    "one door that REMOVES a property; the record doors (`add_event`, "
+    "an :Event carries the lifecycle vocabulary (`draft` / `live` / "
+    "`deprecated` / `superseded`) since #15147 — the reversal of #13100 / S7 — "
+    "BUT the word is never the whole state: `endedAt` decides it. "
+    "For an `eventKind: decision` event the four legal states are: planned, not "
+    "opened (no `endedAt`, `draft`); open (no `endedAt`, `live`); concluded "
+    "(`endedAt` set, `live`); ended (`endedAt` set with `deprecated` — called "
+    "off — or with `superseded` — replaced). WHAT the decision SELECTED is its "
+    "`selectedIn` edges, zero or more, not a field: a decision that concluded "
+    "without choosing is zero edges, and several chosen options is several "
+    "edges. Every other combination is REFUSED, not classified. "
+    "WHAT SURVIVES FROM #13100, and it is a rule rather than a refusal: a "
+    "lifecycle word is never changed by editing an earlier event — write a new "
+    "event to revise the record, or write the word through its own door, "
+    "because the payload and `startedAt` of a past event are never edited and a "
+    "revised decision is a NEW decision event. The ONE carve-out is "
+    "supersession, which writes the word (and `endedAt`, if it had not ended) on "
+    "the earlier event so a replaced decision is findable AS replaced — the "
+    "second OVERRIDES line on #15147. "
+    "`outdated` is still REFUSED: it names an ending without saying whether "
+    "anything replaced it, so the write door cannot know which word was meant. "
+    "WHAT TO DO: pass one of the four words with the `endedAt` its row "
+    "names; for a thing that has not happened yet you may also use a PLAN "
+    "(`core:plan`, `tortoise/planned_occurrence.py`), which stays the right home "
+    "for a scheduled occurrence that has no deliberation attached. For ingest "
+    "bookkeeping keep using `eventStatus` (`pending` -> `indexed`), which is a "
+    "plain prop and not a lifecycle. To un-mark a legacy status on a plain "
+    ":Event, pass `status=None` to the UPDATE door (`update_knowledge`) — ⛔ it "
+    "is the one door that REMOVES a property; the record doors (`add_event`, "
     "`emit_belief`) drop a null on the way to the fold, so a clear sent there "
     "writes nothing. On a :Point:Event HYBRID there is NO status door that "
     "un-marks a terminal word: `update_knowledge` refuses `None` (the Point "
     "vocabulary has no null word) and refuses a dead claim, `update_point` only "
     "promotes draft->live, and the retraction verbs refuse a node carrying "
     ":Event. A hybrid's non-terminal `status` is that Point's own currency "
-    "(`update_point(id, status='live')`), never an Event state; to correct what a "
-    "dated fact says, write a NEW :Event — a dated fact is corrected by a later "
-    "fact, not by a status flip."
+    "(`update_point(id, status='live')`), never an Event state."
 )
 
 
@@ -875,8 +902,9 @@ def _status_is_discarded_by_every_writer(value: object) -> bool:
     The question :func:`refuse_event_lifecycle_state` asks before typing a
     non-boolean ``outdated``: a value no writer keeps leaves the node with no
     flag, so it cannot make the Event terminal and refusing it would be #7925
-    round 4's over-rejection class. (It is no longer asked of ``status`` — since
-    #13100 the declaration itself is refused, whatever its value.) ⛔ But THREE paths can carry a
+    round 4's over-rejection class. (It is no longer asked of ``status``: #13100
+    refused any ``status`` declaration on an ``:Event``, and #15147 reversed that
+    — the word arm now delegates to :func:`lifecycle_vocabulary.read_caller_status`.) ⛔ But THREE paths can carry a
     ``status`` to the store and each has its OWN predicate, so asking one of
     them is not enough — measured at review cycle 3, after the first revision
     asked only the fold's:
@@ -1039,8 +1067,23 @@ def label_names_an_event(value) -> bool:
                for name in event_label_names(value))
 
 
+#: The keys whose PRESENCE means one Event write door must run the state guard.
+#: ``status``/``outdated`` are the vocabulary+flag half (#11825/#13100);
+#: ``endedAt`` moves a decision between rows, so it must gate the guard too — a
+#: presence test bounded to ``status`` would let an ``endedAt``-only write past
+#: the table entirely (the "a presence test narrower than the predicate it
+#: guards is decoration" class this function already records).
+#: ⛔ NOT ``outcome``: #15195 retired the field, and a key no arm reads cannot
+#: gate anything — it would only re-arm the guard for a write it then ignores.
+_EVENT_STATE_GATE_KEYS = frozenset({"status", "outdated", "endedAt"})
+
+
 def declares_event_state_key(props) -> bool:
-    """True when ``props`` declares ``status`` OR ``outdated``, under any name.
+    """True when ``props`` declares a key the Event state guard judges.
+
+    Three keys: ``status``, ``outdated`` (the original pair) and ``endedAt``
+    (the decision table's other field). ⛔ ``outcome`` is NOT here — #15195
+    retired it, and a key no arm reads cannot gate anything.
 
     ⛔ The SDK door's presence test must gate on BOTH halves of the predicate.
     It gated on ``status`` alone, so `outdated` was dead code at
@@ -1063,7 +1106,7 @@ def declares_event_state_key(props) -> bool:
     next door re-open the hole silently.
     """
     return any(_event_state_key_names(key) and
-               {"status", "outdated"}.intersection(_event_state_key_names(key))
+               _EVENT_STATE_GATE_KEYS.intersection(_event_state_key_names(key))
                for key in props)
 
 
@@ -1092,62 +1135,83 @@ def _event_state_declarations(props) -> tuple[list, list]:
     return status_values, outdated_values
 
 
-def refuse_event_lifecycle_state(props, *, door: str) -> None:
-    """Refuse EVERY lifecycle ``status`` on an ``:Event`` — the whole word set.
+def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
+                                stored=None, selected_count: int = 0) -> None:
+    """Refuse an ILLEGAL lifecycle write on an ``:Event`` (#15147 S2/S3).
 
-    Write-side ONLY, and deliberately NOT an Event status family: `:Event`
-    stays outside `STATUS_CARRYING_EPISTEMIC_LABELS`, and ``status_as_reported``
-    still reports ``''`` for an Event — this function says which writes are
-    FORBIDDEN, not which states the layer owns.
+    Write-side ONLY. Two arms, and they answer different questions:
 
-    ## Why the whole vocabulary, and not just the terminal half
+    1. **the WORD** — a ``status`` on an Event must be one of the four
+       lifecycle words, read through :func:`lifecycle_vocabulary.read_caller_status`
+       so an Event gets the SAME vocabulary, the same silent normalisation and
+       the same per-word repairs (``archived`` → ``deprecated``, ``outdated``
+       refused with both repairs named, a position word refused with the stage
+       to advance) as every other knowledge kind. ⛔ Before #15147 the whole key
+       was refused; that is the reversal, and the four words are enough.
+    2. **the STATE** — when the event is a DECISION (``eventKind: decision``),
+       the ``(endedAt, word)`` pair must be one of the five rows of the design
+       note's table (:func:`lifecycle_vocabulary.read_decision_state`). What was
+       SELECTED is its ``selectedIn`` edges, not a field (#15195), so a concluded
+       decision that chose nothing is a legal row; and because the table cannot
+       see edges, the one selection-shaped refusal is the caller's
+       ``selected_count`` — a decision that CHOSE cannot be ``deprecated``.
+       Nothing else is classified into a nearby row.
 
-    #11825 refused only the TERMINAL half and documented the reason: a
-    non-terminal `status` (`draft`, `live`, `scheduled`) kept riding the prop
-    lane because ``_promote_incident_operators`` read it as the live/draft gate
-    (#7853, #10828). That interim boundary left the real defect standing — the
-    two mutable progress words #13100 names — because it conserved the very
-    conflation it was fixing: an ``:Event`` could still say "not yet", which is
-    a PLAN's job (`tortoise/planned_occurrence.py`), and the field carrying that
-    word was load-bearing for promotion.
+    ⛔ **``outdated`` is still REFUSED** (``True``, on an Event): it names an
+    ending without saying whether anything replaced it, and the retired word is
+    not a word a writer may mint on any knowledge kind. That half of the guard
+    is unchanged by the reversal, and it is the reason this function did not
+    simply disappear.
 
-    #13100 (S7) retires the field instead of narrowing it, on the approved
-    design of record (§8): *an event is a dated fact, and a thing that has not
-    happened yet is not an event — it is a plan … there is no third case.* Two
-    consequences, both deliberate:
+    ⛔ **``status=None`` is still accepted** — the documented un-mark route for a
+    legacy row (the reader net stays wider than the write door, #2977), and a
+    null write REMOVES the property.
 
-    * **``status=None`` is still accepted** — it is the documented un-mark route
-      for a legacy row that already carries a word (the reader net stays wider
-      than the write door, #2977), and a null write REMOVES the property.
-    * **Suppression is re-homed, not dropped.** The live/draft gate that used
-      this prop now suppresses on the plan's POSITION
-      (:func:`endpoint_permits_operator_promotion`), and it still reads a stored
-      legacy word, so a pre-retirement row keeps blocking promotion. Neither
-      half silently disappears with the field.
+    ``event_kind`` / ``stored`` let the STATE arm see the triple that will
+    RESULT from the write rather than the delta alone: ``stored`` is the node's
+    current ``{"endedAt", "status", "eventKind"}`` (or ``None`` at a create
+    door), and the keys present in ``props`` override it — exactly the merge a
+    ``SET n += $props`` performs. A door that cannot read the node passes
+    ``None`` and the arm judges the declared values only, which is the correct
+    and narrower answer there.
 
-    ## Not a vocabulary, and not an allowlist of values either
+    ## The reversal, stated where a future lane meets it
 
-    This is a **key** refusal, not a value check: any non-``None`` ``status`` is
-    refused, whatever its type. The value-based scoping #11825 needed
-    (:func:`_status_is_discarded_by_every_writer`, kept below for the
-    ``outdated`` half that still uses it) existed to avoid over-rejecting a
-    bundle whose value no writer keeps. That reasoning no longer applies here,
-    because the defect is the DECLARATION, not the value: a caller passing
-    ``status=<anything>`` on a dated fact is asking for a lifecycle the model
-    does not have, and a silently-dropped value is the "accepted and
-    half-honoured" shape #11825 records. The refusal says what to do instead.
+    #13100 (S7) refused **every** ``status`` on an ``:Event``; #11825 before it
+    refused only the terminal half. The owner reversed that on 2026-12-03
+    (#15147 §1.1) because a deliberation is ONE record whose pre-open, open,
+    concluded and called-off states must read through the same id — the shipped
+    plan+event pair split it at exactly the state that matters. What #13100 got
+    RIGHT survives as a RULE rather than as a refusal: **a lifecycle word is
+    never changed by editing an earlier event.** The payload and ``startedAt``
+    of a past event are never edited, and a revised
+    decision is a NEW decision event. The one carve-out is **supersession**,
+    which writes the word (and ``endedAt`` if it had not ended) on the earlier
+    event so a replaced decision is findable AS replaced — the second OVERRIDES
+    line, on #15147 and #13100.
 
-    ⛔ A ``str`` subclass cannot bypass this — there is nothing to compare, so
-    no ``__eq__``/``__hash__`` override can help. The one shape check that
-    remains is ``outdated``'s (below), where the value still decides.
+    ## Not a vocabulary re-statement, and not an allowlist of values
 
-    ⛔ RECIPROCAL INVARIANT (do not relax this guard alone): the retrieval legs
-    omit `:Event` from `search_engine._STATUS_FILTERED_LABELS` BECAUSE this guard
-    makes a statused Event unwritable. Relaxing the guard requires adding
-    `Event` to `_STATUS_FILTERED_LABELS` AND giving
-    `search_engine._status_vocab_for` an `Event` arm in the SAME change (it
-    currently falls through to the Object arm, which would exclude the wrong
-    vocabulary).
+    The WORD arm delegates to :func:`lifecycle_vocabulary.read_caller_status` —
+    the ONE write door for this vocabulary — rather than re-spelling the four
+    words here. Two consequences: an Event now gets the same silent
+    normalisation (``'LIVE'``, ``archived``) and the same per-word repairs as
+    every other knowledge kind, and there is no second list to drift.
+
+    The STATE arm delegates to
+    :func:`lifecycle_vocabulary.read_decision_state`. It is scoped to
+    ``eventKind: decision`` because the table is the DECISION state model: a
+    meeting with ``endedAt`` set and no outcome is an ordinary finished
+    occurrence, not a malformed decision, and enforcing the table on every dated
+    fact would be the over-rejection class this repo's guards keep recording.
+
+    ⛔ RECIPROCAL INVARIANT, now SATISFIED (and it must not be un-satisfied): the
+    retrieval legs omit a family from `search_engine._STATUS_FILTERED_LABELS`
+    only while a status on that family is unwritable. This change adds `Event` to
+    `_STATUS_FILTERED_LABELS` AND gives `search_engine._status_vocab_for` an
+    `Event` arm in the SAME change — the old note here said exactly that this was
+    the pair the guard's relaxation required, so a future relaxation of another
+    family must repeat it.
 
     ⛔ ``outdated`` must be a REAL boolean here, and this is the one door where
     that is not already guaranteed. It is contractually a boolean
@@ -1182,15 +1246,84 @@ def refuse_event_lifecycle_state(props, *, door: str) -> None:
     # P0 class): the writer applies every key of the map, so a guard that
     # stopped at the first non-refused value let a second one through at six of
     # the seven doors.
-    for _value in status_values:
+    #
+    # ── ARM 1: the WORD (#15147 S2) ───────────────────────────────────────
+    # Delegated to the ONE vocabulary door, so an Event accepts exactly the four
+    # lifecycle words with the same normalisation and the same per-word repairs
+    # as every other knowledge kind. A ``str`` subclass key cannot smuggle a
+    # value past it: `read_caller_status` reads the CONTENT with
+    # `str.__str__`, never the caller's overrides (#12906).
+    _effective_word: object = None
+    _word_declared = False
+    _mapping = props if isinstance(props, dict) else {}
+    for _key in list(_mapping):
+        if "status" not in _event_state_key_names(_key):
+            continue
+        _value = _mapping[_key]
         if _value is None:
             # Clearing a legacy word is the documented un-mark route, and
             # `SET n += {status: null}` removes the property.
+            _effective_word = None
+            _word_declared = True
             continue
-        raise ValueError(
-            f"Refused: `status={_value!r}` is not writable on an :Event "
-            f"({door}). {_EVENT_LIFECYCLE_STATE_REFUSAL}"
-        )
+        from .lifecycle_vocabulary import read_caller_status
+        _normalised = read_caller_status(_value, kind=":Event")
+        if _normalised != _value:
+            # Write the CANONICAL word (a re-spelling or a declared synonym),
+            # so the node and the journal agree and no reader has to normalise
+            # case at read time.
+            _mapping[_key] = _normalised
+        _effective_word = _normalised
+        _word_declared = True
+    if not _word_declared:
+        # A map this door could not iterate (not a `dict`) still has
+        # declarations to judge: the shape-independent sweep found them, and
+        # every one goes through the same word door.
+        for _value in status_values:
+            if _value is None:
+                continue
+            from .lifecycle_vocabulary import read_caller_status
+            _effective_word = read_caller_status(_value, kind=":Event")
+            _word_declared = True
+    # ── ARM 2: the STATE, for a DECISION (#15147 S3) ──────────────────────
+    # The triple is the one that will RESULT: `props` over `stored`, exactly the
+    # merge `SET n += $props` performs. A door with no node to read (a create
+    # door) passes ``stored=None`` and the declared values are judged alone.
+    from .lifecycle_vocabulary import (
+        names_a_decision,
+        read_decision_state,
+    )
+    _stored = stored if isinstance(stored, dict) else {}
+    _kind = _mapping.get("eventKind")
+    if _kind is None:
+        _kind = event_kind if event_kind is not None else _stored.get("eventKind")
+    if names_a_decision(_kind):
+        # `props` over `stored` — exactly the merge `SET n += $props` performs,
+        # so a DECLARED key wins over the node's value (a declared `None` too).
+        _ended_at = _stored.get("endedAt")
+        if "endedAt" in _mapping:
+            _ended_at = _mapping.get("endedAt")
+        if not _word_declared:
+            _effective_word = _stored.get("status")
+        # ⛔ A DECISION THAT ALREADY CHOSE CANNOT BE CALLED OFF (#15195). The
+        # selection is EDGES, so the table cannot see it; the caller passes the
+        # count. Retracting the selection is the reopen path, and its own door.
+        # ⛔ ONLY `deprecated`. A CONCLUDED decision may be SUPERSEDED — its row in
+        # the table says so — and superseding it keeps the selection it made. What
+        # cannot happen is a decision that CHOSE becoming a called-off record: that
+        # is a deliberative act undone, and the repair is to retract the choice.
+        if selected_count and _effective_word == "deprecated" \
+                and _ended_at:
+            raise ValueError(
+                f"Refused at `{door}`: this decision already SELECTED "
+                f"{selected_count} option(s), and a decision that chose cannot be "
+                "CALLED OFF (`deprecated`). WHAT TO DO: retract the selection(s) "
+                "first (each `selectedIn` edge), then mark it called off — or "
+                "leave it concluded and SUPERSEDE it, which keeps the choice.")
+        # #15195: the SELECTION is `selectedIn` edges, not a field — this gate
+        # judges the lifecycle only (see `decision_state_violation`).
+        read_decision_state(ended_at=_ended_at,
+                            word=_effective_word, door=door)
     for _value in outdated_values:
         if _value is None or isinstance(_value, bool):
             continue
@@ -1255,7 +1388,9 @@ def endpoint_permits_operator_promotion(
       (#2977 — the net stays wider than the door).
     * **planned, not happened** — a plan whose position is a non-terminal,
       still-resolving stage has not occurred yet, so it suppresses exactly as the
-      retired ``:Event`` ``status='scheduled'`` did.
+      retired ``:Event`` ``status='scheduled'`` did — and since #15147 (which
+      REVERSED that retirement) an Event's own ``draft`` word suppresses here
+      directly, so the arm now reads a SUPPORTED state rather than a legacy one.
 
       ⛔ ``plan_state`` is the dict ``planned_occurrence.plan_position`` returns,
       i.e. the WRITER's own answer (whether the record has ENDED — the durable
@@ -1334,26 +1469,29 @@ def endpoint_permits_operator_promotion(
 #: ``ranking.resolve_contested_relevance`` — each of which used to spell
 #: ``coalesce(id, eventId)`` inline with nothing pinning them together.
 #:
-#: ``id`` FIRST, deliberately, and it DIVERGES from
-#: ``projection._CANONICAL_ENTITY_ID_PROPS`` (which names ``eventId`` as the
+#: ``id`` FIRST, deliberately. It used to DIVERGE from
+#: ``projection._CANONICAL_ENTITY_ID_PROPS`` (which named ``eventId`` as the
 #: Event family's PRIMARY identity key) and from
-#: ``consistency._graph_view_key`` (eventId first for ``Event``): those answer
+#: ``consistency._graph_view_key`` (eventId first for ``Event``): those answered
 #: "which key identifies this node for the graph view", this answers "which key
-#: does a READ hand back". ``id`` is the right answer for the second because the
-#: belief fold addresses an Event's belief BY ``id`` (#7936), and
-#: ``session_indexer`` writes ``eventId`` only — which is the case the second key
-#: exists for.
+#: does a READ hand back". #15734 removed the divergence — ``id`` is the
+#: canonical key for every epistemic label, ``eventId`` is the Event's mirrored
+#: read alias, and both registries above now say ``id`` too. This tuple keeps
+#: ``eventId`` as the SECOND entry, because it is the alias a pre-#15734 node
+#: carries and the value a caller may still hold.
 #:
 #: ⛔ The coalesced value is NOT a unique identity, and must not be used as one.
-#: ``_upsert_event`` sets ``id = eid`` on the plain path, but
-#: ``_event_guarded_merge``'s SUFFIX branch MERGEs on the suffixed ``eventId``
-#: while ``id`` keeps the CANDIDATE — so two distinct Events both coalesce to the
-#: candidate value. The cross-key shape ``consistency`` already models (#8879:
-#: ``:Event {id:'X'}`` beside ``:Event {eventId:'X'}``) collides the same way.
-#: Use this for DISPLAY and for handing a value back to a caller; use ``id(n)``
-#: (the internal node id) for every COMPARISON (a self-reference guard) and every
-#: DEDUPE key. Both bugs are recorded: a value-collision silently dropped a real
-#: counter-claim, and a value-collision dedupe dropped a distinct Event row.
+#: Pre-#15734 graphs could hold ``:Event {id:'X'}`` beside ``:Event
+#: {eventId:'X'}`` (the cross-key shape ``consistency`` models, #8879), and the
+#: SUFFIX branch could mint two Events sharing one ``id``. #15734 fixed those
+#: WRITERS and heals the legacy nodes on graph open
+#: (``projection._heal_event_identity``); the coalesce is kept for anything read
+#: before that heal runs. Use this for DISPLAY and for handing a value back to a
+#: caller; use ``id(n)`` (the internal node id) for every COMPARISON (a
+#: self-reference guard) and every DEDUPE key. Both historical bugs are recorded
+#: because a read path that resumes trusting the coalesced value as unique
+#: re-creates them: a value-collision silently dropped a real counter-claim, and
+#: a value-collision dedupe dropped a distinct Event row.
 EPISTEMIC_ID_KEYS = ("id", "eventId")
 
 

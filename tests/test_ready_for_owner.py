@@ -61,14 +61,19 @@ HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 NOW = datetime(2026, 11, 4, 12, 0, 0, tzinfo=UTC)
 
 #: The live required set — `gh api repos/daniel-ospina/tortoise/branches/main/protection`
-#: read on 2026-11-04. Kept verbatim so a drift in the real protection shows up here.
+#: read on 2026-12-07 (9 contexts; #15291 promoted the two security checks, so the
+#: fixture has to carry them or every simulated gate reads `missing:` for a context
+#: the real protection now requires). Kept verbatim so a drift in the real protection
+#: shows up here.
 REQUIRED = (
     "ai-review-gate",
+    "dependencies (dependency-review)",
     "docs",
     "legal-e2e",
     "license-surface",
     "pricing-artifact",
     "python-ci-gate",
+    "secrets (gitleaks)",
     "test-isolation",
 )
 

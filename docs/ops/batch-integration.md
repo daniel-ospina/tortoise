@@ -1183,7 +1183,8 @@ seen — the same class of failure this doctrine exists to remove, arriving thro
 **The landing rail still applies.** The ruling moves *what makes a constituent PR eligible*, never the
 protections on the branch the batch lands on. `main` keeps the required contexts declared in
 `.github/settings.yml` (`pricing-artifact`, `docs`, `test-isolation`, `license-surface`, `legal-e2e`,
-`python-ci-gate`, `ai-review-gate`; `.github/scripts/check-required-set.py --live` is the assertion that
+`python-ci-gate`, `ai-review-gate`, `secrets (gitleaks)`, `dependencies (dependency-review)`;
+`.github/scripts/check-required-set.py --live` is the assertion that
 the file and the live protection agree — and the LIST is that file's, never a count written here), and
 `.mergify.yml` re-checks `python-ci-gate` on the queue
 branch. The batch PR therefore still owes those contexts — the batch run is the *evidence* that they
@@ -1250,11 +1251,11 @@ looks unhealthy **or the hosted queue is deep enough to stall work** (owner ruli
 `scripts/ci_runner_gate.sh`), so it is not a hosted-only class; a `self-hosted` class in either form
 removes the GitHub-hosted half of the race, so a **pool-side** stall — an outage on the box, or a
 contended box — holds the fold's required legs PENDING with nothing to answer them, the exposure
-`docs/ops/ci-runner-x64.md` records for every pool-only departure (`:806-817`); and the pool is
+`docs/ops/ci-runner-x64.md` records for every pool-only departure (`:939-950`); and the pool is
 MEASURABLY slower than hosted, in both of its architectures. On the x64 box, `test-slow (a)` over the
 same 365 nodeids took **1352.5 s against 246.5 s hosted — 5.49×** (`docs/ops/ci-runner-x64.md:208`); the
-ARM64 VMs resolve `ubuntu-latest` to a **~2× slower** class (`python-ci.yml:2111`) and one of them
-killed the canary at its **27m shard watchdog**, a 32m12s job wall (`python-ci.yml:2178`) — the same
+ARM64 VMs resolve `ubuntu-latest` to a **~2× slower** class (`python-ci.yml:2104`) and one of them
+killed the canary at its **27m shard watchdog**, a 32m12s job wall (`python-ci.yml:2171`) — the same
 failure this section cites as the reason the `canary_producer` row is exempt. A priority mechanism
 that routes a fold onto a slower or stalled class makes the fold slower, which is the opposite of its
 purpose. Declare the class
@@ -1275,9 +1276,9 @@ hosted label precisely because the producer's artifacts feed the canary streak, 
 comparison of TESTS across runs. Moving the producer onto another class would turn it into a
 comparison of runner classes — the failure measured 2026-10-27..30, when run `40986603502` (head
 `5a2ae6aa1`) had `test (i)`, the canary, taken by `pi-runner-vm-5` (ARM64): the shard's own watchdog
-fired at 27 m and the job wall reached 32 m 12 s (`docs/ops/ci-runner-x64.md:885`). The 20 m budgets
-on the surrounding rows (`:884`, `:927`) are OTHER legs' derived budgets for OTHER runs — this
-shard's was 27 m (`python-ci.yml:2172` records it), so do not borrow one from them. A fold gets
+fired at 27 m and the job wall reached 32 m 12 s (`docs/ops/ci-runner-x64.md:1018`). The 20 m budgets
+on the surrounding rows (`:1017`, `:1060`) are OTHER legs' derived budgets for OTHER runs — this
+shard's was 27 m (`python-ci.yml:2171` records it), so do not borrow one from them. A fold gets
 priority on the legs that carry the wall; the producer stays where the streak expects it.
 
 ⛔ **The class does not buy PARALLEL legs.** `strategy.max-parallel: 3` (#6744) is a bare literal on
@@ -1291,9 +1292,9 @@ taken. The invariants behind the cap are about fairness between PRs, which is wh
 by the same bound; see `docs/ops/ci-wall-clock.md` §7, "What the cap does NOT exempt".
 
 `CI_PR_LABELS` and `CI_FOLD_RUNNER_LABELS` ride **both** matrix emitters (`Emit push matrix`,
-`Tier-2 duration split`) at STEP scope. Job scope is barred — `tests/test_capstone_preregistration_9075.py`
-refuses any `env:` above the capstone gate step, because such a key can hook the gate's interpreter —
-and a lever carried by one emitter is dead on exactly the event a fold uses (#10186's shape).
+`Tier-2 duration split`) at STEP scope. Job scope is barred — `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
+refuses any `env:` on the `changes` job, above both matrix emitters, because such a key can hook the
+`python3` that computes them — and a lever carried by one emitter is dead on exactly the event a fold uses (#10186's shape).
 
 **What is live today is the ordering, not the class.** Until capacity is dedicated, a fold is prioritised
 inside the queue: `.mergify.yml` `priority_rules` puts `label = batch-fold` **first**, at `9000` against

@@ -44,9 +44,17 @@ arithmetic (#13998 requirement 5):
   the per-ACCOUNT hot-window figure from `product/pricing.json`, armed on the
   resolved limits dict by `quota._arm_graph_storage` (#11758: the storage shape
   is per account only, so there is no per-user and no per-graph variance here);
-* the READING is `allowance_gate.read_dimension("graph_storage", org_id)` — the
-  same meter the write gate refuses on, so the email cannot disagree with what
-  happens to the account;
+* the READING is `allowance_gate.read_dimension("graph_storage", org_id,
+  meter=make_cached_graph_storage_meter())` — the CACHED live figure the write
+  gate now refuses on (#15822), read without opening a projection the sweep has
+  no tenant handle for. The same reading, so the email cannot disagree with what
+  happens to the account; a cold or partial LIVE cache answers NO READING rather
+  than a guess. ⛔ WITH THE LIVE METER SWITCHED OFF (`TORTOISE_LIVE_GRAPH_METER=0`)
+  the gate itself refuses on the durable ledger, so this reader follows it there
+  (`make_cached_graph_storage_meter`); "the ledger the gate no longer acts on"
+  described only the healthy-live path. ⛔ ON A FAILED LIVE READ it does NOT
+  follow: it cannot see the gate's fallback, and a stale ledger number is the
+  guess this module refuses, so the pass sends NOTHING (review cycle 9, P3);
 * ⛔ IF EITHER CANNOT BE READ, NOTHING IS SENT AND THE PASS LOGS IT
   (:func:`evaluate` returns a named reason instead of a percentage). A guessed
   percentage in a customer's inbox is worse than no email.
@@ -662,7 +670,9 @@ def evaluate(org_id: str, *, limits: dict | None = None,
         return None, "no-allowance"
     if reading is None:
         try:
-            reading = allowance_gate.read_dimension(DIMENSION, org_id)
+            reading = allowance_gate.read_dimension(
+                DIMENSION, org_id,
+                meter=allowance_gate.make_cached_graph_storage_meter())
         except Exception as exc:  # the meter half, at THIS seam only
             # ⛔ NOT A METER-FAULT GUARD — an earlier cut of this comment claimed it was,
             # and the log line below still said "the meter … could not be read", which was

@@ -665,7 +665,7 @@ def _seed_memory(sdk: TortoiseSDK, question: dict, *,
             # fabricated run date, with nothing to erase afterwards.
             continue
         proj.g.query(
-            "MERGE (e:Event {eventId: $eid}) SET e.startedAt = $st",
+            "MERGE (e:Event {id: $eid}) SET e.eventId = $eid, e.startedAt = $st",
             params={"eid": f"ev-s{i}", "st": f"{sdate}T10:00:00Z"},
         )
 

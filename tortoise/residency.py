@@ -69,6 +69,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from uuid import uuid4
 
 from .env_truthy import is_truthy
 
@@ -76,6 +77,39 @@ from .env_truthy import is_truthy
 RESIDENCY_HOT = "hot"
 RESIDENCY_NOT_HOT = "not-hot"
 RESIDENCY_VERDICTS: tuple[str, ...] = (RESIDENCY_HOT, RESIDENCY_NOT_HOT)
+
+#: The REPAIR's verdict — a THIRD residency value, and deliberately NOT a third
+#: member of :data:`RESIDENCY_VERDICTS` (#13103).
+#:
+#: The pair above answers ONE two-valued question at the read boundary: *could the
+#: store this read consulted SEE the answer?* ``hot`` / ``not-hot`` is total over
+#: that question, and every reader of it (``residency_router``'s marker validation,
+#: ``apply_residency``'s ``not-hot`` ⇒ not-``empty`` rule) acts on the pair, so a
+#: third member would make a binary switch tri-state for no reader's benefit.
+#:
+#: ``faulted-in`` answers a LATER question that only exists once the record has
+#: been consulted: *the answer was outside the window, and here it is, from the
+#: record.* It is the state §9.1's route 3 requires — *"every demoted answer is
+#: labelled with a reason and repaired from the record"* — and it is the
+#: customer-visible half of the fault-in path (``#13103``): an answer whose
+#: canonical is not resident is **not an error and not a miss**; it is a complete
+#: answer served from the source of truth, and the caller is entitled to know it
+#: did not come from the fast tier so it can weigh a repeated one as IOPS rather
+#: than a surprise.
+#:
+#: ⛔ It is NOT ``degraded``. ``degraded`` is the recorded term for an IMPAIRED
+#: memory (``status_vocabulary``: the store is configured but could not be
+#: reached). Nothing here is impaired: two stores answered, and the authoritative
+#: one answered completely. Reporting a faulted-in hit as ``degraded`` would
+#: relabel every cold-tier read as an outage — the same misattribution
+#: ``record_serve.FALLBACK_RECORD_BOUND_MISS`` exists to prevent one seam over.
+#:
+#: It rides the SAME ``residency`` field (``RESIDENCY_FIELD``), because it is a
+#: statement about residency and about nothing else — an answer that came from
+#: outside the window. Its reason string is declared in the set the record door
+#: already governs (``record_serve.FALLBACK_NOT_RESIDENT``), where it is COUNTED,
+#: so the rate is measurable rather than asserted.
+RESIDENCY_FAULTED_IN = "faulted-in"
 
 #: The declaration's two coverage states — the KNOWN-HOT SET's shape.
 COVERAGE_COMPLETE = "complete"   # the store holds everything; the marker cannot fire
@@ -218,6 +252,37 @@ def combine_residency(*markers: str | None) -> str | None:
     return RESIDENCY_HOT
 
 
+def combine_alternative_residency(*markers: str | None) -> str | None:
+    """Coalesce the markers of legs that are ALTERNATIVE addresses of ONE node.
+
+    ⛔ NOT `combine_residency`, and the difference is the question the legs
+    answer. That function coalesces the PARTS OF ONE ANSWER (a text leg and a
+    relation leg): if any part fell outside the known-hot set, the answer is
+    incomplete, so the composite is ``not-hot``. Here the legs are the SAME node
+    under DIFFERENT LABELS — a bare id does not say which label holds it, so the
+    door asks each — and at most ONE of them can be hot, because a projection
+    writes one row per node (``Point:<id>`` and ``Object:<id>`` are never both
+    covered).
+
+    The composite rule applied to ALTERNATIVE labels therefore reads ``not-hot``
+    on ANY ``partial`` declaration, including for a seed the declaration
+    genuinely covers: every read then faults in from the record for a node the
+    marker says the cache holds. That direction is fail-safe (extra record IOPS,
+    never a wrong node) but it is not what the marker means, and the per-key
+    marker it was handed buys nothing. So a seed is hot when ANY label's key is
+    inside the declared hot set: the cache could see the node under that label,
+    and a miss is then a finding of absence within the store (§17.2).
+
+    ``None`` when no leg was assessed, exactly as the composite rule does.
+    """
+    present = [m for m in markers if m is not None]
+    if not present:
+        return None
+    if RESIDENCY_HOT in present:
+        return RESIDENCY_HOT
+    return RESIDENCY_NOT_HOT
+
+
 # ── the declaration's reader (the interim `:Meta` home) ─────────────────────
 
 
@@ -271,7 +336,9 @@ def declare_residency(g, declaration: ResidencyDeclaration) -> None:
     (#7971) and the control-plane residency metadata (§2.6) replace it, and
     they should keep using this writer so the format has ONE declaration.
     """
-    props: dict[str, object] = {"coverage": declaration.coverage}
+    # Even re-declaring the same subset invalidates an in-flight refill check.
+    props: dict[str, object] = {"coverage": declaration.coverage,
+                                "residency_revision": uuid4().hex}
     # ALWAYS write the enumeration. ``SET n += $props`` is an ADDITIVE merge, so
     # omitting ``hot_keys`` for an unenumerated declaration would leave the
     # PREVIOUS enumeration on the node: a stale known-hot set the reader would
@@ -286,8 +353,80 @@ def declare_residency(g, declaration: ResidencyDeclaration) -> None:
     )
 
 
-def clear_residency(g) -> bool:
-    """Remove the declaration — back to ``complete`` (the §2.0 default)."""
+@dataclass(frozen=True)
+class ResidencySnapshot:
+    node_id: int
+    revision: str | None
+    declaration: ResidencyDeclaration
+    # Preserve order and null vs [] for comparison with pre-revision writers.
+    raw_keys: tuple[str, ...] | None
+
+
+def residency_snapshot(g, *, timeout_ms: int) -> ResidencySnapshot | None:
+    """Count and inspect in a single row even when the server caps result sets."""
+    rows = g.ro_query(
+        "MATCH (m:Meta {key:$key}) WITH collect(m) AS markers "
+        "WITH size(markers) AS total, markers[0] AS n "
+        "RETURN total, id(n), n.residency_revision, n.coverage, n.hot_keys",
+        params={"key": DECLARATION_META_KEY}, timeout=timeout_ms,
+    ).result_set
+    [(total, node_id, revision, coverage, keys)] = rows
+    if type(total) is not int:
+        raise ValueError("invalid marker count")
+    if total == 0:
+        return None
+    if total != 1 or type(node_id) is not int:
+        raise ValueError("ambiguous residency marker")
+    if revision is not None and (not isinstance(revision, str) or not revision.strip()):
+        raise ValueError("invalid residency revision")
+    if keys is not None and (not isinstance(keys, list)
+                             or not all(isinstance(k, str) for k in keys)):
+        raise ValueError("invalid residency hot keys")
+    return ResidencySnapshot(node_id, revision, ResidencyDeclaration(
+        coverage=coverage, hot_keys=_parse_hot_keys(keys),
+        source=f"meta:{DECLARATION_META_KEY}"), None if keys is None else tuple(keys))
+
+
+def clear_residency(g, *, expected: ResidencySnapshot | None = None,
+                    timeout_ms: int = 2000) -> bool:
+    """Remove a declaration, or conditionally mark a verified refill complete.
+
+    Keep an explicit marker for recovery. Readers that require positive proof
+    of coverage cannot distinguish deletion from a never-declared graph.
+    """
+    if expected is not None:
+        from tortoise.projection import _graph_metadata_write_scope
+
+        if not expected.declaration.partial:
+            raise ValueError("expected a partial declaration")
+        revision = uuid4().hex
+        revision_match = ("n.residency_revision IS NULL" if expected.revision is None
+                          else "n.residency_revision=$old")
+        keys_match = ("n.hot_keys IS NULL" if expected.raw_keys is None
+                      else "n.hot_keys=$keys")
+        # No corpus event describes this graph-local marker. Rebuilds preserve
+        # it, so only the declaration observed before verification may change.
+        with _graph_metadata_write_scope("verified residency recovery"):
+            changed = g.query(
+                "MATCH (m:Meta {key:$key}) WITH collect(m) AS markers "
+                "WHERE size(markers)=1 WITH markers[0] AS n "
+                "WHERE id(n)=$node AND n.coverage='partial' "
+                f"AND {revision_match} AND {keys_match} "
+                "SET n.coverage='complete', n.hot_keys=[], n.residency_revision=$new "
+                "RETURN id(n)",
+                params={"key": DECLARATION_META_KEY, "node": expected.node_id,
+                        "old": expected.revision or "", "new": revision,
+                        "keys": list(expected.raw_keys or ())},
+                timeout=timeout_ms,
+            ).result_set
+        if changed != [[expected.node_id]]:
+            raise ValueError("residency declaration changed")
+        after = residency_snapshot(g, timeout_ms=timeout_ms)
+        if after != ResidencySnapshot(expected.node_id, revision, ResidencyDeclaration(
+                coverage=COVERAGE_COMPLETE, source=f"meta:{DECLARATION_META_KEY}"), ()):
+            raise ValueError("residency readback failed")
+        return True
+
     rows = g.query(
         "MATCH (n:Meta {key:$key}) RETURN 1",
         params={"key": DECLARATION_META_KEY},

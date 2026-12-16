@@ -1283,12 +1283,12 @@ def mirror_verdict(entity_type: str, *,
       design exists to avoid.
     * ``require_substantive`` — the DESTRUCTIVE caller's form (`#14560`): a TRIVIAL
       verdict (``0 >= 0``, whose count compared two zeroes and proved nothing about any
-      row) keeps the copy instead of licensing its deletion. One caller uses it — the DR
-      restore (`hosted_backup._restore_retires_vector`), whose dropped vector `#5004`
-      forbids re-encoding — and the flag is a keyword rather than a second predicate so
-      there stays exactly ONE place that turns a count into a decision
-      (:func:`_mirror_answer`). ⛔ It cannot be used to make a write STOP: it only ever
-      adds a `True` (keep) arm.
+      row) keeps the copy instead of licensing its deletion. The TWO destructive doors
+      use it — the DR restore (`hosted_backup._restore_retires_vector`) and the SDK
+      update door (`sdk::_update_entity`), whose dropped vectors `#5004` forbids
+      re-encoding — and the flag is a keyword rather than a second predicate so there
+      stays exactly ONE place that turns a count into a decision (:func:`_mirror_answer`).
+      ⛔ It cannot be used to make a write STOP: it only ever adds a `True` (keep) arm.
 
     ``record_dsn`` is the record leg the caller means, when it did not come from the
     ambient ``TORTOISE_RECORD_DSN`` (the stripper's ``--record-dsn``); it is resolved by
@@ -1356,14 +1356,15 @@ def _mirror_answer(verdict: Coverage, require_substantive: bool) -> tuple[bool, 
 
     ⛔ ``require_substantive`` IS FOR A DESTRUCTIVE CALLER, AND ITS ONE CASE IS THE
     TRIVIAL VERDICT (`#14560`). ``0 >= 0`` is VERIFIED and proves nothing about any ROW
-    (`#13798`'s marker), so a caller that would DELETE a copy — the DR restore, whose
-    dropped vector `#5004` forbids re-encoding — may not act on it. `#13798` names this
-    consumer: *"a consumer that may not read a vacuous pass as evidence asks
-    ``verdict.verified and not verdict.trivial``"*. A write fold asks without the flag
-    (writing a redundant vector costs bytes, and the marker is for the delete side); the
-    strip asks without it too, because its plan is measured per key and refuses a stale
-    one. Keeping the copy here is the same fail-closed direction the rest of this
-    function takes in every unknown.
+    (`#13798`'s marker), so a caller that would DELETE a copy — the DR restore
+    (`hosted_backup._restore_retires_vector`) or the SDK update door
+    (`sdk::_update_entity`), whose dropped vectors `#5004` forbids re-encoding — may not
+    act on it. `#13798` names this consumer: *"a consumer that may not read a vacuous pass
+    as evidence asks ``verdict.verified and not verdict.trivial``"*. A write fold asks
+    without the flag (writing a redundant vector costs bytes, and the marker is for the
+    delete side); the strip asks without it too, because its plan is measured per key and
+    refuses a stale one. Keeping the copy here is the same fail-closed direction the rest
+    of this function takes in every unknown.
     """
     if not verdict.verified:
         return True, verdict.reason
@@ -1509,10 +1510,12 @@ _FOLDED_STATUS = "\x00folded"
 #: `search_engine._status_vocab_for`, the ONE family→vocabulary dispatcher, at
 #: call time; this map only says WHERE the status lives on each label and whether
 #: the legacy `outdated` conjunct applies — facts about the SCHEMA, which the
-#: record owns. `source`/`event` are absent because they carry no status on the
-#: dense leg today: `search_engine._STATUS_FILTERED_LABELS` is
-#: ``("Point", "Object", "Subject")``, and `Source`/`Event` are not in it — so
-#: adding them here would filter rows the graph leg still returns.
+#: record owns. `source` is absent because it carries no status on the dense leg
+#: today. `event` answers :data:`_FOLDED_STATUS` (added with `Event` to
+#: `search_engine._STATUS_FILTERED_LABELS` in #15147): the record's `event` table
+#: has no `status` COLUMN — the word rides the `props` jsonb, which `node_from_row`
+#: seeds into `node.props` — so there is nothing to put in a SQL predicate and the
+#: cage is applied from the folded row view, exactly as `object`/`subject` do.
 #:
 #: ⛔ `object`/`subject` ANSWER :data:`_FOLDED_STATUS`, WHICH IS NOT A COLUMN, and
 #: the distinction is the whole of `#13422`. Their status is a projection-owned
@@ -1552,6 +1555,7 @@ _STATUS_COLUMN: dict[str, tuple[str, bool]] = {
     "operator": ("status", True),
     "object": (_FOLDED_STATUS, False),
     "subject": (_FOLDED_STATUS, False),
+    "event": (_FOLDED_STATUS, False),
 }
 
 
@@ -1804,7 +1808,8 @@ def _rows_as_dicts(cur: Any) -> list[dict[str, Any]]:
 
 
 def _folded_terminal_keys(conn: Any, cur: Any, scope: _Scope, entity_type: str,
-                          excluded_statuses: tuple | None,
+                          excluded_statuses: tuple | None, *,
+                          folded_props: dict[str, dict] | None = None,
                           ) -> tuple[list[str], int] | None:
     """The keys this label's RECORD fold calls TERMINAL, and how much it has.
 
@@ -1955,6 +1960,10 @@ def _folded_terminal_keys(conn: Any, cur: Any, scope: _Scope, entity_type: str,
     keys: list[str] = []
     available = 0
     for node in folded:
+        # Lexical hydration needs the same status the fold just computed.
+        # Retain references only for this read, never the vector payloads.
+        if folded_props is not None:
+            folded_props[node.key] = node.props
         if excluded:
             status = node.props.get("status")
             if isinstance(status, str) and status in excluded:
@@ -2975,8 +2984,9 @@ def vector_search(
         # the ARM's, and it counts one share to leave behind for the graph
         # branch, so a folded label divides by four and a column-filtered one by
         # three; not a flat "two statements").
-        conn = (open_record(record_dsn) if timeout_ms is None
-                else open_record(record_dsn,
+        snapshot = {"consistent_read": True} if folded else {}
+        conn = (open_record(record_dsn, **snapshot) if timeout_ms is None
+                else open_record(record_dsn, **snapshot,
                                  statement_timeout_ms=record_statement_ms(
                                      timeout_ms, statements)))
     except Exception as e:  # noqa: BLE001, RUF100 — every failure is "the record did not answer"

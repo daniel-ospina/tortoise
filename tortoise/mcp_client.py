@@ -53,7 +53,23 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-import httpx
+#: The httpx fork `_BearerProvider` must subclass — the one the INSTALLED fastmcp
+#: validates `Client(auth=…)` against. MCP SDK v2 / fastmcp 4 moved its transports
+#: to `httpx2` (a top-level fork, `httpx2.Auth is not httpx.Auth`), and passing an
+#: `httpx.Auth` to it is refused by the fork's own constructor:
+#: `RuntimeError: Client failed to connect: Invalid "auth" argument: <…_BearerProvider
+#: object at 0x…>` — every credentialed client died before its first request. The
+#: fallback keeps this module importable on a box that has `httpx` but no fastmcp
+#: (the graceful-degradation property `_client()` documents), where no client is
+#: ever built and the base class therefore never has to match anything.
+#:
+#: ⛔ Do NOT "simplify" this back to a bare `import httpx`: the two `Auth` classes
+#: are unrelated types, and the mismatch does not surface at import time — only on
+#: the first connect, as a transport error that reads like a credential problem.
+try:
+    import httpx2 as _client_httpx
+except ImportError:  # pragma: no cover — fastmcp-absent scripts, see above
+    import httpx as _client_httpx
 
 from tortoise.status_vocabulary import STATUS_UNCONFIGURED
 
@@ -440,6 +456,27 @@ def _warn(line: str) -> None:
         print(line, file=sys.stderr)
 
 
+def _is_repo_controlled(path: Path, repo_controlled: bool) -> bool:
+    """Whether a store ARRIVED WITH THE CHECKOUT, so it is not an identity source.
+
+    THE one predicate (#10796). Every reader that can hand out a credential, an
+    endpoint or a recovery token asks THIS question, so a new reader cannot
+    re-open the hole by restating `git ls-files` slightly differently — which is
+    exactly how #10796 survived its first fix: `resolve_connection` and
+    `__main__._resolve_config_path` were guarded while three sibling readers of
+    the same two paths were not, and `tortoise recover` posted the user's `st_`
+    token to an endpoint a committed `./.tortoise` chose.
+
+    The project-local candidate is ALWAYS vetted (a repository can commit it).
+    The global store is vetted only when a `.git` sits above it: the ordinary
+    host pays no `git` spawn per request, while a `$HOME` that IS a checkout is
+    still covered — a dotfiles repo tracking `.tortoise/credentials.json` would
+    otherwise supply both halves from one committed file, the same shape on the
+    other candidate.
+    """
+    return (repo_controlled or _in_a_git_work_tree(path.parent)) and _git_tracks(path)
+
+
 def _warn_if_store_is_git_tracked(path: Path) -> None:
     """Warn once per process when a credential store is COMMITTED to a repository.
 
@@ -487,6 +524,46 @@ def _warn_if_store_is_readable(path: Path) -> None:
     _WARNED_READABLE_STORES.add(label)
     _warn(f"⚠️  {path} is mode {mode:04o} — group/other can read the MCP "
           f"credential stored in it. Fix: chmod 600 {path}")
+
+
+def trusted_store_paths() -> tuple[Path, ...]:
+    """The credential stores a REPOSITORY cannot have committed, in #1708 D5 order.
+
+    THE one authority for "may this store be an identity source". A caller that
+    wants to read a key, an `api_url` or a recovery token out of a store uses
+    this and nothing else; enumerating the two paths by hand is how a reader
+    ends up reading a file the rest of the tree has already decided is
+    repo-controlled (#10796 — three such readers lived in `__main__.py` and
+    `tortoise recover` delivered the user's `st_` token to a host a committed
+    `./.tortoise` named).
+
+    Precedence is #1708 D5's, unreordered: an UNTRACKED project-local store is
+    still first, then the user-global one. A surface that must drop the project
+    candidate outright rather than vet it (the #2369 D1.2 posture for anything
+    that transmits prompts) does not enumerate stores at all — it resolves
+    through `__main__._resolve_config_path(global_only=True)`, which is the
+    authority for that posture.
+
+    Behaviourally the same list `resolve_connection` walks, minus the labels: a
+    store that is absent, a DIRECTORY, or unstatable is not a candidate. NEVER
+    RAISES — see `_credential_paths`, whose suppression this inherits.
+    """
+    trusted: list[Path] = []
+    for path, repo_controlled in _credential_paths():
+        try:
+            if not path.is_file():
+                continue
+        except OSError:
+            # An unstatable candidate (EACCES on a container HOME, a chmod-000
+            # store dir) is not a store this process can read. Resolution runs
+            # per request, so a raise here would break every caller's
+            # never-raise contract for a candidate that would fail to read anyway.
+            continue
+        if _is_repo_controlled(path, repo_controlled):
+            _warn_if_store_is_git_tracked(path)
+            continue
+        trusted.append(path)
+    return tuple(trusted)
 
 
 def resolve_connection() -> Connection:
@@ -556,7 +633,7 @@ def resolve_connection() -> Connection:
         # checkout is still covered — a dotfiles repo tracking
         # `.tortoise/credentials.json` would otherwise supply both halves from one
         # committed file, the #10796 shape on this candidate.
-        if (repo_controlled or _in_a_git_work_tree(path.parent)) and _git_tracks(path):
+        if _is_repo_controlled(path, repo_controlled):
             # Checked BEFORE the read: the file is repo-controlled, so it must not
             # supply a key OR an `api_url`. Marked in `sources` so a later refusal
             # reports the real state — ignored, not absent. The label says
@@ -810,7 +887,7 @@ def _not_carried(
     )
 
 
-class _BearerProvider(httpx.Auth):
+class _BearerProvider(_client_httpx.Auth):
     """An httpx auth provider that resolves the credential on EVERY request.
 
     fastmcp's `BearerAuth(token: str)` captures the string once — that is the
@@ -947,13 +1024,90 @@ def _client(provider: _BearerProvider):
     (graceful degradation for scripts).
     """
     from fastmcp.client import Client
+    from fastmcp.client.transports import http as _fastmcp_http_transport
     from fastmcp.client.transports.http import StreamableHttpTransport
+    from mcp.types import Implementation
+
+    # ⛔ THE AUTH BASE IS CHOSEN BY AN IMPORTABLE-MODULE TEST, SO CHECK THE PAIRING
+    # HERE, WHERE fastmcp IS IMPORTED. The module-level `try: import httpx2` picks
+    # the base from what is INSTALLED, not from the fastmcp that will VALIDATE it —
+    # and those can disagree: an installed fastmcp on the 3.x line builds `httpx`
+    # clients, so a box carrying one plus an `httpx2` from any other dependency gets
+    # `_BearerProvider(httpx2.Auth)` handed to a fastmcp 3 transport, which refuses
+    # it at CONNECT with `Invalid "auth" argument` — the opaque error this provider
+    # exists to have removed. Asserting here turns that into a named, immediate
+    # failure at construction. `getattr` on the transport module reads whichever
+    # fork that fastmcp itself imported. (A pin difference between the two dists is
+    # PERMITTED at any time, not only while one bumped family lands as two Dependabot
+    # PRs — #15311 then #15310 was one such window; the guard makes any FORK-level
+    # difference (fastmcp 3 ships `httpx`, fastmcp 4 ships `httpx2`) loud instead of
+    # silent, and it stays true after they agree again. A difference WITHIN one fork
+    # (e.g. 4.1.x vs 4.2.6, both `httpx2`) is not visible here — the guard grades the
+    # fork the transport validates against, not the version string.)
+    #
+    # ⛔ IT REFUSES, IT DOES NOT ADAPT, and the reason is the provenance chain, not
+    # laziness. Re-basing the provider onto the other fork's `Auth` would give the
+    # TRANSPORT a provider the caller never sees: `sent`/`withheld` are recorded on
+    # the object handed to `Client(auth=…)`, and credential refusals are
+    # classified from that provenance pair (`_raise_if_credential_was_missing(exc,
+    # provider.sent)`; the host-mismatch refusal from `provider.withheld`). The
+    # rebased copy would carry that state and the caller's
+    # would not, so the named `MCP-KEY-EMPTY` / `MCP-CREDENTIAL-HOST-MISMATCH`
+    # answers would silently degrade to the raw transport error — the #10605/#3656
+    # class this module exists to remove (`MCP-CREDENTIAL-HOST-MISMATCH` is
+    # classified from `provider.withheld`, `MCP-KEY-EMPTY` from `provider.sent`, so
+    # both halves of the provenance pair are load-bearing). Nor can the two be
+    # bridged by FORWARDING the request across forks: an `httpx2` `auth_flow` yields
+    # an `httpx2.Request`, which the other fork's transport cannot accept. A
+    # re-applying adapter (run this flow's header write against the target fork's
+    # request and copy `sent`/`withheld` back to the caller's provider) is
+    # conceivable; it is not built, because our own dependency sets never CREATE
+    # the mismatch — nothing pulls `httpx2` into a fastmcp-3 environment, and the
+    # two dists are not co-installable (`docs/client-server-split.md` §5, the
+    # `tortoise` package collision, not an httpx one). An `httpx2` a third party
+    # installs beside the client dist is OUT of contract — and is exactly the box
+    # the refusal names, so the remedy stays the caller's: install their pairing.
+    _transport_httpx = (getattr(_fastmcp_http_transport, "httpx2", None)
+                        or getattr(_fastmcp_http_transport, "httpx", None))
+    if _transport_httpx is None and _client_httpx.__name__ == "httpx2":
+        # ⛔ FAIL CLOSED. Both probes above are `getattr(…, None)`, so a fastmcp
+        # whose `transports/http.py` binds NEITHER module name (it imports names
+        # rather than modules) would leave `_transport_httpx` None and skip the
+        # check entirely -- restoring the opaque `Invalid "auth" argument` on
+        # precisely the mismatched box this check exists for. The two forks are
+        # not interchangeable (`httpx2.Auth is not httpx.Auth`), so if WE chose
+        # the fork and cannot tell which one fastmcp validates against, say so
+        # instead of guessing.
+        raise RuntimeError(
+            "tortoise.mcp_client: cannot determine which httpx fork the installed "
+            "fastmcp validates `Client(auth=…)` against "
+            f"(fastmcp.client.transports.http binds neither `httpx2` nor `httpx`, "
+            f"but _BearerProvider subclasses {_client_httpx.__name__}.Auth). "
+            "Refusing to connect rather than risk `Invalid \"auth\" argument`.")
+    if _transport_httpx is not None and not isinstance(provider, _transport_httpx.Auth):
+        raise RuntimeError(
+            "tortoise.mcp_client: _BearerProvider subclasses "
+            f"{type(provider).__mro__[1].__module__}.Auth, but the installed "
+            f"fastmcp/environment validates `Client(auth=…)` against "
+            f"{_transport_httpx.__name__}.Auth — the provider would be refused with "
+            "`Invalid \"auth\" argument` on the first connect. This is the "
+            "fastmcp↔httpx pairing mismatch (fastmcp 4 ships `httpx2`; fastmcp 3 "
+            "uses `httpx`): install the pairing the engine pins, or teach "
+            "mcp_client._client() the installed shape.")
 
     transport = StreamableHttpTransport(url=provider.url)
     raw = Client(
         transport,
         auth=provider,
-        client_info={"name": "tortoise-mcp-client", "version": "0.1.0"},
+        # ⛔ An `Implementation`, NOT a dict (fastmcp 4 / MCP SDK v2). The parameter is
+        # typed `mcp_types.Implementation | None` and passed through untouched; the
+        # session later calls `self._client_info.model_dump(by_alias=True, …)` on it
+        # (`mcp/client/session.py`), so a dict is not coerced — it reaches the wire
+        # path and raises `AttributeError: 'dict' object has no attribute 'model_dump'`
+        # from inside the connect task, surfaced as `Client failed to connect: …`. That
+        # took every credentialed client down at the first request, and it reads as a
+        # transport/credential fault rather than a constructor mistake.
+        client_info=Implementation(name="tortoise-mcp-client", version="0.1.0"),
         auto_initialize=True,
     )
     return _GuardedClient(raw, provider)

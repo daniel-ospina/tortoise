@@ -20,6 +20,20 @@ from tortoise.hosted_api import app, _make_sdk
 from tortoise.sdk import TortoiseSDK
 
 
+def _detail_sentence(detail: object) -> str:
+    """The refusal's human SENTENCE, whichever envelope it arrives in (#14700).
+
+    A typed refusal carries ``{"code": …, "message": …}``; a legacy one carries a
+    bare string. Reading the copy claims off ``detail`` directly would make
+    ``"disabled" in detail`` a mapping-KEY test on the typed body — ``False``
+    rather than an error, the silent-vacuity shape that hides a broken guard.
+    """
+    if isinstance(detail, dict):
+        message = detail.get("message")
+        return message if isinstance(message, str) else ""
+    return detail if isinstance(detail, str) else ""
+
+
 def _close_keepalive_anchors(anchors: dict) -> None:
     """Deterministically close every keepalive anchor (SHUTDOWN SAVE).
 
@@ -533,7 +547,7 @@ def test_off_switch_patch_stops_capture_409(client, monkeypatch):
     assert r2.status_code == 200, r2.text
     r3 = client.post("/v1/sessions", json={"conversation": conv})
     assert r3.status_code == 409, r3.text
-    assert "disabled" in r3.json()["detail"]
+    assert "disabled" in _detail_sentence(r3.json()["detail"])
     # negative side-effects: 409 must NOT write a NEW Session node or a receipt
     st = r3.json()
     assert "session_id" not in st
@@ -809,6 +823,12 @@ _STATE_KEY_TABLE: dict[str, tuple[str, object]] = {
     # — its derived server-owned keys need a PATCH field or the 403 refusal for
     # them can never be asserted (the coverage guard below is what reds).
     "session_capture_receipt_hermes": ("session_capture_receipt_hermes", "2026-08-25T00:00:00Z"),
+    # #15607: Antigravity joins the vocabulary — its derived receipt/last-error
+    # pair and its install probe need PATCH fields here for the same reason as
+    # OpenClaw's and Hermes' above (the coverage guard below is what reds).
+    "session_capture_receipt_antigravity": ("session_capture_receipt_antigravity", "2026-08-25T00:00:00Z"),
+    "session_capture_last_error_antigravity": ("session_capture_last_error_antigravity", "2026-08-25T00:00:00Z"),
+    "install_probe_antigravity": ("install_probe_antigravity", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude": ("session_capture_last_error_claude", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude-desktop": ("session_capture_last_error_claude_desktop", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude-web": ("session_capture_last_error_claude_web", "2026-08-25T00:00:00Z"),
@@ -818,10 +838,23 @@ _STATE_KEY_TABLE: dict[str, tuple[str, object]] = {
     "session_capture_last_error_openclaw": ("session_capture_last_error_openclaw", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_hermes": ("session_capture_last_error_hermes", "2026-08-25T00:00:00Z"),
     "install_probe_claude": ("install_probe_claude", "2026-08-25T00:00:00Z"),
+    "install_probe_codex": ("install_probe_codex", "2026-08-25T00:00:00Z"),
+    "install_probe_cursor": ("install_probe_cursor", "2026-08-25T00:00:00Z"),
     "install_probe_pi": ("install_probe_pi", "2026-08-25T00:00:00Z"),
+    "install_probe_openclaw": ("install_probe_openclaw", "2026-08-25T00:00:00Z"),
+    "install_probe_hermes": ("install_probe_hermes", "2026-08-25T00:00:00Z"),
+    "record_off_claude": ("record_off_claude", "2026-08-25T00:00:00Z"),
+    "record_off_codex": ("record_off_codex", "2026-08-25T00:00:00Z"),
+    "record_off_cursor": ("record_off_cursor", "2026-08-25T00:00:00Z"),
+    "record_off_pi": ("record_off_pi", "2026-08-25T00:00:00Z"),
+    "record_off_openclaw": ("record_off_openclaw", "2026-08-25T00:00:00Z"),
+    "record_off_hermes": ("record_off_hermes", "2026-08-25T00:00:00Z"),
+    "record_off_antigravity": ("record_off_antigravity", "2026-08-25T00:00:00Z"),
     # #1893: persisted source-scope keys (short repo names / {repo, branch}).
     "github_issues_scope": ("github_issues_scope", ["repo-a", "repo-b"]),
     "github_docs_scope": ("github_docs_scope", [{"repo": "repo-a", "branch": "main"}]),
+    # #16013: persisted Step 4 (Additional data sources) Continue marker.
+    "data_sources_reviewed": ("data_sources_reviewed", True),
 }
 
 
@@ -1256,21 +1289,38 @@ def test_install_probe_round_trip(client):
     assert r2.status_code == 200, r2.text
     state2 = _get_onboarding_state("test-team-1")
     assert state2.get("install_probe_pi") == r2.json()["probe_at"]
+    # #14958 / #15764: all capture-capable harnesses (e.g. codex) can probe, and
+    # active=False records record_off_<h> while a subsequent active=True clears it.
+    r_codex = client.post("/v1/sessions/install-probe",
+                          json={"harness": "codex"})
+    assert r_codex.status_code == 200, r_codex.text
+    assert _get_onboarding_state("test-team-1").get("install_probe_codex") == r_codex.json()["probe_at"]
+    r_off = client.post("/v1/sessions/install-probe",
+                        json={"harness": "claude", "active": False})
+    assert r_off.status_code == 200, r_off.text
+    assert r_off.json()["active"] is False
+    st_off = _get_onboarding_state("test-team-1")
+    assert st_off.get("record_off_claude") == r_off.json()["probe_at"]
+    r_on = client.post("/v1/sessions/install-probe",
+                       json={"harness": "claude", "active": True})
+    assert r_on.status_code == 200, r_on.text
+    st_on = _get_onboarding_state("test-team-1")
+    assert st_on.get("record_off_claude") is None
+    assert st_on.get("install_probe_claude") == r_on.json()["probe_at"]
 
 
 def test_install_probe_unregistered_harness_422(client):
-    """Task 14: a harness with no REGISTERED install_probe_ key (codex /
-    claude-desktop / claude-web / cursor — harnesses with no install-probe
-    beacon; cursor has a capture seam (#3819) but fires no probe) → 422 at the
-    model boundary, never a silent drop (an unregistered key would be
-    discarded by the allowlist filter and look like a recorded probe)."""
+    """Task 14: a harness with no REGISTERED install_probe_ key (claude-desktop /
+    claude-web — non-recorder teach-human harnesses) → 422 at the model
+    boundary, never a silent drop (an unregistered key would be discarded by
+    the allowlist filter and look like a recorded probe)."""
     from tortoise.hosted_api import _make_sdk
     _make_sdk(namespace="registry")._get_registry().query(
         "CREATE (t:Team {id:$id, onboarding_state:$st})",
         params={"id": "test-team-1", "st": "{}"},
     )
     r = client.post("/v1/sessions/install-probe",
-                    json={"harness": "codex"})
+                    json={"harness": "claude-desktop"})
     assert r.status_code == 422, r.text
 
 
@@ -1302,7 +1352,7 @@ def test_install_probe_not_gated_by_off_switch(client):
                      json={"conversation": [
                          {"role": "user", "content": "hello"}]})
     assert r2.status_code == 409, r2.text
-    assert "disabled" in r2.json()["detail"]
+    assert "disabled" in _detail_sentence(r2.json()["detail"])
 
 
 def test_cross_surface_harness_vocab_contract():
@@ -1330,18 +1380,25 @@ def test_cross_surface_harness_vocab_contract():
     # 1. server-side subset contract (analytics ⊆ SessionRequest Literal).
     assert _HARNESS_ANALYTICS_VALUES <= _SESSION_HARNESS_VALUES
     # The analytics vocabulary is the DASHBOARD copy-attribution beacon's set —
-    # it must stay exactly the wizard's leaf population (asserted below), so it
-    # is unchanged.  The SessionRequest vocabulary is a SUPERSET: #2120 added
-    # OpenClaw and #2121 added Hermes, neither of which ships a live dashboard
-    # copy row (both install through `tortoise sessions import`, and no
-    # HARNESS_INSTALL entry is rendered for them), so there is no copy to
-    # attribute and no leaf to add.
+    # it must stay exactly the wizard's leaf population (asserted below).  The
+    # SessionRequest vocabulary is a SUPERSET: #2120 added OpenClaw (which ships
+    # no live dashboard copy row — it installs through `tortoise sessions
+    # import`, and no HARNESS_INSTALL entry is rendered for it), and #2121 added
+    # Hermes.  #15545 stage 3 then made Hermes a LIVE chooser leaf, so it gained
+    # a copy row and joined the analytics set too — the analytics enum is not
+    # the receipt-key set, and `hermes` was already a session member.
     assert set(_HARNESS_ANALYTICS_VALUES) == {
         "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
+        "hermes",
+        # #15607 stage 3: Antigravity is a LIVE chooser leaf, so its copy
+        # beacons must be attributable. It is also a SUCCESS-seam member, so
+        # #1701's "one value set" reading holds: no new receipt key is minted
+        # beyond the one its session membership already derives.
+        "antigravity",
     }
     assert frozenset({
         "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
-        "openclaw", "hermes",
+        "openclaw", "hermes", "antigravity",
     }) == _SESSION_HARNESS_VALUES
 
     # 2. the WIZARD contract (#2936). The client declares only the EXCEPTIONS
@@ -1374,7 +1431,7 @@ def test_cross_surface_harness_vocab_contract():
     # EXCLUSION, not the #1701 vocabulary decision (see 2b, unchanged).
     assert chooser_leaves == {
         "claude", "claude-desktop", "claude-web", "codex", "codexDesktop",
-        "cursor", "pi", "chatgpt",
+        "cursor", "pi", "hermes", "chatgpt", "antigravity",
     }, ("the chooser leaf population moved — re-check the analytics bridge "
         "(HARNESS_ANALYTICS_ALIASES) for the new leaf; #2936")
 

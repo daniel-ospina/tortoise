@@ -88,10 +88,17 @@ def _canonical(value: object) -> object:
     and still compares EXACTLY. See :mod:`tortoise.stored_form` for the rule,
     why it is not a tolerance, and why the cache side is not narrowed.
     """
-    if isinstance(value, dict):
-        return tuple(sorted((str(k), _canonical(v)) for k, v in value.items()))
+    # Python bool is an int subclass. Graph predicates distinguish true
+    # from 1 and false from 0, including inside a property list. Only the
+    # explicit BOOLEAN_FORM_PROPS exception below accepts alternate forms.
+    if isinstance(value, bool):
+        return (bool, value)
+    # Preserve collection kind even when empty. An object must never
+    # compare equal to a sequence of pairs (or an empty array).
+    if isinstance(value, Mapping):
+        return (dict, tuple(sorted((str(k), _canonical(v)) for k, v in value.items())))
     if isinstance(value, (set, frozenset)):
-        return tuple(sorted(repr(_canonical(v)) for v in value))
+        return (set, tuple(sorted(repr(_canonical(v)) for v in value)))
     if isinstance(value, (list, tuple)):
         return tuple(_canonical(v) for v in value)
     return value
@@ -154,6 +161,10 @@ def _props_relation(prop: str, truth_props: Mapping, cache_props: Mapping) -> st
         return FIELD_DIVERGENT
     if not isinstance(truth_value, (list, tuple)) \
             or not isinstance(cache_value, (list, tuple)):
+        return FIELD_DIVERGENT
+    # float() also accepts numeric strings and booleans. Width conversion
+    # is valid only for actual numbers in the record vector.
+    if any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in truth_value):
         return FIELD_DIVERGENT
     narrowed = narrow_to_stored_width(truth_value)
     # `None` means the truth value is not a numeric vector: the store could not

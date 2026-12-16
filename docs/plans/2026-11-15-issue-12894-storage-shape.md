@@ -134,7 +134,7 @@ that governs the subject. (Filed as its own item in §A6, debt row D-22.)
 |---|---|---|---|
 | 1 | `docs/durability-posture.md` (936 lines) | **READ (full)** | §The rule `:41`; `:48` *"It is never the durability mechanism"*; `:59` *":GraphEvent is the 30-day delivery/audit stream, not a backup"*; §Authoritative node classes `:73`; §The one carried high-water mark `:264` (the whole `:GraphEventMeta` block `:264-470`: the `last_seq` allocator, `MAX_SEQ = 2**53-1`, `first_seq` never carried, `reestablish_watermark`, the "**A rebuild still requires a QUIESCED graph**" residual); §Per-deployment posture `:471` incl. the five-row deployment table `:575-581` (the record's own row is `:577`) and §The record's posture `:583`; §Why this document exists `:660` (the gate's claim shapes, `#9867`'s blind wordings); §Open items `:710` |
 | 2 | `docs/architecture/STORAGE-ARCHITECTURE.md` (2099) | **READ (§1, §2, §2.0, §2.1, §2.2, §3, §5, §5.1, §5.2, §6, §6.1, §12.1c, §14.1, §17.1–§17.4.6)** | `:104` §1 the problem; `:116` §2.0 the owner ruling **and its 2026-11-07 SPLIT + the `OVERRIDES:` line**; `:173` §2.1 what FalkorDB charges for; `:217` §3 the split; `:236` *"READ THE AUTHORITY COLUMN AS AUTHORITY, NOT AS LOCATION"*; `:243` the per-write truth test; `:275` *"journal completeness is a PRECONDITION"*; `:285` **§ "The journal's scope: REBUILD, not durability"**; `:316` the invariant `derived tables = replay(the journal) NOT recompute(the sources)`; `:342` *"ONE ATOMIC WRITE … may be an outbox … **This is the whole answer**"* and *"**The current JSONL cannot do (1)**"*; `:361` *"They are also recorded in the journal, which is truth"*; `:427` §5.2 measured growth (and the per-capture total `#9025`); `:450` §6 the split does not fix volume; `:1115` §12.1c (vector index decision — **this, not SEARCH §12.1c, is where §12.1c lives**; see A1.3); `:1546` §14.1 decisions; `:1664` §17.1; `:1700` the 387-site measurement; `:1702` §17.2; `:1822` §17.4.2; `:2090` §17.5 |
-| 3 | `docs/architecture/SEARCH-ARCHITECTURE.md` (566) | **READ (§3, §4, §7)** | `:157` §3 "What runs where" (writes/projections/backup-restore stay in FalkorDB; the graph stays a *derived copy*); `:205` §4 "Authority (unchanged, cited not restated)"; `:361` §7 "The window" (why a complete cache is 193 % of the storage target and the window is not yet armed) |
+| 3 | `docs/architecture/SEARCH-ARCHITECTURE.md` | **READ (§3, §4, §7)** | §3 "What runs where" (writes/projections/backup-restore stay in FalkorDB; the graph stays a *derived copy*); §4 "Authority (unchanged, cited not restated)"; §7 "The window" (why a complete graph costs more per tenant than the storage target — in total and on its RAM line alone — and the window is not yet armed) |
 | 4 | `docs/ONTOLOGY.md` (1561) | **READ (§2, §4.2, §4.7, §5 headings)** | `:61` §2 the Four-Ontology Model table — the layer vocabulary used verbatim below; `:70` the Procedural row (`Object.status` is a **write-through cache** and *"the journal/event stream is the reconstruction source"*); `:75-97` the state-centric model (*"the Episodic layer's events are the truth; status is a fold cache over the events — never the truth itself"*); `:638` §4.7 temporal model; §5's kind vocabularies (read for the `decision`/`statement` split only) |
 | 5 | `docs/event-catalog.md` (330) | **READ (full)** | `:89-92` *"The JSONL rebuild journal that `rebuild_all` replays is a second, differently-shaped store"*; `:100-101` the `__TornTailSealed__` seal shifts no record index; `:263-266` **no down-version guarantee**; `:286` `seq` = *"Per-graph monotonic, atomic in-graph counter (`GraphEventMeta.last_seq`)"* — i.e. the catalogue documents the **`:GraphEvent`** counter, not `journal_event.seq`; `:305-307` the 30-day/500k retention |
 | 6 | `docs/00_index.md` (247) | **READ (full)** | The population proof above; and the absence finding (`STORAGE-ARCHITECTURE` and `event-catalog` unregistered) |
@@ -145,7 +145,7 @@ that governs the subject. (Filed as its own item in §A6, debt row D-22.)
 | 11 | `docs/capacity.md` | **READ (write-concurrency and storage-footprint rows)** | the per-deployment write-concurrency row (embedded single-writer; Docker 5 writer processes) — the basis of A3's rows |
 | 12 | `docs/ops/postgres-storage-measurement.md` | **READ** | `postgres_storage_footprint()` / `analytics_events_rows_by_org()`; the TOAST/double-count traps; the explicit **retention finding**: `analytics_events` has no prune path |
 | 13 | `docs/architecture/SUBSTRATE-REBUILD-MAP.md` (527) | **READ** | `:86` **E6 `#7879` OPEN and unowned**; `:94-96` *"E2 is CLOSED with an interpreter-level invariant still stated as its goal … a claim about the cache, and the 2026-10-08 hybrid ruling made the record authoritative"*; `:244-246` the replay keys; `:339` *"#7879 (the record) ────► everything: the cache is derived, the record is truth"* |
-| 14 | `docs/architecture/CONSUMPTION-MODEL.md` | **READ (the census + dimension table)** | the storage meter is blind to the HNSW index; no `max_storage_bytes` gate on `main`; the two-substrates-of-one-bytes-unit finding |
+| 14 | `docs/architecture/CONSUMPTION-MODEL-CHANGELOG.md` | **READ (the census + dimension table)** | the storage meter is blind to the HNSW index; no `max_storage_bytes` gate on `main`; the two-substrates-of-one-bytes-unit finding |
 | 15 | `docs/ops/cost-dimensions.md` + `tortoise/cost_dimensions.py` | **READ (registry rows for postgres_storage / journal bytes)** | `cost_dimensions.py:492` `journal_event_bytes_for_rows`; the declared dimension registry |
 | 16 | `#12762`'s **issue body + plan comment** (no document: `docs/ops/postgres-per-org-bytes.md` was printed here by an earlier revision and **does not exist**) | **READ (issue body + plan comment)** | attribution/total = 83.9 % on 404 rows / 3 orgs, 16.1 % un-attributable; `pg_column_size` does **not** report the 18-byte pointer; the double-count trap |
 | 17 | `docs/architecture/PI-CAPTURE-ARCHITECTURE.md` | **READ (the cursor + store-sync backstop sections)** | the **per-file cursor, advance-on-2xx-only** pattern — the closest in-tree comparable to an ordinal-bearing consumer, and the reason A4 distinguishes *cursor* from *ordinal* |
@@ -375,9 +375,9 @@ tortoise/log.py:28:    new_events = log.read_after(cursor)
 tortoise/log.py:2555:    def read_after(self, cursor: str | None = None) -> list[dict]:
 tortoise/log.py:2579:        ``read_after(token)`` will return all future events).
 tortoise/change_feed.py:73:The fold sees ONE page — the rows ``read_after(..., limit=limit)`` returned —
-tortoise/webhook_delivery.py:1300:            events = read_after(proj, int(sub.get("cursor") or 0), types=types,
+tortoise/webhook_delivery.py:1327:            events = read_after(proj, int(sub.get("cursor") or 0), types=types,
 tortoise/why_snapshot.py:526:        events = read_after(proj, int(min_cursor), limit=max(1, int(limit)))
-tortoise/sdk.py:13587:        evs = read_after(proj, after_seq, types=types, limit=limit)
+tortoise/sdk.py:16117:        evs = read_after(proj, after_seq, types=types, limit=limit)
 tortoise/sdk.py:13832:                seq = next_seq(proj)
 tortoise/sdk.py:13833:                append_event(proj, seq, type_, graph_payload, self.ulid())
 ```
@@ -387,7 +387,7 @@ by a list (`sdk.py:4658-4660`, `#12458` gate 1's verified quote). `GraphEventMet
 `tortoise/` (`rg -n 'GraphEventMeta' tortoise/ | wc -l`; **50** of them spell it `` `:GraphEventMeta` ``), of
 which the allocator is `next_seq`'s `MERGE` at `event_store.py:491` and the carries are
 `capture_watermark:557` / `reestablish_watermark:657`,`:738` / `hosted_backup.py:842`,`:914` /
-`webhook_delivery.py:1052` / `sdk.py:13582` (`first_seq` for the 410).
+`webhook_delivery.py:1079` / `sdk.py:16112` (`first_seq` for the 410).
 
 ### A2.5 The reconciliation
 
@@ -401,7 +401,7 @@ which the allocator is `next_seq`'s `MERGE` at `event_store.py:491` and the carr
 | `journal_event` byte-meter readers | **2** (py) + 1 RPC + 1 migration fn | §A2.3 |
 | `_GRAPH_EVENT_TYPES` members | **11** | `sdk.py:4671` |
 | `event_store` allocator call sites | **1** (`sdk.py:13832`) | §A2.4 (command reproduced there) |
-| `event_store` feed read sites | **3** (`sdk.py:13587`, `webhook_delivery.py:1300`, `why_snapshot.py:526`) | same block |
+| `event_store` feed read sites | **3** (`sdk.py:16117`, `webhook_delivery.py:1327`, `why_snapshot.py:526`) | same block |
 | `GraphEventMeta` mentions in `tortoise/` | **61** (50 spell `` `:GraphEventMeta` ``) | `rg -n 'GraphEventMeta' tortoise/ \| wc -l`, §A2.4 |
 
 **The number that reconciles the shape: the journal has 1 write primitive and 5 replay engines; the record has
@@ -597,7 +597,7 @@ break:
 | **diff boundary** | a second-resolution instant (`#1990`) | the diff verb | items older than the cursor's second are provisional |
 
 Plus the **expired-cursor** arm: `poll_events` answers **410** using `:GraphEventMeta.first_seq`
-(`sdk.py:13582`, `event-catalog.md`, `durability-posture.md:283-300`). `first_seq` is deliberately **not**
+(`sdk.py:16112`, `event-catalog.md`, `durability-posture.md:283-300`). `first_seq` is deliberately **not**
 carried across a rebuild — the truthful floor is `last_seq + 1`, so no cursor survives.
 
 ### A4.5 What breaks if the record allocates
@@ -735,7 +735,7 @@ client holds is the second one:
    A journal position has no such ceiling and no such refusal — so making the two coordinates one would make
    the *feed* inherit a bound it did not have, or the *journal* inherit a refusal it does not need.
 2. **`first_seq` is maintained BY PURGES**, and that is what makes a cursor's expiry legible.
-   `:GraphEventMeta.first_seq` is the truthful floor: `poll_events` answers 410 below it (`sdk.py:13582`), and
+   `:GraphEventMeta.first_seq` is the truthful floor: `poll_events` answers 410 below it (`sdk.py:16112`), and
    `first_seq` is deliberately **not carried across a rebuild** so no cursor survives one. If journal
    positions were served through that field, a **purge gap** and a **lost position** would be the same
    observation — and `journal_event` has no purge of its own to advance the field correctly anyway.

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hmac
 import inspect
 import ipaddress
@@ -235,6 +236,33 @@ def _get_org_sdk() -> TortoiseSDK:
             "not be resolved. Retry the call; if it persists, mint a key for "
             "the graph again.")
     if gid and ns:
+        # #15138: ONE guard, shared with the REST lane (`hosted_api._data_graph_name`)
+        # and the ACL — a graph-bound credential may not open a graph whose name is
+        # a control-plane ID. Refused as an authorization failure, which is what it
+        # is: the row's namespace is defective, and the sanctioned repair is to fix
+        # the row, never to read a graph no other surface can name.
+        from tortoise.graph_identity import (
+            GraphIdentityError,
+            assert_tenant_locator,
+        )
+
+        try:
+            ns = assert_tenant_locator(
+                ns, org_id=org_id, graph_id=gid, where="mcp_auth._get_org_sdk")
+        except GraphIdentityError as exc:
+            # ⛔ The REFUSAL is caller-visible (it becomes an `auth_error` result);
+            # the DIAGNOSIS is not. `exc` names the offending namespace verbatim,
+            # and for the embedded-foreign-id row this guard exists to refuse, that
+            # namespace IS another tenant's locator — so echoing it here hands the
+            # caller a name `GET /v1/graphs` never exposes. The operator gets the
+            # full text in the log; the caller gets the column to repair.
+            _logger.error(
+                "mcp_auth._get_org_sdk: this credential's graph locator is not a "
+                "namespace this tenant may open — row repair needed: %s", exc)
+            raise AuthorizationError(
+                "This credential is bound to a graph whose stored name is not a "
+                "storage namespace this tenant may open. The graph row needs "
+                "repair before this key can be used.") from exc
         # #7951 P0: pass the journal so `_get_proj`'s `_bind_journal` ARMS
         # §17.1's guard on THIS lane. Without it the MCP surface built a
         # journal-backed-intent SDK with no `event_log_path`, so the guard was
@@ -1629,6 +1657,42 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                     get_control_plane, is_supabase_enabled, resolve_api_key,
                 )
                 if is_supabase_enabled():
+                    # ⛔ NOTHING IN THIS BLOCK RUNS ON THE EVENT LOOP OR ON THE
+                    # LOOP'S SHARED DEFAULT EXECUTOR (#10720 review P2/P3).
+                    # Both resolutions are sync PostgREST ladders (up to 8
+                    # dependent round trips for a key; three graph reads + an
+                    # org read + an insert + an adopt-read for a MISS on the
+                    # OAuth path), awaited BEFORE ``call_next`` on the same path
+                    # every authenticated `/mcp` request takes.
+                    #
+                    # * ``resolve_api_key`` used to be called INLINE, i.e. ON
+                    #   the loop — the #16149 defect: no worker and no bound at
+                    #   all, so one degraded control plane stalled EVERY
+                    #   concurrent request in the process, ``/health`` included.
+                    #   REST already offloads the identical call through this
+                    #   same bounded seam with ``op="resolve_api_key"``
+                    #   (`hosted_api._cp_offload`), so MCP now matches it
+                    #   instead of diverging one line away.
+                    # * ``resolve_oauth_access_token`` used to ride
+                    #   ``asyncio.to_thread`` — the loop's SHARED pool, exactly
+                    #   the mechanism #10618/#10720 remove. OAuth is a
+                    #   first-class hosted path: `/mcp` is mounted with
+                    #   ``emit_oauth_challenge=True`` under tenant auth, so a
+                    #   connector's ``oat_`` token lands here.
+                    #
+                    # ``pool="auth"`` (not ``abuse``): these are
+                    # AUTH-CRITICAL resolutions, so they belong on the auth lane
+                    # and must NOT consume the best-effort hooks' capacity —
+                    # the two-lane split #10618 made for exactly this reason. A
+                    # bound miss raises ``ControlPlaneOffloadError`` and falls
+                    # into the ``except`` below, which is the SAME retryable 503
+                    # this block has always returned on a resolution failure, so
+                    # the seam changes WHERE the call runs, never what its
+                    # failure means. ``confine_context`` is wrapped per
+                    # submission: the pool thread is process-lifetime.
+                    from tortoise.monitoring import (  # noqa: I001
+                        confine_context, run_control_plane_call,
+                    )
                     if is_oauth:
                         from tortoise.oauth import resolve_oauth_access_token
                         # #10046 review P2: this resolution is no longer read-only.
@@ -1641,16 +1705,25 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                         # sync control-plane I/O must ride a worker, not the
                         # event loop — on the loop one degraded control plane
                         # stalls EVERY concurrent request on the process, auth
-                        # included. Same seam as `_abuse.check_new_country`
-                        # below. Safe to thread: the resolver writes no
-                        # ContextVar (it returns the dict; the #9192 ScopeVars
-                        # are applied back on the loop by the caller), so the
-                        # thread's context copy loses nothing.
-                        org = await asyncio.to_thread(
-                            resolve_oauth_access_token,
-                            get_control_plane(), token)
+                        # included. Same offload PRINCIPLE as the geo hook below
+                        # (a worker, not the loop) — but a DIFFERENT LANE: the
+                        # geo hook is a per-request hook on the bounded
+                        # ``abuse`` pool, while this is an auth-critical
+                        # resolution and rides ``auth``.
+                        # Safe to thread: the resolver writes no ContextVar (it
+                        # returns the dict; the #9192 ScopeVars are applied back
+                        # on the loop by the caller), so the worker's context
+                        # copy loses nothing.
+                        org = await run_control_plane_call(
+                            confine_context(functools.partial(
+                                resolve_oauth_access_token,
+                                get_control_plane(), token)),
+                            op="oauth.resolve_access_token", pool="auth")
                     else:
-                        org = resolve_api_key(get_control_plane(), token)
+                        org = await run_control_plane_call(
+                            confine_context(functools.partial(
+                                resolve_api_key, get_control_plane(), token)),
+                            op="resolve_api_key", pool="auth")
                 else:
                     if is_oauth:
                         org = None
@@ -1719,13 +1792,18 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # belt-and-braces against the REST lane's window, not the removal of
             # a per-call cost on the cold path. What REMAINS is the same-key
             # PATCH on the loop the first time each window opens.
-            # ⛔ THE REAL PER-WINDOW LOOP BLOCK ON THIS BRANCH IS STILL THERE:
-            # ``resolve_api_key`` above is UN-threaded (3+ sequential PostgREST
-            # round trips on the event loop — ``api_keys``, the orgs row, the
-            # ``graphs`` row, plus a lineage read per ancestor; ``monitoring``'s
-            # seam docstring counts up to 8; its OAuth twin is ``to_thread``'d
-            # for exactly this reason). Left untouched here — a separate defect,
-            # not a claim of this change.
+            # ⛔ THE PER-WINDOW LOOP BLOCK THAT USED TO BE DESCRIBED HERE IS
+            # GONE (#10720 review P3): ``resolve_api_key`` — 3+ sequential
+            # PostgREST round trips (``api_keys``, the orgs row, the ``graphs``
+            # row, plus a lineage read per ancestor; ``monitoring``'s seam
+            # docstring counts up to 8) — is now offloaded through the bounded
+            # ``auth`` lane exactly as REST's ``_cp_offload(op="resolve_api_key")``
+            # does, and its OAuth twin with it, so #16149 is delivered by this
+            # change rather than deferred. What REMAINS is the same-key PATCH
+            # BELOW the first time each window opens — still called INLINE, on
+            # the loop, a separate pre-existing defect of this same class
+            # (#16147), deliberately not folded in: it sits inside #10893's
+            # coalescing window, whose release/retry contract needs its own pins.
             # ⛔ BOUND BEFORE THE ``try`` (#10893 review cycle 8, P3): the
             # ``except`` arm below releases the window by ``_key_id``, so an
             # assignment that happened INSIDE the ``try`` would make that arm
@@ -1842,14 +1920,62 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # cache-hit and cache-miss alike, so an IP-rotation burst cannot ride
         # the 60s LRU past detection. Best-effort; in-process seen-cache makes
         # the hot path allocation-free (durable lookup once/org/24h).
+        #
+        # #10720: THIS HOP RIDES THE BOUNDED ``abuse`` LANE, NOT THE LOOP'S
+        # SHARED DEFAULT EXECUTOR. It was ``await asyncio.to_thread(...)`` — the
+        # exact mechanism #10618 removed from the REST side — and `/mcp` is
+        # mounted in the SAME hosted process and the SAME event loop, so the
+        # hook was awaited BEFORE ``call_next`` on a pool of ``min(32, cpu+4)``
+        # (**6** on prod's 2 vCPU) whose queue is UNBOUNDED and shared with ~180
+        # other ``to_thread`` sites: a stalled pool parked every authenticated
+        # `/mcp` request before its handler, which is the #10602 shape ("the
+        # endpoint accepted the request, then missed its own wait budget") and
+        # is visible from outside as ``-32009`` on a verb that reads no data at
+        # all (``tools/list`` breached at 13.4 s in this issue's record).
+        #
+        # ``monitoring.run_abuse_hook_off_loop`` is the ONE implementation both
+        # surfaces share (this module may not import ``hosted_api`` — see the
+        # module docstring — so the seam could not stay there). It is bounded,
+        # DELIVERY-preserving (``cancel_on_timeout=False``: the bound abandons
+        # the AWAIT, so a queued geo record still lands), it reports a REFUSED
+        # submission on a named rate-limited ERROR line instead of dropping it
+        # silently, and it wraps the callable in ``confine_context`` so the
+        # org/graph ContextVars set above (#2600/C5: ``_current_org_id``,
+        # ``_current_graph_id``, …) are still visible inside the hook and nothing
+        # the hook sets can leak into the next request the worker serves.
+        #
+        # ⛔ CORRECTION (review round 2): this is NOT the #9192 record tenant
+        # scope. ``tenant_scope``/``recording_scope`` are entered BELOW, wrapping
+        # only ``call_next``, so no record-layer scope is active in this hook.
+        # (No line count here, deliberately — the one this comment used to carry
+        # had already rotted, and its sibling at ``monitoring``'s seam docstring
+        # dropped the same number for the same reason.) That is fine — ``check_new_country`` reads a seen-countries
+        # set and writes no record — but the distinction is load-bearing: a later
+        # change that adds a RECORD write inside this hook would write
+        # UNATTRIBUTED, and this paragraph must not be read as permission.
+        #
+        # ⛔ R4 is NOT dropped for the hop: only its EXECUTOR changed, so the
+        # check still runs on every authenticated request — that is what makes
+        # an IP-rotation burst unable to ride the 60 s LRU past detection
+        # (#308 delta 10). The ONE narrow exception is a REFUSED submission (the
+        # ``abuse`` pool's backlog is full, 256): that request's geo record
+        # never runs, which the seam reports on the rate-limited named
+        # ``ABUSE_OFFLOAD_REFUSED`` ERROR line with ``op="abuse.mcp_post_auth"``
+        # — attributable, never silent. A BOUND MISS never drops it
+        # (``cancel_on_timeout=False`` abandons only the await).
         try:
             from tortoise import abuse as _abuse
+            from tortoise.monitoring import run_abuse_hook_off_loop
             if not _abuse.abuse_disabled():
                 country = _abuse.resolve_country(request.headers)
                 if country and org.get("org_id"):
-                    await asyncio.to_thread(
-                        _abuse.check_new_country, org["org_id"], country,
-                        _abuse.get_engine().store)
+                    # ``request`` is not thread-safe and a worker must not touch
+                    # it: read what the hook needs HERE, on the loop.
+                    await run_abuse_hook_off_loop(
+                        functools.partial(
+                            _abuse.check_new_country, org["org_id"], country,
+                            _abuse.get_engine().store),
+                        op="abuse.mcp_post_auth")
         except Exception:
             pass  # best-effort — geo telemetry never breaks the request
         # No .reset() needed for the ContextVars above: Starlette creates a
@@ -1900,7 +2026,53 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
 
         tenant_scope = _record_tenant_scope(
             org, control_plane_ids=is_supabase_enabled())
-        with tenant_scope:
+        # #15707 axis 3: bind the RECORDING audit context for this request —
+        # the caller-declared harness/client/model/session the harness sent as
+        # headers. It is a SCOPE beside `tenant_scope` for the same reason that
+        # one is: a bare `set` cannot be un-set, and a credential-attested org
+        # resolution is per-request. `from_headers` returns None when the
+        # request declares nothing, which binds nothing — so an MCP client that
+        # sends neither an `X-Tortoise-*` header NOR a protocol
+        # `Mcp-Session-Id` binds no recorder for THIS request; a
+        # `Mcp-Session-Id` alone is a declaration, and it records transport +
+        # session.
+        #
+        # ⛔ That is the REQUEST side only, and it is half the additivity
+        # contract — this middleware is not what writes the journal line. The
+        # SDK resolves the recorder on its own, per write: `_emit_event` ->
+        # `_recorded_by_envelope()` -> `recording_context.resolve()`, whose
+        # last step falls back to `from_env()`. So a journal line stays
+        # byte-identical to what shipped before this ONLY when the MCP server
+        # PROCESS declares no recorder either: if it exports
+        # `TORTOISE_HARNESS` / `TORTOISE_CLIENT` / `TORTOISE_MODEL` /
+        # `TORTOISE_SESSION_ID` (any capture field other than transport),
+        # `resolve()` returns that context and every write of a request that
+        # declared neither header DOES carry `recorded_by`. The environment is
+        # a declaration too — just not this request's.
+        #
+        # #15707 slice 3 — the CREDENTIAL-attested half. `org` carries
+        # `client_id` for an OAuth access token and for nothing else
+        # (`tortoise.oauth.resolve_oauth_access_token` stamps it from the
+        # token's own row), so an API-key request resolves no client identity and
+        # records none. The composition itself lives in
+        # `recording_context.compose_request_context` — NOT here — because every
+        # rule that matters (env still reaching a credentialed request; a
+        # header-declared name never riding under the credential's attestation
+        # label) is invisible from inside an ASGI middleware and therefore
+        # untestable there. Passing the process environment explicitly is what
+        # keeps `TORTOISE_HARNESS`/`TORTOISE_MODEL`/… reaching an OAuth write:
+        # `resolve()` only falls back to `from_env()` when NOTHING is bound.
+        from tortoise.recording_context import (
+            compose_request_context,
+            from_oauth_client,
+            use_recording_context,
+        )
+        recording_scope = use_recording_context(compose_request_context(
+            request.headers,
+            from_oauth_client(org.get("client_id")),
+            os.environ,
+            transport="mcp-http"))
+        with tenant_scope, recording_scope:
             return await call_next(request)
 
 
@@ -1940,8 +2112,15 @@ class TransportModeMiddleware(BaseHTTPMiddleware):
         _current_actor_user_id.set(None)
         from tortoise.transport import _selfhost_transport
         _selfhost_transport.set(True)
+        # #15707 axis 3: the same recording-audit capture as the tenant lane
+        # above — a self-host deployment's HTTP MCP client declares itself the
+        # same way, and this lane has no org resolution to hang it on.
+        from tortoise.recording_context import from_headers, use_recording_context
+        recording_scope = use_recording_context(
+            from_headers(request.headers, transport="mcp-http"))
         try:
-            return await call_next(request)
+            with recording_scope:
+                return await call_next(request)
         finally:
             _selfhost_transport.set(False)
 

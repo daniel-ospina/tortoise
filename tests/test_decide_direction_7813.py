@@ -47,6 +47,13 @@ class _FakeGraph:
     def query(self, *args, **kwargs):
         return self._Result()
 
+    def ro_query(self, *args, **kwargs):
+        """`decide_wiring`'s reads go through the READ-ONLY verb (#15147), so the
+        empty double must answer that name too — same empty result, same CREATE
+        branch. Without this the operator loops never record a call and every
+        `--direction` assertion reads `len([]) == 0`."""
+        return self._Result()
+
 
 class _FakeProj:
     def __init__(self) -> None:

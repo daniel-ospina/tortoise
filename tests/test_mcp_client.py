@@ -563,10 +563,18 @@ class TestCredentialResolution:
         assert "TORTOISE_API_KEY" in message
         assert "credentials.json" in message
         # The server's rejection still travels WITH the refusal (evidence, not
-        # replacement). fastmcp wraps the body in its own RuntimeError, so the
-        # status line — not the body text — is what survives here; the bridge
-        # (`tortoise/mcp_bridge.py`), which owns its HTTP calls, carries the body.
-        assert "401" in message, message
+        # replacement) — but WHICH spelling of it survives is the transport's
+        # choice, not this client's, so the pin is on the evidence and not on one
+        # vendor's wording. Under fastmcp 3.4.6 / mcp 1.30 a bare HTTP 401 surfaced
+        # as `httpx.HTTPStatusError` ("Client error '401 Unauthorized' for url …"),
+        # so the status LINE was what survived. Under fastmcp 4.2.6 / mcp 2.3 the
+        # SDK surfaces the server's own JSON-RPC error instead —
+        # `MCPError(-32001, 'Unauthorized: invalid or missing Bearer token. …')` —
+        # i.e. the BODY text with no status code, which is strictly BETTER evidence
+        # (it names the format the server expects). `"401"` alone therefore redded
+        # on the upgrade rather than on a regression; the property that must hold
+        # either way is that the server's rejection is quoted at all.
+        assert "401" in message or "unauthorized" in message.lower(), message
 
     def test_status_reports_the_refusal_as_unconfigured(
         self, refusing_daemon, monkeypatch, isolated_home,
@@ -599,7 +607,12 @@ class TestCredentialResolution:
             mcp_client.list_tools()
 
         assert not isinstance(caught.value, mcp_client.MCPKeyEmptyError), caught.value
-        assert "401" in str(caught.value), caught.value
+        # Same evidence arm as
+        # `test_an_unresolvable_credential_against_an_auth_endpoint_is_a_named_refusal`:
+        # the server's rejection must be quoted, in whichever spelling the transport
+        # delivers it (status line on mcp 1.x, body text on mcp 2.x).
+        message = str(caught.value)
+        assert "401" in message or "unauthorized" in message.lower(), caught.value
         # …and the probe reports an outage, not a set-up gap.
         payload = mcp_client.status()
         assert payload["status"] == "tortoise_unavailable", payload
@@ -1900,3 +1913,92 @@ class TestCredentialResolution:
         assert "tortoise_create_entity" in mcp_client.list_tools()
         assert all(h is None for h in seen), seen
 
+
+
+class TestFastmcpHttpxPairingGuard:
+    """The provider's `Auth` base must be the fork the installed fastmcp validates.
+
+    fastmcp 4 validates `Client(auth=…)` against `httpx2.Auth` and fastmcp 3 against
+    `httpx.Auth`; the two classes are UNRELATED types, so handing one to the other
+    used to fail at CONNECT as `Invalid "auth" argument` — an opaque transport error
+    that reads like a credential fault (#15311). `_client()` checks the pairing at
+    construction and refuses by name. That refusal is the whole value of the guard,
+    and until this test NOTHING exercised it, so the branch could be deleted and the
+    suite would stay green — the fail-open shape this module keeps removing.
+    """
+
+    def test_a_provider_of_the_other_fork_is_refused_by_name(self):
+        from fastmcp.client.transports import http as transport_http
+
+        from tortoise import mcp_client
+
+        bound = (getattr(transport_http, "httpx2", None)
+                 or getattr(transport_http, "httpx", None))
+        assert bound is not None, (
+            "the installed fastmcp.transports.http binds neither `httpx2` nor "
+            "`httpx` — re-point the comment in mcp_client._client() at the module "
+            "it now binds, both via getattr, before trusting the guard")
+        wrong_fork = pytest.importorskip(
+            "httpx" if bound.__name__ == "httpx2" else "httpx2")
+
+        class _WrongForkProvider(wrong_fork.Auth):
+            """A provider of the fork the installed fastmcp does NOT validate.
+
+            It is a faithful stand-in: it carries `url` and the `sent`/`withheld`
+            provenance pair the credential refusals are classified from.
+            ⛔ ONLY `url` IS LOAD-BEARING HERE, and the distinction is the whole point:
+            the guard raises BEFORE either is read, so a provider carrying none of them
+            still satisfies every assertion below. `url` matters only if the guard is
+            ever DELETED: then `StreamableHttpTransport(url=provider.url)` builds and the
+            test fails as a clean DID-NOT-RAISE instead of an `AttributeError`. `sent` and
+            `withheld` are read only on the CALL path — inside `_classify_failure`
+            (`_raise_if_credential_was_missing(exc, provider.sent)`,
+            `_mismatch(provider.withheld, …)`, and the hop-refused
+            `_not_carried(exc, provider.sent or resolve_connection(), …)`), plus
+            `status()`'s `_url()` (`provider.sent.url`) on BOTH its arms — success and
+            failure — and `describe_failure` (`provider.sent.key`) on its FAILURE arm
+            only, plus `_announce_withheld` (`provider.withheld`) after a call that
+            succeeded. None of those is reachable from here, because the guard raises
+            before a client exists.
+            """
+
+            url = "http://127.0.0.1:9/mcp"
+            sent = None
+            withheld = None
+
+            def auth_flow(self, request):
+                yield request
+
+        with pytest.raises(RuntimeError) as caught:
+            mcp_client._client(_WrongForkProvider())
+
+        message = str(caught.value)
+        assert "_BearerProvider subclasses" in message, message
+        assert "Invalid \"auth\" argument" in message, message
+        assert f"against {bound.__name__}.Auth" in message, message
+
+    def test_a_transport_that_binds_neither_fork_is_refused_too(self, monkeypatch):
+        """The SIBLING branch: we chose the fork and cannot see which one fastmcp uses.
+
+        Both probes in `_client()` are `getattr(..., None)`, so a fastmcp whose
+        `transports/http.py` binds NEITHER module name leaves the check skipped
+        entirely — fail-open on exactly the box the guard exists for. Measured before
+        this test: deleting that branch left `tests/test_mcp_client.py` at 62 passed,
+        i.e. the promise that the guard cannot be silenced was true of one branch
+        only.
+        """
+        from fastmcp.client.transports import http as transport_http
+
+        from tortoise import mcp_client
+
+        if mcp_client._client_httpx.__name__ != "httpx2":
+            pytest.skip(
+                "this branch is only reachable when the module-level probe chose the "
+                f"fork; `_BearerProvider` subclasses {mcp_client._client_httpx.__name__}")
+        monkeypatch.delattr(transport_http, "httpx2", raising=False)
+        monkeypatch.delattr(transport_http, "httpx", raising=False)
+
+        with pytest.raises(RuntimeError) as caught:
+            mcp_client._client(mcp_client._BearerProvider("http://127.0.0.1:9/mcp"))
+
+        assert "cannot determine which httpx fork" in str(caught.value), caught.value

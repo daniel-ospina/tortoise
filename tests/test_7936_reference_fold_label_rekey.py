@@ -308,14 +308,13 @@ def test_a_key_collision_is_resolved_deterministically():
 def test_a_graph_only_id_only_event_is_digest_covered(tmp_path):
     """An ``:Event`` carrying ``id`` but no ``eventId`` is still indexed.
 
-    The entity WRITERS address an ``:Event`` by ``eventId``, but the BELIEF
-    fold matches every epistemic label with ``MATCH (n:{label} {id:$id})``
-    (``epistemic_label_queries``) — so an ``id``-only Event has a writable
-    belief while an ``eventId``-only index key finds nothing. Keyed on
-    ``eventId`` alone, the narrowing this test would guard is silent: the node
-    is dropped from the digest and a graph-only belief write on it leaves
-    ``db_hash`` unmoved. RED on a build whose ``_graph_view`` keys Event by
-    ``eventId`` only.
+    Historically (pre-#15734) entity writers addressed an ``:Event`` by
+    ``eventId`` while the belief fold matched every epistemic label with
+    ``MATCH (n:{label} {id:$id})`` (``epistemic_label_queries``). Since #15734
+    both key on ``id`` (with ``eventId`` as a fallback alias), and an
+    ``id``-only Event must stay covered in ``_graph_view`` so a graph-only
+    belief write on it moves ``db_hash`` (RED on a build whose ``_graph_view``
+    keys Event by ``eventId`` only).
     """
     proj, log_path, _events = _built(tmp_path)
     try:
@@ -344,15 +343,18 @@ def test_a_graph_only_id_only_event_is_digest_covered(tmp_path):
 # ═══════════════════════════════════════════════════════════════════════
 # The hazard the widening must NOT introduce — a false GREEN (#8873 review)
 # ═══════════════════════════════════════════════════════════════════════
-def test_an_id_only_event_cannot_satisfy_the_presence_of_a_buried_one(tmp_path):
-    """The ``id`` fallback is DIGEST-ONLY — it must not launder a burial.
+def test_a_legacy_alias_only_event_cannot_satisfy_the_presence_of_a_buried_one(
+        tmp_path):
+    """The ``eventId`` fallback is DIGEST-ONLY — it must not launder a burial.
 
-    ``_graph_view`` indexes an ``:Event`` carrying ``id`` but no ``eventId``, by
-    that ``id``, because the BELIEF fold matches that shape (``{id:$id}``) and a
-    graph-only belief write there must move ``db_hash``.
+    ``_graph_view`` indexes an ``:Event`` an OLDER build minted with
+    ``eventId`` and no ``id``, by that ``eventId``, because the heal has not run
+    and the node is still real. (Pre-#15734 the roles were reversed — the
+    declared key was ``eventId`` and the fallback was ``id``; #15734 made ``id``
+    the key, so the backlog arm reads the alias.)
 
     If the entity COMPARISON shared that key, then burying the faithful
-    ``:Event`` and leaving an ``id``-only node at the same value would answer
+    ``:Event`` and leaving an alias-only node at the same value would answer
     PRESENT: the presence check finds the impostor, ``_entity_node_view``
     compares only status + belief (identical on an impostor carrying neither),
     and the burial reads CLEAN. **A false GREEN is the one verdict this file
@@ -365,22 +367,23 @@ def test_an_id_only_event_cannot_satisfy_the_presence_of_a_buried_one(tmp_path):
     try:
         first = _verdict(log_path, proj, record_state=True)
         assert first["ok"] is True, first
-        # Bury the faithful, eventId-keyed node; leave an `id`-only impostor AT
-        # THE SAME VALUE, i.e. exactly the shape the fallback indexes.
+        # Bury the faithful, `id`-keyed node; leave an `eventId`-ONLY impostor at
+        # the same value, i.e. exactly the shape the fallback indexes.
         buried = proj.g.query(
-            "MATCH (e:Event {eventId:$eid}) DETACH DELETE e RETURN count(*)",
+            "MATCH (e:Event {id:$eid}) DETACH DELETE e RETURN count(*)",
             params={"eid": _EVENT_ID}).result_set
         assert buried and int(buried[0][0]) == 1, buried
         proj.g.query(
-            "CREATE (e:Event {id:$eid, name:'rekey event', eventKind:'test', "
-            "startedAt:'2026-01-01T00:00:00Z'})", params={"eid": _EVENT_ID})
+            "CREATE (e:Event {eventId:$eid, name:'rekey event', "
+            "eventKind:'test', startedAt:'2026-01-01T00:00:00Z'})",
+            params={"eid": _EVENT_ID})
         second = _verdict(log_path, proj, record_state=False)
     finally:
         proj.close()
 
     assert second["ok"] is False, (
-        "an id-only :Event satisfied the presence of the buried faithful one — "
-        f"the comparison leg must key on the DECLARED prop only: {second}")
+        "an `eventId`-only :Event satisfied the presence of the buried faithful "
+        f"one — the comparison leg must key on the DECLARED prop only: {second}")
     assert "absent-from-graph" in json.dumps(second), second
 
 

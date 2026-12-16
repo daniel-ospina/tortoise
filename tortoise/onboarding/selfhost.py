@@ -154,6 +154,14 @@ class _SdkSeedSurface:
         return self._sdk._create_subject(name, **props)
 
     def create_edge(self, relation, from_id, to_id):
+        # ⛔ #15737 review P2-2 — the selfhost twin of the hosted door, and the
+        # same rule: no qualifier parameter, so a bare `access` is refused
+        # (`pack_registry.bare_edge_refusal`) rather than written unqualified.
+        # The seed only writes `memberOf` today; the door accepts any predicate.
+        from tortoise.pack_registry import bare_edge_refusal
+        _bare_refusal = bare_edge_refusal(relation)
+        if _bare_refusal is not None:
+            raise ValueError(f"_SdkSeedSurface.create_edge: {_bare_refusal}")
         return self._sdk._create_edge(relation, from_id, to_id)
 
 

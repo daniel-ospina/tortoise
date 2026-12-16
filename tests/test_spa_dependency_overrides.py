@@ -37,8 +37,8 @@ So this file pins five properties, all mechanical, no `npm` binary and no DB:
 5. the manifest records that describe this file's COST state the fetch it
    performs — `config/ci-surfaces.yml`'s two registration comments and its
    `durations` row said "no network" for a file that runs `git fetch`, the exact
-   record class `test_9397_about_edge_properties.py` pins for the sibling this
-   helper was adopted from (round 5 ISSUE 2);
+   record class the sibling this helper was adopted from pinned until #14948
+   retired that file (round 5 ISSUE 2);
 6. the two figures quoted ABOUT this file — `RECORDED_CASE_COUNT` and
    `RECORDED_NON_VACUITY_REDS` — are held to the file itself: the count against
    `pytest`'s own collection, the red set against the non-vacuity experiment RUN
@@ -406,8 +406,8 @@ _ENSURE_COMMIT_RESULTS: dict[str, bool] = {}
 def _ensure_commit(rev: str) -> bool:
     """Make `rev` reachable IF the checkout is shallow — bounded, best effort.
 
-    Adopted from `tests/test_9397_about_edge_properties.py::_ensure_commit`, and
-    for the same reason: without it the `base` half of `RESOLUTIONS` never runs
+    Adopted from the `_ensure_commit` helper of the retired
+    `test_9397_about_edge_properties.py` (#14948), and for the same reason: without it the `base` half of `RESOLUTIONS` never runs
     in CI. The `test` job checks out with `actions/checkout`'s default
     `fetch-depth: 1`, a depth-1 PR merge ref contains no ancestors, `git show
     PRE_FIX_REVISION:...` fails, and the leg SKIPS — a green run that verifies
@@ -673,8 +673,8 @@ def test_the_manifest_states_the_fetch_it_cannot_hide() -> None:
     that the flat default OVER-estimates — while `_ensure_commit` runs a
     `git fetch` on exactly the checkout shape CI uses (`fetch-depth: 1`), so
     both claims were inverted for the lane that matters (round 5 ISSUE 2; the
-    sibling `test_9397_about_edge_properties.py` pins the same property for the
-    file this helper was adopted from).
+    sibling this helper was adopted from pinned the same property until #14948
+    retired that file).
 
     Re-derived from the SOURCE and from the manifest text, so the record can
     only say what the code does — and it reds if the fetch is removed without

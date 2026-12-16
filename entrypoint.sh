@@ -606,6 +606,12 @@ if [ "$_IS_SERVER" = "1" ]; then
     # capture receipt (sdk.py::TortoiseSDK._emit_event). A per-record append
     # failure is fail-soft by design (the graph mutation stands), so this boot
     # probe is the only place a boot-time VOLUME misconfig can fail LOUD.
+    # #15262: this is also why the image still sets no USER. MEASURED on the live
+    # volume (read-only `ls -ldn`): /data, /data/events and /data/ingest are all
+    # root:root, so a `USER 10001` swap makes THIS probe fail — exit 1, before
+    # uvicorn — on the first deploy, with an auto-deploying workflow and no
+    # operator in the loop. A volume migration has to come first; see the note in
+    # Dockerfile.hosted.
     mkdir -p "$TORTOISE_EVENT_LOG_BASE_DIR"
     if ! : > "$TORTOISE_EVENT_LOG_BASE_DIR/.write-probe" 2>/dev/null; then
         echo "tortoise: FATAL — TORTOISE_EVENT_LOG_BASE_DIR is not writable: $TORTOISE_EVENT_LOG_BASE_DIR" >&2

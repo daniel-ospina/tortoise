@@ -228,12 +228,60 @@ const PGLITE_MISSING_EXTENSIONS = {
   vector: 'pgvector — applied for real by the test-record-postgres job '
         + '(pgvector/pgvector:pg16, running tests/test_11642_vector_move_live.py)',
 };
+// ⛔ THE PROBE READS EXECUTABLE SQL, NEVER PROSE (#16015). A `CREATE EXTENSION
+// vector` inside a `--` comment is not an extension requirement, and matching it
+// SILENTLY dropped that migration from this drill — the file skipped, the run
+// still exited 0, and a `CREATE POLICY … USING (org_id IN (SELECT
+// public.user_org_ids()))` naming a function that does not exist anywhere in the
+// tree was reported as covered. That is the fail-open shape this harness exists
+// to prevent, so comments are stripped before the probe. String literals are
+// preserved (a `'--'` inside a literal is data, not a comment), and over-stripping
+// can only make this stricter: an extension the probe then misses is attempted
+// and raises here (red), never skipped silently.
+function stripSqlComments(sql) {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (ch === "'") {
+      // Single-quoted literal, with '' as the escape — copy verbatim.
+      out += ch;
+      i += 1;
+      while (i < sql.length) {
+        out += sql[i];
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") { out += sql[i + 1]; i += 2; continue; }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      while (i < sql.length && sql[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      i += 2;
+      while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i += 1;
+      i += 2;
+      // A newline keeps `--` line structure (and line numbers) intact.
+      out += '\n';
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
 const skipped = [];
 for (const f of files) {
   const sql = readFileSync(`${MIG_DIR}/${f}`, 'utf8');
+  const executable = stripSqlComments(sql);
   const needs = Object.keys(PGLITE_MISSING_EXTENSIONS).filter((ext) =>
     new RegExp(`CREATE\\s+EXTENSION\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?["']?${ext}\\b`, 'i')
-      .test(sql));
+      .test(executable));
   if (needs.length) {
     skipped.push(`${f} (needs ${needs.join(', ')})`);
     console.log(`⊘ migration ${f} SKIPPED — needs the \`${needs.join(', ')}\` `
@@ -1195,8 +1243,20 @@ try {
 // `tortoise/record_projection.py` itself — the harness never restates a mutation,
 // or it would be testing its own copy of the projection rather than the
 // projection. The Python half is spawned with `-c` and loads the module by FILE
-// PATH, so it needs neither a venv nor the `tortoise` package (stdlib only) and
-// cannot drift from the code under test.
+// PATH, so it needs no venv and no third-party package (stdlib only) and cannot
+// drift from the code under test.
+//
+// ⛔ THE REPO ROOT IS PUT ON `sys.path`, AND THAT IS NOT OPTIONAL (#15708). The
+// module is EXECUTED package-less, but it is not DEPENDENCY-FREE: it imports
+// its own package (`tortoise.alias_policy`) on the plan path, and a `-c`
+// script's `sys.path[0]` is the CWD — which is
+// `supabase/tests/pglite`, not the repo root, because the workflow `cd`s here
+// before `npm run validate`. Measured on 1d8a2f23: the drill died with
+// `ModuleNotFoundError: No module named 'tortoise'` at `record_projection.py`'s
+// snapshot arm, i.e. the one leg this job exists to run. The root is derived
+// from `sys.argv[1]` (the module path) rather than spelled, so it follows the
+// checkout. The package chain that import pulls in is stdlib-only (verified with
+// `python3 -S`), which is what keeps this harness's no-venv property true.
 //
 // Three assertions, one per Interface A clause:
 //   TOTAL     — every record type in the fixture materialized (the fixture
@@ -1207,7 +1267,11 @@ try {
 //               `version`, `content_hash`) are stored NOWHERE, as a column or as
 //               a props key (STORAGE-ARCHITECTURE §2.0/§17.5).
 const PROJECTION_PY = `
-import importlib.util, json, sys
+import importlib.util, json, os, sys
+# The tree that CONTAINS the package dir, derived from the module path: the
+# module imports its own package on the plan path (see the note above), and a
+# -c script puts the CWD on sys.path rather than the repo root.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[1]))))
 spec = importlib.util.spec_from_file_location("record_projection", sys.argv[1])
 rp = importlib.util.module_from_spec(spec)
 # Register BEFORE exec: dataclasses resolves the defining module through
@@ -1487,7 +1551,11 @@ try {
   let refused = false;
   try {
     execFileSync('python3', ['-c', `
-import importlib.util, sys
+import importlib.util, os, sys
+# The SAME path rule the shared snippet owns (#15708): without it a
+# ModuleNotFoundError also raises, and this arm would grade a missing package
+# as a correct refusal.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[1]))))
 spec = importlib.util.spec_from_file_location("record_projection", sys.argv[1])
 rp = importlib.util.module_from_spec(spec)
 sys.modules["record_projection"] = rp
@@ -1510,6 +1578,61 @@ rp.replay_plan([{"type": "PointTeleported", "id": "p1"}], org_id="o", graph_id="
   console.log(`✓ #7969: the record projection replays ${wantJournal} journal records, is idempotent, total, and stores no EP scalar`);
 } catch (e) {
   console.error(`✗ #7969 record projection FAILED:\n  ${e.message.split('\n').slice(0, 6).join('\n  ')}`);
+  process.exit(1);
+}
+
+// ── #16015: a replay that OMITS `behavior` must not wipe what is stored ─────
+//
+// `public.concept.behavior` is `NOT NULL DEFAULT '{}'`, so a replay always binds a
+// real jsonb — which is why `behavior = EXCLUDED.behavior` silently overwrote the
+// pack/admin-only payload the System of Record exists to hold (Q1=B), while the
+// FalkorDB fold of the SAME event coalesced and kept it. Core/pack Concept ids are
+// DETERMINISTIC (`ids.deterministic_concept_id`: "re-seeding … produces the exact
+// same canonical ID"), so a re-seed IS that replay, and the payload it would have
+// lost is the governance config nothing can re-derive (Q3). Asserted on the
+// COLUMN, because the emitter cannot say it and the fold's own arm cannot see it.
+try {
+  const org = '16015-org';
+  const graph = '16015-graph';
+  await db.exec(`
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('${org}', '${org}', 'org_${org}');
+    INSERT INTO public.graphs (id, org_id, name, namespace)
+      VALUES ('${graph}', '${org}', '${graph}', 'org_${org}_${graph}');
+  `);
+  const stamp = '2026-12-12T00:00:00Z';
+  const journalPath = join(tmpdir(), 'pglite-16015-skos-journal.jsonl');
+  writeFileSync(journalPath, [
+    { type: 'ConceptSchemeUpserted', ts: stamp, id: 'cs_kinds', slug: 'kinds', role: 'kind' },
+    { type: 'ConceptCreated', ts: stamp, id: 'cpt_claim', scheme_id: 'cs_kinds',
+      scheme_slug: 'kinds', scheme_role: 'kind', slug: 'claim', pref_label: 'Claim',
+      origin: 'core', behavior: { ep_prior: 0.5 } },
+    // The re-seed: same canonical id, no `behavior`.
+    { type: 'ConceptCreated', ts: stamp, id: 'cpt_claim', scheme_id: 'cs_kinds',
+      scheme_slug: 'kinds', slug: 'claim', pref_label: 'Claim', origin: 'core' },
+  ].map((record) => JSON.stringify(record)).join('\n') + '\n', 'utf8');
+  const skosPlan = JSON.parse(execFileSync('python3', ['-c', PROJECTION_PY,
+    join(REPO_ROOT, 'tortoise', 'record_projection.py'), journalPath, org, graph],
+  { encoding: 'utf8' }));
+  await db.exec('BEGIN');
+  for (const statement of skosPlan.plan) {
+    await db.query(statement.sql, statement.params);
+  }
+  await db.exec('COMMIT');
+  const keptBehavior = await db.query(
+    `SELECT behavior, status FROM public.concept WHERE node_key = 'cpt_claim'`);
+  if (keptBehavior.rows.length !== 1) {
+    throw new Error(`the Concept row did not land: ${JSON.stringify(keptBehavior.rows)}`);
+  }
+  const behaviour = keptBehavior.rows[0].behavior;
+  const prior = (typeof behaviour === 'string' ? JSON.parse(behaviour) : behaviour)?.ep_prior;
+  if (Number(prior) !== 0.5) {
+    throw new Error('a replay that omits `behavior` WIPED the stored payload: '
+      + `${JSON.stringify(behaviour)}`);
+  }
+  console.log('✓ #16015: a replayed ConceptCreated that omits `behavior` keeps the stored payload');
+} catch (e) {
+  console.error(`✗ #16015 SKOS record replay FAILED:\n  ${e.message.split('\n').slice(0, 6).join('\n  ')}`);
   process.exit(1);
 }
 
@@ -2198,7 +2321,9 @@ try {
     { encoding: 'utf8' },
   ));
   const relationCount = emitted.plan
-    .filter((x) => x.sql.startsWith('INSERT INTO public.relation')).length;
+    .filter((x) => x.sql.startsWith('INSERT INTO public.relation')
+      && !(Array.isArray(x.params) && (x.params[2] === 'HAS_KIND' || x.params[2] === 'HAS_GENRE')))
+    .length;
   if (relationCount !== 9) {
     throw new Error(`expected 9 relation statements (3 IMPL + 3 INPUT + `
       + `IMPL/INPUT/mitigated_by for the mitigation), got ${relationCount} — the `
@@ -2216,6 +2341,7 @@ try {
     `SELECT rel_type, src_label, src_key, tgt_label, tgt_key, idx
        FROM public.relation
       WHERE org_id = $1 AND graph_id = $2
+        AND rel_type NOT IN ('HAS_KIND', 'HAS_GENRE')
       ORDER BY rel_type, idx, src_key`, tenant);
   await applySegment();
   const first = await readEdges();
@@ -2478,6 +2604,52 @@ try {
       + 'Object row it resolves to');
   }
 
+  // (1b) #15116 — THE POSITION AXIS, executed rather than grepped. The `moved`
+  //      gate reads TWO axes, and this is the only journal shape where the
+  //      position one decides: a `superseded_by` link carried WITHOUT the
+  //      `PointSuperseded` patch, so the anchor's `status` is still `live`.
+  //      Every PRODUCER journal patches `status='superseded'` + `outdated=true`
+  //      before its descriptors (`record_projection.py` `PointSuperseded`), so
+  //      there the lifecycle arm already answers and these arms cannot change a
+  //      verdict — this case is what keeps them from rotting into decoration,
+  //      and what would red if the arms were removed.
+  const closedRecords = (closedFlag) => [
+    { ...acme, ts: '2026-10-25T00:03:00Z', id: 'obj-9972-closed' },
+    { type: 'PointAdded', ts: '2026-10-25T00:03:01Z', id: 'p1',
+      point: { id: 'p1', content: 'the claim', status: 'live',
+               superseded_by: 'p2', isClosed: closedFlag } },
+    { type: 'PointAdded', ts: '2026-10-25T00:03:02Z', id: 'p2',
+      point: { id: 'p2', content: 'the restatement', status: 'live' } },
+    { type: 'EntityLinked', ts: '2026-10-25T00:03:03Z', id: 'p1',
+      source_label: 'Point', source_id: 'p1', target_label: 'Object',
+      target_id: 'obj-9972-closed', edge_type: 'aboutObject' },
+    { type: 'DirectEdgeRepoint', ts: '2026-10-25T00:03:04Z',
+      id: 'p1->p2:aboutObject:Acme Corp', src: 'p1', tgt: 'Acme Corp',
+      target_label: 'Object', edge_type: 'aboutObject' },
+  ];
+  const closedMoved = await run('9972-closed', closedRecords(true));
+  if (closedMoved.length !== 1 || closedMoved[0].src_key !== 'p2') {
+    throw new Error('#15116: a src closed on the POSITION axis (`isClosed: true`, '
+      + 'status still live) must move its edge to the successor — the graph\'s '
+      + 'gate ends it, so the record must too. rows = '
+      + JSON.stringify(closedMoved)
+      + ' (0 rows moved = the arm is inert; 1 row at p1 = the record kept what '
+      + 'the graph deleted)');
+  }
+  // …and the twin: `isClosed: false` is a LIVE point, so nothing moves. This is
+  // the row-loss direction the JSONB comparison protects — a truthiness or
+  // presence test reads `false` as ENDED and re-parents the row.
+  const openStayed = await run('9972-closed-false', closedRecords(false));
+  if (openStayed.length !== 1 || openStayed[0].src_key !== 'p1') {
+    throw new Error('#15116: `isClosed: false` is a LIVE point — the edge must '
+      + 'STAY at the superseded-but-open point, never move to the successor. '
+      + `rows = ${JSON.stringify(openStayed)}`);
+  }
+  console.log('✓ #15116: a point closed on the POSITION axis (`isClosed: true`, '
+    + 'status still live) MOVES its edge to the successor, and `isClosed: false` '
+    + 'is a LIVE point whose edge STAYS — the two directions the JSONB arm and its '
+    + '`false` default exist for, executed against a real database');
+
   // (2) A 3-LINK chain: A -> B -> C with a descriptor per hop resolves to the
   //     FINAL successor and to no intermediate point (the record's `_final`).
   const chainRecords = [
@@ -2558,8 +2730,14 @@ try {
   // the ambiguous case, the graph skips the delete-leg with it. The EntityLinked
   // row at p1 is the PRECONDITION, not the move; what must be absent is any row
   // at the successor.
+  // ⛔ #15702 slice 2 — a `:Source` endpoint is filed by its `id`
+  // (`public.source.node_key = id`), so the precondition row names `src-prov`,
+  // the id `SourceCreated` carried. BEFORE the slice that column == the url, so
+  // this assertion read `https://example.test/raw`; the property it guards
+  // (nothing MOVED) is unchanged, which is why it is a `tgt_key` value and not a
+  // row count.
   if (documents.length !== 1 || documents[0].src_key !== 'p1'
-      || documents[0].tgt_key !== 'https://example.test/raw') {
+      || documents[0].tgt_key !== 'src-prov') {
     throw new Error('aboutDocument resolved onto a PROVENANCE Source (no '
       + `document_kind): rows = ${JSON.stringify(documents)} — neither an empty `
       + 'set (the delete-leg ran on a row the graph keeps) nor a row at the '
@@ -3520,6 +3698,169 @@ try {
     + 'ZERO rather than frozen stale or deleted');
 } catch (e) {
   console.error(`✗ #9559 RESIDENCY GAUGE FAILED:\n  ${e.message.split('\n').slice(0, 20).join('\n  ')}`);
+  process.exit(1);
+}
+
+// ── #13207: the point BASELINE TRIPLE against the real CHECKs ───────────────
+//
+// `public.point` carries two paired CHECKs and the producer satisfied neither:
+// `chk_point_baseline_author_set` accepts only `baseline_source='set-by-author'`
+// (the recomputable `system-default` / `inherited-from-source` are forbidden),
+// and `chk_point_baseline_complete` pairs the source with
+// `(baseline_alpha, baseline_beta)`. On a cut-over graph the first refused EVERY
+// decide part (live production outage, 2026-12-10) and the second refused every
+// point created with an explicit `credibility` — both counted `write_failed` and
+// the whole batch rolled back.
+//
+// This is the REAL-POSTGRES half of `tests/test_record_projection.py` and
+// `tests/test_13207_point_baseline_projection.py`: those pin the producer and the
+// split, this proves the statements the split emits are ACCEPTED by the schema's
+// own constraints — including the `ON CONFLICT DO UPDATE` path, which a second
+// replay exercises.
+// ⛔ NO SECOND PYTHON SNIPPET. This arm used to carry its own loader, which meant it
+// also had to re-state the `sys.path` rule the shared one owns — and it did not, so
+// once the plan path imported `tortoise.alias_policy` (#15708) this leg died with
+// `ModuleNotFoundError: No module named 'tortoise'` while every OTHER leg stayed
+// green. The records are written as JSONL instead so the SHARED `PROJECTION_PY`
+// reads them: one loader, one path rule, no third copy to forget.
+
+function pointAdded13207(id, baseline) {
+  return {
+    type: 'PointAdded', ts: '2026-12-10T00:00:00Z', event_id: `ev-${id}`,
+    projection_version: 2, id, kind: 'statement',
+    point: {
+      id, content: `${id} claim`, pointKind: 'statement', status: 'live',
+      createdAt: '2026-12-10T00:00:00Z', ...baseline,
+    },
+  };
+}
+
+try {
+  await db.exec(`
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('13207-org', '13207-org', 'org_13207-org');
+    INSERT INTO public.graphs (id, org_id, name, namespace)
+      VALUES ('13207-graph', '13207-org', '13207-graph', 'org_13207-org_13207-graph');
+  `);
+  // One record per shape the producer can emit. `p-incomplete` and
+  // `p-inherited` are the two the record must DECLINE without failing: they
+  // land with no prior at all (store what can be stored, #11783).
+  const records13207 = [
+    // the NEW producer's author-set shape — the triple the record wants
+    pointAdded13207('p-author', {
+      baseline_source: 'set-by-author', baseline_alpha: 1.1, baseline_beta: 1.0,
+      ep_alpha: 1.1, ep_beta: 1.0, baseline_set: true,
+    }),
+    // a HISTORICAL journal: the prior under the names the record refuses
+    pointAdded13207('p-historical', {
+      baseline_source: 'set-by-author', ep_alpha: 2.2, ep_beta: 1.0,
+      baseline_set: true,
+    }),
+    // the outage half: a decide part born live, no explicit credibility
+    pointAdded13207('p-default', {
+      baseline_source: 'system-default', ep_alpha: 3.0, ep_beta: 1.0,
+      baseline_set: true, baseline_system_default: true,
+    }),
+    // an author-set token with NO pair (the #13207 original report)
+    pointAdded13207('p-incomplete', {baseline_source: 'set-by-author'}),
+    // an inherited prior: recomputable, storable nowhere
+    pointAdded13207('p-inherited', {
+      baseline_source: 'inherited-from-source', ep_alpha: 2.5, ep_beta: 2.0,
+      baseline_set: true,
+    }),
+    // THE CLEAR TRANSITION (review cycle 5, P2-3): an author-set triple that a
+    // LATER snapshot moves to a recomputable token. Its statement is an
+    // `ON CONFLICT DO UPDATE` that must write explicit NULLs — the omission
+    // defect is satisfied by *dropping* the columns, so a same-input replay can
+    // never distinguish the two. Only this transition executes the upsert CLEAR
+    // against both CHECKs.
+    pointAdded13207('p-cleared', {
+      baseline_source: 'set-by-author', baseline_alpha: 1.9, baseline_beta: 1.0,
+      ep_alpha: 1.9, ep_beta: 1.0, baseline_set: true,
+    }),
+    {...pointAdded13207('p-cleared', {baseline_source: 'system-default'}),
+      event_id: 'ev-p-cleared-clear'},
+  ];
+  const recordsPath = join(tmpdir(), `13207-records-${process.pid}.jsonl`);
+  writeFileSync(recordsPath, records13207.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const emitted13207 = JSON.parse(execFileSync(
+    'python3',
+    ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
+     recordsPath, '13207-org', '13207-graph'],
+    { encoding: 'utf8' },
+  ));
+  unlinkSync(recordsPath);
+  if (!emitted13207.plan.length) {
+    throw new Error('the projection emitted no statements for the baseline batch');
+  }
+
+  const apply13207 = async () => {
+    await db.exec('BEGIN');
+    for (const statement of emitted13207.plan) {
+      await db.query(statement.sql, statement.params);
+    }
+    await db.exec('COMMIT');
+  };
+  const baselineSnapshot13207 = async () => JSON.stringify(
+    (await db.query(`SELECT id, baseline_source, baseline_alpha, baseline_beta
+       FROM public.point WHERE org_id = '13207-org' ORDER BY id`)).rows);
+
+  // FIRST replay: the INSERT path. A single CHECK violation here aborts the
+  // transaction — which is exactly what the production outage was.
+  await apply13207();
+  const first13207 = await baselineSnapshot13207();
+  const rows13207 = JSON.parse(first13207);
+  const points13207 = new Set(records13207.map((r) => r.id)).size;
+  if (rows13207.length !== points13207) {
+    throw new Error(`the record holds ${rows13207.length} of `
+      + `${points13207} points — a refusal rolled the batch back`);
+  }
+  const byId13207 = Object.fromEntries(rows13207.map((row) => [row.id, row]));
+  const triplet13207 = (row) => [row.baseline_source, row.baseline_alpha, row.baseline_beta];
+  const expected13207 = {
+    'p-author': ['set-by-author', 1.1, 1.0],
+    'p-historical': ['set-by-author', 2.2, 1.0],
+    'p-default': [null, null, null],
+    'p-incomplete': [null, null, null],
+    'p-inherited': [null, null, null],
+    // the CLEAR: 1.9 set-by-author first, then a recomputable token in the same
+    // batch — the row must hold explicit NULLs, never the superseded pair
+    'p-cleared': [null, null, null],
+  };
+  for (const [id, expected] of Object.entries(expected13207)) {
+    const got = triplet13207(byId13207[id]).map(
+      (v, i) => (i === 0 || v === null ? v : Number(v)));
+    if (JSON.stringify(got) !== JSON.stringify(expected)) {
+      throw new Error(`${id}: stored (${JSON.stringify(got)}) but the schema `
+        + `requires (${JSON.stringify(expected)}) — the row either carries a `
+        + `recomputable token or an incomplete baseline triple`);
+    }
+  }
+
+  // SECOND replay: the ON CONFLICT DO UPDATE path. A triple that is present in
+  // the INSERT but a lone NULL in the update list would violate a CHECK HERE
+  // and nowhere else, so the re-application is the half that pins the upsert.
+  await apply13207();
+  const second13207 = await baselineSnapshot13207();
+  if (first13207 !== second13207) {
+    throw new Error('a second replay CHANGED the baseline columns — the '
+      + 'ON CONFLICT update path writes a shape the INSERT does not');
+  }
+
+  await db.exec(`SET LOCAL app.record_journal_purge = 'on';
+     DELETE FROM public.journal_event WHERE org_id = '13207-org';
+     DELETE FROM public.graphs WHERE id = '13207-graph';
+     DELETE FROM public.organizations WHERE id = '13207-org';`);
+  console.log('✓ #13207: both `chk_point_baseline_author_set` and '
+    + '`chk_point_baseline_complete` accept every point shape the producer '
+    + 'emits — an author-set prior lands as the complete PRIMARY triple '
+    + '(including from a historical `ep_*` journal), a recomputable or '
+    + 'incomplete baseline lands with NO prior instead of rolling the batch '
+    + 'back, and an author triple a later snapshot SUPERSEDES is CLEARED to '
+    + 'explicit NULLs — through both the INSERT and the `ON CONFLICT DO UPDATE` '
+    + 'path');
+} catch (e) {
+  console.error(`✗ #13207 POINT BASELINE DRILL FAILED:\n  ${e.message.split('\n').slice(0, 12).join('\n  ')}`);
   process.exit(1);
 }
 

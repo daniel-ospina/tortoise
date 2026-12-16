@@ -584,25 +584,94 @@ def test_guideline_is_refused_through_a_RENDERED_key_too(sdk):
     assert sdk._get_point(point["id"]).get("goalState") is None
 
 
+#: The ONLY non-goal-state vocabulary that may hold the word (#15708).
+#:
+#: `guideline` is an ordinary English CATEGORY noun, and `tortoise/alias_policy.py`
+#: lists it beside `policy`, `rule`, `standard` and `procedure` in the set that
+#: refuses a GENERIC alias ("the guideline" must never become an entity's durable
+#: lookup key). That is not a code path EXPECTING the retired goal state — it is a
+#: different vocabulary that happens to contain the same English word — and the
+#: scan below is otherwise a raw string test, which cannot tell the two apart.
+#:
+#: ⛔ THE EXEMPTION IS NARROW AND SELF-CHECKED: it covers a member of ONE of these
+#: named constants, in that one file, and nothing else. Deleting `guideline` from
+#: the alias vocabulary instead would be the worse repair — it would re-open the
+#: door `alias_policy` exists to close (a generic description admitted as an alias
+#: stands down the identifier/date/kind vetoes), i.e. a capability regression
+#: traded for a grep.
+_GENERIC_VOCABULARIES = frozenset({
+    "GENERIC_DETERMINERS", "GENERIC_MODIFIERS", "GENERIC_HEAD_NOUNS",
+})
+
+
+def _constant_owners(tree: ast.AST) -> dict[int, str]:
+    """`id(<Constant>)` -> the name of the module-level constant it is a member of.
+
+    Only the shape these vocabularies actually use (`NAME = frozenset({...})` /
+    `NAME: t = frozenset({...})`) is recognised; anything else is simply not an
+    owner, so it cannot be exempted by accident.
+    """
+    owners: dict[int, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names, value = [node.target.id], node.value
+        else:
+            continue
+        if not names:
+            continue
+        container = value
+        if isinstance(container, ast.Call) and container.args:
+            container = container.args[0]
+        for elt in getattr(container, "elts", None) or ():
+            if isinstance(elt, ast.Constant):
+                owners[id(elt)] = names[0]
+    return owners
+
+
 def test_no_code_path_still_EXPECTS_guideline():
     """The grep half of the acceptance: `guideline` may survive only as the
     refusal's own explanation (`sdk.py`), never as a set member, a comparison
     target, a parametrisation or a branch. An AST scan of every string constant
     in the package is used rather than a text grep so prose ABOUT the removal
     (comments, docstrings) cannot satisfy it by accident and cannot fail it
-    either."""
+    either.
+
+    ⛔ ONE DELIBERATE EXEMPTION, AND IT IS PROVEN RATHER THAN DECLARED (#15708):
+    `tortoise/alias_policy.py` holds the word in a GENERIC-NOUN vocabulary, not a
+    goal-state one. See `_GENERIC_VOCABULARIES` for why the alias rule keeps it
+    and why deleting it would be the worse repair.
+    """
     hits = []
     for path in sorted((REPO / "tortoise").rglob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
+        owners = _constant_owners(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and node.value == "guideline":
-                hits.append((path.relative_to(REPO).as_posix(), node.lineno))
-    assert [h for h in hits if h[0] != "tortoise/sdk.py"] == [], (
+                hits.append((path.relative_to(REPO).as_posix(), node.lineno,
+                             owners.get(id(node))))
+
+    exempt = [h for h in hits
+              if h[0] == "tortoise/alias_policy.py"
+              and h[2] in _GENERIC_VOCABULARIES]
+    remaining = [h for h in hits if h not in exempt]
+    assert [h for h in remaining if h[0] != "tortoise/sdk.py"] == [], (
         "a code path outside sdk.py still names `guideline` as a VALUE: "
-        f"{hits}")
-    assert len(hits) == 1, (
+        f"{remaining}")
+    assert len(remaining) == 1, (
         "sdk.py must name `guideline` exactly ONCE — in the refusal's own hint "
-        f"that explains the removal; found {hits}")
+        f"that explains the removal; found {remaining}")
+
+    # The exemption must be LIVE, not a stale permission: the word really is in the
+    # generic vocabulary it is exempted for, and the exemption is exactly one hit.
+    from tortoise.alias_policy import GENERIC_HEAD_NOUNS
+
+    assert "guideline" in GENERIC_HEAD_NOUNS
+    assert len(exempt) == 1, (
+        "the #15708 exemption is for ONE generic-vocabulary member; a second "
+        f"occurrence in alias_policy.py is not covered by it: {hits}")
 
     # ...and the vocabularies themselves, which is what a reader branches on
     assert "guideline" not in GOAL_STATE_VALUES

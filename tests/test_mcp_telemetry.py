@@ -444,8 +444,7 @@ class TestOverhead:
 
         seam = await _hop_counts(
             lambda: mcp_server._await_under_mcp_wait_bound(
-                "_telemetry_echo", {"message": "x"}, version=None,
-                task_meta=None), 10)
+                "_telemetry_echo", {"message": "x"}, version=None), 10)
         wrapped = await _hop_counts(
             lambda: mcp_server.mcp.call_tool(
                 "_telemetry_echo", {"message": "x"}), 10)
@@ -507,7 +506,7 @@ class TestOverhead:
 
         async def _seam():
             return await mcp_server._await_under_mcp_wait_bound(
-                "_telemetry_echo", args, version=None, task_meta=None)
+                "_telemetry_echo", args, version=None)
 
         for i in range(self.ROUNDS):
             order = (((_wrapped, wrapped), (_seam, seam)) if i % 2 == 0

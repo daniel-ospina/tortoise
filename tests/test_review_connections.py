@@ -958,15 +958,15 @@ def test_registry_entry_readonly_and_sdk_method(sdk_factory, tmp_path):
     # posture this case exists for is unchanged. A row still naming the retired public
     # spelling would not resolve at all.
     assert td.sdk_method == "_review_connections"
-    assert td.annotations.readOnlyHint is True
-    assert td.annotations.destructiveHint is False
+    assert td.annotations.read_only_hint is True
+    assert td.annotations.destructive_hint is False
     assert td.http_policy is True
     assert td.group == "reasoning"
 
     live = next(t for t in TOOL_REGISTRY if t.name == "tortoise_review_link_candidates")
     assert live.sdk_method == "review_link_candidates"
-    assert live.annotations.readOnlyHint is True
-    assert live.annotations.destructiveHint is False
+    assert live.annotations.read_only_hint is True
+    assert live.annotations.destructive_hint is False
 
     from tortoise.mcp_server import tortoise_review_connections
     assert callable(tortoise_review_connections)

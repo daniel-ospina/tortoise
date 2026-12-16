@@ -6,8 +6,9 @@ tortoise_ingest responses, the tool description must name the gated
 default, and the skill (J8) must carry the operational markers.
 
 Canonical key enumeration (plan §5.5/E2E-6.2, INGEST_CONTRACT §2.2/§3.2):
-  top-level  = {granularity, batch_id, created, deduped, ids, nudges,
-                warnings}  (+ results for granularity="granular")
+  top-level  = {granularity, batch_id, created, deduped, ids, connections,
+                nudges, warnings, relation_declarations}
+                (+ results for granularity="granular")
   created/deduped = {points, entities, sources, connections}
   ids        = {points, entities, sources, connections, refs}
   failure    = {error, code, violations}  (never a results key)
@@ -37,8 +38,13 @@ from tortoise.sdk import TortoiseSDK
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # ── canonical enumeration anchors (INGEST_CONTRACT §2.2/§2.3/§3.2) ────
+# #15163 (`#15144` S5) added the top-level `connections` report, and the SDK
+# was right to: S5 does TWO jobs that fail differently (wire this batch's own
+# story vs. compare it against the stored graph), so the reply carries them as
+# two keys rather than the flat `nudges` list. It is a SIBLING of
+# `created`/`deduped`, which keep the counts — the keys are the report.
 TOP_LEVEL = {"granularity", "batch_id", "created", "deduped", "ids",
-             "nudges", "warnings", "relation_declarations"}
+             "connections", "nudges", "warnings", "relation_declarations"}
 SECTION_COUNTS = {"points", "entities", "sources", "connections"}
 IDS_KEYS = {"points", "entities", "sources", "connections", "refs"}
 WARNING_KEYS = {
@@ -374,7 +380,29 @@ def test_skill_markers_contract():
     assert "granularity" in text
     assert "gated" in text
     assert "promotion_policy" in text
-    assert "tortoise_update_point" in text, "interim promotion entry"
+    # The interim promotion entry, named as the surface's CANONICAL door (#15872 re-cut this
+    # skill: `tortoise_update_knowledge(id, props={"status": "live"})` is the route it teaches,
+    # and `tortoise_update_point` survives only as a compat shim whose own `sdk_method` is
+    # `update_knowledge` — `tortoise/tool_registry.py`). Pinning the retired spelling here made a
+    # skill that teaches the right door RED, which is the gate mis-grading the artifact it grades.
+    # ⛔ THE MARKER NAMES THE ROUTE, NOT THE VERB (#15867 review, P2). `tortoise_update_knowledge`
+    # is also named in the skill's tool TABLE, so a bare `in text` stayed GREEN when the
+    # promotion-routes bullet was deleted outright — the marker outlived the thing it names.
+    # MEASURED by mutation, not by reading: deleting the blank line and the bullet's first four
+    # lines leaves its dangling `` `tortoise_update_knowledge` there. `` fragment standing, so the
+    # arm sat at `1 passed`; deleting the bullet PROPER (all five of its lines) is the mutant that
+    # reds. The section must therefore exist AND teach the door inside it. ⛔ The mutant is named by
+    # CONTENT, not by line number: those numbers moved once already (#15872), and a citation that
+    # rots hands the next reader a range that no longer holds the bullet.
+    # ⛔ AND IT IS THE SECTION, NOT THE REST OF THE FILE (#15867 review, P2). `routes[1]` is the
+    # heading to END-OF-FILE, so a later paragraph naming the door anywhere below it restored the
+    # hole: MEASURED by deleting the bullet AND adding `Migration note: \`tortoise_update_knowledge\`
+    # is the compatible door.` under a DIFFERENT heading, which left the arm at `1 passed`. Cut at
+    # the next `## ` heading so only this section can satisfy the marker.
+    routes = text.split("The sanctioned promotion routes:", 1)
+    assert len(routes) == 2, "the skill must carry a promotion-routes section"
+    section = routes[1].split("\n## ", 1)[0]
+    assert "tortoise_update_knowledge" in section, "the interim promotion entry"
     assert "resubmit" in text.lower() or "idempotent" in text.lower()
     assert "retry" in text.lower()
     assert "decision" in text.lower(), "decision-table marker"

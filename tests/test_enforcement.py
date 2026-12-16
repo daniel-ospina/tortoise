@@ -46,9 +46,20 @@ def _two_points(sdk):
 class TestResolveEnforcement:
     def test_retry_for_agent_ops_rule(self):
         """agent-ops declares extraction.enforcement.kinds rule: retry — the
-        seam must resolve it (was dead config before #1934)."""
+        seam must resolve it (was dead config before #1934). `rule` is a CORE
+        Object kind since #14936, so the pack declares it under the bare core
+        name; the ladder still reads it."""
         from tortoise.enforcement import resolve_enforcement
         assert resolve_enforcement(kind="rule") == "retry"
+
+    def test_core_prefixed_rule_resolves_the_bare_declaration(self):
+        """#14936 — `rule` is core, so the classifier emits `core:rule`, while
+        `agent-ops` declares its enforcement under the bare name (`rule: retry`).
+        There is no `core` pack, so the `core:` form folds to its bare name and
+        the cross-pack scan must still find the declaration — otherwise the
+        declared level is inert for the exact spelling the classifier uses."""
+        from tortoise.enforcement import resolve_enforcement
+        assert resolve_enforcement(kind="core:rule") == "retry"
 
     def test_namespaced_agent_ops_rule_resolves_retry(self):
         """#2030 — the classifier passes the NAMESPACED index kind
@@ -60,15 +71,43 @@ class TestResolveEnforcement:
 
     def test_namespaced_unknown_namespace_degrades_to_warn(self):
         """#2030 pin (a) — unknown/malformed namespaces degrade to warn,
-        NEVER KeyError (there is no 'core' pack in the registry; nearMisses
-        resolution can surface core:* kinds). Empty local (agent-ops:) is
-        hard-warn by contract (resolve_enforcement returns warn before any
-        pack lookup when the local name is empty)."""
+        NEVER KeyError. `core:` is the ONE exception since #14936: it has no
+        pack either, but it folds to its bare name and scans (a pack may declare
+        enforcement for a CORE kind under the bare spelling — `core:rule` →
+        `retry`), so the pin here is a core kind with NO declared level
+        (`occurrence` → warn). Empty local (agent-ops:) is hard-warn by contract
+        (resolve_enforcement returns warn before any pack lookup when the local
+        name is empty)."""
         from tortoise.enforcement import resolve_enforcement
         assert resolve_enforcement(kind="core:occurrence") == "warn"
         assert resolve_enforcement(kind="no-such-ns:x") == "warn"
         assert resolve_enforcement(kind="agent-ops:") == "warn"  # empty local — hard-warn
         assert resolve_enforcement(kind="a:b:c") == "warn"  # multi-colon → ns 'a:b' absent
+
+    def test_core_prefixed_non_core_kind_hard_warns(self):
+        """#14936 — the `core:` fold is gated on the local name actually BEING a
+        core kind. The fold exists because a bare core name is owned by exactly
+        one kind (#2786); that premise does not hold for `core:incident`, whose
+        bare `incident` is a `dev` kind. Ungated, the fold handed `dev`'s
+        `incident: retry` to a name that is not core at all — an unknown
+        namespace silently attributing to a pack, which is the exact failure the
+        `warn` default exists to prevent.
+
+        The two assertions are the two halves of one behaviour: the legitimate
+        fold still resolves (`core:rule` → retry, the declaration is reachable
+        from the spelling the classifier emits), and a `core:`-prefixed name
+        that is not a core kind degrades to `warn` instead of borrowing another
+        pack's declaration for a same-named kind. `dev:incident` is asserted
+        alongside so the gate cannot be "fixed" by widening the namespaced arm
+        to the cross-pack scan (that would make every namespace mis-attribute).
+        """
+        from tortoise.enforcement import resolve_enforcement
+        from tortoise.pack_registry import CORE_ALIASED_KINDS
+
+        assert "incident" not in CORE_ALIASED_KINDS  # the premise, measured
+        assert resolve_enforcement(kind="core:rule") == "retry"  # the fold still works
+        assert resolve_enforcement(kind="core:incident") == "warn"  # not a core kind
+        assert resolve_enforcement(kind="dev:incident") == "retry"  # its OWN pack still resolves
 
     def test_non_str_kind_fails_open_to_warn(self):
         """#2030 pin — the never-raise contract also holds for non-str
@@ -326,11 +365,13 @@ class TestResolveEnforcement:
     def test_index_reachable_retry_kinds_are_the_declared_set(self):
         """#2030 boundary-note-5 drift pin — compile the REAL kind index
         spec and assert which index kinds resolve retry. FIX P excludes
-        point kinds from the index, so point-kind retry declarations
-        (product-strategy useCase/userJourney, dev risk) stay dormant; an
-        OBJECT kind with retry (dev:incident, added by the #2238 problem-
-        family landing) IS index-reachable and live. RED on pre-fix code
-        (every index kind resolves warn).
+        point kinds from the index, so a point-kind retry could never fire
+        and the shipped catalog declares none — `dev`'s `risk` is left at
+        warn for exactly that reason (`packs/dev/manifest.yaml` notes there
+        that a `risk: retry` would be dead config) — while an OBJECT kind
+        with retry (dev:incident, added by the #2238 problem-family landing)
+        IS index-reachable and live. RED on pre-fix code (every index kind
+        resolves warn).
 
         #2725 adds exactly two more: `venture:asset` (the same word names both
         a programme and an asset) and `venture:condition` (a gating requirement
@@ -341,13 +382,30 @@ class TestResolveEnforcement:
         #2714/#2728 make enforcement graph-scoped. The dual presence of the
         earlier `extraction.enforcement.kinds` retry entries for these two was
         removed — kindDefs is the winning rung anyway, so it was a second,
-        drift-prone declaration of the same choice."""
+        drift-prone declaration of the same choice.
+
+        #15150 (#15147 S11) promotes `product-strategy`'s `useCase` /
+        `userJourney` from pointKinds to objectKinds, so the retry their
+        kindDefs have declared since content v3 (#988) — the "confusable
+        group" pinned by `test_pack_content_v3`'s
+        `TestProductStrategyEnforcement` — becomes LIVE here. That is this
+        pin doing its job: a promotion is exactly when the index-reachable
+        retry set must be re-read, and the answer is carried rather than
+        absorbed. The same vestigial `extraction.enforcement.kinds` copy
+        #988 added for them is removed from the manifest, so — as for
+        venture's pair — the choice has ONE home, on the kindDefs.
+
+        #14936 promotes `rule` to a core Object kind, so the agent-ops
+        declaration is reached through the `core:rule` index form now (the
+        pack declares no `rule` of its own); `agent-ops:rule` is a legacy READ
+        alias and is not an index kind."""
         from tortoise.enforcement import resolve_enforcement
         from tortoise.value_extractor import compile_kind_index_spec
         spec = compile_kind_index_spec()
         retry_kinds = {k for k in spec if resolve_enforcement(kind=k) == "retry"}
         assert retry_kinds == {
-            "agent-ops:rule", "dev:incident",
+            "core:rule", "dev:incident",
+            "product-strategy:useCase", "product-strategy:userJourney",
             "venture:asset", "venture:condition",
         }
 
@@ -495,12 +553,17 @@ class TestChainRewireUnchanged:
         non-enforcement scenario are stable — the regression guard for the
         enforcement wiring (behavioral equivalence, never byte-identical
         serialization assertions). A genuine reverse-chain pair
-        (architecture → useCase in productDelivery order) is flagged and
+        (component → useCase in productDelivery order — the terminal step is
+        `component` since #15643 replaced `architecture`) is flagged and
         rewired through the nearest valid intermediate (feature)."""
         from tortoise.chain_enforcer import validate_and_rewire
         embed = {
             "entities": [
-                {"name": "arch", "kind": "product-strategy:architecture",
+                # #15643: `product-strategy:architecture` was retired with the
+                # kind it labelled. The terminal productDelivery step is
+                # `component`, and the fixture has to name a kind the chain
+                # actually carries or the reverse pair is not a violation at all.
+                {"name": "arch", "kind": "product-strategy:component",
                  "lifecycle": "created", "supersedes": None, "note": None},
                 {"name": "useCase", "kind": "product-strategy:useCase",
                  "lifecycle": "created", "supersedes": None, "note": None},
@@ -520,7 +583,7 @@ class TestChainRewireUnchanged:
         # as a violation and deterministically rewired through the nearest
         # valid intermediate (feature) — the outcome is behavioral, never
         # byte-identical internals.
-        assert notes, "reverse architecture→useCase must be flagged"
+        assert notes, "reverse component→useCase must be flagged"
         assert notes[0]["action"] == "rewired"
         assert stats["violations"] == 1
         assert stats["rewired"] == 1

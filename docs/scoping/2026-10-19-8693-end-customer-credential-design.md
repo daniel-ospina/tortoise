@@ -28,10 +28,14 @@ one code fact that changes the design's shape**:
 
 **How this document cites code.** Every reference to `tortoise/hosted_api.py` is a **symbol
 address** — `hosted_api.py::<symbol>` for a definition or handler, `@app.<verb>("<route>")` for a
-registered route — never an absolute line number. The repo's own rule governs
-(`tests/test_extractor_v4_citation_rot.py`, the `#8506` guard): *the symbol name is authoritative,
-the line number is a convenience*. In a module a merge moves by hundreds of lines, a
-number rots on work that has nothing to do with this design — it did, twice, before this rule was
+registered route — never an absolute line number. The repo's own rule — *the symbol name is
+authoritative, the line number is a convenience* — was enforced for this document's sibling by
+`tests/test_extractor_v4_citation_rot.py` (the `#8506` guard), a document-shape pin deleted by
+`#14924`; the rule still stands, and what survives for the extractor-v4 docs is narrower than a
+document-wide sweep — `tests/test_extractor_v4_failure_policy.py` still resolves that doc's
+transition-map cites against a declared revision, and `tests/test_extractor_v4_step_list_consistency.py`
+its structural rows. In a module a merge moves by hundreds of lines, a number rots on work that has
+nothing to do with this design — it did, twice, before this rule was
 applied here — while a renamed or removed symbol still reds. The pin suite that enforces this is
 `tests/test_8693_end_customer_credential_design.py`, which resolves every address below against the
 module at HEAD.

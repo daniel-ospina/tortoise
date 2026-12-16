@@ -724,24 +724,41 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     this docstring claims to pin — delete the `try:` import, keep
     `OP_TYPES = set(_FALLBACK_OP_TYPES)`, and both sides are still equal. The row
     was a comparison between two equal sets, which is exactly the shape
-    `test_direction_of_is_the_DOOR_s_resolver_not_a_transcription` (above) rejects
-    one file over. `_SHIPPED_*` is bound BY THE IMPORT, so `is` proves the import
+    `test_direction_of_is_the_DOOR_s_resolver_not_a_transcription` rejects by
+    identity. `_SHIPPED_*` is bound BY THE IMPORT, so `is` proves the import
     is the source.
 
-    Mutants, each measured RED: (a) delete the `try:` import leg — `_SHIPPED_*` is
-    then unbound, so this raises `AttributeError` instead of passing; (b) add a
-    word to either fallback literal — the literal pins at the end of this row
-    name it via `^`. ⛔ (b) ONLY reds because those pins exist, and they were
-    added for exactly that reason: while the import resolves the literals are the
-    DEAD fallback that `SEMANTICS`/`OP_TYPES` never read, so the two `==`
-    assertions above cannot see them drift (measured at #13950 review round 36:
-    `_FALLBACK_OP_TYPES` + "funds" left this row green when only the identity
-    pins were present). An unreachable mutant is the same defect the identity
-    pins close one layer out, so the literals get their own reachable pins rather
-    than a disclaimer.
+    Mutant, measured RED: delete the `try:` import leg — `_SHIPPED_*` is then
+    unbound, so this raises `AttributeError` instead of passing.
+
+    ⛔ THE `_FALLBACK_*` LITERAL PINS THAT USED TO CLOSE THIS ROW ARE DELETED
+    (`#14948`). They asserted that a transcription which is UNREACHABLE while the
+    import resolves equals the shipped vocabulary, so every ontology addition —
+    `#15666`/`#15642`'s `access`/`realises`/`serves` — reddened them and the only
+    repair was to retype the literal: the re-pin treadmill `AGENTS.md` deletes.
+    What survives is a SUBSET leg (`shipped >= fallback`; `_FALLBACK_*` and the map's keys are
+    contained in the shipped vocabulary), and a subset cannot redden on an ontology
+    ADDITION — it fails only in the fail-OPEN direction the behavioural loop cannot
+    see (an entry the shipped table does NOT contain, which a bare box would then
+    admit while the door refuses it), so it needs no edit when the ontology grows.
+    The MIRROR direction — a shipped value MISSING from the literals, which makes a
+    bare box REFUSE a legal map (the #15642 shape) — is graded by the mirrored row
+    below, `test_the_bare_box_vocabularies_gate_every_SHIPPED_value`.
+    ⛔ BUT NOT BY THAT ROW FOR THE DIRECTION MAP: `validate()` never reads
+    `FALLBACK_SEMANTICS_DIRECTIONS` (it gates `direction` on `DIRECTIONS`), so a
+    value missing there REFUSES no map; it is
+    `test_the_FALLBACK_resolves_what_the_DOOR_resolves` that reds on it, and that
+    row must stay for this leg's mirror.
+    ⛔ THE DRIFT THEY HAD CAUGHT WAS FIXED IN THE PRODUCT, not waved away: both
+    fallback tables in `file_map.py` were three values short, which made a
+    standalone box's `validate()` REFUSE a surface-legal map and `_fallback_direction`
+    resolve those three as `bidirectional` instead of `->`. The surviving repair —
+    deleting the hand-synced duplicate rather than pinning it — is #15767.
+    What THIS row is for is the LIVE gate (`SEMANTICS`/`OP_TYPES`, asserted below),
+    and that is still covered here by identity AND by value.
     """
     from tortoise.ep import MECHANISM_REL_TYPES
-    from tortoise.pack_registry import SEMANTICS_VALUES
+    from tortoise.pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_VALUES
 
     # The import leg IS the source: these are the imported objects, not copies of
     # their values. A deleted or shadowed import cannot satisfy this.
@@ -754,15 +771,27 @@ def test_the_LAYER2_and_MECHANISM_vocabularies_are_the_SHIPPED_ones():
     got_mechanics, want_mechanics = filer.OP_TYPES, set(MECHANISM_REL_TYPES)
     assert got_semantics == want_semantics, got_semantics ^ want_semantics
     assert got_mechanics == want_mechanics, got_mechanics ^ want_mechanics
-    # ⛔ AND PIN THE FALLBACK LITERALS, NOT THEIR VALUES. While the import
-    # resolves these are UNREACHABLE, so nothing above can see them drift: a
-    # drifted transcription passed every assertion in this row (#13950 review
-    # round 32) and adding a word to one passed too (round 36). They are what a
-    # standalone box validates an offline map against, so they get their own pins.
-    assert want_semantics == filer._FALLBACK_SEMANTICS, (
-        want_semantics ^ filer._FALLBACK_SEMANTICS)
-    assert want_mechanics == filer._FALLBACK_OP_TYPES, (
-        want_mechanics ^ filer._FALLBACK_OP_TYPES)
+
+    # ⛔ THE SUBSET LEGS BELOW ARE NOT THE DELETED PARITY PINS (#14948 / #15732, the
+    # same class as this row's). Equality reddened on every ontology ADDITION and its
+    # only repair was to retype the literal; a subset leg cannot. It fails on one
+    # thing only: an entry the shipped vocabulary does not have — the fail-OPEN half, where
+    # a bare box (the `except` leg in `file_map.py`) ADMITS a meaning or a mechanism
+    # the door refuses. The behavioural loop in
+    # `test_the_FALLBACK_resolves_what_the_DOOR_resolves` cannot see that direction by
+    # construction: its case set is derived FROM the shipped keys. Measured: inject
+    # `"funds"` into `_FALLBACK_SEMANTICS` and the first leg reds with `{'funds'}`
+    # while every other row in this file stays green.
+    assert want_semantics >= filer._FALLBACK_SEMANTICS, (
+        "the bare-box semantics vocabulary carries a meaning the shipped table does "
+        f"not: {sorted(filer._FALLBACK_SEMANTICS - want_semantics)}")
+    assert want_mechanics >= filer._FALLBACK_OP_TYPES, (
+        "the bare-box mechanism vocabulary carries a relation type the shipped table "
+        f"does not: {sorted(filer._FALLBACK_OP_TYPES - want_mechanics)}")
+    assert set(SEMANTICS_DIRECTIONS) >= set(filer.FALLBACK_SEMANTICS_DIRECTIONS), (
+        "the bare-box direction table carries a meaning the shipped direction "
+        "table does not: "
+        f"{sorted(set(filer.FALLBACK_SEMANTICS_DIRECTIONS) - set(SEMANTICS_DIRECTIONS))}")
 
 
 def test_validate_refuses_an_undeclared_object_kind(map_doc):
@@ -1155,7 +1184,7 @@ def test_direction_of_is_the_DOOR_s_resolver_not_a_transcription(monkeypatch):
 
     With the import made to fail, `_fallback_direction` takes over and every row
     still passes — because the comparison test compares the fallback's own
-    expectations, so the two became the same object (measured: injecting
+    expectations, so the two become the same object (measured: injecting
     `raise ImportError` before the import left the suite green). A sentinel on
     the real resolver is the only thing that proves the import is the source
     (#13913 review round 17).
@@ -3554,22 +3583,88 @@ def test_the_direction_expectation_is_the_DOOR_s_OWN_resolution(map_doc):
         assert filer.direction_of(edge) == want, (edge, want)
 
 
-def test_the_direction_FALLBACK_is_the_shipped_resolution(map_doc):
-    """The bare-box transcription resolves exactly what the door resolves.
+def test_the_FALLBACK_resolves_what_the_DOOR_resolves():
+    """`_fallback_direction` answers what the shipped resolver answers, for every case.
 
-    Non-vacuity for `_fallback_direction`, and the pin for
-    `FALLBACK_SEMANTICS_DIRECTIONS`: a drifted copy is how a read-back starts
-    refusing (or certifying) the wrong thing.
+    ⛔ THIS IS THE HALF OF THE OLD `test_the_direction_FALLBACK_is_the_shipped_resolution`
+    THAT WAS KEPT (`#14948` / #15732). Its sibling assertion —
+    `dict(SEMANTICS_DIRECTIONS) == FALLBACK_SEMANTICS_DIRECTIONS` — asserted that a
+    hand-written transcription EQUALS the shipped table, so every ontology addition reddened
+    it and the only repair was to retype the literal: the re-pin treadmill `AGENTS.md`
+    deletes. This loop is a different animal and does NOT re-stale — the case set is DERIVED
+    (`for s in (None, *SEMANTICS_DIRECTIONS)`), so an ontology addition is graded the moment
+    it lands and this test needs no edit. Deleting it would have been "delete coverage to
+    make CI green".
+
+    WHY IT MUST STAY: `_fallback_direction` is PRODUCT code — it is what a standalone box
+    (`--dry-run`'s no-checkout promise) resolves a direction with, and `presence()` trusts
+    the answer to decide a declared edge is present. `#15642` grew the shipped vocabulary by
+    three values while the fallback tables lagged, so that box resolved
+    `access`/`realises`/`serves` as `bidirectional` where the door writes `->` — the shape
+    that makes a correctly filed edge read back as ABSENT, and `validate()` refused the map
+    before it got that far. Measured at this head: 255 derived cases, 0 mismatches, so the
+    coverage costs nothing.
+
+    Mutant: the pre-#15767 fallback tables (13 of 16 semantics) red it on exactly the three
+    missing values; so does a `FALLBACK_SEMANTICS_DIRECTIONS` entry with the wrong token.
     """
     from tortoise.pack_registry import SEMANTICS_DIRECTIONS
 
-    assert dict(SEMANTICS_DIRECTIONS) == filer.FALLBACK_SEMANTICS_DIRECTIONS
     edges = [{"op": op, "direction": d, "label": s}
              for op in ("IMPL", "NAND", "coherence")
              for d in (None, "->", "<->", "bidirectional", "unidirectional")
              for s in (None, *SEMANTICS_DIRECTIONS)]
-    for edge in edges:
-        assert filer._fallback_direction(edge) == filer.direction_of(edge), edge
+    mismatched = [e for e in edges
+                  if filer._fallback_direction(e) != filer.direction_of(e)]
+    assert not mismatched, (
+        "the bare-box fallback disagrees with the shipped resolver, which is how a "
+        f"correctly filed edge reads back as ABSENT: {mismatched[:5]}")
+
+
+def test_the_bare_box_vocabularies_gate_every_SHIPPED_value(monkeypatch):
+    """The `except` legs are the bare box's ONLY gate — grade them by BEHAVIOUR.
+
+    ⛔ WHY THIS ARM EXISTS. `set(SEMANTICS_VALUES) == filer._FALLBACK_SEMANTICS` and its
+    `_FALLBACK_OP_TYPES` twin were deleted by `#14948` (#15732) as transcription pins:
+    their only repair was to retype the literal. They were also RED on `main` because
+    the DATA was short — `access`/`realises`/`serves` (#15642/#15666) — and `AGENTS.md`
+    says an assertion that names genuinely-wrong output is a REAL product test, so the
+    fix was the code: this branch corrects the tables in `file_map.py`. But the tables
+    are still what the offline `validate()` gates on, so deleting the pins left that
+    path ungraded. This arm asserts the product fact without the retype: with the
+    fallback tables installed, `validate()` must accept every SHIPPED value.
+
+    The case set is DERIVED from the registry, so an ontology addition is graded the
+    moment it lands and no line here changes; what reds is a fallback short by a value
+    (`validate()` refuses a surface-legal map on a box with no checkout), which is a
+    product defect, never a numeral to retype.
+
+    Mutant: drop any member from `_FALLBACK_SEMANTICS` or `_FALLBACK_OP_TYPES` — this
+    reds on that value.
+    """
+    from tortoise.ep import MECHANISM_REL_TYPES
+    from tortoise.pack_registry import SEMANTICS_MECHANISMS, SEMANTICS_VALUES
+
+    doc = filer.load_map()
+    edge = next(e for e in doc["edges"] if "op" in e)
+    # Install the `except` leg's own tables where the imported ones would sit — the
+    # exact vocabulary state a box with no checkout boots with.
+    monkeypatch.setattr(filer, "SEMANTICS", set(filer._FALLBACK_SEMANTICS))
+    monkeypatch.setattr(filer, "OP_TYPES", set(filer._FALLBACK_OP_TYPES))
+
+    refused: list[str] = []
+    for label in sorted(SEMANTICS_VALUES):
+        edge["label"] = label
+        # keep the op consistent with the meaning where the shipped map declares one,
+        # so this arm can only fail on the vocabulary gate it is about
+        edge["op"] = SEMANTICS_MECHANISMS.get(label, "IMPL")
+        refused += [e for e in filer.validate(doc)
+                    if "Layer-2 semantics vocabulary" in e]
+    for op in sorted(MECHANISM_REL_TYPES):
+        edge["op"] = op
+        edge["label"] = sorted(SEMANTICS_VALUES)[0]
+        refused += [e for e in filer.validate(doc) if "not a mechanism" in e]
+    assert not refused, refused
 
 
 def test_the_direction_aliases_are_the_SHIPPED_ones():

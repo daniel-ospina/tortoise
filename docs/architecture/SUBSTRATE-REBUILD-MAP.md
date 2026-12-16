@@ -193,8 +193,8 @@ Taken from the import graph, not from prose.
 | component | depends on | the interface it exposes | issues that change it |
 |---|---|---|---|
 | `projection/__init__.py` | `projection.entities` · `projection.edges` · `projection.grounding` · `projection.propagation` · `config` · `ids` · `live` | **the replay entrypoint + `_ensure_indexes`** | #5026 · #4997 · #4240 · #5004 (all closed) |
-| `projection/entities.py` | `ids` · `live` · `source_identity` | the source/entity writers; `_SOURCE_HANDLED` (`entities.py:2198`) | #5026 · #5025 · #5024 · #5038 (all closed) |
-| `projection/edges.py` | `source_identity` | `STRUCTURAL_REL_LABELS` (`:55`) + `stub_key` (`:84`) — **the replay keys** | #5026 · #5025 (closed) |
+| `projection/entities.py` | `ids` · `live` · `source_identity` | the source/entity writers; `_SOURCE_HANDLED` (`entities.py:2280`) | #5026 · #5025 · #5024 · #5038 (all closed) |
+| `projection/edges.py` | `source_identity` | `STRUCTURAL_REL_LABELS` (`:97`) + `stub_key` (`:126`) — **the replay keys** | #5026 · #5025 (closed) |
 | `source_identity.py` | *leaf* | canonical source identity (the dedup key) | #5038 |
 | `fanout.py` | *leaf* | the fan-out cap | #4999 |
 | `vet_gate.py` | `value_gate` | the S2.2 VET decision | E1's remaining steps |
@@ -202,6 +202,15 @@ Taken from the import graph, not from prose.
 | `consistency.py` | `projection` | divergence detection | #5011 |
 | `assembly.py` · `subgraph.py` | `fanout` | traversal + assembly | #5010 |
 | `quota.py` | *leaf* | the capped resources — `documents` re-pointed at `:Source` | #5026 · #1726 |
+
+⛔ **The `:line` addresses in the table above are symbol-graded, not line-pinned.**
+`tools/substrate_map_check.py::check_interface_symbols` asserts that each named symbol's
+declaration still exists in the file the row names, and that the symbol is still named in
+this document — it compares neither the line number nor the surrounding text. So a line
+in this table can rot while the gate stays green; re-derive it by content
+(`grep -n 'def <symbol>' <file>`) when touching one, and do not read a green gate as a
+line-level guarantee. The `:Document`-retirement pins are the exception: those DO have
+line pins, in `tests/test_12184_shifted_cites.py` (`_SUBSTRATE`).
 
 **The "clean LEAF" claim, re-measured** (files under `tortoise/` importing
 each module, at `4f68a2aa7`): `fanout` **2** · `source_identity` **4** ·
@@ -254,17 +263,22 @@ none.
 `aboutDocument` **edge** is retargeted at `:Source` — that asymmetry is the
 whole fold, and it is why L1 and L2 could close. The retirement mechanism is a
 symbol pair this guard does check: the writers' retired-key allowlist
-`_DOC_RETIRED_KEYS` (`projection/entities.py:2379`, at this head — re-derived by
+`_DOC_RETIRED_KEYS` in `projection/entities.py`, located by
 `grep -nF '_DOC_RETIRED_KEYS: frozenset' tortoise/projection/entities.py`, which
-returns that one line; the sentence has followed the symbol through `2297` → `2313` →
-`2343` as `#13971`'s review round corrected the capture path's own docstring above and then
-added the restore-door residual there → `2363` (`#14596`) → `2379` (`#14567`), each of those
-two growing this module above the declaration, and before that
-`2257`, a comment at that head, and `1584` at `4f68a2aa7` — ⛔ and the reading is the
-`grep -nF` above, never the number beside it: this diff touches no line of that module,
-which `git diff --name-only origin/main...HEAD -- tortoise/projection/entities.py` prints
-as nothing) and the graph migration
-`relabel_legacy_documents` (`migrate_kinds.py:167`).
+returns that one line — ⛔ THE GREP IS THE POINTER AND NO NUMBER IS STATED HERE, deliberately:
+that declaration keeps moving because this module grows above it on commits that touch nothing on
+this map, so a number written here is stale by the next merge. (Not hypothetical: this sentence's
+previous form closed with a LIST of the declaration's past positions, and a walk of the file's
+history (`_DOC_RETIRED_KEYS: frozenset`, over every commit that touches it) found the list wrong in
+both directions — it stopped at `2379`/`2383` while the declaration had already run on to `2397` and
+then `2419` (`2419 - 2383` = the 36 lines of drift that reddened the pin the ruling below deleted),
+and it carried a `2313` that was that line in no commit reachable from HEAD.) The assertion that
+used to red on that drift is GONE under the owner's 2026-12-03 test
+ruling (“a test that reads a doc, a citation, a line number … reddens on any unrelated commit,
+so its only repair is extending it: that is the re-pin treadmill — delete it”; tracking
+tortoise#14948), and this sentence now names the durable reading instead of a
+snapshot. The same guard checks the graph migration
+`relabel_legacy_documents` (`migrate_kinds.py:286`).
 
 **How to read a line pointer in this section:** the LINE NUMBERS from §5's
 heading down to `### The one interface that must not be broken` — the
@@ -273,11 +287,13 @@ interface-map table AND the prose under it — are as-of the frontmatter's
 the NUMBERS only: the table's `*leaf*` cells and its interface symbols are still
 re-measured at HEAD by `tools/substrate_map_check.py --check`, so a maintainer
 must not read "as-of" as "leave this alone". The prose BELOW that heading (this
-subsection) is maintained at HEAD, and two pins hold it there:
-`test_every_symbol_citation_in_section5_lands_on_the_symbol_it_names` for
-`` `SYMBOL` (`file:line`) `` pointers, and
+subsection) is maintained at HEAD, and one pin holds it there:
 `test_every_cited_line_in_this_section_still_carries_the_prose_it_describes` for
-`cache_eviction.py:<n>` pointers. Any OTHER bare `file.py:<n>` pointer in this
+`cache_eviction.py:<n>` pointers. The `SYMBOL` (`file:line`) pin that used to sit
+beside it is GONE under the owner's 2026-12-03 line-citation rule (D10 above states
+why); the SYMBOL half is instead held by `tools/substrate_map_check.py`'s
+`INTERFACE_SYMBOLS`, which grades each name against the FILE it is declared in and
+therefore cannot move with the line. Any OTHER bare `file.py:<n>` pointer in this
 subsection is a re-derivation duty, not a measured fact — stating it as held would
 claim coverage no test has. A pointer that legitimately names a past commit marks
 it ("at `4f68a2aa7`"). Without that sentence the conventions look like one, and a
@@ -288,7 +304,7 @@ and the reason is measured: `:Document` occurs on **77** lines across **24**
 files under `tortoise/` (`git grep -n ':Document' -- tortoise/` → 77 lines,
 `git grep -l ':Document' -- tortoise/` → 24 files — the file count is not the line count).
 It was **55** across **17** when this was first measured at `4f68a2aa7`, and
-ten moves have since been made, one per workstream: the #10976
+nine moves have since been made, one per workstream: the #10976
 census's own note on why node labels do not partition the node set
 (`cache_eviction.py:956`, which is also one of those that lifted the file
 count, being a new file), #8447's ingest door (`tortoise/ingest.py`, the
@@ -296,8 +312,8 @@ count, being a new file), #8447's ingest door (`tortoise/ingest.py`, the
 `tortoise/hosted_backup.py` — a file the population had not previously reached,
 carrying no `:Document` mention at `4f68a2aa7`, whose served-label bound added
 the pre-D10 dump/restore refusal and repair prose — #11682's BM25 corpus-join
-comment (`tortoise/search_engine.py:3544` — the counted `:Document` line; the block opens at
-`:3542`, one added line in an existing file, re-measured at this head because the
+comment (`tortoise/search_engine.py:3562` — the counted `:Document` line; the block opens at
+`:3560`, one added line in an existing file, re-measured at this head because the
 `:2107`/`:2109` this sentence used to carry was true only at `d06c001ff9` and had
 drifted since) — #12015's edge-vector prose, which added three lines to that same
 `hosted_backup.py` bound and one to `tortoise/cache_projection.py` (a file the
@@ -308,27 +324,37 @@ the two files this population had never reached: the KIND and STATUS rules that
 now say which layers carry a `status` family, and name the retired label where
 they say what does NOT (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
 docstring, and `_entity_label`'s record of why the local copy of the canonical
-map had to go) — measured at this head as `tortoise/live.py:1390` and `:1400`, and
+map had to go) — measured at this head as `tortoise/live.py:1506` and `:1516`, and
 `tortoise/why.py:200`. That move is the same kind as the five before it — prose that
 names the retired label in order to explain a rule about it — and it is the first
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
-retirement prose in `tortoise/mcp_server.py:4667`, IS a retirement. The eighth
+retirement prose in `tortoise/mcp_server.py:4710`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38632` and `_file_human_approval`'s `:38674`, one line each in a file this population already
+`tortoise/sdk.py:38686` and `_file_human_approval`'s `:38728`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
-DELETED, re-measured at this head: `mcp_server.py:4559` is the `# prop named "error"
+DELETED, re-measured at this head: `mcp_server.py:4602` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4667`; `sdk.py:38132` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38163`
+`:Document` retirement prose is at `:4710` (both moved `+1` at `#15311`'s landing,
+`f234aa32d3` — one commit inside PR #15311, merged at `8893cfacc4` — then a net `+8` at
+`#15348` (`9b4e18787d153`, +12/−4), and then `+34` on THIS merged tree from this branch's own
+`tortoise/mcp_server.py` insert, which `git diff --numstat $(git merge-base HEAD origin/main) HEAD --
+tortoise/mcp_server.py` prints as `35 1` and which sits above both anchors; re-derived BY CONTENT at
+each move rather than by adding a constant); `sdk.py:38180` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38211`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38632` in `record_decision` (opening `:38612`;
-`:38631` is the `:Source` line immediately above it) and `:38674` in `_file_human_approval`
-(opening `:38652`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
-insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and `+171` in this tree — `+40` from `#15108`'s inserts at `:14259`/`:29580`, then `#15144`'s `+131`;
+`:Document` docstring lines are `:38686` in `record_decision` (opening `:38666`;
+`:38685` is the `:Source` line immediately above it) and `:38728` in `_file_human_approval`
+(opening `:38706`)**) — ⛔ RE-MEASURED BY CONTENT at this head (both anchors took a `+6` fold
+above them; nothing grades these two numbers — the pin that did was deleted, `AGENTS.md`'s
+line-number-citation rule, `#15350` family) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
+insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and 175 higher in this tree —
 `git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
-`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31593` here — `+171` from that commit: `+40` from `#15108`, then `#15144`'s `+131`) and ABOVE all seven `sdk.py` addresses in this
+`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31597` here against
+`:31422` at `8b19a3887b` — the `+175` is the intervening landings', NOT this diff's: this diff's own
+`sdk.py` change is `1 1`, one hunk at `:15691`, so it inserts nothing at `:14259`/`:29580`) and ABOVE
+all seven `sdk.py` addresses in this
 paragraph plus `write_knowledge_batch`'s in `11609-STRUCTURAL-BLOCKERS.md` (`:36039` at that commit,
-`:36210` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
+`:36258` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
 being merged, the fragment grepped and the pin re-anchored on the line carrying it, never by adding a
 constant: the `:31964` hunk is `+54` on top of the earlier `+26`, so no single offset describes it —
 the `+34` an earlier pass carried is not it — and none is typed as this tree's answer.
@@ -346,7 +372,7 @@ to say which labels the one derive-and-encode rule spans, i.e. prose that names
 the retired label to state a rule about it, in a file this population had not
 previously reached, so it lifts the FILE count as well as the line count
 (like #10976 and #11729 before it). The tenth is #14592's
-`tortoise/entity_reads.py`, the REST read layer: its `_RELATION_ENDPOINT_NAME`
+`tortoise/entity_reads.py`, the REST read layer: its `_endpoint_name`
 comment names the retired label to say why a bare `(:Document {id})` left behind
 by an interrupted `relabel_legacy_documents` must not answer a name from its
 stored `content` — prose that names the retired label to state a rule about it,
@@ -354,9 +380,11 @@ in a file this population had not reached at all, so it lifts the FILE count too
 All ten are the point
 rather than an accident: this population grows for good reasons, so the figure tracks the tree
 and not a past commit.
-`tests/test_substrate_map.py` re-derives both numbers over the **same**
-population this sentence is stated in — every *tracked* file under `tortoise/`,
-any suffix, not a `.py` walk — so the figure cannot go stale silently. Every one
+The figure is **UNGRADED** as of `#14948`, which retired
+`tests/test_substrate_map.py` — the file that used to re-derive both numbers over the
+**same** population this sentence is stated in (every *tracked* file under `tortoise/`,
+any suffix, not a `.py` walk). Re-derive it by `git grep`/`git ls-files` whenever that
+population moves; nothing reds when it rots. Every one
 of those lines is prose that *names the retired label* —
 a docstring, a comment, a printed message, or an RST literal in
 `migrate_kinds.py` describing the pre-D10 shape. A pattern loose enough to

@@ -10,13 +10,23 @@
 #   TORTOISE_DB_URI   the private lane FalkorDB URI. This lane used its own
 #                     container (`uv run python tools/test_lane.py uri`) — never
 #                     the shared 6379 instance, never `live-v5` (recorded decision
-#                     (d)). The graph NAME is fixed in the scripts
-#                     (`xv14691_noise`), so the run cannot land on another lane's
-#                     data even if the container is shared.
+#                     (d)). The graph NAME defaults to `xv14691_noise` and is
+#                     overridable per run (`TORTOISE_GRAPH`); the freshness guard
+#                     refuses a populated graph, so an override cannot silently
+#                     measure over another run's data.
 #   DEEPSEEK_API_KEY  the extraction LLM credential — required ONLY by
 #                     `run_ingest.py`. `run_readback.py` and `score_t1_t5.py`
 #                     make no model call. Never read from a file.
 # Optional:
+#   TORTOISE_GRAPH    graph NAME to write and read (default: xv14691_noise). Set it
+#                     to a NEW empty graph for a fresh re-measurement; the
+#                     freshness guard reads the same variable, so the override
+#                     moves the target and its guard together. The name is fixed
+#                     by default so a run cannot land on another lane's data.
+#   TORTOISE_OUT      output directory (default: out/ beside this script). Set it to
+#                     keep a re-measurement from overwriting the run it compares
+#                     against — with the default, `./run.sh run_ingest.py` writes
+#                     `out/`, which is the bundle's own first-run artifact set.
 #   TORTOISE_VENV     interpreter root (default: <worktree>/.venv)
 #   TORTOISE_REQUIRE_LLM_KEY=1  force the key requirement for any phase
 set -euo pipefail

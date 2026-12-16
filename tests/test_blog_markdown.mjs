@@ -135,6 +135,15 @@ console.log("bounded span content stays linear on adversarial input");
   const nestedMs = Date.now() - nestedT0;
   assert(nestedMs < 4000, `a body of nested spans stays linear (${nestedMs}ms)`);
 
+  // #1602 widened the LINK's label content to admit an image token, so the
+  // property above covers one more shape: many `[![` starts whose labels never
+  // close must not rescan to end-of-string from each position. Same family of
+  // bound as the `[`-heavy case (fleet-load tolerant), measured ≈0.2s here.
+  const linkedT0 = Date.now();
+  renderMarkdown("[![alt](https://e.com/x.png)](".repeat(2000));
+  const linkedMs = Date.now() - linkedT0;
+  assert(linkedMs < 4000, `a body of unclosed linked images stays linear (${linkedMs}ms)`);
+
   // Duplicate headings must allocate anchors in O(1) amortised per heading.
   // The scanned-from-`-1` form was O(N²): 8000 `## A` (48KB — well under
   // BODY_MAX=100KB) took 23.9s standalone, and 16000 (96KB) 131s. Post-fix on
@@ -324,6 +333,60 @@ console.log("inline spans nest (#1385)");
     (deepest.match(/<\/strong>/g) ?? []).length,
     "the deepest nesting case keeps <strong> tags balanced",
   );
+}
+
+// ── #1602 — an image inside a link label ───────────────────────────────────
+// `[![alt](src)](href)` is a LINKED IMAGE. A label ends at the first `]`, and
+// that `]` belongs to the image, so the link alternative used to match label
+// `![alt` with href = the image's src: the anchor pointed at the PNG, the alt
+// leaked as literal text, and the real destination was emitted as the tail
+// `](href)`. CommonMark renders <a href="href"><img src="src" alt="alt"></a>,
+// so an assertion on the href is the assertion that distinguishes the two.
+console.log("an image inside a link label (#1602 — a linked image)");
+{
+  assertEq(
+    renderMarkdown("[![alt](https://tortoise.premiselabs.co/x.png)](https://example.com/a)"),
+    '<p><a href="https://example.com/a" target="_blank" rel="noopener">' +
+      '<img src="https://tortoise.premiselabs.co/x.png" alt="alt"></a></p>',
+    "the anchor's href is the link DESTINATION, and the image renders inside it",
+  );
+  // The same-tab branch around the same content: an internal destination is
+  // still the href (not the image's src) and keeps its no-`target` shape.
+  assertEq(
+    renderMarkdown("[![alt](https://tortoise.premiselabs.co/x.png)](/blog/other)"),
+    '<p><a href="/blog/other"><img src="https://tortoise.premiselabs.co/x.png" alt="alt"></a></p>',
+    "an internal destination keeps the same-tab shape around the image",
+  );
+  // A title is not in the subset — NO construct here parses one — so the whole
+  // form is unsupported and publishes as literal text (the documented
+  // degradation), never as a half-built anchor pointing at the image's src.
+  assertEq(
+    renderMarkdown('[![alt](https://e.com/x.png "The title")](https://example.com/a)'),
+    '<p>[![alt](https://e.com/x.png &quot;The title&quot;)](https://example.com/a)</p>',
+    "a titled image inside a label degrades to text, because titles are not in the subset",
+  );
+  // The neighbours this change must not disturb: a plain image is still an
+  // image with no anchor, and a link around bold is still a bold link.
+  assertEq(
+    renderMarkdown("![alt](https://tortoise.premiselabs.co/x.png)"),
+    '<p><img src="https://tortoise.premiselabs.co/x.png" alt="alt"></p>',
+    "a plain image still renders as an image — no anchor appears",
+  );
+  assertEq(
+    renderMarkdown("[**bold**](https://example.com/a)"),
+    '<p><a href="https://example.com/a" target="_blank" rel="noopener"><strong>bold</strong></a></p>',
+    "a link around bold still nests, with its destination as the href",
+  );
+  // A truncated destination matches nothing at index 0; the scan then renders
+  // the image itself and leaves the stray brackets as TEXT. The property is the
+  // degradation: no throw, no anchor, no href invented from the image's src.
+  const malformed = renderMarkdown("[![alt](https://e.com/x.png)](");
+  assertEq(
+    malformed,
+    '<p>[<img src="https://e.com/x.png" alt="alt">](</p>',
+    "a malformed linked image degrades to the image plus literal brackets",
+  );
+  assert(!malformed.includes("<a "), "the malformed form invents no anchor");
 }
 
 console.log("heading ids cannot carry markup out of the attribute");

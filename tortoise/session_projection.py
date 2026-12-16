@@ -219,12 +219,27 @@ def session_extraction_status(
     return block
 
 #: What `GET /v1/sessions/{id}` serves: the list projection plus the detail-only
-#: fields (the turn/point lists and the session source).
+#: fields (the turn/point lists, the session source and the capture diagnostic).
 SESSION_DETAIL_FIELDS: tuple[str, ...] = (
     *SESSION_LIST_FIELDS,
     "turn_points",
     "extracted_points",
     "source",
+    # #15541: the #15473 capture diagnostic — the prior set the classifier was
+    # handed, the retrieval that fed it, and one row per adjudicated candidate.
+    # DETAIL-ONLY and deliberately so: it answers "why did THIS capture not
+    # relate two contradictory claims?", which is a question about one session's
+    # detail record. Putting it on the LIST (or on search rows) would pay its
+    # size per row for a question nobody asks of a list.
+    #
+    # The value is an OBJECT, and `None` when the session has no diagnostic (a
+    # pre-#15541 capture, a keyless store-only capture, a replay of a session
+    # whose capture never produced one) — never a fabricated `{}`. `null` is
+    # this projection's own word for "not collected" (the same one
+    # `machine_id`/`model`/`client_captured_at` use for an absent client claim),
+    # and it is what keeps "not collected" distinguishable from "collected and
+    # empty" (the latter is the block's own empty content).
+    "capture_diagnostics",
 )
 
 # The three lists are one declaration in three shapes, not three opinions. These
@@ -238,7 +253,7 @@ assert set(SESSION_LIST_FIELDS) == set(SESSION_READ_FIELDS) | {"actor_display"},
     f"list projection drifted: {sorted(SESSION_LIST_FIELDS)} vs "
     f"{sorted(set(SESSION_READ_FIELDS) | {'actor_display'})}")
 assert set(SESSION_DETAIL_FIELDS) == set(SESSION_LIST_FIELDS) | {
-    "turn_points", "extracted_points", "source",
+    "turn_points", "extracted_points", "source", "capture_diagnostics",
 }, (
     f"detail projection drifted: {sorted(SESSION_DETAIL_FIELDS)} vs "
-    f"{sorted(set(SESSION_LIST_FIELDS) | {'turn_points', 'extracted_points', 'source'})}")
+    f"{sorted(set(SESSION_LIST_FIELDS) | {'turn_points', 'extracted_points', 'source', 'capture_diagnostics'})}")

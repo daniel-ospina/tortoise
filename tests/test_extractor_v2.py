@@ -111,7 +111,10 @@ class TestMasterList:
         for name, c in m["chains"].items():
             assert c["path"], f"chain {name} has an empty path"
             assert c["note"]
-        assert m["chains"]["productDelivery"]["path"][-1] == "architecture"
+        # #15643: the terminal step is `component`, not `architecture` — the
+        # latter is not a declared kind any more, and a chain that ends at a kind
+        # no pack declares has no position, so its last hop is unenforceable.
+        assert m["chains"]["productDelivery"]["path"][-1] == "component"
 
     def test_master_kind_forms(self):
         m = v2.build_master_list()
@@ -191,6 +194,127 @@ class TestMasterList:
         # become a hoarding licence (#2453 pairs with #2424)
         assert "INCIDENTAL process logistics" in v2.STATE_VALUE_CARVE_OUT
         assert "ids, hashes" in v2.STATE_VALUE_CARVE_OUT
+
+    def test_the_declared_guarantee_rides_every_prompt_render_path(self, monkeypatch):
+        """#9775 / #10360 E2: the carve-out is a GUARANTEE, not string presence.
+
+        §7 of `EXTRACTOR-V4-ARCHITECTURE.md` declares it: *"any mechanical filter
+        MUST carry this carve-out"*. The compact render
+        (`TORTOISE_EXTRACTOR_PROMPT=compact`) once appended nothing — no
+        `STATE_VALUE_CARVE_OUT`, no user-personal-state vocabulary — so a
+        documented render toggle silently removed a declared guarantee on the
+        S2/S4 write path (measured on the capstone corpus: 8 of 14 value-bearing
+        planted units survived, against a bar of 13 — `#10610`).
+
+        ONE test for ONE functionality, at the coarsest sensible grain, because
+        the guarantee is only a guarantee if it holds on EVERY path: the S1
+        granularity slot, the three master renders, and the S2/S4 dispatcher
+        prompts, each asserted the same way. Two assertions are what make that
+        true rather than decorative:
+
+        * the BOUNDARY SENTENCE as a literal, not through the constant — an edit
+          to the sentence moves both sides of `STATE_VALUE_CARVE_OUT in rendered`
+          together, so the constant alone cannot see it go (measured);
+        * the compact render in THREE story shapes — a matched story, `None`, and
+          a story matching no trigger. A carve-out appended INSIDE the render's
+          `if story:` gate passes the first and reds the other two, which is the
+          regression that would re-open #9775 in a form a single-case assertion
+          cannot see.
+
+        `core_only=False` is passed EXPLICITLY on the dispatcher calls:
+        `render_s2_prompt`/`render_s4_prompt` resolve it from
+        `TORTOISE_CLASSIFY_LATER` when `None`, and with that flag on the assertions
+        would silently test the CORE-ONLY render instead of the compact one.
+        """
+        boundary = "Only INCIDENTAL process logistics remain droppable"
+        ups_header = "USER-PERSONAL-STATE VOCABULARY (Tier-A classification"
+        master = v2.build_master_list()
+        assert master.get("user_personal_state"), (
+            "the master carries no user-personal-state vocabulary, so the "
+            "vocabulary half of this guard would prove nothing")
+
+        def assert_guarantee(where: str, rendered: str, *,
+                             vocabulary: bool = True) -> None:
+            assert v2.STATE_VALUE_CARVE_OUT in rendered, (
+                f"{where} dropped the declared state-value carve-out (~#9775): "
+                "the guarantee is the constant rendered whole, not a header")
+            assert boundary in rendered, (
+                f"{where} carries the carve-out but not its boundary sentence "
+                f"({boundary!r}) — what may still be dropped is unpinned by the "
+                "constant alone")
+            if vocabulary:
+                assert ups_header in rendered, (
+                    f"{where} dropped the user-personal-state vocabulary the "
+                    "carve-out names — S2's Tier-A rule points the mapper at "
+                    "that block")
+                for cat in master["user_personal_state"]:
+                    assert f"- {cat}: " in rendered, (
+                        f"{where} carries the vocabulary header but not the "
+                        f"`{cat}` line, so the block S2's Tier-A rule points at "
+                        "is empty")
+
+        # S1 renders granularity, not the master list, and its template never
+        # points at the vocabulary block — so that half is asserted only where a
+        # master render exists.
+        assert_guarantee("S1 (`_granularity_text`)", v2._granularity_text(master),
+                         vocabulary=False)
+        assert_guarantee("the core-only master render",
+                         v2._render_master_core_only(master))
+        assert_guarantee("the verbose master render",
+                         v2._render_master_verbose(master))
+
+        matched_story = "we shipped the dev: extractor change"
+        assert "MEMORY GRANULARITY" in v2._render_master_compact(master, matched_story), (
+            "the compact render no longer emits its granularity hint for a "
+            "dev:-matched story, so the story-gate half of this guard is vacuous")
+        for story in (matched_story, None, "lunch was fine"):
+            assert_guarantee(f"the compact render (story={story!r})",
+                             v2._render_master_compact(master, story))
+
+        # …and through the dispatcher the S2/S4 write path actually CALLS: a fix
+        # that only touched `_render_master_compact` while the prompt path
+        # bypassed it cannot pass. Exactly ONCE per prompt — the seam rule is
+        # single-render.
+        monkeypatch.setenv("TORTOISE_EXTRACTOR_PROMPT", "compact")
+        compact_header = "from this list. Do NOT mint kinds."
+        for name, prompt in (
+            ("S2 (`render_s2_prompt`)",
+             v2.render_s2_prompt(master=master, story=matched_story,
+                                 core_only=False)),
+            ("S4 (`render_s4_prompt`)",
+             v2.render_s4_prompt(matched_story, {"results": []}, {},
+                                 master=master, core_only=False)),
+        ):
+            assert "PACK KINDS" in prompt, (
+                f"{name} carries no PACK KINDS section, so it rendered the "
+                "CORE-ONLY master and this guard is not testing the compact "
+                "path at all (pass `core_only=False` explicitly — the flag "
+                "default is `TORTOISE_CLASSIFY_LATER`)")
+            assert compact_header in prompt, (
+                f"{name} does not carry the compact master header, so it "
+                "rendered the VERBOSE master and the compact path is unpinned")
+            assert_guarantee(name, prompt)
+            assert prompt.count("STATE-VALUE CARVE-OUT") == 1, (
+                f"{name} renders the carve-out "
+                f"{prompt.count('STATE-VALUE CARVE-OUT')} times — one prompt, "
+                "one copy of the guarantee")
+
+        # `VALUE_FIDELITY_RULE` rides the S2/S4 `{anti_routine}` slot ONLY. Both
+        # directions: present-if-moved, absent-if-duplicated — a lane appending it
+        # to a master render would ship the same instruction twice in one prompt
+        # with every gate green (measured: 484 passed).
+        assert v2.VALUE_FIDELITY_RULE in v2._s2s4_rules(master), (
+            "the S2/S4 rules block no longer carries VALUE_FIDELITY_RULE at the "
+            "`{anti_routine}` slot — that slot is the only place it rides")
+        for where, render in (
+            ("S1 (`_granularity_text`)", v2._granularity_text),
+            ("the core-only master render", v2._render_master_core_only),
+            ("the verbose master render", v2._render_master_verbose),
+        ):
+            assert v2.VALUE_FIDELITY_RULE not in render(master), (
+                f"{where} now carries VALUE_FIDELITY_RULE — it is already "
+                "emitted by `_s2s4_rules()`, so that is the same instruction "
+                "twice in one prompt")
 
 
 # ── Chunker + compiler ─────────────────────────────────────────────────────
@@ -1400,15 +1524,33 @@ class TestS3:
         assert all(v is None for k, v in sdk.seen.items() if k != "point"), \
             sdk.seen
 
-    def test_point_leg_asks_for_exactly_limit_no_over_fetch(self, monkeypatch):
-        """#4509: the fix REMOVED the caller-side over-fetch — every leg asks
-        for exactly ``limit`` now that the callee filters before its own cut.
-        This is the fingerprint guard for the deleted ``_PRIOR_OVERFETCH``.
+    def test_point_leg_asks_for_exactly_its_declared_window(self, monkeypatch):
+        """#4509: the fix REMOVED the caller-side over-fetch — no leg asks for
+        more than the window it DECLARES.
 
-        FALSIFIER — value: the ``limit`` the point leg passes. A revert that
-        reintroduced a wider window (``limit + _PRIOR_OVERFETCH``) makes the
-        ``== 3`` assertion fail; reachable because the mock records the exact
-        window on every leg."""
+        FALSIFIER — value: the ``limit`` each leg passes. A revert that
+        reintroduced a hidden wider window (``limit + _PRIOR_OVERFETCH``) makes
+        the per-leg assertion fail; reachable because the mock records the exact
+        window on every leg.
+
+        ⛔ #14691 made the point leg's DECLARED window its own constant
+        (``_POINT_PRIOR_WINDOW``), because "is this CLAIM already here" is a
+        near-duplicate SENTENCE search and a 3-row window returned the true
+        prior in 3 of 30 measured cases (40 rows: 19 of 30). That is a declared
+        leg window, not the deleted over-fetch: the entity/event legs still ask
+        for the caller's ``limit``, and the point leg asks for exactly the
+        constant. The NAME says "declared window" for that reason — asking for
+        40 is no longer "exactly limit".
+
+        SCOPE — what this pins and what it does NOT: the RELATION is pinned (the
+        point leg's window IS ``_POINT_PRIOR_WINDOW``, the other legs' is the
+        caller's ``limit``); the VALUE is pinned separately by the tripwire
+        below, so a silent change of the shipped number is a deliberate act that
+        must edit both.
+        """
+        # Tripwire: the shipped number is a product decision, so moving it must
+        # be a visible edit to this line, not a side effect of a refactor.
+        assert v2._POINT_PRIOR_WINDOW == 40
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
         class MockSDK:
@@ -1424,7 +1566,12 @@ class TestS3:
         sdk = MockSDK()
         v2.search_graph(sdk, S2_FIXTURE, "STORY", session_id="s1")
         assert sdk.asked, "no queries ran"
-        assert {win for _t, win, _s in sdk.asked} == {3}, sdk.asked
+        by_leg: dict[str, set[int]] = {}
+        for leg, win, _s in sdk.asked:
+            by_leg.setdefault(leg, set()).add(win)
+        assert by_leg.get("point") == {v2._POINT_PRIOR_WINDOW}, sdk.asked
+        for leg in ("object", "event"):
+            assert by_leg.get(leg) in (None, {3}), sdk.asked
         assert sdk.asked and all(
             (s == "s1") if t == "point" else (s is None)
             for t, _win, s in sdk.asked), sdk.asked
@@ -1457,8 +1604,70 @@ class TestS3:
         assert v2._fts_rows(sdk, "object", "q", limit=3) == []
 
     def test_turn_echo_drop_never_exceeds_the_limit(self, monkeypatch):
-        """The prior set is never wider than ``limit`` — the callee truncates
-        to the requested window and the extractor does not add rows."""
+        """NO SINGLE QUERY's contribution exceeds the leg's DECLARED window — the
+        callee truncates to the requested window and the extractor adds no rows.
+
+        ⛔ The bound is PER QUERY, not on the union, and the difference is the
+        whole safety case of #14691: ``search_graph`` returns
+        ``list(results["points"].values())`` — the UNION of every query — and
+        ``classify_consolidation`` reads exactly that. Saying "the prior set is
+        never wider than the window" would be false for the union and would let a
+        later lane believe the classifier is capped at 40 rows when it is not.
+
+        ⛔ #14691: the point leg declares ``_POINT_PRIOR_WINDOW`` (#4509's own
+        deferred lever). The bound this pins is unchanged in kind — the extractor
+        still adds nothing of its own.
+
+        FALSIFIER — value: the mock deliberately IGNORES ``limit`` and offers
+        MORE rows than the window (``2 × _POINT_PRIOR_WINDOW``, so the fixture is
+        never a CEILING on the constant), and gives each query DISTINCT ids, so
+        the union cannot collapse onto one window. Each query must contribute
+        exactly the window and no more; a caller-side over-fetch, or an
+        implementation that kept every row the SDK returned, yields ``2 ×`` the
+        window per query and fails.
+        """
+        monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
+
+        class MockSDK:
+            def __init__(self) -> None:
+                self.point_queries = 0
+
+            def _tortoise_fts_query(self, query, *, entity_type, limit=3,
+                                   include_terminal=False,
+                                   exclude_turn_echo_session=None, **_ignored):
+                if entity_type != "point":
+                    return []
+                self.point_queries += 1
+                # ⛔ NO ``rows[:limit]`` here: the callee's own truncation must
+                # not mask the extractor's — and the offer scales with the
+                # window, so the fixture is never a CEILING on the constant.
+                # Ids are DISTINCT per query so the union is a real union.
+                return [{"id": f"pt_{self.point_queries}_{i}",
+                         "content": f"claim {i}", "point_kind": "statement"}
+                        for i in range(v2._POINT_PRIOR_WINDOW * 2)]
+
+        sdk = MockSDK()
+        res = v2.search_graph(sdk, S2_FIXTURE, "STORY", session_id="s1")
+        assert sdk.point_queries >= 1, "no point query ran"
+        # Per query the cut is the declared window; the UNION is that × the
+        # queries that ran — unbounded, which is what the classifier reads.
+        assert len(res["points"]) == v2._POINT_PRIOR_WINDOW * sdk.point_queries
+
+    def test_point_render_is_round_robin_across_the_queries(self, monkeypatch):
+        """#14691 round 3 — the S4 prompt's points section is a SHARE of every
+        point query, not the first query's fill.
+
+        FALSIFIER — value: which row ids appear in ``_render_search_results``'s
+        EXISTING POINTS block. The union is query-major and each query now offers
+        a 40-row window, so a prefix slice (``points[:40]``) renders only the
+        first query's rows; the round-robin renders rows from both.
+
+        Non-vacuity for the SEARCH side too: ``point_query_groups`` is the
+        metadata the render walks, and it did not exist before this fix, so a
+        revert makes the key absent rather than silently wrong. The union itself
+        is asserted to stay query-major — the classifier reads that list, and
+        reordering it to serve the render would move fold decisions.
+        """
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
         class MockSDK:
@@ -1467,21 +1676,83 @@ class TestS3:
                                    exclude_turn_echo_session=None, **_ignored):
                 if entity_type != "point":
                     return []
-                rows = [{"id": f"pt_{i}", "content": f"claim {i}",
-                         "point_kind": "statement"} for i in range(8)]
-                return rows[:limit]  # the real callee truncates to the request
+                tag = "a" if "alpha" in query else "b"
+                return [{"id": f"{tag}_{i}", "content": f"{tag} claim {i}",
+                         "point_kind": "statement"} for i in range(limit)]
 
-        res = v2.search_graph(MockSDK(), S2_FIXTURE, "STORY", session_id="s1")
-        assert len(res["points"]) == 3
+        embed = {"entities": [], "events": [], "points": [
+            {"content": "alpha claim", "pointKind": "statement"},
+            {"content": "beta claim", "pointKind": "statement"},
+        ]}
+        res = v2.search_graph(MockSDK(), embed, ".", session_id="s1")
+        assert [len(g) for g in res["point_query_groups"]] == [
+            v2._POINT_PRIOR_WINDOW, v2._POINT_PRIOR_WINDOW], res["point_query_groups"]
+        # the union is UNCHANGED: still query-major, so no fold decision moves.
+        assert [p["id"] for p in res["points"][:2]] == ["a_0", "a_1"]
+        rendered = v2._render_search_results(res)
+        assert "- a_0 |" in rendered and "- b_0 |" in rendered, rendered
+        assert rendered.count("- a_") == 20, rendered.count("- a_")
+        assert rendered.count("- b_") == 20, rendered.count("- b_")
 
-    def test_single_slot_window_still_surfaces_the_prior(self, monkeypatch):
-        """``limit=1``: with the exclusion applied BEFORE the cut, the single
-        slot goes to the real prior, not to the echo ranked above it.
+    def test_render_shows_rows_that_are_in_no_group(self):
+        """#14691 round 3 — the render never refuses to show rows it HAS.
 
-        FALSIFIER — value: whether the lone slot is ``s1_t0`` or ``pt_real``.
-        Because the mock records the argument and filters before ``[:limit]``,
-        dropping the kwarg leaves the echo in the slot and the assertion fails.
-        Reachable: the fixture's echo ranks first."""
+        ``_round_robin_points`` walks ``point_query_groups``, so a row that is in
+        ``points`` but in no group, or in an EMPTY group list, would be dropped by
+        the walk. That is reachable: ``_render_search_results`` is reached from
+        ``render_s4_prompt``, whose ``search`` is caller-supplied, not only from
+        ``search_graph``'s two-together construction. The remainder sweep is what
+        makes the docstring true for every shape.
+
+        FALSIFIER — value: whether the ungrouped ids appear in the rendered text.
+        Delete the sweep and both assertions fail; nothing else in the suite covers
+        it, because the no-metadata fallback returns before the walk and the
+        full-round-robin case has no ungrouped rows.
+        """
+        points = [{"id": f"p{i}", "content": f"claim {i}", "kind": "statement"}
+                  for i in range(4)]
+        # a PARTIAL grouping: p2/p3 are in no group at all
+        rendered = v2._render_search_results(
+            {"points": points, "entities": [], "events": [],
+             "point_query_groups": [["p0", "p1"], []]})
+        for pid in ("p0", "p1", "p2", "p3"):
+            assert f"- {pid} |" in rendered, (pid, rendered)
+        # an EMPTY group list is not "no metadata": the walk finds nothing and
+        # the sweep must still show every row
+        rendered = v2._render_search_results(
+            {"points": points, "entities": [], "events": [],
+             "point_query_groups": [[], []]})
+        for pid in ("p0", "p1", "p2", "p3"):
+            assert f"- {pid} |" in rendered, (pid, rendered)
+        # and a grouped row must not be repeated by the sweep
+        assert rendered.count("- p0 |") == 1, rendered
+
+    def test_render_without_group_metadata_keeps_its_prefix(self):
+        """A caller-built search dict (a tool call, a test, an older shape) has
+        no ``point_query_groups``; the render must still show its rows rather
+        than refusing everything it was given."""
+        search = {"mode": "graph", "degraded": False, "reason": None,
+                  "entities": [], "events": [],
+                  "points": [{"id": f"p{i}", "content": f"claim {i}"}
+                             for i in range(45)]}
+        rendered = v2._render_search_results(search)
+        assert "- p0 |" in rendered and "- p39 |" in rendered
+        assert "- p40 |" not in rendered
+
+    def test_echo_ranked_above_the_prior_is_dropped_before_the_window(
+            self, monkeypatch):
+        """The echo exclusion applies BEFORE the cut, so the real prior survives
+        the point leg's window.
+
+        FALSIFIER — value: whether ``s1_t0`` (the echo, ranked first) is still in
+        the returned priors. Dropping the ``exclude_turn_echo_session`` kwarg
+        leaves it in and the assertion fails.
+
+        ⛔ #14691: ``limit=1`` no longer reaches the point leg — it reads
+        ``_POINT_PRIOR_WINDOW`` (40), so this pins the exclusion ORDER, not a
+        single-slot window (there is no single slot any more; the older title
+        outlived the mechanism it described).
+        """
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
         from tortoise.retrieval import is_turn_echo_row
@@ -3747,7 +4018,6 @@ def _hand_built_master() -> dict:
             "core:user": "A user",
             "core:skill": "A skill",
             "core:tool": "A tool, CLI, or utility",
-            "core:agent": "An agent",
             "core:workflow": "A reusable procedural sequence",
             "core:agreement": "An agreement",
             "core:standard": "A standard, spec, or canonical reference",
@@ -3758,6 +4028,20 @@ def _hand_built_master() -> dict:
             "core:target": "A target state (commitment-state family)",
             "core:indicator": "An indicator definition — what is measured (unit, "
                               "source, cadence, owner); carries no pass/fail",
+            # #15642 (owner ruling 2026-12-09): `outcome` is a core Object kind —
+            # the REALISED end state. The hand-built master mirrors the core
+            # vocabulary, so a kind added to it belongs here too, or this golden
+            # stops being a rendering of what the product actually offers.
+            "core:outcome": "An outcome — the REALISED end state: what actually "
+                            "changed and why, as distinct from the goal it was "
+                            "intended to reach and the indicator that measures it",
+            # #14936 (owner ruling 2026-12-12): `rule` is a core Object kind —
+            # an atomic, durable operational directive or invariant, distinct
+            # from the `core:standard` it is most often confused with. Mirrored
+            # here for the same reason as `outcome` above.
+            "core:rule": "An atomic, durable operational directive or invariant "
+                         "governing how people, teams, or systems act (distinct "
+                         "from core:standard)",
         },
         "subjects": {
             "core:organization": "An organization — a company, agency, or "
@@ -3770,10 +4054,19 @@ def _hand_built_master() -> dict:
                                 "standing (company, foundation, org)",
             "core:naturalPerson": "A natural person — an individual human "
                                   "being",
+            # #15707 (owner ruling 2026-12-09, 4C): `agent` is an actor
+            # identity — a §5 SUBJECT kind, not an Object kind. Order matches
+            # `extractor_v2.SUBJECTS` (the production master's insertion order).
+            "core:agent": "An agent — a non-human actor (a software/AI agent) "
+                          "whose assertions can be attributed; not a person "
+                          "and not a tool: the identity that asserted, not "
+                          "the mechanism that ran",
         },
         "points": {
-            "statement": "A durable belief, claim, or proposition — the "
-                          "extraction write kind",
+            "statement": "A rationale — a justification, or an argument for "
+                         "or against, another entity (including Points); or "
+                         "bearing on the relevance between entities via the "
+                         "operator (a mitigation or a relevance boost)",
         },
         "events": {
             "core:decision": "A commitment event — a choice made with "
@@ -3984,7 +4277,12 @@ class TestClassifyStage:
         points = {k for k, md in spec.items()
                   if md.get("section") == "points"}
         assert points == {"statement"}
-        assert "dev:risk" not in spec
+        # #15683 (owner ruling 2026-12-09): `dev:risk` moved pointKind → objectKind
+        # — it is a hazard that is MANAGED, not a belief that is weighed — so it
+        # is classifiable now. `dev:technicalDebt` stays a point kind and so stays
+        # absent from the spec, which keeps the "point-only kinds are not
+        # classifiable" half of the pin alive rather than vacuous.
+        assert spec["dev:risk"]["section"] == "objects"
         assert "dev:technicalDebt" not in spec
 
     def test_flag_off_byte_identical_no_telemetry_growth(self, monkeypatch):
@@ -4061,8 +4359,32 @@ class TestClassifyStage:
         assert any("re-typed by S4" in w for w in out["warnings"])
 
     def test_section_aware_freeze(self, monkeypatch):
-        """The kind-freeze is section-aware: an entity named 'plan' with a
-        classifier kind does NOT freeze a point with the same content."""
+        """An entity named 'plan' keeps its classifier kind and the point with
+        the same content is NOT re-stamped from it: the kind register is keyed
+        on section, so nothing re-typed the point (``restamp_overrides == 0``)
+        and its payload kind is the write path's own ``statement``.
+
+        ⛔ The named assertion here is the RE-STAMP COUNT, not the point's kind:
+        the write path repairs any point kind to ``statement`` (the only point
+        kind), so ``pointKind`` reads ``statement`` even when a section-blind
+        register DID stamp the point ``core:plan`` (measured under that mutant:
+        ``restamp_overrides`` 1, and ``minted_kinds`` gains the entry
+        "core:plan (point 'plan')", payload still ``statement``). The
+        register's key format is pinned directly by
+        ``test_kind_freeze_register_is_section_aware`` below.
+
+        ⛔ The two config preconditions were tried and REMOVED
+        (`classify_later["enabled"] is True`, `classify_later["s2"]["assigned_knn"]
+        >= 1`): the same two are already asserted in
+        `test_flag_on_happy_path_assigns_pack_kinds`, and no BEHAVIOURAL mutant
+        can redden either without first reddening `ent["kind"] == "core:plan"`
+        above (measured: forcing `classify_later = False` reds the entity-kind
+        row with `core:other`). A report-only mutant reddens either one alone —
+        `enabled` by flipping the census echo, `assigned_knn` by echoing the s2
+        stats zeroed — which is evidence about the record, not about behaviour.
+        The pass-disabled class is covered by
+        `test_kind_preservation_restamp_observable` (`assert ... >= 1` there).
+        """
         s2 = {"entities": [
             {"name": "plan", "kind": "unclassified",
              "lifecycle": "created", "supersedes": None, "note": None}],
@@ -4070,14 +4392,56 @@ class TestClassifyStage:
             "link_before_create": [],
             "points": [{"content": "plan", "pointKind": "unclassified",
                          "about_entities": []}]}
-        out = self._run(monkeypatch, s2, kind_classifier=_stub_classifier())
-        # the entity freezes to core:plan; the POINT is classified
-        # independently (statement — the only point kind) — never re-stamped
-        # as core:plan by the entity's freeze
+        # ⛔ The story must NAME `plan`: #15710's admission test grounds every
+        # entity against the raw source, so a fixture whose source never says
+        # the name is demoted `ungrounded_entity` before any of this is
+        # observable (that is the gate doing its job, not this test's subject).
+        out = self._run(monkeypatch, s2, kind_classifier=_stub_classifier(),
+                        story="We shipped the plan.")
+        # The entity's kind is not LOST, so the register — which does hold
+        # `entities:plan` — has nothing to re-stamp on this path: the count below
+        # is 0 because no kind went missing, not because nothing could be frozen
+        # (measured: making `_apply_classify_kinds` a no-op leaves `ent["kind"]`
+        # passing via the register and turns the count to 1). The point's kind is
+        # then the write path's repair of the sentinel, not the entity's kind.
         ent = out["payload"]["entities"][0]
         pt = out["payload"]["points"][0]
         assert ent["kind"] == "core:plan"
         assert pt["pointKind"] == "statement"
+        # ⛔ the discriminating assertion: a section-blind register would stamp
+        # the untyped point from the entity's kind and count 1 (measured under
+        # the both-sites mutant).
+        assert out["classify_later"]["restamp_overrides"] == 0
+
+    def test_kind_freeze_register_is_section_aware(self):
+        """The kind-freeze register keys on SECTION: a classifier kind on
+        ``entities:plan`` never re-stamps ``points:plan``.
+
+        ⛔ The end-to-end test above cannot see the REGISTER-KEY-ONLY mutant:
+        if only the register's key is unprefixed (lookup left prefixed), the
+        lookup still misses and the point is never stamped, so the integration
+        test PASSES (measured: 1 passed, and this test FAILS on the key-format
+        assertion). The both-sites mutant is caught by BOTH — the integration
+        test on ``restamp_overrides``, this one on the key format — so the two
+        are complementary, not redundant: this test is what pins the key format
+        itself, where the claim in ``_s2_kind_register``'s docstring is decided
+        (#15760).
+        """
+        s2 = {"entities": [{"name": "plan", "kind": "unclassified"}],
+              "points": [{"content": "plan", "pointKind": "unclassified"}],
+              "events": []}
+        # the classifier typed the ENTITY only; the point stayed untyped, which
+        # is exactly the state in which a section-blind key would leak the
+        # entity's kind onto it
+        assignments = {"entities:plan#0": {"kind": "core:plan"}}
+        register = v2._s2_kind_register(s2, assignments)
+        assert register == {"entities:plan": "core:plan"}
+        merged = {"entities": [{"name": "plan", "kind": "core:plan"}],
+                  "points": [{"content": "plan", "pointKind": ""}],
+                  "events": []}
+        overrides = v2._restamp_s2_kinds(merged, register, [])
+        assert merged["points"][0]["pointKind"] == ""   # never core:plan
+        assert overrides == 0
 
     def test_embedder_down_fail_open(self, monkeypatch):
         """The embedder is down → the classifier falls back to best-core
@@ -6481,14 +6845,36 @@ class TestOperatorSemantics2552:
         """op_03: a risk/concern claim is its OWN durable point (never fused
         into the action that closes it) and a mitigation is a graded
         dampener ON AN OPERATOR edge (src = action content, target_edge =
-        the dampened edge, strength 0.10-0.50, w*(1-strength) never a
-        refutation) — the shared rule block reaches both mapping stages."""
+        the dampened edge, strength 0.10-0.50 graded onto the `decrease`
+        ladder read as the DECREASE ladder — never a refutation) — the shared
+        rule block reaches both mapping stages.
+
+        ⛔ THE FORMULA IS THE CORRECTED ONE (#14936 review P2-B / #15666 review
+        P2-3). This used to pin `w_eff = w * (1 - strength)`, the formula the
+        #14936 ruling SUPERSEDES: the engine now prices `w * m` with `m` a
+        ladder cell, so the prompt was teaching the model an effect the engine
+        does not compute (`0.30` yields ×0.625, not ×0.70), and every extracted
+        mitigation landed weaker than the prompt told it to expect. Asserting
+        the stale string was itself the defect — a pin on prose that the code
+        had already left behind. The pin therefore now runs the other way, and
+        asserts BOTH halves of the live rule: the ladder the engine actually
+        grades onto, and the `w * m` composition it prices with.
+        """
         for prompt in (v2.render_s2_prompt(), v2.render_s4_prompt("S", {}, {}),
                        v2.render_s2_prompt(core_only=True),
                        v2.render_s4_prompt("S", {}, {}, core_only=True)):
             assert "RISK/RELEVANCE CLAIMS ARE DURABLE POINTS" in prompt
             assert "MITIGATES = graded relevance dampener ON AN OPERATOR edge" in prompt
-            assert "w_eff = w * (1 - strength)" in prompt
+            assert "w_eff = w * m" in prompt, (
+                "the prompt no longer states the composition the engine prices "
+                "with — `w_eff = w * m`, `m` a ladder cell")
+            assert "the engine GRADES that number" in prompt
+            assert "0.10 = ×0.80, 0.30 = ×0.625, 0.50 = ×0.50" in prompt
+            assert "1 - strength" not in prompt, (
+                "the prompt still hands the model #2315's `1 - strength` "
+                "arithmetic; the engine grades the number onto the closed "
+                "ladder, so a reader who copies it writes a weight that no "
+                "longer exists")
 
     def test_s4_prompt_carries_decision_reversal_rule_and_contract_key(self):
         """op_04: the S4 rules carry the DECISION/CLAIM REVERSAL recipe
@@ -7524,8 +7910,12 @@ class TestOperatorSelectionRules:
 # index row) takes `select()`'s docs-only early return, which runs tier1 ONLY.
 # The bundle-registration pin and the verdict-banner pin therefore ran in NO
 # leg on the exact diff class that breaks them. They are file scans, so they
-# now live in `tests/test_evidence_8503_claims.py`, registered in BOTH `core`
-# and `tier1` (`docs/evidence/8503/` matches no CORE_ALSO entry).
+# MOVED to `tests/test_evidence_8503_claims.py` (registered in BOTH `core` and
+# `tier1`, because `docs/evidence/8503/` matches no CORE_ALSO entry) — and that
+# file was itself deleted by `#14924` as a document-shape pin (a bundle README
+# row and a banner sentence), so those two pins now run in NO leg. The gap this
+# paragraph records is therefore OPEN again, deliberately: the bundle README is
+# a document, and a stale row in it is fixed in the document.
 #
 # What stays HERE is (3): the `_resolve_point_supersede` docstring claimed an
 # acceptance gate the shipped leg does not have (same negation + condition
@@ -7917,9 +8307,14 @@ class TestCompactReferenceClosure:
         `test_declared_endpoints_absent_from_the_brief_are_known` so the
         qualification cannot silently grow. Without that pairing, "zero" reads
         as a claim about all declared relations, which would be false (measured:
-        `marketing:content → marketing:keyword` and
-        `agent-ops:rule → agent-ops:rationale` are half-offered on any story that
-        selects their namespace, and always were — pre-existing, not this fix's).
+        `marketing:content → marketing:keyword` is half-offered on any story that
+        selects its namespace, and always was — pre-existing, not this fix's. The
+        third pair this docstring used to name, `agent-ops:rule →
+        agent-ops:rationale`, LEFT the population in #14936 when `rule` became a
+        core kind — the pair is `core:rule → agent-ops:rationale`, and the helper
+        drops any relation with a `core:` endpoint, so it can never be the missing
+        half. Stated here because the sibling docstring 150 lines down already says
+        so: one file must not hold two answers for one measurement).
 
         Reads the pairings off the BRIEF (`pack_refs`), not off a second YAML
         parse, so it cannot drift from what the selector actually consumes.
@@ -7997,14 +8392,20 @@ class TestCompactReferenceClosure:
         quietly widening the gap under a claim of zero. If a future change
         closes the asymmetry (synthesize kindDefs-less declared kinds in the
         catalog loop, as the tenant loop does), this row is the place to update.
+
+        #14936 SHRANK this set: `rule` became a CORE kind, so the agent-ops
+        relation is now `core:rule → agent-ops:rationale` and this helper
+        excludes any relation with a `core:` endpoint (a core kind is always
+        spelled in the brief, so it cannot be the missing half). The
+        asymmetry itself is unchanged — `agent-ops:rationale` is still a
+        declared `pointKind` with no `kindDef` — see the docs note.
         """
         m = v2.build_master_list()
         pack_kinds = m["pack_kinds"]
         residual = {e for _, a, b in _declared_pack_relations()
                     for e in (a, b) if e not in pack_kinds}
         assert residual == {
-            "agent-ops:rationale", "dev:api", "dev:database",
-            "marketing:keyword",
+            "dev:api", "dev:database", "marketing:keyword",
         }, (
             "the declared-but-brief-less endpoint set moved. If it GREW, the "
             "\"zero half-offered relations\" claim (extractor_v2 docstring, "
@@ -8029,6 +8430,12 @@ class TestCompactReferenceClosure:
         Two-sided like the metric row: the DOC must name every residual the
         catalog really has, and a NEW residual reds here as well, so "the pin
         reds, the claim does not" cannot happen again.
+
+        #14936 removed the third relation from the POPULATION (not from the
+        prose only): `agent-ops:rule → agent-ops:rationale` became
+        `core:rule → agent-ops:rationale`, which the helper's core-endpoint
+        exclusion drops. That is a measured-set shrink, stated in
+        `docs/EXPANSION_PACKS.md` rather than absorbed silently.
         """
         m = v2.build_master_list()
         pack_kinds = m["pack_kinds"]
@@ -8036,16 +8443,17 @@ class TestCompactReferenceClosure:
             (a, b) for _, a, b in _declared_pack_relations()
             if a not in pack_kinds or b not in pack_kinds)
         assert rels == [
-            ("agent-ops:rule", "agent-ops:rationale"),   # half-offered
             ("dev:api", "dev:database"),                 # BOTH endpoints absent
             ("marketing:content", "marketing:keyword"),  # half-offered
         ], rels
         # the class the docs distinguish: half-offered vs wholly unspellable
+        # (one half-offered since #14936 removed the agent-ops pair from the
+        # population — see the docstring and `docs/EXPANSION_PACKS.md`)
         half = [(a, b) for a, b in rels
                 if (a in pack_kinds) != (b in pack_kinds)]
         wholly = [(a, b) for a, b in rels
                   if a not in pack_kinds and b not in pack_kinds]
-        assert len(half) == 2 and wholly == [("dev:api", "dev:database")], (
+        assert len(half) == 1 and wholly == [("dev:api", "dev:database")], (
             half, wholly)
         doc = (Path(__file__).resolve().parents[1]
                / "docs/EXPANSION_PACKS.md").read_text()
@@ -8064,6 +8472,77 @@ class TestCompactReferenceClosure:
             "zzz no trigger word at all zzz", m["pack_kinds"], m["pack_refs"])
         assert hit == m["pack_kinds"]
 
+    def test_a_matched_namespace_with_no_pack_kinds_does_not_widen_to_the_catalog(
+            self):
+        """#14936: "nothing matched" is a statement about NAMESPACES.
+
+        `agent-ops` contributed the ONLY kind that its trigger words could
+        select (`rule`), and the promotion moved that kind to core — so the pack
+        now contributes no `pack_kinds` row at all. The fallback used to test the
+        SELECTION set, so those stories rendered the whole catalog: measured
+        `policy` / `standing rule` / `protocol` / `destructive action` went from
+        1 kind to all 46, on exactly the corpus the promotion exists for.
+
+        A matched-but-core-only namespace must therefore leave the selection empty
+        rather than inverting the mode: the core kinds (including `core:rule`) are
+        still rendered by the core section, so nothing the model needs is lost.
+        """
+        m = v2.build_master_list()
+        assert "agent-ops" not in {k.split(":")[0] for k in m["pack_kinds"]}
+        story = "the standing rule on destructive action is a policy"
+        hit = v2._select_pack_kinds(story, m["pack_kinds"], m["pack_refs"])
+        assert hit == {}, hit
+        rendered = v2._render_master_compact(m, story)
+        assert "core:rule" in rendered, (
+            "the promoted kind must still be offered — the PACK KINDS section is "
+            "where it left, never the core section")
+
+    def test_a_gated_brief_keeps_its_own_kinds_when_the_story_matches_another(
+            self):
+        """#14936 review, P2 — the counterpart of the pin above.
+
+        On a GRAPH-GATED brief (#2714 approval set / #2031 tenant master) the
+        brief carries only the graph's installed namespaces. The `agent-ops` fix
+        above judged "nothing matched" against the WHOLE ENGINE trigger table, so
+        a `dev:` story against a `product-strategy`+`pm` brief matched a `dev:`
+        trigger the brief cannot offer, passed that test, and returned an EMPTY
+        selection — where main returned the brief's own kinds. Measured on main
+        `19`, on the unfixed head `0`. The conservative fallback exists exactly
+        so no needed kind is dropped, so an empty answer here is the defect.
+
+        Both halves are asserted, because the fix must not resurrect the
+        `agent-ops` inversion: a matched namespace that IS installed and offers
+        no pack kinds still renders nothing in this section (the core section
+        carries it), while a matched namespace the brief does NOT carry falls
+        back to the brief's own kinds.
+        """
+        m = v2.build_master_list()
+        gated_ns = {"product-strategy", "pm"}
+        gated = {k: v for k, v in m["pack_kinds"].items()
+                 if k.split(":")[0] in gated_ns}
+        refs = {k: v for k, v in (m.get("pack_refs") or {}).items()
+                if k.split(":")[0] in gated_ns}
+        assert gated  # the premise: a non-empty gated brief
+        installed = frozenset(f"{ns}:" for ns in gated_ns)
+
+        dev_story = "deploy the hotfix and fix the CI test failure"
+        assert set(v2._select_pack_kinds(dev_story, gated, refs, installed)) \
+            == set(gated), (
+            "a story matching a namespace the brief does not carry must fall "
+            "back to the brief's OWN kinds, never to nothing")
+
+        rendered = v2._render_master_compact(
+            dict(m, pack_kinds=gated, pack_refs=refs,
+                 _installed_namespaces=installed), dev_story)
+        assert "product-strategy:product" in rendered
+
+        policy_story = "the standing rule on destructive action is a policy"
+        assert v2._select_pack_kinds(
+            policy_story, gated, refs, installed | {"agent-ops:"}) == {}, (
+            "agent-ops IS installed here and offers no pack kind — the core "
+            "section carries it, so this section stays empty rather than "
+            "widening to the catalog")
+
     def test_the_namespace_closure_is_deliberately_not_taken(self):
         """RECORDED DECISION (#9733): the closure is over REFERENCES, not over
         `depends_on` NAMESPACES.
@@ -8075,7 +8554,7 @@ class TestCompactReferenceClosure:
         and `dev` ↔ `product-strategy` is a CYCLE. Transitive namespace
         closure would therefore collapse the narrowing compact mode exists for:
         every `dev:` story would pull dev+product-strategy+pm (29), and a
-        `marketing:` story would pull 33 of the 47 shipped kinds.
+        `marketing:` story would pull 33 of the 46 shipped kinds.
 
         Pinned so a later "generalise it" change is visible rather than silent:
         these kinds are referenced by NO selected pack's endpoint, so their

@@ -1813,7 +1813,10 @@ class TestADecisionRecordIsNeverRewrittenByARerun:
             "criteria": {"crit:1": "Criterion 1"}, "findings": {},
             "edges": [["crit:1", "IMPL", "opt:a"]],
             "truth_edges": [], "relevance_edges": [],
-            "decision": {"outcome": outcome, "endedAt": "2026-12-03T17:00:00Z"},
+            # ⛔ the lifecycle word is REQUIRED since this PR’s S3 write door: a record declaring
+            # `endedAt`+`outcome` and no word is REFUSED (#15147). A concluded decision is
+            # `status=`live`` — row (3) of the five the door documents.
+            "decision": {"outcome": outcome, "endedAt": "2026-12-03T17:00:00Z", "status": "live"},
         }
 
     def test_a_rerun_reports_the_stored_outcome_not_the_requested_one(self, sdk, capsys):

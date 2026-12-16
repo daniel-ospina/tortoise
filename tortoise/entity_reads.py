@@ -58,6 +58,42 @@ from typing import Any
 #: for a property the point doors never accept as `pointKind`; here the write
 #: door's own field name is `objectKind`/`subjectKind`, so a client writes and
 #: reads the same word (and `?kind=` filters the thing it names).
+#:
+#: ⛔ THAT SENTENCE HOLDS FOR EVERY ROW EXCEPT A REDACTED ONE, and the exception is
+#: the point of the paragraph rather than a footnote. The name rides the response
+#: only through the OPEN arm of the shared predicate —
+#: ``projection.entities.label_set_publishable`` — which ``publishable_payload``
+#: composes for the REST doors while ``sdk._get_entity`` and ``mcp_server``'s
+#: ``_get_auto_detect`` compose it INLINE (⛔ grep the PREDICATE, not
+#: ``publishable_payload``: that name occurs ZERO times in ``sdk.py`` or
+#: ``mcp_server.py``, so searching for the COMPOSER finds no guard where one
+#: exists and sends the reader looking for a filter that is not there). A node
+#: whose label set is not entirely publishable — ``(:Object:Source)``,
+#: ``(:Subject:Source)`` — takes the ``filter_source_props`` arm, whose allowlist
+#: (``_SOURCE_NODE_PROP_NAMES``) carries neither ``objectKind`` nor
+#: ``subjectKind``. So a hybrid Object answers ``GET /v1/objects`` (and its by-id
+#: route) WITHOUT its kind, while the same node's ``?kind=`` filter still SELECTS
+#: it: the row is redacted, never dropped (``list_layer``'s docstring), and a
+#: caller must not read the absence as "this row has no kind".
+#: ⛔ The withholding is the RECORDED DECISION, not an oversight, so it must not be
+#: "fixed" by re-attaching here: ``objectKind`` is **RETIRED** on the document
+#: surface (``docs/architecture/STORAGE-ARCHITECTURE.md`` §Q3 — *"a document is not
+#: an Object"*, D10/v3.15 §4.4), enforced on the WRITE side by
+#: ``_DOC_RETIRED_KEYS`` (#5135) and on the READ side by the allowlist above.
+#: ⚠️ Scoped honestly, because the sentence is easy to over-read: ``POST
+#: /v1/objects`` DOES write ``objectKind`` — on an ``:Object``, which is why a plain
+#: row echoes it. What no shipped door mints is the TWO-LABEL node, so the fixture
+#: that seeds one uses a raw write below the doors, and the SDK names the key as
+#: undeclared on the way out (its WARNING tells the reader to ``rebuild_all``).
+#: Re-attaching it would resurrect a retired field on a hybrid at every door at
+#: once. #14659 was filed as an MCP-vs-REST divergence on this field and measured
+#: as NO divergence on main: the echo it cites survives only on unmerged #14621
+#: review refs and never landed. ⚠️ WHICH refs those are CHURNS as lanes are reaped
+#: and worktrees are pruned, so it is a COMMAND's answer and never this sentence's
+#: — run ``git for-each-ref --contains 9c42c8ded470`` and read what it prints. A
+#: ref name typed here rots into an unfalsifiable claim, and a lane that cannot
+#: resolve it reads a live risk as retired. The parity pin lives in
+#: ``tests/test_14592_read_parity.py``.
 LAYER_KIND_PROP: dict[str, str] = {
     "Object": "objectKind",
     "Subject": "subjectKind",
@@ -246,22 +282,22 @@ def list_layer(
     #     `/belief`'s own resolution;
     #   * `navigation._resolve_root` (`navigation.py:111`) — behind
     #     `entity_relations`;
-    #   * `TortoiseSDK._list_sources` (`sdk.py:32258`) — behind `/v1/sources`,
+    #   * `TortoiseSDK._list_sources` (`sdk.py:32338`) — behind `/v1/sources`,
     #     which reaches it through `list_knowledge(kind='source')`;
     #   * `ep.TortoiseEP._read_node` (`ep.py:825`, the `self.g.query` at `:839`)
     #     — behind `/belief`, through `sdk.check_confidence(claim_id=…)` →
     #     `_get_confidence` → `ep.compute_confidence`;
-    #   * `TortoiseSDK._get_point` (`sdk.py:31079`, the cache arm's
-    #     `_cache_handle().g.query` at `:31164`) — behind `/belief`'s evidence
+    #   * `TortoiseSDK._get_point` (`sdk.py:31173`, the cache arm's
+    #     `_cache_handle().g.query` at `:31258`) — behind `/belief`'s evidence
     #     arm for a Point, through `sdk._provenance`;
-    #   * `TortoiseSDK._provenance` itself (`sdk.py:38931`) — the CALLER of
+    #   * `TortoiseSDK._provenance` itself (`sdk.py:39069`) — the CALLER of
     #     `_get_point` above, and its own minting reads are the Subject arm at
-    #     `:38967` and the delegation rels at `:39004`, on top of
-    #     `_raw_entry_for_point`'s `proj.g.query` at `:38914` and
-    #     `resolve_entity_id_same_entity(proj.g, …)` at `:38963`
+    #     `:39105` and the delegation rels at `:39142`, on top of
+    #     `_raw_entry_for_point`'s `proj.g.query` at `:39052` and
+    #     `resolve_entity_id_same_entity(proj.g, …)` at `:39101`
     #     (`entity_identity.py`'s `g.query`) — so listing only its callee would
     #     read as one locus where there are three;
-    #   * `TortoiseSDK._uncalibrated_ep_participants` (`sdk.py:44463`, the
+    #   * `TortoiseSDK._uncalibrated_ep_participants` (`sdk.py:44601`, the
     #     `proj.g.query` inside its per-label loop) — behind EVERY `/belief` that
     #     has a belief to report, through `sdk.check_confidence` →
     #     `_get_confidence` → `_ensure_calibrated` (that gate is on by default:
@@ -402,29 +438,36 @@ def layer_kind_values(proj: Any, label: str) -> frozenset[str]:
 #: silently re-caps a public REST field here.
 _ENDPOINT_NAME_MAX = 200
 
-#: Which property answers "the neighbour's own name" — PER LAYER, and the
-#: ``ELSE`` arm deliberately does NOT read ``content`` (#14593 review P2, second
-#: round). ``content`` is a Point's own text (handled explicitly) and, for anything
-#: else that carries it, a LEGACY DOCUMENT PAYLOAD: ``projection.entities`` names
-#: ``content`` in ``_DOC_RETIRED_KEYS`` as the pre-D10 document body, and
-#: ``migrate_kinds`` records that ``_upsert_document`` DID store the raw ``content``
-#: on its subpopulation — so a bare ``(:Document {id})`` left behind by an
-#: interrupted ``relabel_legacy_documents`` is exactly the shape the Source arm
-#: exists to stop, and with the blanket fallback still in place it was MEASURED to
-#: answer ``other.name`` with the full planted body. ``:Event`` loses nothing here:
-#: its narrative lives in ``session_narrative``, never on the node
-#: (``_EVENT_SERVER_MANAGED_PROPS``).
-_RELATION_ENDPOINT_NAME = (
-    "CASE WHEN m:Source THEN m.url "
-    "     WHEN m:Point THEN coalesce(m.content, m.name) "
-    # ⛔ ``m.eventId`` last, the same order the IDENTITY projection uses in the
-    # SELECT beside this one (``coalesce(m.id, m.eventId, m.url) AS oid``): an
-    # ``:Event``'s identity key is ``eventId`` and it writes no ``id``
-    # (``why.py``: ``MERGE (e:Event {eventId:$eid})``), so without it an unnamed
-    # Event neighbour answered ``name: null`` while the SAME row carried its
-    # eventId as ``other.id`` — measured (#14593 review P3).
-    "     ELSE coalesce(m.name, m.url, m.id, m.eventId) END"
-)
+#: ⛔ THE NEIGHBOUR'S PREVIEW IS GRADED BY ITS WHOLE LABEL SET (#14641).
+#: ``_endpoint_name`` below is the per-layer SELECTION (``:Source`` → url,
+#: ``:Point`` → content else name, every other label → name/url/id/eventId, and
+#: the fallback deliberately never reads ``content``: it is a LEGACY DOCUMENT
+#: PAYLOAD per ``projection.entities._DOC_RETIRED_KEYS``, and a bare
+#: ``(:Document {id})`` left behind by an interrupted
+#: ``relabel_legacy_documents`` was MEASURED to answer ``other.name`` with its
+#: full planted body under the old blanket coalesce). ⛔ What the selection may
+#: READ is decided FIRST, by ``projection.entities.publishable_payload`` — the
+#: shared composition of ``label_set_publishable`` + ``filter_source_props``
+#: the ROOT half (``_root_preview``) grades through. A Cypher ``CASE`` keyed on
+#: one label was the hole #14641's comment measured: a ``(:Point:Document)``
+#: neighbour took the ``m:Point`` arm and published up to ``_ENDPOINT_NAME_MAX``
+#: characters of its ``content`` as ``other.name`` while the root half of the
+#: SAME response withheld it. A ``CASE`` in Cypher can only test label
+#: MEMBERSHIP, never run the shared allow-list, so the rule lives in
+#: ``_endpoint_name`` beside ``_root_preview``'s own call; the query returns the
+#: candidate properties, and both sides grade through the same
+#: ``publishable_payload`` so neither can publish a property the other withholds
+#: (their *selection* still differs — see ``_root_preview``).
+_ENDPOINT_NAME_KEYS = ("url", "name", "content", "id", "eventId")
+
+#: The row shape ``entity_relations``' query returns, in order —
+#: ``_endpoint_preview`` pins the candidate slice with ``zip(..., strict=True)``
+#: (slice length only); the relation loop reads the positions below, so
+#: reordering the outer ``RETURN`` (the CALL wrapper that projects the inner
+#: arms' columns by name) must update both:
+#: 0 ``oid`` · 1 ``labels`` · 2 ``url`` · 3 ``name`` · 4 ``content`` ·
+#: 5 ``nid`` · 6 ``eid`` · 7 ``mechanism`` · 8 ``declared`` · 9 ``idx`` ·
+#: 10 ``direction`` · 11 ``rid``.
 
 
 def _root_preview(entity_id: str, root_label: str, root: dict,
@@ -441,8 +484,9 @@ def _root_preview(entity_id: str, root_label: str, root: dict,
     not), "the asymmetry is SOURCE-SHAPED" (wrong: it is not layer-specific), and
     a per-layer restatement that gave ``:Point → content`` while the arm is
     ``coalesce(m.content, m.name)``. The rule has ONE home — the code:
-    ``_RELATION_ENDPOINT_NAME`` ABOVE (the neighbour side, per layer) and
-    ``raw = …`` BELOW (the root side, one ``or``-chain). Read those two sites.
+    ``_endpoint_name`` BELOW (the neighbour side, per layer, graded by the whole
+    label set) and ``raw = …`` BELOW (the root side, one ``or``-chain over the
+    published map). Read those two sites.
 
     What is asserted HERE is only what was measured, and it is enough to stop the
     mistake this paragraph exists for: the two sides CAN answer different strings
@@ -508,19 +552,19 @@ def _endpoint_preview(row: Any) -> dict:
     caller cannot detect is the "absence read as an answer" class this PR
     removes elsewhere.
 
-    ⛔ And the per-layer SELECTION is done in Cypher (``_RELATION_ENDPOINT_NAME``
-    above the two UNION branches), because a single blanket ``coalesce(m.name,
+    ⛔ The per-layer SELECTION is ``_endpoint_name`` below, run over the map
+    ``publishable_payload`` graded from the WHOLE label set — the arms are not
+    restated here, read that helper. A single blanket ``coalesce(m.name,
     m.content, m.url)`` reached ``content`` for a ``:Source`` too — the ``#3998``
     payload disclosure arriving through the name field, which
-    ``filter_source_props`` never sees.
-    ⚠️ The arms are NOT restated here. An earlier revision summarised them as
-    "a Source by its ``url``; a Point by its ``content``; everything else by its
-    ``name``", which was false twice over — the ``:Point`` arm is
-    ``coalesce(m.content, m.name)`` and the ``ELSE`` arm ends in an identity
-    (``url``, ``id``, ``eventId``), not in ``name`` alone. Read the constant.
+    ``filter_source_props`` never sees — and a Cypher ``CASE`` keyed on one
+    label reached ``content`` for a ``(:Point:Document)`` hybrid (#14641's
+    comment). The row's ``url``/``name``/``content``/``id``/``eventId`` columns
+    are the only candidate properties the query returns.
     """
-    labels = row[1] or []
-    raw = row[2]
+    labels = list(row[1] or [])
+    props = dict(zip(_ENDPOINT_NAME_KEYS, row[2:7], strict=True))
+    raw = _endpoint_name(props, labels)
     name = None if raw is None else str(raw)
     return {
         "id": row[0],
@@ -528,6 +572,52 @@ def _endpoint_preview(row: Any) -> dict:
         "name": None if name is None else name[:_ENDPOINT_NAME_MAX],
         "nameTruncated": name is not None and len(name) > _ENDPOINT_NAME_MAX,
     }
+
+
+def _endpoint_name(props: dict, labels: list[str]) -> Any:
+    """The neighbour's published name, graded by its WHOLE label set (#14641).
+
+    The selection is the per-layer rule the Cypher ``CASE`` used to spell —
+    ``:Source`` answers its ``url``, ``:Point`` its ``content`` else ``name``,
+    every other label its ``name``/``url``/``id``/``eventId`` — run over the map
+    ``projection.entities.publishable_payload`` has ALREADY graded. A node whose
+    label set is not entirely publishable therefore reaches the selection with
+    its denied properties removed (``content`` is not on
+    ``_SOURCE_NODE_PROP_NAMES``), so a ``(:Point:Document)`` neighbour answers
+    its ``name`` or identity rather than its stored body — the same decision the
+    ROOT half of the response makes in ``_root_preview``.
+
+    ⛔ ``coalesce`` semantics, not Python truthiness: an empty string is a VALUE
+    (Cypher's ``coalesce`` skips only NULL), so ``name=""`` must not fall
+    through to the next property.
+    ⛔ ``m.eventId`` last in the fallback, the same order the IDENTITY
+    projection uses in the SELECT beside this one (``coalesce(m.id, m.eventId,
+    m.url) AS oid``): since #15734 an ``:Event``'s canonical identity key is
+    ``id`` and every writer mirrors ``eventId`` beside it, but the alias is
+    still read here because a legacy graph may hold a node an older build
+    minted with ``eventId`` only (``_heal_event_identity`` repairs those on
+    open, and until it has, this coalesce is what keeps an unnamed Event
+    neighbour from answering ``name: null`` while the SAME row carried its
+    eventId as ``other.id`` — measured (#14593 review P3)). ``:Event`` loses
+    nothing from the fallback: its narrative lives in ``session_narrative``,
+    never on the node (``_EVENT_SERVER_MANAGED_PROPS``).
+    """
+    from .projection.entities import publishable_payload
+
+    published = publishable_payload(props, labels)
+
+    def coalesce(*values: Any) -> Any:
+        for value in values:
+            if value is not None:
+                return value
+        return None
+
+    if "Source" in labels:
+        return coalesce(published.get("url"))
+    if "Point" in labels:
+        return coalesce(published.get("content"), published.get("name"))
+    return coalesce(published.get("name"), published.get("url"),
+                    published.get("id"), published.get("eventId"))
 
 
 def entity_relations(
@@ -620,8 +710,11 @@ def entity_relations(
     # `skip=1 → [C,D]`).
     inner = (
         f"MATCH (n:{root_label} {{{root_key}:$eid}})-[r]->(m) "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE', 'BROADER', 'RELATED', 'EXACT_MATCH'] "
+        "AND NOT m:Concept AND NOT m:ConceptScheme "
         "RETURN coalesce(m.id, m.eventId, m.url) AS oid, labels(m) AS labels, "
-        f"       {_RELATION_ENDPOINT_NAME} AS name, "
+        "       m.url AS url, m.name AS name, m.content AS content, "
+        "       m.id AS nid, m.eventId AS eid, "
         "       type(r) AS mechanism, coalesce(r.label, '') AS declared, "
         "       r.idx AS idx, 'out' AS direction, id(r) AS rid "
         "UNION ALL "
@@ -640,15 +733,18 @@ def entity_relations(
         # `id()` is total (every node has one), so the self-loop test is exact
         # and no neighbour is filtered out for lacking a name.
         "WHERE id(m) <> id(n) "
+        "AND NOT type(r) IN ['HAS_KIND', 'HAS_GENRE', 'BROADER', 'RELATED', 'EXACT_MATCH'] "
+        "AND NOT m:Concept AND NOT m:ConceptScheme "
         "RETURN coalesce(m.id, m.eventId, m.url) AS oid, labels(m) AS labels, "
-        f"       {_RELATION_ENDPOINT_NAME} AS name, "
+        "       m.url AS url, m.name AS name, m.content AS content, "
+        "       m.id AS nid, m.eventId AS eid, "
         "       type(r) AS mechanism, coalesce(r.label, '') AS declared, "
         "       r.idx AS idx, 'in' AS direction, id(r) AS rid"
     )
     query = (
-        f"CALL {{ {inner} }} RETURN oid, labels, name, mechanism, declared, "
-        "      idx, direction ORDER BY direction, mechanism, oid, idx, rid "
-        "SKIP $skip LIMIT $limit"
+        f"CALL {{ {inner} }} RETURN oid, labels, url, name, content, nid, eid, "
+        "      mechanism, declared, idx, direction, rid "
+        "ORDER BY direction, mechanism, oid, idx, rid SKIP $skip LIMIT $limit"
     )
     # `limit + 1`: the INTERNAL probe, never a caller-visible cap — the caller's
     # bound still governs what is delivered (`rows[:limit]` below), so the
@@ -664,15 +760,15 @@ def entity_relations(
     declared = declared_relation_packs()
     relations: list[dict] = []
     for row in rows:
-        mechanism = row[3]
-        declared_spelling = row[4]
+        mechanism = row[7]
+        declared_spelling = row[8]
         predicate = declared_spelling or mechanism
         relations.append({
-            "direction": row[6],
+            "direction": row[10],
             "predicate": predicate,
             "mechanism": mechanism,
             "other": _endpoint_preview(row),
-            "idx": row[5],
+            "idx": row[9],
             # `None` (not `[]`) when the registry could not be read: see the
             # three-valued rule in this function's docstring.
             "declaredBy": (None if declared is None

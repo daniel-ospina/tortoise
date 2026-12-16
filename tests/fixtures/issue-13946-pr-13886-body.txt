@@ -1,0 +1,128 @@
+Closes #13036 (row V2 only).
+
+## What this row owns
+
+`#13036` is the capstone over the 27/40 surface (owner ruling 2026-09-18, `pr=4120`), split into rows so a green row cannot stand in for one nobody ran. **This PR is V2 only**: every surviving tool returns a **correct payload** for a valid request.
+
+| Row | Subject |
+|---|---|
+| V1 | targets' inputs reachable from the owning tool |
+| **V2** | **every surviving tool returns a correct payload** ← this PR |
+| V3 | retired names still answer |
+| V4 | no absorbed capability dropped |
+| V5 | ontology conformance |
+| V6 | drift gates |
+
+## The gap this closes
+
+Two layers were already proven and are **not re-derived here**:
+
+* **Bindings** — a probe resolves a handler for every live tool with the SDK seam patched: **40 live, 0 broken, 2 refused**. That is about *resolution*.
+* **Transport** — `tests/test_mcp_http.py` asserts *advertised == served* through authenticated MCP (122 passed). That is about *the door*.
+
+Neither can see a tool that resolves, is advertised, and answers the **wrong thing**. `tests/test_11609_read_containers.py` / `_write_containers.py` prove *dispatch* by substitution with no database and `{"door": label}` payloads — they catch "`kind='source'` calls the wrong door", and are green when "the source door returns `[]` because its query lost its `WHERE`".
+
+So **every assertion here reads the seeded content back out of the answer.** None rests on a status code, on `isError`, or on "it returned a dict".
+
+## The seed
+
+One embedded store holding the minimum real content every read needs: two claims, a calibrated claim, one object, subject, source, event, an `IMPL` operator between two claims, and an `AgentSession` event.
+
+## Coverage
+
+* **get** — 7 `type=` arms each return the seeded node
+* **list** — all 7 `kind=` arms, each containing what it was seeded with
+* **search** — hybrid + every advertised `mode=` asserts **its own** payload (the seeded claim where the mode returns claims, the empty envelope for an unseeded tag, the seeded session / insight rows elsewhere)
+* **write** — the created id **and** a subsequent read that sees it, including the two arms that are the easiest to leave half-driven: `tortoise_delete`'s **confirmed** half (preview → token → `deleted: True` → a read that no longer sees the node; a token issued for one node refuses against another, and a malformed one refuses with the node verified still readable) and `tortoise_supersede_knowledge`'s **family** arm (Object → `{superseded, id, label, superseded_by, superseded_at}` read back as `status: superseded`), plus its `dry_run` preview naming the arm it would run
+* **discriminators** — 14 of the 15 `graph_overview` `section=` arms the container serves, 6 search modes, `tortoise_query`'s `text=` arm and the #12500 refusals of `min_confidence`/`order_by` on the structural arm, all 6 `create_entity` `type=` arms (incl. `diary`), and **all 7** `check_confidence` argument-arms (default, `claim_id`, `session`, `topic`, `recompute`, **`recall`** — driven across **all four** intents (`state`/`gaps`/`custom` parameterised on the same payload assertion, `subgraph` on its own `{nodes, edges, stats}` shape), plus its unknown-mode refusal — and `calibrate`). The 15th `graph_overview` source (`dream_health`) is recorded as a MEASURED transport gap, not left unclaimed: over the tenant HTTP transport it is refused with JSON-RPC `-32004`, and `test_the_section_table_covers_every_source_the_container_serves` binds the table to `TortoiseSDK.GRAPH_OVERVIEW_SECTIONS ∪ mcp_server._OVERVIEW_TRANSPORT_ONLY_SECTIONS` so a section source added to the product reds this file instead of going unmeasured
+
+## Undriven is recorded, never passed
+
+Four live tools refuse at the tenant HTTP transport **by design** and are listed in `UNDRIVEN` with the mechanism:
+
+* `tortoise_org_create` — provisioning privilege boundary
+* `tortoise_index_sources_from_directory` — host filesystem walk
+* `tortoise_mine_knowledge_from_directory` — host filesystem walk
+* `tortoise_refresh_confidence` — served by hosted REST / stdio
+
+`test_every_live_tool_is_accounted_for` asserts `driven ∪ UNDRIVEN == TOOL_REGISTRY` exactly, so a tool added without a case fails this file instead of slipping past the row.
+
+## Verification
+
+At `3727ceb91da` (this head):
+
+```
+HF_HUB_OFFLINE=1 TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest \
+    tests/test_13036_capstone_v2.py tests/test_uri_env_mutations_declared.py -q -p no:cacheprovider
+→ 157 passed
+```
+
+Those 157 are both files the change is registered against: this PR's `tests/test_13036_capstone_v2.py`
+(123) plus `tests/test_uri_env_mutations_declared.py` (34) — the second is included because merging
+`origin/main` turned that gate RED on this head (four rows under one key in `DELIBERATE_URI_MUTATIONS`;
+`main` is red on the same test at `290912f303`). `699bec6090` collapses them to one row; the failure and
+its fix are measured in the review comment.
+
+The `157 passed` line was measured at `699bec6090`; `3727ceb91da` adds only the `origin/main` merge (one adjacent-insertion conflict in `test_ci_selection.py`'s `ROWED_BY_THIS_FOLD`, where BOTH rows are kept because each file needs its own `durations:` row). At this head `tests/test_13036_capstone_v2.py` is byte-identical to `699bec6090` (blob `b6052d47fd`), and the two gates were re-run individually: `tests/test_uri_env_mutations_declared.py` → 34 passed (its only delta is main's shifted `:line` cites), `tests/test_ci_selection.py -k ROWED_BY_THIS_FOLD` → 1 passed, `tests/test_memory_md_hygiene.py` → 7 passed, `tools/ci_selection.py --integrity` → consistent, `ruff check` on both changed test files → clean.
+
+The same **123 passed** with the embedder forced onto the TF-IDF fallback (`HF_HOME` pointed at an
+empty cache; `embeddings._encode` reported `degraded=True`). That is the box shape the
+`review_link_candidates` row used to depend on — it was GREEN with the bge-small weights and RED
+without them, at a docstring-only head — so both paths are recorded here rather than one.
+
+Registration + the rows this file is bound to, at the same head:
+
+```
+TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python tools/ci_selection.py --integrity
+→ ✅ integrity: all test files classified; slow_files consistent; shards consistent
+
+.venv/bin/python tools/ci_selection.py --changed-files tests/test_13036_capstone_v2.py --event pull_request
+→ surfaces ["api", "core"], test_13036_capstone_v2.py present in test_files
+```
+
+One more red observed on an earlier head of this branch and fixed by integrating main rather than by
+touching this PR's change: `test (c)` failed `tests/test_memory_md_hygiene.py::test_memory_md_stays_under_the_line_cap`
+(`MEMORY.md is 150 lines`). That was a **main-red at this branch's old base** (`e3f894b31b`), repaired on
+main by #13929 (`c4cd3a54234`); this head now merges `origin/main` (`f2e5e3a98f0`) and carries the 149-line
+file, so the row is green here.
+
+The `python-ci-gate` aggregate's earlier reds (`25 failed, 412 passed`) were **not this PR's code**:
+main's rotted `sdk.py`/`hosted_api.py` cites, repaired on main by #13900 / #13878 / #13879 and
+tracked at #13844. This branch contains all of `origin/main` (`e3f894b31b`), so that aggregate is no
+longer blocked on a pre-existing main-red.
+
+Mutation proof that the suite can fail — each mutant applied to the tree, observed red, reverted
+(`git status` clean between them; none raised, all returned well-formed payloads, which is the
+failure class this row exists for):
+
+* `mcp_server.tortoise_check_confidence`'s recompute branch → `{"error": "boom"}` → reddens both `recompute` arms (the pre-fix `out is not None` passed on exactly that);
+* `sdk.check_confidence`'s `topic` arm → `return []` → reddens `test_topic_arm_returns_the_decision_chain_for_the_topic`;
+* `"phantom_section"` added to `TortoiseSDK.GRAPH_OVERVIEW_SECTIONS` → reddens `test_the_section_table_covers_every_source_the_container_serves`;
+* `mcp_server.py:8358` `if recall: return tortoise_recall(...)` → `return {}` → reddens all **five** `recall` cases (the arm had NO assertion before, so this mutant was green);
+* `mcp_server.py:7041` `{"deleted": bool(result), …}` → `{"deleted": False, …}` → reddens `test_delete_confirm_arm_deletes_the_node_and_the_read_agrees`;
+* `deletion.py:157` target binding removed (`if payload.get("t") != target:`) → reddens `test_delete_refuses_a_token_issued_for_a_DIFFERENT_node` (the other node is destroyed);
+* `mcp_server.py` `tortoise_supersede` `if dry_run:` → `if False:` (the preview applies the write) → reddens `test_supersede_dry_run_previews_the_family_arm_and_writes_nothing`;
+* `mcp_server.py:4866` `if _unapplied:` → `if _unapplied and False:` (the pre-#12500 behaviour: the argument is accepted and dropped) → reddens both `test_query_REFUSES_a_structural_arm_argument_it_cannot_apply` cases.
+
+Added at `d1dfac877c2` for the `review_link_candidates` row (each red on that row, reverted,
+`git status` clean between):
+
+* `sdk._review_add` → `return []` → reddens `test_review_link_candidates_answers_both_directions`;
+* `sdk.py:38110` `if frozenset((a, b)) in connected: continue` → `if False:` → the ALREADY-connected pair comes back in `add`, and the row's "not proposed" assert reds;
+* `sdk.py:38139` `if score < similarity_threshold: continue` → `if False:` → the 0.05 tail becomes "candidates" and the `DEFAULT_THRESHOLD` floor assert reds;
+* `suggestions.sort(key=lambda x: (-x["similarity"], …))` → `+x["similarity"]` → the most-similar-first assert reds;
+* `"suggested_relation": "IMPL"` → `"NAND"` → the relation assert reds.
+
+One assertion was **removed** rather than shipped: an endpoints-in-sorted-order check stayed GREEN
+under a mutant that emits `(a, b)` unsorted on this seed, so it was dead weight (rule 3) and is not
+in the file.
+
+## Not in scope
+
+Rows V1, V3, V4, V5, V6 — separate. Also not touched: `tests/test_13036_capstone_v2.py` deliberately declares **no** `embedded_only` marker, mirroring `test_mcp_http.py`: it monkeypatches the store per test, so it runs embedded in every lane rather than skipping under a URI-set session.
+
+review recorded: reviews/13886.json verdict=not-clean @ 91b2535c9303bf1da3bc068d2240b15cf981acc6 diff=e8ec38f0ec85d559377e394e3441037eded34681b7b2b9ccffa3a7f86e302ba9 (daniel-ospina/tortoise) findings=7 sig=bf9bdb0f503b7111e3b42dd9ccc2c1963d6a6f631a93ffdab8c52e35f17b9f0b
+
+review recorded: reviews/13886.json verdict=clean @ 699bec6090b36feb4e408711c3d54fe5e192e621 diff=88cb068f791627aaee6b02eae1b7fbfa7ac19e61acc9c3747f653d3303fc03ba (daniel-ospina/tortoise) sig=9e96adbe155f3849263ed768ad0bf7c1c96b3f80929d151f0a27859c4409fde9
+
+review recorded: reviews/13886.json verdict=clean @ 3727ceb91da3fbca3cbc9102f126151ba7a9828d diff=56aa1d7ca6f838521346207c3f52292cd5bc6f1352923a97136ebad18063f13e (daniel-ospina/tortoise) sig=5cf7609a86f4fff186d0f29b09eacb94bb71291d9216ab4d7bdb753fc980ade8

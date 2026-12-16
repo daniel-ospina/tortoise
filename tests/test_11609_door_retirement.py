@@ -53,7 +53,8 @@ Seventeen live names were absent from the approved 27-target after lane P6, and 
 live at this head**: the rest left in the batch that made each recorded reason untrue —
 lane P12 ARCHIVED two (`tortoise_query`, `tortoise_org_create`), and **#14919 archived the
 last one** (`tortoise_ingest`) after building the REST ingest route its caller needed. The
-live surface is now the owner's target exactly: **27 MCP tools / 40 SDK methods**.
+live surface is now the owner's target exactly: **29 MCP tools / 40 SDK methods**
+(27 until #15540 registered the 28th door the 2026-12-07 amendment approved).
 `TestProtectedDoorsStayLive` asserts the reasons hold in the code — if one stops
 holding, that door becomes retirable and this test should be updated IN THE BATCH
 THAT UNBLOCKS IT, not silently:
@@ -769,8 +770,8 @@ class TestEveryPointerResolvesInOneHop:
         `len(TOOL_REGISTRY) == 42` pin ever existed, so 42 is not a surface this chain may
         claim as advertised.
         """
-        assert len(TOOL_REGISTRY) == 27, (
-            f"live surface is {len(TOOL_REGISTRY)}, not 27 — every wave removes doors "
+        assert len(TOOL_REGISTRY) == 29, (
+            f"live surface is {len(TOOL_REGISTRY)}, not 29 — every wave removes doors "
             "into arms on a container that already existed, and #11609 lane P7 registered "
             "the FOUR approved target names that had no entry, so the chain is "
             "44 − 4 (P6's two pairs) = 40, then 40 + 4 (P7's registrations) − 5 "
@@ -785,7 +786,17 @@ class TestEveryPointerResolvesInOneHop:
             "ARCHIVE of `tortoise_query`, after the role its pointers named moved to "
             "`tortoise_search_knowledge`'s mode arms) = 28, then 28 − 1 (#14919's "
             "ARCHIVE of `tortoise_ingest`, after the REST ingest route it needed was "
-            "built and its only caller moved onto it) = 27 — the owner's target, reached")
+            "built and its only caller moved onto it) = 27 — the owner's target, reached "
+            "until #15540 registered `tortoise_choices`, the choice-set write door, which the "
+            "owner's 2026-12-07 amendment approved (`canonical-mcp-tools.md` → \"Amended "
+            "2026-12-07\": \"**the target grows 27 → 28**\"). That is a target ADDITION — "
+            "+1 with no retirement, and no SDK movement: the door is served by the SDK's "
+            "private `_choice_set_write` seam, so the public count stays 39. 27 + 1 = 28, the "
+            "owner's target — then 28 + 1 (#15147 S9's `tortoise_rank_options`: the FIRST "
+            "term in this chain that comes from a SEPARATE approval landing on top of another, "
+            "because it is a genuinely new tool rather than a container for doors that already "
+            "existed) = 29, the merged target: two owner-approved doors from two branches "
+            "stack, they do not compete")
 
 
 class TestTheDestinationPerformsTheAbsorbedOperation:
@@ -2662,8 +2673,9 @@ class TestEveryReaderNamesTheLiveListingDoor:
     #: know — a pipe-less table, a list continuation, a nested item, a setext underline, `1)`,
     #: a thematic break, a TAB after a list marker, an HTML block, a link-reference
     #: definition. Reimplementing Markdown is the defect; `markdown-it-py` is already a
-    #: declared test dependency of this repo (the `test` extra in pyproject, imported by
-    #: tests/test_blog_authoring_doc.py), so the guard asks it instead of guessing.
+    #: declared test dependency of this repo (the `test` extra in pyproject; imported by
+    #: tests/test_blog_authoring_doc.py until `#14924` deleted it, and by this file now),
+    #: so the guard asks it instead of guessing.
     MD = MarkdownIt("commonmark").enable("table")
 
     #: A retired name in call form: the name followed by an OPENING BRACKET, optionally
@@ -5467,14 +5479,14 @@ class TestAnAvailabilityClaimMatchesTheRegistry:
         — a guard that reds on the fix is not a guard.
         """
         pre_fix = (
-            "Over hosted HTTP the `tortoise_mine_knowledge_from_session` and "
+            "Over hosted HTTP the `tortoise_ingest_knowledge` and "
             "`tortoise_mine_knowledge_from_directory` tools are stdio-only for "
             "security (#1090)."
         )
         assert self.DENIAL.search(pre_fix), (
             f"the fixture carries no denial phrase, so it grades nothing: {pre_fix}"
         )
-        assert self.served_names_in(pre_fix) == ["tortoise_mine_knowledge_from_session"], (
+        assert self.served_names_in(pre_fix) == ["tortoise_ingest_knowledge"], (
             "the pre-fix sentence must be read as denying hosted HTTP to the SERVED door — "
             "the row above is vacuous if this is empty"
         )

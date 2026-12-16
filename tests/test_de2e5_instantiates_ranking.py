@@ -98,26 +98,34 @@ class TestDe2e5:
             "the uses edge must point at the approved artifact"
         )
 
-    def test_decision_produces_point(self, sdk):
-        """The humanApproval flow wires the Event → decision Point via
-        produces (file_human_approval, design #421) — the canonical writer.
-        NOTE: the ranking read path queries uppercase PRODUCES (pre-existing
-        #25 case mismatch — the confidence term is currently dead for
-        production events; tracked, not introduced by this PR)."""
+    def test_approval_produces_no_decision_point(self, sdk):
+        """⛔ #15147 S7 — the approval is ONE record: an Event, and no Point.
+
+        This test used to assert the opposite (the Event `produces` a decision
+        Point, design #421). A decision IS an Event now
+        (`docs/plans/2026-12-03-decision-process-and-options.md` §1), so a second
+        claim-shaped copy of it is the retired model #14910 removes. The product
+        claims that survive — the approval strengthens its claims, and its
+        provenance edges (performs / uses / aboutPoint / approvedBy) — are
+        asserted beside this one and in `tests/test_file_human_approval.py`.
+        """
         proj = sdk._get_proj()
         claim = sdk._create_point("statement", "claim under approval", status="live")
         sdk._create_subject("alice")
         artifact = sdk.create_entity("document", "doc-1",
                                      documentKind="plan", objectKind="document")
         artifact_id = artifact["node"]["id"]
-        res = sdk.record_decision(approver_id="alice",  # noqa: F841
-                                      artifact_id=artifact_id,
-                                      point_ids=[claim["id"]])
+        res = sdk.record_decision(approver_id="alice",
+                                  artifact_id=artifact_id,
+                                  point_ids=[claim["id"]])
+        assert res["decision_point_id"] is None, res
         rows = proj.g.query(
             "MATCH (e:Event)-[:produces]->(p:Point) "
             "RETURN e.eventId, p.id"
         ).result_set
-        assert rows, "approval Event must produce the decision Point"
+        assert not rows, "the approval still produces a decision Point"
+        assert sdk._get_point(claim["id"])["confidence"] > 0.5, (
+            "the approval must still strengthen the claim it covers")
 
     def test_ranking_about_object_boost_beats_baseline(self, sdk):
         """An aboutObject-connected session ranks ABOVE an identical session

@@ -3,7 +3,7 @@
 The post-merge-validation dedup gate must skip the redundant pytest run ONLY
 when the python-ci push-to-main run on the SAME tree concluded green
 (completed + success). Every other state — failure, cancelled, neutral,
-queued, in_progress past the poll cap, run never appearing, API error, or
+queued, in_progress, run never appearing, API error, or
 null/missing inputs — must fall open to the full run (#1474 indicator c).
 
 Attribution parsing (PR from the merge commit message, linked issue from the

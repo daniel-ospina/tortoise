@@ -390,7 +390,8 @@ def sel_client(monkeypatch):
     # /v1/graphs/{graph_id}/packs` answered `{"detail":"Unknown organization"}`
     # (404) with `hosted_api.py` byte-identical to `main` — the #4816/
     # #3472/#3505 class, at the fixture the `quiesce_testclient_background_work`
-    # seam names (see `test_8920_harness_pointer.py`, which pins this fixture).
+    # seam names (see `test_http_fixture_seam.py`, which pins this fixture by
+    # name — `sel_client` in `CONSUMER_FIXTURES`).
     quiesce_testclient_background_work(monkeypatch)
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = os.path.join(tmpdir, "sel.db")

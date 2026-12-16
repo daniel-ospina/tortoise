@@ -728,9 +728,11 @@ def test_the_commitment_read_reads_no_relationship_edge():
     "how far along" is the stage the row already carries, no test asserted the
     field, and the edge made this module a new customer-callable reader of
     ``aboutObject`` — which the §13 census (`docs/architecture/`
-    `STORAGE-ARCHITECTURE.md`) requires to own a row, where a row cannot be keyed
-    without §13.8 and the census guard's reader keying being redesigned for a field
-    nothing consumed. So the read was removed rather than registered.
+    `STORAGE-ARCHITECTURE.md`) required to own a row (that gate and its derivation
+    were deleted by `#14948` / #15732, so the table is hand-measured prose now),
+    where a row could not be keyed without §13.8 and the census guard's reader
+    keying being redesigned for a field nothing consumed. So the read was removed
+    rather than registered.
 
     ⛔ Hermetic on purpose (no ``sdk`` fixture, no docker): this is a property of
     the STATEMENT and the served row SHAPE, and both are pure functions. It reds
@@ -742,10 +744,11 @@ def test_the_commitment_read_reads_no_relationship_edge():
     statement = build_cypher(narrow_kinds=True)
     assert "aboutObject" not in statement, (
         f"the commitment read is walking the aboutObject edge again:\n  {statement}\n"
-        "That makes this module a customer-callable READER of the edge, which §13 "
-        "must enumerate and which nothing in the commitment answer consumes — "
-        "register the row in §13 (and settle §13.8's base-name keying for a "
-        "second `build_cypher`) or drop the edge")
+        "That makes this module a customer-callable READER of the edge, which "
+        "§13's read-site table should carry (that table is hand-measured prose "
+        "since `#14948` / #15732 — `#15774` — so nothing reds it and there is no "
+        "keying gate left to settle) and which nothing in the commitment answer "
+        "consumes — drop the edge rather than register it")
     # the general shape, so a DIFFERENT edge is not a silent way around the pin
     assert "OPTIONAL MATCH" not in statement and "MATCH (n:Object) WHERE" in statement, (
         f"the commitment statement is no longer the single node filter it claims "
@@ -762,7 +765,7 @@ def test_the_commitment_read_reads_no_relationship_edge():
     assert "linkedEvents" not in served, (
         f"a commitment row carries {sorted(served)} — `linkedEvents` is the ended "
         "read's field (its links ARE how it ended) and here it would put the read "
-        "back on §13's census for an answer nobody asked for")
+        "back on §13's read-site table for an answer nobody asked for")
 
 
 def test_the_keep_predicate_is_the_canonical_live_only_predicate():
@@ -841,8 +844,8 @@ def test_an_ending_question_on_a_family_with_no_lifecycle_keeps_the_text_read(
     """A family with no lifecycle is not GIVEN an ended population it cannot have.
 
     ``ended.enumerate_ended`` REFUSES a family it does not serve rather than
-    answering it empty (an Event has no lifecycle — design §8, `ended.py`'s family
-    table), and the two must not read the same. So the route must not derive a
+    answering it empty (an Event's ending is the DECISION lifecycle's, not this
+    table's — #15147), and the two must not read the same. So the route must not derive a
     scope the population cannot serve: an Event-scoped ending question keeps the
     relevance read it had.
 

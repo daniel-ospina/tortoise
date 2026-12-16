@@ -32,6 +32,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tortoise.connection_dispatch import stated_opposition
 from tortoise.sdk import TortoiseSDK
 
 TEST_GRAPH = "tortoise_test_15144_filing"
@@ -125,26 +126,70 @@ def test_write_reply_carries_the_two_s5_jobs(sdk):
     assert connections["batch"]["checked"] is False
 
 
-def test_contradiction_needs_the_marker_on_exactly_one_side(sdk):
-    """The pre-#15144 heuristic fired if EITHER side was marked negative.
+def test_a_nand_needs_asserted_incompatibility_not_a_shared_word(sdk):
+    """`#15452` — BOTH directions of the one decider, in one test.
 
-    So two claims that BOTH say "not" were reported as contradicting, and any
-    claim containing "not" generated NAND noise against unrelated rows.
+    The door announced a contradiction from a marker word plus ONE shared term
+    (`"2 shared term(s) with 'written'; one side is marked negative and the other
+    is not"`), which is how the issue's probe — a sentence asserting nothing about
+    the candidates — was reported as three contradictions. `#14924`'s ruling: a
+    NAND may be announced only when the TEXT asserts incompatibility, so a shared
+    word must not be one, and a stated opposition must still be one.
     """
-    subject = _uniq("the retry storm")
-    sdk.create_entity("point", f"{subject} does not cause deadline slips.",
-                      pointKind="statement")
-    sdk.create_entity("point", f"{subject} causes the outage in billing.",
-                      pointKind="statement")
-    claim = sdk.create_entity(
-        "point", f"{subject} causes deadline slips in checkout.",
+    shared = uuid.uuid4().hex[:8]
+    # ⛔ THE SEED CARRIES THE MARKER ON PURPOSE. A "no NAND" assertion whose two
+    # sides contain NO marker word passes on the pre-fix tree as well — the deleted
+    # rule required exactly one side marked, so such a fixture discriminates nothing
+    # (measured: both halves of this test were green at `8af6e1845c` (the base) before the seed
+    # gained its `not`). With the marker on one side, the old substring XOR emits a
+    # NAND here and the assertion reds.
+    sdk.create_entity(
+        "point", f"Durability note {shared} was not written to the staging ledger.",
         pointKind="statement")
-    stored = claim["connections"]["stored"]
+    probe = sdk.create_entity(
+        "point", f"Record durability probe {shared}: this exact claim must appear "
+                 "in the Postgres record", pointKind="statement")
+    stored = probe["connections"]["stored"]
+    assert stored["contradicts"] == [], (
+        "a shared word is a candidate filter, never an assertion of "
+        "incompatibility — a contradiction here is the lexical rule #15452 is about")
+    assert any(row["relation"] == "IMPL" for row in stored["supports"]), (
+        "the shared-term row must still surface as a candidate")
 
-    assert stored["contradicts"], "the negated twin IS a real tension"
-    assert all(row["relation"] == "NAND" for row in stored["contradicts"])
-    # …and the positive twin is a SUPPORT, not a contradiction.
-    assert any(row["relation"] == "IMPL" for row in stored["supports"])
+    # …and the feature is not disabled: a stated opposition is still a NAND.
+    subject = _uniq("the field battery")
+    twin = sdk.create_entity("point", f"{subject} is replaceable.",
+                            pointKind="statement")
+    claim = sdk.create_entity("point", f"{subject} is not replaceable.",
+                             pointKind="statement")
+    pairs = [(row["candidate"], row["relation"])
+             for row in claim["connections"]["stored"]["contradicts"]]
+    assert (twin["identity"]["id"], "NAND") in pairs, (
+        f"a stated opposition must still be announced: {pairs}")
+
+    # ⛔ The decider itself, on the input that has no assertion in it at all: two
+    # statements that reduce to nothing but cues were `∅ == ∅` by the equality test
+    # and returned True, announcing a NAND between claims that say nothing. The
+    # seam's own callers cannot reach it; the write door and any SDK caller can.
+    assert stated_opposition("the battery is replaceable",
+                             "the battery is not replaceable")[0] is True
+    assert stated_opposition("not", "") == (False, frozenset())
+
+    # …and the per-call cache is keyed by the text the decision SEES, so two
+    # different non-string inputs cannot collapse onto one entry (the constant-key
+    # spelling reused the first text's tokens for the second and switched the
+    # decider off — measured).
+    class _Text:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+        def __str__(self) -> str:
+            return self.value
+
+    cache: dict = {}
+    assert stated_opposition(_Text("the battery is replaceable"),
+                             _Text("the battery is not replaceable"),
+                             _seq_cache=cache)[0] is True
 
 
 def test_two_marked_claims_agree_rather_than_contradict(sdk):

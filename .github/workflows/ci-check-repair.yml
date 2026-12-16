@@ -4,7 +4,7 @@ name: ci-check-repair
 #
 # THE DEFECT. A PR head can carry NO check run at all for one or more required
 # status contexts (pricing-artifact, docs, test-isolation, license-surface,
-# legal-e2e, python-ci-gate, ai-review-gate). When that happens the checks can
+# legal-e2e, python-ci-gate, ai-review-gate, secrets (gitleaks), dependencies (dependency-review)). When that happens the checks can
 # never appear: `mergeStateStatus` stays BLOCKED forever and nothing on the
 # server side notices. **A missing check is not a green check, and it is not a
 # pending one** — it must be ACTIVELY re-triggered.

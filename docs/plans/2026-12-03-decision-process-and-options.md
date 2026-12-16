@@ -29,6 +29,62 @@ gap between them is that **priority has no design** — lifecycle model §9: *"H
 it carries a pass/fail at all … it needs its own design."* This note settles the decision/option half.
 Priority is out of scope (§9).
 
+**⚠️ Notation superseded — the selection is an edge, not an `outcome` slot.** This note was written against an
+`outcome` field on the decision event. That field is **retired from the model and the read contract**: a decision's
+selection is one `(option)-[:selectedIn]->(:Event)` edge per chosen option, paired with the menu's
+`(option)-[:consideredIn]->(:Event)` edges, and the role is **derived** from those edges **plus `endedAt`**,
+never stored. (The decision is an `:Event` carrying `eventKind: decision`, not a `:decision` node —
+`ONTOLOGY.md` §5 declares `decision` an `eventKind` on `:Event`, and §3.9 spells the edge
+`(any entity)-[:selectedIn]->(:Event)`.)
+
+**The shipped state rule, which replaces §1's three-field reading.** A decision is **concluded** when `endedAt` is
+set and its status is `live`, or when it is `superseded` after concluding (superseding a concluded decision keeps
+the selection it made — `live.py` refuses only a `deprecated` record that carries a selection). Its selection is
+its `selectedIn` edges, **zero or more**; zero edges is a real concluded state — *concluded without choosing*, the
+successor of this note's recorded `none` — and it still owes §6's close reading. `deprecated` is called off and
+never carries a selection; a `superseded` record carries none when it was replaced before concluding — and a
+`superseded` record with zero edges cannot be told from *replaced before concluding* vs *concluded without
+choosing, then replaced* (the fields are identical; recorded, not hidden). §1's table
+is **superseded as authority and kept as the record**: the row names and the `endedAt`/`word` columns still read, and §5's
+`concluded` row is the authority (`live`, or `superseded` once replaced — concluded-then-replaced only; a
+`superseded` record with zero edges is the undecidable shape noted above); the `outcome` column is replaced.
+
+⚠️ **The table rows govern; the prose beside them is stale.** `docs/ONTOLOGY.md` §4.5's sentence after its table
+still says *concluded when it is finished and `live`*, and that *`deprecated` and `superseded` records never carry
+a selection edge*; §5 repeats the same narrow sentence under its own copy of the table. The first contradicts the
+`concluded` row (status `live`, **or** `superseded` once replaced, zero or more `selectedIn` edges). The second is
+right about `deprecated` — that is precisely what `live.py` refuses — and wrong only about `superseded`, which
+keeps a selection it made before being replaced. The rows and the door rule are what shipped; this note records
+the inconsistency instead of repeating the prose.
+
+**⚠️ One word, two populations — a defect in the model's vocabulary, recorded on #15147.** The **broad** sense is
+the state table's `concluded` row above, and it is edge-aware: a `superseded` record is concluded when it kept its
+selection. The write door `lifecycle_vocabulary.read_decision_state` is **edge-blind** — it judges
+`(status, endedAt)` only, so its refusal text calls only `endedAt` + `live` "concluded" and files `superseded`
+under "ended"; it neither implements nor refutes the broad row. `lifecycle_vocabulary.is_decision_concluded` and
+`decision_lifecycle.concluded_decisions` use the same word for the **narrow** question — finished *and carrying at
+least one* `selectedIn` edge, §8.5's "we decided *something*" read. A lane re-implementing §1 must use the table
+row's broad sense; a lane calling either predicate gets the narrow population.
+
+**The role derivation carries the gate it depends on.** `decide_wiring.participation_roles` reads the two edge sets
+**and `endedAt`**: selection edge present ⇒ `selected` (either end state); absent and not ended ⇒ `considered`;
+absent and ended ⇒ `rejected`. A selection with no `consideredIn` edge is an incomplete record reported as
+`selected_not_in_menu`, not a fourth role. Without the `endedAt` gate every option of an **open** decision would
+read `rejected`.
+
+The authority is `docs/ONTOLOGY.md` §3.9 (the predicate pair and the derivation), §4.5's **decision state table**
+and §5's copy of it (the rows and the field→edge replacement — not the stale prose beside them, noted above); the
+implementation is `tortoise/lifecycle_vocabulary.read_decision_state`, `tortoise/decide_wiring.py` and
+`tortoise/decision_readings.py`.
+
+**What this banner settles besides the notation.** The note's reasoning stands, but three blocks it left open or
+stale are settled here: §3's ⛔ carrier blocker and §10.3's ⛔ carrier sub-item are **RESOLVED** — the shipped
+answer is that the role needs **no carrier at all**, so no owner ruling is outstanding; §1.1's cost items 1–4 are
+**landed** (the Event `status` field is on the props lane, `consistency._STATUS_COMPARED_LABELS` includes
+`Event`, and `Event` is in `search_engine._STATUS_FILTERED_LABELS`); and §6's *"an Event `status` is
+unwritable"* is **superseded** — the write exists. Everything else — the read-only scenario, the close-time
+readings, the per-decision rejection rule — stands as written.
+
 ---
 
 ## The design in one paragraph
@@ -48,9 +104,10 @@ kind, a new status word, or a fork of the graph.
 `eventKind: decision` covers the whole deliberation, not the instant of choosing ("deciding" is in progress;
 "decided" is past). **The record exists before the deliberation happens** — that is the point of §1.1.
 
-**The legal states, and what each owes.** ⛔ **This table is the authority** — the prose below explains it, it
-does not extend or qualify it. Any other combination of the three fields is **refused at the write door**, not
-classified.
+**The legal states, and what each owes.** ⛔ **This table is the authority for the design as argued** — the prose
+below explains it, it does not extend or qualify it. (The banner above replaces its `outcome` column with the
+shipped `selectedIn` edges; `ONTOLOGY.md` §5 is the shipped copy.) Any other combination of the three fields is
+**refused at the write door**, not classified.
 
 | name | `endedAt` | outcome | word | owes |
 |---|---|---|---|---|
@@ -59,6 +116,12 @@ classified.
 | concluded | set | the selected option's id, or the literal `none` | `live`, or `superseded` if a later decision replaced it | the option set (§3) and a close reading (§6) |
 | called off | set — the deliberation's end, or the call-off time if it never opened | absent | `deprecated` | nothing |
 | replaced before it concluded | set — the supersession time, or the call-off time if it never opened | absent | `superseded` | nothing |
+
+⛔ **Superseded reading — kept as the record of the design, not as the current rule.** Everything from here through
+*"key on the right thing"* reasons in the retired `outcome` slot. The banner's state rule above governs: concluded
+is `endedAt` set with the word `live` (its `selectedIn` edges, zero or more), or `superseded` only where it had
+already concluded — and the `outcome` column is replaced. The reasoning is kept because it is why the shipped design has a
+concluded/not-concluded distinction at all.
 
 **The `outcome` slot** is what makes "concluded" decidable, and it has exactly three values: **absent** (not
 concluded), **an option id**, or **the literal `none`**. `none` is a value, not an absence — a decision that
@@ -127,16 +190,24 @@ carrying `deprecated` rather than a plan reaching a `cancelled` stage. Under thi
 record of a deliberation that ended without a conclusion — whether it never opened or was abandoned mid-way. It
 is not a claim that the deliberation produced a result, and it is still returned by reads (§8.8).
 
-**What lifting it costs, so nobody discovers it mid-lane** — four surfaces, not one:
+**What lifting it cost, so nobody discovers it mid-lane** — four surfaces, not one, and all four have landed:
 
-1. the refusal must come off `live.py`'s doors (`:1192`, `:1211`);
-2. `planned_occurrence.py`'s third-case retirement must be reshaped (the plan path stays valid for things that
-   have not started; it simply stops being the *only* home for a scheduled occurrence);
-3. **the projection must declare an Event `status` field and fold** (`ONTOLOGY.md` §4.5 declares neither today),
-   and the consistency gate — which compares `status` for the Object/Subject families only — must admit `Event`;
-4. **`_STATUS_FILTERED_LABELS` omits `Event`** (`search_engine.py:148`), so no retrieval leg filters by it.
+1. ~~the refusal must come off `live.py`'s doors (`:1192`, `:1211`);~~ — ✅ **landed (#15147):** no `status`
+   **key** is refused outright on an `:Event` any more — the word is still held to the four, and a decision to the
+   state table; `_EVENT_LIFECYCLE_STATE_REFUSAL` survives only as the `outdated` refusal;
+2. ~~`planned_occurrence.py`'s third-case retirement must be reshaped (the plan path stays valid for things that
+   have not started; it simply stops being the *only* home for a scheduled occurrence);~~ — ✅ **landed
+   (#15147):** the module header records the reshape — a planned occurrence is a plan, a process carries its own
+   lifecycle on its own `:Event`;
+3. ~~**the projection must declare an Event `status` field and fold** (`ONTOLOGY.md` §4.5 declares neither today),
+   and the consistency gate — which compares `status` for the Object/Subject families only — must admit `Event`;~~
+   — ✅ **landed (#15147):** `ONTOLOGY.md` §4.5 declares the Event `status` field (carried on the props lane —
+   there is **no** Event state fold), and `consistency._STATUS_COMPARED_LABELS` includes `Event`;
+4. ~~**`_STATUS_FILTERED_LABELS` omits `Event`** (`search_engine.py:148`), so no retrieval leg filters by it.
    Until the legs learn `Event`, an ended decision is returned by search **unconditionally** — safe, but not the
-   model in invariant 8, which lets the caller ask for ended records rather than promising them always.
+   model in invariant 8, which lets the caller ask for ended records rather than promising them always.~~
+   — ✅ **landed (#15147):** `_STATUS_FILTERED_LABELS` includes `Event`, so the legs filter by the word and an
+   ended decision is hidden only when the caller asks for current records — invariant 8's model.
 
 Because `planned_occurrence` also feeds `_promote_incident_operators`'s read of an Event `status` (#7853), that
 read must be re-checked rather than assumed.
@@ -197,6 +268,11 @@ text). `participatesIn` exists in `_VALID_EDGE_PREDICATES` (`edges.py:720`) and 
 `Subject → Event`); overloading it is a judgement call to make explicitly, not to assume. **§10.3 settles it:
 purpose-built, never an overload.**
 
+✅ **RESOLVED (#15147) — the carrier question below is answered: the role needs no carrier at all.**
+`decide_wiring.participation_roles` derives it from the two edge sets plus `endedAt`, so there is no attribute to
+carry and no owner ruling outstanding. The blocker is kept below as the record of why the derivation is the shape
+that shipped.
+
 ⛔ **The carrier is not yet expressible, and that is a measured blocker — not a detail.** The role is written as an
 edge ATTRIBUTE above, and the structural-edge lane has no attribute carrier at this head:
 `Projection.create_edge(source_id, target_id, predicate)` takes no property parameter and no `**kwargs`
@@ -209,8 +285,10 @@ and invariant 7. So the participation edge's **predicate** can be declared and m
 engine change the harmonisation issue deliberately does not take. The three substitute shapes each fail on the
 model's own terms: three role predicates cannot express the sequence (an option weighed and then selected is two
 parallel edges between one pair, and neither is the current state); a reified participation node is a new kind
-(#14910); and a free-form `role` string is exactly the free text #14910 forbids. **This is the one item on the
-decision path that needs an owner ruling on the carrier** — see §10.3.
+(#14910); and a free-form `role` string is exactly the free text #14910 forbids. ~~**This is the one item on the
+decision path that needs an owner ruling on the carrier** — see §10.3.~~ ✅ **Resolved (#15147): the role needs no
+carrier at all** — it is derived from the two edge sets plus `endedAt`, so nothing is written and no owner ruling is
+outstanding (§10.3).
 
 **Durability — two separate requirements, and the second is the one that bites:**
 
@@ -226,11 +304,11 @@ decision path that needs an owner ruling on the carrier** — see §10.3.
 
 **Completeness is the clean-data rule that matters:**
 
-> A **concluded** decision must enumerate the option set it weighed. A `singleOption: true` prop on the decision
-> event is the witness for a genuine one-option decision **only when the outcome names that option** (§6); a
-> concluded decision whose outcome is `none` needs at least one participation edge, because otherwise nothing
-> records what it weighed and "what did we reject" is unanswerable — indistinguishable from "we weighed
-> nothing". (A decision that ended without an outcome — called off, or replaced before it concluded — may
+> A **concluded** decision must enumerate the option set it weighed. A genuine one-option decision is witnessed
+> by the single `selectedIn` edge that names that option (§6);
+> a concluded decision with zero `selectedIn` edges needs at least one `consideredIn` edge, because otherwise
+> nothing records what it weighed and "what did we reject" is unanswerable — indistinguishable from "we weighed
+> nothing". (A decision that ended without concluding — called off, or replaced before it concluded — may
 > legitimately have no option edges.)
 
 ---
@@ -291,9 +369,15 @@ a correction is a new reading rather than an edit. That is the shape the measure
 ⚠️ Two halves of that shape are not yet clean, and the close-time writer inherits both: measurement-plan §3 row 1
 is 🟡 — *"`:Source` provenance ⛔ — `create_event` cannot set it"*, so a sourced reading needs a second
 `link_source_to_entity` write (#11081 wave 5); and row 2 is ⛔ — **nothing retires a superseded reading**, and
-since #13100 (S7) an Event `status` is unwritable outright, so the supersession half has no mechanism at all
-(#11825, which made a marked Event honoured by EP, is CLOSED but is no longer reachable through a status write;
-see §1.1's cost list).
+at the time of writing an Event `status` was unwritable outright, so the supersession half had no mechanism at all
+(#11825, which made a marked Event honoured by EP, is CLOSED but was no longer reachable through a status write;
+see §1.1's cost list). **Superseded (#15147): the Event `status` write now exists** (see the banner); whether a
+reading is retired in practice is a separate, still-open question, so row 2 stays ⛔.
+
+**And the shipped writer takes the narrower option.** `decision_readings.close_readings` keys on the selection
+list, so a concluded-without-choosing decision (`endedAt` set, `live`, zero `selectedIn` edges) gets **no** close
+reading today — it returns `reason: "ended without a selection"`. The obligation above stands as the design; the
+writer has not caught up (recorded here, not hidden).
 
 The reading carries **its basis** — which state the calculation stood on. A stored EP number and a freshly
 computed one are otherwise indistinguishable once written, and an audit trail of undated numbers has no discount
@@ -301,9 +385,9 @@ for staleness.
 
 **What persists per decision — four things, and nothing else:**
 
-1. the decision event (menu, **the outcome when concluded** — the selected option's id or the literal `none` —
-   start, end, and the `singleOption` witness when there is one);
-2. the participation edges (considered / selected / rejected);
+1. the decision event (start and end);
+2. its menu and selection as edges — `consideredIn` (the menu) and `selectedIn` (the selection, zero or more); the
+   `considered` / `selected` / `rejected` roles are derived from them and **never stored**;
 3. the readings (the numbers at close);
 4. optionally, a **divergence note** (below).
 
@@ -317,10 +401,11 @@ Freezing that shape is the snapshot, deliberately deferred (§9).
 that is a fact worth keeping. The decision carries an **optional note** recording why, when someone wants to say.
 It is the only free text in the record: the *reasons* stay on the options, never as prose on the decision.
 
-**A decision that ends without an outcome writes no winner and no *required* close reading** — called off, or
+**A decision that ends without concluding writes no winner and no *required* close reading** — called off, or
 replaced before it concluded. If it ended after weighing, per-option readings for what had been weighed are
-allowed but not required. The close reading is mandatory only for a **concluded** decision — one that recorded
-an outcome.
+allowed but not required. The close reading is mandatory only for a **concluded** decision — `endedAt` set with a
+concluding word (`live`, or `superseded` **after concluding**) — including one that concluded without choosing
+(zero `selectedIn` edges).
 
 ---
 
@@ -338,18 +423,22 @@ an outcome.
 1. A scenario **never writes** — assert no node posterior and no edge message changes across a scenario run.
 2. Ranking reads **committed** confidence; a scenario number never appears in `n.confidence`.
 3. `live` never implies `selected` — the participation edge is the record of what happened *in this decision* —
-   **and for a concluded decision the outcome slot agrees with it**: it names the option the `selected` edge
-   names, or is `none` when it concluded with no `selected` edge; a `singleOption` decision (§8.6) **that waives
-   the participation edge** names its one option. Planned, open and ended-without-outcome records carry no
-   outcome and are not covered by this.
+   **and for a concluded decision the selection is exactly its `selected` participations**: its `selectedIn`
+   edges, zero of which means *concluded without choosing*; a one-option decision records its option as a
+   `selectedIn` edge like any other selection. Open records, and records that ended without ever
+   concluding (called off, or replaced before concluding), carry no selection edge; a concluded decision that is
+   later superseded keeps its selection.
 4. Rejection is answered only decision-scoped; no global "rejected" flag exists on any entity.
-5. A concluded-decision read returns R iff `endedAt` is set **and** R recorded an outcome; a record that ended
-   without one — called off (`deprecated`) or replaced before concluding (`superseded`) — is excluded. The
-   predicate keys on the outcome slot, never on the word, which cannot tell a concluded decision from an open one
-   (both read `live`).
-6. A **concluded** decision has ≥1 participation edge, or `singleOption: true` **and** the single option is named
-   by the outcome slot (so a `none` outcome requires ≥1 participation edge). A decision that ended without an
-   outcome may have none.
+5. A **narrow concluded-decision read** — the *"we decided something"* population of this invariant — returns R
+   iff `endedAt` is set **and** R carries at least one `selectedIn` edge; a record that ended without choosing —
+   called off, replaced before concluding, or concluded without choosing — is excluded.
+   `decision_lifecycle.concluded_decisions` implements this read. It is **not** the broad state rule in the
+   banner: a `live` record with `endedAt` set is a concluded decision even with zero `selectedIn` edges.
+6. A **concluded** decision carries at least one `consideredIn` edge — a selection writes the menu edge when it is
+   missing (`ONTOLOGY.md` §3.9), so a one-option decision's option carries both edges. Each choice is one `selectedIn`
+   edge, and zero choices is *concluded without choosing*. A decision that ended without ever concluding (called
+   off, or replaced before concluding) carries no selection edge; a concluded decision that is later superseded
+   keeps its selection.
 7. No `IMPL`/`NAND` edge targets a decision event (§4).
 8. A `deprecated` **or `superseded`** decision event is returned **unconditionally by the by-name Event read**,
 and by search **when the caller asks for ended records** — never dropped by a hard filter. (Hiding is the
@@ -390,11 +479,11 @@ because the second OVERRIDES in §1.1 exists precisely to make a replaced decisi
    *attended* the decision and would let that writer mint these edges itself. The comparison agrees this is
    a new binary relation and not a `participatesIn` variant: the W3C n-ary-relations note's Use Case 1
    (*"a relation that we thought was binary, really needs a further argument"*) is our shape, and Neo4j's
-   modelling guidance sanctions a role carried as a relationship property. ⛔ **Open sub-item, and it is a
-   CARRIER question, not a predicate question**: the role attribute has no write/journal/replay path at
-   this head (§3 above, measured), so until an owner ruling picks between a structural-edge attribute
-   carrier and another sanctioned shape, the predicate can be declared but the role is not writable. The
-   model above is what any ruling must preserve — option domain → decision range, per-decision, closed set
+   modelling guidance sanctions a role carried as a relationship property. ✅ **Resolved (#15147), and it was a
+   CARRIER question, not a predicate question**: the role attribute has no write/journal/replay path (§3 above,
+   measured), so the shipped answer is that it needs **no carrier at all** — the role is derived from the
+   `consideredIn`/`selectedIn` edges plus `endedAt`. No owner ruling is outstanding. The
+   model above is what the derivation preserves — option domain → decision range, per-decision, closed set
    `considered` / `selected` / `rejected`, never global.
 
 ---
@@ -409,6 +498,14 @@ because the second OVERRIDES in §1.1 exists precisely to make a replaced decisi
 | **lifecycle model §9** — priority | the second issue; out of scope here. |
 
 ## 12. Verification notes
+
+⚠️ **This section is a dated snapshot** (checked at `origin/main` `5ab9f09aec`), kept as the record. Four of its
+checks were reversed by #15147 — read the banner and §1.1 for the shipped state: `_EVENT_LIFECYCLE_STATE_REFUSAL`
+no longer refuses the `status` **key** on an `:Event` (the word is still held to the four, and a decision to the
+state table; the constant survives only as the `outdated` refusal); `ONTOLOGY.md` §4.5
+**does** declare an Event `status` field (on the props lane; there is **no** Event state fold);
+`consistency._STATUS_COMPARED_LABELS` **includes** `Event`; and `search_engine._STATUS_FILTERED_LABELS`
+**includes** `Event`.
 
 Checked at `origin/main` `5ab9f09aec`: `_EVENT_LIFECYCLE_STATE_REFUSAL` (`live.py:847`, raised `:1192`, `:1211`);
 `planned_occurrence.py` header; `_live_only(..., include_draft)` (`ep.py:1425-1428`); `include_draft` withheld on
@@ -443,8 +540,10 @@ Everything §12 states above was re-read, and two facts are ADDED because the ch
 - **The structural-edge lane has NO attribute carrier** — §3's ⛔ block. `create_edge` takes no property
   parameter (`projection/edges.py:3126`, pinned by `tests/test_references_boundary_5213.py`),
   `_record_structural_edge` declines to journal one (`sdk.py`), and `SET r += $attrs` exists only on the
-  operator-less `IMPL`/`NAND` direct edge (`sdk.py:37570`). **This is the one item §10.3 cannot settle
-  on its own**: it needs an owner ruling on the carrier before the role can be written.
+  operator-less `IMPL`/`NAND` direct edge (`sdk.py:37570`). ~~**This is the one item §10.3 cannot settle
+  on its own**: it needs an owner ruling on the carrier before the role can be written.~~ ✅ **The measurement
+  stands; the ruling it seemed to require does not** — the role is derived from the `consideredIn`/`selectedIn`
+  edges plus `endedAt` (`decide_wiring.participation_roles`), so nothing is written and no carrier is needed.
 
 ## 13. What this implies on the tracker — all three resolved to #15147
 

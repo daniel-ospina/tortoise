@@ -114,7 +114,12 @@ def ensure_dashboard_dist() -> None:
 
 
 def d1_sqlite_files(persist_dir: Path) -> list[Path]:
-    """Bound D1 database files under ``<persist_dir>/.wrangler/state/v3/d1/``.
+    """Bound D1 database files under a shared checkout or private ``--persist-to`` root.
+
+    Accepts either the dashboard checkout root
+    (``<persist_dir>/.wrangler/state/v3/d1/``) or a module's explicit private
+    ``--persist-to`` root (``<persist_dir>/v3/d1/``), so both the shared-checkout
+    suites and the browser module use one resolver.
 
     Excludes ``metadata.sqlite``: Miniflare's own bookkeeping database (D1's
     index plus the cache/observability stores) lives in the SAME tree, is
@@ -126,10 +131,17 @@ def d1_sqlite_files(persist_dir: Path) -> list[Path]:
 
     Use this instead of a bare glob anywhere a spec resolves the local D1.
     """
-    return [
-        p for p in persist_dir.glob(".wrangler/state/v3/d1/**/*.sqlite")
-        if p.name != "metadata.sqlite"
-    ]
+    roots = (
+        persist_dir / ".wrangler" / "state" / "v3" / "d1",
+        persist_dir / "v3" / "d1",
+    )
+    files: list[Path] = []
+    for root in roots:
+        files.extend(
+            p for p in root.glob("**/*.sqlite")
+            if p.name != "metadata.sqlite"
+        )
+    return files
 
 
 def require_toolchain() -> None:

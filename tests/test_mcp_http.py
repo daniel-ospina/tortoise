@@ -41,9 +41,9 @@ def _scans_as(src: str, patterns) -> bool:
     return any(re.search(rf"\._?{re.escape(p[1:])}", src) for p in patterns)
 
 
-def _mcp_post(tc, payload):
+def _mcp_post(tc, payload, headers=None):
     """POST an MCP JSON-RPC request; return parsed JSON (handles SSE framing)."""
-    r = tc.post("/mcp", json=payload)
+    r = tc.post("/mcp", json=payload, headers=headers or {})
     return r, _parse_sse_json(r)
 
 
@@ -2265,7 +2265,8 @@ class TestIntrospectiveQuotaCompleteness:
             # containers pass `_quota_gated` inside a registry-declared handler the
             # old patterns never named.
             ".register_source", ".manage_source_trust",
-            ".index_sources_from_directory", ".mine_knowledge_from_session",
+            ".index_sources_from_directory", ".ingest_knowledge",
+            ".mine_knowledge_from_session",
             ".mine_knowledge_from_directory",
         )
         bulk_only = (".ingest_corpus", ".index_sessions", ".backfill_v25")  # noqa: F841
@@ -2323,7 +2324,8 @@ class TestSC5IndexFilesSurface:
     """Epic #900 T7 (#1043) — SC5 structural gate for the new tool surface.
 
     Plan §8.4 S8 row + §6.3: tortoise_index_files joins _QUOTA_GATED
-    (mcp_server.py:329 convention — node/edge-creating tools are quota-gated),
+    (the #329 rule stated on ``_QUOTA_GATED``: node/edge-creating MCP write tools MUST
+    be quota-gated),
     http_policy=False enforced (#329 posture), DEPRECATED markers on the two
     legacy tools (MCP tool-description surface), tool count net +1.
     """
@@ -2346,8 +2348,8 @@ class TestSC5IndexFilesSurface:
             "tortoise_index_sources_from_directory missing from TOOL_REGISTRY")
         assert entry.http_policy is False, "must be http_policy=False (#329 filesystem walk)"
         assert entry.sdk_method == "index_sources_from_directory"
-        assert entry.annotations.readOnlyHint is False
-        assert entry.annotations.destructiveHint is True
+        assert entry.annotations.read_only_hint is False
+        assert entry.annotations.destructive_hint is True
         assert "tortoise_index_sources_from_directory" not in HTTP_ALLOWED
         # description carries the corpus_name guidance line (cycle-21)
         assert "corpus_name" in entry.description
@@ -2550,28 +2552,76 @@ class TestToolCallAdmissionBoundary:
 
     WHAT THIS PINS, and why it is a boundary test rather than a race test: on the
     hosted surface the SDK session starts ``Initialized`` (``stateless_http`` is
-    on), so ``ServerSession._received_request``'s "before initialization was
-    complete" arm cannot fire. The reported signature has exactly ONE producer --
-    the blanket ``except Exception`` in ``BaseSession._receive_loop`` -- but that
-    ``except`` has TWO arms: (a) ``ClientRequest.model_validate`` rejecting the
-    envelope, and (b) anything escaping ``ServerSession._handle_incoming``, which
-    for a WELL-FORMED request is answered with the identical ``-32602`` /
-    ``data: ""``. Arm (a) is what these tests bound, end to end; arm (b) is
-    pinned at the session level by
-    ``test_second_arm_of_the_signature_is_a_broken_incoming_stream`` and is
-    REPORTED rather than fixed (there is no member to name in it, and the fix
-    for it is the SDK's).
+    on), so the "before initialization was complete" raise in the v2 request path
+    (`mcp/server/runner.py`) cannot fire -- ``Connection.from_envelope`` sets
+    ``initialized`` there. The reported signature has THREE arms on that path, and
+    only the first TWO can produce it on mcp 2.3: (a) a
+    ``pydantic.ValidationError`` -- raised by the params validation OR from
+    INSIDE a handler -- which ``handler_exception_to_error_data`` maps to the
+    opaque ``-32602`` / ``data: ""``; (b) an ``MCPError`` a handler raises CARRYING
+    that signature, which ``handler_exception_to_error_data`` -- the v2 site --
+    passes through with its OWN ``ErrorData``, so it produces the form with no
+    params validator involved. v1 passed it through too, at a different site
+    (``mcp/server/lowlevel/server.py``'s ``except McpError as err: response =
+    err.error``): the SITE moved, not the pass-through. And (c) any OTHER
+    exception escaping the SESSION'S HANDOFF -- ``_handle_incoming``'s write of the
+    responder, ``anyio.BrokenResourceError`` once the incoming stream was already
+    closed, NOT a handler -- which on v1 the ``except Exception`` in
+    ``mcp/shared/session.py`` (no SDK-class test there) answered with this SAME ``-32602`` / ``data: ""`` (an
+    internal failure reported as INVALID_PARAMS) and on 2.3 is NOT: the mapping
+    returns ``None`` for it, and the two request-agnostic sites then answer
+    differently from each other -- ``code=0`` from the legacy dispatcher,
+    ``-32603`` ``INTERNAL_ERROR`` from ``mcp/server/runner.py``. A plain exception
+    escaping a HANDLER is NOT this arm on either major: v1 answered it ``code=0``
+    too (``lowlevel/server.py``'s ``except Exception``).
+    Arms (b) and (c) are REPORTED rather than fixed (there is no member to name
+    in either, and the fix is the SDK's). Arm (a)'s params leg is what these
+    tests bound, end to end. ⛔ Arm (c)'s REACHABILITY is UNMEASURED on mcp 2.3;
+    its wire form is READ FROM THE MAPPING'S SOURCE there, not executed, so
+    ``tortoise#15318`` must MEASURE the arm rather than look for this signature. Its v1 instrument was a ``ServerSession`` stream API
+    v2 removed, so ``test_second_arm_of_the_signature_is_a_broken_incoming_stream``
+    -- a name that predates this census; it measures arm (c) -- skips until
+    it is re-derived (tortoise#15318). The claim stands in ``mcp_server``; only
+    the detector is dark.
 
     So the invariant is exact: ``/mcp`` answers ``-32602`` for a ``tools/call``
-    **iff the transport would dispatch it AND** the SDK's own ``JSONRPCMessage``
-    + ``JSONRPCRequest`` + ``ClientRequest`` checks reject it -- and when it does,
-    the reason names the rejected member. The equivalence is pinned against a
-    REAL ``ServerSession`` driven with the raw body
-    (``_sdk_session_verdict``) -- not a re-statement of the SDK's expressions --
-    so a change to either expression makes that test disagree with the SDK
-    instead of silently drifting. The HTTP-level decision matrix separately
-    asserts the middleware fires where those same expressions reject. See
-    ``mcp_server._tools_call_rejection``.
+    **iff the transport would dispatch it AND** the SDK's own message decode
+    (``jsonrpc_message_adapter``), request-envelope check (``JSONRPCRequest``)
+    and params validation (``mcp_types.methods.parse_client_request``, the
+    two-stage surface+monolith composition ``mcp/server/runner.py`` runs before
+    any handler) reject it -- and when it does, the reason names the rejected
+    member.
+
+    ⛔ WHAT THE EQUIVALENCE PIN CAN AND CANNOT SEE (measured, and stated because
+    the earlier wording overclaimed). ``_sdk_session_verdict`` calls the SAME SDK
+    functions the guard calls, so an SDK-side change moves BOTH sides identically
+    and the test stays green -- by construction. What it really pins is the
+    guard's USE of the SDK: the right FUNCTION, and every gate present. Those are
+    the ways this guard can break on its own, and each one makes it disagree with
+    the oracle. The HTTP-level decision matrix separately asserts the middleware
+    fires where those same expressions reject.
+
+    Two shapes it CANNOT separate, measured so no future reader assumes otherwise:
+
+    * gate 3's MONOLITH HALF. ``_v2025_11_25.CallToolRequestParams`` and
+      ``_types.CallToolRequestParams`` return the same verdict for every shape in
+      the case list and for every member mutation tried (``meta``/``_meta``,
+      ``inputResponses``, ``requestState``, ``task``, ``arguments``, ``name``,
+      unknown extras, a ``progressToken`` that is an int/float/dict/``True``), so
+      reverting gate 3 to the monolith request model alone
+      (``mcp_types.client_request_adapter`` -- what the pre-mcp-2 guard used) keeps
+      this pin green. That regression is caught by the decision matrix, not here.
+    * the VERSION argument. This test hard-codes ``DEFAULT_NEGOTIATED_VERSION`` and
+      calls ``_tools_call_rejection(raw)`` with none, and all four
+      ``HANDSHAKE_PROTOCOL_VERSIONS`` map ``tools/call`` to one surface class
+      (``mcp_types._v2025_11_25.CallToolRequest``), so any wrong-but-handshake
+      version also passes. (The version's journey ACROSS the middleware boundary
+      is pinned separately, by spying on ``parse_client_request`` during real HTTP
+      posts in ``test_the_named_error_follows_the_version_header``.)
+
+    A SURFACE-only gate 3 IS separable and in the case list (``inputResponses``, a
+    numeric ``requestState``) -- reverting to stage 1 alone reds.
+    See ``mcp_server._tools_call_rejection``.
 
     Dispatched calls use ``tortoise_list_namespaces`` deliberately: these tests
     bound ADMISSION, and a tool that computes embeddings would drag the
@@ -2653,49 +2703,53 @@ class TestToolCallAdmissionBoundary:
             assert body["error"]["code"] == -32602, body
             assert body["id"] == request_id, body
 
-    # ── the oracle: a REAL ServerSession, driven with the raw body ─────────
+    # ── the oracle: the SDK's own decode + params validation, raw body ──────
 
     @staticmethod
     def _sdk_session_verdict(raw, *, timeout=0.5):
-        """What a real ``ServerSession`` does with ``raw``.
+        """What the SDK ITSELF does with ``raw`` — its own admission path.
 
-        Returns the parsed JSON-RPC message the session writes back, or None
-        when it admits the message (nothing is written). The session's incoming
-        consumer is absent, so an ADMITTED request blocks on
-        ``_handle_incoming`` and times out -- which is itself the "admitted"
-        signal; a REJECTED one is written immediately by the receive loop.
+        Returns the ``error`` object the SDK would emit (``-32602``, the opaque
+        message, ``data=""``), or None when it admits the body.
 
-        This is the SDK's own code path, not a copy of it: it is what makes the
-        guard's equivalence claim falsifiable rather than self-referential.
+        ⛔ WHY THIS IS NOT A HAND-BUILT SESSION ANY MORE (MCP SDK v2). This
+        oracle used to drive a real ``ServerSession`` off two memory streams
+        (``ServerSession(read_recv, write_send, InitializationOptions(…),
+        stateless=True)``). v2 redesigned that class — it takes a
+        ``DispatchContext`` + ``Connection``, the stream pair is gone, and
+        raw-body admission moved into the method surface table. The equivalent
+        call is the SDK's OWN, the pair the server's request path makes before
+        any handler runs (`mcp/server/runner.py`: the per-version surface
+        validation and then the monolith params re-validation) — which is
+        exactly ``_methods.parse_client_request(method, version, params)`` —
+        with the SDK's own exception→wire mapping
+        (``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``).
+
+        ⛔ WHAT THIS CANNOT DETECT, said plainly: because it calls the same SDK
+        functions the guard calls, an SDK-side change moves both sides the same
+        way. It pins the guard's use of the SDK, not the SDK's own behaviour.
         """
-        import anyio
-        from mcp.server.models import InitializationOptions
-        from mcp.server.session import ServerSession
-        from mcp.shared.message import SessionMessage
-        from mcp.types import JSONRPCMessage, ServerCapabilities
+        from mcp.shared.jsonrpc_dispatcher import handler_exception_to_error_data
+        from mcp.types import DEFAULT_NEGOTIATED_VERSION
+        from mcp_types import methods as _methods
+        from mcp_types.jsonrpc import JSONRPCRequest, jsonrpc_message_adapter
+        from pydantic import ValidationError
 
-        async def ask():
-            read_send, read_recv = anyio.create_memory_object_stream(8)
-            write_send, write_recv = anyio.create_memory_object_stream(8)
-            session = ServerSession(
-                read_recv, write_send,
-                InitializationOptions(
-                    server_name="admission-oracle", server_version="1",
-                    capabilities=ServerCapabilities(), instructions=None),
-                stateless=True)
-            async with session:
-                await read_send.send(SessionMessage(
-                    message=JSONRPCMessage.model_validate(raw)))
-                try:
-                    with anyio.fail_after(timeout):
-                        return await write_recv.receive()
-                except TimeoutError:
-                    return None
-
-        got = anyio.run(ask)
-        if got is None:
-            return None
-        return json.loads(got.message.model_dump_json(by_alias=True))
+        try:
+            message = jsonrpc_message_adapter.validate_python(raw)
+            # Only a REQUEST is dispatched; a notification/response body is
+            # answered 202, so the SDK has no error to emit for it.
+            if not isinstance(message, JSONRPCRequest):
+                return None
+            _methods.parse_client_request(
+                message.method, DEFAULT_NEGOTIATED_VERSION, message.params)
+        except KeyError:
+            return None  # method absent from the surface table: not a shape error
+        except ValidationError as exc:
+            error = handler_exception_to_error_data(exc)
+            return None if error is None else error.model_dump(
+                by_alias=True, mode="json", exclude_none=True)
+        return None
 
     def test_guard_verdict_equals_a_real_sdk_session(self, caplog):
         """The guard must decide exactly what the SDK's OWN session decides.
@@ -2708,7 +2762,7 @@ class TestToolCallAdmissionBoundary:
 
         from tortoise.mcp_server import _tools_call_rejection
 
-        caplog.set_level(logging.ERROR)  # the SDK logs a 30-error dump per reject
+        caplog.set_level(logging.ERROR)  # 2.3.0 logs nothing on this path; kept as insurance
         cheap = self.CHEAP_TOOL
         shapes = [
             self.ISSUE_REQUEST,  # #3656's request: admitted (no tool dispatch)
@@ -2729,101 +2783,96 @@ class TestToolCallAdmissionBoundary:
              "params": {"name": 7, "arguments": {}}},
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
              "params": {"name": cheap, "arguments": ["x"]}},
+            # ⛔ These two are the ONLY class that separates the SDK's stage-2
+            # params model from its stage-1 surface model: the surface ignores
+            # both (extras are dropped, `requestState` is undeclared there) and
+            # the monolith params model refuses both, so a guard built on the
+            # surface alone leaves #3656's opaque signature in place for them.
+            # Measured against mcp 2.3.0: surface ADMIT / composition REJECT.
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "inputResponses": {"a": 1}}},
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "requestState": 5}},
         ]
         for raw in shapes:
             live = self._sdk_session_verdict(raw)
             sdk_rejected = (live is not None
-                            and live.get("error", {}).get("code") == -32602)
+                            and live.get("code") == -32602)
             guard_rejected = _tools_call_rejection(raw) is not None
             assert guard_rejected == sdk_rejected, (
                 f"guard and the SDK's own session disagree on {raw}: "
                 f"guard={guard_rejected} sdk={sdk_rejected} ({live})")
 
     def test_second_arm_of_the_signature_is_a_broken_incoming_stream(self, caplog):
-        """Measures #3656's OTHER producer -- the one this change does NOT fix.
+        """Measures arm (c) -- the arm 2.3 no longer maps to this signature.
 
-        The same ``except Exception`` in ``BaseSession._receive_loop`` answers a
-        WELL-FORMED request with the identical ``-32602`` / ``data: ""`` when
-        anything escapes ``_handle_incoming``. Here the session's incoming
-        consumer is gone (the stream is closed) while the session and its write
-        stream are alive, so the request is admitted and the failure is written
-        back to the client as "Invalid request parameters".
+        On v1, the same ``except Exception`` in ``BaseSession._receive_loop`` answered
+        a WELL-FORMED request with the identical ``-32602`` / ``data: ""`` when
+        anything escaped ``_handle_incoming``. In that instrument the session's
+        incoming consumer was gone (the stream closed) while the session and its
+        write stream were alive, so the request was admitted and the failure was
+        written back to the client as "Invalid request parameters".
 
         This is why the fix is a MESSAGE fix and not a fix for the reported
         transient: there is no member to name in this arm, and no request-side
         guard can reach it (the envelope IS valid -- the envelope is not what
         failed). Whether the hosted surface can enter this state is not
-        established here; what is established is that the signature has a second,
-        request-agnostic producer, so the module comment says so instead of
-        claiming the parameter case is the only one.
+        established here; what is established is that the signature HAD a second
+        request-agnostic producer on v1 (arm (c)), which mcp 2.3 no longer maps to
+        it — arm (b) is the surviving request-agnostic one — so the module comment
+        says so instead of claiming the parameter case is the only one.
 
-        The wire form asserted below is the SDK's, not ours. An upstream release
-        that reports this arm correctly must not redden this repo, so the exact
-        code/message/data form is pinned only while it holds: the test xfails
-        (with the reason) at runtime rather than failing. A change of SHAPE --
-        the arm no longer answering with an error at all -- still fails, and
-        that is deliberate: it would invalidate the claim in mcp_server.
+        The wire form was the SDK's, not ours, and an upstream release that
+        reported this arm correctly was never allowed to redden this repo — which
+        is why the v1 form pinned ``xfail`` rather than ``fail``.
+
+        ⛔ IT IS NOW UNMEASURED, AND IT FAILS LOUDLY RATHER THAN PASSING QUIETLY.
+        v2 redesigned the class this was driven through: `ServerSession` takes
+        `(request_outbound: DispatchContext, connection: Connection)` and has no
+        `incoming_messages` stream to close, so the arm cannot be provoked the way
+        the v1 implementation exposed it. The claim stands in `mcp_server`; only
+        its instrument is gone (tortoise#15318 tracks re-deriving it against the v2
+        dispatcher). A guard that silently reports green when its precondition
+        changes is the same "inert enforcer" shape this whole PR is about, so the
+        non-skip branch FAILS: the day the seam reappears, this reds and says to
+        re-derive the arm instead of quietly measuring nothing.
         """
         import logging
 
-        import anyio
-        from mcp.server.models import InitializationOptions
         from mcp.server.session import ServerSession
-        from mcp.shared.message import SessionMessage
-        from mcp.types import JSONRPCMessage, ServerCapabilities
 
         from tortoise.mcp_server import _tools_call_rejection
 
-        # The SDK logs a 30-error dump here; keep the test output readable
-        # without a process-wide logging switch (caplog restores the level).
+        # ⛔ NOT a "30-error dump": on 2.3.0 this path logs NOTHING — both mapping
+        # call sites skip their ``logger.exception`` (see the module comment's
+        # consequence #1) — so the level is set only as insurance against a future
+        # SDK logger flooding the output, without a process-wide logging switch
+        # (caplog restores the level).
         caplog.set_level(logging.CRITICAL)
         raw = {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
                "params": {"name": self.CHEAP_TOOL, "arguments": {}}}
         # The request-side guard sees nothing wrong: the envelope is valid.
         assert _tools_call_rejection(raw) is None, raw
 
-        async def ask():
-            read_send, read_recv = anyio.create_memory_object_stream(8)
-            write_send, write_recv = anyio.create_memory_object_stream(8)
-            session = ServerSession(
-                read_recv, write_send,
-                InitializationOptions(
-                    server_name="admission-oracle", server_version="1",
-                    capabilities=ServerCapabilities(), instructions=None),
-                stateless=True)
-            async with session:
-                await session.incoming_messages.aclose()
-                await read_send.send(SessionMessage(
-                    message=JSONRPCMessage.model_validate(raw)))
-                try:
-                    with anyio.fail_after(2.0):
-                        return await write_recv.receive()
-                except TimeoutError:
-                    return None
-
-        got = anyio.run(ask)
-        assert got is not None, "expected the SDK to answer"
-        body = json.loads(got.message.model_dump_json(by_alias=True))
-        # Stable across an upstream fix: this arm answers an ERROR for a
-        # well-formed request instead of dispatching it.
-        assert "error" in body, body
-        if (body["error"].get("code") != -32602
-                or body["error"].get("message") != "Invalid request parameters"
-                or body["error"].get("data") != ""):
-            pytest.xfail(
-                "upstream mcp no longer answers this arm with INVALID_PARAMS/"
-                f"data='' (got {body['error']!r}); the arm itself still exists, "
-                "which is what the claim in mcp_server rests on -- update the "
-                "module comment rather than this test")
+        if hasattr(ServerSession, "incoming_messages"):
+            pytest.fail(
+                "`ServerSession.incoming_messages` is back — re-derive this arm "
+                "(tortoise#15318) before deleting this fail. As written the test "
+                "measures NOTHING below, and passing here would report the second "
+                "producer of #3656's -32602 as verified.")
+        pytest.skip(
+            "unmeasured on MCP SDK v2: the stream-based ServerSession this arm was "
+            "driven through is gone (no `incoming_messages`) — re-derive against the "
+            "v2 dispatcher, tortoise#15318")
 
     def test_issue_request_envelope_is_accepted(self):
         """#3656's request is well-formed, so no request-side guard can be the
         source of the reported ``-32602``.
 
-        Asserted against BOTH the guard and a real SDK session, which is what
-        makes it evidence rather than a restatement. No HTTP call: the verbatim
-        payload names a point-creating tool, and dispatching it would drag the
-        embedder into a boundary test.
+        Asserted against BOTH the guard and the SDK's own admission function,
+        which is what makes it evidence rather than a restatement. No HTTP call:
+        the verbatim payload names a point-creating tool, and dispatching it
+        would drag the embedder into a boundary test.
         """
         from tortoise.mcp_server import _tools_call_rejection
         assert _tools_call_rejection(self.ISSUE_REQUEST) is None
@@ -3028,23 +3077,41 @@ class TestToolCallAdmissionBoundary:
         """The anti-widening matrix, at the HTTP boundary.
 
         For every shape below, the surface's accept/reject decision must match
-        the SDK's two admission expressions, evaluated here. This is an
-        INTEGRATION check against a re-statement of those expressions -- it pins
-        that the middleware fires where they reject, and cannot detect the guard
-        drifting from the SDK (both sides run the same models). That drift is
-        what the real-``ServerSession`` oracle above is for; this matrix exists
-        to cover the many shapes at the wire level, including the naive
+        the SDK's own admission functions, evaluated here (the `TypeAdapter`
+        decoding that the SDK's `mcp_types.jsonrpc` module exports, and the SDK's
+        method-surface validator that `mcp/server/runner.py` calls before any
+        handler). This is an INTEGRATION check against those functions -- it
+        pins that the middleware fires where they reject, and cannot detect the
+        guard drifting from the SDK (both sides run the same models). That drift
+        is what the SDK-oracle above is for; this matrix exists to cover the
+        many shapes at the wire level, including the naive
         "widen the validator" fix for #3656.
         """
-        from mcp.types import ClientRequest, JSONRPCMessage
+        from mcp.types import DEFAULT_NEGOTIATED_VERSION, jsonrpc_message_adapter
+        from mcp_types import methods as _methods
+        from pydantic import ValidationError
 
         def sdk_rejects(raw) -> bool:
             try:
-                message = JSONRPCMessage.model_validate(raw)
-                dumped = message.root.model_dump(by_alias=True, mode="json",
-                                                 exclude_none=True)
-                ClientRequest.model_validate(dumped)
+                # ⛔ MCP SDK v2: `JSONRPCMessage` / `ClientRequest` are UnionType
+                # aliases, so the v1 `….model_validate()` / `message.root` form
+                # raised AttributeError here -- which this `except` read as
+                # "the SDK rejects everything", making the matrix vacuous.
+                message = jsonrpc_message_adapter.validate_python(raw)
             except Exception:
+                return True  # the transport owns a body it cannot decode
+            try:
+                # The SDK's real admission path (`mcp/server/runner.py`):
+                # per-version surface, then the monolith params model. Judging
+                # the dumped envelope with `client_request_adapter` instead was
+                # neither stage and admitted/rejected the wrong shapes.
+                _methods.parse_client_request(
+                    message.method, DEFAULT_NEGOTIATED_VERSION, message.params)
+            except KeyError:
+                # Method absent from that surface: the SDK answers -32601, which
+                # is not a shape error (and not what this matrix posts).
+                return False
+            except ValidationError:
                 return True
             return False
 
@@ -3070,6 +3137,13 @@ class TestToolCallAdmissionBoundary:
              "params": {"name": cheap, "arguments": None}},
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
              "params": {"name": cheap, "arguments": {"bogus": 1}}},
+            # ⛔ Stage-2-only rejects: the surface ADMITS both, the monolith
+            # params model refuses them, so they are the shapes that separate a
+            # surface-only guard from the SDK's real composition.
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "inputResponses": {"a": 1}}},
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "requestState": 5}},
         ]
         tc = self._client(tmp_path, monkeypatch)
         with tc:
@@ -3082,10 +3156,120 @@ class TestToolCallAdmissionBoundary:
                     assert expected, (
                         "the surface rejected a request the SDK accepts "
                         f"(over-strict): {raw} -> {body}")
+                    # ⛔ THE NAMED EVIDENCE, not just the code. The SDK's own
+                    # opaque rejection is ALSO a `-32602` with `data: ""`, so
+                    # asserting the code alone left this matrix green with the
+                    # middleware entirely inert (measured: a guard forced to
+                    # `return None` passed every case here). #3656's fix is that
+                    # the reason NAMES the member -- that is what is asserted.
+                    # The opaque SDK form is exactly "Invalid request
+                    # parameters" with `data: ""`; the guard's form names the
+                    # member and carries the structured errors.
+                    assert body["error"]["message"] != (
+                        "Invalid request parameters"), body
+                    assert body["error"]["message"].startswith(
+                        "Invalid params:"), body
+                    assert body["error"]["data"], body
                 else:
                     assert not expected, (
                         "the surface accepted a request the SDK rejects "
                         f"(widened): {raw} -> {body}")
+
+    def test_the_guard_uses_the_sdk_composition_and_the_header_version(self):
+        """Pins WHICH SDK function the guard uses, and the argument contract.
+
+        ⛔ Without this, a guard reverted to the SDK's stage-1 surface check alone
+        agrees with the oracle on every shape whose two stages agree, so the
+        function identity is otherwise unmeasured.
+
+        SCOPE, stated because the first version of this docstring overclaimed:
+        this calls the guard DIRECTLY, so it says nothing about what the
+        middleware passes. The version's journey across that boundary is pinned
+        by ``test_the_named_error_follows_the_version_header``.
+        """
+        from mcp_types import methods as _methods
+
+        from tortoise.mcp_server import _tools_call_rejection
+
+        seen = []
+        real = _methods.parse_client_request
+
+        def spy(method, version, params):
+            seen.append((method, version))
+            return real(method, version, params)
+
+        _methods.parse_client_request = spy
+        try:
+            raw = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": self.CHEAP_TOOL,
+                              "inputResponses": {"a": 1}}}
+            assert _tools_call_rejection(raw, version="2025-11-25") is not None
+            assert seen == [("tools/call", "2025-11-25")], seen
+            # …and the default when the header is absent, which is the value the
+            # transport itself substitutes.
+            seen.clear()
+            _tools_call_rejection(raw)
+            assert seen == [("tools/call", "2025-03-26")], seen
+        finally:
+            _methods.parse_client_request = real
+
+    def test_the_named_error_follows_the_version_header(
+            self, tmp_path, monkeypatch):
+        """The version the middleware threads decides the verdict, measured.
+
+        Two pinned behaviours the matrix above cannot see on its own:
+        (1) a body that only the SDK's SECOND params stage refuses is named when
+        the caller declares a legacy version, and (2) a MODERN version is left to
+        the SDK -- v2 routes it to `handle_modern_request`, a different ladder
+        with its own JSON framing, so the legacy-framed guard must pass it
+        through rather than answer for it.
+        """
+        from mcp_types import methods as _methods
+
+        # ⛔ SPY ACROSS THE MIDDLEWARE BOUNDARY, not beside it. Calling the guard
+        # directly and asserting the version the TEST passed measures nothing:
+        # all four handshake versions share one surface class (measured: 0
+        # differing rows across them in `CLIENT_REQUESTS`), so an HTTP assertion
+        # cannot distinguish the header value. Dropping `version=` at
+        # `mcp_server`'s call site is invisible unless the spy sits on the path
+        # the middleware drives -- measured: it reds here, and it did not before.
+        seen: list[tuple[str, str]] = []
+        real = _methods.parse_client_request
+
+        def spy(method, version, params):
+            seen.append((method, version))
+            return real(method, version, params)
+
+        monkeypatch.setattr(_methods, "parse_client_request", spy)
+        tc = self._client(tmp_path, monkeypatch)
+        composition_only = {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": self.CHEAP_TOOL, "inputResponses": {"a": 1}}}
+        with tc:
+            r, body = _mcp_post(tc, dict(composition_only),
+                                headers={"mcp-protocol-version": "2025-11-25"})
+            assert r.status_code == 200, r.text
+            assert "error" in body, body
+            assert "params.inputResponses" in body["error"]["message"], body
+            assert ("tools/call", "2025-11-25") in seen, seen
+            # …and the transport's default when the caller sends no header, which
+            # is what the SDK substitutes for an ABSENT value.
+            seen.clear()
+            r_abs, _ = _mcp_post(tc, dict(composition_only))
+            assert r_abs.status_code == 200, r_abs.text
+            assert ("tools/call", "2025-03-26") in seen, seen
+            # The modern ladder owns this header version: v2 routes it to
+            # `handle_modern_request`, which answers a JSON body with its OWN
+            # framing (`400`, envelope-key message) -- so the legacy-framed
+            # guard must pass it through rather than answer for it. Measured:
+            # 400 + the `_meta` envelope reason, NOT this guard's SSE-shaped
+            # "Invalid params: …".
+            r2, body2 = _mcp_post(tc, dict(composition_only),
+                                  headers={"mcp-protocol-version": "2026-07-28"})
+            assert r2.status_code == 400, r2.text
+            assert "params.inputResponses" not in (
+                body2.get("error", {}).get("message") or ""), body2
+            assert "_meta" in (body2.get("error", {}).get("message") or ""), body2
 
     @pytest.mark.parametrize("raw", [
         # A non-REQUEST root: the transport answers 202, not "invalid params".
@@ -3144,12 +3328,19 @@ class TestToolCallAdmissionBoundary:
         # earlier gate that an exact-part check alone would sail past.
         ({"Content-Type": "text/plain, application/json"}, 400),
         # SSE mode requires BOTH media types in Accept
-        # (`_validate_accept_header` -> `_check_accept_headers`).
+        # (`_validate_accept_header` -> module-level `check_accept_headers`).
         ({"Accept": "application/json"}, 406),
-        # An unsupported protocol version is `_validate_protocol_version`'s 400.
+        # An unsupported protocol version is a 400 -- but NOT from a legacy
+        # version gate (v2 deleted `_validate_protocol_version`): the manager
+        # routes any value outside `HANDSHAKE_PROTOCOL_VERSIONS` to
+        # `handle_modern_request` (`mcp/server/streamable_http_manager.py`), whose
+        # own ladder answers it.
         ({"MCP-Protocol-Version": "1999-01-01"}, 400),
-        # ... and so is a PRESENT but EMPTY one: the SDK substitutes the default
-        # only when the header is absent (`is None`), not when it is "".
+        # ... and so is a PRESENT but EMPTY one, by the SAME route -- `""` is a
+        # non-handshake version, so the manager sends it to `handle_modern_request`
+        # too (it substitutes the default only when the header is ABSENT, `is None`)
+        # and the modern ladder's `_meta` envelope gate answers the 400
+        # (`mcp/shared/inbound.py`), not the legacy transport.
         ({"MCP-Protocol-Version": ""}, 400),
         # A declared body over the app's cap: the OUTER
         # `mcp_auth.RequestBodySizeMiddleware` (1 MB) owns this 413, and the
@@ -3179,6 +3370,54 @@ class TestToolCallAdmissionBoundary:
             r = tc.post("/mcp", content=payload, headers=headers)
             assert r.status_code == expected_status, r.text
             assert "params.name" not in r.text, r.text
+
+    @pytest.mark.parametrize("accept", [
+        "application/json, text/event-stream",
+        # RFC 7231 wildcards and case/parameter normalisation: the SDK's own
+        # `check_accept_headers` honours these (`.split(";")[0].strip().lower()
+        # per part`, `*/*`, `application/*`, `text/*`), so a POST carrying them IS
+        # dispatched and the guard MUST speak. `*/*` is what several real clients
+        # send; under the pre-fix transcription the guard returned False for every
+        # one of these, the middleware was skipped, and the SDK answered #3656's
+        # opaque `-32602` / `data: ""` — the feature off, silently, for those
+        # callers. Measured before the fix: these three shapes named nothing.
+        "*/*",
+        "application/*, text/*",
+        "APPLICATION/JSON, TEXT/EVENT-STREAM",
+        "application/json;q=0.9, text/event-stream;q=0.8",
+    ])
+    def test_a_wildcard_accept_is_still_dispatched_and_named(
+            self, tmp_path, monkeypatch, accept):
+        """The guard's Accept gate must equal the SDK's, wildcards included.
+
+        Two assertions, and the second is the one the regression needed: the
+        guard's own verdict for these headers must agree with the SDK's
+        `check_accept_headers`, and the wire must carry the NAMED reason rather
+        than the opaque signature.
+        """
+        from types import SimpleNamespace
+
+        from mcp.server.streamable_http import check_accept_headers
+
+        from tortoise.mcp_server import _transport_would_dispatch_jsonrpc_post
+
+        headers = {"content-type": "application/json",
+                   "content-length": "42", "accept": accept}
+        assert _transport_would_dispatch_jsonrpc_post("/mcp", "/mcp", headers) is True
+        # ... and the SDK itself agrees the header is acceptable, so the assert
+        # above is not merely this module agreeing with itself.
+        assert all(check_accept_headers(SimpleNamespace(headers=headers))), accept
+
+        tc = self._client(tmp_path, monkeypatch, name=f"accept-{abs(hash(accept)) % 9999}")
+        with tc:
+            r, body = _mcp_post(
+                tc,
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"arguments": {}}},
+                headers={"Accept": accept})
+            assert r.status_code == 200, r.text
+            assert body["error"]["code"] == -32602, body
+            assert "params.name" in body["error"]["message"], body
 
     def test_a_path_the_transport_does_not_route_stays_a_404(self, tmp_path,
                                                              monkeypatch):
@@ -3414,3 +3653,620 @@ class TestAgentEnableToolHolderRefusals:
         changed = {k for k in after if before.get(k) != after.get(k)}
         assert not changed, (
             f"a {holder_kind} key still wrote onboarding state: {sorted(changed)}")
+
+
+# ── #16026 — the hosted multi-tenant error boundary ──────────────────────────
+#
+# Hosted responses (HTTP transport + a real tenant org) must not carry an
+# upstream provider's or the server's own failure text; stdio, and every request
+# stamped `SELFHOST_ORG_ID`, keep the full passthrough the SDK contract
+# promises (#2335 WI-2). ONE test per surface below, at the tool boundary a
+# customer's agent actually calls.
+
+
+def _assert_hosted_ref(value) -> None:
+    """The #15356 customer contract is the `err_` PREFIX, not the id's width.
+
+    #16026 review: pinning `err_[0-9a-f]{12}` across ~20 assertions makes widening
+    the id a twenty-site edit for a behaviour that did not change — the shape-pin
+    the repo's test rule exists to stop.
+    """
+    assert isinstance(value, str) and value.startswith("err_"), value
+    assert len(value) > len("err_") + 3, value
+
+
+@pytest.fixture
+def hosted_mcp():
+    """mcp_server with the ContextVars a HOSTED MULTI-TENANT request carries."""
+    from tortoise import mcp_auth as ma
+    from tortoise import mcp_server as ms
+
+    tokens = (ma._transport_mode.set("http"),
+              ma._current_org_id.set("team-16026-hosted"))
+    try:
+        yield ms
+    finally:
+        ma._transport_mode.reset(tokens[0])
+        ma._current_org_id.reset(tokens[1])
+
+
+@pytest.fixture
+def selfhost_mcp():
+    """mcp_server in the SELF-HOST posture (HTTP transport, SELFHOST_ORG_ID)."""
+    from tortoise import mcp_auth as ma
+    from tortoise import mcp_server as ms
+
+    tokens = (ma._transport_mode.set("http"),
+              ma._current_org_id.set(ma.SELFHOST_ORG_ID))
+    try:
+        yield ms
+    finally:
+        ma._transport_mode.reset(tokens[0])
+        ma._current_org_id.reset(tokens[1])
+
+
+def _raises(exc):
+    def _fn(*_a, **_k):
+        raise exc
+    return _fn
+
+
+class TestHostedSafeBoundary16026:
+    """#16026 threat class 3: hosted `_safe()` catch-alls, and what must stay."""
+
+    #: An upstream/provider failure, in the words that used to reach a tenant.
+    RAW_UPSTREAM = ("upstream https://api.deepseek.com/chat failed: "
+                    "402 Payment Required — Key limit exceeded")
+
+    def test_a_foreign_exception_fails_closed_on_hosted(self, hosted_mcp):
+        out = hosted_mcp._safe(_raises(RuntimeError(self.RAW_UPSTREAM)))
+        _assert_hosted_ref(out["error_ref"])
+        blob = json.dumps(out)
+        for leak in ("deepseek", "Payment Required", "Key limit exceeded",
+                     "https://"):
+            assert leak not in blob, (leak, out)
+
+    def test_a_foreign_exception_passes_through_on_self_host(self, selfhost_mcp):
+        """The self-host contract is UNCHANGED: the provider's own words survive.
+
+        `_scrub_error` still runs (the pre-existing #43 boundary scrub — it masks
+        one shape in the message below), so this asserts the FACTS a self-hoster
+        needs, not byte equality: the provider, its status and its billing text.
+        """
+        passthrough = selfhost_mcp._safe(_raises(RuntimeError(self.RAW_UPSTREAM)))
+        blob = json.dumps(passthrough)
+        for kept in ("deepseek", "402 Payment Required", "Key limit exceeded"):
+            assert kept in blob, (kept, passthrough)
+        assert "error_ref" not in passthrough
+
+    def test_user_input_validation_errors_stay_readable_on_hosted(self, hosted_mcp):
+        """The 327 SDK `ValueError` validation sites are the agent's only route to
+        fixing its call — the boundary must not swallow them."""
+        out = hosted_mcp._safe(_raises(
+            ValueError("kind must be one of: statement, decision")))
+        assert "kind must be one of" in out["error"], out
+        assert "error_ref" not in out, out
+
+    def test_a_validation_error_quoting_the_callers_own_url_stays_readable(
+            self, hosted_mcp):
+        """#16026 review cycle 1: the caller's OWN url or path is not evidence that
+        the message is ours. `_safe` must not turn "Source … does not exist" into a
+        server fault the agent is told to retry."""
+        out = hosted_mcp._safe(_raises(
+            ValueError("Source https://acme.example/doc does not exist")))
+        assert "does not exist" in out["error"], out
+        assert "error_ref" not in out, out
+
+        out = hosted_mcp._safe(_raises(
+            ValueError("no such file: /tmp/report.csv")))
+        assert "no such file" in out["error"], out
+        assert "error_ref" not in out, out
+
+    def test_a_config_value_error_fails_closed_on_hosted(self, hosted_mcp):
+        """A `ValueError` that names a server switch is a deployment fault wearing
+        the validation class — that one fails closed with a ref."""
+        out = hosted_mcp._safe(_raises(
+            ValueError("DEEPSEEK_API_KEY is not configured — set it and restart")))
+        _assert_hosted_ref(out["error_ref"])
+        assert "DEEPSEEK_API_KEY" not in json.dumps(out), out
+
+    def test_quota_check_fault_fails_closed_on_hosted(self, hosted_mcp):
+        from tortoise.quota import QuotaCheckError
+
+        out = hosted_mcp._safe(_raises(
+            QuotaCheckError("registry row for team X is missing in table teams")))
+        assert out["code"] == hosted_mcp.ERR_QUOTA_SERVER, out
+        _assert_hosted_ref(out["error_ref"])
+        assert "registry row" not in json.dumps(out), out
+
+
+class TestHostedIngestBoundary16026:
+    """#16026 threat class 5: the BYOK notice must not reach a hosted tenant."""
+
+    @staticmethod
+    def _receipt() -> dict:
+        """A keyless ingest receipt — its warning taken from the SDK's OWN
+        constant (#16026 review: a hand-copy lets a reworded SDK sentence leave
+        this suite green while the leak returns)."""
+        from tortoise.sdk import _INGEST_NO_EXTRACTOR_WARNING
+
+        return {
+            "source_url": "https://example.test/doc",
+            "title": "doc",
+            "status": "stored_no_extractor",
+            "points": 0,
+            "operators": 0,
+            "sections": 0,
+            "point_ids": [],
+            "failed_sections": [],
+            "capture_redactions": 0,
+            "warnings": [_INGEST_NO_EXTRACTOR_WARNING],
+        }
+
+    @pytest.mark.parametrize("arm", [
+        {"text": "a document body"},
+        {"url": "https://example.test/doc"},
+        {"content_base64": "aGk=", "filename": "x.md"},
+    ])
+    def test_all_three_arms_sanitize_the_byok_notice_on_hosted(
+            self, arm, hosted_mcp, monkeypatch):
+        sdk = type("_S", (), {
+            "ingest_knowledge": staticmethod(
+                lambda **_kw: self._receipt())})()
+
+        monkeypatch.setattr(hosted_mcp, "_get_org_sdk", lambda: sdk)
+        monkeypatch.setattr(hosted_mcp, "_enforce_quota", lambda *a, **k: None)
+
+        out = hosted_mcp.tortoise_ingest_knowledge(**arm)
+        assert not isinstance(out, hosted_mcp._SafeError), out
+        blob = json.dumps(out)
+        assert "set an extractor provider key" not in blob, out
+        assert any("err_" in w for w in out["warnings"]), out
+        assert out["status"] == "stored_no_extractor", out
+
+    def test_the_self_host_receipt_keeps_the_byok_notice(
+            self, selfhost_mcp, monkeypatch):
+        sdk = type("_S", (), {
+            "ingest_knowledge": staticmethod(
+                lambda **_kw: self._receipt())})()
+
+        monkeypatch.setattr(selfhost_mcp, "_get_org_sdk", lambda: sdk)
+        monkeypatch.setattr(selfhost_mcp, "_enforce_quota", lambda *a, **k: None)
+
+        out = selfhost_mcp.tortoise_ingest_knowledge(text="a document body")
+        assert "set an extractor provider key" in json.dumps(out), out
+
+
+class TestHostedCaptureBoundary16026:
+    """#16026 threat class 4: an UPSTREAM 402 is never the customer's quota."""
+
+    @pytest.fixture
+    def capture_rig(self, hosted_mcp, monkeypatch):
+        from tortoise import hosted_api as ha
+
+        recorded: list[tuple] = []
+
+        class _Slot:
+            def hold_until(self, fut=None):
+                return None
+
+            def release(self):
+                return None
+
+        def _impl(body, request, org, slot=None, state=None):
+            async def _raise():
+                raise self._error
+            return _raise()
+
+        monkeypatch.setattr(hosted_mcp, "_carry_capture_allowance_keys",
+                            lambda *a, **k: None)
+        monkeypatch.setattr(ha, "_reserve_capture_slot", lambda key: _Slot())
+        monkeypatch.setattr(ha, "_capture_session_impl", _impl)
+        monkeypatch.setattr(ha, "_record_capture_last_error",
+                            lambda *a, **k: recorded.append(a))
+        monkeypatch.setattr(ha, "_observed_capture_harness",
+                            lambda org, claimed, stored: "claude")
+
+        async def _no_stored(*_a, **_k):
+            return None
+
+        monkeypatch.setattr(ha, "_stored_session_harness", _no_stored)
+        return hosted_mcp, recorded
+
+    def _drive(self, rig, error):
+        ms, recorded = rig
+        rig_cls = TestHostedCaptureBoundary16026
+        rig_cls._error = error
+        out = ms.tortoise_session_capture(
+            conversation=[{"role": "user", "content": "I think auth is the top issue."}],
+            harness="claude")
+        return out, recorded
+
+    def test_an_upstream_402_is_a_server_fault_not_a_customer_quota_refusal(self, capture_rig):
+        class _UpstreamHTTPError(Exception):
+            status_code = 402
+            detail = "Payment Required: Key limit exceeded"
+
+        out, recorded = self._drive(
+            capture_rig, _UpstreamHTTPError("402 from provider"))
+        # NOT a quota refusal: a foreign 402 is the provider's billing state.
+        assert out.get("code") != capture_rig[0].ERR_QUOTA, out
+        assert out["status"] == 500, out
+        _assert_hosted_ref(out["error_ref"])
+        assert "Payment Required" not in json.dumps(out), out
+        # ...and the per-harness sub-line gets the ref, never the provider's words.
+        assert recorded and "Payment Required" not in json.dumps(recorded), recorded
+        _assert_hosted_ref(recorded[0][-1].split("(")[-1].split(")")[0])
+        assert "internal capture error" in recorded[0][-1], recorded
+
+    def test_a_real_quota_refusal_still_reports_err_quota(self, capture_rig):
+        from fastapi import HTTPException
+
+        from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
+        out, _recorded = self._drive(capture_rig, HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(QuotaExceededError(
+                "Team points limit reached: upgrade your plan.",
+                resource="points", used=100, limit=100))))
+        assert out.get("code") == capture_rig[0].ERR_QUOTA, out
+        assert "points limit reached" in json.dumps(out), out
+
+
+class TestHostedRecordingBoundary16026:
+    """#16026: `tortoise_graph_set_recording` — same split, same boundary."""
+
+    @pytest.fixture
+    def recording_rig(self, hosted_mcp, monkeypatch):
+        from tortoise import hosted_api as ha
+        from tortoise import mcp_auth as ma
+
+        # scopes=None is the "legacy full access / no scope restriction" shape
+        # the management gate accepts; a real HTTP request always has one.
+        tokens = (ma._current_scopes.set(None),
+                  ma._current_legacy_full_access.set(False))
+        rig = {"raise": None}
+
+        async def _apply(*_a, **_k):
+            raise rig["raise"]
+
+        monkeypatch.setattr(ha, "_apply_graph_recording_override", _apply)
+        try:
+            yield hosted_mcp, rig
+        finally:
+            ma._current_scopes.reset(tokens[0])
+            ma._current_legacy_full_access.reset(tokens[1])
+
+    def test_a_control_plane_fault_fails_closed_with_a_ref(self, recording_rig):
+        ms, rig = recording_rig
+        rig["raise"] = RuntimeError(
+            "ACL provisioning failed: host=graph:6379 https://internal.example/v1")
+        out = ms.tortoise_graph_set_recording(recording=True)
+        assert out["status"] == 500, out
+        _assert_hosted_ref(out["error_ref"])
+        assert "internal.example" not in json.dumps(out), out
+        assert "6379" not in json.dumps(out), out
+
+    def test_our_own_refusal_keeps_its_status_and_detail(self, recording_rig):
+        from fastapi import HTTPException
+
+        ms, rig = recording_rig
+        rig["raise"] = HTTPException(status_code=404, detail="Graph not found")
+        out = ms.tortoise_graph_set_recording(recording=True)
+        assert out["status"] == 404, out
+        assert "Graph not found" in out["error"], out
+
+
+# ── #10720: the /mcp per-request abuse hook leaves the SHARED default executor ─
+# `/mcp` is mounted in the SAME hosted process and the SAME event loop as REST,
+# and it carried the exact per-request hop #10618 removed from the REST side:
+# `await asyncio.to_thread(_abuse.check_new_country, ...)` inside
+# `OrgResolutionMiddleware.dispatch`, awaited BEFORE `call_next`. The loop's
+# default executor is `min(32, cpu+4)` — **6** on prod's 2 vCPU — its queue is
+# UNBOUNDED, and ~180 other `to_thread` sites compete for it, so a saturated
+# pool parked every authenticated `/mcp` request before its handler ran at all.
+# That is what #10720's field record looks like from outside: `tools/list` — a
+# static catalog that reads no Points and runs no FTS/vector leg — breaching at
+# 13.4 s (`504 -32009`) in the same band as `query` and `search`.
+
+#: The bound an authenticated `/mcp` call must answer inside while every shared
+#: default-executor slot is occupied. Generous next to a healthy sub-second
+#: answer; the point is that it is FINITE on a shape where the pre-#10720 code
+#: never returns at all.
+_MCP_ANSWER_BOUND_S = 10.0
+#: How long the test waits for the stall to be PROVEN established before
+#: failing with that premise rather than with an assertion (a stall that never
+#: fills the pool proves nothing).
+_STALL_ESTABLISHED_S = 30.0
+
+
+class TestTheMcpAbuseHookLeavesTheSharedPool:
+    """#10720 acceptance: `/mcp` answers while the shared pool is stalled."""
+
+    @pytest.fixture
+    def geo_hooked_mcp_app(self, tmp_path, monkeypatch):
+        """The real mounted tenant-mode MCP app, with the R4 geo hook BLOCKING.
+
+        A real API key so `OrgResolutionMiddleware` resolves for real and runs
+        the geo hook for real — the hop is not stubbed out of existence.
+        `check_new_country` is swapped for a blocking stub because the
+        in-process seen-cache otherwise makes the hook microseconds of work:
+        the question here is which EXECUTOR the hop rides, not how slow a store
+        is on the day.
+        """
+        from tortoise import abuse as ab
+        from tortoise.mcp_server import create_http_app
+
+        db_path = str(tmp_path / "hook.db")
+        reg_sdk = TortoiseSDK(db_path=db_path, namespace="registry")
+        team = reg_sdk._org_create("hook-team")
+        key = reg_sdk._apikey_create(team["id"], "hook")["api_key"]
+
+        release = threading.Event()
+        entered = threading.Event()
+
+        def _blocking_check_new_country(org_id, country, store, now=None):
+            entered.set()
+            release.wait(_STALL_ESTABLISHED_S * 4)
+            return False
+
+        class _StubEngine:
+            store = object()
+
+        monkeypatch.setattr(ab, "get_engine", lambda: _StubEngine())
+        monkeypatch.setattr(ab, "check_new_country",
+                            _blocking_check_new_country)
+        app = create_http_app(allowed_origins=["https://app.premiselabs.co"],
+                              _registry_sdk=reg_sdk)
+        try:
+            yield app, key, entered, release
+        finally:
+            # The seam is DELIVERY-preserving (``cancel_on_timeout=False``), so
+            # the bound abandons only the AWAIT: the stub is still parked on an
+            # ``abuse``-pool worker. Release it, or it holds one of the pool's
+            # four process-lifetime workers for every later test.
+            release.set()
+
+    @staticmethod
+    def _mcp_headers(key: str) -> dict:
+        return {
+            "Authorization": f"Bearer {key}",
+            "CF-IPCountry": "US",
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+
+    def test_an_authenticated_mcp_call_answers_while_the_shared_pool_is_stalled(
+            self, geo_hooked_mcp_app):
+        """⛔ RED on the pre-#10720 shape, and the RED is a TIMEOUT, not a wrong
+        number: with every shared-executor slot held, the geo hop is queued on
+        that pool before `call_next`, so the request never reaches its handler.
+
+        The verb is `tools/list` on purpose — it is the one call in #10720's
+        record that reads NO data and still breached, so it cannot be explained
+        by a slow data plane.
+        """
+        import contextlib as _contextlib
+
+        import httpx
+        from starlette.applications import Starlette
+        from starlette.routing import Mount
+
+        app, key, hook_entered, _release = geo_hooked_mcp_app
+        # ⛔ MATCH ASYNCIO'S OWN WIDTH, not ``os.cpu_count() + 4``. 3.13+ derives
+        # the default from ``os.process_cpu_count()`` (cpuset-aware) and 3.12
+        # from ``os.cpu_count()``; on a CPUSET-RESTRICTED host the real pool is
+        # SMALLER than a ``cpu_count()`` estimate, so the ``occupied`` barrier
+        # below would never reach this width and the test would RED on a
+        # CORRECT implementation. ``pyproject`` allows >=3.12, so both arms
+        # matter. (The ``getattr`` default is ``None`` so the ``or`` yields the
+        # FUNCTION and the call below is unconditional — defaulting the
+        # ``getattr`` to ``os.cpu_count`` returns an un-called function and
+        # raises TypeError.)
+        width = min(32, ((getattr(os, "process_cpu_count", None)
+                          or os.cpu_count)() or 1) + 4)
+        answer: dict = {}
+
+        async def _run() -> None:
+            parent = Starlette(routes=[Mount("/mcp", app=app)])
+            loop = asyncio.get_running_loop()
+            release = threading.Event()
+            occupied = threading.Event()
+            lock = threading.Lock()
+            state = {"running": 0}
+
+            def _block() -> None:
+                with lock:
+                    state["running"] += 1
+                    if state["running"] >= width:
+                        occupied.set()
+                release.wait(_STALL_ESTABLISHED_S * 4)
+
+            blockers = [loop.run_in_executor(None, _block)
+                        for _ in range(width)]
+            try:
+                deadline = time.monotonic() + _STALL_ESTABLISHED_S
+                while not occupied.is_set():
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(
+                            f"the shared default executor never reached {width} "
+                            "running blockers — the pool was never full, so this "
+                            "run proves nothing about the request path (#10720)")
+                    await asyncio.sleep(0.01)
+                async with app.lifespan(app):
+                    transport = httpx.ASGITransport(app=parent)
+                    async with httpx.AsyncClient(
+                            transport=transport, base_url="http://test",
+                            follow_redirects=True) as ac:
+                        started = time.monotonic()
+                        try:
+                            response = await asyncio.wait_for(
+                                ac.post("/mcp/",
+                                        json={"jsonrpc": "2.0",
+                                              "method": "tools/list", "id": 1},
+                                        headers=self._mcp_headers(key)),
+                                timeout=_MCP_ANSWER_BOUND_S)
+                        except TimeoutError:
+                            answer["failure"] = (
+                                f"POST /mcp (tools/list) did not answer within "
+                                f"{_MCP_ANSWER_BOUND_S}s while all {width} "
+                                "shared-executor slots were occupied — the "
+                                "per-request R4 geo hook is still awaited on "
+                                "the SHARED pool before its handler (#10720)")
+                            return
+                        answer["status"] = response.status_code
+                        answer["body"] = response.text[:300]
+                        answer["elapsed"] = time.monotonic() - started
+            finally:
+                release.set()
+                for blocker in blockers:
+                    with _contextlib.suppress(Exception):
+                        await asyncio.wait_for(blocker, timeout=5)
+
+        asyncio.run(_run())
+        assert "failure" not in answer, answer.get("failure")
+        assert answer["status"] == 200, (
+            f"POST /mcp answered {answer['status']}: {answer['body']}")
+        assert hook_entered.wait(5.0), (
+            "the R4 geo hook never ran, so this test measured the absence of a "
+            "hop rather than where the hop goes (#10720)")
+
+    def test_the_mcp_hook_rides_the_bounded_abuse_lane(self, tmp_path,
+                                                       monkeypatch):
+        """The call SITE is pinned by its SURFACE LABEL, not only by timing:
+        `dispatch` must submit through `monitoring.run_abuse_hook_off_loop`
+        under the `/mcp` op name.
+
+        A behavioural timing test alone cannot name the lane, and the refusal
+        floor needs to say WHICH surface lost a record — so the op is asserted
+        here, and it is the ONLY thing asserted. Restoring `asyncio.to_thread`
+        records nothing here and reds.
+
+        ⛔ The other knobs — the 1 s bound, `pool="abuse"`,
+        `cancel_on_timeout=False` — are deliberately NOT re-pinned here:
+        ``tests/test_abuse_integration.py`` pins all three on the shared seam,
+        and a second copy in this file is free to drift from it. What is
+        surface-specific is the OP LABEL, which no other test can see.
+        """
+        import tortoise.monitoring as mon
+        from tortoise import abuse as ab
+        from tortoise.mcp_server import create_http_app
+
+        db_path = str(tmp_path / "rig.db")
+        reg_sdk = TortoiseSDK(db_path=db_path, namespace="registry")
+        team = reg_sdk._org_create("rig-team")
+        key = reg_sdk._apikey_create(team["id"], "rig")["api_key"]
+
+        class _StubEngine:
+            store = object()
+
+        monkeypatch.setattr(ab, "get_engine", lambda: _StubEngine())
+        monkeypatch.setattr(ab, "check_new_country",
+                            lambda *a, **kw: False)
+        real = mon.run_control_plane_call
+        seen: list[dict] = []
+
+        async def _record(fn, **kwargs):
+            seen.append(kwargs)
+            return await real(fn, **kwargs)
+
+        monkeypatch.setattr(mon, "run_control_plane_call", _record)
+        app = create_http_app(allowed_origins=["https://app.premiselabs.co"],
+                              _registry_sdk=reg_sdk)
+        with _mounted_test_client(app) as tc:
+            response, _body = _mcp_post(
+                tc, {"jsonrpc": "2.0", "method": "tools/list", "id": 1},
+                headers=self._mcp_headers(key))
+            assert response.status_code == 200, response.text
+
+        hook_calls = [c for c in seen
+                      if c.get("op") == "abuse.mcp_post_auth"]
+        assert hook_calls, (
+            "the /mcp R4 geo hook did not go through the bounded control-plane "
+            f"seam at all (ops seen: {[c.get('op') for c in seen]}) — a hop "
+            "back on `asyncio.to_thread` rides the loop's SHARED default "
+            "executor before the handler (#10720)")
+        # The op LABEL above is the surface-specific assertion. The pool, the
+        # bound and delivery preservation are pinned on the shared seam in
+        # ``tests/test_abuse_integration.py`` — not duplicated here.
+
+    def test_the_auth_resolution_rides_the_bounded_auth_lane(self, monkeypatch):
+        """#10720/#16149: BOTH Supabase-hosted resolutions are off the loop and
+        off the shared default executor, in the same pre-`call_next` block as
+        the geo hook.
+
+        * `resolve_oauth_access_token` used to ride `asyncio.to_thread` — the
+          loop's SHARED pool, the mechanism this issue removes — and OAuth is a
+          first-class hosted path (`/mcp` is mounted with
+          `emit_oauth_challenge=True` under tenant auth, so a connector's `oat_`
+          token lands here).
+        * `resolve_api_key` used to be called INLINE, i.e. ON the event loop
+          (#16149): no worker and no bound at all, so one degraded control plane
+          stalled EVERY concurrent request in the process. REST already
+          offloaded the identical call through this same seam
+          (`hosted_api._cp_offload(op="resolve_api_key")`), so the two surfaces
+          now match instead of diverging one line apart.
+
+        Driven through `dispatch` directly: the tenant-mode Supabase branch is
+        not reachable from the mounted app in this suite (`is_supabase_enabled()`
+        is False there, so the app-level tests take the local registry path),
+        and a test that never enters the branch cannot pin it.
+
+        The LANE is asserted (`pool="auth"`) because that is the one thing the
+        shared seam's own pins cannot express: the same seam serves the
+        best-effort hooks on `abuse`, and an auth resolution that landed on THAT
+        pool would let a saturated geo hook consume the capacity authentication
+        needs — the split #10618 exists to keep.
+        """
+        from starlette.requests import Request
+
+        import tortoise.monitoring as mon
+        import tortoise.supabase_control as sc
+        from tortoise import mcp_auth as ma
+
+        org = {"org_id": "org-auth-lane", "key_id": None, "scopes": [],
+               "delegation_depth": None}
+        seen: list[tuple[str, str | None]] = []
+        real = mon.run_control_plane_call
+
+        async def _record(fn, **kwargs):
+            seen.append((kwargs.get("op"), kwargs.get("pool")))
+            return await real(fn, **kwargs)
+
+        monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+        monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+        monkeypatch.setattr(sc, "resolve_api_key", lambda cp, tok: dict(org))
+        monkeypatch.setattr(mon, "run_control_plane_call", _record)
+
+        import tortoise.oauth as oauth_mod
+        monkeypatch.setattr(oauth_mod, "resolve_oauth_access_token",
+                            lambda cp, tok: dict(org))
+
+        async def _call_next(_request):
+            return "REACHED-HANDLER"
+
+        def _request(token: str) -> Request:
+            return Request({
+                "type": "http", "method": "POST", "path": "/mcp/",
+                "headers": [(b"authorization", f"Bearer {token}".encode())],
+                "query_string": b"",
+            })
+
+        async def _run() -> list:
+            return [
+                await ma.OrgResolutionMiddleware(lambda s, r, snd: None)
+                    .dispatch(_request("tt_auth_lane_key"), _call_next),
+                await ma.OrgResolutionMiddleware(lambda s, r, snd: None)
+                    .dispatch(_request("oat_auth_lane_token"), _call_next),
+            ]
+
+        outcomes = asyncio.run(_run())
+        assert outcomes == ["REACHED-HANDLER", "REACHED-HANDLER"], outcomes
+        assert seen == [("resolve_api_key", "auth"),
+                        ("oauth.resolve_access_token", "auth")], (
+            "both hosted /mcp auth resolutions must ride the bounded control-"
+            f"plane seam on the AUTH lane; ops/pools seen: {seen}. A resolution "
+            "that runs inline blocks the loop; one on `asyncio.to_thread` rides "
+            "the SHARED executor before any handler; and one on the `abuse` "
+            "lane lets a saturated telemetry hook starve authentication "
+            "(#10720/#16149)")

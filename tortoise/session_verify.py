@@ -179,6 +179,18 @@ HEADLESS_FIRABLE: dict[str, bool] = {
     # it".  Same ruling class as Pi's extension: not firable BY THIS COMMAND,
     # not untestable.
     "openclaw": False,
+    # #15545 stage 2: Hermes' seam is a native Python PLUGIN loaded in-process by
+    # Hermes (``pre_llm_call`` / ``on_session_end`` / ``on_session_finalize``) —
+    # there is no command this verifier can execute and present as "Hermes
+    # fired it". Same ruling class as Pi's extension and OpenClaw's plugin: not
+    # firable BY THIS COMMAND, not untestable.
+    "hermes": False,
+    # #15607 stage 2: Antigravity's seam IS a command this verifier can run —
+    # a shell hook that reads its documented stdin payload and files from it —
+    # so it joins the fireable class rather than the in-process-plugin one.
+    # ⚠️ The PAYLOAD below is built from Antigravity's hook reference, not from
+    # a live session (#15607 unknown 3).
+    "antigravity": True,
 }
 
 #: Why a non-firable harness's links are UNVERIFIABLE.  Named per harness so
@@ -229,6 +241,22 @@ UNVERIFIABLE_REASON: dict[str, str] = {
         "tests/test_openclaw_seam.py), and the installed artifact is loaded and "
         "fired by that test file (into a temp HOME); the residual — a live "
         "OpenClaw gateway loading the installed plugin — is manual-only."),
+    # #15545: scoped and plain, like Pi's and OpenClaw's. The plugin IS the seam
+    # (one module registers both halves), and its handler logic is exercised
+    # hermetically by ``tests/test_hermes_seam.py``, which loads the SHIPPED
+    # artifact into a temp HOME and fires the real hooks against a real SQLite
+    # store with the POST captured. The residual — a live Hermes process loading
+    # the installed plugin — is capstone #15562.
+    "hermes": (
+        "Hermes' seam is a native Python plugin loaded in-process by Hermes "
+        f"({capture_install.hermes_plugin_dir('~')}/"
+        f"{capture_install.HERMES_ENTRY_NAME}), "
+        "not a command this verifier can execute; the install leg is therefore "
+        "not firable by this command. The seam's handler logic is exercised "
+        "by tests/test_hermes_seam.py, which loads the installed artifact into "
+        "a temp HOME and fires the registered hooks against a real SQLite "
+        "store; the residual — a live Hermes loading the installed plugin — is "
+        "manual-only (capstone #15562)."),
 }
 
 #: The capture EVENT each harness registers (the SessionStart seam is Claude's
@@ -237,6 +265,10 @@ _CAPTURE_EVENT: dict[str, str] = {
     "claude": "SessionEnd",
     "codex": capture_install.CODEX_EVENT,
     "cursor": capture_install.CURSOR_EVENT,
+    # #15607: Antigravity's capture half is registered on `Stop`; its
+    # `SessionStart` registration is the install-probe half and is deliberately
+    # not the event fired here (the same split as Claude's two events).
+    "antigravity": "Stop",
 }
 
 #: A probe transcript that carries one unambiguous, extractable claim — the
@@ -273,7 +305,13 @@ def resolve_install_root(harness: str,
     the harness's own default, resolved through the ONE shared resolver
     ``tortoise hook_install.default_root`` — Codex's ``$CODEX_HOME`` (default
     ``~/.codex``), Cursor's ``~/.cursor`` (no env override — Cursor has none),
-    Claude's cwd (project-scoped).  A harness with no ``HarnessLayout`` (its
+    Claude's cwd (project-scoped).  A harness with a WORKSPACE form resolves an
+    explicit ``install_dir`` through ``hook_install.explicit_dir_root`` — the
+    READER half of the split (``workspace_scope_root`` is the writers'), which
+    round-trips both ``<repo>/.agents`` and the layout's own ``$HOME`` root — so
+    ``--dir <repo>`` names the same seam the installer did (Antigravity:
+    ``<repo>/.agents``) instead of a root the client never reads (#16017).  A
+    harness with no ``HarnessLayout`` (its
     seam is not a scripted hook) is looked up in ``hook_install``'s
     ``ARTIFACT_CONTRACTS`` instead and resolved through
     ``hook_install.artifact_root`` — the SAME registry entry ``_static_findings``
@@ -281,6 +319,9 @@ def resolve_install_root(harness: str,
     one place and literal in another (#4680 review).
     """
     if install_dir is not None:
+        layout = hook_install.get_layout_optional(harness)
+        if layout is not None and layout.workspace_subdir is not None:
+            return hook_install.explicit_dir_root(layout, install_dir)
         return Path(install_dir)
     artifact = hook_install.artifact_root(harness, Path(home))
     if artifact is not None:
@@ -354,6 +395,24 @@ def _probe_payload(harness: str, session_id: str, transcript: Path,
             "hook_event_name": "SessionEnd",
             "reason": "verify",
         }
+    if harness == "antigravity":
+        # The documented Stop payload (docs `antigravity.google/docs/hooks`):
+        # camelCase system fields plus `fullyIdle`/`terminationReason`. ⚠️ Read
+        # from the reference, not observed on a live session (#15607).
+        return {
+            "hookEventName": "Stop",
+            "conversationId": session_id,
+            "transcriptPath": str(transcript),
+            "artifactDirectoryPath": str(transcript.parent),
+            "workspacePaths": [str(root)],
+            "cwd": str(root),
+            "modelName": "verify-probe",
+            "fullyIdle": True,
+            "terminationReason": "NO_TOOL_CALL",
+            "executionNum": 0,
+            "continuationActive": False,
+            "lastUserInput": "verify",
+        }
     # cursor
     return {
         "session_id": session_id,
@@ -386,6 +445,16 @@ def _write_probe_transcript(harness: str, directory: Path) -> Path:
                     "type": "message", "role": role,
                     "content": [{"type": "input_text", "text": content}],
                 },
+            })
+            for role, content in _PROBE_TURNS
+        ]
+    elif harness == "antigravity":
+        # Real Antigravity transcript.jsonl record shape (#16011/#16012/#16022):
+        # USER_INPUT / PLANNER_RESPONSE records with string content.
+        lines = [
+            _json.dumps({
+                "type": "USER_INPUT" if role == "user" else "PLANNER_RESPONSE",
+                "content": content,
             })
             for role, content in _PROBE_TURNS
         ]

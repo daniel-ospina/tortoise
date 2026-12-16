@@ -25,10 +25,10 @@ from .ids import now_iso, ulid
 # shared with the SDK doors and the hosted surfaces — see the leaf module.
 from .kind_fallbacks import named_kind
 
-# #11825: an :Event carries no lifecycle, so this door — the THIRD one onto an
-# Event node, after `create_entity` and `_update_entity` — refuses the terminal
-# half of the status vocabulary too. `live` is the leaf status module (it
-# imports nothing from here), so this adds no cycle.
+# #11825 → #15147: an :Event's lifecycle is the DECISION STATE TABLE, and this
+# door — the THIRD one onto an Event node, after `create_entity` and
+# `_update_entity` — runs the same guard, so the table holds here too. `live` is
+# the leaf status module and imports nothing from here, so this adds no cycle.
 from .live import label_names_an_event, refuse_event_lifecycle_state
 
 # #2782: the money value's WRITE gate, at the one seam that bypasses
@@ -101,6 +101,21 @@ _SERVER_MANAGED_EMBEDDING_KEYS = frozenset({
     "embedding_model",
     "embedding_revision",
     "embedding_text_hash",
+})
+
+#: The record's OWN names for a point's prior, refused at the `add_point` seam
+#: (#13207): `public.point` stores `baseline_source` + `(baseline_alpha,
+#: baseline_beta)` as PRIMARY (#7955's narrowed exception) and
+#: `baseline_system_default` as the recorded #2199 birth fact, so a caller who
+#: sets any of them forges a prior the graph's `ep_*` scalars contradict — and
+#: `_hydrate_rebuilt_point_baselines` then stamps it into the EP pair on every
+#: `rebuild_from_record`. Matched through `snake()` at the seam, so a camelCase
+#: alias cannot reach the same column by spelling.
+_BASELINE_RECORD_NAMES = frozenset({
+    "baseline_source",
+    "baseline_alpha",
+    "baseline_beta",
+    "baseline_system_default",
 })
 
 #: The record facts a CALLER must not set on `_emit`, on EITHER channel: no seam
@@ -336,6 +351,7 @@ _ENVELOPE_KEYS = frozenset({
     # reservation closed that intake only, and `EventAPI._emit` is the second
     # live journal door.
     "seq",
+    "_skos_inferred",  # SDK-owned type provenance, never a caller property.
     "initiated_by",
     "agent_id",
     "actor_user_id",
@@ -1481,6 +1497,105 @@ class EventAPI:
         self._svbp = None
 
     # -- internals -----------------------------------------------------------
+    def _refuse_event_state(self, props: dict, record_map: dict, *,
+                            door: str, degrade_read: bool = False) -> None:
+        """Refuse an ILLEGAL ``:Event`` lifecycle write, with the node's STORED half.
+
+        The decision state table (#15147 S3) is decided by TWO fields —
+        ``status`` and ``endedAt`` — and a record routinely declares only ONE of
+        them, because the writer applies ``SET n += $props`` over the
+        node it already has. So the door must judge the row that will RESULT, not
+        the delta, or `ARM 2` of :func:`~tortoise.live.refuse_event_lifecycle_state`
+        never runs and a shipped public door stores rows
+        `docs/ONTOLOGY.md` §4.5 declares impossible.
+
+        ⛔ EVERY DOOR THAT CAN UPDATE AN EXISTING ``:Event`` REACHES THIS — the
+        `EventRecorded` chokepoint itself, the `EntityMutated` state-op arm, and
+        their two eager twins on ``emit_belief``; every other Event door's write
+        passes the chokepoint, so it is covered without a call of its own
+        (``add_event`` refuses the WORD eagerly, with the declared half only, so
+        it reads no node on the create path). Measured at #15179's review, and
+        again one arm over by this lane: the state-op doors stored a concluded
+        decision as `deprecated` WITH its outcome, and `EventRecorded` on an
+        existing decision's id stored the same impossible row — the class this
+        file's comments keep recording, where a door LIST is not a boundary.
+
+        ``props`` is the map whose keys are applied (the ``state`` map for a state
+        op, the record map for `EventRecorded`); ``record_map`` locates the node
+        (``id``, else the ``eventId`` ``_upsert_event`` also reads). ONE read —
+        :func:`tortoise.decision_lifecycle.stored_event_lifecycle` — so this door,
+        the two state-op arms and ``sdk._update_entity`` cannot disagree about
+        which fields the table sees, which is how the `status` omission that made
+        a word-less delta a FALSE refusal got in.
+
+        ``degrade_read`` is the eager ``emit_belief`` posture: those arms sit
+        OUTSIDE that door's best-effort ``except``, so an unreadable handle must
+        not become the one I/O failure the door lets escape (measured at
+        ``3f5c61601``: `OSError` out of a public method, journal delta 0). ``_emit``
+        re-runs this at its commit point, where PROPAGATING is correct — aborting
+        before a write is the atomicity rule the guards beside this one state.
+        """
+        from .decision_lifecycle import stored_event_lifecycle
+        from .live import declares_event_state_key
+
+        # ⛔ READ ONLY WHEN THE RECORD DECLARES LIFECYCLE STATE, and the gate is
+        # load-bearing in BOTH directions:
+        #   • a record that declares none of `status`/`outdated`/`endedAt` cannot
+        #     move the row, so the merge cannot refuse anything a declared-only
+        #     judgement would accept — and skipping the read there keeps a
+        #     RE-RECORD of a legacy illegal row (ingest re-runs `_upsert_event` on
+        #     ids that already exist) from failing on a state no call is changing.
+        #     That is the over-block class the guards beside this one record;
+        #   • a record that declares one of them and omits `eventKind` — the
+        #     `EntityMutated` restatus shape, which never carries the kind — MUST
+        #     read, because the stored node is the only place the kind exists.
+        # It is also what keeps this off the hot path: a plain `EventRecorded`
+        # write reads no node at all, which is why the arm-level comment in
+        # `emit_belief` can still say the graph is read once per record.
+        _stored = None
+        if declares_event_state_key(props):
+            _id = record_map.get("id")
+            if _id is None:
+                _id = record_map.get("eventId")
+            try:
+                _stored = stored_event_lifecycle(
+                    getattr(self.projection, "g", None), _id)
+            except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
+                # ⛔ NOT `OSError` (#15179 review F2, measured): the class a
+                # FalkorDB outage actually raises is `redis.exceptions
+                # .ConnectionError`, whose MRO is `[ConnectionError, RedisError,
+                # Exception]` — `issubclass(..., OSError)` is FALSE, so an
+                # `except OSError` here can never fire on the outage it claims to
+                # absorb, and the degrade posture is INERT. A guard that cannot
+                # fire is worse than none: it reads as a fallback while leaving
+                # the door to die exactly as before.
+                #
+                # A BROAD catch is sound HERE and nowhere wider: the try body is
+                # ONE statement — the graph read — so nothing but the read's own
+                # failure can reach this arm. It still cannot swallow a payload
+                # refusal (those are raised by `refuse_event_lifecycle_state`
+                # BELOW, outside this try).
+                if not degrade_read:
+                    raise
+                logger.warning(
+                    "stored event lifecycle unreadable at %s (%s); judging the "
+                    "declared half alone", door, exc)
+                _stored = None
+        # ⛔ #15195: the selection is EDGES, so the door cannot see it. The count is
+        # passed in, and the rule it feeds is "a decision that already chose
+        # cannot be called off" — retracting the selection is the reopen path.
+        # A read failure here must not turn a write into a refusal: the count is
+        # best-effort, exactly like the stored-half read above.
+        from .decision_lifecycle import selected_count as _sel_count
+        try:
+            _selected = _sel_count(
+                getattr(self.projection, "g", None), _id)
+        except Exception:
+            _selected = 0
+        refuse_event_lifecycle_state(
+            props, door=door, event_kind=record_map.get("eventKind"),
+            stored=_stored, selected_count=_selected)
+
     def _refuse_unapproved_kinds(self, payload: dict, *,
                                 graph_reads: bool = True) -> None:
         """#5475 (residual): a journal-first write may not install a pack.
@@ -1669,9 +1784,17 @@ class EventAPI:
                 if not isinstance(_map, dict):
                     continue
                 _inner = _map.get("event")
-                refuse_event_lifecycle_state(
-                    _inner if isinstance(_inner, dict) else _map,
-                    door=f"the `{type_}` envelope")
+                _record_map = _inner if isinstance(_inner, dict) else _map
+                # #15147: the EVENT KIND drives the decision state table. A
+                # create door has no stored node, and `_upsert_event` MERGEs by
+                # `id`/`eventId` — so a record naming an EXISTING event can
+                # UPDATE it, and the stored half is what makes the declared
+                # `status`/`endedAt` merge the row that results
+                # (measured at #15179: `EventRecorded` on a concluded decision's
+                # id stored `deprecated` + its outcome, the same impossible row
+                # the state-op arms stored).
+                self._refuse_event_state(_record_map, _record_map,
+                                         door=f"the `{type_}` envelope")
         # ── #11825 (review cycle 3, P1; moved to this chokepoint in cycle 6) ──
         # The FIFTH shape — a STATE OP on an `:Event`. Gating on
         # `type_ == "EventRecorded"` left the seam open one record type over. A
@@ -1756,8 +1879,13 @@ class EventAPI:
                     and label_names_an_event(_map.get("label"))
                     and _op in _ENTITY_MUTATION_STATE_OPS):
                 _state = _map.get("state")
-                refuse_event_lifecycle_state(
-                    _state if isinstance(_state, dict) else {},
+                # #15179 review P1: the STATE arm needs the NODE, not the delta —
+                # `state` carries one or both of `status`/`endedAt`, so
+                # without the stored half `eventKind` read as None,
+                # `names_a_decision(None)` was False, ARM 2 never ran, and only
+                # the four-word arm applied. See `_refuse_event_state`.
+                self._refuse_event_state(
+                    _state if isinstance(_state, dict) else {}, _map,
                     door=f"the `{type_}` envelope")
         if record:
             if len(record) > 1:
@@ -2298,9 +2426,13 @@ class EventAPI:
         # `_emit`, so the two cannot disagree about which map is the record.
         if type_ == "EventRecorded":
             _inner = payload.get("event")
-            refuse_event_lifecycle_state(
-                _inner if isinstance(_inner, dict) else payload,
-                door="EventAPI.emit_belief")
+            _record_map = _inner if isinstance(_inner, dict) else payload
+            # `degrade_read`: this arm is OUTSIDE the best-effort `except` below,
+            # and `_emit` re-runs the same guard at its commit point. See
+            # `_refuse_event_state`.
+            self._refuse_event_state(_record_map, _record_map,
+                                     door="EventAPI.emit_belief",
+                                     degrade_read=True)
         # ── #11825 (review cycle 3, P1): the FIFTH shape — a STATE OP on an `:Event` ──
         # Gating on `type_ == "EventRecorded"` left the seam open one record type
         # over. A caller can hand this door the canonical state-op record for ANY
@@ -2352,10 +2484,17 @@ class EventAPI:
         if label_names_an_event(payload.get("label")) \
                 and isinstance(payload.get("op"), str) \
                 and payload.get("op") in _ENTITY_MUTATION_STATE_OPS:
-            _state = payload.get("state")
-            refuse_event_lifecycle_state(
-                _state if isinstance(_state, dict) else {},
-                door="EventAPI.emit_belief")
+            # ── #15179 review P1: the STORED half, at this door too ───────
+            # The same read, merge and table as `_emit`'s state-op arm — this
+            # call exists to answer with a refusal that NAMES the door the caller
+            # used, before the best-effort `except` below can swallow it. The
+            # read is DEGRADED rather than propagated (`degrade_read`), for the
+            # I/O post the arm above documents; `_emit` re-reads at its commit
+            # point.
+            self._refuse_event_state(
+                payload.get("state") if isinstance(payload.get("state"), dict)
+                else {}, payload, door="EventAPI.emit_belief",
+                degrade_read=True)
         try:
             self._emit(type_, **payload)
         except Exception as exc:  # noqa: BLE001, RUF100
@@ -2616,6 +2755,39 @@ class EventAPI:
                 f"{_forged} are server-managed journal fields (embedding "
                 "identity / provenance) and cannot be set via "
                 "add_point(fields=...)")
+        # ⛔ #13207: THE BASELINE TRIPLE IS CLOSED HERE TOO, and this seam is
+        # the one that made the gap CONSEQUENTIAL. `_sanitize_props` (SDK) and
+        # `mcp_server._reject_server_managed_props` refuse these names, and the
+        # comment above says why this seam needs its own entry: `add_point` is
+        # "the one producer that never reaches `_sanitize_props`", so it
+        # journals caller `fields` verbatim. Before #13207 a forged pair there
+        # failed CLOSED (the CHECK refused the record write); after it the
+        # forged triple is stored CLEANLY and `_hydrate_rebuilt_point_baselines`
+        # then stamps it into `ep_alpha`/`ep_beta` on every
+        # `rebuild_from_record` — a fail-closed shape turned into a successful
+        # forgery. `baseline_system_default` is in the set for the same reason:
+        # it is the marker the system-default hydration arm keys on, so a
+        # caller who sets it forges the #2199 birth fact.
+        #
+        # ⛔ MATCHED ON `snake(k)`, like `sdk._sanitize_props`: the record
+        # resolves every prop key through `snake()`, so `baselineAlpha` reaches
+        # the same `public.point` COLUMN as `baseline_alpha` and a literal-name
+        # list would let the alias through. `isinstance(k, str)` keeps this
+        # from reporting a non-`str` carrier as a baseline field — that is
+        # `_refuse_non_str_keys`'s job on the record channel, name-independently
+        # (#11996 review round 15), and folding the two would mis-diagnose it.
+        from .record_projection import snake as _snake  # local: import weight
+        _baseline_forged = sorted(
+            k for k in fields
+            if isinstance(k, str) and _snake(k) in _BASELINE_RECORD_NAMES)
+        if _baseline_forged:
+            raise ValueError(
+                f"{_baseline_forged} are baseline fields the dedicated "
+                "writers own (the record's own names for an author-set prior, "
+                "and the #2199 birth marker) — the record stores them as "
+                "PRIMARY and a rebuild hydrates them into the EP scalars, so a "
+                "caller value is a forged prior, not a property. They cannot "
+                "be set via add_point(fields=...) (#13207).")
         # #5256: resolve the extractedFrom read-version from the :Source on the
         # LIVE path and put it in the payload, so the Point's OWN journaled
         # snapshot carries it and the replay never re-reads the Source (whose
@@ -3085,9 +3257,13 @@ class EventAPI:
         leg keeps serving it. Both are refused here, through the ONE shared
         predicate the SDK doors use (`live.refuse_event_lifecycle_state`), so a
         fourth door cannot be wired with half of it. Since #13100 (S7) the rule
-        is the WHOLE key: any non-``None`` ``status`` is refused, because a
-        thing that has not happened yet is a PLAN
-        (``tortoise/planned_occurrence.py``), not an Event with a progress word.
+        is the LIFECYCLE VOCABULARY plus, for a ``decision`` event, the state
+        table: ``draft`` / ``live`` / ``deprecated`` / ``superseded`` are
+        accepted (the reversal of #13100, #15147), and a decision's state is
+        ``(status, endedAt)`` — what it SELECTED is its ``selectedIn`` edges
+        (#15195), zero or more, so "concluded without choosing" is an ordinary
+        record. A thing that has not happened yet may still be a PLAN
+        (``tortoise/planned_occurrence.py``).
 
         ⛔ This door is not "internal": `EventAPI` is a shipped public class,
         the MCP server constructs it for `mine_conversation`, and
@@ -3099,7 +3275,8 @@ class EventAPI:
         _refuse_caller_named_funnel_keys(extra, "`add_event`")
         # #11825: refused BEFORE the emit, so a refused call appends nothing to
         # the journal and writes nothing to the graph.
-        refuse_event_lifecycle_state(extra, door="EventAPI.add_event")
+        refuse_event_lifecycle_state(extra, door="EventAPI.add_event",
+                                     event_kind=event_kind)
         self._emit("EventRecorded",
                    id=event_id,
                    eventKind=event_kind,

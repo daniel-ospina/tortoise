@@ -354,7 +354,7 @@ class TestClosedVocab:
         # retired `objectKind: document` — a document is a `:Source` — and §5
         # dropped it, so it is not part of the closed objectKind vocabulary.
         for kind in ("Project", "WorkItem", "Problem", "tag",
-                     "user", "skill", "tool", "agent", "workflow",
+                     "user", "skill", "tool", "workflow",
                      "agreement", "standard", "other", "strategy", "plan",
                      "goal", "target"):
             assert kind in vocab, f"{kind} missing from closed vocab"
@@ -363,6 +363,11 @@ class TestClosedVocab:
         # The retired kind must stay OUT: the positive loop above cannot notice a
         # RE-ADD (D10 — #5013, ONTOLOGY v3.15, #5022).
         assert "document" not in vocab and "core:document" not in vocab
+        # `agent` moved to the §5 SUBJECT axis in #15707 (owner ruling
+        # 2026-12-09, 4C), so the closed objectKind vocabulary must not carry it
+        # either — same fence as `document` above: the positive loop cannot
+        # notice a re-add.
+        assert "agent" not in vocab and "core:agent" not in vocab
         # pack kinds present too
         assert "product-strategy:product" in vocab
 

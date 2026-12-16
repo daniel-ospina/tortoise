@@ -37,7 +37,10 @@ import re
 import sys
 from pathlib import Path
 
-from tests._docs_drift_step import EXPECTED_DOCS_DRIFT_STEP
+from tests._docs_drift_step import (
+    EXPECTED_DOCS_DRIFT_STEP,
+    gate_scope_violations,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 GENERATOR = ROOT / "tools" / "mcp_rename_table.py"
@@ -83,16 +86,19 @@ RETIRED_LITERAL: dict[str, str] = {
     # miners, each naming the `items=`/`conversation=`/`directory=` arm that
     # reproduces it.
     "tortoise_checkpoint": (
-        'tortoise_mine_knowledge_from_session(items=..., agent_name=..., threshold=...)'
+        'tortoise_ingest_knowledge(items=..., agent_name=..., threshold=...)'
     ),
     "tortoise_session_capture": (
-        'tortoise_mine_knowledge_from_session(conversation=..., harness=..., session_id=..., '
+        'tortoise_ingest_knowledge(conversation=..., harness=..., session_id=..., '
         'machine_id=..., model=...)'
     ),
     "tortoise_mine_conversations": (
         'tortoise_mine_knowledge_from_directory(directory=..., extract_entities=...)'
         ' for a corpus — the single-transcript arm is'
-        ' tortoise_mine_knowledge_from_session(conversation=<transcript>, source_id=...)'
+        ' tortoise_ingest_knowledge(conversation=<transcript>, source_id=...)'
+    ),
+    "tortoise_mine_knowledge_from_session": (
+        'tortoise_ingest_knowledge(text=..., conversation=..., items=...)'
     ),
     # #3540 ruling B: the two per-source switches retired into the ONE
     # consolidated source-management operation (net one tool fewer).
@@ -152,7 +158,8 @@ RETIRED_LITERAL: dict[str, str] = {
     "tortoise_invalidate":
         "tortoise_supersede_knowledge(id, corrected_by_id, transfer_edges=False)",
     "tortoise_mitigate_operator":
-        "tortoise_adjust_relationship(id, reason=..., strength=..., credibility=...)",
+        "tortoise_adjust_relationship(id, reason=..., magnitude=..., charge=..., "
+        "credibility=...)",
     "tortoise_operator_action":
         'tortoise_adjust_relationship(id, action="mitigate"|"annotate", ...)',
     "tortoise_promote_point": 'tortoise_refresh_confidence(scope="promote", point_id=...)',
@@ -617,8 +624,18 @@ def test_destination_counts_table_and_prose_are_arithmetic() -> None:
     # (`manage_sources`, the consolidated source-management operation), so the
     # approved target surface moved 26 -> 27. It is a target ADDITION with a
     # served-surface REDUCTION — the tool count still fell by one.
-    assert n_targets == 27, (
-        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 27"
+    # #15147 S9: the owner approved ONE more (`rank_options`, the read-only
+    # decision-scoped ranking), so the target moved 27 -> 28 at THIS PR's head.
+    # #15195 (owner-approved 2026-12-07, recorded as the amendment in
+    # `docs/product/canonical-mcp-tools.md` and relayed by PR #15519) approved a
+    # DIFFERENT door, `choices`, taking main 27 -> 28 independently. ⛔ The merged
+    # target is therefore 29, not 28: two separately approved additions, each with
+    # its own amendment, stack. Neither amendment is re-derived here, and a target
+    # added WITHOUT one still reds this row.
+    assert n_targets == 29, (
+        f"the bucket sentence says {n_targets} MCP targets; the approved target surface is 29 "
+        "(27 at #3540 + `choices` at the #15195 amendment + `rank_options` at the "
+        "#15147 S9 approval)"
     )
     assert on_mcp + sdk_only + tenancy + removed == n_tools
 
@@ -742,8 +759,10 @@ def test_b1_states_plainly_that_there_are_no_disagreements() -> None:
     # read/query containers carry the list envelope at the handler
     # (`_row_section_envelope`). No container row arrives, so this map gains nine names
     # and `counts.retired` in `config/surface-manifest.yml` gains the same nine.
-    assert len(RETIRED_LITERAL) == 82, (
-        f"the redirect map is {len(RETIRED_LITERAL)} names, not the landed 82"
+    # 82 -> 83 at #15761 Option A: `tortoise_mine_knowledge_from_session` retires forward
+    # into `tortoise_ingest_knowledge` (live stays 29, Net 0).
+    assert len(RETIRED_LITERAL) == 83, (
+        f"the redirect map is {len(RETIRED_LITERAL)} names, not the landed 83"
     )
 
 
@@ -1296,9 +1315,9 @@ def test_docs_only_edit_of_the_generated_doc_is_guarded_by_the_docs_job() -> Non
         "make the check inherit the docs-PR skip it exists to close"
     )
     docs_job = ci["jobs"]["docs"]
-    assert "if" not in docs_job, (
-        "the docs job must be unconditional — a job-level `if` makes the guard skippable"
-    )
+    # The docs job's own `if:` refusal is part of the SHARED scope policy below
+    # (`gate_scope_violations`), so it is no longer restated here: a local copy is the one-edit-reds-
+    # one-shard drift `tests/_docs_drift_step.py` exists to end (#11412).
     required = json.loads((ROOT / "docs" / "ci" / "required-contexts.json").read_text())
     assert "docs" in required["required_contexts"], (
         "the docs job must be a REQUIRED context, or a skipped check blocks nothing"
@@ -1328,28 +1347,12 @@ def test_docs_only_edit_of_the_generated_doc_is_guarded_by_the_docs_job() -> Non
         f"the drift step may carry only {sorted(_allowed_step_keys)}; found "
         f"{_extra_keys}. Any other Actions step key is a silencing vector (#2656)"
     )
-    for scope, label in ((ci, "ci.yml"), (docs_job, "the docs job")):
-        _run_defaults = (scope.get("defaults") or {}).get("run") or {}
-        for key in ("shell", "working-directory"):
-            assert not _run_defaults.get(key), (
-                f"a `defaults.run.{key}` on {label} can swallow the drift check's "
-                "exit code or run it against a stub tree (#2656)"
-            )
-        # Neither of these is a key ON the drift step, so the allow-list above
-        # cannot see them, and each shims `python3` for the whole scope beneath.
-        assert "if" not in scope, (
-            f"an `if:` on {label} can skip the guard entirely — the `docs` job is a "
-            "REQUIRED context and a skipped job never runs the `--check`s (#2656)"
-        )
-        assert not scope.get("env"), (
-            f"an `env:` on {label} can shim PATH for every step beneath it — "
-            "including the drift check (#2656)"
-        )
-        assert "container" not in scope, (
-            f"a `container:` on {label} replaces the image the `--check`s run in; "
-            "with a doctored image they pass vacuously and the drift step's own "
-            "shape stays clean (#2656)"
-        )
+    # The scope-level knobs (`defaults.run`, `if:`, `env:`, `container:`) on the workflow and on the
+    # `docs` job are ONE policy shared with `tests/test_merge_throughput.py`, so it lives in
+    # `tests/_docs_drift_step.py` beside `EXPECTED_DOCS_DRIFT_STEP` for the same #11412 reason: a
+    # policy stated twice reds two shards on the next correct edit.
+    _scope_violations = gate_scope_violations(ci, docs_job)
+    assert not _scope_violations, "\n".join(_scope_violations)
     # A sibling step can install the shim without touching the drift step:
     # appending a directory holding an `exit 0` stub named `python3` to
     # `$GITHUB_PATH` leaves the drift step's own shape pristine. This scan reds

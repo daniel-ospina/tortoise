@@ -12,6 +12,7 @@ created: 2026-07-09
 
 > **What this is:** A synthesis of the model routing, write-cost, and ingestion decisions for V1. Distills the 8-strategy write-cost research to what's actually needed given the V1 architecture. Action items for folding into `embedding-retrieval.md` and `v1-strategy-2026-07-09.md`.
 > **Depends on:** `v1-strategy-2026-07-09.md`, `embedding-retrieval.md`, `source-operator-event.md`, `MEMORY_TYPES.md`, Tortoise `README.md` + `BUILD_PLAN.md` (Connor's repo).
+> **#15919 — read this before following any reference below:** `v1-strategy-2026-07-09.md` and `2026-07-09-v2-integration-map.md` were **RETIRED from this public repo**; company strategy and integration sequencing are private-company documents and live in `premise-labs` (see `CONTRIBUTING.md` → "May this be committed to a public repo?"). The mentions below are kept as the historical record of what this synthesis was written against, not as available reading. The public product and architecture documents are the ones linked from `index.md` and `docs/00_index.md`.
 
 ---
 
@@ -146,6 +147,6 @@ This is cheap (regex + word list, no LLM) and prevents wasted extraction calls o
 
 *See `MEMORY_TYPES.md` for the 5-type memory taxonomy this architecture implements (semantic, episodic, epistemic, procedural, working).*
 *See `source-operator-event.md` for the entity classes (Source #28, Operator #29, Event #30) and the NAND/IMPL + PGMax decision.*
-*See `v1-strategy-2026-07-09.md` for product scope and competitive positioning.*
+*See `v1-strategy-2026-07-09.md` for product scope and competitive positioning — **RETIRED from this public repo in #15919** (private-company material, now in `premise-labs`).*
 *See `embedding-retrieval.md` for the 3-tier retrieval model and hybrid query patterns.*
-*See `2026-07-09-v2-integration-map.md` for the V2 data source and application landscape.*
+*See `2026-07-09-v2-integration-map.md` for the V2 data source and application landscape — **RETIRED from this public repo in #15919** (private-company material, now in `premise-labs`).*

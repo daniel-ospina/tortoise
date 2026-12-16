@@ -1,0 +1,759 @@
+{
+  "head_menu_size": 47,
+  "rows": 45,
+  "arms": {
+    "control_with_architecture": {
+      "menu_size": 48,
+      "kind_match_all": 20,
+      "kind_match_gated": 15,
+      "gated_total": 25,
+      "assigned_counts": {
+        "rule": 19,
+        "statement": 13,
+        "architecture": 8,
+        "risk": 3,
+        "epic": 1,
+        "issue": 1
+      },
+      "items": [
+        {
+          "id": 1,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "architecture",
+          "match": false
+        },
+        {
+          "id": 2,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "architecture",
+          "match": false
+        },
+        {
+          "id": 3,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 4,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 5,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 6,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 7,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 8,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 9,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 10,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 11,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 12,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 13,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "architecture",
+          "match": false
+        },
+        {
+          "id": 14,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "architecture",
+          "match": false
+        },
+        {
+          "id": 15,
+          "lane": "A",
+          "gold_kind": "decision",
+          "assigned": "architecture",
+          "match": false
+        },
+        {
+          "id": 16,
+          "lane": "A",
+          "gold_kind": "target",
+          "assigned": "rule",
+          "match": false
+        },
+        {
+          "id": 17,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 18,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "architecture",
+          "match": false
+        },
+        {
+          "id": 19,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 20,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 21,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 22,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 23,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "risk",
+          "match": false
+        },
+        {
+          "id": 24,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "architecture",
+          "match": false
+        },
+        {
+          "id": 25,
+          "lane": "B",
+          "gold_kind": "decision",
+          "assigned": "rule",
+          "match": false
+        },
+        {
+          "id": 26,
+          "lane": "C",
+          "gold_kind": "statement",
+          "assigned": "statement",
+          "match": true
+        },
+        {
+          "id": 27,
+          "lane": "C",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 28,
+          "lane": "C",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 29,
+          "lane": "C",
+          "gold_kind": "risk",
+          "assigned": "risk",
+          "match": true
+        },
+        {
+          "id": 30,
+          "lane": "C",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 31,
+          "lane": "C",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 32,
+          "lane": "C",
+          "gold_kind": "rule",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 33,
+          "lane": "C",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 34,
+          "lane": "C",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 35,
+          "lane": "C",
+          "gold_kind": "risk",
+          "assigned": "risk",
+          "match": true
+        },
+        {
+          "id": 36,
+          "lane": "C",
+          "gold_kind": "target",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 37,
+          "lane": "C",
+          "gold_kind": "decision",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 38,
+          "lane": "C",
+          "gold_kind": "rule",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 39,
+          "lane": "D",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 40,
+          "lane": "D",
+          "gold_kind": "\u2014",
+          "assigned": "epic",
+          "match": false
+        },
+        {
+          "id": 41,
+          "lane": "D",
+          "gold_kind": "\u2014",
+          "assigned": "issue",
+          "match": false
+        },
+        {
+          "id": 42,
+          "lane": "D",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 43,
+          "lane": "E",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 44,
+          "lane": "E",
+          "gold_kind": "\u2014",
+          "assigned": "architecture",
+          "match": false
+        },
+        {
+          "id": 45,
+          "lane": "E",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        }
+      ]
+    },
+    "after_no_architecture": {
+      "menu_size": 47,
+      "kind_match_all": 24,
+      "kind_match_gated": 18,
+      "gated_total": 25,
+      "assigned_counts": {
+        "rule": 24,
+        "statement": 12,
+        "workflow": 3,
+        "risk": 3,
+        "component": 1,
+        "epic": 1,
+        "issue": 1
+      },
+      "items": [
+        {
+          "id": 1,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "component",
+          "match": false
+        },
+        {
+          "id": 2,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "workflow",
+          "match": false
+        },
+        {
+          "id": 3,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 4,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 5,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 6,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 7,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "workflow",
+          "match": false
+        },
+        {
+          "id": 8,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 9,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 10,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 11,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 12,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 13,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 14,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 15,
+          "lane": "A",
+          "gold_kind": "decision",
+          "assigned": "rule",
+          "match": false
+        },
+        {
+          "id": 16,
+          "lane": "A",
+          "gold_kind": "target",
+          "assigned": "rule",
+          "match": false
+        },
+        {
+          "id": 17,
+          "lane": "A",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 18,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 19,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 20,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 21,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 22,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 23,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "risk",
+          "match": false
+        },
+        {
+          "id": 24,
+          "lane": "B",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 25,
+          "lane": "B",
+          "gold_kind": "decision",
+          "assigned": "rule",
+          "match": false
+        },
+        {
+          "id": 26,
+          "lane": "C",
+          "gold_kind": "statement",
+          "assigned": "statement",
+          "match": true
+        },
+        {
+          "id": 27,
+          "lane": "C",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 28,
+          "lane": "C",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 29,
+          "lane": "C",
+          "gold_kind": "risk",
+          "assigned": "risk",
+          "match": true
+        },
+        {
+          "id": 30,
+          "lane": "C",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 31,
+          "lane": "C",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 32,
+          "lane": "C",
+          "gold_kind": "rule",
+          "assigned": "workflow",
+          "match": false
+        },
+        {
+          "id": 33,
+          "lane": "C",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 34,
+          "lane": "C",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 35,
+          "lane": "C",
+          "gold_kind": "risk",
+          "assigned": "risk",
+          "match": true
+        },
+        {
+          "id": 36,
+          "lane": "C",
+          "gold_kind": "target",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 37,
+          "lane": "C",
+          "gold_kind": "decision",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 38,
+          "lane": "C",
+          "gold_kind": "rule",
+          "assigned": "rule",
+          "match": true
+        },
+        {
+          "id": 39,
+          "lane": "D",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 40,
+          "lane": "D",
+          "gold_kind": "\u2014",
+          "assigned": "epic",
+          "match": false
+        },
+        {
+          "id": 41,
+          "lane": "D",
+          "gold_kind": "\u2014",
+          "assigned": "issue",
+          "match": false
+        },
+        {
+          "id": 42,
+          "lane": "D",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 43,
+          "lane": "E",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 44,
+          "lane": "E",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        },
+        {
+          "id": 45,
+          "lane": "E",
+          "gold_kind": "\u2014",
+          "assigned": "statement",
+          "match": false
+        }
+      ]
+    }
+  },
+  "changed_rows": [
+    [
+      1,
+      "rule",
+      "architecture",
+      "component",
+      false,
+      false
+    ],
+    [
+      2,
+      "rule",
+      "architecture",
+      "workflow",
+      false,
+      false
+    ],
+    [
+      7,
+      "rule",
+      "rule",
+      "workflow",
+      true,
+      false
+    ],
+    [
+      13,
+      "rule",
+      "architecture",
+      "rule",
+      false,
+      true
+    ],
+    [
+      14,
+      "rule",
+      "architecture",
+      "rule",
+      false,
+      true
+    ],
+    [
+      15,
+      "decision",
+      "architecture",
+      "rule",
+      false,
+      false
+    ],
+    [
+      18,
+      "rule",
+      "architecture",
+      "rule",
+      false,
+      true
+    ],
+    [
+      24,
+      "rule",
+      "architecture",
+      "rule",
+      false,
+      true
+    ],
+    [
+      32,
+      "rule",
+      "statement",
+      "workflow",
+      false,
+      false
+    ],
+    [
+      38,
+      "rule",
+      "statement",
+      "rule",
+      false,
+      true
+    ],
+    [
+      44,
+      "\u2014",
+      "architecture",
+      "statement",
+      false,
+      false
+    ]
+  ]
+}

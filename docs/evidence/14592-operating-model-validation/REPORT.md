@@ -27,7 +27,7 @@ touches the record store.
 
 | Step | Door used | Why that is the product's own door |
 |---|---|---|
-| Write | `TortoiseSDK.mine_knowledge_from_session(conversation=…, session_id=…)` | `tool_registry` maps `tortoise_mine_knowledge_from_session` onto exactly this method (`sdk_method="mine_knowledge_from_session"`). It routes to `_capture_session` → `_extract_session_v2` → `extractor_v2.extract_session_v2` (S1 story → S2 map → S3 real-backend search → S4 gap review → S5 embed). |
+| Write | `TortoiseSDK.ingest_knowledge(conversation=…, session_id=…)` (the run recorded below predates #15842, which retired `mine_knowledge_from_session` forward into this door) | `tool_registry` maps `tortoise_ingest_knowledge` onto exactly this method (`sdk_method="ingest_knowledge"`). It routes to `_capture_session` → `_extract_session_v2` → `extractor_v2.extract_session_v2` (S1 story → S2 map → S3 real-backend search → S4 gap review → S5 embed). |
 | Read (search) | `tortoise_search`, `tortoise_search_knowledge`, `tortoise_suggest_entry_points` over **MCP stdio** (`python -m tortoise.mcp_server`) | This is literally the door the owner named. The client is `fastmcp.Client` against the real server process — not an in-process import of the same function. |
 | Read (structure) | `tortoise_graph_overview`, `tortoise_check_structure`, `tortoise_list_knowledge`, `tortoise_expand_relationships`, `tortoise_explore_connections`, `tortoise_recall`, `tortoise_check_confidence` — all over MCP stdio | Same. |
 | Isolation proof | `tortoise_graph_overview` **before** any write | Returns `Point 0, Event 0, Subject 0, Object 0, Source 0` — recorded below. |

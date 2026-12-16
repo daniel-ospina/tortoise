@@ -351,10 +351,13 @@ def main() -> int:
     print()
 
     # ---- 5. the multi-year projection -------------------------------------
-    # Write rate: `docs/drafts/2026-08-09-economics-guardrails.md` §F3 records
-    # the power user at 390 captures/month (13/day); the LIGHT user's ~100/mo is
-    # the same document's §4 ("only reachable by light users (~100/mo)"), which
-    # is the only light-user rate it states. ⛔ The first version of this probe
+    # Write rate: the power user at 390 captures/month (13/day); the LIGHT user's
+    # ~100/mo is the same analysis' §4 ("only reachable by light users (~100/mo)"),
+    # the only light-user rate it states. Both come from
+    # `docs/drafts/2026-08-09-economics-guardrails.md` §F3/§4, which moved to the
+    # private company repo with `tortoise#15536` — they are USAGE assumptions (what
+    # a customer does), not our cost basis, so they are restated here and this
+    # projection keeps its own denominator. ⛔ The first version of this probe
     # used 30/mo and attributed it to §F3, which states no light-user rate at
     # all — so the light rows were the one figure in the bundle a reader could
     # not derive from the cited artifact (cycle-6 review, measured).

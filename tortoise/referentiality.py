@@ -13,7 +13,10 @@ emits is minted — measured 2026-09-24, **62.3 % of Objects are ``^(the )<X>`` 
 descriptions** (4,900 of 7,859). ``apply_vet``'s Rule 2 (*"a referenced entity is never
 removed"*) means no discard rule can ever move that share: every extracted Object is
 named by the claim that produced it, so the repair is **not creating it in the first
-place** (``tests/test_e1_e2_measurement.py`` pins the 0.0). That is this module's job.
+place**. ⚠️ The arm that pinned that ``0.0`` movement
+(`tests/test_e1_e2_measurement.py`) was DELETED by ``#15731`` under the ``#14948``
+ruling, so the figure above is a HISTORICAL measurement of this module's motivation,
+not a currently pinned invariant. That is this module's job either way.
 
 **What this module can decide, and what it cannot — stated exactly.**
 It decides only the class where **the referent is not recoverable from the phrase at

@@ -9,8 +9,15 @@ labelled by hand, and states where each label comes from. The rule is simple:
 
 The unit of record is **the labelled case**, not the script that scores it. A
 mechanism will be replaced — that is the point of measuring it — and when it is,
-the labels are what survive. So each eval file is self-describing and carries, at
-the top level:
+the labels are what survive. So each LABELLED eval file is self-describing and
+carries, at the top level:
+
+⛔ `mcp-surface/` is the exception, and it is stated here rather than left to its
+own README: it is a PASS/FAIL CONTRACT TABLE (one line per live tool, asserting the
+answer the tool's contract states), not a labelled judgement set, so it carries
+`CASES` and none of the keys below. It has no bands, no `arguable` cases and no
+failure-type split, because nothing in it is a judgement a careful reader could
+defend two ways — it either matches the tool's shipped answer or it does not.
 
 | key | what it must say |
 |---|---|
@@ -40,23 +47,45 @@ Two conventions are not optional:
 | eval | items | question |
 |---|---|---|
 | [`business-mapping/`](business-mapping/README.md) | 98 | turning statements about a business into entities, declared relations, and incompatible statements under a declared rule |
-| [`claim-relations/`](claim-relations/README.md) | 41 | given two statements, is it a conflict, a replacement, or nothing? |
+| [`claim-relations/`](claim-relations/README.md) | 54 | given two statements, is it a conflict, a replacement, or nothing? |
+| [`mcp-surface/`](mcp-surface/README.md) | 28 | does every tool on the MCP surface answer what its contract states? (a contract table, not a labelled judgement set — no bands) |
+| [`mcp-selection/`](mcp-selection/README.md) | 32 items × ≥2 wordings | given a real query and ~30 foreign tools loaded, does an agent pick the right door — and does trimming the description cost accuracy? |
+| [`injection-ax/`](injection-ax/README.md) | 7 E0 + 11 L2 + 60 L3 + 9 E1 items | does automatic memory injection surface epistemic signal cleanly on clean & CURATION-11469 noisy graphs, beat Arm 1 on coding/planning/coordination, and route accurately? |
 
 `business-mapping/` is the wider instrument (entities, declared relations with
 direction and cardinality, business-logic constraints, and argument weakening).
-`claim-relations/` is the narrow one this issue is about, and it is the only one
-whose runner exercises the **shipped** legs rather than a prototype.
+`claim-relations/` is the narrow one this issue is about. It is no longer the only
+one whose runner exercises the **shipped** legs rather than a prototype —
+`mcp-surface/`'s runner drives the real `TOOL_REGISTRY` through the authenticated
+tenant transport, over the same seed the capstone suite uses, and
+`mcp-selection/` reads the same `TOOL_REGISTRY` descriptions but asks a different
+question: not "does each door answer" but "does an agent CHOOSE it" — with ~30
+foreign tools loaded, since that is the condition a real user's agent is in.
+`business-mapping/` now exercises the shipped document extractor alongside its standalone
+prototype runners (`evals/business-mapping/run_extractor.py` runs
+`extract_session_v2(..., extract_mode="document")` against the 98-item suite;
+`run_entities.py`, `run_relations.py`, `run_constraints.py`, and `run_weaken.py` remain
+standalone prototype legs).
 
 ## Running
 
 ```bash
-python3 evals/claim-relations/run.py                 # deterministic legs, no credentials
-python3 evals/claim-relations/run.py --with-model    # + the closed-choice rung
+python3 evals/claim-relations/run.py                 # --mechanism none: no model, no credentials
+python3 evals/claim-relations/run.py --mechanism jev # Jev as the closed-choice rung
+python3 evals/claim-relations/run.py --mechanism llm # the chat model, decider slot (3 rounds)
+python3 evals/claim-relations/run.py --mechanism llm-escalate  # …escalate slot (1 call)
+python3 evals/claim-relations/run.py --all           # the five-mechanism table (#15629)
 python3 evals/business-mapping/run_constraints.py    # needs ~/.pi/agent/jev-config.json
+PYTHONPATH=. python3 evals/business-mapping/run_extractor.py --out <dir>  # shipped document extractor
+python3 evals/mcp-selection/run.py                   # deterministic ranker, no model, no cost
+python3 evals/mcp-selection/run.py --transport pi     # the graded selection number
+python3 evals/injection-ax/l2_routing.py --check --transport scripted  # deterministic L2 routing proxy, no cost
+python3 evals/injection-ax/l2_routing.py --transport pi --json         # graded L2 live routing
 ```
 
-The deterministic mode is the one CI can run: it needs no network and no key, and it
-is the mode that must not regress.
+`claim-relations` runs the PRODUCTION decision path (`triage_pairs`) with the mechanism
+as a parameter (#15629) — the no-model run is the one CI can execute: no network, no
+key, and it is the mode that must not regress.
 
 ## Adding an eval
 
@@ -67,3 +96,8 @@ is the mode that must not regress.
    matching; several measure the mechanism.
 4. Add the failure-count split to the runner, not just accuracy.
 5. Register it in the table above.
+
+⛔ Steps 2–4 are the LABELLED-eval rules and do not apply to `mcp-surface/`
+(see the exception above): a contract table has one wording per tool, no failure
+types to split, and no `source_of_truth` beyond the shipped answer it asserts.
+Steps 1 and 5 do apply to it.

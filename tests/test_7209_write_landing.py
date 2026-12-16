@@ -59,7 +59,7 @@ _DELETED_OR_REPLACED = (
     "graph was deleted or replaced while the query was running, aborting")
 
 # The statement each follow-up write issues, matched on a stable fragment.
-_TAG_WRITE_NEEDLE = "MERGE (t:Tag"
+_TAG_WRITE_NEEDLE = "MERGE (e)-[:TAGGED]->(c)"
 _EDGE_WRITE_NEEDLE = "MERGE (n)-[r:extractedFrom]->(s)"
 
 
@@ -268,7 +268,7 @@ def test_a_rebuild_abort_on_the_tag_write_is_retried_and_applies_once(tmp_path):
             "exactly one application — a re-issued MERGE must not duplicate")
         proj.g = proxy._real
         assert _count(proj,
-                      "MATCH (p:Point {id:$id})-[:TAGGED]->(t:Tag) RETURN count(t)",
+                      "MATCH (p:Point {id:$id})-[:TAGGED]->(c:Concept) RETURN count(c)",
                       id=result["id"]) == 1, "the tag edge must be present"
     finally:
         with contextlib.suppress(Exception):

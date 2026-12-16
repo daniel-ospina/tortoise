@@ -16,3 +16,24 @@ repos:
         language: system
         types: [python]
         pass_filenames: true
+
+      - id: public-repo-hygiene
+        name: public-repo-hygiene (private company material in a public repo)
+        # #15919. The same deterministic rule set CI runs over the whole tree, over the
+        # STAGED set — the only check that can refuse a private document before the push
+        # publishes it (a public repo is a publication; a later commit deleting the file
+        # does not unpublish it).
+        #
+        # `--staged` rather than the hook's filenames: this tool derives
+        # added/copied/modified/renamed from the index itself, so a deletion is never
+        # graded and the two entry points (.husky/pre-commit and pre-commit.ci) cannot
+        # disagree about which files were considered. `always_run` therefore matters: with
+        # no filenames to filter on, pre-commit would otherwise skip the hook.
+        #
+        # Interpreter resolution mirrors the redis-guard hook above, for the same #5128
+        # reason: `python` may not exist, and a bare `python3` may be <3.12, where the tool
+        # refuses inline and the refusal would read as a finding.
+        entry: sh -c 'if [ -x .venv/bin/python ]; then exec .venv/bin/python tools/public_repo_hygiene.py --staged; else exec uv run python tools/public_repo_hygiene.py --staged; fi'
+        language: system
+        pass_filenames: false
+        always_run: true

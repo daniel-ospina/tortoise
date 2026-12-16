@@ -45,7 +45,28 @@ rule exists to close.
   symbol test alone. A reader who wants "re-derivable by `CENSUS_EVIDENCE`" to cover 100% of this
   file should read it as "by the several tests that re-derive it — one per HALF of a declaration,
   not one per field" rather than as a fixed number, because the count moves as fields are added.
-  The list of pins below is the test map in `tests/test_embed_writer_register.py`. It is
+  The list of pins below is the test map in `tests/test_embed_writer_register.py`. ⛔ `#14948`
+  (wave 2) DELETED that suite (135.7 s, 5,526 L) as a census pin over this table: every
+  `tests/test_embed_writer_register.py` reference in this module is now a POINTER TO A DELETED
+  TEST, kept only so the rationale above still reads as it was argued. The declarations are
+  unchanged. The WRITE-PATH refusals are pinned by `tests/test_11641_runtime_vector_label.py`,
+  which imports `EMBED_WRITER_CLASSES` and drives the seams; this module's own VALIDATION refusals
+  are pinned by `tests/test_embed_writer_register_contract.py`. ⛔ THE PER-WRITER `stores` LABELS
+  (`LABEL_EVIDENCE`) ARE RE-DERIVED AGAIN, at one grain, in that same file:
+  `::test_every_declared_label_names_a_store_and_no_stored_label_is_undeclared` for both
+  directions of a label tuple (nothing declared that the code stopped storing; nothing stored
+  that the declaration omits) and `::test_a_no_live_vector_declaration_executes_no_store_clause`
+  for every `NO_LIVE_VECTOR` entry — ⚠️ with two writers whose label SET is carried by a
+  constant instead of a literal binding (`tortoise.sdk::_update_entity` and
+  `tortoise.hosted_backup::restore_graph`), compared against that constant in both directions,
+  and `restore_graph` ALSO under the seam bound `tests/test_11641_runtime_vector_label.py` owns.
+  The `#15805` review restored them because
+  `tools/strip_graph_entity_vectors.py` reads `stores` as a destructive strip's population, so an
+  UNDER-declaration opens that gate — ⛔ read the residual IN THE TEST that owns the derivation
+  (`::test_every_declared_label_names_a_store_and_no_stored_label_is_undeclared`'s own docstring)
+  rather than a list restated here, which would re-stale the moment one of them is closed.
+  Anything that ARMS this register (#11086) brings its own behavioural test.
+  The pin list is
   **not exhaustive** (it carries a row per CLAIM, not per test, and predates several pins), so a
   reader checking ONE half should follow the pin that half names rather than assuming the map
   covers it. The halves are the cited seams and `reason`
@@ -770,7 +791,7 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
             "`set_embedding_clause(\"e\")` — over an event whose vector the `#5008` session chain "
             "computed; the fold stores the carrier value",
             "#11085",
-            stores=("Event",),  # `MERGE (e:Event {eventId:$eid})` + `set_embedding_clause("e")`
+            stores=("Event",),  # `MERGE (e:Event {id:$eid})` + `set_embedding_clause("e")`
         ),
     ),
     (
@@ -1214,6 +1235,29 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
         ),
     ),
     (
+        # ⛔ #15942 SHIPPED THIS SEAM WITH NO DECLARATION, and DoD row 2 caught it at that
+        # head: `test_11641_runtime_vector_label`'s row-2 HOLD set named exactly this key and
+        # the probe read PARTIAL. `_EMBED_WRITE` reads a function's RAW SOURCE and the
+        # docstring below quotes the builder call this body does NOT make — the register is
+        # the home for a named exception, so it is declared here rather than by rewording the
+        # prose the reader needs.
+        "tortoise.vector_write::clear_stale_embedding",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/vector_write.py::clear_stale_embedding` REMOVES a stored vector whose "
+            "text the incoming write moved out from under it (`#13451`), so it stores no "
+            "vector of its own: the body delegates the one statement to `_remove_embedding`, "
+            "the same site `clear_embedding` uses, and the target is `<alias>.embedding` "
+            "DISPOSED, never assigned. The instrument's match is DOCSTRING PROSE — the "
+            "reason this function exists quotes `set_embedding_clause(preserve_on_null=True)` "
+            "because that preserve branch is what strands the vector (`#8870`'s ordering "
+            "hazard is why the clear is a separate statement); no store clause is issued "
+            "here",
+            "#15942",
+            stores=NO_LIVE_VECTOR,  # `MATCH … [WHERE …] REMOVE <alias>.embedding`
+        ),
+    ),
+    (
         # ⛔ THE `#14220` LANDING SHIPPED THIS WRITER WITH NO DECLARATION (#14483). The census's
         # discovery is deliberately OVER-INCLUSIVE at the NAME level and says so, so it credits
         # any function that produces a vector; a seam carrying a PARSER therefore arrives with no
@@ -1231,6 +1275,61 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
             "writer with no declaration; #14483 is that red)",
             "#14483",
             stores=NO_LIVE_VECTOR,  # its only assignment is the return list it builds
+        ),
+    ),
+    # ── The three READS whose discovery match is `#15429`'s own PROSE ────────────────────────────
+    # `#15429` added `_drop_vector_props` and, in explaining it, spelled the session indexer's
+    # clause (`set_embedding_clause("e")`) in that helper's docstring, in `search_knowledge`'s
+    # docstring, and in a `#` comment inside `_search_sessions`. `_EMBED_WRITE` reads the function's
+    # RAW SOURCE, so all three READ paths enter discovery as `unresolved_write` writers and owe a
+    # declaration (measured: they were the only three names
+    # `test_every_writer_the_instrument_finds_outside_the_gate_is_declared` refused).
+    # ⛔ The prose is NOT reworded: the instrument's over-inclusiveness is DELIBERATE and recorded
+    # (`_int_is_float_exact`, `_prewipe_synthetic_write_scope` above are the same class), so the
+    # `#15429` regression is declared here rather than having its evidence edited out of a
+    # docstring.
+    (
+        "tortoise.sdk::_drop_vector_props",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/sdk.py::_drop_vector_props` — the WIRE-shape projection `#15429` added: it "
+            "REMOVES the vector property family from a served row "
+            "(`{k: v for k, v in row.items() if k not in _ROW_VECTOR_PROPS}`) and stores nothing. "
+            "The instrument's only match is its DOCSTRING, which names "
+            "`set_embedding_clause(\"e\")` while explaining that `:Event` rows carry vectors "
+            "because `session_indexer` stamps them; `_EMBED_WRITE` reads raw SOURCE, so prose "
+            "reproducing the builder matches",
+            "#15429",
+            stores=NO_LIVE_VECTOR,  # docstring-only match; the only body text is the REMOVAL filter
+        ),
+    ),
+    (
+        "tortoise.sdk::search_knowledge",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/sdk.py::search_knowledge` — the read funnel, which issues NO statement of "
+            "its own and delegates: its `full_text` arm to `list_knowledge` (which projects "
+            "through `_drop_vector_props` after reading `properties(n)`), its `tag` arm directly "
+            "through `_drop_vector_props`, and its `sessions` arm to `_search_sessions` (same "
+            "projection). The DEFAULT `hybrid` arm delegates to `_tortoise_fts_query`, which "
+            "serves `SearchResult.to_dict()` envelopes and never references "
+            "`_drop_vector_props` (measured) — so this reason does NOT claim every arm projects "
+            "by that helper. The instrument's only match is DOCSTRING prose naming "
+            "`set_embedding_clause(\"e\")` for the same reason its helper's does (`#15429`); "
+            "the body issues no store",
+            "#15429",
+            stores=NO_LIVE_VECTOR,  # docstring-only match
+        ),
+    ),
+    (
+        "tortoise.sdk::_search_sessions",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/sdk.py::_search_sessions` — a session READ that returns its rows through "
+            "`_drop_vector_props`. The instrument's only match is a whole-line `#` COMMENT quoting "
+            "the same builder (`#15429`); no statement in the body stores a vector",
+            "#15429",
+            stores=NO_LIVE_VECTOR,  # COMMENT-only match
         ),
     ),
 )

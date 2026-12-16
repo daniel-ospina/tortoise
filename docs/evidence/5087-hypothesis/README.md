@@ -275,13 +275,15 @@ it touches no count, no denominator and no bar.
     evidence that its bars came from a document that preceded it is the one it already carried — its
     `prereg=` line and, on the contribution branch, the commit ordering. ⛔ **That ordering is not
     readable from merged history** (the squash merge collapsed both add-commits into one), so the
-    ordering half of `capstone_preregistration_check.py` now examines **no** log of the recorded run —
+    ordering half of `capstone_preregistration_check.py` examined **no** log of the recorded run —
     that log is under `withdrawn/`, outside its non-recursive glob — and the provenance is withdrawn
-    (see `withdrawn/WITHDRAWN.md`; #10463 records it PROVISIONAL). The ordering half does still read
+    (see `withdrawn/WITHDRAWN.md`; #10463 records it PROVISIONAL). The ordering half also examined
     the re-measurement's own log (`s3-ablation-a83c23a8.log`, top level): that run's add-commit is
     strictly after the registration's, which is the ordering the re-measurement claims and this log
-    is where it is shown. **No number moves**; the guards can only refuse a
-    run.
+    is where it is shown. **No number moves**; the guards could only refuse a
+    run. ⚠️ **STATUS (#15731, 2026-12): that checker was DELETED** under the `#14948` ruling ("measuring
+    the artifact is not measuring the product") with the `#7949`/`#9075` suite and its CI step, so both
+    ordering reads above are HISTORICAL — nothing examines either log now.
 
 No bar, denominator, corpus or metric definition was touched by any of this, and the run was **not**
 repeated to get a friendlier number. The one-log rule is enforced from the FILE, not from the flag
@@ -353,6 +355,8 @@ eval "$uri"   # exports TORTOISE_DB_URI, TORTOISE_TEST_DOCKER_PORT,
 uv run python tools/s3_prior_ablation.py \
     --prereg a1075dfc2a964a6e9e1a49ec990ebadf8c9a180a \
     --out "docs/evidence/5087-hypothesis/s3-ablation-$(git rev-parse --short HEAD).log"
+# ⚠️ HISTORICAL: `tools/capstone_preregistration_check.py` was deleted by #15731 (the #14948
+# ruling), so this command needs that file restored from a pre-deletion commit.
 uv run python tools/capstone_preregistration_check.py --dir docs/evidence/5087-hypothesis
 uv run python tools/test_lane.py down                     # remove the lane
 ```
@@ -394,8 +398,11 @@ second census.
 The pre-registration is **frozen by digest**, so its one known inaccuracy is recorded here rather
 than corrected in place. `preregistration.json` pins `PRE-REGISTRATION.md`'s bytes
 (`sha256:70264efe…`), the probe compares that pin against the document **at the `--prereg` commit**
-(`git show <sha>:…`), and `tools/capstone_preregistration_check.py` compares the same pin against
-the worktree file in CI. No single digest satisfies both sides of an in-place edit, and the run was
+(`git show <sha>:…`), and `tools/capstone_preregistration_check.py` compared the same pin against
+the worktree file in CI — that checker and its CI step were DELETED by `#15731`, so the worktree
+half is now enforced by
+`tests/test_s3_prior_ablation.py::test_the_frozen_pre_registration_is_still_the_document_its_record_pins`
+instead of by a CI gate. No single digest satisfies both sides of an in-place edit, and the run was
 taken against the frozen text: editing it would re-cut the registration this falsification is
 reported against, which is the deviation the practice this bundle follows forbids. The bars
 survive because they are parsed out of the **commit**, never this file.
@@ -410,10 +417,11 @@ survive because they are parsed out of the **commit**, never this file.
    add-commit (`325f2a1a5`, `00:26:01Z`), and the bars are read out of that commit rather than the
    worktree. ⛔ That ordering is **not readable from merged history** — the squash merge collapsed
    both add-commits into one commit, so *at the squash* `capstone_preregistration_check.py`'s
-   ordering half read the *same* epoch for the two paths, and at this head it reads **no** log of
+   ordering half read the *same* epoch for the two paths, and at this head it read **no** log of
    the recorded run at all (that log is under `withdrawn/`, outside the non-recursive glob; the
-   re-measurement's own `s3-ablation-a83c23a8.log` at the top level is read, and its add-commit is
-   strictly later). The provenance is therefore **withdrawn** (see
+   re-measurement's own `s3-ablation-a83c23a8.log` at the top level was read, and its add-commit is
+   strictly later). ⚠️ **HISTORICAL (`#15731`): that checker was DELETED**, so neither log is read
+   by anything now. The provenance is therefore **withdrawn** (see
    `withdrawn/WITHDRAWN.md`; #10463 records the ordering claim as PROVISIONAL). This sentence keeps
    the history, not the assurance. **No
    bar, floor, denominator or number moves**; the defect is a process claim, and it is withdrawn

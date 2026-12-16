@@ -638,7 +638,7 @@ def test_the_cli_threads_the_journal_leg_it_measured(monkeypatch, tmp_path):
     monkeypatch.setattr(record_reconcile, "record_key_map",
                         lambda view: dict(view))
     monkeypatch.setattr(record_reconcile, "scan_cache_view",
-                        lambda g, *, timeout_ms: _types.SimpleNamespace(
+                        lambda g, *, timeout_ms, read_only=False: _types.SimpleNamespace(
                             view={"k": {"v": 1}}, placed={}))
     monkeypatch.setattr(record_reconcile, "reconcile_record_and_cache",
                         spy_compose)
@@ -710,7 +710,7 @@ def test_the_cli_refuses_a_journal_that_cannot_have_fed_the_record(
     monkeypatch.setattr(record_reconcile, "record_key_map",
                         lambda view: dict(view))
     monkeypatch.setattr(record_reconcile, "scan_cache_view",
-                        lambda g, *, timeout_ms: _types.SimpleNamespace(
+                        lambda g, *, timeout_ms, read_only=False: _types.SimpleNamespace(
                             view={"k": {"v": 1}}, placed={}))
     monkeypatch.setattr(record_reconcile, "reconcile_record_and_cache",
                         spy_compose)
@@ -790,7 +790,7 @@ def test_the_cli_refuses_a_journal_it_could_not_count(
     monkeypatch.setattr(record_reconcile, "record_key_map",
                         lambda view: dict(view))
     monkeypatch.setattr(record_reconcile, "scan_cache_view",
-                        lambda g, *, timeout_ms: _types.SimpleNamespace(
+                        lambda g, *, timeout_ms, read_only=False: _types.SimpleNamespace(
                             view={"k": {"v": 1}}, placed={}))
     monkeypatch.setattr(
         record_reconcile, "reconcile_record_and_cache",
@@ -864,7 +864,7 @@ def test_the_cli_translates_a_raising_coverage_read_into_no_verdict(
     monkeypatch.setattr(record_reconcile, "record_key_map",
                         lambda view: dict(view))
     monkeypatch.setattr(record_reconcile, "scan_cache_view",
-                        lambda g, *, timeout_ms: _types.SimpleNamespace(
+                        lambda g, *, timeout_ms, read_only=False: _types.SimpleNamespace(
                             view={"k": {"v": 1}}, placed={}))
     monkeypatch.setattr(
         record_reconcile, "reconcile_record_and_cache",

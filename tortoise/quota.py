@@ -95,6 +95,11 @@ MAX_FILE_DECISION_EVIDENCE = 100
 MAX_TAGS_PER_POINT = 50
 MAX_OPERATOR_TARGETS = 500
 MAX_SESSION_TURNS = 500
+#: #15761 Slice 1: synchronous raw text/markdown ceiling (~25k tokens) for
+#: `tortoise_ingest_knowledge(text=...)`. Keeps hosted HTTP MCP extraction
+#: safely inside client timeouts; larger documents and binary formats route to
+#: async jobs in Slice 2 (#14718).
+MAX_INGEST_TEXT_BYTES = 100_000
 MAX_EXTRACTIONS_PER_TURN = 200
 MAX_ANALYZE_LLM_PER_MIN = 60
 #: #1987 Task 6: per-org per-minute LLM-call budget for the ask lane
@@ -673,13 +678,18 @@ def _arm_graph_storage(limits: dict, tier: str) -> dict:
 
     ⛔ THE NUMBER COMES FROM THE ARTIFACT, never from this file. The derivation
     is ``docs/architecture/SEARCH-ARCHITECTURE.md`` §8, and ⚠️ it is NOT
-    "30 % of the price ÷ $74/GB-month" — that shortcut reproduces solo and
-    nothing else (#13102 F4: $7.50/74 = 101.4, $44.70/74 = 604.1), because the
-    shared project line is part of the same budget:
+    "the tier's 30 % target ÷ a per-GB rate" — that shortcut reproduces solo
+    and nothing else (#13102 F4), because the shared project line is part of the
+    same budget and the window must be solved together with it:
 
-        provisioned MB  p = (0.30·P − $0.125) ÷ ($43.75/1000 + $85/8000)
+        provisioned MB  p = (0.30·P − R_record) ÷ (R_ram + R_shared)
         hot window        = 0.75 · p
         solo $19 → 77 MB · pro $25 → 102 MB · team $149 → 615 MB
+
+    where every ``R`` is a rate printed on the vendor's own card — §8 gives the
+    symbolic form. ⛔ The per-GB cost basis those rates imply is internal
+    business material and is NOT restated here and NOT a default to fall back
+    on (#15536/#15605; ``finance-accounting/model/pricing-cost-basis.md``).
 
     Decimal MB, the meter's own unit, so no MiB/MB factor is applied (that mix
     is the measured 3.77x error class). The key NAME is read from the
@@ -1263,8 +1273,8 @@ def _count_resource(org_id: str, resource: str, sdk=None) -> int:
         # cap (tortoise.pricing tier_limits) — counting Object+Subject
         # against it applies the plan's real node cap, not a Point-only cap.
         # #1844 interplay (recorded intent): the GitHub indexer is an
-        # UNGATED object writer (hosted_api.py:11097 — no points-quota
-        # preflight, by design). Its minted Object nodes now count against
+        # UNGATED object writer (its write path in `hosted_api.py` — no
+        # points-quota preflight, by design). Its minted Object nodes now count against
         # the cap, so an indexing-heavy org can be pushed past max_points,
         # after which all points-gated writes 402 until upgrade — the
         # intended "0 uncapped object/subject growth" posture. A future
@@ -1317,9 +1327,18 @@ def _count_resource(org_id: str, resource: str, sdk=None) -> int:
         redacted = redact_error(e)
         _logger.error(
             "quota count failed (fail-closed): team=%s resource=%s error=%s",
-            org_id, resource, redacted,
+            org_id, resource, redacted, exc_info=True,
         )
-        raise QuotaCheckError(f"quota count failed for {resource}: {redacted}") from e
+        # ⛔ `redacted` stays in the LOG only, never in the tenant body
+        # (#15647). `redact_error` does NOT strip this shape — measured: it
+        # returns the text byte-identical, preserving `host=…, port=5432` and
+        # the RPC path (same finding as the `_lock_status_block` comment in
+        # `hosted_api`). This message is rendered verbatim by
+        # `_raise_quota_check_failed`, so the body carries curated text.
+        raise QuotaCheckError(
+            f"the {resource} usage could not be counted for this team "
+            "- refusing rather than reading an unmeasured figure as unlimited"
+        ) from e
 
 
 def _resolve_count_sdk(sdk, sdk_factory, *, org_id, resource):
@@ -1358,14 +1377,114 @@ def _resolve_count_sdk(sdk, sdk_factory, *, org_id, resource):
         redacted = redact_error(e)
         _logger.error(
             "quota count sdk unavailable (fail-closed): team=%s resource=%s "
-            "error=%s", org_id, resource, redacted)
+            "error=%s", org_id, resource, redacted, exc_info=True)
+        # ⛔ The same curated-text rule as `_count_resource` above (#15647):
+        # `redact_error` does not strip the transport shape, and this message is
+        # rendered by `_raise_quota_check_failed` as `Quota check failed: {e}`.
+        # The prefix is load-bearing — `test_4051_gate_graph` keys on it.
         raise QuotaCheckError(
-            f"quota count sdk unavailable: {redacted}") from e
+            "quota count sdk unavailable - refusing rather than counting "
+            "through a handle that could not be made") from e
+
+
+#: #15822 — the write-door seams for the ``graph_storage`` dimension: the LIVE
+#: per-graph meter, and (ONLY when explicitly ARMED) the make-room hook.
+#:
+#: The meter is the LIVE measurement of the org's active graphs (60 s process
+#: cache) instead of the up-to-24 h durable ledger gauge, because a cap input
+#: that does not move when the LIVE graph is evicted cannot be repaired by
+#: evicting it (#13989's measured 796 MB against a 102 MB cap).
+#:
+#: The hook is behind TWO flags (review cycle 12, P3 — this named one):
+#: ``TORTOISE_PROJECTION_EVICTION_ARMED`` (default "0") for the eviction itself,
+#: AND ``TORTOISE_LIVE_GRAPH_METER`` (default ON) because a pass can only move
+#: the figure the gate READS — with the live meter off the gate refuses on the
+#: durable ledger, which eviction provably cannot move, so arming there would be
+#: a destructive no-op. It also needs the request's own SDK — the store the write
+#: lands in — so a door with no handle gets the meter's ledger fallback and NO
+#: eviction, which is exactly the pre-#15822 behaviour. Both are lazy imports:
+#: this module is imported by the gate's callers before the gate itself in
+#: several lanes.
+#:
+#: ⛔ ``org_quota_state`` MUST NOT use this hook. It is a READ-ONLY report, and
+#: an eviction is a mutation: a health probe that deletes nodes on every poll is
+#: the shape #15822's precondition D names.
+_GRAPH_STORAGE_DIMENSION = "graph_storage"
+
+#: One WARNING per process for a DEPLOYMENT-GLOBAL misconfiguration: eviction is
+#: ARMED while the usage signal is OFF. `enforce_org_limit` runs on every gated
+#: write of every org, so an unthrottled line here is one ERROR per write
+#: fleet-wide — it would drown the signal it exists to give and inflate log
+#: volume on the hot path (review cycle 3, P2). The condition is not per-tenant,
+#: so a per-org throttle (like `_signal_allowed`) is the wrong instrument.
+_USAGE_SIGNAL_WARNING_EMITTED = False
+
+
+def _graph_storage_write_seams(
+        sdk: object, org_id: str | None) -> tuple[dict, object | None]:
+    """``(meters, make_room)`` for the write gate (#15822)."""
+    from .allowance_gate import make_live_graph_storage_meter
+
+    # ⛔ NO EAGER PROJECTION ATTACH HERE (review cycle 5, P2). The live meter
+    # attaches it LAZILY, inside the meter itself, so a gate that refuses this
+    # write without consulting the graph-storage dimension never builds a graph
+    # handle (`hosted_api`'s measured rule: "a gate that RETURNS before counting
+    # must not build a graph handle to prove it"). See
+    # `allowance_gate.make_live_graph_storage_meter._meter`.
+    meters = {_GRAPH_STORAGE_DIMENSION: make_live_graph_storage_meter(sdk)}
+    if sdk is None or not org_id:
+        return meters, None
+    try:
+        from .allowance_gate import meter_is_live
+        from .projection_eviction import (
+            build_production_make_room,
+            eviction_armed,
+        )
+
+        # ⛔ A PASS THAT CANNOT MOVE THE FIGURE THE GATE READS IS A DESTRUCTIVE
+        # NO-OP (review cycle 11, P2). With `TORTOISE_LIVE_GRAPH_METER=0` the gate
+        # refuses on the durable ledger, which eviction provably cannot move: the
+        # hook would delete real nodes (measured: 7 of 10, a full live org
+        # measurement, one destructive pass per cooldown) and the re-read would
+        # still be over the stop. The hook exists to move THE FIGURE THE GATE
+        # READS, so it is armed only when that figure is the live one — and the
+        # ledger flag alone keeps the pre-#15822 behaviour the pair documents.
+        if not eviction_armed() or not meter_is_live():
+            return meters, None
+        # ⛔ TWO FLAGS, ONE PRECONDITION: the pass's ORDER comes from the
+        # sanctioned usage signal, which is recorded only while
+        # `TORTOISE_USAGE_SIGNAL` is on. An armed hook over an unrecorded signal
+        # refuses every attempt (fail-closed), so say so ONCE, loudly, instead of
+        # leaving an operator with a silent no-op.
+        try:
+            from . import usage_signal
+
+            global _USAGE_SIGNAL_WARNING_EMITTED
+            if not usage_signal.enabled() and not _USAGE_SIGNAL_WARNING_EMITTED:
+                _USAGE_SIGNAL_WARNING_EMITTED = True
+                _logger.warning(
+                    "graph-storage eviction is ARMED (%s=1) but %s is OFF, so no "
+                    "serve has been recorded and every pass will refuse for want "
+                    "of an order — turn on %s first (the plan's burn-in step). "
+                    "THIS WARNING IS LOGGED ONCE PER PROCESS.",
+                    "TORTOISE_PROJECTION_EVICTION_ARMED",
+                    "TORTOISE_USAGE_SIGNAL", "TORTOISE_USAGE_SIGNAL")
+        except Exception:
+            pass
+        return meters, build_production_make_room(sdk, org_id=str(org_id))
+    except Exception:
+        # ⛔ CONTAINED: an arming fault must not disable the gate. The write is
+        # then enforced exactly as it is on an unarmed deployment, and the
+        # operator sees why in the log.
+        _logger.warning(
+            "graph-storage eviction could not be armed — enforcing without a "
+            "make-room hook (team=%s)", org_id, exc_info=True)
+        return meters, None
 
 
 def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
                       slot_credit: int = 0, sdk_factory=None,
-                      truth_carried: bool = False) -> None:
+                      truth_carried: bool = False):
     """Reject a write when the org is at/over its resource limit.
 
     Args:
@@ -1539,11 +1658,25 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
         # escaping as a KeyError/ImportError.
         _logger.error(
             "allowance gate unavailable (fail-closed): team=%s error=%r",
-            org_id, e)
+            org_id, e, exc_info=True)
         raise QuotaCheckError(
-            f"the allowance gate is unavailable ({type(e).__name__}: {e})") from e
-    enforce_allowances(limits, org_id=org_id, resource=resource,
-                       truth_carried=truth_carried)
+            # ⛔ NEVER interpolate the import fault (#15356): this text reaches the
+            # tenant body via `_raise_quota_check_failed`'s
+            # `detail=f"Quota check failed: {error}"`, and an import-time
+            # `OSError`/`SyntaxError` carries an absolute server path in its message.
+            # The curated remedy stays; the cause is already logged at ERROR above.
+            "the allowance gate is unavailable - refusing rather than "
+            "checking a limit whose guard cannot be imported") from e
+    # #13134: the gate RETURNS the cache-fold verdict it published (and still
+    # sets the ContextVar for a fold in this context). Carrying it back is what
+    # lets a door whose fold runs in ANOTHER context honour the verdict — see
+    # `_check_org_limit_off_loop` in hosted_api, whose capture door hands it to
+    # the write lane as data (`cache_fold_denial=`) rather than re-publishing it
+    # into the request context (the #13829 lifetime rule).
+    _meters, _make_room = _graph_storage_write_seams(sdk, org_id)
+    _cache_denial = enforce_allowances(limits, org_id=org_id, resource=resource,
+                                       truth_carried=truth_carried,
+                                       meters=_meters, make_room=_make_room)
     # ── documents: DERIVED-CONSTANT cap (T2-P2a, #1726) — handled BEFORE the
     # pricing-keyed generic path. Deliberately NOT in _RESOURCE_LIMIT_KEYS: a
     # pricing.json max_documents field would ripple through tier_limits /
@@ -1558,7 +1691,7 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
     if resource == "documents":
         max_points = limits.get("max_points")
         if max_points is None:
-            return  # explicitly-None = unlimited
+            return _cache_denial  # explicitly-None = unlimited
         try:
             max_points = int(max_points)
         except (TypeError, ValueError, OverflowError):
@@ -1590,7 +1723,7 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
                     f"to increase it."),
                 resource="documents", used=count, limit=limit,
             )
-        return
+        return _cache_denial
     limit_key = _RESOURCE_LIMIT_KEYS.get(resource)
     if limit_key is None:
         raise QuotaCheckError(f"unknown quota resource: {resource!r}")
@@ -1607,7 +1740,7 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
         # — the lenient `if resource == "sessions": limit =
         # DEFAULT_MAX_SESSIONS` branch is deleted, not relocated.
         if limit_key in limits:
-            return
+            return _cache_denial
         # ERROR level, for the reason the unreadable-limit refusal below states:
         # `_check_org_limit`'s docstring promises a data-fault refusal is logged
         # with org_id and resource, and this one raised SILENTLY, so that caller
@@ -1677,6 +1810,7 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
                 f"to increase it."),
             resource=resource, used=used, limit=limit,
         )
+    return _cache_denial
 
 
 #: Budget for the ``org_quota_state`` count when a caller wants the boundary
@@ -1766,6 +1900,25 @@ _NO_DIMENSION_FACTS: dict[str, object] = {
     "dimension_unit": None,
     "dimension_estimated": None,
 }
+
+
+def _with_dimension_breakdown(payload: dict, per_graph_mb) -> dict:
+    """Surface the live PER-GRAPH attribution when the meter carried one.
+
+    ``#15822`` plan §3.5: `org_quota_state` surfaces an optional
+    ``dimension_breakdown``. ⛔ ATTRIBUTION, NEVER A CAP (`#11758`): the
+    ``graph_storage`` allowance stays org-wide, and this sits BESIDE the total so
+    a tenant can see which graph holds the bytes — the field's own comment warns
+    against reading it as a per-graph limit, and an unconsumed field would invite
+    exactly that misreading (review cycle 3, P3).
+    """
+    if not per_graph_mb:
+        return payload
+    payload = dict(payload)
+    payload["dimension_breakdown"] = {
+        "graph_storage": {str(name): float(mb)
+                          for name, mb in per_graph_mb.items()}}
+    return payload
 
 
 def quota_state_unavailable(resource: str, reason: str,
@@ -1933,6 +2086,20 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
     this report models, so a refactor would change the surface it is measured
     against. The truth-table test is the guard instead of a comment nobody runs.
 
+    ⛔ ONE MEASURED EXEMPTION TO THAT AGREEMENT, and it is a COLD-CACHE case:
+    ``graph_storage``'s live meter (#15822) is process-local with a 60 s TTL, so a
+    process that has not gated a write for this org since boot (and every peer
+    machine in a multi-machine deployment) can report ``state: "open"`` here
+    while the gate — which measures at the door — refuses. That is NOT a
+    disagreement about a figure both surfaces read: this report may not measure
+    it at all (arming a projection from a health probe is what
+    ``_graph_storage_write_seams``'s read-only rule forbids), so the dimension
+    comes back ``None`` and the report says so in ``dimension_unmeasured`` —
+    ``state: "open"`` there means "the armed cap did not bind on a figure this
+    call had", never "the gate would accept". A consumer that must know should
+    read ``dimension_unmeasured`` beside ``state``; the field is additive and
+    changes no existing meaning.
+
     ``error`` explains every state except ``open``, and also the ``closed`` shape
     a REACHED CAP produces (there the numbers themselves are the explanation).
     So ``error`` is ``None`` when the state is ``open``, and ``None`` when it is
@@ -1984,13 +2151,78 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
     # `open` for a tenant whose every write was refused — the exact false PASS
     # this report exists to remove, and it was caught in fresh review of #12426.
     try:
-        from .allowance_gate import enforce_allowances
+        # #15822: the LIVE figure — but READ-ONLY, and that is a decided trade-off.
+        # ⛔ NO PROJECTION, NO DDL ON THIS PATH. The live meter attaches a
+        # `FalkorProjection` when it needs a reading, and constructing one runs
+        # `_auto_health_recover()` (which CREATES a missing graph) and
+        # `_ensure_indexes()` (schema DDL) — so a health POLL holding the live
+        # meter would mint graphs and run DDL for every org it reports on, on the
+        # `QUOTA_STATE_TIMEOUT` path (#10749, review P2). The cache-only seam is
+        # the same instrument the write door populated and the capacity notice
+        # reads, so the report still cannot disagree with the gate; what it does
+        # NOT do is measure. A COLD cache therefore reports this dimension as
+        # UNMEASURED, which is `#13102`'s `unmeasured_is_unarmed` — the gate's own
+        # declared answer when it holds no reading — rather than a borrowed
+        # figure from an instrument the gate no longer acts on.
+        from .allowance_gate import (
+            cached_graph_storage_usable,
+            enforce_allowances,
+            make_cached_graph_storage_meter,
+        )
     except Exception as exc:  # noqa: BLE001, RUF100 — the gate refuses in this state
         return _refused(
             f"the allowance gate is unavailable ({type(exc).__name__}: "
             f"{bounded_reason(str(exc))}) and the write gate treats that as a refusal")
+    # ⛔ MEASURED AT MOST ONCE AND REUSED. The SAME reading object is handed to
+    # both the gate and the breakdown, so the report cannot answer two questions
+    # with two figures.
+    storage_meter = make_cached_graph_storage_meter()
     try:
-        enforce_allowances(limits, org_id=org_id, resource=resource)
+        storage_reading = storage_meter(org_id)
+    except Exception:
+        storage_reading = None
+    breakdown = getattr(storage_reading, "per_graph_mb", None)
+    # ⛔ WHEN A CAP IS CONFIGURED AND THE CACHE IS COLD, THE REPORT SAYS SO.
+    # This path cannot measure (that would open a projection — the recorded
+    # read-only decision above), so the storage dimension is UNMEASURED here and
+    # the gate's own semantic for that is `unmeasured_is_unarmed` → the write is
+    # SERVED. Reporting `open` alone would read as a measured green, which is the
+    # false PASS this report exists to remove (#12426), so the dimension is named
+    # in the payload instead of being silently absent.
+    # ⛔ ARMED AND UNUSABLE, not merely "no object" (`review` of #15822). The
+    # gate's test is `_enforce_each_dimension`'s armed check plus `_stale`, so:
+    #   * a tier whose cap is `0` (`free`/`anon` carry 0 in `product/pricing.json`)
+    #     is UNARMED via `zero_means_unarmed` — the cap can never bind, and
+    #     naming it unmeasured would caveat every poll for a limit that does not
+    #     exist;
+    #   * a STALE cached reading (the gate's bound for this dimension is 24 h) is
+    #     unmeasured too — the `open` that comes back is the gate's
+    #     `unmeasured_is_unarmed`, not a measured green.
+    cap_mb = limits.get("max_graph_storage_mb")
+    armed_cap = cap_mb is not None and cap_mb != 0
+    dimension_unmeasured = None
+    if armed_cap and not cached_graph_storage_usable(storage_reading):
+        dimension_unmeasured = _GRAPH_STORAGE_DIMENSION
+
+    def _finish(payload: dict) -> dict:
+        payload = _with_dimension_breakdown(payload, breakdown)
+        if dimension_unmeasured:
+            payload = dict(payload)
+            payload["dimension_unmeasured"] = dimension_unmeasured
+        return payload
+    try:
+        enforce_allowances(
+            limits, org_id=org_id, resource=resource,
+            meters={_GRAPH_STORAGE_DIMENSION: lambda _org: storage_reading},
+            make_room=None,
+            # ⛔ A REPORT IS NOT A SERVED WRITE (review P2). The gate is asked what
+            # it WOULD decide; without this, every health poll counted as an
+            # under-enforcement event in `unarmed_served_counts` (#9559's
+            # broken-meter-vs-free-tier instrument) and logged "the write is
+            # SERVED" for a write that never happened. The DECISION is unchanged —
+            # this report publishes the same fact itself, as
+            # `dimension_unmeasured`.
+            silence_served=frozenset({_GRAPH_STORAGE_DIMENSION}))
     except (QuotaExceededError, QuotaCheckError) as exc:
         _logger.error(
             "quota state: the allowance gate refuses (reporting closed): "
@@ -2013,11 +2245,25 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
                 "unit": _dimension_unit(exc.resource),
                 "estimated": exc.estimated,
             }
-        return quota_state_refused(
+        payload = quota_state_refused(
             resource,
             f"the ruled-dimension allowance gate raises for this write "
             f"({type(exc).__name__}: {bounded_reason(str(exc))})",
             **facts)
+        # ⛔ ATTRIBUTION TRAVELS WITH THE REFUSAL (#16104). `_finish()` is the
+        # ONLY place `dimension_breakdown` is attached, and it runs only on the
+        # arms that return NORMALLY — so a refused report dropped the per-graph
+        # attribution EXACTLY when the org is over its cap, which is the one
+        # state where "which graph holds the bytes" decides an eviction
+        # (#13989). The reading above is the SAME object the gate refused on
+        # ("measured at most once and reused"), so this adds no measurement and
+        # no second figure. ⛔ Only where the refusal carried the dimension's own
+        # figures: a `QuotaCheckError` is a FAULT, not a measured refusal, and
+        # its payload's numbers are `None` — attributing bytes beside them would
+        # read as "this is why" when nothing was measured.
+        if facts:
+            payload = _with_dimension_breakdown(payload, breakdown)
+        return payload
     except Exception as exc:  # noqa: BLE001, RUF100 — never escape the contract
         # ⛔ `closed`, not `unknown` (fresh review of #12426, round 5). An
         # UNEXPECTED raise here is not this report's own machinery failing in
@@ -2077,9 +2323,10 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
         # enforces is cost with no answer behind it (fresh review of #12426).
         # `points_limit: None` is what says "unlimited", so `points_used: None`
         # is not ambiguous with a failed read.
-        return {"resource": resource, "state": "open", "points_used": None,
-                "points_limit": None, "points_remaining": None, "error": None,
-                **_NO_DIMENSION_FACTS}
+        return _finish(
+            {"resource": resource, "state": "open", "points_used": None,
+             "points_limit": None, "points_remaining": None, "error": None,
+             **_NO_DIMENSION_FACTS})
     try:
         runner = count_runner or _bounded_resource_count
         used = runner(org_id, resource, sdk=sdk, timeout=timeout)
@@ -2105,15 +2352,17 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
             f"the {resource!r} count returned {type(used).__name__}, which is "
             f"not a count")
     if used >= limit:
-        return {"resource": resource, "state": "closed", "points_used": used,
-                "points_limit": limit,
-                # A live over-cap tenant is the case this exists for, so clamp: a
-                # negative "remaining" is not a headroom, it is a subtraction.
-                "points_remaining": 0, "error": None,
-                **_NO_DIMENSION_FACTS}
-    return {"resource": resource, "state": "open", "points_used": used,
-            "points_limit": limit, "points_remaining": limit - used,
-            "error": None, **_NO_DIMENSION_FACTS}
+        return _finish(
+            {"resource": resource, "state": "closed", "points_used": used,
+             "points_limit": limit,
+             # A live over-cap tenant is the case this exists for, so clamp: a
+             # negative "remaining" is not a headroom, it is a subtraction.
+             "points_remaining": 0, "error": None,
+             **_NO_DIMENSION_FACTS})
+    return _finish(
+        {"resource": resource, "state": "open", "points_used": used,
+         "points_limit": limit, "points_remaining": limit - used,
+         "error": None, **_NO_DIMENSION_FACTS})
 
 
 def reset_quota_state_worker() -> None:

@@ -297,6 +297,9 @@ def test_n2_mcp_tools_list_serves_no_ask_tool(monkeypatch):
     #   move in the exclusion term: 25 -> **24 = 27 - 3**, with the same three
     #   exclusions. Re-measured from the registry at this head (`TOOL_REGISTRY` 27 live
     #   entries, `_get_http_allowed()` 24 advertised).
+    #   The two later doors both carry `http_policy=True` (#15540's `tortoise_choices` and
+    #   #15147 S9's `tortoise_rank_options`), so `TOOL_REGISTRY` 29 live entries,
+    #   `_get_http_allowed()` **26** advertised, the same three exclusions: 26 = 29 - 3.
     # Anything BELOW 24 is unexplained shrinkage and this arm reds on it; lowering the
     # floor again needs the same kind of recorded reason, never a green run.
 

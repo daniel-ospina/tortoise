@@ -12,11 +12,11 @@
   },
   "population": {
     "packs": 7,
-    "relations": 42,
+    "relations": 45,
     "hierarchies": 6,
-    "declared": 48,
+    "declared": 51,
     "restated_hierarchy_rows": 4,
-    "distinct_connections": 44,
+    "distinct_connections": 47,
     "note": "the join is ORDERED (pack_hierarchy._matching_row: the same (fromKind, toKind) in that order, plus the same predicate or the same semantics). An inverse-spelling row \u2014 the same pair declared the other way round \u2014 is NOT counted by that join; counting it would need a predicate-inversion table, a second parser this artifact deliberately does not have"
   },
   "probe": {
@@ -27,14 +27,14 @@
     "leftovers": []
   },
   "verdicts": {
-    "writable": 41,
-    "declaration-only": 1,
+    "writable": 43,
+    "declaration-only": 2,
     "predicate-not-in-allowlist": 0
   },
   "written_counts": {
-    "mediated": 38,
-    "direct": 9,
-    "none": 1
+    "mediated": 37,
+    "direct": 12,
+    "none": 2
   },
   "load_errors": {},
   "unresolved_refs": 0,
@@ -45,7 +45,7 @@
           "surface": "relations",
           "pack": "agent-ops",
           "predicate": "groundedIn",
-          "from_kind": "agent-ops:rule",
+          "from_kind": "core:rule",
           "to_kind": "agent-ops:rationale",
           "cardinality": null,
           "mechanism": "IMPL",
@@ -855,6 +855,84 @@
         {
           "surface": "relations",
           "pack": "product-strategy",
+          "predicate": "realises",
+          "from_kind": "product-strategy:feature",
+          "to_kind": "product-strategy:capability",
+          "cardinality": "many_to_many",
+          "mechanism": "IMPL",
+          "semantics": "realises",
+          "verdict": "writable",
+          "write_paths": [
+            "operator",
+            "structural"
+          ],
+          "write_path": "structural",
+          "declared_direction": "->",
+          "effective_direction": "->",
+          "declaration_only": false,
+          "declaration_only_reason": null,
+          "written_label": "realises",
+          "written_edge_type": "realises",
+          "structural_writer_accepts": true,
+          "path_disagreement": false,
+          "written": "direct",
+          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+        },
+        {
+          "surface": "relations",
+          "pack": "product-strategy",
+          "predicate": "realises",
+          "from_kind": "product-strategy:component",
+          "to_kind": "product-strategy:capability",
+          "cardinality": "many_to_many",
+          "mechanism": "IMPL",
+          "semantics": "realises",
+          "verdict": "writable",
+          "write_paths": [
+            "operator",
+            "structural"
+          ],
+          "write_path": "structural",
+          "declared_direction": null,
+          "effective_direction": "->",
+          "declaration_only": false,
+          "declaration_only_reason": null,
+          "written_label": "realises",
+          "written_edge_type": "realises",
+          "structural_writer_accepts": true,
+          "path_disagreement": false,
+          "written": "direct",
+          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+        },
+        {
+          "surface": "relations",
+          "pack": "product-strategy",
+          "predicate": "hasPart",
+          "from_kind": "product-strategy:component",
+          "to_kind": "product-strategy:interface",
+          "cardinality": "one_to_many",
+          "mechanism": "IMPL",
+          "semantics": "hasPart",
+          "verdict": "writable",
+          "write_paths": [
+            "operator",
+            "structural"
+          ],
+          "write_path": "structural",
+          "declared_direction": null,
+          "effective_direction": "<->",
+          "declaration_only": false,
+          "declaration_only_reason": null,
+          "written_label": "hasPart",
+          "written_edge_type": "hasPart",
+          "structural_writer_accepts": true,
+          "path_disagreement": false,
+          "written": "direct",
+          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+        },
+        {
+          "surface": "relations",
+          "pack": "product-strategy",
           "predicate": "addresses",
           "from_kind": "product-strategy:feature",
           "to_kind": "product-strategy:customerSegment",
@@ -880,27 +958,25 @@
         {
           "surface": "relations",
           "pack": "product-strategy",
-          "predicate": "competesWith",
-          "from_kind": "product-strategy:feature",
-          "to_kind": "product-strategy:competitor",
-          "cardinality": null,
-          "mechanism": "NAND",
-          "semantics": "opposes",
-          "verdict": "writable",
-          "write_paths": [
-            "operator"
-          ],
-          "write_path": "operator",
+          "predicate": "mutuallyExclusive",
+          "from_kind": "Object",
+          "to_kind": "Object",
+          "cardinality": "many_to_many",
+          "mechanism": null,
+          "semantics": null,
+          "verdict": "declaration-only",
+          "write_paths": [],
+          "write_path": null,
           "declared_direction": null,
-          "effective_direction": "<->",
-          "declaration_only": false,
-          "declaration_only_reason": null,
-          "written_label": "competesWith",
-          "written_edge_type": "NAND",
+          "effective_direction": null,
+          "declaration_only": true,
+          "declaration_only_reason": "Competition and a decision's alternatives are ONE relation: a CHARGED SET whose pairs cannot both hold (owner, 2026-12-03 #15195; collapsed 2026-12-08). A source entity carries a membership list and the word decides the belief, so N rivals cost O(N) links instead of N(N-1)/2 couplings. The word is declared so the write path's own `label=\"mutuallyExclusive\"` is a declared predicate and raises no `undeclared_relation` warning -- but it binds no mechanism and no kind pair: the charge belongs to the SET (NAND) and the SOURCE decides the reading (a company's rivals, a decision's alternatives). `declared_mechanisms(label='mutuallyExclusive')` is therefore [] and a `relation:` write gets no automatic exclusion.",
+          "written_label": null,
+          "written_edge_type": null,
           "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "mediated",
-          "written_direction": "<->"
+          "written": "none",
+          "written_direction": null
         },
         {
           "surface": "relations",
@@ -957,7 +1033,7 @@
           "pack": "product-strategy",
           "predicate": "addresses",
           "from_kind": "product-strategy:requirement",
-          "to_kind": "product-strategy:architecture",
+          "to_kind": "product-strategy:component",
           "cardinality": null,
           "mechanism": "IMPL",
           "semantics": "addresses",
@@ -1056,7 +1132,7 @@
           "written_direction": "n/a: direct edge (the predicate carries the sense)"
         }
       ],
-      "declared": 9
+      "declared": 12
     },
     "venture": {
       "relations": [
@@ -1307,6 +1383,12 @@
       "note": "is a core Object kind (ONTOLOGY \u00a75's commitment-state family) and NO declared relation or hierarchy names it as an endpoint, in any pack \u2014 the graph can hold one but cannot connect it to the work that serves it or the person who owns it"
     },
     {
+      "kind": "competitor",
+      "namespace": "product-strategy",
+      "owner": null,
+      "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
+    },
+    {
       "kind": "competitorContent",
       "namespace": "marketing",
       "owner": null,
@@ -1339,6 +1421,12 @@
     {
       "kind": "market",
       "namespace": "product-strategy",
+      "owner": null,
+      "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
+    },
+    {
+      "kind": "risk",
+      "namespace": "dev",
       "owner": null,
       "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
     },

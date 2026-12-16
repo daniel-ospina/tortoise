@@ -121,6 +121,9 @@ class KindClassifier:
         llm_tail: bool = True,
         batch_size: int = ADJUDICATION_BATCH,
         tail_decider=None,
+        descriptions: dict[str, str] | None = None,
+        widen_tail: bool = False,
+        adjudicate_when_top1_in: frozenset[str] | None = None,
     ) -> None:
         """``encoder``/``index``/``model`` are the injectable seams: the
         production defaults are the EmbeddingModel-singleton encoder, the
@@ -169,6 +172,17 @@ class KindClassifier:
         self.model = model
         self.sim_floor = sim_floor
         self.margin = margin
+        # #14936: the adjudication tail could only choose from the kNN's own
+        # shortlist and was shown kind NAMES with no definitions -- measured, that
+        # made it unable to pick a specific kind even when the right one existed.
+        # ``descriptions`` puts the pack's own definition in front of the model;
+        # ``widen_tail`` offers the full declared menu to the tail instead of the
+        # shortlist; ``adjudicate_when_top1_in`` routes an item to the tail when the
+        # kNN's confident answer is one of these (the generic write kind), because a
+        # confident generic answer is exactly the case a shortlist cannot fix.
+        self._descriptions = dict(descriptions or {})
+        self._widen_tail = bool(widen_tail)
+        self._adjudicate_when_top1_in = frozenset(adjudicate_when_top1_in or ())
         self.lam = lam
         self.llm_tail = llm_tail
         self.batch_size = batch_size
@@ -326,11 +340,41 @@ class KindClassifier:
                     "mode": "unclassified",
                 }
                 continue
-            if top1_sim - top2_sim >= self.margin:
+            if (top1_sim - top2_sim >= self.margin
+                    and top1[0] not in self._adjudicate_when_top1_in):
                 stats["assigned_knn"] += 1
                 assignments[iid] = {"kind": top1[0], "margin": top1_sim, "mode": "knn"}
                 continue
             # low margin → nearMiss rerank (tie-break only) → LLM tail
+            if self._widen_tail and self._descriptions:
+                # offer the full declared menu, not the shortlist: a kind the kNN never
+                # proposed must still be choosable by the tail. Similarity is the kNN
+                # score where known, else 0.0 -- the model chooses by KIND FIT.
+                #
+                # ⛔ #15666 review P1-B — "the full menu" means the full menu for
+                # THIS item's SECTION, not every declared kind. Replacing `top`
+                # with the whole description map discarded the per-type
+                # restriction the kNN had just applied (`_restrict` above), so a
+                # POINT item was offered the object and event kinds too and could
+                # be assigned one — the section boundary the index exists to
+                # enforce, re-opened on the one path that bypasses the index.
+                #
+                # ⛔ And the kNN's own candidates are UNIONED back, not replaced
+                # (#15666 review B pass-2): `descriptions` carries the PACK and
+                # POINT kinds only — the core object/subject kinds live in
+                # `master["objects"]` and never reach it — so replacing `top`
+                # silently DROPPED every core kind the retrieval had proposed
+                # (measured on the real spec: an entity's top-5 lost
+                # `core:Project`/`core:Problem`/…, i.e. the likeliest answer).
+                # The menu therefore only ever WIDENS, which is what this step is
+                # supposed to do.
+                known = {k: s for k, s in top}
+                allow = self._restrict(item.get("type"))
+                widened = [(k, known.get(k, 0.0)) for k in self._descriptions
+                           if allow is None or k in allow]
+                offered = {k for k, _s in widened}
+                widened.extend((k, s) for k, s in top if k not in offered)
+                top = widened
             try:
                 reranked = self._near_miss_rerank(top)
             except Exception as e:  # fail-open: a raising rerank must not
@@ -368,6 +412,18 @@ class KindClassifier:
                     # the classification batch must not abort on a raising
                     # seam — fail-open, mirroring the rerank path
                     pass
+                continue
+            if len({k for k, _s in top}) <= 1:
+                # ⛔ #15666 review (B, pass 2) — ONE candidate is not a decision.
+                # The per-type section restriction can leave a single kind (a
+                # POINT's menu is `statement` alone), and a tail call over a
+                # one-item menu cannot change the answer: it bills an
+                # adjudication call per batch whose only possible reply is the
+                # kind already chosen, and it reports tail work that provably
+                # cannot affect the result. Resolve it deterministically.
+                stats["assigned_knn"] += 1
+                assignments[iid] = {"kind": top[0][0], "margin": top[0][1],
+                                    "mode": "knn"}
                 continue
             stats["adjudication_tail"] += 1
             tail.append((iid, item, top))
@@ -485,8 +541,16 @@ class KindClassifier:
                 # lookup uses the same keys, mapped back to the real ids.
                 keys: list[tuple[str, str, list]] = []
                 for pos, (iid, item, top) in enumerate(batch):
-                    candidates = [{"kind": k, "similarity": round(s, 4)}
-                                  for k, s in top]
+                    # #14936: when the pack's own definitions are available, show the
+                    # kinds as KIND + DEFINITION and DO NOT show a similarity number.
+                    # Measured: the kNN similarity always favoured the generic write kind,
+                    # and a 'choose from the candidate list' payload carrying that number
+                    # anchored the model to it. The definition is the discriminator.
+                    candidates = [
+                        ({"kind": k, "description": self._descriptions[k]}
+                         if self._descriptions.get(k) else {"kind": k})
+                        for k, _s in top
+                    ]
                     key = f"i{pos}"
                     payload[key] = {
                         "content": str(item.get("text", ""))[:400],

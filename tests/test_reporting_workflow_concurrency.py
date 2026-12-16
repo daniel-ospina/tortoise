@@ -119,6 +119,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._fork_guard import without_fork_guard
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
@@ -175,6 +177,14 @@ UNFILTERED_PUSH_OK = {
         "push is starved (see MERGED_TREE_GUARD)"
     ),
     "publish-pypi.yml": "the push arm is a TAG (`v*`), and GitHub does not evaluate `paths` for tag pushes",
+    "security.yml": (
+        "a secret scanner cannot take a path filter: ANY merged tree can carry a "
+        "credential, in a doc, a fixture, or a generated file, and the file that "
+        "carries it is exactly the one a `paths:` list would be written to exclude. "
+        "The scan STEP is range-scoped to the pushed commits and costs ~1 s; the job "
+        "is ~1 min, dominated by the `fetch-depth: 0` clone it needs. That is what the "
+        "whole-tree question costs on every push (#15251)"
+    ),
 }
 
 # The guard that keeps a lint-red MAIN from reddening every PR's merge ref
@@ -243,6 +253,30 @@ PER_UNIT_GROUP_OK = {
         "the JOB is skipped before a runner is allocated for ALL internal "
         "traffic (its `if:` excludes the owner and the queue's own batch PRs), "
         "so the only fan-out is external `opened` events — one per unit."
+    ),
+    "security.yml": (
+        "the bound is the TRIGGER, not a cap: the `sha` key applies only to "
+        "non-PR events (the `pull_request` arm resolves to a per-PR constant and "
+        "is superseded by `cancel-in-progress`), and for `push` the unit IS the "
+        "pushed commit — one run per push to `main`, each of which is work that "
+        "must run, because a push scans only its own `before..sha` range and a "
+        "replaced run's commits are then scanned by nothing. Fanning out is the "
+        "CORRECT outcome here; a constant group was the silent-drop bug."
+    ),
+    # #13946 proposal 3 — the partial-close WRITER. Same argument as `security.yml`'s, and the same
+    # measured failure mode decides it: the unit IS the closed issue, and a CONSTANT group makes a
+    # burst of closes replace one another's PENDING runs — so the closes that lose the race are never
+    # guarded and nothing says so. One close is one run and each one is work that must run (a
+    # partial close that is not reversed is the defect this workflow exists for). The fan-out across
+    # issues is the MERGE RATE, on a run that is two reads and at most two writes.
+    "partial-close-guard.yml": (
+        "the unit IS the issue (`issues: closed`), and the bound that keeps the fan-out "
+        "proportionate is the TRIGGER: GitHub emits one close per merge, so the run count is the "
+        "merge count split across issues, not a stream that repeats on one unit. A constant group "
+        "was the silent-drop bug here — a second close would replace the first one's pending run "
+        "and that issue would never be guarded, with nothing saying so. `cancel-in-progress: "
+        "false` is the other half: a cancel between the reopen and its explanatory comment leaves "
+        "an issue reopened with no reason on it, which no re-run repairs."
     ),
 }
 
@@ -458,7 +492,13 @@ def test_every_workflow_declares_a_concurrency_block(path: Path) -> None:
     )
 
 
-_PER_UNIT_TOKENS = ("comment.id", "issue.number", "pull_request.number", "run_id")
+#: `sha` is here because #15287 introduced the first PR-EVENT workflow keyed on the COMMIT: a push
+#: run scans only its own `before..sha` range, so two pushes to `main` MUST NOT share a group (a
+#: replaced run's commits are then scanned by nothing, silently). Adding the token is what makes
+#: that shape visible to this rule at all — without it the guard returned early and the first
+#: workflow to take the shape was ungraded. `main-lint.yml` also keys on `sha` but takes no
+#: per-event trigger, so it is not examined here.
+_PER_UNIT_TOKENS = ("comment.id", "issue.number", "pull_request.number", "run_id", "sha")
 _PER_EVENT_TRIGGERS = {"issues", "issue_comment", "pull_request", "pull_request_target"}
 
 # The ONE expression `finding-provenance`'s concurrency group may resolve through
@@ -2925,21 +2965,177 @@ def test_the_pr_and_main_lint_pins_agree() -> None:
     """PR lint and main lint must install the SAME ruff, or they disagree on findings.
 
     Three installs pin ruff: `agent-infra`'s reusable workflow (external repo, so
-    not readable from here), `ci.yml`'s `lint-command` for the PR job, and
-    `main-lint.yml`. The external one moves by tag bump; the two in this repo are
-    coupled to pyproject here, so a bump cannot land in one leg only — which is
-    the #1685 class (an unpinned/differently-pinned leg reports a different set of
-    findings for the same tree).
+    not readable from here), the in-repo PR-lint leg, and `main-lint.yml`. The
+    external one moves by tag bump; the in-repo ones are coupled to pyproject
+    here, so a bump cannot land in one leg only — which is the #1685 class (an
+    unpinned/differently-pinned leg reports a different set of findings for the
+    same tree).
+
+    ⛔ WHICH LEG IS THE IN-REPO PR ONE MOVED IN #15475, AND THIS PIN HAS TO FOLLOW IT.
+    `ci.yml`'s `agent-infra-ci.with.lint-command` is now EMPTY (`''`): the lint was
+    moved into `python-ci.yml`'s `ruff` job so it can be a REQUIRED context instead
+    of a step in a job that `check-success` treats as skipped on a docs PR. Reading
+    only `lint-command` therefore grades an EMPTY command and, once the empty string
+    is accepted, asserts nothing at all — a vacuous pass on the one leg that now
+    decides the required aggregate. So both carriers are collected and EVERY install
+    found in them must carry the pyproject pin, with a liveness arm that refuses a
+    tree where neither carrier installs ruff (that tree has no PR lint at all, which
+    is a different defect and must not read as agreement).
+
+    ⛔ AND AN INSTALLED RUFF IS NOT A RUNNING, FAILING RUFF (#15470 review). With
+    `lint-command: ''` this pin is the ONLY guard on PR-side lint, so the `ruff` leg
+    is also graded on what decides the required aggregate: a full-tree, still-failing
+    `ruff check .` (this file's own `_ruff_argv_problem`, which refuses `|| true`,
+    `--exit-zero`, `--select`, a narrowed path and an `echo` of the command) carrying
+    no `if:` beyond the #15408 fork-PR skip guard and no `continue-on-error` at
+    either scope. Any of those makes a lint-red job report `success`, the aggregate's
+    `ruff|…|-` row reads green, and a lint-red PR merges — the #1503 hole, open again
+    with every version pin green. Each was measured as a silent pass before this
+    clause existed, and `all()` over an EMPTY spec list also passes a NON-EMPTY
+    `lint-command` that resolves its own ruff, so the command's own text decides too.
     """
     pin = _dev_ruff_pin()
     ci = _load(WORKFLOW_DIR / "ci.yml")
-    job = (ci.get("jobs") or {}).get("agent-infra-ci") or {}
-    command = str((job.get("with") or {}).get("lint-command", ""))
-    specs = _ruff_install_specs(command)
-    assert specs == [f"ruff=={pin}"], (
-        f"ci.yml's `agent-infra-ci.with.lint-command` is {command!r} and does not "
-        f"install the pyproject pin `ruff=={pin}` — PR lint would then run a "
-        "different ruff than main lint and than `uv sync` (#1685)"
+    ci_job = (ci.get("jobs") or {}).get("agent-infra-ci") or {}
+    ci_command = str((ci_job.get("with") or {}).get("lint-command", ""))
+
+    pr = _load(WORKFLOW_DIR / "python-ci.yml")
+    ruff_job = (pr.get("jobs") or {}).get("ruff") or {}
+    assert ruff_job, (
+        "python-ci.yml has no `ruff` job — #15475 made it the repo's only PR-lint leg "
+        "and the required aggregate's `ruff|…|-` row names it, so its absence means "
+        "either the leg moved again (re-anchor this pin) or the required leg is gone"
+    )
+    ruff_specs = [
+        spec
+        for step in (ruff_job.get("steps") or [])
+        for spec in _ruff_install_specs(str(step.get("run") or ""))
+    ]
+
+    carriers = {
+        "ci.yml's `agent-infra-ci.with.lint-command`": _ruff_install_specs(ci_command),
+        "python-ci.yml's `ruff` job": ruff_specs,
+    }
+    # ⛔ A CARRIER IS GRADED BY THE PREDICATE THAT KNOWS ITS RULES, not by a bare
+    # `all(spec == pin)`. `_ruff_install_specs` reports `['uv sync']` for a
+    # `lint-command` of `uv sync`, which installs the pyproject dev group the pin is
+    # READ from and is therefore agreement — the bare form reds it, and it reds it
+    # BEFORE the clause below can say why (measured: `uv sync` failed at the generic
+    # message, so the specific one was unreachable and its comment claimed a
+    # tolerance the run above it refused). `_pinned_install_problem` is this file's
+    # own answer for exactly this question.
+    for where, specs in carriers.items():
+        command = ci_command if where.startswith("ci.yml") else ""
+        if command.strip():
+            problem = _pinned_install_problem([command], pin)
+            assert problem is None, (
+                f"{where} is {command!r}: {problem}"
+            )
+            continue
+        assert all(spec == f"ruff=={pin}" for spec in specs), (
+            f"{where} installs {specs!r}, which does not pin the pyproject version "
+            f"`ruff=={pin}` — PR lint would then run a different ruff than main lint "
+            "and than `uv sync` (#1685)"
+        )
+    # ⛔ Grade the COMMAND, not only the specs parsed out of it: a non-empty
+    # `lint-command` that resolves its OWN ruff (`ruff check .`, `make lint`) parses to
+    # no install spec at all, so `all(...)`-over-specs passes over it — the
+    # #1685/#2150 drift verbatim. The EMPTY command is the only form accepted here
+    # without an install, and it is accepted only because the `python-ci.yml` leg
+    # below then carries the pin.
+    if ci_command.strip():
+        assert carriers["ci.yml's `agent-infra-ci.with.lint-command`"] == [
+            f"ruff=={pin}"
+        ], (
+            f"ci.yml's `agent-infra-ci.with.lint-command` is {ci_command!r} and does "
+            f"not install the pyproject pin `ruff=={pin}` — PR lint would then run a "
+            "different ruff than main lint and than `uv sync` (#1685)"
+        )
+    assert any(carriers.values()), (
+        "no in-repo PR lint install pins ruff any more "
+        f"({ {w: s for w, s in carriers.items()} }) — that is not agreement, it is "
+        "the absence of a PR-lint install, and `uv sync` would then be the only "
+        "carrier of `ruff` (#1685)"
+    )
+    # ⛔ An installed ruff is not a RUN ruff, and a run that cannot FAIL is worth as
+    # little. With `lint-command: ''` this arm is the only guard on PR-side lint, so
+    # the step is graded by this file's OWN `_ruff_argv_problem` — the predicate that
+    # already refuses `|| true`, `--exit-zero`, `--select`, a narrowed path and an
+    # `echo` of the command. A hand-rolled "first ruff token then check" matcher was
+    # the first cut here and stayed GREEN over all five (measured), i.e. it reported a
+    # guard over a step that could not red.
+    assert not ruff_job.get("continue-on-error"), (
+        "the `ruff` leg's job carries `continue-on-error` — a failing check then "
+        "reports `success`, the aggregate's `ruff` row reads green, and a lint-red PR "
+        "merges (#1503)"
+    )
+    problems = {
+        str(step.get("run") or ""): _ruff_argv_problem(str(step.get("run") or ""))
+        for step in ruff_job.get("steps") or []
+    }
+    check_step = next(
+        (step for step in ruff_job.get("steps") or []
+         if _ruff_argv_problem(str(step.get("run") or "")) is None),
+        None,
+    )
+    assert check_step is not None, (
+        "`python-ci.yml`'s `ruff` leg has no step that runs a full-tree, still-failing "
+        "`ruff check .`, and `ci.yml`'s `lint-command` is empty — so no PR-side leg can "
+        f"red a lint error (#1503). Step commands and why each was refused: {problems}"
+    )
+    assert not check_step.get("if"), (
+        "the `ruff check` step carries an `if:` — a condition that is false skips the "
+        "check while the JOB still reports success, so a lint-red PR merges (#1503)"
+    )
+    assert not check_step.get("continue-on-error"), (
+        "the `ruff check` STEP carries `continue-on-error` — a failing check then "
+        "reports `success`, the aggregate's `ruff` row reads green, and a lint-red PR "
+        "merges (#1503)"
+    )
+
+    # ⛔ The fork-PR skip guard is ALLOWED here and nothing else is: it is a property
+    # of every `pull_request`-reachable job that steps a checkout (#15408/#15267), it
+    # skips FORK PRs only, and a member PR satisfies its first arm, so the leg still
+    # decides. Any OTHER `if:` can skip a member PR's ruff, and with `ci.yml`'s
+    # `lint-command` empty that leaves NO PR-side lint at all (#1503). The strip lives
+    # in `tests/_fork_guard.py` so this pin cannot disagree with the other readers of
+    # the same predicate.
+    assert not without_fork_guard(ruff_job.get("if")), (
+        "`python-ci.yml`'s `ruff` leg carries an `if:` beyond the fork-PR skip guard "
+        f"({ruff_job.get('if')!r}) — and `ci.yml`'s `lint-command` is empty, so a "
+        "skipped `ruff` leg means NO PR-side leg lints at all and a lint-red PR "
+        "merges (#1503)"
+    )
+    assert not ruff_job.get("continue-on-error"), (
+        "the `ruff` leg's job carries `continue-on-error` — a failing check then "
+        "reports `success`, the aggregate's `ruff` row reads green, and a lint-red PR "
+        "merges (#1503)"
+    )
+    problems = {
+        str(step.get("run") or ""): _ruff_argv_problem(str(step.get("run") or ""))
+        for step in ruff_job.get("steps") or []
+    }
+    check_step = next(
+        (
+            step
+            for step in ruff_job.get("steps") or []
+            if _ruff_argv_problem(str(step.get("run") or "")) is None
+        ),
+        None,
+    )
+    assert check_step is not None, (
+        "`python-ci.yml`'s `ruff` leg has no step that runs a full-tree, still-failing "
+        "`ruff check .`, and `ci.yml`'s `lint-command` is empty — so no PR-side leg can "
+        f"red a lint error (#1503). Step commands and why each was refused: {problems}"
+    )
+    assert not check_step.get("if"), (
+        "the `ruff check` step carries an `if:` — a condition that is false skips the "
+        "check while the JOB still reports success, so a lint-red PR merges (#1503)"
+    )
+    assert not check_step.get("continue-on-error"), (
+        "the `ruff check` STEP carries `continue-on-error` — a failing check then "
+        "reports `success`, the aggregate's `ruff` row reads green, and a lint-red PR "
+        "merges (#1503)"
     )
 
 

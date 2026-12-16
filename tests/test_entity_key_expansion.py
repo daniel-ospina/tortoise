@@ -567,6 +567,13 @@ def test_dense_parity_reembeds_and_surfaces_the_other_session(
     — a point the sparse expansion provably cannot reach (see the section
     note) and the plain dense leg provably misses (window 2, distance sqrt 2).
     """
+    monkeypatch.delenv("TORTOISE_ENTITY_KEY_DENSE", raising=False)
+    enc_off = _dense_encoder()
+    off_ids = _dense_read(dense_seeded_sdk)
+    assert DENSE_JOIN_ID not in off_ids, off_ids
+    assert len(enc_off.calls) == 1, (
+        "dense switch off must issue only the primary encode")
+
     enc = _dense_encoder()
     monkeypatch.setenv("TORTOISE_ENTITY_KEY_DENSE", "1")
     trace: list[dict] = []
@@ -575,6 +582,9 @@ def test_dense_parity_reembeds_and_surfaces_the_other_session(
     assert DENSE_JOIN_ID in on_ids, (
         "dense-leg parity must surface the session-B point the plain dense "
         "leg missed and the sparse expansion cannot reach")
+    assert [i for i in on_ids if i != DENSE_JOIN_ID] == off_ids, (
+        f"the expansion reordered the live primary-leg rows: on={on_ids} "
+        f"off={off_ids}")
     # BOUNDED extra embeds: the read's own query, then ONE composed query.
     assert len(enc.calls) == 2, (
         f"a docked read must embed the query once and the composed expansion "
@@ -978,3 +988,189 @@ def test_dense_expansion_cannot_launder_a_hollow_scope_into_hybrid(
     assert on_decl is not None and on_decl["reason"] == "no_embeddings", (
         "the expansion's unscoped healthy entry laundered the read's genuine "
         f"degradation into hybrid (got {on_decl})")
+
+
+def test_refused_read_omits_the_later_conditional_dense_expansion(
+        dense_seeded_sdk, _dense_encoder, monkeypatch):
+    """#16154 R4: under a test-scoped eligible read, the composed entity-key
+    expansion query queued behind an unrelated held call is omitted before its
+    second commitment; the first dense leg ran, no credit/ledger was recorded,
+    and the unrelated call finished normally."""
+    import importlib
+    import threading
+    import time
+
+    import tortoise.search_engine as se
+    from tortoise import embed_seam as es
+    from tortoise import query_refusal as qr
+
+    _dense_encoder()
+    monkeypatch.setenv("TORTOISE_ENTITY_KEY_DENSE", "1")
+    sdk = dense_seeded_sdk
+
+    class _ExpansionGateBacking:
+        name = "expansion-gate"
+
+        def __init__(self) -> None:
+            self.primary_entered = threading.Event()
+            self.release_primary = threading.Event()
+            self.holder_entered = threading.Event()
+            self.release_holder = threading.Event()
+            self.calls: list[list[str]] = []
+            self._lock = threading.Lock()
+            self._n = 0
+
+        def encode(self, texts, *, timeout_s=None):
+            with self._lock:
+                n = self._n
+                self._n += 1
+                self.calls.append(list(texts))
+            if n == 0:
+                self.primary_entered.set()
+                if not self.release_primary.wait(15.0):
+                    raise AssertionError("test never released the primary encode")
+            elif n == 1:
+                self.holder_entered.set()
+                if not self.release_holder.wait(15.0):
+                    raise AssertionError("test never released the holder encode")
+            return [[float(x) for x in _semantic_vec(t)] for t in texts]
+
+        def close(self) -> None:
+            return None
+
+        def describe(self) -> dict:
+            return {"backing": self.name}
+
+    def _queue_len() -> int:
+        collector = es._collector
+        return len(collector._queue) if collector is not None else 0
+
+    def _wait(pred, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if pred():
+                return True
+            threading.Event().wait(0.005)
+        return False
+
+    backing = _ExpansionGateBacking()
+    es.install_backing(backing)
+    signal = qr.new_refusal_signal()
+    served: list[tuple] = []
+    vector_calls = {"n": 0}
+    sdk_mod = importlib.import_module("tortoise.sdk")
+    real_served = sdk_mod._usage_record_served
+
+    def _record_served(*args, **kwargs):
+        served.append((args, kwargs))
+        return real_served(*args, **kwargs)
+
+    monkeypatch.setattr(sdk_mod, "_usage_record_served", _record_served)
+    real_run_vector = se.run_vector_query
+
+    def _spy_vector(*args, **kwargs):
+        vector_calls["n"] += 1
+        return real_run_vector(*args, **kwargs)
+
+    monkeypatch.setattr(se, "run_vector_query", _spy_vector)
+    out: dict = {}
+    holder_out: dict = {}
+
+    def _read():
+        try:
+            with qr.bind_read_refusal(signal):
+                out["ids"] = _dense_read(sdk)
+        except BaseException as exc:
+            out["error"] = exc
+
+    def _holder():
+        try:
+            holder_out["value"] = es.encode_query("unrelated-holder-16154")
+        except BaseException as exc:
+            holder_out["error"] = exc
+
+    target = threading.Thread(target=_read, daemon=True)
+    holder = threading.Thread(target=_holder, daemon=True)
+    try:
+        target.start()
+        assert backing.primary_entered.wait(10.0), (
+            "the primary dense query never reached the backing")
+        holder.start()
+        assert _wait(lambda: _queue_len() >= 1), (
+            "the unrelated holder never queued behind the primary encode")
+        backing.release_primary.set()
+        assert backing.holder_entered.wait(10.0), (
+            "the unrelated holder never entered the backing call")
+        assert _wait(lambda: _queue_len() >= 1), (
+            "the composed expansion query never queued behind the holder")
+        signal.publish()
+        backing.release_holder.set()
+        target.join(timeout=15.0)
+        holder.join(timeout=10.0)
+        assert not target.is_alive() and not holder.is_alive()
+        assert isinstance(out.get("error"), qr.QueryOmitted), out
+        assert "ids" not in out, out
+        assert "error" not in holder_out, holder_out
+        assert holder_out.get("value") is not None, holder_out
+        assert vector_calls["n"] >= 1, (
+            "the primary dense leg did not complete before the refusal")
+        assert served == [], (
+            f"an omitted read recorded served credit: {served}")
+        assert len(backing.calls) == 2, (
+            f"the composed second query reached the backing: {backing.calls}")
+        assert QUESTION.strip() in " ".join(backing.calls[0])
+        assert backing.calls[1] == ["unrelated-holder-16154"]
+        assert all("wheel" not in " ".join(batch) for batch in backing.calls), (
+            "the composed alias query was encoded after the refusal")
+    finally:
+        backing.release_primary.set()
+        backing.release_holder.set()
+        if target.is_alive():
+            target.join(timeout=10.0)
+        if holder.is_alive():
+            holder.join(timeout=10.0)
+        monkeypatch.setattr(sdk_mod, "_usage_record_served", real_served)
+        monkeypatch.setattr(se, "run_vector_query", real_run_vector)
+        es.install_backing(None)
+        es.reset_seam()
+
+
+def test_unmarked_standalone_sdk_read_is_live_alongside_sibling_refusal(
+        seeded_sdk):
+    """#16154 R2/R4: a real unmarked standalone SDK search keeps baseline rows
+    and ordering, even while a sibling context has a published refusal."""
+    import threading
+
+    from tortoise import query_refusal as qr
+
+    baseline = [h["id"] for h in seeded_sdk._tortoise_fts_query(
+        QUESTION, limit=5)]
+    assert baseline, "fixture seeded read returned no rows"
+    sibling = qr.new_refusal_signal()
+    sibling.publish()
+    ready = threading.Event()
+    release = threading.Event()
+
+    def _sibling():
+        with qr.bind_read_refusal(sibling):
+            ready.set()
+            release.wait(10.0)
+
+    thread = threading.Thread(target=_sibling, daemon=True)
+    try:
+        thread.start()
+        assert ready.wait(10.0)
+        after = [h["id"] for h in seeded_sdk._tortoise_fts_query(
+            QUESTION, limit=5)]
+        assert after == baseline, (
+            f"a sibling refusal changed an unmarked SDK read: {after} != "
+            f"{baseline}")
+    finally:
+        release.set()
+        thread.join(timeout=10.0)
+    # A completed bound block resets the context: still live and baseline.
+    with qr.bind_read_refusal(sibling):
+        pass
+    after_reset = [h["id"] for h in seeded_sdk._tortoise_fts_query(
+        QUESTION, limit=5)]
+    assert after_reset == baseline, after_reset

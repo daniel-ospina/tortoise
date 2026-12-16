@@ -710,8 +710,22 @@ def test_one_onboarding_call_reaches_the_record_and_its_id_reads_back(
         assert _rows(conn, tenant, "journal_event")[0] >= 1, (
             "no journal_event row — layer 1 (the position the append reported) "
             "did not reach the record, so a replay would re-number this write")
-        assert _rows(conn, tenant, "node_identity")[0] == 1, (
-            "no node_identity row for the filed Point")
+        # ⛔ SCOPED TO (label, key), not a bare table count (#15783). The claim is
+        # "the Point this call filed has its identity row" — the original bare
+        # `count(*) == 1` pinned the incidental shape of an identity table that
+        # held nothing else for the tenant. It no longer does: the SKOS Type
+        # Scheme seed files `Concept` identity rows on a tenant's first record
+        # write (~170 of them), so a bare count reads 170 and reds on a correct
+        # write. Measured on the required `test-record-postgres` leg.
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM public.node_identity "
+                "WHERE org_id=%s AND graph_id=%s AND node_label='Point' "
+                "AND node_key=%s", (*tenant, point_id))
+            point_identity = cur.fetchone()[0]
+        assert point_identity >= 1, (
+            "no node_identity row for the filed Point — its identity FK is what "
+            f"makes the row reachable (#9881): {point_identity}")
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT node_key, content FROM public.point "

@@ -28,6 +28,8 @@ from __future__ import annotations  # noqa: I001
 import logging
 import math
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 
 from .search_engine import (  # noqa: E402, RUF100
@@ -36,6 +38,8 @@ from .search_engine import (  # noqa: E402, RUF100
     belief_mirror_cypher,
     _beta_variance,
     _exclude_status_clause,
+    _point_signal_return,
+    _selected_point_rows,
     CONTESTED_VARIANCE_THRESHOLD,
     EP_STATE_ABSENT,  # #11702: the absent belief state has a NAME and no value
     EP_STATE_BASELINE,
@@ -862,7 +866,8 @@ def _superseded_below_successor(ann: list[dict], *,
 
     ⛔ WHICH DOORS THIS REACHES — AN INVENTORY, NOT A GUARANTEE. A call site is
     only meaningful where the row CARRIES ``superseded_by`` **as this function
-    reads it** (a dict with an ``id``), so both halves are listed.
+    reads it** — a dict with an ``id``, or, since ``#15184``, a NAME string this
+    function resolves against the served page — so both halves are listed.
 
     Servants where the constraint RUNS and the carrier is there:
       * ``StateRanker.rerank`` (the pool pass, with ``page_limit``);
@@ -888,27 +893,32 @@ def _superseded_below_successor(ann: list[dict], *,
         confidence sort both re-lead a replaced claim, so the call runs after
         every re-sorter (including ``graph_ranker.rerank``). That surface's row
         contract is ``{id, name, kind, confidence}``, so the carrier is read for
-        the ORDER and removed again before the rows are returned.
+        the ORDER and removed again before the rows are returned (the pop is
+        ``sdk.py:45930-45931``, after the call at ``45929``);
+      * ``_tortoise_fts_query``'s ``entity_type="subject"`` page (``sdk.py``) —
+        the SUBJECT branch of the entity fetch reads ``n.status,
+        n.supersededBy`` and writes the same two keys the object arm does
+        (``sdk.py:49827-49853``), so its carrier is the successor's NAME and the
+        NAME arm below resolves it. Added by ``#15217``; before it, a replaced
+        Subject was served with no status and no successor. Both families are
+        page-scoped, so their names cannot collide; two same-named Subjects
+        collapse to a count of 2 and fail closed.
     So the invariant holds for ``recall(mode="state")`` and for
     ``recall(mode="gaps")``/``search_knowledge(mode="hybrid")``/
     ``search_knowledge(mode="entry_points")`` **on the arms named above**.
 
     ⛔ WHAT IS STILL OUT OF REACH, WITH THE REASON — so the next lane does not
     "close" one by adding a call that does nothing, and does not read this list
-    as exhaustive without checking the carrier:
-      * ``entity_type="subject"`` rows — the SUBJECT branch of the entity fetch
-        (``sdk.py:49826-49829``) reads ``id, name, subjectKind`` and no
-        ``status``/``supersededBy`` at all, so there is no carrier to resolve:
-        that is a CARRIER gap, not a name gap, and it is NOT fixed by the name
-        arm below. (``entity_type="object"`` rows USED to be here for the same
-        reason a lane kept re-deriving — their carrier is a NAME string — and are
-        now covered by that NAME arm.)
-      * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
-        ``properties(p)`` rows, no carrier dict at all.
+    as exhaustive without checking the carrier. (Two former residents are CLOSED:
+    the ``:Subject`` arm, which has its own bullet above, and the ``:Object``
+    NAME carrier — those rows ride the ``_tortoise_fts_query`` served-page bullet.)
+      * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — ``properties(p)``
+        rows projected to the wire shape (the vector family removed, #15429), no
+        carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
-        ``_tortoise_fts_query`` (``sdk.py:47748`` and ``sdk.py:47859``, the
-        ``#13557`` routing DECISIONS being ``sdk.py:47270-47279`` /
-        ``sdk.py:47300-47302``; ``sdk.py:47337`` is the ended-scope REFUSAL gate,
+        ``_tortoise_fts_query`` (``sdk.py:47985`` and ``sdk.py:48096``, the
+        ``#13557`` routing DECISIONS being ``sdk.py:47507-47529`` /
+        ``sdk.py:47530-47573``; ``sdk.py:47574`` is the ended-scope REFUSAL gate,
         not a served page) — not reached by any call site, and inert on
         today's data for the ``kind=`` reason, but they are the two pages of the
         SAME function this inventory would otherwise read as complete. The ended
@@ -943,7 +953,7 @@ def _superseded_below_successor(ann: list[dict], *,
         counts[rid] = counts.get(rid, 0) + 1
     where = {rid: i for i, rid in enumerate(ids)
              if rid and counts[rid] == 1}
-    # NAME carriers (#14853, the last #14721 door): an :Object row's
+    # NAME carriers (#14853): an :Object row's
     # ``superseded_by`` is the successor's NAME stored verbatim (§4.2/§4.3), so
     # the dict arm above finds no ``id`` and the row used to be skipped — measured
     # on the object door, replaced Object at index 0 above its successor. Resolve
@@ -1511,6 +1521,44 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
     return out
 
 
+# In-context adapters can copy or reorder the batch. A worker thread receives
+# the batch itself but may have inherited a different context. Keep the binding
+# off the public result dictionaries and off the shared projection.
+class _SignalBinding:
+    def __init__(self, projection, ids, snapshots):
+        self.projection_id = id(projection)
+        self.ids = frozenset(ids)
+        self.rebound = ids if isinstance(ids, _SignalBatch) else None
+        self.snapshots = (None if snapshots is None else
+                          {pid: snapshots[pid] for pid in self.ids if pid in snapshots})
+
+    def __deepcopy__(self, memo):
+        # All copies must expire together when the SDK call ends.
+        return self
+
+
+_point_signal_context: ContextVar[_SignalBinding | None] = ContextVar(
+    "point_signal_context", default=None)
+
+
+class _SignalBatch(list):
+    def __init__(self, values, binding):
+        super().__init__(values)
+        self.binding = binding
+
+
+@contextmanager
+def _point_signal_scope(projection, ids, snapshots):
+    binding = _SignalBinding(projection, ids, snapshots)
+    token = _point_signal_context.set(binding)
+    try:
+        yield binding
+    finally:
+        binding.snapshots = None
+        binding.rebound = None
+        _point_signal_context.reset(token)
+
+
 class GraphRanker:
     """Re-rank search results using graph topology signals.
 
@@ -1604,6 +1652,8 @@ class GraphRanker:
             return results
 
         ids = [r.get("id") for r in results if r.get("id")]
+        if isinstance(results, _SignalBatch):
+            ids = _SignalBatch(ids, results.binding)
         # #10137 review P1: `signals_read` is the READ's outcome, not the
         # ranker's configuration. `_fetch_signals` swallows a failed read and
         # answers None; deriving "belief was consulted" from
@@ -1919,6 +1969,20 @@ class GraphRanker:
             point_signals=self._fetch_point_signals)
 
     def _fetch_point_signals(self, ids: list[str]) -> dict[str, dict]:
+        binding = _point_signal_context.get()
+        # A reused worker may still have the first call's context. Prefer
+        # this batch unless a nested scope explicitly rebound this very list.
+        if isinstance(ids, _SignalBatch) and (binding is None or binding.rebound is not ids):
+            binding = ids.binding
+        snapshots = None
+        if (binding is not None and binding.projection_id == id(self.projection)
+                and binding.ids == frozenset(ids)):
+            snapshots = binding.snapshots
+        if snapshots is not None:
+            # A late refill cannot inform a record-only result.
+            ids = [pid for pid in ids if pid in snapshots]
+            if not ids:
+                return {}
         # Post-#2206/#2286 parity: a point's confidence is the belief MEAN
         # α/(α+β) of the coalesced posterior→prior columns
         # (coalesce(n.posterior_alpha, n.ep_alpha) / ... — the same
@@ -1940,7 +2004,7 @@ class GraphRanker:
             # stays :Point: every operator is a Point, `create_operator`).
             "OPTIONAL MATCH (n)-[r:IMPL|NAND]-(:Point {is_operator: true}) "
             "WITH n, count(r) AS degree "
-            "RETURN n.id, "
+            "WITH n, "
             # #11702: ABSENT is `null`, never a coalesced number. When nothing
             # is persisted there is no belief to report and none to order on;
             # the old trailing `0.5` fallback (and the α/β `coalesce(…, 1.0)`
@@ -2002,7 +2066,6 @@ class GraphRanker:
             # #3276: has_ep == a non-baseline α persisted, less the #2490 terminal gate — a #2199
             # baseline prior alone is prior-only, NOT measured.
             f"  {ep_measured_cypher('n')} AS has_ep, "
-            "  n.status, coalesce(n.outdated, false), "
             # #10137 review rounds 6-12: a row is a MEASUREMENT when the node
             # carries a persisted belief — the α/β columns OR the
             # `n.confidence` flush-mirror. #11702 makes that the ONE shared
@@ -2014,7 +2077,11 @@ class GraphRanker:
             # narrower "a non-baseline α persisted", less the #2490 gate (not "EP ran");
             # a #2199 prior is
             # prior-only but IS a belief value the score multiplies in.
-            f"  {ep_has_belief_cypher('n')} AS has_prior, "
+            f"  {ep_has_belief_cypher('n')} AS has_prior "
+        )
+        columns = (
+            "n.id, conf, degree, created, alpha, beta, has_ep, "
+            "n.status, coalesce(n.outdated, false), has_prior, "
             # #11702: the RAW pair rides the TAIL (10..13) so the VARIANCE is
             # only a posterior statistic when the pair is stored — the 1.0
             # defaults above otherwise answer the Beta(1,1) maximum 1/12 for a
@@ -2030,10 +2097,11 @@ class GraphRanker:
             # under the len guards.
             "  coalesce(n.isClosed, false), n.pipelineSlot"
         )
+        cypher += _point_signal_return(columns, snapshots)
         rows = epistemic_sweep(
-            self.projection.g, cypher, {"ids": ids})
+            self.projection.g, cypher, {"ids": ids}, labels=("Point",) if snapshots else None)
         out = {}
-        for row in rows:
+        for row in _selected_point_rows(rows, snapshots):
             pid = row[0]
             # #11702: `ep_pair_stored` decides whether that width is a
             # statistic at all — a half pair or a never-measured claim is

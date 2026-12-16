@@ -1217,6 +1217,33 @@ def _capture_consent_default_on(monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_dispatch_escalate(monkeypatch):
+    """`#15629`: the escalate rung is PRODUCT-default-ON and TEST-default-OFF.
+
+    The owner's `#14924` option-B decision arms `TORTOISE_S3_DISPATCH_ESCALATE`
+    when it is unset, and that is what ships. This fixture is a SUITE default,
+    not a product one: a real user's environment never sets the variable, so a
+    real capture still runs the rung.
+
+    ⛔ WHY IT EXISTS. `extractor_v2` now constructs the rung on the capture path
+    by DEFAULT, so every test that drives `extract_session_v2` over a batch with
+    two comparable points would — on a box that exports a provider key — issue
+    one PAID model call per ambiguous pair and let a remote model decide a verdict
+    the test asserts (`held` vs `escalated`). That is a non-hermetic suite: green
+    in CI (no keys ⇒ the rung fails closed) and different on a developer's box.
+    Same class as `no_provider_keys` (#3695/#5477), and it is the reason this
+    fixture pins the EXPLICIT `"0"` rather than deleting the variable — deleting
+    it is now the ARMED state.
+
+    A test that wants the armed path declares it: `monkeypatch.delenv(...)` (the
+    product default) or `setenv(..., "1")`. Function-scoped and
+    `monkeypatch`-based, so the disarm cannot leak past the test that used it.
+    """
+    monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "0")
+    yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _serialize_embedded_construction():
     """#3546: install ONE process-wide embedded construction lock, once.
@@ -2697,10 +2724,15 @@ def _isolated_audit_fallback_dir(monkeypatch, tmp_path):
 # tests/_github_mock.py:MockGitHubTransport) are different classes and are
 # never touched — they are already hermetic.
 #
-# SCOPE: the httpx transports only. Product egress that goes through
-# `requests` or `urllib.request` (tortoise/session_indexer.py,
-# tortoise/model_adapters.py, tortoise/github_issue.py, tortoise/models.py,
-# tortoise/connectors/linear.py) is NOT intercepted, so for those callers the
+# SCOPE: BOTH HTTP stacks the product can reach — `httpx`'s transports and (since
+# fastmcp 4 / mcp 2) the `httpx2` fork's. The fork is a SEPARATE class hierarchy
+# (`httpx2.HTTPTransport is not httpx.HTTPTransport`), so patching only `httpx`
+# left every `tortoise/mcp_client` call — which is `httpx2` end to end under
+# fastmcp 4 — leaving the process unguarded, silently (#15311 review). Product
+# egress that goes through `requests` or `urllib.request`
+# (tortoise/session_indexer.py, tortoise/model_adapters.py,
+# tortoise/github_issue.py, tortoise/models.py, tortoise/connectors/linear.py)
+# is NOT intercepted, so for those callers the
 # suite is still hermetic by accident of DNS. Extending the guard to them is a
 # scope decision recorded on #4387, not part of this change.
 #
@@ -2827,6 +2859,25 @@ _HERMETIC_EGRESS = _HermeticEgress()
 _ORIGINAL_SYNC_HANDLE_REQUEST = httpx.HTTPTransport.handle_request
 _ORIGINAL_ASYNC_HANDLE_ASYNC_REQUEST = httpx.AsyncHTTPTransport.handle_async_request
 
+# fastmcp 4 moved its whole HTTP stack to `httpx2`, a top-level FORK of httpx with
+# its own transport classes — so the MCP client's egress does NOT pass through the
+# `httpx` methods patched above. Guarding only one of the two stacks is the
+# silent-coverage-loss this file's SCOPE paragraph exists to prevent, so both are
+# patched with the SAME policy and record into the SAME recorder. Optional import:
+# a box without fastmcp 4 has no `httpx2`, and there is nothing to guard there.
+try:  # pragma: no cover - the guard test exercises the installed branch
+    import httpx2 as _httpx2
+except ImportError:  # pragma: no cover
+    _httpx2 = None
+
+# The fork's own pristine methods, captured (like the httpx pair above) so the
+# uninstall is an exact restore rather than a re-import.
+_ORIGINAL_HTTPX2_SYNC_HANDLE_REQUEST = (
+    _httpx2.HTTPTransport.handle_request if _httpx2 is not None else None)
+_ORIGINAL_HTTPX2_ASYNC_HANDLE_ASYNC_REQUEST = (
+    _httpx2.AsyncHTTPTransport.handle_async_request
+    if _httpx2 is not None else None)
+
 
 def _hermetic_is_loopback(host):
     if not host:
@@ -2845,14 +2896,21 @@ def _hermetic_is_loopback(host):
         return False
 
 
-def _hermetic_canned_response(request):
-    """(kind, response) for an endpoint the suite stubs; (None, None) else."""
+def _hermetic_canned_response(request, lib=httpx):
+    """(kind, response) for an endpoint the suite stubs; (None, None) else.
+
+    ``lib`` is the stack the request arrived on. The response must be built by
+    THAT library: the transport hands it straight back to its own client, and the
+    fork's client validates against its own classes — synthesising an
+    ``httpx.Response`` for an ``httpx2`` transport would be a stub that answers in
+    the wrong type, which the fork's client may accept today and reject tomorrow.
+    """
     method = request.method.upper()
     path = request.url.path
     if method == "POST" and path.endswith(_HERMETIC_ANALYTICS_PATH):
-        return "analytics", httpx.Response(201, content=b"", request=request)
+        return "analytics", lib.Response(201, content=b"", request=request)
     if method == "GET" and path.endswith(_HERMETIC_JWKS_PATH):
-        return "jwks", httpx.Response(
+        return "jwks", lib.Response(
             503,
             json={"message": "no JWKS upstream in the hermetic test suite "
                              "(#4387)"},
@@ -2861,7 +2919,7 @@ def _hermetic_canned_response(request):
     return None, None
 
 
-def _hermetic_blocked(request, transport):
+def _hermetic_blocked(request, transport, lib=httpx):
     message = (
         "hermetic egress guard (#4387): blocked a real network request to "
         f"{request.url} from {transport} — the test suite allows only "
@@ -2871,10 +2929,10 @@ def _hermetic_blocked(request, transport):
     )
     _HERMETIC_EGRESS._record("blocked", request, transport)
     _hermetic_logger.warning(message)
-    return httpx.ConnectError(message, request=request)
+    return lib.ConnectError(message, request=request)
 
 
-def _hermetic_dispatch_sync(request, transport, delegate):
+def _hermetic_dispatch_sync(request, transport, delegate, lib=httpx):
     # `allow_live` is checked BEFORE the loopback test so a live item's real
     # (non-loopback) egress is never recorded as `loopback` (#4387 review).
     if _HERMETIC_EGRESS.allow_live:
@@ -2882,25 +2940,25 @@ def _hermetic_dispatch_sync(request, transport, delegate):
     if _hermetic_is_loopback(request.url.host):
         _HERMETIC_EGRESS._record("loopback", request, transport)
         return delegate()
-    kind, response = _hermetic_canned_response(request)
+    kind, response = _hermetic_canned_response(request, lib)
     if response is not None:
         _HERMETIC_EGRESS._record(kind, request, transport)
         return response
-    raise _hermetic_blocked(request, transport)
+    raise _hermetic_blocked(request, transport, lib)
 
 
-async def _hermetic_dispatch_async(request, transport, delegate):
+async def _hermetic_dispatch_async(request, transport, delegate, lib=httpx):
     # Same split as the sync arm: `loopback` must mean loopback.
     if _HERMETIC_EGRESS.allow_live:
         return await delegate()
     if _hermetic_is_loopback(request.url.host):
         _HERMETIC_EGRESS._record("loopback", request, transport)
         return await delegate()
-    kind, response = _hermetic_canned_response(request)
+    kind, response = _hermetic_canned_response(request, lib)
     if response is not None:
         _HERMETIC_EGRESS._record(kind, request, transport)
         return response
-    raise _hermetic_blocked(request, transport)
+    raise _hermetic_blocked(request, transport, lib)
 
 
 def _hermetic_handle_request(self, request):
@@ -2913,6 +2971,22 @@ async def _hermetic_handle_async_request(self, request):
     return await _hermetic_dispatch_async(
         request, "httpx.AsyncHTTPTransport",
         lambda: _ORIGINAL_ASYNC_HANDLE_ASYNC_REQUEST(self, request))
+
+
+# The `httpx2` fork's handlers. Separate module-level functions (not a factory)
+# so their `__qualname__` stays a stable pin — `tests/test_hermetic_egress_guard.py`
+# asserts at COLLECTION time that the guard is installed, and a closure would
+# give it `_hermetic_handlers.<locals>.…` instead of a name it can name.
+def _hermetic_handle_httpx2_request(self, request):
+    return _hermetic_dispatch_sync(
+        request, "httpx2.HTTPTransport",
+        lambda: _ORIGINAL_HTTPX2_SYNC_HANDLE_REQUEST(self, request), _httpx2)
+
+
+async def _hermetic_handle_httpx2_async_request(self, request):
+    return await _hermetic_dispatch_async(
+        request, "httpx2.AsyncHTTPTransport",
+        lambda: _ORIGINAL_HTTPX2_ASYNC_HANDLE_ASYNC_REQUEST(self, request), _httpx2)
 
 
 # #4387 review: the guard is installed at CONFIGURE time, not from the
@@ -2931,13 +3005,17 @@ _HERMETIC_GUARD_DEPTH = 0
 
 
 def _install_hermetic_egress_guard():
-    """Patch the two concrete httpx transports; idempotent, ref-counted."""
+    """Patch the concrete transports of BOTH HTTP stacks; idempotent, ref-counted."""
     global _HERMETIC_GUARD_DEPTH
     _HERMETIC_GUARD_DEPTH += 1
     if _HERMETIC_GUARD_DEPTH > 1:
         return
     httpx.HTTPTransport.handle_request = _hermetic_handle_request
     httpx.AsyncHTTPTransport.handle_async_request = _hermetic_handle_async_request
+    if _httpx2 is not None:
+        _httpx2.HTTPTransport.handle_request = _hermetic_handle_httpx2_request
+        _httpx2.AsyncHTTPTransport.handle_async_request = (
+            _hermetic_handle_httpx2_async_request)
 
 
 def pytest_configure(config):
@@ -2954,6 +3032,11 @@ def pytest_unconfigure(config):
     httpx.HTTPTransport.handle_request = _ORIGINAL_SYNC_HANDLE_REQUEST
     httpx.AsyncHTTPTransport.handle_async_request = (
         _ORIGINAL_ASYNC_HANDLE_ASYNC_REQUEST)
+    if _httpx2 is not None:
+        _httpx2.HTTPTransport.handle_request = (
+            _ORIGINAL_HTTPX2_SYNC_HANDLE_REQUEST)
+        _httpx2.AsyncHTTPTransport.handle_async_request = (
+            _ORIGINAL_HTTPX2_ASYNC_HANDLE_ASYNC_REQUEST)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -3148,13 +3231,19 @@ def real_analytics_counts(_analytics_alert_isolation):
 
 
 _REAL_OPERATOR_ALERT_STORE = None
+#: The captured REAL ``operator_alert.billing_email_config`` (#16025). The email leg
+#: of ``alert_provider_billing_exhausted`` reads the Resend credential through this
+#: seam on the CALLER's thread, so it must be isolated independently of the store:
+#: a test that restores the real alert store must still never reach Resend.
+_REAL_BILLING_EMAIL_CONFIG = None
 
 
 @pytest.fixture(autouse=True)
 def _operator_alert_isolation(monkeypatch):
-    """Never let a test build a real #3981 operator incident.
+    """Never let a test build a real #3981 operator incident OR send its email.
 
-    Patches the operator plane's OWN seam (``operator_alert.alert_store``) so it
+    Patches the operator plane's OWN seams (``operator_alert.alert_store`` and,
+    since #16025, ``operator_alert.billing_email_config``) so it
     is isolated INDEPENDENTLY of ``_analytics_alert_isolation`` — notably, a test
     that restores the real analytics builder (``real_analytics_alert_store``)
     must not thereby un-isolate this plane. Resets the throttle/latch/bound and
@@ -3162,15 +3251,35 @@ def _operator_alert_isolation(monkeypatch):
     write state into the next test). A test that needs the REAL builder requests
     ``real_operator_alert_store`` — a test that calls it under the autouse patch
     would silently get ``None`` and could never satisfy its own assertion.
+
+    ``billing_email_config`` is patched to ``lambda: None`` for the same reason
+    one layer out: the billing-exhausted EMAIL leg deliberately fires even when
+    ``alert_store()`` is ``None``, so isolating the store alone would leave every
+    test that touches a 402/key-limit path able to POST to Resend. A test that
+    wants the leg requests ``real_billing_email_config``.
     """
-    global _REAL_OPERATOR_ALERT_STORE
+    global _REAL_OPERATOR_ALERT_STORE, _REAL_BILLING_EMAIL_CONFIG
     import tortoise.operator_alert as oa
     from tortoise import alert_channel
 
     if _REAL_OPERATOR_ALERT_STORE is None:
         _REAL_OPERATOR_ALERT_STORE = oa.alert_store
+    if _REAL_BILLING_EMAIL_CONFIG is None:
+        _REAL_BILLING_EMAIL_CONFIG = oa.billing_email_config
     monkeypatch.setattr(oa, "alert_store", lambda: None)
+    monkeypatch.setattr(oa, "billing_email_config", lambda: None)
     oa.reset_operator_alert_state_for_tests()
+    # The Resend budget counters are PROCESS-wide module state: an email leg that
+    # reserved a slot in one test would shrink the allowance the next test sees,
+    # which reads as a mysterious budget-exhaustion failure rather than as
+    # leakage. Reset only when the module is already loaded — this fixture must
+    # not import it for every test (it pulls httpx and the whole notify chain).
+    _en = sys.modules.get("tortoise.email_notify")
+    if _en is not None:
+        _en._send_counts_day = 0
+        _en._send_counts_month = 0
+        _en._send_counts_day_period = ""
+        _en._send_counts_month_period = ""
     # The light leg's MemoryStorage is a PROCESS-wide singleton: a title filed
     # by one test stays "already filed" for the next, which is a latent DEDUP
     # collision rather than anything a test asked for. Reset it per test — and
@@ -3230,6 +3339,26 @@ def real_operator_alert_store(monkeypatch, _operator_alert_isolation):
     )
     monkeypatch.setattr(oa, "alert_store", _REAL_OPERATOR_ALERT_STORE)
     return _REAL_OPERATOR_ALERT_STORE
+
+
+@pytest.fixture
+def real_billing_email_config(monkeypatch, _operator_alert_isolation):
+    """OPT OUT of the ``billing_email_config`` isolation for the leg under test.
+
+    Restores the captured REAL resolver, so a test can drive
+    ``alert_provider_billing_exhausted``'s email leg. It does NOT itself patch the
+    EGRESS: the test must monkeypatch
+    ``tortoise.provider_balance.send_resend_email`` — and a requester that restores
+    this resolver without patching egress can reach real Resend, exactly as with
+    ``real_operator_alert_store``.
+    """
+    import tortoise.operator_alert as oa
+
+    assert _REAL_BILLING_EMAIL_CONFIG is not None, (
+        "real billing_email_config not captured — _operator_alert_isolation must "
+        "run first")
+    monkeypatch.setattr(oa, "billing_email_config", _REAL_BILLING_EMAIL_CONFIG)
+    return _REAL_BILLING_EMAIL_CONFIG
 
 
 @pytest.fixture

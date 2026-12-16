@@ -1,11 +1,22 @@
-"""Tests for #531: file_human_approval — Event + decision Point + IMPL fan-out.
+"""Tests for #531: file_human_approval — Event + IMPL fan-out.
 
 Covers the O/I/T from issue #531:
 - dependent claim confidence rises after approval EP
-- humanApproval Points seed grounding
 - reputation unchanged by approvals (compute_reputation excludes humanApproval)
-- mined 'decision' points never seed grounding or register as approvals
-- revocation via supersede_point
+- mined 'decision' points never register as approvals
+- revocation via an event status write
+
+⛔ #15147 S7 — THERE IS NO DECISION POINT. The approval used to also write a
+`pointKind: humanApproval` Point that carried the EP evidence prior and the
+grounding seed. A decision IS an Event now (design §1), so the approval Event is
+the one record: the Beta(10,1) prior is applied to the EVENT id and the
+`approvedBy` fan-out is anchored on it. Two consequences this file states rather
+than hides:
+
+  * `decision_point_id` is still a key in the reply, and its value is `None`;
+  * the approval no longer seeds the grounding a-vector, whose population is
+    `:Point` claims (`projection/grounding.py`). The EP prior is the mechanism
+    that carries an approval into its dependents' belief, and that is unchanged.
 """
 from __future__ import annotations
 
@@ -47,8 +58,8 @@ def _setup_approval(sdk):
 # ── Core pattern ──────────────────────────────────────────────────
 
 class TestFileHumanApproval:
-    def test_creates_event_decision_and_impl(self, sdk):
-        """Event (humanApproval) + decision Point (humanApproval) + IMPL fan-out."""
+    def test_creates_the_event_and_the_impl_fan_out_with_no_decision_point(self, sdk):
+        """Event (humanApproval) + IMPL fan-out — and NO decision Point (#15147 S7)."""
         subj, doc, c1, c2, result = _setup_approval(sdk)
         proj = sdk._get_proj()
 
@@ -59,18 +70,18 @@ class TestFileHumanApproval:
         ).result_set
         assert r[0][0] == "humanApproval"
 
-        # Decision Point exists with right kind
+        # ⛔ No decision Point is minted, and the key says so.
+        assert result["decision_point_id"] is None, result
         r = proj.g.query(
-            "MATCH (p:Point {id:$pid}) RETURN p.pointKind",
-            params={"pid": result["decision_point_id"]},
+            "MATCH (p:Point {pointKind:'humanApproval'}) RETURN count(p)",
         ).result_set
-        assert r[0][0] == "humanApproval"
+        assert r[0][0] == 0, "a decision Point was minted beside the approval Event"
 
-        # Provenance edges: approver performs, uses artifact, produces decision
+        # Provenance edges: approver performs, uses artifact. `produces` is GONE
+        # with the Point it pointed at.
         for rel, tail, head in [  # noqa: B007
             ("performs", subj["id"], result["event_id"]),
             ("uses", result["event_id"], doc["id"]),
-            ("produces", result["event_id"], result["decision_point_id"]),
         ]:
             r = proj.g.query(
                 f"MATCH (a)-[:{rel}]->(b) WHERE a.id = $t OR a.eventId = $t "
@@ -78,6 +89,11 @@ class TestFileHumanApproval:
                 params={"t": tail},
             ).result_set
             assert r[0][0] is True, f"{rel} edge missing"
+        r = proj.g.query(
+            "MATCH (e:Event {eventId:$eid})-[:produces]->(:Point) RETURN count(*)",
+            params={"eid": result["event_id"]},
+        ).result_set
+        assert r[0][0] == 0, "the approval still produces a decision Point"
 
         # aboutPoint edges to both claims
         for c in (c1, c2):
@@ -90,7 +106,7 @@ class TestFileHumanApproval:
 
         # Unidirectional IMPL fan-out, label approvedBy — the operator node
         # carries direction/label as properties; IMPL edges go operator → each
-        # claim (standard tortoise operator pattern).
+        # endpoint, and one of those endpoints is the approval EVENT.
         op_id = result["impl_operator_ids"][0]
         r = proj.g.query(
             "MATCH (o:Point {id:$oid}) RETURN o.direction, o.label",
@@ -99,10 +115,16 @@ class TestFileHumanApproval:
         assert r[0][0] == "unidirectional", f"got direction {r[0][0]}"
         assert r[0][1] == "approvedBy", f"got label {r[0][1]}"
         r = proj.g.query(
-            "MATCH (o:Point {id:$oid})-[:IMPL]->(c:Point) RETURN count(*)",
+            "MATCH (o:Point {id:$oid})-[:IMPL]->(c) RETURN count(*)",
             params={"oid": op_id},
         ).result_set
         assert r[0][0] == 3, f"expected 3 IMPL edges (source + 2 claims), got {r[0][0]}"
+        r = proj.g.query(
+            "MATCH (o:Point {id:$oid})-[:IMPL]->(e:Event {eventId:$eid}) "
+            "RETURN count(*)",
+            params={"oid": op_id, "eid": result["event_id"]},
+        ).result_set
+        assert r[0][0] == 1, "the fan-out must be anchored on the approval Event"
 
     def test_dependent_claims_strengthen_after_approval(self, sdk):
         """EP with Beta(10,1) evidence prior raises dependent claim confidence."""
@@ -157,32 +179,53 @@ class TestFileHumanApproval:
         with pytest.raises(ValueError):
             sdk.record_decision(subj["id"], doc["id"], ["ghost-point"])
 
-    def test_revocation_via_supersede(self, sdk):
-        """Approval decision Point can be superseded (revocation path)."""
+    def test_revocation_is_a_word_on_the_event(self, sdk):
+        """Revoking an approval is a status write on the record, not a deletion.
+
+        #15147 S7 removed the decision Point the old revocation test drove with
+        `_supersede_point`. The replacement keeps the product claim — a withdrawn
+        approval is findable AS withdrawn, and nothing it recorded is destroyed —
+        on the one record that exists now.
+        """
         subj, doc, c1, c2, result = _setup_approval(sdk)  # noqa: RUF059
-        # Supersede the decision Point with a retraction (#547: new_id must be
-        # an existing Point — create the retraction point first).
-        revoke = sdk._create_point("statement", "Approval revoked: CP-001")
-        sdk._supersede_point(result["decision_point_id"], revoke["id"])
-        p = sdk._get_point(result["decision_point_id"])
-        assert p.get("outdated") is True or p.get("status") == "superseded" or \
-            p.get("outdated") is True
+        sdk.update_knowledge(result["event_id"], status="deprecated")
+        proj = sdk._get_proj()
+        r = proj.g.query(
+            "MATCH (e:Event {eventId:$eid}) RETURN e.status",
+            params={"eid": result["event_id"]},
+        ).result_set
+        assert r[0][0] == "deprecated", r
+        # the provenance it recorded survives the word — a revocation is not a
+        # retraction of the dated fact
+        r = proj.g.query(
+            "MATCH (e:Event {eventId:$eid})-[:aboutPoint]->(p:Point) "
+            "RETURN count(*)",
+            params={"eid": result["event_id"]},
+        ).result_set
+        assert r[0][0] == 2, r
 
 
-# ── Grounding seeding ─────────────────────────────────────────────
+# ── Grounding ──────────────────────────────────────────────────────
 
 class TestGroundingSeeding:
-    def test_human_approval_seeds_grounding(self, sdk):
-        """Approval Point is a grounding seed (a_i = 1.0)."""
-        subj, doc, c1, c2, result = _setup_approval(sdk)  # noqa: RUF059
-        proj = sdk._get_proj()
-        if hasattr(proj, "compute_grounding"):
-            g = proj.compute_grounding()
-            assert result["decision_point_id"] in g
-            assert g[result["decision_point_id"]] > 0
+    """#15147 S7 — the approval no longer seeds the grounding a-vector.
+
+    ⛔ RECORDED CONSEQUENCE, measured rather than glossed: `compute_grounding`
+    seeds `a_i = 1.0` for `humanApproval` **Points** (`projection/grounding.py`),
+    and the approval is an Event now. So an approval contributes no seed. What
+    carries an approval into its dependents' belief is the Beta(10,1) prior on the
+    Event plus the `approvedBy` IMPL fan-out — asserted by
+    `test_dependent_claims_strengthen_after_approval` above, which is the claim
+    that matters to a caller.
+
+    The seed test that stood here measured the retired Point; leaving it would
+    have pinned a record the model no longer writes. Teaching grounding to seed
+    from decision/humanApproval EVENTS is a separate change (its population is
+    `:Point` claims), not this lane's.
+    """
 
     def test_mined_decision_does_not_seed_grounding(self, sdk):
-        """A mined 'decision' point (not humanApproval) is NOT a seed."""
+        """A mined 'decision' point is NOT an approval seed."""
         sdk._create_point("decision", "let's use postgres")
         proj = sdk._get_proj()
         if hasattr(proj, "compute_grounding"):

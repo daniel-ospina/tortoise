@@ -22,6 +22,7 @@ planner over an ``embed_list``, and the deciders used below are stubs.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -33,7 +34,7 @@ from tortoise.connection_dispatch import (
     DECISION_TYPES,
     FAMILY_NAND,
     NLI_CONTRADICTION,
-    NLI_NEUTRAL,
+    NLI_ENTAILMENT,
     NONE,
     _localised_refutation,
     _refutation_cues_in,
@@ -169,6 +170,24 @@ class StubDecider:
             else:
                 out[item_id] = NONE
         return out, {"calls": 1, "cost_usd": 0.0}
+
+
+def stub_escalate(label: str):
+    """The seam's MODEL slot, answering ONE label — ``(item_id, text, offered)``.
+
+    ⛔ The triage verdict is a model's decision (#14198): the deterministic arms are
+    the exact-identity guard and the arithmetic leg, and NEITHER of them reads English.
+    A test that wants a verdict therefore has to supply the rung that produces one —
+    which is also what makes it a test of the PRODUCT path rather than of a matcher
+    that only this file exercised.
+    """
+
+    def escalate(item_id: str, text: str, offered: Sequence[str]) -> str | None:
+        assert str(item_id).startswith("nli:"), item_id
+        assert "Provenance:" in text, text
+        return label if label in offered else None
+
+    return escalate
 
 
 # ── the declared vocabulary ───────────────────────────────────────────────
@@ -438,19 +457,24 @@ class TestNand:
         assert stats["contradiction"] == 0 and stats["held"] == 1
         assert dispatch_connections(NAND_BATCH)["operators"] == []
 
-    def test_a_localised_reversal_is_a_contradiction(self) -> None:
-        """The one contradiction a token set CAN decide: ONE answer, one side
-        negated. The cosine baseline flags this pair too (``0.8165 >= τ``) — the
-        arm's advantage is not that it sees the pair, it is that it separates this
-        from the RESTATEMENT at the same overlap (``0.80``, ``neutral``)."""
+    def test_a_localised_reversal_reaches_the_seam_and_writes(self) -> None:
+        """ONE answer, one side negated — the canonical contradiction.
+
+        ⛔ The DECISION is the model's (#14198): the pair reaches the four-way seam,
+        the rung answers `contradiction`, and the verdict writes. What the test pins
+        is the product behaviour — a denial is a NAND and a restatement is not — not
+        which of several matchers decided it.
+        """
         scopes = question_scope(MINIMAL_NAND_BATCH, [])
-        verdicts, stats = triage_pairs(scopes)
+        verdicts, stats = triage_pairs(scopes, escalate=stub_escalate("contradiction"))
         assert [v["verdict"] for v in verdicts] == [NLI_CONTRADICTION]
+        assert verdicts[0]["rung"] == "escalated"
         assert verdicts[0]["cosine"] >= BASELINE_COSINE_TAU
         assert stats["contradiction"] == 1
 
     def test_the_nand_lands_as_an_operator_on_the_two_assertions(self) -> None:
-        out = dispatch_connections(MINIMAL_NAND_BATCH)
+        out = dispatch_connections(MINIMAL_NAND_BATCH,
+                                   escalate=stub_escalate("contradiction"))
         nanDs = [o for o in out["operators"] if o["op_type"] == "NAND"]
         assert len(nanDs) == 1, out["operators"]
         assert nanDs[0]["src"].startswith("The battery is replaceable.")
@@ -458,8 +482,8 @@ class TestNand:
 
     def test_a_restatement_is_not_a_contradiction(self) -> None:
         """The high-overlap hard negative: two wordings of ONE answer. A cosine
-        threshold flags this pair first; the scope test does not, because the
-        ANSWER is the same."""
+        threshold flags this pair first, and the seam does not — the rung answers
+        `entailment`, and no operator is written."""
         batch = {
             "entities": [{"name": "churn cause", "kind": "core:decision"}],
             "points": [
@@ -472,9 +496,10 @@ class TestNand:
             "events": [], "operators": [], "relations": [],
         }
         scopes = question_scope(batch, [])
-        verdicts, _stats = triage_pairs(scopes)
-        assert [v["verdict"] for v in verdicts] == [NLI_NEUTRAL]
-        assert dispatch_connections(batch)["operators"] == []
+        verdicts, _stats = triage_pairs(scopes, escalate=stub_escalate("entailment"))
+        assert [v["verdict"] for v in verdicts] == [NLI_ENTAILMENT]
+        assert dispatch_connections(
+            batch, escalate=stub_escalate("entailment"))["operators"] == []
 
     # ⛔ The over-fire the eval recorded: `stats.nand_contradictions` summed to
     # 50 across `#14911`'s corpus, which declares TWO contradictions, in 10 of 13
@@ -535,16 +560,11 @@ class TestNand:
 
     def test_the_gate_does_not_suppress_a_genuine_reversal(self) -> None:
         """The other half, so the fix cannot be a broad narrowing: `no longer`
-        is `no` + `longer` and it is a real reversal (`#14691`'s restatement
-        shape), so it must still fire — on a pair that localises.
+        is a real reversal, and a pair that states it must still be able to write
+        when the seam says so.
 
-        FAILS IF a non-refuting collocation is declared for `no`, the partner is
-        not consumed as part of the cue, or the gate is widened into a broad
-        narrowing. ⛔ The fixture is a MINIMAL pair on purpose: the earlier one
-        (*"no longer retries 5xx"* vs *"retries 5xx up to three times"*) is two
-        different statements and is correctly `held` now — asserting a
-        contradiction there would be re-asserting the "the answers differ" rule
-        this change removes.
+        ⛔ The pair reaches the MODEL — that is the #14198 property this pins: no
+        legacy collocation table stands between a reversal and the rung.
         """
         batch = {
             "entities": [{"name": "retry policy", "kind": "core:decision"}],
@@ -556,7 +576,8 @@ class TestNand:
             ],
             "events": [], "operators": [], "relations": [],
         }
-        verdicts, stats = triage_pairs(question_scope(batch, []))
+        verdicts, stats = triage_pairs(question_scope(batch, []),
+                                       escalate=stub_escalate("contradiction"))
         assert [v["verdict"] for v in verdicts] == [NLI_CONTRADICTION]
         assert stats["contradiction"] == 1
 
@@ -640,10 +661,17 @@ class TestNand:
         assert len(nli_ids) == 6, nli_ids
         assert all(i.count(":") >= 3 for i in nli_ids), nli_ids
 
-    def test_the_nli_rung_is_a_three_way_closed_choice(self) -> None:
-        """When the scope test cannot decide, the seam is offered EXACTLY
-        (entailment, contradiction, neutral) — a closed set, so no model can
-        answer a fourth thing."""
+    def test_the_nli_rung_is_a_FOUR_way_closed_choice(self) -> None:
+        """When neither deterministic guard decides, the seam is offered EXACTLY
+        (contradiction, replacement, entailment, neutral) — a closed set, so no model
+        can answer a fourth thing.
+
+        ⛔ ``replacement`` is the label the 2-stage judge was validated on; the seam
+        maps it onto :data:`NLI_SUPERSEDE` (see
+        ``test_14198_hybrid_seam.py::TestTheUnifiedQuestion::
+        test_a_replacement_on_ONE_source_becomes_a_supersession`` — an earlier cut of
+        this citation named a test that does not exist).
+        """
         batch = {
             "entities": [{"name": "launch date", "kind": "core:decision"}],
             "points": [
@@ -657,11 +685,15 @@ class TestNand:
         decider = StubDecider({("nli:points:0-points:1", "any"):
                                ["contradiction"]})
         scopes = question_scope(batch, [])
-        verdicts, _stats = triage_pairs(scopes, decider=decider)
+        # `#15834`: an unconfirmed decider's mutating proposal needs Stage-2
+        # confirmation before writing (without one it fails closed to `held`).
+        verdicts, _stats = triage_pairs(
+            scopes, decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION
         assert verdicts[0]["rung"] == "jev"
         offered = decider.calls[0][0][2]
-        assert offered == ["entailment", "contradiction", "neutral"]
+        assert offered == ["contradiction", "replacement", "entailment", "neutral"]
 
 
 class TestTheReuseArmIsNotASingleCue:
@@ -1031,7 +1063,8 @@ class TestMitigation:
             assert out["nand"][0]["verdict"] == "held", other
 
     def test_a_nand_row_carries_only_the_mechanism_shape(self) -> None:
-        out = dispatch_connections(MINIMAL_NAND_BATCH)
+        out = dispatch_connections(MINIMAL_NAND_BATCH,
+                                   escalate=stub_escalate("contradiction"))
         nand = next(o for o in out["operators"] if o["op_type"] == "NAND")
         assert set(nand) == {"src", "dst", "op_type"}, nand
         # …and the triage evidence is on the `nand` record, where it is read.
@@ -1176,3 +1209,119 @@ class TestTheClosedChoiceReuse:
         answer, stats = closed_choice("x", "text", ["a", "b", "c"], decider)
         assert answer is None
         assert stats["votes"] == {"a": 1, "b": 1, "c": 1}
+
+
+class TestCoMentionIsNotContainment:
+    """`#14910` 2026-12-14 — a sole candidate is not evidence on its own.
+
+    Measured: "Harbor and Quickstart were both mentioned" produced an
+    unsupported `Harbor contains Quickstart` from connection selection (cited
+    as 0 shared items), and the extractor's reversed `Quickstart hasPart
+    Harbor` survived beside it. Two safeguards, pinned here: the band needs
+    document-context evidence, and containment statements are oriented by the
+    pack's declaration so one fact becomes one edge (Graphiti's ingest spec
+    treats opposite-direction edges with the same fact as duplicates).
+    """
+
+    def test_co_mention_without_a_containment_statement_does_not_bind(self) -> None:
+        entities = [
+            {"name": "Harbor", "kind": "product-strategy:product"},
+            {"name": "Quickstart", "kind": "product-strategy:feature"},
+        ]
+        co_mention = {
+            "entities": entities,
+            "points": [
+                {"content": "Existing catalog entries include Harbor.",
+                 "about_entities": ["Harbor"]},
+                {"content": "Quickstart was also mentioned.",
+                 "about_entities": ["Quickstart"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(co_mention)
+        assert out["relations"] == [], out["relations"]
+        part_of = [d for d in out["decisions"] if d["family"] == "part_of"]
+        assert part_of and {d["band"] for d in part_of} == {"held"}, part_of
+        # The contrast: a cross-sentence containment STATEMENT still binds (the
+        # tier's own wording, "inside it", with 0 shared items).
+        stated = {
+            **co_mention,
+            "points": [
+                {"content": "Harbor is the catalog product.",
+                 "about_entities": ["Harbor"]},
+                {"content": "The newest capability inside it is Quickstart.",
+                 "about_entities": ["Quickstart"]},
+            ],
+        }
+        found = dispatch_connections(stated)
+        assert _edges(found) == {("Harbor", "Quickstart")}, found["relations"]
+        # The ontology's own predicate spellings tokenise to `partof` / `haspart`
+        # (not `part` / `hasp`), and each is containment evidence on its own.
+        for cue_word in ("partof", "haspart"):
+            spelled = {
+                **co_mention,
+                "points": [
+                    {"content": "Harbor is the catalog product.",
+                     "about_entities": ["Harbor"]},
+                    {"content": f"Quickstart is {cue_word} the offering.",
+                     "about_entities": ["Quickstart"]},
+                ],
+            }
+            out_spelled = dispatch_connections(spelled)
+            assert _edges(out_spelled) == {("Harbor", "Quickstart")}, (
+                cue_word, out_spelled["relations"])
+
+    def test_reversed_containment_spellings_collapse_to_one_edge(self) -> None:
+        from tortoise.relation_write import plan_relation_edges
+
+        idx = {
+            "Harbor": [("id-h", "product-strategy:product")],
+            "Quickstart": [("id-q", "product-strategy:feature")],
+            "Sprint 14": [("id-s", "pm:sprint")],
+            "card": [("id-c", "pm:card")],
+        }
+        # The extractor's reversed spelling beside the dispatch's declared one —
+        # in BOTH input orders, the planned edge is the declared container first.
+        for rels in (
+            [{"src": "Quickstart", "dst": "Harbor", "predicate": "hasPart"},
+             {"src": "Harbor", "dst": "Quickstart", "predicate": "contains"}],
+            [{"src": "Harbor", "dst": "Quickstart", "predicate": "contains"},
+             {"src": "Quickstart", "dst": "Harbor", "predicate": "hasPart"}],
+        ):
+            edges, drops = plan_relation_edges(rels, idx)
+            assert not drops, [d.reason for d in drops]
+            assert [(e.src_id, e.dst_id) for e in edges] == [("id-h", "id-q")], edges
+            assert edges[0].predicate == "hasPart", edges[0]
+        # The relations-only containment declaration (pm:sprint ⊃ pm:card) is
+        # re-predicated to its declared spelling too, not left as `contains`.
+        for rels in (
+            [{"src": "card", "dst": "Sprint 14", "predicate": "contains"},
+             {"src": "Sprint 14", "dst": "card", "predicate": "partOfSprint"}],
+            [{"src": "Sprint 14", "dst": "card", "predicate": "partOfSprint"},
+             {"src": "card", "dst": "Sprint 14", "predicate": "contains"}],
+        ):
+            edges, drops = plan_relation_edges(rels, idx)
+            assert not drops, [d.reason for d in drops]
+            assert [(e.src_id, e.dst_id) for e in edges] == [("id-s", "id-c")], edges
+            assert edges[0].label == "partOfSprint", edges[0]
+            assert "partOfSprint" not in edges[0].folded, edges[0].folded
+
+    def test_repredicated_containment_keeps_the_declared_cardinality_guard(self) -> None:
+        """The direct arm's declared-relation lookup reads the RE-PREDICATED
+        verb, not the caller's old spelling: a second sprint for one card
+        (`partOfSprint` is one_to_many on the card end) must still be refused."""
+        from tortoise.relation_write import plan_relation_edges
+
+        idx = {
+            "Sprint 14": [("id-s14", "pm:sprint")],
+            "Sprint 15": [("id-s15", "pm:sprint")],
+            "card": [("id-c", "pm:card")],
+        }
+        edges, drops = plan_relation_edges([
+            {"src": "card", "dst": "Sprint 14", "predicate": "contains"},
+            {"src": "card", "dst": "Sprint 15", "predicate": "contains"},
+        ], idx)
+        assert len(edges) == 1, edges
+        assert len(drops) == 1, drops
+        assert "partOfSprint" in drops[0].reason and "one_to_many" in drops[0].reason, (
+            drops[0].reason)

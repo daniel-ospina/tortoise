@@ -54,9 +54,10 @@
 #      Read the mode before reasoning about the list; the same list behaves
 #      differently under the two modes.
 #
-# Last reconciled with the live required set: 2026-09-29
+# Last reconciled with the live required set: 2026-12-06
 #   queue_conditions (entry) : pricing-artifact, docs, test-isolation,
-#                              license-surface, legal-e2e, ai-review-gate
+#                              license-surface, legal-e2e, ai-review-gate,
+#                              secrets (gitleaks), dependencies (dependency-review)
 #   merge_conditions (merge) : python-ci-gate
 #
 # ⚠️ A rule list is not only checks. `queue_conditions` also carries `base=main`
@@ -215,6 +216,36 @@ queue_rules:
       - check-success=license-surface
       - check-success=legal-e2e
       - check-success=ai-review-gate
+      # ⛔ THE TWO SECURITY CHECKS ARE ENTRY CONDITIONS, NOT MERGE CONDITIONS (#15291).
+      # The reason is contract point 4, not "the queue branch never reports them": under
+      # `branch_protection_injection_mode: merge` the required contexts are injected at the
+      # MERGE only, so **`queue_conditions` IS the entry gate** — a check promoted to
+      # enforcement has to be named HERE, and naming it in `merge_conditions` instead would
+      # (a) be redundant with that injection and (b) enforce only after a whole batch had
+      # been built and tested. Entry refuses before that spend, which is the behaviour
+      # #15291 asks for ("the queue refuses it"). Contract point 1 then forbids naming it
+      # in both lists, so one list is all this can be.
+      #
+      # ⚠️ Do NOT read that as "a `pull_request`-scoped job never reports here": it does.
+      # Mergify opens a DRAFT PR for each batch, so `pull_request` workflows run against it
+      # (recorded as measured at the `python-ci-gate` line below, and the same is true of
+      # these two — `security.yml`'s jobs are gated on the event, not on the branch:
+      # `secrets` runs on anything but `schedule`, `dependencies` on `pull_request`).
+      # The class that genuinely never reports is a `schedule`-only or path-filtered job —
+      # see the `dependency-audit` exclusion below, which is what the deadlock warning in
+      # contract point 1 is actually for.
+      #
+      # They were added as ADVISORY when the workflow landed (#15287): green on the PR,
+      # non-blocking at merge, because promotion changes the merge gate for every PR and
+      # a brand-new required check that misbehaves stalls the fleet. Both have since run
+      # green on real PRs (`secrets (gitleaks)` ~59 s, `dependencies (dependency-review)`
+      # ~19 s), which is the condition this promotion was waiting on.
+      #
+      # NOT added: `dependency-audit (pip-audit, scheduled)`. It is `schedule`-only, so it
+      # is a permanent `skipped` on every PR and on every queue batch, and naming it would
+      # deadlock entry forever.
+      - check-success=secrets (gitleaks)
+      - check-success=dependencies (dependency-review)
     # Re-asserted against the *queue branch*, immediately before the merge.
     # This is the whole point of the queue: the check that gates the merge ran
     # on the tree being merged, not on a stale head.

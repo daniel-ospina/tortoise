@@ -97,7 +97,9 @@ def _point_props(sdk: TortoiseSDK, point_id: str) -> dict | None:
 def _edge_keys_at(sdk: TortoiseSDK, point_id: str) -> set:
     """Identity of every edge incident to the point, excluding CORRECTS."""
     rows = sdk._get_proj().g.query(
-        "MATCH (n:Point {id:$n})-[r]-(m) WHERE type(r) <> 'CORRECTS' "
+        "MATCH (n:Point {id:$n})-[r]-(m) "
+        "WHERE type(r) <> 'CORRECTS' "
+        "AND NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
         "RETURN ID(r), type(r), "
         "coalesce(startNode(r).id, startNode(r).eventId, startNode(r).name, startNode(r).url), "
         "coalesce(endNode(r).id, endNode(r).eventId, endNode(r).name, endNode(r).url)",
@@ -531,12 +533,11 @@ class TestBlastRadius:
         assert preview["edges_removed"] == 1, preview
 
     def test_delete_point_preview_reports_the_tag_gc_cascade(self, mcp, sdk):
-        """`delete_point` also hard-deletes orphaned :Tag nodes when the point
-        carried a tag — part of the blast radius."""
+        """`delete_point` does NOT delete Topic Concepts on point deletion (#15782 OD-4)."""
         p = sdk._create_point("statement", "tagged one", tags=["solo-tag"])["id"]
         preview = mcp.tortoise_delete_point(p, dry_run=True)
-        assert preview["tags_removed"] >= 1, preview
-        assert "solo-tag" in preview["tags"], preview
+        assert preview["tags_removed"] == 0, preview
+        assert preview["tags"] == [], preview
 
     def test_invalidate_preview_sees_a_pre_existing_corrects_edge(self, mcp, sdk):
         """The writer MERGEs CORRECTS, so a pre-existing edge adds nothing."""

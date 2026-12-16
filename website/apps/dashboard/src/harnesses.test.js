@@ -7,6 +7,7 @@ import {
   LEGACY_VERIFY_HARNESSES,
   WIZARD_STEP2_TEXT,
   verifyFileStepText,
+  antigravityLocalSetupText,
   wizardPromptText,
   wizardWorkflowsText,
 } from './wizardPrompts.js'
@@ -25,11 +26,14 @@ import {
   HARNESS_OAUTH, CANONICAL_MCP_URL, ONBOARDING_INSTRUCTIONS_URL, SKILLS_CLAIM,
   SKILLS_LIST,
   CAPTURE_OPT_IN_ENV, CAPTURE_OPT_IN_LINE, CLAUDE_WEB_FILING, HARNESS_CAPTURE_REQUIRES_OPT_IN,
-  HARNESS_FAMILIES, HARNESS_FAMILY_IDS, harnessFamilyOf, preferredSurface,
-  harnessDisplayName, knownHarnessName,
+  HARNESS_FAMILIES, HARNESS_FAMILY_IDS, harnessFamilyOf, nextWizardFamilyOpen, preferredSurface,
+  harnessDisplayName,
   HARNESS_ANALYTICS_ALIASES, analyticsHarnessOf,
   HARNESS_RECORDER,
   SERVED_SKILLS_ORIGIN, servedSkillUrl, WORKFLOWS_PROMPT, SKILLS_INSTALL_URL,
+  HARNESS_OAUTH_FIRST, HARNESS_OAUTH_FIRST_LOCAL_LANE, harnessMcpKeyless,
+  connectKeyBlockLeaf, allMcpKeyless, recordingBlockLeaf,
+  localLaneSelected, groupOwnsKeyAffordance,
 } from './harnesses.js'
 
 const KEY = 'tt_w2_test_key'
@@ -56,14 +60,21 @@ test('#4365: the shipped set is exactly three capabilities, and the claim is der
     'the shipped set must never include onboarding — it is not a skill')
 })
 
-test('DE2E-5: the 7-harness vocabulary — self-install (4) + teach-human (3, incl. OAuth chatgpt) cover HARNESS_ORDER exactly', () => {
-  assert.equal(HARNESS_ORDER.length, 7)
+test('DE2E-5: the 9-harness vocabulary — self-install (6) + teach-human (3, incl. OAuth chatgpt) cover HARNESS_ORDER exactly', () => {
+  // #15607: Antigravity joins the self-install class — a local agent with a
+  // shell and a filesystem whose install is a config write (mcpServers.tortoise)
+  // plus a hook pair in its own hooks.json.
+  assert.equal(HARNESS_ORDER.length, 9)
   assert.deepEqual([...HARNESS_ORDER].sort(), [...Object.keys(HARNESS_NAMES)].sort())
   const split = [...HARNESS_SELF_INSTALL, ...HARNESS_TEACH_HUMAN].sort()
-  assert.deepEqual(split, [...HARNESS_ORDER].sort(), 'self-install ∪ teach-human == all 7')
+  assert.deepEqual(split, [...HARNESS_ORDER].sort(), 'self-install ∪ teach-human == all 9')
   const overlap = HARNESS_SELF_INSTALL.filter((h) => HARNESS_TEACH_HUMAN.includes(h))
   assert.equal(overlap.length, 0, 'self-install and teach-human are disjoint')
-  assert.deepEqual(HARNESS_SELF_INSTALL.sort(), ['claude', 'codex', 'cursor', 'pi'].sort())
+  // #15545 stage 3: hermes joins the self-install class — a local agent with a
+  // shell and a filesystem whose install is a config write (the mcp_servers
+  // entry) plus a plugin directory.
+  assert.deepEqual(HARNESS_SELF_INSTALL.sort(),
+    ['antigravity', 'claude', 'codex', 'cursor', 'hermes', 'pi'].sort())
   // #1701: chatgpt joins the teach-human vocabulary (no local shell/cloud —
   // the HUMAN completes the connector steps) AND is an OAuth-only harness.
   // #2865: the two Claude connector leaves join it — their recipe is key-less
@@ -76,6 +87,109 @@ test('DE2E-5: the 7-harness vocabulary — self-install (4) + teach-human (3, in
     'OAuth harnesses are teach-human')
 })
 
+test('#16016: Antigravity is OAuth-FIRST for the hosted MCP, and HARNESS_OAUTH does not move', () => {
+  // Owner decision 2026-12-13 (#16016 comment 7682671435): the hosted Antigravity
+  // MCP connection starts on OAuth; the local CLI/hooks are an opt-in that still
+  // needs a key. `HARNESS_OAUTH` means "no key anywhere", so adding Antigravity
+  // there would delete the local lane's only key entry point. It stays untouched.
+  assert.deepEqual(HARNESS_OAUTH, ['claude-desktop', 'claude-web', 'chatgpt'],
+    'the unconditional key-less list must not move: other harnesses are out of scope')
+  assert.deepEqual([...HARNESS_OAUTH_FIRST], ['antigravity'],
+    'the OAuth-FIRST vocabulary holds exactly the leaf the owner approved')
+  for (const leaf of HARNESS_OAUTH_FIRST) {
+    assert.ok(!HARNESS_OAUTH.includes(leaf),
+      `${leaf}: OAuth-FIRST is not OAuth-only — its local lane still needs a credential`)
+    assert.ok(HARNESS_FAMILY_IDS.includes(leaf), `${leaf}: an OAuth-FIRST leaf must be choosable`)
+    assert.ok(HARNESS_RECORDER[leaf],
+      `${leaf}: a local lane is only meaningful where the install writes a real recorder`)
+    assert.ok(HARNESS_OAUTH_FIRST_LOCAL_LANE[leaf],
+      `${leaf}: the local lane must be declared, not implied`)
+  }
+  // The ONE predicate: does the MCP connection need a key?
+  assert.equal(harnessMcpKeyless('antigravity'), true)
+  for (const leaf of HARNESS_OAUTH) assert.equal(harnessMcpKeyless(leaf), true, leaf)
+  for (const leaf of ['claude', 'codex', 'codexDesktop', 'cursor', 'pi', 'hermes']) {
+    assert.equal(harnessMcpKeyless(leaf), false, `${leaf}: a keyed MCP connection must ask for a key`)
+  }
+  assert.equal(harnessMcpKeyless(null), false, 'an unpicked leaf asks for nothing')
+})
+
+test('#16016: the connect step\'s key block, lede and capture owner follow the leaf set', () => {
+  // Behavioural coverage for the three cases the wizard must get right without
+  // rendering React: NEW (Antigravity only), RETURNING (existing key / probe),
+  // and MIXED (Antigravity plus a keyed leaf).
+  // New user, Antigravity only: no key block anywhere.
+  assert.equal(connectKeyBlockLeaf(['antigravity']), null)
+  assert.equal(connectKeyBlockLeaf(['antigravity', 'claude-web']), null,
+    'OAuth-FIRST plus OAuth-only is still a key-free page')
+  assert.equal(connectKeyBlockLeaf([]), null, 'nothing picked, nothing asked')
+  // Mixed: the first keyed leaf owns the single key block, in tick order.
+  assert.equal(connectKeyBlockLeaf(['antigravity', 'cursor']), 'cursor')
+  assert.equal(connectKeyBlockLeaf(['cursor', 'antigravity']), 'cursor')
+  assert.equal(connectKeyBlockLeaf(['codex', 'cursor']), 'codex')
+  // The lede reads the WHOLE set. A keyless page may say "no key"; a mixed page
+  // may not, or the key block below contradicts the sentence above.
+  assert.equal(allMcpKeyless(['antigravity']), true)
+  assert.equal(allMcpKeyless(['antigravity', 'claude-web']), true)
+  assert.equal(allMcpKeyless(['antigravity', 'cursor']), false)
+  assert.equal(allMcpKeyless([]), false, 'an empty selection claims nothing')
+  assert.equal(allMcpKeyless(['cursor']), false)
+})
+
+test('#16016: the capture switch follows a recorder that is actually installed', () => {
+  // Block 4 ("Extract agent sessions into memory") is the ORG setting, so it
+  // renders once, on the first ticked leaf whose install writes a recorder. An
+  // OAuth-FIRST leaf only writes one after the user selects its local lane.
+  const noLane = () => false
+  const laneOn = (leaf) => leaf === 'antigravity'
+  assert.equal(recordingBlockLeaf(['antigravity'], noLane), null,
+    'no recorder on this machine yet, so no capture switch may be promised')
+  assert.equal(recordingBlockLeaf(['antigravity'], laneOn), 'antigravity')
+  assert.equal(recordingBlockLeaf(['antigravity', 'cursor'], noLane), 'cursor',
+    'a later recorder leaf still owns the switch — the local lane being off must not delete it')
+  assert.equal(recordingBlockLeaf(['antigravity', 'cursor'], laneOn), 'antigravity',
+    'tick order decides, as it does for every other recorder pair')
+  assert.equal(recordingBlockLeaf(['claude'], noLane), 'claude', 'a non-lane leaf is unaffected')
+  assert.equal(recordingBlockLeaf(['claude-desktop'], noLane), null, 'a teach-human leaf has no recorder')
+})
+
+test('#16016: a local choice applies only to the chosen team and a supported agent', () => {
+  for (const orgId of [null, 'team-a']) {
+    const choice = { orgId }
+    assert.equal(localLaneSelected(choice, 'antigravity', orgId), true)
+    assert.equal(localLaneSelected(choice, 'antigravity', 'team-b'), false)
+    assert.equal(localLaneSelected(undefined, 'antigravity', orgId), false)
+    assert.equal(localLaneSelected(null, 'antigravity', orgId), false)
+    assert.equal(localLaneSelected(choice, 'cursor', orgId), false)
+  }
+})
+
+test('#16016: the key affordance is reachable on an Antigravity-only page', () => {
+  // The page has ONE key affordance. A keyed leaf owns it; when NO ticked leaf
+  // needs a key, the optional lane owns it — otherwise the lane's only key path
+  // renders `harnessDisplayName(null)` and nothing else (three PROVE reviewers
+  // found exactly that dead end).
+  assert.equal(groupOwnsKeyAffordance('antigravity', null, true), true,
+    'keyless page + lane on: this group must render the mint/paste affordance')
+  assert.equal(groupOwnsKeyAffordance('antigravity', null, false), false,
+    'lane off: no key is requested')
+  assert.equal(groupOwnsKeyAffordance('antigravity', 'cursor', true), false,
+    'mixed page: the keyed leaf owns it, this group only points at it')
+  assert.equal(groupOwnsKeyAffordance('cursor', 'cursor', false), true,
+    'the keyed owner renders it, exactly as before')
+  assert.equal(groupOwnsKeyAffordance('codex', 'cursor', false), false)
+  // The two answers are mutually exclusive for every leaf set, which is the
+  // no-duplicate property R2 rests on.
+  for (const [owner, lane] of [[null, true], [null, false], ['cursor', true], ['cursor', false]]) {
+    // A leaf with no local lane is never "lane on" — the caller passes its own
+    // effective state, exactly as main.jsx does.
+    const owners = ['antigravity', 'cursor'].filter(
+      (leaf) => groupOwnsKeyAffordance(leaf, owner, leaf === 'antigravity' && lane))
+    assert.equal(owners.length, owner === null ? (lane ? 1 : 0) : 1,
+      `owner=${owner} lane=${lane}: exactly one (or zero) group renders the affordance`)
+  }
+})
+
 test('#14907: HARNESS_RECORDER is the real recorder map, and it is the one gate that keeps codexDesktop recordable', () => {
   // The spec's own line for block 4 is "driven by the real recorder map, so
   // OpenClaw later is one line". This pin holds that map to the recorder it
@@ -83,8 +197,9 @@ test('#14907: HARNESS_RECORDER is the real recorder map, and it is the one gate 
   // attempt at block 4 gated on, which silently dropped the ONE leaf whose
   // install writes a recorder but which the agent does not install for you.
   assert.deepEqual(Object.keys(HARNESS_RECORDER).sort(),
-    ['claude', 'codex', 'codexDesktop', 'cursor', 'pi'].sort(),
-    'the recorder map is the four self-install recorders PLUS codexDesktop — the leaf that installs '
+    ['antigravity', 'claude', 'codex', 'codexDesktop', 'cursor', 'hermes',
+      'pi'].sort(),
+    'the recorder map is the five self-install recorders PLUS codexDesktop — the leaf that installs '
     + 'the codex recorder through a human-pasted TOML (Codex Desktop shares $CODEX_HOME, its hooks and '
     + 'its session store with the CLI)')
   assert.equal(HARNESS_RECORDER.codexDesktop, 'codex',
@@ -138,14 +253,16 @@ test('#3430: the ONE rendered config block survives; the unrendered per-harness 
 // leaf would render a chooser entry with no payload behind it).
 test('#2912: HARNESS_FAMILIES groups the leaf vocabulary (Claude 3 + Codex 2 + Cursor/Pi/ChatGPT)', () => {
   // #9660 owner ruling: 'chatgpt' joined as a single-choice family.
-  assert.deepEqual(HARNESS_FAMILY_IDS, ['claude', 'codex', 'cursor', 'pi', 'chatgpt'])
+  assert.deepEqual(HARNESS_FAMILY_IDS,
+    ['claude', 'codex', 'cursor', 'pi', 'hermes', 'antigravity', 'chatgpt'])
   const surfaceIds = HARNESS_FAMILIES.flatMap((f) => f.surfaces.map((s) => s.id))
   const claude = HARNESS_FAMILIES.find((f) => f.id === 'claude')
   const codex = HARNESS_FAMILIES.find((f) => f.id === 'codex')
   assert.deepEqual(claude.surfaces.map((s) => s.id), ['claude', 'claude-desktop', 'claude-web'])
   assert.deepEqual(codex.surfaces.map((s) => s.id), ['codex', 'codexDesktop'])
-  // Cursor/Pi/ChatGPT are single-choice: family id == leaf id, no surface row.
-  for (const id of ['cursor', 'pi', 'chatgpt']) {
+  // Cursor/Pi/Hermes/Antigravity/ChatGPT are single-choice: family id == leaf
+  // id, no surface row (#15545 stage 3 added Hermes, #15607 Antigravity).
+  for (const id of ['cursor', 'pi', 'hermes', 'antigravity', 'chatgpt']) {
     assert.deepEqual(HARNESS_FAMILIES.find((f) => f.id === id).surfaces, [])
   }
   // Every chooser id resolves to a real leaf — 'codexDesktop' is the ONE
@@ -179,15 +296,22 @@ test('#2912: family resolution + preferred surface + display names', () => {
   assert.equal(preferredSurface(cursor, 'pi'), 'cursor')
   assert.equal(harnessDisplayName('codexDesktop'), 'Codex Desktop')
   assert.equal(harnessDisplayName('claude-desktop'), 'Claude Desktop')
-  // #3428 (lane B3, review cycle 1 P2-1): `knownHarnessName` is the user-facing
-  // lookup — a KNOWN leaf (including the HARNESS_EXTRA_NAMES-only Codex
-  // Desktop) resolves, and an unknown id returns null so the CALLER owns the
-  // neutral fallback (unlike harnessDisplayName, which falls back to the raw
-  // id and would leak "codexDesktop" into the sentence).
-  assert.equal(knownHarnessName('codexDesktop'), 'Codex Desktop')
-  assert.equal(knownHarnessName('claude-desktop'), 'Claude Desktop')
-  assert.equal(knownHarnessName('pi'), 'Pi')
-  assert.equal(knownHarnessName('not-a-harness'), null)
+})
+
+test('#15970: nextWizardFamilyOpen preserves multi-surface row and clears stale active when unticking single-surface family', () => {
+  const claude = HARNESS_FAMILIES.find((f) => f.id === 'claude')
+  const pi = HARNESS_FAMILIES.find((f) => f.id === 'pi')
+  // Multi-surface family click always opens its surfaces
+  assert.equal(nextWizardFamilyOpen(null, claude, false), 'claude')
+  assert.equal(nextWizardFamilyOpen('pi', claude, true), 'claude')
+  // Ticking a single-surface family ON opens it
+  assert.equal(nextWizardFamilyOpen(null, pi, false), 'pi')
+  assert.equal(nextWizardFamilyOpen('claude', pi, false), 'pi')
+  // Unticking a single-surface family OFF when another family is open keeps that family open
+  assert.equal(nextWizardFamilyOpen('claude', pi, true), 'claude')
+  // Unticking a single-surface family OFF when it was open clears to null (fallback to remaining primary or none)
+  assert.equal(nextWizardFamilyOpen('pi', pi, true), null)
+  assert.equal(nextWizardFamilyOpen(null, pi, true), null)
 })
 
 // ── #2936: the copy-attribution vocabulary bridge ──────────────────────────
@@ -230,7 +354,8 @@ test('#2936: analyticsHarnessOf maps the UI-only leaf, and refuses the unattribu
     ...HARNESS_FAMILIES.flatMap((f) => f.surfaces.map((s) => s.id)),
   ])
   assert.deepEqual([...chooserLeaves].sort(),
-    ['chatgpt', 'claude', 'claude-desktop', 'claude-web', 'codex', 'codexDesktop', 'cursor', 'pi'],
+    ['antigravity', 'chatgpt', 'claude', 'claude-desktop', 'claude-web',
+      'codex', 'codexDesktop', 'cursor', 'hermes', 'pi'],
     'the chooser leaf population moved — re-check the analytics mapping for the new leaf')
   for (const leaf of chooserLeaves) {
     if (leaf === 'chatgpt') continue  // #1701: deliberately inert (see above)
@@ -276,8 +401,32 @@ test('DE2E-5: the RENDERED self-install prompts carry the MCP URL and the skill 
       .filter(Boolean).join('\n')
     assert.ok(text.length > 0, `${h}: renders a connect prompt`)
     assert.match(text, /https:\/\/api\.premiselabs\.co\/mcp\/?/, `${h}: rendered prompt names the MCP URL`)
-    assert.match(text, /install-tortoise-skills\.sh/, `${h}: rendered prompt names the skill installer`)
+    // #16016 (owner decision 2026-12-13): an OAuth-FIRST leaf's hosted prompt
+    // deliberately installs NOTHING, so the skill installer moved to its optional
+    // local prompt. The guard is relocated, not dropped: every self-install leaf
+    // still names the installer in the copy a user is handed.
+    if (HARNESS_OAUTH_FIRST.includes(h)) {
+      assert.match(antigravityLocalSetupText(KEY, 'included'), /install-tortoise-skills\.sh/,
+        `${h}: the OPTIONAL local prompt names the skill installer`)
+    } else {
+      assert.match(text, /install-tortoise-skills\.sh/, `${h}: rendered prompt names the skill installer`)
+    }
   }
+  // ⛔ AND THE INSTALLER MUST ACCEPT EVERY HARNESS THE PROMPT SENDS IT (#15545
+  // review): the assertion above only proved the prompt NAMES the installer. A
+  // harness can be added to the tables — hermes was — and the script still exits
+  // 2 with "Unknown harness" for it, so the one step the prompt just handed the
+  // agent fails, installs nothing, and the agent moves on to verify. The script's
+  // accepted set is READ from its `case "$HARNESS"` arms, so a harness added to
+  // the tables cannot silently fall out of it again.
+  const installer = readFileSync(
+    new URL('../public/install-tortoise-skills.sh', import.meta.url), 'utf8')
+  const arms = new Set([...installer.matchAll(/^\s{2}([a-z|]+)\)\s+DEST=/gm)]
+    .flatMap((m) => m[1].split('|')))
+  assert.ok(arms.size >= 4, `the installer's harness arms were not parsed: ${[...arms]}`)
+  assert.deepEqual([...arms].sort(), [...HARNESS_SELF_INSTALL].sort(),
+    'every leaf whose prompt says "install the Tortoise skills" must be an arm of the '
+    + 'installer that does it — otherwise the copied step exits 2 and installs nothing')
 })
 
 test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause is 7 harnesses, not 4', () => {
@@ -298,65 +447,41 @@ test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause i
   // with its own expectation: the ADVERTISED name, not the retired one.
   const rendered = [...HARNESS_ORDER]
   assert.deepEqual(rendered.slice().sort(),
-    ['chatgpt', 'claude', 'claude-desktop', 'claude-web', 'codex', 'cursor', 'pi'],
+    ['antigravity', 'chatgpt', 'claude', 'claude-desktop', 'claude-web',
+      'codex', 'cursor', 'hermes', 'pi'],
     'the verify contract covers every harness with a rendered surface')
-  // The legacy list is ASSERTED, not inferred: a leaf that is not named here must
-  // get the advertised call, so a future grant-based harness cannot silently
-  // inherit the retired name (the fail-open the reviewer found in the first cut
-  // of this guard, where `else` REQUIRED `tortoise_health` of any non-chatgpt
-  // harness — the guard itself pushed the next author at the wrong name).
-  assert.deepEqual([...LEGACY_VERIFY_HARNESSES].sort(),
-    ['claude', 'claude-desktop', 'claude-web', 'codex', 'cursor', 'pi'],
-    'the leaves that keep the legacy `tortoise_health` body, listed by name')
+  // #5439 / #15764: EVERY harness now uses the advertised verify/file prompt
+  // (`tortoise_graph_overview(section="health")` + `tortoise_create_entity(type="point", ...)`).
+  // No leaf keeps retired `tortoise_health` / `tortoise_create_point`.
+  assert.deepEqual([...LEGACY_VERIFY_HARNESSES], [],
+    'no harness should rely on retired verify/file names once migrated (#5439 / #15764)')
   for (const h of rendered) {
     const step2 = wizardPromptText(h, 2, KEY, 'included') || ''
-    assert.match(step2, /tortoise_(health|graph_overview)/, `${h}: rendered step 2 names the verify tool`)
-    if (LEGACY_VERIFY_HARNESSES.includes(h)) {
-      // The legacy body still words it `tortoise_create_point`. That is a name a
-      // `get_tool` client can call (the #3883 shim answers it), which is the whole
-      // reason this list exists — see the file half below for the other polarity.
-      assert.match(step2, /tortoise_create_point/, `${h}: rendered step 2 files the first memory`)
-      assert.match(step2, /tortoise_health/, `${h}: the shared body keeps the legacy name`)
-    } else {
-      // ⛔ THE FILE HALF IS A GRANT-BASED CALL TOO (#11609 lane P1). This guard
-      // previously checked only the VERIFY half per branch and left the file half
-      // universal — which was fine while `tortoise_create_point` was advertised and
-      // became a live defect the moment it retired forward into
-      // `create_entity`'s `type="point"` arm: a grant-based leaf would have kept
-      // asking for a call absent from its `tools/list`. Same rule, second half.
-      assert.match(step2, /tortoise_create_entity\(type="point"/,
-        `${h}: rendered step 2 must file the first memory through the ADVERTISED `
-        + 'door, not the retired `tortoise_create_point`')
-      assert.ok(!step2.includes('tortoise_create_point'),
-        `${h}: never the retired point door — it is absent from tools/list (#11609 lane P1)`)
-      assert.match(step2, /tortoise_graph_overview\(section="health"\)/,
-        `${h}: the verify call is the ADVERTISED tool (tools/list), not the retired alias`)
-      assert.ok(!step2.includes('tortoise_health'),
-        `${h}: never the retired tortoise_health — it is absent from tools/list (#3883)`)
-      // the same body must be what its step-1 first job ends with, or the
-      // copyable prompt and the pinned step disagree.
+    assert.match(step2, /tortoise_create_entity\(type="point"/,
+      `${h}: rendered step 2 must file the first memory through the ADVERTISED `
+      + 'door, not the retired `tortoise_create_point`')
+    assert.ok(!step2.includes('tortoise_create_point'),
+      `${h}: never the retired point door — it is absent from tools/list (#11609 / #5439)`)
+    assert.match(step2, /tortoise_graph_overview\(section="health"\)/,
+      `${h}: the verify call is the ADVERTISED tool (tools/list), not the retired alias`)
+    assert.ok(!step2.includes('tortoise_health'),
+      `${h}: never the retired tortoise_health — it is absent from tools/list (#3883 / #5439)`)
+    if (h === 'chatgpt') {
       assert.ok(wizardPromptText(h, 1, KEY, 'included').endsWith(step2),
         `${h}: the first-job prompt must end with that same verify/file body`)
     }
   }
-  // POLARITY: an unregistered leaf gets the call EVERY client can make. This is
-  // the mutation the old `else` could not catch — a new harness whose branch
-  // calls verifyFileStepText() and is never classified here.
+  // POLARITY: an unregistered leaf gets the call EVERY client can make.
   for (const unclassified of ['a-future-harness', 'codexDesktop']) {
     assert.equal(verifyFileStepText(unclassified), ADVERTISED_VERIFY_FILE_STEP_TEXT,
       `${unclassified}: an unregistered leaf must get the ADVERTISED verify call, `
       + 'not the retired one — the default is the safe side')
   }
-  for (const legacy of LEGACY_VERIFY_HARNESSES) {
-    assert.equal(verifyFileStepText(legacy), WIZARD_STEP2_TEXT,
-      `${legacy}: a config-writing leaf keeps the shared legacy body`)
-  }
-  // …and the connector leaves' other delivery surface: the workflows prompt. This is
-  // belt-and-braces on the SAME fact, not independent coverage — WORKFLOWS_PROMPT
-  // alone carries no `tortoise_health`; the match comes from the embedded
-  // `wizardPromptText('claude-web', 2, …)` already asserted above.
-  assert.match(wizardWorkflowsText(KEY, 'included'), /tortoise_health/,
-    'the workflows prompt (the connector leaves\' delivery surface) names the verify tool')
+  // …and the connector leaves' other delivery surface: the workflows prompt.
+  assert.match(wizardWorkflowsText(KEY, 'included'), /tortoise_graph_overview\(section="health"\)/,
+    'the workflows prompt (the connector leaves\' delivery surface) names the advertised verify tool')
+  assert.ok(!wizardWorkflowsText(KEY, 'included').includes('tortoise_health'),
+    'the workflows prompt must not name retired tortoise_health')
 })
 
 test('DE2E-5: teach-human harnesses are key-less OAuth on BOTH connector surfaces', () => {
@@ -459,7 +584,8 @@ test('the RENDERED wizard prompts never inline a Bearer header or a project conf
   // no-shell fallback, in a private file the copy tells the human to chmod 600 —
   // a designed exception, not an oversight.
   const withPrompts = HARNESS_ORDER.filter((h) => h !== 'chatgpt')
-  assert.equal(withPrompts.length, 6, 'six harnesses render a wizard prompt')
+  // #15607: eight now — Antigravity joined the population.
+  assert.equal(withPrompts.length, 8, 'eight harnesses render a wizard prompt')
   for (const h of withPrompts) {
     for (const step of [1, 2]) {
       const text = wizardPromptText(h, step, KEY, 'included') || ''
@@ -687,7 +813,11 @@ test('#3661: every capture surface names the opt-in, and none claims capture hap
   // (the hook seams file nothing until TORTOISE_CAPTURE=1; installing the Pi
   // extension IS its opt-in — tests/test_pi_capture_hooks.py pins that decision).
   assert.deepEqual(HARNESS_CAPTURE_REQUIRES_OPT_IN,
-    { claude: true, codex: true, cursor: true, pi: false },
+    { claude: true, codex: true, cursor: true, pi: false, hermes: false,
+      // #15607: Antigravity's hooks shell out to `sessions import`, whose
+      // consent gate refuses BEFORE it writes — the hook-seam class, so the
+      // per-machine opt-in really is the gate.
+      antigravity: true },
     'the per-seam opt-in map decides the capture PROMISE — its values are load-bearing')
   for (const [h, gated] of Object.entries(HARNESS_CAPTURE_REQUIRES_OPT_IN)) {
     const snippet = HARNESS_CAPTURE_INSTALL[h]
@@ -881,8 +1011,15 @@ test('#14918 c20: the derivation is correct for every recorder SEAM (the call-si
   // frozen at install-pending" and its comment claimed it "would have caught all
   // THREE leaf-vs-seam confusions at once". Both were FALSE and cycle 21 proved it
   // by mutation: this test passes the SEAM itself, so reverting the production call
-  // site to a bare leaf leaves it green. The only pin that reddens on that mutation
-  // is the CALL-SITE pin in `captureExtractTripwire.test.js`.
+  // site to a bare leaf leaves it green. ⛔ AND THE CALL-SITE PIN THAT USED TO CATCH
+  // IT IS GONE: the only such call site was the done screen's `captureHarness`, and
+  // #14907 wave 3 deleted it with the claim. What `captureExtractTripwire.test.js`
+  // asserts now is the ABSENCE of that call site, which a FUTURE call site passing a
+  // bare leaf would not match either — so no pin anywhere covers that mutation
+  // today. The remaining defence is structural, not a test:
+  // `harnessConnectionEvidence` is the one live leaf→seam boundary and it resolves
+  // through `HARNESS_RECORDER` (`captureStatus.js`), returning false rather than
+  // reading a key the server never writes.
   //
   // What this pin actually proves, and all it claims: for every leaf
   // `HARNESS_RECORDER` declares recordable, the SEAM-keyed derivation reaches
@@ -903,8 +1040,9 @@ test('#14918 c20: the derivation is correct for every recorder SEAM (the call-si
       captureClaimForHarness(state, seam),
       'present',
       `${leaf}: the derivation must resolve a receipt filed under its recorder's SEAM `
-      + `('${seam}') to a claim — the call site is what passes the seam, and `
-      + 'captureExtractTripwire.test.js pins that it does',
+      + `('${seam}') to a claim — the call site is what passes the seam, and NO TEST `
+      + 'catches a call site that passes a bare leaf any more (the pin is gone with '
+      + 'the deleted call site; see the scope note above)',
     )
     assert.equal(
       captureStatusForHarness(state, seam),

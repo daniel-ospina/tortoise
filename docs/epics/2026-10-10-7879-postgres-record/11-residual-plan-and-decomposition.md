@@ -243,7 +243,7 @@ acceptance criteria**, with one criterion honestly marked *waived* rather than s
   G2's PASS is the thing it blocks.
 - **#10976** (nothing evicts the cache) — the egress half, explicitly gated on this epic.
 - **#5090** (the vector layer).
-- **Every pricing number** — the owner's, from measurement (`CONSUMPTION-MODEL.md` §4).
+- **Every pricing number** — the owner's, from measurement (`CONSUMPTION-MODEL-CHANGELOG.md` §4).
 - **`#9548`'s arming decision is SETTLED, and arming is AUTHORISED.** ⚠️ **This plan's first draft carried the
   superseded ruling and was wrong.** The owner posted on #9548 at 2026-11-03T19:06Z: *"**arming the record is
   authorised** (`TORTOISE_RECORD_DSN`, R1)"*, with the marker *"**OVERRIDES:** the standing \"hosted postponed\"

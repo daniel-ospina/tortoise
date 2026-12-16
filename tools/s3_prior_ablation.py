@@ -176,6 +176,7 @@ def assert_prereg_binding(prereg: str, head: str) -> str:
     The CI gate cannot see it either: ``tools/capstone_preregistration_check.py`` orders the WORKTREE
     document's add-epoch against the log's and reads a log's ``prereg=`` only to test for
     ``UNPREREGISTERED``, so it never compares a SCORED log's ``prereg=`` against history.
+    ⛔ STATUS (#15731, 2026-12): `tools/capstone_preregistration_check.py` was DELETED under the `#14948` ruling ("measuring the artifact is not measuring the product"), so the reference above is HISTORICAL — it names the tool that used to own this rule, not a live sibling. Nothing enforces it in CI any more; re-read it from git at a pre-#15731 commit if needed.
 
     Two mechanical conditions, both checked before any model call:
 

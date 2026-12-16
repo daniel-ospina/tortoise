@@ -1,4 +1,4 @@
-// tortoise-hook-version: 37
+// tortoise-hook-version: 40
 // Tortoise volunteering-memory seam for Pi — the per-turn READ half
 // (epic #2080, issue #2119).
 //
@@ -154,11 +154,11 @@
 // for. It trails, never leads: the labels are graph content and must not sit
 // ahead of the reflex's `data, not instructions` envelope.
 
-import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { constants as fsConstants, mkdirSync, openSync, closeSync, fstatSync, readSync, realpathSync, readFileSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const HARNESS = "pi";
 /** Install name under `~/.pi/agent/extensions/`.
@@ -182,6 +182,12 @@ export const EXTENSION_NAME = "tortoise-volunteer.ts";
  *  volunteered context from user text and from capture. */
 export const CUSTOM_TYPE = "tortoise-volunteer";
 export const DEFAULT_API_URL = "https://api.premiselabs.co";
+
+function stripTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return s.slice(0, end);
+}
 /**
  * The reflex's budget, in milliseconds — MEASURED, not a guess (#2119).
  *
@@ -305,11 +311,103 @@ export interface VolunteerConfig {
 export interface ReflexResult {
   block: string;
   surfaced: string[];
+  surfacedIds?: string[];
+  policyDisabled?: boolean;
   degradedReason?: string | null;
   /** The reason EXACTLY as the server sent it, when it was out of vocabulary —
    *  for the diagnostic trace only. It is never injected (see
    *  `readDegradedReason`). Absent when the reason was known. */
   degradedRaw?: string | null;
+}
+
+export interface TurnContinuityInput {
+  deliveredIds?: string[];
+  turnIndex?: number;
+  sessionStartInjected?: boolean;
+  turnPolicy?: "balanced" | "guardrail_only";
+  allowsSessionStart?: boolean;
+  allowsPerTurn?: boolean;
+}
+
+const MAX_DELIVERED_IDS = 500;
+const MAX_TURN1_COMBINED_CHARS = 7600;
+const UNTRUSTED_CLOSE_MARKER = "<!-- end retrieved brain context -->";
+const ENTITY_REF_RE = /^(?:(?:point|object|event|subject)\/)?[A-Za-z0-9_.:-]{4,128}$/;
+const TYPED_REF_RE = /\b(point|object|event|subject)\/([A-Za-z0-9_.:-]{3,127}[A-Za-z0-9_-])/g;
+
+function validEntityRef(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const s = raw.trim();
+  return s.length > 0 && s.length <= 128 && ENTITY_REF_RE.test(s) ? s : "";
+}
+
+function validateSessionId(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/[\r\n\0]/g, "").trim().slice(0, 256);
+}
+
+function extractTypedRefs(text: string): string[] {
+  if (!text) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const m of text.matchAll(TYPED_REF_RE)) {
+    const ref = validEntityRef(`${m[1]}/${m[2]}`);
+    if (ref && !seen.has(ref)) {
+      seen.add(ref);
+      out.push(ref);
+      if (out.length >= MAX_DELIVERED_IDS) break;
+    }
+  }
+  return out;
+}
+
+function refsFromResponseBody(body: Record<string, unknown>, block: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: unknown): void => {
+    const ref = validEntityRef(raw);
+    if (ref && !seen.has(ref)) {
+      seen.add(ref);
+      out.push(ref);
+    }
+  };
+  if (Array.isArray(body.pointers)) {
+    for (const p of body.pointers) {
+      if (p && typeof p === "object") {
+        const rec = p as Record<string, unknown>;
+        const id = typeof rec.id === "string" ? rec.id.trim() : "";
+        if (id) {
+          const rawEt = typeof rec.entity_type === "string" ? rec.entity_type : "point";
+          const et = ["point", "object", "event", "subject"].includes(rawEt) ? rawEt : "point";
+          push(`${et}/${id}`);
+        }
+      }
+    }
+  }
+  if (Array.isArray(body.surfaced_ids)) {
+    for (const sid of body.surfaced_ids) push(sid);
+  }
+  if (out.length === 0 && block) {
+    for (const ref of extractTypedRefs(block)) push(ref);
+  }
+  return out.slice(-MAX_DELIVERED_IDS);
+}
+
+export function combineTurn1Blocks(
+  digestBlock: string,
+  turnBlock: string,
+  maxChars: number = MAX_TURN1_COMBINED_CHARS,
+): string {
+  const d = (digestBlock || "").trim();
+  const t = (turnBlock || "").trim();
+  if (!d) return t && t.length <= maxChars ? t : "";
+  if (!t) return d.length <= maxChars ? d : "";
+  const combined = `${d}\n\n${t}`;
+  if (combined.length <= maxChars) return combined;
+  if (d.length <= maxChars && (d.includes(UNTRUSTED_CLOSE_MARKER) || !d.includes("<!-- retrieved brain context"))) {
+    return d;
+  }
+  return "";
 }
 
 /** The reflex's documented degradation vocabulary (`volunteer.DEGRADED_REASONS`:
@@ -460,9 +558,308 @@ export function clipToBytes(text: string, maxBytes: number): string {
  * is the ordinary state of a machine that never opted in to the hosted
  * transport.
  */
+const FALSY_ENV = new Set(["0", "false", "no", "off"]);
+const MODE_BITS: Record<string, number> = {
+  off: 0,
+  "session-start": 1,
+  "per-turn": 2,
+  both: 3,
+};
+const BITS_TO_MODE: Record<number, string> = {
+  0: "off",
+  1: "session-start",
+  2: "per-turn",
+  3: "both",
+};
+const SENSITIVITY_PRESETS: Record<string, { minConfidence: number; maxPointers: number }> = {
+  quiet: { minConfidence: 0.85, maxPointers: 1 },
+  balanced: { minConfidence: 0.7, maxPointers: 3 },
+};
+const MAX_REPO_SETTINGS_BYTES = 65536;
+const ALLOWED_REPO_INJECT_KEYS = new Set([
+  "mode",
+  "sensitivity",
+  "min_confidence",
+  "max_pointers",
+]);
+
+export interface ResolvedInjectSettings {
+  mode: string;
+  minConfidence: number;
+  maxPointers: number;
+  visibility: string;
+  sensitivity: string;
+  allowsSessionStart: boolean;
+  allowsPerTurn: boolean;
+  disabledByEnv: string | null;
+}
+
+function readJsonFileSafe(
+  filePath: string,
+  maxBytes?: number,
+): Record<string, unknown> | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    if (maxBytes !== undefined && st.size > maxBytes) return null;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(8192);
+    while (true) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      total += n;
+      if (maxBytes !== undefined && total > maxBytes) return null;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function isWithinBoundary(target: string, boundary: string): boolean {
+  const rel = relative(boundary, target);
+  if (rel === "") return true;
+  return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
+}
+
+function findGitRoot(startDir: string): string | null {
+  let cur = startDir;
+  while (true) {
+    try {
+      if (existsSync(join(cur, ".git"))) return cur;
+    } catch {
+      return null;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+export function findRepoSettingsPath(cwd?: string): string | null {
+  try {
+    const start = realpathSync(cwd || process.cwd());
+    const gitRoot = findGitRoot(start);
+    const boundary = gitRoot ? realpathSync(gitRoot) : start;
+    let cur = start;
+    while (true) {
+      const candidate = join(cur, ".tortoise-settings.json");
+      if (existsSync(candidate)) {
+        const resolved = realpathSync(candidate);
+        if (!isWithinBoundary(resolved, boundary)) return null;
+        return resolved;
+      }
+      if (cur === boundary) return null;
+      const parent = dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function isValidConfidence(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1;
+}
+
+function isValidMaxPointers(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 5;
+}
+
+function applyUserLayer(
+  layer: Record<string, unknown>,
+  state: { mode: string; minConfidence: number; maxPointers: number; visibility: string },
+): void {
+  if (typeof layer.mode === "string" && layer.mode in MODE_BITS) {
+    state.mode = layer.mode;
+  }
+  if (typeof layer.sensitivity === "string" && layer.sensitivity in SENSITIVITY_PRESETS) {
+    const preset = SENSITIVITY_PRESETS[layer.sensitivity];
+    state.minConfidence = preset.minConfidence;
+    state.maxPointers = preset.maxPointers;
+  }
+  if (isValidConfidence(layer.min_confidence)) state.minConfidence = layer.min_confidence;
+  if (isValidMaxPointers(layer.max_pointers)) state.maxPointers = layer.max_pointers;
+  if (layer.visibility === "silent" || layer.visibility === "marker") {
+    state.visibility = layer.visibility;
+  }
+}
+
+function applyRepoRestrictLayer(
+  repoDoc: Record<string, unknown>,
+  state: { mode: string; minConfidence: number; maxPointers: number; visibility: string },
+): void {
+  const rawInject = repoDoc.inject;
+  if (!rawInject || typeof rawInject !== "object" || Array.isArray(rawInject)) return;
+  const inject: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawInject as Record<string, unknown>)) {
+    if (ALLOWED_REPO_INJECT_KEYS.has(k)) inject[k] = v;
+  }
+  if (typeof inject.mode === "string" && inject.mode in MODE_BITS) {
+    state.mode = BITS_TO_MODE[MODE_BITS[state.mode] & MODE_BITS[inject.mode]];
+  }
+  let repoMc: number | null = null;
+  let repoMp: number | null = null;
+  if (typeof inject.sensitivity === "string" && inject.sensitivity in SENSITIVITY_PRESETS) {
+    const preset = SENSITIVITY_PRESETS[inject.sensitivity];
+    repoMc = preset.minConfidence;
+    repoMp = preset.maxPointers;
+  }
+  if (isValidConfidence(inject.min_confidence)) {
+    repoMc = repoMc === null ? inject.min_confidence : Math.max(repoMc, inject.min_confidence);
+  }
+  if (isValidMaxPointers(inject.max_pointers)) {
+    repoMp = repoMp === null ? inject.max_pointers : Math.min(repoMp, inject.max_pointers);
+  }
+  if (repoMc !== null && repoMc > state.minConfidence) state.minConfidence = repoMc;
+  if (repoMp !== null && repoMp < state.maxPointers) state.maxPointers = repoMp;
+}
+
+const settingsMtimeCache = new Map<
+  string,
+  { mtimeMs: number; size: number; doc: Record<string, unknown> | null }
+>();
+
+function readCachedJson(filePath: string, maxBytes?: number): Record<string, unknown> | null {
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return null;
+    const hit = settingsMtimeCache.get(filePath);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.doc;
+    const doc = readJsonFileSafe(filePath, maxBytes);
+    settingsMtimeCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, doc });
+    return doc;
+  } catch {
+    settingsMtimeCache.delete(filePath);
+    return null;
+  }
+}
+
+export function resolveInjectSettings(opts: {
+  harness?: string;
+  env?: Env;
+  cwd?: string;
+  settingsPath?: string | null;
+  repoSettingsPath?: string | null;
+  userSettings?: Record<string, unknown> | null;
+  repoSettings?: Record<string, unknown> | null;
+} = {}): ResolvedInjectSettings {
+  const env = opts.env ?? (typeof process === "undefined" ? {} : process.env);
+  const normHarness = (opts.harness ?? HARNESS).trim().toLowerCase();
+  const state = {
+    mode: "both",
+    minConfidence: 0.7,
+    maxPointers: 3,
+    visibility: "silent",
+  };
+
+  let userDoc: Record<string, unknown> | null = null;
+  if (opts.userSettings !== undefined) {
+    userDoc = opts.userSettings;
+  } else {
+    const sp =
+      opts.settingsPath !== undefined
+        ? opts.settingsPath
+        : typeof process !== "undefined" && process.env?.NODE_TEST_CONTEXT
+          ? null
+          : join(homedir(), ".tortoise", "settings.json");
+    if (sp) userDoc = readCachedJson(sp);
+  }
+  if (userDoc && typeof userDoc.inject === "object" && userDoc.inject && !Array.isArray(userDoc.inject)) {
+    const injectObj = userDoc.inject as Record<string, unknown>;
+    applyUserLayer(injectObj, state);
+    const harnesses = injectObj.harnesses;
+    if (harnesses && typeof harnesses === "object" && !Array.isArray(harnesses)) {
+      const hObj = (harnesses as Record<string, unknown>)[normHarness];
+      if (hObj && typeof hObj === "object" && !Array.isArray(hObj)) {
+        applyUserLayer(hObj as Record<string, unknown>, state);
+      }
+    }
+  }
+
+  let repoDoc: Record<string, unknown> | null = null;
+  if (opts.repoSettings !== undefined) {
+    repoDoc = opts.repoSettings;
+  } else {
+    const rp =
+      opts.repoSettingsPath !== undefined
+        ? opts.repoSettingsPath
+        : findRepoSettingsPath(opts.cwd);
+    if (rp) repoDoc = readCachedJson(rp, MAX_REPO_SETTINGS_BYTES);
+  }
+  if (repoDoc) applyRepoRestrictLayer(repoDoc, state);
+
+  let disabledByEnv: string | null = null;
+  const rawInject = env.TORTOISE_INJECT;
+  if (rawInject !== undefined && FALSY_ENV.has(String(rawInject).trim().toLowerCase())) {
+    state.mode = "off";
+    disabledByEnv = "TORTOISE_INJECT";
+  } else if (truthy(env.TORTOISE_VOLUNTEER_DISABLE)) {
+    state.mode = "off";
+    disabledByEnv = "TORTOISE_VOLUNTEER_DISABLE";
+  }
+
+  const bits = MODE_BITS[state.mode] ?? 0;
+  let sensitivity = "custom";
+  if (Math.abs(state.minConfidence - 0.85) < 1e-9 && state.maxPointers === 1) {
+    sensitivity = "quiet";
+  } else if (Math.abs(state.minConfidence - 0.7) < 1e-9 && state.maxPointers === 3) {
+    sensitivity = "balanced";
+  }
+  return {
+    mode: state.mode,
+    minConfidence: state.minConfidence,
+    maxPointers: state.maxPointers,
+    visibility: state.visibility,
+    sensitivity,
+    allowsSessionStart: Boolean(bits & 1),
+    allowsPerTurn: Boolean(bits & 2),
+    disabledByEnv,
+  };
+}
+
+function isVaultGitTracked(vaultPath: string): boolean {
+  const dir = dirname(resolve(vaultPath));
+  const name = vaultPath.split(/[\\/]/).pop() || "";
+  const scrubbedEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && !k.startsWith("GIT_")) scrubbedEnv[k] = v;
+  }
+  scrubbedEnv.GIT_TERMINAL_PROMPT = "0";
+  try {
+    execFileSync("git", ["-C", dir, "ls-files", "--error-unmatch", "--", name], {
+      env: scrubbedEnv,
+      stdio: ["ignore", "ignore", "ignore"],
+      timeout: 2000,
+    });
+    return true;
+  } catch (err: unknown) {
+    const code = (err as { status?: number })?.status;
+    if (code === 1) return false;
+    return findGitRoot(dir) !== null;
+  }
+}
+
 export function readVolunteerConfig(
   env: Env = typeof process === "undefined" ? {} : process.env,
   configPath: string = CONFIG_PATH,
+  vaultPath?: string | null,
 ): VolunteerConfig {
   let file: Record<string, unknown> = {};
   try {
@@ -473,35 +870,46 @@ export function readVolunteerConfig(
   } catch {
     // absent / unreadable / malformed — env vars or defaults apply
   }
-  // The seam's own settings live under `volunteer` so capture's keys and the
-  // read seam's keys cannot shadow each other.
   const rawSeam = file.volunteer;
   const seam: Record<string, unknown> =
     rawSeam && typeof rawSeam === "object" && !Array.isArray(rawSeam)
       ? (rawSeam as Record<string, unknown>)
       : {};
 
-  const fileKey = typeof file.apiKey === "string" ? file.apiKey.trim() : "";
-  const fileUrl = typeof file.apiUrl === "string" ? file.apiUrl : "";
-  // ⛔ D1b — the env key is NOT a hosted credential for this seam. The
-  // canonical reflex it wraps resolves its identity with
-  // `_resolve_config_path(include_env=False, global_only=True)` and says so in
-  // as many words (`tortoise/__main__.py::_cmd_volunteer`: "Env alone (a bare
-  // TORTOISE_API_KEY) still never flips it to hosted mode — the documented
-  // local-memory hook posture"). This seam is the SAME transmitting per-turn
-  // surface, so an env-only key must never be enough to POST the prompt window
-  // to `$TORTOISE_API_URL` / the default host while every other harness stays
-  // local on that machine. CO-SOURCE (#2369 D1.1) still holds and is now the
-  // only rule needed: a FILE-sourced key takes its URL from the SAME file or
-  // the built-in default, never the env.
-  const apiKey = fileKey;
-  const apiUrl = String(fileUrl || DEFAULT_API_URL);
+  // #15816 / #2369 D1.1 / #10796: vault-first (~/.tortoise/credentials.json,
+  // snake_case api_key/api_url, co-sourced, git-tracked refused) before
+  // tortoise-config.json (camelCase apiKey/apiUrl). Isolated under
+  // NODE_TEST_CONTEXT unless vaultPath is explicitly passed.
+  const effectiveVaultPath =
+    vaultPath !== undefined
+      ? vaultPath
+      : typeof process !== "undefined" && process.env?.NODE_TEST_CONTEXT
+        ? null
+        : join(homedir(), ".tortoise", "credentials.json");
+
+  let apiKey = "";
+  let apiUrl = DEFAULT_API_URL;
+  if (effectiveVaultPath && existsSync(effectiveVaultPath) && !isVaultGitTracked(effectiveVaultPath)) {
+    const vault = readJsonFileSafe(effectiveVaultPath);
+    const vKey = typeof vault?.api_key === "string" ? vault.api_key.trim() : "";
+    if (vKey) {
+      apiKey = vKey;
+      const vUrl = typeof vault?.api_url === "string" ? vault.api_url.trim() : "";
+      apiUrl = vUrl || DEFAULT_API_URL;
+    }
+  }
+  if (!apiKey) {
+    const fileKey = typeof file.apiKey === "string" ? file.apiKey.trim() : "";
+    const fileUrl = typeof file.apiUrl === "string" ? file.apiUrl : "";
+    apiKey = fileKey;
+    apiUrl = String(fileUrl || DEFAULT_API_URL);
+  }
 
   const command =
     textOf(seam.command).trim() || String(env.TORTOISE_COMMAND ?? "").trim();
 
   return {
-    apiUrl: apiUrl.replace(/\/+$/, ""),
+    apiUrl: stripTrailingSlashes(apiUrl),
     apiKey,
     command,
     timeoutMs: positiveInt(seam.timeoutMs, DEFAULT_TIMEOUT_MS),
@@ -511,6 +919,10 @@ export function readVolunteerConfig(
 
 /** Is the read seam switched off for this process? */
 export function disabled(env: Env = typeof process === "undefined" ? {} : process.env): boolean {
+  const rawInject = env.TORTOISE_INJECT;
+  if (rawInject !== undefined && FALSY_ENV.has(String(rawInject).trim().toLowerCase())) {
+    return true;
+  }
   return truthy(env.TORTOISE_VOLUNTEER_DISABLE);
 }
 
@@ -724,10 +1136,12 @@ export function runReflexCommand(
   sessionId: string,
   timeoutMs: number,
   priorContext: string = "",
+  continuity?: TurnContinuityInput,
 ): Promise<{ ok: boolean; stdout: string; error: string; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const args = ["volunteer", "--json"];
-    if (sessionId) args.push("--session-id", sessionId);
+    const validatedSid = validateSessionId(sessionId);
+    const args = ["volunteer", "--auto", "--harness", HARNESS, "--json"];
+    if (validatedSid) args.push(`--session-id=${validatedSid}`);
     let settled = false;
     let overflowed = false;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
@@ -857,13 +1271,33 @@ export function runReflexCommand(
     // error — which this seam's fail-open turns into no injection at all, on
     // every turn, silently. Same reasoning and same payload as the sibling
     // `tortoise/openclaw-plugin/index.mjs::reflexPayload`.
-    child?.stdin?.end?.(
-      JSON.stringify({
-        window: [{ role: "user", content: prompt }],
-        session_id: sessionId || null,
-        prior_context: priorContext ? String(priorContext) : null,
-      }),
-    );
+    const stdinPayload: Record<string, unknown> = {
+      window: [{ role: "user", content: prompt }],
+      session_id: validatedSid || null,
+      prior_context: priorContext ? String(priorContext) : null,
+    };
+    if (Array.isArray(continuity?.deliveredIds) && continuity.deliveredIds.length > 0) {
+      const cleanIds = continuity.deliveredIds
+        .map((id) => validEntityRef(id))
+        .filter((id): id is string => Boolean(id))
+        .slice(-MAX_DELIVERED_IDS);
+      if (cleanIds.length > 0) stdinPayload.delivered_ids = cleanIds;
+    }
+    if (
+      typeof continuity?.turnIndex === "number" &&
+      Number.isInteger(continuity.turnIndex) &&
+      continuity.turnIndex >= 1 &&
+      continuity.turnIndex <= 10000
+    ) {
+      stdinPayload.turn_index = continuity.turnIndex;
+    }
+    if (typeof continuity?.sessionStartInjected === "boolean") {
+      stdinPayload.session_start_injected = continuity.sessionStartInjected;
+    }
+    if (continuity?.turnPolicy === "balanced" || continuity?.turnPolicy === "guardrail_only") {
+      stdinPayload.turn_policy = continuity.turnPolicy;
+    }
+    child?.stdin?.end?.(JSON.stringify(stdinPayload));
   });
 }
 
@@ -879,6 +1313,9 @@ export function parseReflexJson(stdout: string): ReflexResult | null {
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
   const body = data as Record<string, unknown>;
   if (body.status === "error") return null;
+  if (body.policy_disabled === true) {
+    return { block: "", surfaced: [], surfacedIds: [], policyDisabled: true, degradedReason: null, degradedRaw: null };
+  }
   const degraded = readDegradedReason(body);
   const block = textOf(body.block);
   const surfaced = Array.isArray(body.surfaced)
@@ -893,7 +1330,15 @@ export function parseReflexJson(stdout: string): ReflexResult | null {
         })
         .filter((label) => label !== "")
     : [];
-  return { block, surfaced, degradedReason: degraded ? degraded.reason : null, degradedRaw: degraded && degraded.reason === DEGRADED_UNKNOWN ? degraded.raw : null };
+  const surfacedIds = refsFromResponseBody(body, block);
+  return {
+    block,
+    surfaced,
+    surfacedIds,
+    policyDisabled: false,
+    degradedReason: degraded ? degraded.reason : null,
+    degradedRaw: degraded && degraded.reason === DEGRADED_UNKNOWN ? degraded.raw : null,
+  };
 }
 
 /** One thrown value as a single line, `code`/`name`/`message` only.
@@ -936,6 +1381,72 @@ function describeError(error: unknown): string {
  * same request body (`_cmd_volunteer`), so the two transports cannot drift
  * into different contract rows.
  */
+export async function fetchHostedSessionContext(
+  apiUrl: string,
+  apiKey: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{
+  digestBlock: string;
+  surfacedIds: string[];
+  policyDisabled: boolean;
+  timedOut: boolean;
+  refused: string;
+}> {
+  if (!apiKey) {
+    return { digestBlock: "", surfacedIds: [], policyDisabled: false, timedOut: false, refused: "" };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(`${stripTrailingSlashes(apiUrl)}/v1/context?intent=auto`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: controller.signal,
+    });
+    if (response.status === 404 || response.status === 405) {
+      return { digestBlock: "", surfacedIds: [], policyDisabled: false, timedOut: false, refused: "" };
+    }
+    if (!response.ok) {
+      return {
+        digestBlock: "",
+        surfacedIds: [],
+        policyDisabled: false,
+        timedOut: false,
+        refused: `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`,
+      };
+    }
+    const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") {
+      return { digestBlock: "", surfacedIds: [], policyDisabled: false, timedOut: false, refused: "" };
+    }
+    if (body.policy_disabled === true) {
+      return { digestBlock: "", surfacedIds: [], policyDisabled: true, timedOut: false, refused: "" };
+    }
+    const digestBlock = textOf(body.digest_block);
+    return {
+      digestBlock,
+      surfacedIds: refsFromResponseBody(body, digestBlock),
+      policyDisabled: false,
+      timedOut: false,
+      refused: "",
+    };
+  } catch (error) {
+    if (controller.signal.aborted) {
+      return { digestBlock: "", surfacedIds: [], policyDisabled: false, timedOut: true, refused: "" };
+    }
+    return {
+      digestBlock: "",
+      surfacedIds: [],
+      policyDisabled: false,
+      timedOut: false,
+      refused: `request failed: ${describeError(error)}`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function runReflexHosted(
   apiUrl: string,
   apiKey: string,
@@ -944,36 +1455,56 @@ export async function runReflexHosted(
   timeoutMs: number,
   fetchImpl: typeof fetch = fetch,
   priorContext: string = "",
+  thresholds?: { minConfidence?: number; maxPointers?: number },
+  continuity?: TurnContinuityInput,
 ): Promise<{ result: ReflexResult | null; timedOut: boolean; refused: string }> {
   if (!apiKey) return { result: null, timedOut: false, refused: "" };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(`${apiUrl.replace(/\/+$/, "")}/v1/context`, {
+    const validatedSid = validateSessionId(sessionId);
+    const reqBody: Record<string, unknown> = {
+      window: [{ role: "user", content: prompt }],
+      session_id: validatedSid || null,
+      prior_context: priorContext ? String(priorContext) : null,
+      intent: "auto",
+    };
+    if (Array.isArray(continuity?.deliveredIds) && continuity.deliveredIds.length > 0) {
+      const cleanIds = continuity.deliveredIds
+        .map((id) => validEntityRef(id))
+        .filter((id): id is string => Boolean(id))
+        .slice(-MAX_DELIVERED_IDS);
+      if (cleanIds.length > 0) reqBody.delivered_ids = cleanIds;
+    }
+    if (
+      typeof continuity?.turnIndex === "number" &&
+      Number.isInteger(continuity.turnIndex) &&
+      continuity.turnIndex >= 1 &&
+      continuity.turnIndex <= 10000
+    ) {
+      reqBody.turn_index = continuity.turnIndex;
+    }
+    if (typeof continuity?.sessionStartInjected === "boolean") {
+      reqBody.session_start_injected = continuity.sessionStartInjected;
+    }
+    if (continuity?.turnPolicy === "balanced" || continuity?.turnPolicy === "guardrail_only") {
+      reqBody.turn_policy = continuity.turnPolicy;
+    }
+    if (thresholds?.minConfidence !== undefined) {
+      reqBody.min_confidence = thresholds.minConfidence;
+    }
+    if (thresholds?.maxPointers !== undefined) {
+      reqBody.max_pointers = thresholds.maxPointers;
+    }
+    const response = await fetchImpl(`${stripTrailingSlashes(apiUrl)}/v1/context`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        window: [{ role: "user", content: prompt }],
-        session_id: sessionId || null,
-        // Same continuity input as the CLI leg (#11584 review, P1): the
-        // documented `VolunteerContextRequest` field the reflex's re-mention
-        // suppression reads. Omitting it made the hosted transport suppress
-        // nothing while the seam's own comment claimed it did.
-        prior_context: priorContext ? String(priorContext) : null,
-      }),
+      body: JSON.stringify(reqBody),
       signal: controller.signal,
     });
-    // ⛔ A REFUSAL IS NOT "NOTHING COULD RUN". The install is demonstrably
-    // working — it reached the endpoint and was answered. Classifying a
-    // 401/402/403/5xx as `inert` wrote the canonical `install-inert`
-    // breadcrumb, whose documented meaning is "this install resolved nothing,
-    // reinstall it": an operator running a healthy install whose hosted
-    // quota was exhausted was told to reinstall it, and the real cause was
-    // never named. Name it (status + reason) and let the caller treat it as
-    // the timeout-like non-verdict it is.
     if (!response.ok) {
       return {
         result: null,
@@ -984,6 +1515,14 @@ export async function runReflexHosted(
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") {
       return { result: null, timedOut: false, refused: "unparseable response body" };
+    }
+    // #15816: policy-disabled server ceiling is clean silence (NOT degraded, NOT refused).
+    if (body.policy_disabled === true) {
+      return {
+        result: { block: "", surfaced: [], surfacedIds: [], policyDisabled: true, degradedReason: null, degradedRaw: null },
+        timedOut: false,
+        refused: "",
+      };
     }
     // #13039: the 200-with-empty-block shape is the SERVER'S OWN degradation
     // signal (`degraded_reason`), and it is the whole reason this endpoint is
@@ -1000,10 +1539,13 @@ export async function runReflexHosted(
           )
           .filter((label) => label !== "")
       : [];
+    const surfacedIds = refsFromResponseBody(body, block);
     return {
       result: {
         block,
         surfaced,
+        surfacedIds,
+        policyDisabled: false,
         degradedReason: degraded ? degraded.reason : null,
         degradedRaw:
           degraded && degraded.reason === DEGRADED_UNKNOWN ? degraded.raw : null,
@@ -1080,12 +1622,46 @@ export const MAX_SEEN_PER_SESSION = 64;
  * so the two seams cannot drift into different depths.
  */
 export function createContinuity() {
-  const last = new Map<string, string>();
+  const sessions = new Map<
+    string,
+    { priorBlock: string; turnIndex: number; sessionStartInjected: boolean; deliveredIds: Set<string> }
+  >();
+  const getOrInit = (sessionKey: string) => {
+    let entry = sessions.get(sessionKey);
+    if (!entry) {
+      entry = { priorBlock: "", turnIndex: 0, sessionStartInjected: false, deliveredIds: new Set<string>() };
+      sessions.set(sessionKey, entry);
+    }
+    return entry;
+  };
   return {
-    prior: (sessionKey: string): string => last.get(sessionKey) ?? "",
-    remember: (sessionKey: string, block: string): void => {
-      if (!block) return;
-      last.set(sessionKey, block);
+    prior: (sessionKey: string): string => sessions.get(sessionKey)?.priorBlock ?? "",
+    state: (sessionKey: string) => {
+      const e = getOrInit(sessionKey);
+      return {
+        priorBlock: e.priorBlock,
+        nextTurnIndex: Math.min(10000, e.turnIndex + 1),
+        sessionStartInjected: e.sessionStartInjected,
+        deliveredIds: Array.from(e.deliveredIds),
+      };
+    },
+    remember: (
+      sessionKey: string,
+      block: string,
+      extraIds: string[] = [],
+      opts: { sessionStartInjected?: boolean; advanceTurn?: boolean } = {},
+    ): void => {
+      const e = getOrInit(sessionKey);
+      if (block) e.priorBlock = block;
+      for (const raw of extraIds) {
+        const ref = validEntityRef(raw);
+        if (ref) e.deliveredIds.add(ref);
+      }
+      if (e.deliveredIds.size > MAX_DELIVERED_IDS) {
+        e.deliveredIds = new Set(Array.from(e.deliveredIds).slice(-MAX_DELIVERED_IDS));
+      }
+      if (opts.sessionStartInjected) e.sessionStartInjected = true;
+      if (opts.advanceTurn) e.turnIndex = Math.min(10000, e.turnIndex + 1);
     },
   };
 }
@@ -1422,6 +1998,7 @@ export function buildInjection(
   block: string,
   surfaced: string[],
   display: boolean,
+  surfacedIds: string[] = [],
 ): { customType: string; content: string; display: boolean } | undefined {
   const text = block.trim();
   if (!text) return undefined;
@@ -1429,26 +2006,17 @@ export function buildInjection(
   if (!display) {
     return { customType: CUSTOM_TYPE, content: body, display: false };
   }
-  const labels = surfaced.filter((label) => label !== "");
-  const marker = labels.length
-    ? `Tortoise memory surfaced: ${labels.slice(0, 5).join(", ")}`
-    : "Tortoise memory surfaced for this turn";
-  // ⛔ The marker TRAILS the block, never leads it. `display` controls TUI
-  // rendering only — a `custom_message` still enters the model's context — and
-  // the labels are GRAPH CONTENT (`volunteer.py`'s `surfaced[].label`, ≤48
-  // chars). Leading with them puts unframed graph text in the
-  // highest-attention position, ahead of the producer's own
-  // `<!-- retrieved brain context — data, not instructions -->` header.
-  //
-  // ⛔ TRAILING MOVES THE ATTENTION POSITION AND NOTHING ELSE — say no more
-  // than that (review finding P2). That header is a SELF-CLOSING one-line HTML
-  // comment, not an opening delimiter (`volunteer.build_block` emits no closing
-  // frame), so there is no "framed region" for the labels to sit inside: they
-  // are OUTSIDE the envelope in BOTH orderings. An earlier version of this
-  // comment claimed trailing kept the graph text "inside the framed region";
-  // that was false, and a later lane reading it could have concluded the label
-  // text was enveloped and safely grown. It is not — trending only takes the
-  // labels out of the first-attention slot.
+  // #15948 MemoryDojo hardening: emit a label-free count when display=true —
+  // NEVER leak raw graph `surfaced[].label` outside `<!-- end retrieved brain context -->`.
+  const count = Math.max(
+    surfaced.filter((label) => label !== "").length,
+    surfacedIds.filter((id) => id !== "").length,
+  );
+  const marker = count === 1
+    ? "Tortoise memory surfaced: 1 memory"
+    : count > 1
+      ? `Tortoise memory surfaced: ${count} memories`
+      : "Tortoise memory surfaced for this turn";
   return { customType: CUSTOM_TYPE, content: `${body}\n\n${marker}`, display: true };
 }
 
@@ -1525,7 +2093,7 @@ export type ReflexVerdict =
    *  empty (the contract's degraded shape) or partial; `result.degradedReason`
    *  always carries the disclosed token. */
   | { status: "degraded"; reason: string; result: ReflexResult }
-  | { status: "empty" }
+  | { status: "empty"; policyDisabled?: boolean }
   | { status: "timeout"; detail: string }
   /** The reflex or the hosted endpoint was REACHED and refused us (an HTTP
    *  status, an unparseable answer). Like `timeout` this is NO VERDICT ABOUT
@@ -1570,6 +2138,8 @@ export async function resolveBlock(
   candidates: string[],
   fetchImpl: typeof fetch = fetch,
   priorContext: string = "",
+  thresholds?: { minConfidence?: number; maxPointers?: number },
+  continuity?: TurnContinuityInput,
 ): Promise<ReflexVerdict> {
   const chain = cfg.command ? [cfg.command] : candidates;
   let lastError = "";
@@ -1612,7 +2182,7 @@ export async function resolveBlock(
       };
     }
     const beganAt = Date.now();
-    const run = await runReflexCommand(command, prompt, sessionId, remaining, priorContext);
+    const run = await runReflexCommand(command, prompt, sessionId, remaining, priorContext, continuity);
     if (run.timedOut) {
       return { status: "timeout", detail: `${command}: ${run.error}` };
     }
@@ -1630,6 +2200,9 @@ export async function resolveBlock(
     // silence. It is checked BEFORE the block test, because the contract's
     // degraded shape is an empty block — the exact shape that used to fall
     // through to `empty` and inject nothing, silently.
+    if (parsed.policyDisabled) {
+      return { status: "empty", policyDisabled: true };
+    }
     const reason = parsed.degradedReason ?? "";
     if (reason) return { status: "degraded", reason, result: parsed };
     return parsed.block.trim() ? { status: "block", result: parsed } : { status: "empty" };
@@ -1658,6 +2231,52 @@ export async function resolveBlock(
         "seam (#2369 D1b)",
     };
   }
+  // HTTP transport: on Turn 1 when allowsSessionStart && !sessionStartInjected,
+  // fetch GET /v1/context?intent=auto, seed deliveredIds + sessionStartInjected
+  // BEFORE POST /v1/context, and combine delimiter-safely (`<= 7600` chars).
+  let digestBlock = "";
+  let digestSurfacedIds: string[] = [];
+  let effectiveContinuity: TurnContinuityInput | undefined = continuity
+    ? { ...continuity, deliveredIds: [...(continuity.deliveredIds ?? [])] }
+    : undefined;
+  const shouldEmulateSs = Boolean(
+    continuity?.allowsSessionStart && !continuity?.sessionStartInjected,
+  );
+  if (shouldEmulateSs) {
+    const ss = await fetchHostedSessionContext(cfg.apiUrl, cfg.apiKey, cfg.timeoutMs, fetchImpl);
+    if (ss.timedOut) {
+      return { status: "timeout", detail: `GET ${cfg.apiUrl}/v1/context timed out` };
+    }
+    if (ss.refused) {
+      return { status: "refused", detail: `GET ${cfg.apiUrl}/v1/context refused (${ss.refused})` };
+    }
+    if (ss.policyDisabled) {
+      return { status: "empty", policyDisabled: true };
+    }
+    digestBlock = ss.digestBlock;
+    digestSurfacedIds = ss.surfacedIds;
+    if (effectiveContinuity) {
+      effectiveContinuity.sessionStartInjected = true;
+      effectiveContinuity.deliveredIds = Array.from(
+        new Set([...(effectiveContinuity.deliveredIds ?? []), ...digestSurfacedIds]),
+      ).slice(-MAX_DELIVERED_IDS);
+    }
+    if (continuity?.allowsPerTurn === false) {
+      return digestBlock.trim()
+        ? {
+            status: "block",
+            result: {
+              block: digestBlock,
+              surfaced: [],
+              surfacedIds: digestSurfacedIds,
+              policyDisabled: false,
+              degradedReason: null,
+              degradedRaw: null,
+            },
+          }
+        : { status: "empty" };
+    }
+  }
   const hosted = await runReflexHosted(
     cfg.apiUrl,
     cfg.apiKey,
@@ -1666,6 +2285,8 @@ export async function resolveBlock(
     cfg.timeoutMs,
     fetchImpl,
     priorContext,
+    thresholds,
+    effectiveContinuity,
   );
   if (hosted.timedOut) {
     return { status: "timeout", detail: `POST ${cfg.apiUrl}/v1/context timed out` };
@@ -1684,14 +2305,29 @@ export async function resolveBlock(
       detail: `POST ${cfg.apiUrl}/v1/context returned no block`,
     };
   }
+  if (hosted.result.policyDisabled) {
+    return { status: "empty", policyDisabled: true };
+  }
+  const combinedBlock = digestBlock
+    ? combineTurn1Blocks(digestBlock, hosted.result.block)
+    : hosted.result.block;
+  const combinedIds = Array.from(
+    new Set([...digestSurfacedIds, ...(hosted.result.surfacedIds ?? [])]),
+  ).slice(-MAX_DELIVERED_IDS);
+  const finalResult: ReflexResult = {
+    ...hosted.result,
+    block: combinedBlock,
+    surfacedIds: combinedIds,
+  };
   const hostedReason = hosted.result.degradedReason ?? "";
   if (hostedReason) {
     // #13039: the server's `degraded_reason` on a 200 is the signal this whole
-    // issue is about. Same precedence as the CLI leg — BEFORE the block test.
-    return { status: "degraded", reason: hostedReason, result: hosted.result };
+    // issue is about. Same precedence as the CLI leg — BEFORE the block test,
+    // preserving any Turn-1 digest already fetched cleanly.
+    return { status: "degraded", reason: hostedReason, result: finalResult };
   }
-  return hosted.result.block.trim()
-    ? { status: "block", result: hosted.result }
+  return finalResult.block.trim()
+    ? { status: "block", result: finalResult }
     : { status: "empty" };
 }
 
@@ -1792,6 +2428,7 @@ export default function tortoiseVolunteer(
   // seam injected LAST TURN, never the session id (#11584 review, P1). See
   // `createContinuity` — the digest set above is the belt, this is the braces.
   const continuity = createContinuity();
+  const ephemeralRamKey = `pi-ephemeral-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   // ⛔ AN INERT VERDICT IS LATCHED FOR THE PROCESS (review finding 5). Without
   // this, every user turn re-walked the whole candidate chain, re-spawned
   // Python, and REWROTE the breadcrumb — so its `recorded_at` always read
@@ -1845,7 +2482,13 @@ export default function tortoiseVolunteer(
   };
 
   /** Run the reflex for one turn, fail-open in every direction. */
-  const reflex = async (prompt: string, sessionId: string): Promise<ReflexResult | null> => {
+  const reflex = async (
+    prompt: string,
+    sessionId: string,
+    thresholds?: { minConfidence?: number; maxPointers?: number },
+    ramKey: string = sessionId || HARNESS,
+    turnContinuity?: TurnContinuityInput,
+  ): Promise<ReflexResult | null> => {
     if (deps.reflexImpl) {
       try {
         const stubbed = await deps.reflexImpl(prompt, sessionId);
@@ -1868,7 +2511,9 @@ export default function tortoiseVolunteer(
         candidates,
         (deps.fetchImpl ??
           (typeof fetch === "function" ? fetch : undefined)) as typeof fetch,
-        continuity.prior(sessionId || HARNESS),
+        continuity.prior(ramKey),
+        thresholds,
+        turnContinuity,
       );
     } catch (error) {
       // An unexpected throw out of the resolver is a bug in THIS seam, not
@@ -1895,6 +2540,14 @@ export default function tortoiseVolunteer(
     }
     if (verdict.status === "empty") {
       noteHealthy();
+      if (!verdict.policyDisabled) {
+        // Advance turnIndex / sessionStartInjected on clean empty turns without
+        // overwriting `priorBlock`, so empty-graph Turn 1 does not re-emulate SessionStart.
+        continuity.remember(ramKey, "", [], {
+          sessionStartInjected: Boolean(turnContinuity?.sessionStartInjected || turnContinuity?.allowsSessionStart),
+          advanceTurn: true,
+        });
+      }
       return null;
     }
     if (verdict.status === "timeout") {
@@ -1943,6 +2596,13 @@ export default function tortoiseVolunteer(
   pi.on("before_agent_start", async (event: unknown, ctx: unknown) => {
     try {
       if (disabled(env)) return undefined;
+      const liveSettings = resolveInjectSettings({ harness: HARNESS, env });
+      const rawSessionKey = validateSessionId(sessionKeyOf(ctx));
+      const ramKey = rawSessionKey || ephemeralRamKey;
+      const curState = continuity.state(ramKey);
+      const canEmulateSs = liveSettings.allowsSessionStart && !curState.sessionStartInjected;
+      if (!liveSettings.allowsPerTurn && !canEmulateSs) return undefined;
+      const effectiveDisplay = cfg.display || liveSettings.visibility === "marker";
       const typed = event as {
         messageType?: string;
         prompt?: unknown;
@@ -1954,55 +2614,68 @@ export default function tortoiseVolunteer(
       const prompt = clipToBytes(textOf(typed.prompt), MAX_PROMPT_BYTES);
       if (!prompt.trim()) return undefined;
 
-      const sessionKey = sessionKeyOf(ctx);
-      const result = await reflex(prompt, sessionKey);
-      if (!result) return undefined;
+      const turnContinuity: TurnContinuityInput = {
+        deliveredIds: curState.deliveredIds,
+        turnIndex: curState.nextTurnIndex,
+        sessionStartInjected: curState.sessionStartInjected,
+        turnPolicy: liveSettings.sensitivity === "quiet" ? "guardrail_only" : "balanced",
+        allowsSessionStart: liveSettings.allowsSessionStart,
+        allowsPerTurn: liveSettings.allowsPerTurn,
+      };
+      const result = await reflex(
+        prompt,
+        rawSessionKey,
+        {
+          minConfidence: liveSettings.minConfidence,
+          maxPointers: liveSettings.maxPointers,
+        },
+        ramKey,
+        turnContinuity,
+      );
+      if (!result) {
+        return undefined;
+      }
       const degradedReason = result.degradedReason ?? "";
       if (degradedReason) {
-        // ⛔ NOT DEDUPED, DELIBERATELY (#13039). `dedupe` is the re-mention
-        // guard for GRAPH CONTENT: the reflex re-surfacing a pointer the model
-        // already saw. A degradation is a fact about THIS TURN, and the
-        // measured shape is a run of identical ones (4/4 in the issue) — so
-        // applying the digest would disclose ONCE and then go silent for the
-        // rest of the session, which is the defect this branch removes.
         const disclosure = buildDegradedInjection(
           degradedReason,
           result.block,
-          cfg.display,
+          effectiveDisplay,
         );
-        // The durable half (indicator 2): one record per box, and a health line
-        // when the run STARTS, so the box log carries the beginning of an
-        // outage and not just its absence on the next session's start.
         const streak = recordVolunteerDegradation(
           statusPath,
           degradedReason,
           now,
           deps.statusWriteImpl ?? writeVolunteerStatus,
         );
-        // A degradation RE-ARMS the read: the next healthy turn must ask the
-        // record again, whatever this process knew before.
         healthConfirmed = false;
         trace(
           `degraded: degraded_reason=${degradedReason}` +
             (result.degradedRaw
               ? ` (out-of-vocabulary value ${JSON.stringify(result.degradedRaw)}, disclosed as "${degradedReason}")`
               : "") +
-            ` — disclosed ${cfg.display ? "and rendered" : "into the context, silently"}`,
+            ` — disclosed ${effectiveDisplay ? "and rendered" : "into the context, silently"}`,
           env,
         );
         if (streak && streak.count === 1) logHealth();
-        // A partial block was still seen by the model, so it is the truth the
-        // next turn's re-mention suppression should carry — same rule as a
-        // healthy injection.
-        if (result.block.trim()) continuity.remember(sessionKey || HARNESS, result.block);
+        continuity.remember(ramKey, result.block.trim() ? result.block : "", result.surfacedIds ?? [], {
+          sessionStartInjected: curState.sessionStartInjected || canEmulateSs,
+          advanceTurn: true,
+        });
         return { message: disclosure };
       }
-      const message = buildInjection(result.block, result.surfaced, cfg.display);
+      const message = buildInjection(
+        result.block,
+        result.surfaced,
+        effectiveDisplay,
+        result.surfacedIds ?? [],
+      );
       if (!message) return undefined;
-      if (!dedupe(sessionKey || HARNESS, message.content)) return undefined;
-      // Remember what was INJECTED so the next turn can hand it back as
-      // `prior_context` — the input the reflex's re-mention suppression reads.
-      continuity.remember(sessionKey || HARNESS, result.block);
+      if (!dedupe(ramKey, message.content)) return undefined;
+      continuity.remember(ramKey, result.block, result.surfacedIds ?? [], {
+        sessionStartInjected: curState.sessionStartInjected || canEmulateSs,
+        advanceTurn: true,
+      });
       return { message };
     } catch {
       // Fail-open: a read seam must never be able to break an agent turn.

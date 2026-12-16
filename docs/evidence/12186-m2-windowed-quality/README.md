@@ -250,8 +250,11 @@ At `tail@0.50`: recall@3 **88.3 % → 46.0 %** (−42.3 points), recall@15 98.7 
 population `found@deep` falls **71.3 % → 41.0 %**, and recall@3 15.7 % → 8.3 %.
 
 ⚠️ **This is the answer to M2's question, and it is not a marginal one.** The window exists to cut a
-complete graph from 193 % of the 30 % budget to it (§7, §8.1); the reduction it needs is the
-reduction that destroys lexical retrieval.
+complete graph's per-tenant cost down to the 30 % budget (§7, §8.1) — it costs well above it today — and
+the reduction it needs is the
+reduction that destroys lexical retrieval. ⛔ The multiple is not quoted here: it is our cost basis and
+`#15536`/`#15605` keep it in the private company repo (`finance-accounting/model/pricing-cost-basis.md`);
+SEARCH-ARCHITECTURE.md §8.1 states the comparison and points there too.
 
 ### 3. The window does not just lose answers — it raises the WRONG-answer rate
 

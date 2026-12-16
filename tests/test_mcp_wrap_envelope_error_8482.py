@@ -700,9 +700,39 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     # ⛔ `floor_unions` 2 -> 1 (#11609 lane P12): archiving `tortoise_query` took the ONE
     # union envelope that was still ADVERTISED out of BOTH registries — the exact case the
     # message below names, so the floor moves in the same change and the reason is here
-    # rather than inferred from a smaller number. The typed floor is UNMOVED at 16: the
-    # archive removed a union carrier, not a typed one, and a floor that drifts down with
+    # rather than inferred from a smaller number. The typed floor was UNMOVED at THAT
+    # change: it removed a union carrier, not a typed one, and a floor that drifts down with
     # the population it guards stops being a floor.
+    # ⛔ `floor_typed` 16 -> 15 (the `mcp-server-stack` bump, `fastmcp` 3.4.6 -> 4.2.6,
+    # #15311). This is a MEASUREMENT move, not a retirement — nothing left either registry.
+    # 3.4.6 wrapped the RETIRED `tortoise_get_governance` (`-> list`: a bare annotation whose
+    # item type is unknown) and this sweep counted it as a typed array envelope. 4.2.6 emits
+    # NO output schema at all for a bare `list` (`get_tool(...).output_schema is None`), so
+    # that door dropped out of the population while staying in the registry. Measured on ONE
+    # tree, only the library differing:
+    #     fastmcp 3.4.6 -> 16 typed + 1 union   (`tortoise_get_governance` IS the 16th)
+    #     fastmcp 4.2.6 -> 15 typed + 1 union   (its `output_schema` is `None`)
+    # So 15 was that head's real population and the guard still ran over the other fifteen
+    # doors; the one that left was not UNGUARDED — it advertises no schema, so no payload can
+    # violate one, which is why the floor followed rather than the #8482 repair being
+    # re-anchored to a door that has no envelope left to check.
+    # ⛔ Both causes reported for this red BEFORE the measurement above were false and must
+    # not be re-derived from #15384: `tortoise_ingest` was never a carrier (its handler is
+    # `-> dict`, so it never had a wrap envelope), and "16 was never a measurement on any
+    # tree" is falsified by the 3.4.6 row.
+    # ⛔ `floor_typed` 15 -> 16 (#15394): the door is RE-ANCHORED rather than the floor left
+    # where the bump put it. `tortoise_get_governance` is now annotated `-> list[dict]` — a
+    # PARAMETRIZED annotation, which 4.2.6 DOES derive a schema from. ⛔ It was NOT
+    # `list[dict]` before this change: it has carried a bare `-> list` since its introduction
+    # (#7310), which 3.4.6 wrapped and 4.2.6 does not, so this IMPROVES the annotation rather
+    # than restoring an earlier one — do not "restore" the bare `list` from this note. With a
+    # parametrized annotation it is the 16th typed carrier, and the floor returns to its
+    # pre-#15311 VALUE in this change — which is exactly the rule the paragraph above states,
+    # since a floor that stays below the population it guards stops being a floor.
+    # Re-measured at this head, unedited sweep over `TOOL_REGISTRY + RETIRED_TOOL_REGISTRY`:
+    # `typed` 16 (`tortoise_get_governance` among them, `array`) + `unions` 1. The 15 was the
+    # BARE-`-> list` tree's population, not this one; had it stayed, `16 >= 15` would have
+    # passed and the guard would have permanently tolerated the loss of one envelope carrier.
     floor_typed, floor_unions = 16, 1
     assert typed >= floor_typed and unions >= floor_unions, (
         f"sweep found {typed} typed + {unions} union envelopes; the floors are "

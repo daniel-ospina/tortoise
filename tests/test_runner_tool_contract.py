@@ -65,15 +65,14 @@ MARKER = "RUNNER-TOOL-CONTRACT-UNSATISFIED"
 #: bottom of this file (a job that shells out to `gh` and asks for a label the pool has
 #: served). Each reaches `gh` one of two ways, and which one is not obvious from the
 #: entry, so: INLINE in the workflow's own `run:` blocks (`canary-streak`,
-#: `finding-provenance`, `ci-timing`, `supabase-deploy`, `mergify-guard-recut`'s digest
-#: step), or THROUGH a helper — `ci_check_repair.py` (`ci-check-repair`),
+#: `finding-provenance`, `ci-timing`, `injection-eval-ladder`, `supabase-deploy`,
+#: `mergify-guard-recut`'s digest step), or THROUGH a helper — `ci_check_repair.py` (`ci-check-repair`),
 #: `ci_queue_health.py` (`ci-queue-health`), `ci_timing.py` (`ci-timing`),
 #: `availability-watchdog.sh` / `availability-liveness.sh` / `availability-record.sh`,
 #: `auto-file-issue.sh` (`e2e-live-reconcile`, `prod-csp-monitor`,
 #: `tenant-provision-monitor`), `welcome-e2e-monitor.sh` (`welcome-e2e-monitor`),
 #: `mergify_config_guard.py` (`mergify-guard-recut`), `inbound_relay_sweep.py`
-#: (`inbound-relay-sweep`). The set is 19 jobs across 17 workflows; count it from
-#: the literal, not from this sentence.
+#: (`inbound-relay-sweep`), `partial_close_guard.py` (`partial-close-guard`, #13946's WRITER).
 GH_JOBS = {
     "python-ci.yml": ["canary-streak"],
     "finding-provenance.yml": ["classify", "provenance"],
@@ -82,7 +81,9 @@ GH_JOBS = {
     "ci-check-repair.yml": ["repair"],
     "ci-queue-health.yml": ["queue-health"],
     "ci-timing.yml": ["measure", "refresh"],
+    "injection-eval-ladder.yml": ["speed2-counterfactual-and-reopen-gate"],
     "mergify-guard-recut.yml": ["recut"],
+    "skills-parity.yml": ["report"],
     "availability-record.yml": ["record"],
     "welcome-e2e-monitor.yml": ["welcome-e2e"],
     "tenant-provision-monitor.yml": ["monitor"],
@@ -111,6 +112,16 @@ GH_JOBS = {
     # below; `drift-guard.yml` therefore has no entry here any more — the step,
     # its `Ensure gh` and the `pull-requests: read` grant it needed all moved.
     "closes-coherence.yml": ["closes-coherence"],
+    # #13946 proposal 3: the WRITER half of the partial-close pair. `tools/partial_close_guard.py`
+    # re-runs the reader's arm (`issue_process_lint.classify_partial_close`) and then MUTATES: it
+    # reopens the issue and posts one comment, so every run reaches `gh` for both reads and writes.
+    # The job has a checkout and carries the `Ensure gh` contract step, so this is coverage, not a
+    # declared gap — and the guard MUST fail closed there: a guard that cannot reach `gh` has not
+    # verified the close, and must not read as one that found nothing. Read-only PR workflows are
+    # what `closes-coherence.yml` grants. The `issues: write` grant is NOT unique to this workflow
+    # (21 workflow files declare it at this head); what is unique is that it REOPENS a closed issue.
+    # The narrow claim, because "lives here and nowhere else" was measurably false.
+    "partial-close-guard.yml": ["guard"],
     "release-artifact-canary.yml": ["report"],
     # The alert legs (`published-artifact-alert.sh` → `auto-file-issue.sh`) are the only
     # `gh` users here, and they sit behind a script the scanner does not follow — so this
@@ -1617,7 +1628,7 @@ def _poolable_label(text: str) -> bool:
     unresolvable value must be "assume it can reach the pool".
 
     This is the same rule the installer already applies from the other side:
-    `tools/install-ci-runner-x64.sh:936-941` REFUSES an expression rather than skipping it —
+    `tools/install-ci-runner-x64.sh:1090-1095` REFUSES an expression rather than skipping it —
     "A matrix expression (`runs-on: ${{ matrix.os }}`) is the same case for a different
     reason: its label set is not static, so there is nothing to verdict" — and the refusal
     is `exit 4`, never a silent 0. (An earlier version of this paragraph cited `:377-378`
@@ -1641,7 +1652,7 @@ def _poolable_label(text: str) -> bool:
     invisible although `ubuntu-24.04` is named one line below in `labels:`. None is
     used in the tree today — all 88 `runs-on:` keys carry their value on the key's own line
     (86 plain scalars, one inline FLOW list at `ci.yml:1609` that the inline arm answers, and
-    one expression at `python-ci.yml:745`), so the miss is latent, not live — and they are
+    one expression at `python-ci.yml:727`), so the miss is latent, not live — and they are
     named here so the next author writing one of them
     knows the scan is a text reader rather than a YAML parser, and adds the shape
     instead of assuming coverage.
@@ -2717,9 +2728,10 @@ def test_every_printer_prefixed_shape_that_still_runs_a_command_is_a_hazard():
     The `<( … )`/`>( … )` class is why this matrix exists at all: a printer whose helper
     sits QUOTED inside one was read as prose on `edcac493a5` (both spellings), while the
     unquoted spelling was caught — so the hole was exactly the quote-blanking of an
-    executable body. Zero live instances exist in the 41 workflows (measured:
-    `python-ci.yml:1582` is the only `<(`/`>(` they contain, and it names no helper), and
-    `.github/scripts/*.sh` carry 8 more, none naming a gh-executing helper either — which
+    executable body. Zero live instances exist in any workflow (measured:
+    `python-ci.yml:1570` is the only `<(`/`>(` outside a comment — the other sits on a `#`
+    line in `fly-secret-declaration-drift.yml` — and it names no helper), and
+    `.github/scripts/*.sh` carry a handful more, none naming a gh-executing helper either — which
     is why it needs a pin rather than a red to keep it closed.
 
     WHY IT DOES NOT WEAKEN THE PROSE FIX: every shape here EXECUTES its helper, and the

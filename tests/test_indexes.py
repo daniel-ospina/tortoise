@@ -292,7 +292,22 @@ def test_get_entity_parity_all_types(sdk):
     rows = proj.g.query(
         "MATCH (n) RETURN n.id, labels(n)[0], n.url, n.eventId").result_set
     assert rows, "no nodes created"
-    INTERNAL = {"GraphEvent", "GraphEventMeta", "EpMeta", "Meta"}
+    INTERNAL = {
+        "GraphEvent", "GraphEventMeta", "EpMeta", "Meta",
+        # "Concept"/"ConceptScheme" (#15783, FK to #15705): the SKOS Type
+        # Scheme vocabulary (6 schemes + their concepts) that the SDK seeds
+        # into a store on its first entity write, so a kind can resolve to a
+        # real Concept ID. They are vocabulary metadata, exactly like
+        # `:EpMeta` above, not canonical entities: `_get_entity`'s documented
+        # scope is Point/Subject/Object/Document/Event/Source (see its
+        # docstring's "Session/APIKey/Org/Tag nodes are intentionally
+        # excluded" note), and a Concept is addressed by `get_concept`-style
+        # reads, not by entity resolution. Listing them here keeps this
+        # sweep's population control over the six CANONICAL labels instead of
+        # reddening on a node class the product never promised `get_entity`
+        # would resolve.
+        "Concept", "ConceptScheme",
+    }
     # "Meta" (epic #1541): the FTS migration markers (:Meta {key:
     # 'point_fts_v2'|'event_fts_v2'}) are internal bookkeeping written by
     # _ensure_indexes on fresh DBs — same class as EpMeta, never a user
@@ -351,16 +366,34 @@ def test_create_edge_hetero(sdk):
     assert n == 1
 
 
-def test_create_edge_url_stub_target_returns_false(sdk):
+def test_create_edge_resolves_a_url_named_source_target(sdk):
+    """#15735 — the TARGET OR-set gained `Source.url`.
+
+    A `:Source` used to be reachable by `by_id` alone because its `id` WAS its
+    `url`. The id is opaque now, so a caller naming a document the way the
+    public surface always has (``create_event(aboutDocument=<url>)``, the
+    `aboutDocument` contract itself) would address nothing and wire no edge.
+    `url` exists on `:Source` only and the hits are filtered to the rel's own
+    target label, so no other label's resolution widens.
+
+    The negative half is kept: a target that names NO node still returns False
+    and mints nothing — the OR-set widening must not turn a miss into a stub.
+    """
     proj = sdk._get_proj()
     proj.g.query("CREATE (p:Point {id:'pt1', content:'x', pointKind:'statement', is_operator:false})")
-    proj.g.query("CREATE (src:Source {url:'http://only-url'})")  # no id
+    # a PRE-#15735 node: url is the only identity it carries
+    proj.g.query("CREATE (src:Source {url:'http://only-url'})")
     ok = proj.create_edge("pt1", "http://only-url", "references")
-    assert ok is False  # target OR-set is id|eventId — url-only stub not matched
+    assert ok is True
     n = proj.g.query(
         "MATCH (:Point {id:'pt1'})-[:references]->(:Source {url:'http://only-url'}) "
         "RETURN count(*)").result_set[0][0]
-    assert n == 0
+    assert n == 1
+
+    assert proj.create_edge("pt1", "http://names-nothing", "references") is False
+    assert proj.g.query(
+        "MATCH (:Source {url:'http://names-nothing'}) RETURN count(*)"
+    ).result_set[0][0] == 0
 
 
 def test_create_about_edge_parity(sdk):

@@ -73,7 +73,7 @@ TARGET_MCP = [
     # sources on/off — replacing two per-source tools with one, so the target
     # GROWS a name while the served surface SHRINKS a tool.
     "manage_sources",
-    "mine_knowledge_from_session", "mine_knowledge_from_directory",
+    "ingest_knowledge", "mine_knowledge_from_directory",
     "manage_source_trust", "link_entities", "write_question", "record_decision",
     "update_knowledge", "supersede_knowledge", "delete_knowledge",
     "adjust_relationship", "refresh_confidence", "approve_merge",
@@ -92,6 +92,21 @@ TARGET_MCP = [
     # one deliberate exception to "tenancy is not on the MCP" - and the reason it
     # needs a `team:manage`-scoped key.
     "graph_set_recording",
+    # #15147 S9 (owner-approved 2026-12-04): the read-only, decision-scoped
+    # ranking. It is on the target for the reason it cannot be a MODE of an
+    # existing target: `check_confidence` PERSISTS (its `recompute` arm writes
+    # posteriors), so a contract that writes nothing cannot live on it. This is
+    # the one name added since #3540.
+    "rank_options",
+    # #15195 (owner-approved 2026-12-07, PR #15519): the 28th door. It is on the
+    # target for the reason the amendment in `docs/product/canonical-mcp-tools.md`
+    # states — the target GREW 27 -> 28 — and because it is a CONTAINER by the
+    # #4282 shape (one door per question), not an arm of `link_entities`: that
+    # door now REFUSES a bare `hasMember`, so membership has exactly one writer.
+    # ⛔ KEPT ALONGSIDE `rank_options`: these are two separately approved doors
+    # from two branches, not two spellings of one, so the merged target carries
+    # both (28 on main + the ranking door = 29).
+    "choices",
 ]
 
 # ─────────────────────────────────────────────────────────────────────
@@ -123,6 +138,12 @@ DESTINATION = {
     "tortoise_refresh_confidence": "refresh_confidence",
     "tortoise_write_question": "write_question",
     "tortoise_record_decision": "record_decision",
+    # ── Decision ranking → rank_options (#15147 S9) ──────────────────
+    "tortoise_rank_options": "rank_options",
+    # ── #15195 — the CHOICE-SET door (owner-approved 2026-12-07) ──────
+    # Like the containers above: it is a REGISTRY tool, so the map owes it a row,
+    # and its destination is its own target name.
+    "tortoise_choices": "choices",
     "tortoise_get_entity": "get_entity",
     "tortoise_get_point": "get_entity",
     "tortoise_get_operator": "get_entity",
@@ -216,7 +237,7 @@ DESTINATION = {
     "tortoise_index_files": "index_sources_from_directory",
     "tortoise_index_sessions": "index_sources_from_directory",
     "tortoise_ingest_corpus": "index_sources_from_directory",
-    "tortoise_session_capture": "mine_knowledge_from_session",
+    "tortoise_session_capture": "ingest_knowledge",
     "tortoise_mine_conversations": "mine_knowledge_from_directory",
     # #4282 Phase 2 — the SIX containers that landed as approved rows 14-18 and 40.
     # Like `tortoise_graph_overview` above, each is a REGISTRY tool, so the map owes
@@ -224,7 +245,8 @@ DESTINATION = {
     "tortoise_register_source": "register_source",
     "tortoise_manage_source_trust": "manage_source_trust",
     "tortoise_index_sources_from_directory": "index_sources_from_directory",
-    "tortoise_mine_knowledge_from_session": "mine_knowledge_from_session",
+    "tortoise_ingest_knowledge": "ingest_knowledge",
+    "tortoise_mine_knowledge_from_session": "ingest_knowledge",
     "tortoise_mine_knowledge_from_directory": "mine_knowledge_from_directory",
     "tortoise_check_connection": "check_connection",
     # ── Operators / relations ───────────────────────────────────────
@@ -254,7 +276,7 @@ DESTINATION = {
     # the canonical menu's absorptions govern, so each journal name retires into the
     # replacement that already exists for it.
     "tortoise_diary_write": "create_entity",              # canonical row 10
-    "tortoise_checkpoint": "mine_knowledge_from_session",  # canonical row 13 (`capture_knowledge`, renamed by beta)
+    "tortoise_checkpoint": "ingest_knowledge",  # canonical row 13 (`capture_knowledge`, renamed by beta, widened in #15761)
     "tortoise_diary_read": "list_knowledge",               # canonical "Removed entirely": `list_knowledge(kind="diary")`
     # #3540 ruling B: the consolidated source-management operation.
     "tortoise_manage_sources": "manage_sources",
@@ -296,7 +318,15 @@ NAMESPACES = ("tenancy:", "sdk:")
 # DELETES — reporting the target as implemented when the method is going away.
 # The override folds into `update_memory_graph`, so that is what the tool will
 # call, and that is what must exist for the target to be implementable.
-MCP_BACKING = {"graph_set_recording": "update_memory_graph"}
+MCP_BACKING = {
+    "graph_set_recording": "update_memory_graph",
+    # #15195 (owner-approved 2026-12-07, PR #15519): the 28th door is served by the
+    # SDK's PRIVATE `_choice_set_write` seam ON PURPOSE — the freeze counts TOOLS and
+    # PUBLIC methods, and the owner approved the tool, not a 40th public method.
+    # Without this row C1 would report `choices` as "no `def` on TortoiseSDK", i.e.
+    # it would demand the very public method the approval withholds.
+    "choices": "_choice_set_write",
+}
 
 # C1's one Finding column. A single constant so a test can pin the whole
 # section by equality: the section is headed "target tools with NO method",
@@ -323,7 +353,10 @@ DISCRIMINATORS = {
     "delete_knowledge": "*(node or link)*",
     "update_knowledge": "*(which fields — incl. the retract fields)*",
     "link_entities": "*(relation kind)*",
-    "adjust_relationship": "*(strength)*",
+    # #14936: the mitigate arm's closed `magnitude`/`charge` pair replaced the
+    # free numeric `strength` on THIS destination, so the discriminator names
+    # the arm (`mitigate` vs `annotate`), which is what still separates the two.
+    "adjust_relationship": "`action=` / `magnitude=` / `bias=`",
     "supersede_knowledge": "*(link policy)*",
 }
 
@@ -1603,7 +1636,21 @@ def _registry_rows() -> list[dict]:
             "sdk_method": declared,
             # The only resolution test that matters: is there a real method?
             "resolves": bool(declared) and hasattr(TortoiseSDK, declared),
-            "read_only": bool(getattr(entry.annotations, "readOnlyHint", False)),
+            # ⛔ READ THE v2 FIELD NAME, AND LET A RENAME RAISE (fastmcp 4.2.6 / mcp 2.3.0).
+            # MCP Python SDK v2 renamed the model field `readOnlyHint` → `read_only_hint`
+            # and kept camelCase only as the WIRE alias (`model_dump(by_alias=True)` still
+            # emits `readOnlyHint`, which is what clients see and what the prose above
+            # names). The previous `getattr(entry.annotations, "readOnlyHint", False)`
+            # therefore returned its DEFAULT `False` for every tool under v2 — because
+            # `fastmcp._compat` installs the camelCase property shims only when `fastmcp`
+            # has been IMPORTED, and this generator imports neither `fastmcp` nor
+            # `tortoise.mcp_server`, so the shim was absent here while present in the
+            # server (`tortoise/mcp_server.py` imports `FastMCP` at module load). The
+            # result was not a red generator: it was a doc that claimed all 109 tools are
+            # `Read-only: no` — a falsehood that only the `--check` digest noticed, as a
+            # stale-artifact drift red on `docs` (PR #15311). Fail LOUD on the next rename
+            # instead: an absent attribute must crash the generator, never default to `no`.
+            "read_only": bool(entry.annotations.read_only_hint),
             # The tool the retirement warning actually sends the caller to.
             "use_instead": (
                 m.group(1)

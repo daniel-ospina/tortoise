@@ -35,9 +35,9 @@ part of it this seam must fix to stay self-consistent.
 | # | Step | Anchor |
 |---|------|--------|
 | 1 | `tortoise_search` is annotated `-> list[dict]` — a NON-object return | `tortoise/mcp_server.py` (`def tortoise_search`) |
-| 2 | FastMCP turns a non-object annotation into a wrap envelope: `{result: {type: array}, required: [result], x-fastmcp-wrap-result: true}` | `fastmcp/tools/function_parsing.py:349-351` |
+| 2 | FastMCP turns a non-object annotation into a wrap envelope: `{result: {type: array}, required: [result], x-fastmcp-wrap-result: true}` | `fastmcp/tools/function_parsing.py` — where `output_schema["x-fastmcp-wrap-result"] = True` is set (`:487` on 4.2.6) |
 | 3 | `_safe` answers EVERY failure with a **dict** (`_SafeError`), never a list | `tortoise/mcp_server.py` (`_SafeError`, `_safe`) |
-| 4 | `Tool._convert_result` wraps the serialized value **unconditionally** when the flag is set → `{"result": {"error": …}}`, and `is_error` stays **False** | `fastmcp/tools/base.py:363-369` |
+| 4 | `Tool.convert_result` wraps the serialized value **unconditionally** when the flag is set → `{"result": {"error": …}}`, and `is_error` stays **False** | `fastmcp/tools/base.py` (`convert_result`'s wrap branch — `:543-549` on 4.2.6) |
 | 5 | A conforming client validates `structuredContent` against `outputSchema` whenever it is PRESENT → `-32602 InvalidParams: data/result must be array`; the SDK's message is discarded | TS SDK `callTool`, `utilsBundle.js:86191-86203` |
 | 6 | Second producer: the transport wait-bound refusal is built OUTSIDE FastMCP's envelope → `{"error": {…}}` with no `result`, while `result` is **required** | `tortoise/mcp_server.py` (`_await_under_mcp_wait_bound`) |
 

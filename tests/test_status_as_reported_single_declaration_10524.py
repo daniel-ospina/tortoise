@@ -92,21 +92,35 @@ def test_the_status_leg_routes_through_the_shared_declaration(monkeypatch):
 def test_a_label_whose_layer_has_no_status_is_not_read_as_live(monkeypatch):
     """The two spellings DISAGREE here — which is why there must be only one.
 
-    ``:Event`` carries ``eventStatus``, so ``status_as_reported(None,
-    label="Event")`` reports ``""`` ("this layer exposes no ``status``"), never
-    ``live``. A widened compared set therefore has to see the divergence; the
-    pre-fix inline copy reported ``live`` and silently passed.
+    ⚠️ **RETARGETED by #15147.** This test used ``:Event`` as its
+    no-status-family label, because #13100 made it one. The owner REVERSED that
+    on 2026-12-03 (#15147): an ``:Event`` now carries the same four-word
+    lifecycle every knowledge kind does, so ``status_as_reported(None,
+    label="Event")`` reports ``"live"`` and the old fixture proves nothing.
+
+    Since #15147 **no real label lacks the family**, so the property is pinned by
+    CONSTRUCTION instead: remove one label from the declaration and widen the
+    compared set to it. An inline ``(gv or "live")`` default would report no
+    divergence; the shared declaration reports ``""``, so the mismatch appears
+    and this leg reds. That is exactly what the finding protect: the NEXT label
+    whose layer has no ``status`` family, not today's list.
     """
+    from tortoise import live as live_module
+
     monkeypatch.setattr(
-        consistency, "_STATUS_COMPARED_LABELS", frozenset({"Object", "Subject", "Event"}))
+        live_module, "STATUS_CARRYING_EPISTEMIC_LABELS",
+        frozenset({"Object", "Subject"}))
+    monkeypatch.setattr(
+        consistency, "_STATUS_COMPARED_LABELS",
+        frozenset({"Object", "Subject", "Event"}))
 
     journal, graph = _rows(label="Event", journal_status="live", graph_status=None)
     mismatches, count, _ = consistency._compare_entities(journal, graph, set(), set())
 
     assert count == 1, (
-        "a journal `live` against an ABSENT :Event status must be reported — "
-        "an :Event has no `status` family, so `\"\"` is not `\"live\"`; the "
-        f"inline copy said live and passed vacuously. got {mismatches!r}")
+        "a journal `live` against an ABSENT status on a label the DECLARATION "
+        "says carries no `status` family must be reported — `\"\"` is not "
+        f"`\"live\"`; the inline copy said live and passed vacuously. got {mismatches!r}")
     assert mismatches[0]["field"] == "status", mismatches
 
 
@@ -135,6 +149,20 @@ def test_an_absent_Object_status_still_reads_live(label):
 
 # --- the changelog's consumer pointer (review at `22a448f3d`, ISSUE 1 P3) -----
 #
+# ⛔ One pin, not two. The sibling that asserted the pointer's `ONTOLOGY.md:NNNN`
+# citation resolved to the idiom's exact line was deleted: it measured the
+# DOCUMENT, so any commit that inserted a line above the landmark reddened it and
+# its only repair was re-cutting the number (AGENTS.md, "Tests prove the product
+# works … Measuring the artifact is not measuring the product — delete it";
+# the same family as #15330/#15350). The guarantee that survives is the one that
+# is about the READER: `test_the_point_idiom_pointer_names_the_section_that_
+# prints_it` follows the §-pointer and asserts the idiom is INSIDE that section,
+# so the pointer cannot rot into pointing at the wrong place without a red.
+#
+# That is not hypothetical: #15179 inserted a block into `ONTOLOGY.md`, the
+# landmark the ordinal named moved, and `main` went red on push. Keep the pointer
+# cited by SECTION — do not reintroduce a line ordinal here.
+#
 # The v3.31 build record publishes a consumer TRAP (a literal `status:'live'`
 # filter now drops every status-less birth) and closes it with a scope carve-out
 # pointing at the Point idiom: "`MATCH (p:Point {status:'live'})` idiom printed
@@ -144,10 +172,9 @@ def test_an_absent_Object_status_still_reads_live(label):
 # pre-change `ObjectRegistered→live` cell, and does not find the Filter it was
 # told was there — the exact failure the preceding paragraph exists to prevent.
 #
-# Non-vacuity, against the pre-fix text (both legs red on it):
-#   * the section leg — pre-fix named `§4.3`, whose span is §4's (:385–:956),
-#     while the idiom is at :1149 inside §5 and that assertion reds;
-#   * the line leg — pre-fix carried no `ONTOLOGY.md:NNNN` citation at all.
+# Non-vacuity, against the pre-fix text (the surviving leg reds on it):
+#   * the section leg — pre-fix named `§4.3`, which resolves into §4, while the
+#     idiom is printed in §5 and that assertion reds.
 
 _DOCS = Path(__file__).resolve().parent.parent / "docs"
 _CHANGELOG = _DOCS / "ONTOLOGY-CHANGELOG.md"
@@ -159,8 +186,8 @@ def _pointer_text() -> str:
     """The changelog passage that tells a consumer where the Point idiom lives.
 
     Taken as a window from the idiom forward, because the sentence wraps: the
-    section name and the `ONTOLOGY.md:NNNN` citation can sit on either side of
-    the line break.
+    section pointer can sit on either side of the line break. The window is
+    deliberately prose-shaped — there is no line ordinal to narrow it around.
     """
     text = _CHANGELOG.read_text(encoding="utf-8")
     start = text.index(_POINT_IDIOM)
@@ -189,7 +216,7 @@ def test_the_point_idiom_pointer_names_the_section_that_prints_it():
     """The named § must actually CONTAIN the idiom it points at.
 
     Section numbers drift; the claim that matters is "go here and you will find
-    it". Pre-fix this named §4.3 and red; §5 is where `:1149` lives.
+    it". Pre-fix this named §4.3 and red; §5 is where the idiom is printed.
     """
     window = _pointer_text()
     named = re.search(r"§(\d+(?:\.\d+)?)", window)
@@ -211,29 +238,6 @@ def test_the_point_idiom_pointer_names_the_section_that_prints_it():
         f"`ONTOLOGY.md` prints it at {idiom_lines} — outside §{section.split('.')[0]} "
         f"({span.start}–{span.stop - 1}). A lane following the pointer lands in the "
         "wrong section and does not find it (#10524 review ISSUE 1)")
-
-
-def test_the_point_idiom_pointer_line_number_lands_on_the_idiom():
-    """A `ONTOLOGY.md:NNNN` citation must resolve to a line carrying the idiom.
-
-    The line number is what makes the pointer actionable; pre-fix the sentence
-    cited no line at all, and a later edit can silently move it.
-    """
-    window = _pointer_text()
-    cited = re.search(r"ONTOLOGY\.md:(\d+)", window)
-    assert cited, (
-        "the Point-idiom pointer carries no `ONTOLOGY.md:NNNN` citation, so the "
-        f"consumer has a section number and no landmark: {window[:200]!r}")
-
-    line_no = int(cited.group(1))
-    lines = _ONTOLOGY.read_text(encoding="utf-8").splitlines()
-    assert 1 <= line_no <= len(lines), (
-        f"the changelog cites `ONTOLOGY.md:{line_no}`, but the file has "
-        f"{len(lines)} lines")
-    assert _POINT_IDIOM in lines[line_no - 1], (
-        f"the changelog cites `ONTOLOGY.md:{line_no}` for the Point idiom, but "
-        f"that line reads {lines[line_no - 1].strip()!r} — the landmark moved "
-        "and the pointer was not updated with it")
 
 
 # --- the changelog's READ-SURFACE SWEEP cites (review at `85c7b0198`, ISSUE 1 P3) ---

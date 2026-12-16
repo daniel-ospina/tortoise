@@ -1,0 +1,212 @@
+{
+ "receipt": "after/ingest-receipt.json",
+ "graph": "xv14691_noise_fix",
+ "pass2_receipt_rows": 46,
+ "pass2_folded_id_reused": 15,
+ "pass2_created": 31,
+ "NOOP_MIN_OVERLAP": 0.45,
+ "created_claims": [
+  {
+   "id": "pt_67e9fa97ecdff2a945959a1563f6dcc299e55eddeb03da4a80ba3318f50362",
+   "text": "NordicFreight's 6pm order cutoff cannot make our morning restaurant slots",
+   "best_prior_overlap": 0.9,
+   "boundary": "scope"
+  },
+  {
+   "id": "pt_68fc2be7052a01f7bd746265187f41fb078a7bfc165e8f3b77bc39ee46c432",
+   "text": "We missed four slots in January because of NordicFreight's 6pm order cutoff",
+   "best_prior_overlap": 0.6,
+   "boundary": "negation"
+  },
+  {
+   "id": "pt_a7c9c3cbc5b84410283df8e792c0fae211f87e65508b53b9d35e808bff7d0b",
+   "text": "Buying our own refrigerated van needs 48,000 pounds of capital spending",
+   "best_prior_overlap": 0.385,
+   "boundary": null
+  },
+  {
+   "id": "pt_3e280e3745c19e352d117e579be6ef777db622e53d889540bcaafe86225dd0",
+   "text": "Our cash buffer is 31,000 pounds and it is committed to the March supplier payments",
+   "best_prior_overlap": 0.929,
+   "boundary": "substituted_content"
+  },
+  {
+   "id": "pt_7bd69d604cd4445a25e75a07586f14e80984b67f03972c19396675b8276132",
+   "text": "The cold chain must stay below 4 degrees Celsius at all times from the loading bay to the customer's door, with no exception for short routes",
+   "best_prior_overlap": 0.917,
+   "boundary": "scope"
+  },
+  {
+   "id": "pt_930a6bd167cac0a1fc0fcd0b1258c127a6136215235868f495ececc8f24ee1",
+   "text": "The subcontracting limit is a licence constraint, not a preference",
+   "best_prior_overlap": 0.889,
+   "boundary": "scope"
+  },
+  {
+   "id": "pt_d502d14375895ff93520e3cf9613d95a7e2215c106a48f800ef7a75355b061",
+   "text": "The no-exception temperature floor and the per-delivery log requirement are coupled: the log is the evidence that the floor was held, so a delivery without a log entry is not merely undocumented, it i",
+   "best_prior_overlap": 0.423,
+   "boundary": null
+  },
+  {
+   "id": "pt_9ffd505f5efdd5db6f3db32c7812f8a96bc8471b38d775ca59be6261f83bf3",
+   "text": "The log is a gating condition on delivery, not a record kept after the fact",
+   "best_prior_overlap": 0.308,
+   "boundary": null
+  },
+  {
+   "id": "pt_d55b68af06273732a525075ac038e22358d74b8831838a225ed6bb7ca23d32",
+   "text": "The licence constraint on subcontracting is the binding limit on driver/partner choice: any partner without a validated cold-chain certificate is excluded regardless of cost or convenience",
+   "best_prior_overlap": 0.609,
+   "boundary": "scope"
+  },
+  {
+   "id": "pt_1b39e96d7da3c21436930b21eae1484da31ff03564e214c913af76486f5dd8",
+   "text": "The twelve-month retention period tempers how the log requirement is implemented \u2014 the log system must preserve entries for a year, so any logging approach that discards or overwrites entries fails th",
+   "best_prior_overlap": 0.214,
+   "boundary": null
+  },
+  {
+   "id": "pt_df9e71744b698bd47bba665b405bea27389711b121c704fad244ce3815b87a",
+   "text": "The three constraints sit at different levels \u2014 a physical limit (temperature), an audit evidence requirement (log plus retention), and a licensing limit on who may perform the work (validated certifi",
+   "best_prior_overlap": 0.214,
+   "boundary": null
+  },
+  {
+   "id": "pt_31446f19c8cd06ddaae331ba240e123cb0ff99a01832318a8e3ef51cdcefd4",
+   "text": "Future decisions about routing, partners, or delivery systems must satisfy all three constraints simultaneously; satisfying one does not relieve the others",
+   "best_prior_overlap": 0.19,
+   "boundary": null
+  },
+  {
+   "id": "pt_2bc6a05926efc4574ccf08d9f9a391edaa7a3914f427ea37a7792b1e9bdddc",
+   "text": "We believed the chilled-goods operation could be governed by ordinary delivery practice",
+   "best_prior_overlap": 0.583,
+   "boundary": "substituted_content"
+  },
+  {
+   "id": "pt_51caf20e3c21327d58dad200695fb9001d3cecb4cb50037424d0b9c96238b7",
+   "text": "The goal is to reach 40 restaurant accounts by December.",
+   "best_prior_overlap": 0.9,
+   "boundary": "substituted_content"
+  },
+  {
+   "id": "pt_26f6cff6e40898c3a7bbcea151e2231fc40b338e0cd81765a5e9fee808b41d",
+   "text": "The company currently holds 18 restaurant accounts, so 22 more are needed to reach 40.",
+   "best_prior_overlap": 0.4,
+   "boundary": null
+  },
+  {
+   "id": "pt_fdb04e5679bdd7e7bc107a8ad38de488e659b12592d7ac9db13ab93baa5b2a",
+   "text": "Delivery capacity is the binding constraint on how fast new restaurant accounts can be added.",
+   "best_prior_overlap": 0.5,
+   "boundary": "substituted_content"
+  },
+  {
+   "id": "pt_260d1ce4023b813887513d44cc6da095ae0853f7730431bd6d07be8916103c",
+   "text": "Every new restaurant account needs a morning delivery slot.",
+   "best_prior_overlap": 0.5,
+   "boundary": "substituted_content"
+  },
+  {
+   "id": "pt_1a3c7cbd223c56cf1a0aa3c34faa0309ffcc69ffcbe8734a3be38f29ecc406",
+   "text": "The cold-chain rule forbids adding an account unless the cold chain can be held below 4 degrees for that slot.",
+   "best_prior_overlap": 0.7,
+   "boundary": "negation"
+  },
+  {
+   "id": "pt_aeee1af50fa3df23dd751eb1dc9b07fce43c074ad5362271d5d6fcb2bae453",
+   "text": "The growth goal depends on the delivery partner keeping the morning slots.",
+   "best_prior_overlap": 0.9,
+   "boundary": "number"
+  },
+  {
+   "id": "pt_63804f60b33578786f57e385eaffb82ca9b56ec724e093705e376cec2ed9b1",
+   "text": "Priya Nair owns account onboarding.",
+   "best_prior_overlap": 0.714,
+   "boundary": "substituted_content"
+  },
+  {
+   "id": "pt_ac195ac27e5e0b2cc07adef4cb6df0fb7a705b72d655e8951ff766007bbd4c",
+   "text": "A new restaurant account counts only once it has a signed supply agreement and a first delivery with a temperature log.",
+   "best_prior_overlap": 0.536,
+   "boundary": "negation"
+  },
+  {
+   "id": "pt_dffe3b5e729b9cc89bf2e62744bba1cc85abfa8f05462071108d64f55a8abf",
+   "text": "We believed ColdPath Logistics was a viable delivery partner for our chilled wholesale routes",
+   "best_prior_overlap": 0.786,
+   "boundary": "substituted_content"
+  },
+  {
+   "id": "pt_edb3c8aad31be1aa2125f017345307ee1f71a6462ed30d4d404b21ce5b5d25",
+   "text": "ColdPath does not hold a validated cold-chain certificate for our routes because two of its vehicles could not show one",
+   "best_prior_overlap": 0.632,
+   "boundary": "scope"
+  },
+  {
+   "id": "pt_94b2d0840c239501d3d8ae75090bc92300499a7ca9abe94d585f2a6eb600ca",
+   "text": "Our wholesale licence forbids subcontracting chilled goods to a partner without a validated cold-chain certificate",
+   "best_prior_overlap": 0.929,
+   "boundary": "scope"
+  },
+  {
+   "id": "pt_d446193698f23f7c0b621755c675c1295bc9f530de15f540d70557c9bdc57c",
+   "text": "The ColdPath choice is not viable and we cannot keep using them for chilled deliveries",
+   "best_prior_overlap": 0.933,
+   "boundary": "scope"
+  },
+  {
+   "id": "pt_5f104a12817da8103bab2212e21801d1b18cf24ac357be60234be94402811a",
+   "text": "The commercial target is forty restaurant accounts by the end of December, unchanged from the start of the year",
+   "best_prior_overlap": 0.471,
+   "boundary": "substituted_content"
+  },
+  {
+   "id": "pt_d402f1cb7231c1135cb8cc3ecb9626a2e08ddf2327b209a990d4cdad1732c4",
+   "text": "Eighteen restaurant accounts are held today, leaving twenty-two outstanding against the forty-account target",
+   "best_prior_overlap": 0.412,
+   "boundary": null
+  },
+  {
+   "id": "pt_74ca55ea175c1bb11e5a48fb07ff57f26e77751b42b5d456005c86266a2cb8",
+   "text": "Each restaurant account requires a morning delivery slot with the cold chain held below four degrees",
+   "best_prior_overlap": 0.625,
+   "boundary": null
+  },
+  {
+   "id": "pt_f71d67e376f76cdd27f049f16ad5e8c46d0e5511641a8ced3b1efdd8534306",
+   "text": "The account number is gated by delivery capacity, not by sales effort, so the pipeline moves only as fast as delivery capacity allows",
+   "best_prior_overlap": 0.458,
+   "boundary": "negation"
+  },
+  {
+   "id": "pt_570b268cd538df92b82a7264a553598c65dc2e3dd1ae803bf52351eef47c2a",
+   "text": "The twenty-two-account gap should be read as a capacity question as much as a selling one",
+   "best_prior_overlap": 0.231,
+   "boundary": null
+  },
+  {
+   "id": "pt_afccfdc19e954f061ef03b58d2aeafb658ae971d3b008bbaf87db4c196e075",
+   "text": "Priya Nair (Sales Lead) owns both the restaurant onboarding work and the restaurant account pipeline, unchanged",
+   "best_prior_overlap": 0.857,
+   "boundary": null
+  }
+ ],
+ "window_recall": {
+  "3": 1,
+  "10": 8,
+  "40": 14,
+  "120": 19
+ },
+ "created_with_a_prior_at_the_band": 22,
+ "created_without_a_prior_at_the_band": 9,
+ "boundary_verdicts": {
+  "scope": 7,
+  "negation": 4,
+  "substituted_content": 8,
+  "number": 1,
+  "None": 2
+ },
+ "window_recall_of": 22
+}

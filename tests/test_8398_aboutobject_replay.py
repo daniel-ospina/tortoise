@@ -402,6 +402,7 @@ def test_a_name_link_replays_the_REL_and_NODE_live_produced(wired) -> None:
     def edges() -> list:
         return proj.g.query(
             "MATCH (e:Event {name:'m'})-[r]->(t) "
+            "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
             "RETURN type(r), labels(t), t.name").result_set
 
     sdk._create_event("m", "event", aboutObject="Acme")   # no Acme node yet
@@ -437,6 +438,7 @@ def test_a_name_link_to_an_EXISTING_node_replays_onto_that_node(wired) -> None:
     def edges() -> list:
         return proj.g.query(
             "MATCH (e:Event {name:'n'})-[r]->(t) "
+            "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
             "RETURN type(r), labels(t), t.id").result_set
 
     live = edges()
@@ -600,7 +602,9 @@ def test_a_LEGACY_name_link_record_still_replays(wired) -> None:
                                "how": "name"}]}
     assert proj.replay_about_links(payload) == (1, 0)
     assert proj.g.query(
-        "MATCH (e:Event {id:$id})-[r]->(t) RETURN type(r), labels(t), t.name",
+        "MATCH (e:Event {id:$id})-[r]->(t) "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+        "RETURN type(r), labels(t), t.name",
         params={"id": ev}).result_set == [["aboutSubject", ["Subject"], "Legacy"]], (
         "the legacy name link did not replay through the cascade")
 
@@ -855,7 +859,9 @@ def test_a_non_list_targets_on_a_pinned_link_is_a_COUNTED_failure(
         assert proj.replay_about_links(payload) == (0, 1), (
             f"targets={bad!r} was not counted as exactly one loss")
     assert proj.g.query(
-        "MATCH (e:Event {id:$id})-[r]->() RETURN count(r)",
+        "MATCH (e:Event {id:$id})-[r]->() "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+        "RETURN count(r)",
         params={"id": ev}).result_set == [[0]], (
         "the malformed record wired an edge from a single-character target")
 
@@ -929,10 +935,12 @@ def test_a_title_held_by_THREE_document_Sources_wires_them_ALL(wired) -> None:
     """
     sdk, proj, events, journal = wired
     urls = set()
+    ids = set()
     for i in range(3):
         row = sdk.register_source(f"https://example.test/same/{i}", "document",
                                 title="Same Title", documentKind="report")
         urls.add(row.get("url") or _nid(row))
+        ids.add(row["id"])
     assert len(urls) == 3, f"the carriers collapsed: {urls}"
 
     sdk._create_event("titled", "event", aboutDocument="Same Title")
@@ -950,7 +958,10 @@ def test_a_title_held_by_THREE_document_Sources_wires_them_ALL(wired) -> None:
 
     link = _event_records(journal, "titled")[0]["aboutLinks"][0]
     assert link["rel"] == "aboutDocument", f"wrong rel: {link!r}"
-    assert sorted(link["targets"]) == sorted(urls), (
+    # #15702 slice 2 — the descriptor carries each carrier's canonical `id`,
+    # which is the property every writer and the record's `node_key` address it
+    # by. The url is the lookup a caller names it with, not the identity.
+    assert sorted(link["targets"]) == sorted(ids), (
         "the record pinned a subset of the carriers live addressed — an "
         f"append-only journal cannot repair that: {link!r}")
     assert link["mint_if_absent"] is False, (
@@ -1184,7 +1195,9 @@ def test_an_EMPTY_pinned_targets_never_mints_and_is_a_COUNTED_loss(
 
     def _edges() -> int:
         return proj.g.query(
-            "MATCH (e:Event {id:$id})-[r]->() RETURN count(r)",
+            "MATCH (e:Event {id:$id})-[r]->() "
+            "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+            "RETURN count(r)",
             params={"id": ev}).result_set[0][0]
 
     for mint in (True, False):
@@ -1272,7 +1285,9 @@ def test_an_ALL_STALE_pinned_link_is_not_repaired_from_its_key(wired) -> None:
         "an ALL-STALE pinned link was repaired from its key instead of being "
         f"recognised as stale: wired={wired_n} failed={failed_n}")
     assert proj.g.query(
-        "MATCH (e:Event {id:$id})-[r]->() RETURN count(r)",
+        "MATCH (e:Event {id:$id})-[r]->() "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+        "RETURN count(r)",
         params={"id": ev}).result_set[0][0] == 0, (
         "the replay wired an edge from a link whose endpoints are all "
         "hard-deleted")
@@ -1426,6 +1441,7 @@ def test_a_name_equal_to_the_Events_OWN_name_resolves_to_the_SUBJECT_arm(
 
     rows = proj.g.query(
         "MATCH (e:Event {id:$id})-[r]->(t) "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
         "RETURN type(r), labels(t), t.id, t.name",
         params={"id": ev}).result_set
     assert rows == [["aboutSubject", ["Subject"], "SelfName", "SelfName"]], (
@@ -1444,6 +1460,7 @@ def test_a_name_equal_to_the_Events_OWN_name_resolves_to_the_SUBJECT_arm(
     proj.rebuild_all(str(events), confirm_destructive=True)
     assert proj.g.query(
         "MATCH (e:Event {id:$id})-[r]->(t) "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
         "RETURN type(r), labels(t), t.id, t.name",
         params={"id": ev}).result_set == rows, (
         "the resolved link did not survive rebuild_all")
@@ -1482,8 +1499,9 @@ def test_the_name_path_aboutdocument_arm_reaches_the_kind_guarded_resolver(
 
     sdk, proj, events, journal = wired
     url = "https://example.test/docs/5265-reach"
-    sdk.register_source(url, "document", title="Reach Doc 5265",
-                      documentKind="report")
+    _src = sdk.register_source(url, "document", title="Reach Doc 5265",
+                              documentKind="report")
+    sid = _src["id"]
     sdk._create_event("reach-5265", "event", aboutDocument="Reach Doc 5265")
     assert _counts(proj)["aboutDocument"] == 1, (
         "live did not wire the document link")
@@ -1492,8 +1510,10 @@ def test_the_name_path_aboutdocument_arm_reaches_the_kind_guarded_resolver(
     pinned = [r for r in records if r.get("type") == "EventRecorded"]
     assert len(pinned) == 1, pinned
     link = pinned[0]["aboutLinks"][0]
+    # #15702 slice 2 — the descriptor is addressed by the canonical `id`, which
+    # is what the graph's replay match and the record's `node_key` both use.
     assert (link["rel"], link["target_label"], link["resolve_key"]) == (
-        "aboutDocument", "Source", url), link
+        "aboutDocument", "Source", sid), link
     link["targets"] = ["ghost-id-not-a-node"]
     with open(journal, "w", encoding="utf-8") as fh:
         for record in records:
@@ -1509,7 +1529,7 @@ def test_the_name_path_aboutdocument_arm_reaches_the_kind_guarded_resolver(
     monkeypatch.setattr(edges_mod, "resolve_structural_target", spy)
     proj.rebuild_all(str(events), confirm_destructive=True)
 
-    assert ("Source", url, "aboutDocument") in calls, (
+    assert ("Source", sid, "aboutDocument") in calls, (
         "the name-path aboutDocument arm no longer resolves through the "
         f"documentKind-guarded resolver: {calls}")
     assert _counts(proj)["aboutDocument"] == 1, (

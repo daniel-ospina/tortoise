@@ -191,16 +191,16 @@ class TestOntologyAlignment:
         reg = PackRegistry(Path(__file__).resolve().parent.parent / "packs")
         reg.load_all()
         pack_kinds = set()
-        import yaml as _y
-        ns_files = {}
-        for mf in (Path(__file__).resolve().parent.parent / "packs").glob("*/manifest.yaml"):
-            d = _y.safe_load(mf.read_text())
-            if d.get("namespace"):
-                ns_files[d["namespace"]] = mf
-        for ns, pack in reg.packs.items():  # noqa: B007
-            raw = _y.safe_load(ns_files[ns].read_text())
-            ont = raw.get("ontology", {})
-            for k in ont.get("objectKinds", []) + ont.get("pointKinds", []):
+        # ⛔ EVERY declaration axis the registry knows, not just objectKinds: a kind declared
+        # only on `documentKinds` (or only by a `kindDef`) IS declared — measured at #15643,
+        # `dev:architectureDoc` is a documentKind with a kindDef and no objectKind entry, so the
+        # old two-axis transcription reported a declared kind as undeclared and pointed the fix
+        # at the harness instead of at this set. The axis list is the registry's own
+        # (`_pack_kind_set` — object, event, point, document, ACTION); `kindDefs` keys are added
+        # because a kindDef can exist with no positional declaration
+        # (`product-strategy:workflow`).
+        for ns, pack in reg.packs.items():
+            for k in reg._pack_kind_set(pack) | set(pack.kind_defs or ()):
                 pack_kinds.add(f"{ns}:{k}")
         core = {f"core:{k}" for k in CANONICAL_OBJECT_KINDS}
         for kind in ch.VOCAB:

@@ -203,18 +203,30 @@ class TestTenantMaster:
         """The default master's pack_kinds keyset + order match the shared
         catalog exactly (the PackRegistry over default_packs_dir() is the
         independent oracle) — the pack_kinds derivation cannot drift (#5165:
-        it is the brief's own non-core key set, in brief order)."""
+        it is the brief's own non-core key set, in brief order).
+
+        The oracle also models the ONE routing rule added since (#14936): a
+        kind a pack declares on the ``documentKinds`` axis is not a claim/entity
+        choice and lands in ``master["document_kinds"]`` instead — read from the
+        registry, never from the extractor under test."""
         from tortoise.extractor_v2 import build_master_list
         from tortoise.pack_registry import PackRegistry, default_packs_dir
-        from tortoise.value_extractor import compile_value_brief
+        from tortoise.value_extractor import RESERVED_BRIEF_KEYS, compile_value_brief
         master = build_master_list()
         brief = compile_value_brief()
         reg = PackRegistry(default_packs_dir())
         reg.load_all()
+        document_kinds = {
+            f"{ns}:{k}"
+            for ns, pack in reg.packs.items()
+            for k in (pack.document_kinds or [])
+            if k not in (pack.object_kinds or [])
+        }
         expected = {k: master["pack_kinds"].get(k, "")
                     for k in brief
-                    if k != "memory_granularity" and ":" in k
-                    and k.rsplit(":", 1)[0] in reg.packs}
+                    if k not in RESERVED_BRIEF_KEYS and ":" in k
+                    and k.rsplit(":", 1)[0] in reg.packs
+                    and k not in document_kinds}
         assert list(master["pack_kinds"]) == list(expected), \
             "default pack_kinds keyset/order drifted"
         assert "tenant-ops" not in " ".join(master["pack_kinds"])

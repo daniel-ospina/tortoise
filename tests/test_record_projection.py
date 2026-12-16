@@ -262,6 +262,20 @@ _MINIMAL_RECORDS: dict[str, dict] = {
                           "edge_type": "IMPL"},
     "IngestStarted": {"run_id": "r1"},
     "CalibrationRecorded": {"value": 0.5},
+    "ConceptSchemeUpserted": {"id": "cs_kinds", "slug": "kinds", "role": "kind",
+                              "governance_mode": "open", "title": "Kinds",
+                              "description": "Kind taxonomy"},
+    "ConceptCreated": {"id": "cpt_claim", "scheme_id": "cs_kinds", "slug": "claim",
+                       "pref_label": "Claim", "alt_labels": ["Assertion"],
+                       "definition": "A claim concept", "origin": "core",
+                       "status": "live", "pack_id": "pack_core",
+                       "behavior": {"ep_prior": 0.5}},
+    "ConceptUpdated": {"id": "cpt_claim", "pref_label": "Claim Updated"},
+    "ConceptSuperseded": {"id": "cpt_claim", "superseded_by": "cpt_claim_v2"},
+    "ConceptLinked": {"src_id": "cpt_sub", "rel_type": "BROADER", "tgt_id": "cpt_claim"},
+    "EntityKindSet": {"id": "u1", "label": "Source", "kindConceptId": "cpt_src", "genreConceptId": "cpt_brief"},
+    "EntityTagged": {"entity_label": "Point", "entity_id": "p1", "concept_id": "cpt_claim"},
+    "EntityUntagged": {"entity_label": "Point", "entity_id": "p1", "concept_id": "cpt_claim"},
 }
 
 
@@ -512,11 +526,15 @@ def test_9881_the_semantic_layer_keys_on_id_and_the_reader_sees_the_forward_ddl(
     key_props = rp.key_properties()
     assert key_props["Object"] == "id", key_props
     assert key_props["Subject"] == "id", key_props
-    # The OTHER labels are untouched: this was a two-label key move, not a
-    # re-spelling of the whole contract.
+    # The OTHER labels are untouched by the #9881 move: it was a
+    # two-label key move, not a re-spelling of the whole contract. `Event` was
+    # still `eventId` then and moved to `id` in #15734 — the LAST label whose
+    # key was not its own identity, and the one the belief fold already
+    # addressed by `id`.
     assert key_props["Point"] == "id"
-    assert key_props["Event"] == "eventId"
-    assert key_props["Source"] == "url"
+    assert key_props["Event"] == "id"
+    # #15702 slice 2 — `Source` joins every other canonical label on `id`.
+    assert key_props["Source"] == "id"
     assert key_props["Session"] == "id"
 
 
@@ -733,8 +751,11 @@ def test_identity_row_precedes_its_node_row():
         org_id="o", graph_id="g",
     )
     kinds = ["identity" if "public.node_identity" in s.sql else
+             "relation" if "public.relation" in s.sql else
              "point" if "public.point" in s.sql else "journal" for s in plan]
-    assert kinds == ["identity", "point", "journal"]
+    assert kinds[:2] == ["identity", "point"]
+    assert kinds[-1] == "journal"
+    assert all(k == "relation" for k in kinds[2:-1])
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -761,7 +782,8 @@ _TURN_RECORD = {
 
 def _relation_statements(record: dict[str, Any]) -> list[rp.Statement]:
     return [s for s in rp.mutations_for(record, org_id="org-a", graph_id="g1")
-            if s.sql.startswith("INSERT INTO public.relation")]
+            if s.sql.startswith("INSERT INTO public.relation")
+            and not (len(s.params) > 2 and s.params[2] in ("HAS_KIND", "HAS_GENRE"))]
 
 
 def test_a_capture_turn_lands_its_CONTAINS_relation_after_the_point_identity():
@@ -1267,9 +1289,15 @@ def test_a_point_lands_its_extractedFrom_relation_after_the_point_identity():
         kinds.append("identity" if "public.node_identity" in sql else
                      "relation" if "public.relation" in sql else
                      "point" if "public.point" in sql else "journal")
-    assert kinds == ["identity", "point", "relation", "journal"], kinds
+    assert kinds[:2] == ["identity", "point"], kinds
+    assert kinds[-1] == "journal", kinds
+    assert "relation" in kinds[2:-1] and all(k == "relation" for k in kinds[2:-1]), kinds
 
-    relation = plan[2]
+    relation = next(
+        s for s in plan
+        if s.sql.startswith("INSERT INTO public.relation")
+        and len(s.params) > 2 and s.params[2] == "extractedFrom"
+    )
     assert relation.params[:6] == ("org-a", "g1", "extractedFrom", "Point",
                                    "Source", 0), relation.params
     # The TARGET resolves the way `_mint_source_stub` does, and NOT on the `id`
@@ -1695,7 +1723,9 @@ def test_a_record_sourced_rebuild_materialises_the_provenance_edge():
     })
     built = cp.relation_statement(rel)
     assert built.cypher == (
-        "MATCH (src:Point {id:$src_key}), (tgt:Source {url:$tgt_key}) "
+        # #15702 slice 2 — a `:Source` is addressed by its `id`, the same
+        # property `NODE_TABLES["source"]` keys the row on.
+        "MATCH (src:Point {id:$src_key}), (tgt:Source {id:$tgt_key}) "
         "MERGE (src)-[r:extractedFrom {idx:$idx}]->(tgt) SET r += $props"
     ), built.cypher
     assert built.params["src_key"] == _SNAPSHOT["id"]
@@ -1783,13 +1813,13 @@ def _stored_names(statements: list[rp.Statement]) -> set[str]:
                     continue
         match = re.search(r"public\.(\w+) \(([^)]*)\)", statement.sql)
         if match:
-            columns = {c.strip() for c in match.group(2).split(",")}
+            columns = {c.strip().strip('"') for c in match.group(2).split(",")}
             stored |= columns - {"org_id", "graph_id", "node_key", "node_label",
                                  "props", "rel_type", "src_label", "src_key",
                                  "tgt_label", "tgt_key", "idx"}
         match = re.search(r"UPDATE public\.(\w+) SET (.*?) WHERE", statement.sql)
         if match:
-            stored |= {part.split("=")[0].strip() for part in match.group(2).split(",")}
+            stored |= {part.split("=")[0].strip().strip('"') for part in match.group(2).split(",")}
     return {rp.snake(name) for name in stored}
 
 
@@ -1827,6 +1857,17 @@ def test_every_primary_property_the_journal_carries_is_storable():
             continue
         primary = sorted(classes.get("P", set()))
         payload = {name: "sentinel" for name in primary}
+        if table == "point":
+            # #13207: the ONE narrowed exception (§3.1 / the #7955 correction).
+            # `public.point` stores the author-set prior as a TRIPLE, and BOTH
+            # of its CHECKs refuse a sentinel: `chk_point_baseline_author_set`
+            # accepts only `set-by-author`, and `chk_point_baseline_complete`
+            # refuses a token without `(baseline_alpha, baseline_beta)`. Feed
+            # the STORABLE shape — the question this leg asks is "is every
+            # PRIMARY field storable?", and a sentinel here would pin the
+            # pre-#13207 behaviour the CHECKs exist to forbid.
+            payload = {**payload, "baseline_source": "set-by-author",
+                       "baseline_alpha": 1.5, "baseline_beta": 1.0}
         record = _synthetic_record_for(table, payload)
         statements = rp.mutations_for(record, org_id="o", graph_id="g")
         stored = _stored_names(statements)
@@ -2351,10 +2392,13 @@ def test_direct_edge_repoint_delete_only_deletes_rather_than_upserts():
 # §4.4 pass-2b — a STRUCTURAL `DirectEdgeRepoint` is a MOVE (#9972 + #9973)
 # ════════════════════════════════════════════════════════════════════════════
 # The DOC half of this pin (ONTOLOGY §3.1 + the INGEST supersede row vs this
-# plan) lives in `tests/test_10191_record_move_doc_pin.py`: a
-# `docs/INGEST_CONTRACT.md`-only diff selects no surface and runs `tier1` only,
-# which does not include this file, so a pin inside this docker-lane module
-# would sleep on the exact edit it guards (#8474's shape).
+# plan) USED to live in `tests/test_10191_record_move_doc_pin.py` — a
+# document-shape pin deleted by `#14924` — because a `docs/INGEST_CONTRACT.md`-only
+# diff selects no surface and runs `tier1` only, which does not include this
+# file, so a pin inside this docker-lane module would sleep on the exact edit it
+# guards (#8474's shape). ⛔ NOTHING GRADES THE DOC HALF NOW: the ONTOLOGY/INGEST
+# agreement is a claim about a document, and a drift in it is fixed in the
+# document, not re-homed into a test.
 
 
 def _structural_repoint(src="p1", tgt="Acme Corp", edge_type="aboutObject",
@@ -2418,15 +2462,157 @@ def test_the_terminal_status_set_is_the_canonical_ones():
     assert "props ->> 'outdated'" not in predicate, predicate
 
 
-def test_a_structural_repoint_descriptor_resolves_its_name_keyed_target():
-    """#9972 indicator 1 — the target is resolved by NAME, never by id.
+def test_the_position_axis_is_read_from_the_props_carrier():
+    """#15116 — the record's gate answers the POSITION axis too, from `props`.
 
-    The descriptor's `tgt` is the target's REPLAY KEY, which `stub_key`
-    (`projection/edges.py`) mints as a `name` for the about* family — while
-    `_ENTITY_MATCH_COLUMNS` files an Object/Subject by its ID. Resolving the
-    descriptor against `id` matched `object.id = 'Acme Corp'`: a successful
-    0-row `INSERT … SELECT`, no error, nothing on `record_write_failures`.
+    `live._terminal_expression` ends a node on TWO axes / FOUR markers: the
+    lifecycle word, the legacy `outdated` flag, the durable `isClosed` marker,
+    and a stage in the `terminal` pipeline slot. This module's mirror carried
+    only the first two, so a point ended by `isClosed` — the marker a
+    journalling door carries, e.g. `sdk.update_point(..., isClosed=True)` via
+    `emit_props` (`sdk.py:24248-24253` → `:24321-24324`); ⛔ NOT
+    `update_knowledge`, whose Point arm journals no `isClosed` at all — or by a
+    terminal slot read as LIVE here and TERMINAL by the gate on the live graph.
+    The predicate feeds the chain MOVE's `moved` conjunct, so the divergence was
+    a row the graph's delete-leg removed and the record kept (#9972/#9973's
+    `live != record-rebuild` class, one axis over).
+
+    Three things are pinned, and the third is the one that would rot quietly:
+
+    1. both arms are in the predicate, **by their full literal** including the
+       COALESCE DEFAULTS — the invariant that a row carrying neither prop is
+       unaffected (#15122 review, P2: pinning only arm *presence* let a flipped
+       default turn EVERY prop-less row terminal, and the chain MOVE then
+       re-parents `public.relation` rows at every point that has a successor);
+    2. the slot literal IS `live.TERMINAL_STAGE_SLOT` (restated for the
+       STANDALONE load, pinned to the canonical declaration so it cannot drift);
+    3. the prop NAMES are the ones the WRITER emits — `pipeline.stage_move_props`
+       is asked rather than believed — AND neither has a COLUMN, which is what
+       makes a `props` read live here while the `outdated` leg's was dead. If a
+       column for either name is ever added, the placement moves and this reds.
+
+    The `isClosed` arm is pinned as the JSONB `<> 'false'` form on purpose: the
+    text form (`->> ... = 'true'`) reads a stored `1`/`"yes"` as LIVE while the
+    Cypher arm and this layer's own `record_vector` leg read it ENDED.
     """
+    from tortoise import pipeline
+    from tortoise.live import TERMINAL_STAGE_SLOT
+
+    assert rp._TERMINAL_POINT_SLOT == TERMINAL_STAGE_SLOT, (
+        rp._TERMINAL_POINT_SLOT, TERMINAL_STAGE_SLOT)
+    predicate = rp._terminal_point_sql("p")
+    position_props = (rp._POSITION_PROP_IS_CLOSED, rp._POSITION_PROP_PIPELINE_SLOT)
+    # …the named constants are the literal spellings, so an arm cannot read a name
+    # the golden below does not pin.
+    assert rp._POSITION_PROP_IS_CLOSED == "isClosed", rp._POSITION_PROP_IS_CLOSED
+    assert rp._POSITION_PROP_PIPELINE_SLOT == "pipelineSlot", (
+        rp._POSITION_PROP_PIPELINE_SLOT)
+    # THE WHOLE PREDICATE, as one whitespace-normalized golden string — the only
+    # pin that catches an arm ADDED, dropped, reordered or respelled (a substring
+    # pin cannot, and it reds on a harmless re-wrap, so there are none left: this
+    # equality entails every one of them). Two additions that each INVERT the rule
+    # passed the whole suite before it: an `OR {alias}.status IS NULL` makes every
+    # status-less point terminal (the inverse of `live.py:155-157`, and a
+    # `PointAdded` snapshot may carry no `status` VALUE, leaving the column NULL),
+    # and a presence test
+    # (`props ? 'isClosed'`) makes `isClosed: false` read TERMINAL — the row-loss
+    # the JSONB form exists to avoid. A lowercase `is null` or a `jsonb_exists`
+    # rewrite evades any spelling ban, which is why the whole string is compared.
+    expected = (
+        "(p.status IN (" + ", ".join(f"'{s}'" for s in rp._TERMINAL_POINT_STATUSES)
+        + ") OR coalesce(p.outdated, false) = true "
+        "OR coalesce(nullif(p.props -> 'isClosed', 'null'::jsonb), "
+        "'false'::jsonb) <> 'false'::jsonb "
+        f"OR coalesce(p.props ->> 'pipelineSlot', '') = '{TERMINAL_STAGE_SLOT}')")
+    assert " ".join(predicate.split()) == expected, (predicate, expected)
+    # The predicate is COMPOSED, not written once: a dropped or doubled paren is a
+    # syntax error the DB-free suite cannot otherwise see (it emits a string), and
+    # the arms above are spliced at the tail of that composition.
+    assert predicate.count("(") == predicate.count(")"), predicate
+    assert predicate.startswith("(") and predicate.endswith(")"), predicate
+    # The defaults ARE the "a prop-less row keeps its verdict" claim: a flipped
+    # default makes every prop-less row terminal, so the `moved` conjunct fires at
+    # every point that HAS a successor and a resolvable destination (the MOVE
+    # re-parents `public.relation` rows between points — `public.point` is only
+    # READ). Pinned by the golden above.
+
+    # The carrier, from the writer that produces it.
+    stage = pipeline.PipelineStage(stage_id="cancelled", label="Cancelled",
+                                   order=9, slot=TERMINAL_STAGE_SLOT)
+    emitted = pipeline.stage_move_props("acme", stage, at=None)
+    assert set(position_props) <= set(emitted), (
+        position_props, sorted(emitted))
+    assert emitted["isClosed"] is True, emitted   # a terminal stage CLOSES
+    # …and the placement, from the schema and the splitter that decides it.
+    cols = rp.table_columns().get("point", frozenset())
+    refused = rp.refused_props_names().get("point", frozenset())
+    for prop in position_props:
+        assert rp.snake(prop) not in cols, (
+            prop, "gained a COLUMN — the props tail is no longer its carrier")
+        assert prop not in refused, (prop, "the schema refuses it as a props key")
+    # ⛔ NO COLUMN AND NOT REFUSED IS NECESSARY, NOT SUFFICIENT (#15122 review
+    # cycles 2-4, each measured): `_split_properties` runs drop paths BEFORE the
+    # tail — `_STORED_ONLY_IF_COLUMNED`, the effect's own `drop` set, and
+    # `GENERATED_COLUMNS` — plus the pre-split `_RECORD_ONLY_KEYS` strip and the
+    # per-effect `from_payload`/`renames` filter upstream of it. Any one of them
+    # eating `isClosed` leaves `props -> 'isClosed'` always NULL: the arm goes
+    # INERT and #15116's resurrection returns, with every assertion above green.
+    #
+    # So drive REAL records through BOTH mutation shapes that carry a marker to a
+    # `public.point` row — `PointRevised` (`from_payload=None`: extras ride the
+    # flat payload verbatim; this IS the producer `update_point` uses,
+    # `sdk.py:24321-24324` `_emit_event("PointRevised", …, **emit_props)`) and
+    # `EntityMutated op=revise` (the record's op-dispatch shape, whose `drop`
+    # union is built AT ITS CALL SITE,
+    # `never_store.get(table) | {"cache_tier"}` — where a prior lane added
+    # `cache_tier`, and where the union is a declaration-level test cannot see);
+    # and require both props in each emitted `props` parameter. Together these
+    # cover `_RECORD_ONLY_KEYS`, `renames`, `from_payload`, `drop=effect.drop`,
+    # every call-site drop literal, `patch=True`, `_STORED_ONLY_IF_COLUMNED` and
+    # `GENERATED_COLUMNS`.
+    # ⛔ Door 2 is the RECORD's shape, not the sdk's Point producer: for a Point,
+    # `sdk.update_knowledge` emits `PointRevised` and journals no `isClosed` at all
+    # (see the predicate docstring's "WHICH DOOR" note — a write-side residual,
+    # not this test's subject). It is here for the CALL-SITE drop union, which is
+    # keyed by table and therefore still applies to a Point row.
+    marker = {"isClosed": True, "pipelineSlot": TERMINAL_STAGE_SLOT}
+    doors = {
+        "PointRevised": {"type": "PointRevised", "id": "01ABC",
+                         **marker, "new_content": "x"},
+        "EntityMutated": {"type": "EntityMutated", "op": "revise",
+                          "label": "Point", "id": "01ABC",
+                          "state": dict(marker)},
+    }
+    for door, record in doors.items():
+        emitted_sql = rp.mutations_for(record, org_id="o", graph_id="g")
+        props_params = [p for s in emitted_sql for p in s.params
+                        if isinstance(p, str) and p.startswith("{")]
+        assert props_params, (door, [s.sql for s in emitted_sql])
+        carried = json.loads(props_params[0])
+        assert set(position_props) <= set(carried), (
+            door, carried, props_params[0])
+        assert carried["isClosed"] is True, (door, carried)
+
+    # …and the splitter itself, over every `drop` any record effect DECLARES.
+    # This is a restatement, not the pin: it covers declaration-level `drop=`
+    # additions (and would red on `never_store["point"]`), NOT a call-site drop —
+    # that is what the two door assertions above are for.
+    cols_map, refused_map = rp.table_columns(), rp.refused_props_names()
+    declared_drops = {"cache_tier"}
+    for mutation in rp.RECORD_MUTATIONS.values():
+        effect = getattr(mutation, "effect", None)
+        declared_drops |= set(getattr(effect, "drop", ()) or ())
+        declared_drops |= set(getattr(effect, "never_store", {}).get("point", ()))
+    for drop in (frozenset(), rp._RECORD_ONLY_KEYS, frozenset(declared_drops)):
+        col_values, tail = rp._split_properties(
+            "point", marker, columns=cols_map, refused=refused_map,
+            drop=drop, patch=True)
+        assert set(tail) == set(position_props), (drop, col_values, tail)
+        assert col_values == {}, (drop, col_values)
+
+
+def test_a_structural_repoint_descriptor_resolves_its_name_keyed_target():
+    """#9972/#15736 — resolves by canonical `node_key` first, then legacy `name`."""
     statements = rp.mutations_for(_structural_repoint(), org_id="o", graph_id="g")
     assert statements, "the descriptor emitted nothing at all"
     joined = "\n".join(s.sql for s in statements)
@@ -2434,8 +2620,9 @@ def test_a_structural_repoint_descriptor_resolves_its_name_keyed_target():
     assert "Acme Corp" in params, params          # the descriptor's replay key
     # ⛔ The predicate, not the bare substring: `graph_id = %s` contains "id = %s",
     # so an unqualified assertion passes over the very bug it names.
-    assert "t.id = %s" not in joined, joined      # an id can never carry that value
-    assert "t.name = %s" in joined, joined        # edges.py resolves by NAME
+    assert "t.id = %s" not in joined, joined      # matches node_key, never t.id
+    assert "t.node_key = v.key" in joined, joined
+    assert "t.name = v.key" in joined, joined
     # The row is filed under the label the FOLD resolves, which it derives from
     # the REL — the descriptor's own `target_label` is not the router.
     assert "tgt_label = %s" in joined
@@ -2481,16 +2668,81 @@ def test_a_structural_repoint_moves_its_edge_one_hop_at_a_time():
     assert "'Point', dest.node_key" in insert, insert
     # `_final(src) == src` is a clean NO-OP, not a delete-then-reinsert: a
     # re-created LIVE incarnation owns its edges (`_src_is_terminal`).
+    # ⛔ PINNED VERBATIM, as one string (#15122 review cycle 8, measured): three
+    # INDEPENDENT substring asserts were invariant under any connective inserted
+    # BETWEEN them, and `A OR (B AND C)` survived the whole suite — the DELETE
+    # then fires for a terminal src even when no `depth = 2` row exists, so the
+    # INSERT's `dest` is empty and relation rows are deleted with no
+    # replacement, verbatim the row loss the third conjunct exists to prevent.
+    # `(A AND B) OR C` survived too (re-parenting rows at LIVE points), as did a
+    # `NOT (...)` wrap. The conjunct's TEXT is the only thing that pins its
+    # polarity and connectives, so the whole string is asserted.
+    moved = ("(SELECT terminal FROM succ WHERE depth = 1) "
+             "AND EXISTS (SELECT 1 FROM succ WHERE next_id IS NOT NULL) "
+             "AND EXISTS (SELECT 1 FROM succ WHERE depth = 2)")
+    # The CONNECTOR and the BOUNDARY are part of the pin: a bare `moved in sql`
+    # is satisfied by `AND NOT ({moved})` and by `AND (({moved}))`, and a prefix
+    # match is satisfied by a connective appended AFTER the third conjunct —
+    # measured: `… AND depth = 2) OR true` stayed GREEN and made the gate
+    # `(A AND B AND C) OR true`, i.e. the DELETE fires with no destination and the
+    # row-loss class returns. So each half is anchored where the module emits it:
+    # the DELETE's conjunct is the statement's TAIL, the INSERT's is followed by
+    # its `ON CONFLICT` (`record_projection.py:5483`, `:5506`). Whitespace is
+    # normalized first, so a re-wrap or an extra space is not a false red.
+    normalized_delete = " ".join(delete.split())
+    normalized_insert = " ".join(insert.split())
+    assert normalized_delete.endswith(f"AND {moved}"), delete
+    assert f"AND {moved} ON CONFLICT" in normalized_insert, insert
+    # ⛔ AND THE GATE IS THE CURRENCY RULE, not a literal (#15122 review cycle 4,
+    # measured): `_terminal_point_sql` enters SQL at exactly TWO splices in
+    # `_supersede_chain_cte` — the anchor's `terminal` column and the recursive
+    # term's — and nothing pinned either. Replacing the anchor's splice with
+    # `false` left the whole suite GREEN while the MOVE stopped firing for
+    # `isClosed=true`, i.e. #15116's resurrection returned with every assertion
+    # above intact. So assert BOTH splices are in the statement, with the alias
+    # each splice actually uses: the anchor's is `p`, the recursive term's is `n`.
+    # ⛔ The `n` splice is not redundant: with the wrong alias there (`p` where
+    # only `n`/`s` are in scope) the emitted statement fails at RUNTIME —
+    # `missing FROM-clause entry for table "p"` — while the suite stayed green,
+    # because only `succ.terminal` at `depth = 1` is read today (the recursive
+    # column is dead until a deeper hop is read, and this assertion is what keeps
+    # that change honest).
     for sql in (delete, insert):
-        assert "(SELECT terminal FROM succ WHERE depth = 1)" in sql, sql
-        assert "EXISTS (SELECT 1 FROM succ WHERE next_id IS NOT NULL)" in sql, sql
-        # ⛔ The DESTINATION conjunct, on BOTH halves. Without it the pair is not
-        # one mutation: a successor whose `point` row the record does not hold
-        # (or a path-guarded cycle that never leaves `src`) satisfies the two
-        # conjuncts above (src is terminal and HAS a successor) while the
-        # INSERT's `dest` subquery is empty, so the DELETE ran and wrote no
-        # replacement — the row left the superseded point and landed nowhere.
-        assert "EXISTS (SELECT 1 FROM succ WHERE depth = 2)" in sql, sql
+        assert rp._terminal_point_sql("p") in sql, sql
+        assert rp._terminal_point_sql("n") in sql, sql
+    # The alias is honoured by EVERY `props` read, not just the two position arms
+    # (a `status`-arm alias hardcoded to `p` reds at runtime with `missing
+    # FROM-clause entry for table "p"` and is invisible to a substring pin).
+    for alias, other in (("p", "n"), ("n", "p")):
+        rendered = rp._terminal_point_sql(alias)
+        assert rendered.count(f"{alias}.props") == 2, rendered
+        assert f"{other}.props" not in rendered, rendered
+    # ⛔ THE STATEMENTS AROUND THE PINNED WINDOW (review cycle 9, measured): the
+    # predicate and the `moved` tail were pinned, so three widenings of the
+    # SURROUNDING text survived every instrument — `graph_id = %s` →
+    # `(graph_id = %s OR true)` (the DELETE hits every graph), the target
+    # conjunction `tgt_label = %s AND tgt_key = …` → `OR` (it hits every target),
+    # and an `AND p.status IS NOT NULL` in the anchor WHERE (the MOVE stops firing
+    # for a status-less row). Each is a contiguous AND-joined run, so matching the
+    # run — whitespace-normalized, on a named tenant/graph — reds all three.
+    flat_delete = " ".join(delete.split())
+    flat_insert = " ".join(insert.split())
+    for flat in (flat_delete, flat_insert):
+        assert ("FROM public.point p WHERE p.org_id = %s AND p.graph_id = %s "
+                "AND p.node_key = %s UNION ALL") in flat, flat
+        assert ("WHERE s.depth < %s AND NOT (n.node_key = ANY (s.path)))") in flat, flat
+    assert ("DELETE FROM public.relation WHERE org_id = %s AND graph_id = %s "
+            "AND rel_type = %s AND src_label = 'Point' AND src_key = "
+            "(SELECT node_key FROM succ WHERE depth = 1) AND tgt_label = %s "
+            "AND tgt_key = ") in flat_delete, delete
+    assert ("INSERT INTO public.relation (org_id, graph_id, rel_type, src_label, "
+            "src_key, tgt_label, tgt_key, idx, props) SELECT %s, %s, %s, 'Point', "
+            "dest.node_key, %s, tgt.node_key, %s, %s FROM (SELECT node_key FROM "
+            "succ WHERE depth = 2) dest, ") in flat_insert, insert
+    assert ("WHERE dest.node_key <> tgt.node_key AND "
+            "(SELECT terminal FROM succ WHERE depth = 1)") in flat_insert, insert
+    for flat in (flat_delete, flat_insert):
+        assert "status IS NOT NULL" not in flat, flat
     # NO SELF-EDGE (E2E-11.6): a chain that collapses the endpoints onto one node
     # must not mint `(X)-[:aboutPoint]->(X)`.
     assert "dest.node_key <> tgt.node_key" in insert, insert
@@ -3138,15 +3390,33 @@ def test_a_present_but_unusable_source_url_is_refused_not_silently_repaired():
     transaction. The module's rule is to fail where the record is known
     (#9200 review, P2).
     """
-    for unusable in ("", None):
+    # ⛔ #15735 review (P0) — `None` is NOT in this list any more, and that is a
+    # MEASUREMENT, not a concession: `EventAPI.add_document` and every `tortoise
+    # ingest` door always EMIT `source_url`, with `None` when the caller named no
+    # provenance. Reading a present-but-`None` key as "a producer that named an
+    # identity it cannot express" refused every such document record for ever —
+    # `plan_refused` is a counter plus a warning, never a raise, and a replay of
+    # the same line re-refuses. The arm is for a value the producer MEANT.
+    for unusable in ("", 7):
         record = {"type": "DocumentCreated", "ts": "T", "id": "d1",
                   "url": unusable, "title": "t"}
         with pytest.raises(rp.RecordProjectionError, match="no usable 'url' key"):
             rp.mutations_for(record, org_id="o", graph_id="g")
 
-    # ABSENCE is the shape a producer really emits (`add_document` sends `id`
-    # and no `url`), and it still projects — with the key column agreeing with
-    # the resolved key, which is the invariant the schema pins.
+    # …and an EXPLICIT `None` is the absent shape, so it projects.
+    blank = {"type": "DocumentCreated", "ts": "T", "id": "d1", "url": None,
+             "source_url": None, "title": "t"}
+    assert list(rp.mutations_for(blank, org_id="o", graph_id="g")), (
+        "a producer that always emits the key with `None` must still project")
+
+    # ABSENCE is the shape a producer really emits, and it still projects — with
+    # the key column agreeing with the resolved key, which is the invariant the
+    # schema pins. ⛔ #15735 review (P0): `add_document` and every `tortoise
+    # ingest` door emit `source_url` ALWAYS, with value `None` when the caller
+    # named no provenance — so "present but unusable" must mean a value the
+    # producer MEANT (`""`, a non-string), never an explicit `None`. Treating
+    # `None` as unusable refused every such document record permanently
+    # (`plan_refused` is a counter, not a raise, and a replay re-refuses).
     absent = {"type": "DocumentCreated", "ts": "T", "id": "d1", "title": "t"}
     source = next(s for s in rp.mutations_for(absent, org_id="o", graph_id="g")
                   if s.sql.startswith("INSERT INTO public.source"))
@@ -4204,10 +4474,11 @@ def test_the_input_endpoint_resolves_each_labels_canonical_key():
         "FROM public.subject WHERE org_id = %s AND graph_id = %s AND id = %s",
         "SELECT 'Object' AS node_label, id AS node_key, 2 AS pref "
         "FROM public.object WHERE org_id = %s AND graph_id = %s AND id = %s",
-        # Event: keyed on `event_id` and matched on the SAME column — `event.id`
-        # is nullable and the dominant producers leave it NULL
-        # (`test_the_event_endpoint_matches_a_column_the_record_fills`).
-        "SELECT 'Event' AS node_label, event_id AS node_key, 3 AS pref "
+        # Event: keyed on `id` and matched on the SAME column since #15734 (the
+        # schema pins `node_key = id`, and the record fills `id` for every
+        # producer shape — `test_the_event_endpoint_matches_a_column_the_record_
+        # fills`). `event_id` is the mirrored alias, not the key.
+        "SELECT 'Event' AS node_label, id AS node_key, 3 AS pref "
         "FROM public.event WHERE org_id = %s AND graph_id = %s AND node_key = %s",
         # First label wins; the whole probe is one derived table per endpoint.
         "ORDER BY pref LIMIT 1) src",
@@ -4219,19 +4490,21 @@ def test_the_input_endpoint_resolves_each_labels_canonical_key():
 
 
 def test_the_event_endpoint_matches_a_column_the_record_fills():
-    """`event.id` is NULL for the dominant producers, so matching it loses the edge.
+    """Every column the resolver matches must be a column the insert FILLS.
 
-    `_upsert_event` keys the graph node `id == eventId` unconditionally
-    (`props["id"] = eid`), so the fold's `s.id = $sid` probe MATCHES a recorded
-    event whose producer emitted no `id` (`mining._make_event`'s nested
-    `{eventId: …}`, `github_map.issue_to_event`/`pr_to_event`) and writes both
-    edges. The record, matching `event.id`, matched no row at all and filed no
-    `relation` row — R5 class 3, silently still open on the Event arm.
+    The defect this pins (#9078 R5 class 3) was a MISMATCH between the two: the
+    fold probed `s.id`, the record matched `event.id`, and the dominant
+    producers left `event.id` NULL — so the subselect returned no row and the
+    endpoint was `absent` for a node the graph had wired.
+
+    Since #15734 the two agree the other way: `id` IS the Event's canonical key
+    (`node_key` is pinned to it), and the record writes it for every producer
+    shape — including the dominant nested `{event: {eventId: …}}` one, whose
+    `id` is resolved from the alias. `event_id` rides beside it as the mirror.
 
     The assertion is the INVARIANT rather than the fix's text: every column the
-    resolver matches on must be a column the record's own Event insert FILLS for
-    this producer shape. It fails on the pre-fix code (`id` is not written at
-    all) and stays honest if the resolver's spelling changes.
+    resolver matches on must be a column this insert writes for this producer
+    shape, so it stays honest if the resolver's spelling changes.
     """
     records = [
         # The dominant shape: `eventId` nested under `event`, NO `id` — the fold
@@ -4244,8 +4517,10 @@ def test_the_event_endpoint_matches_a_column_the_record_fills():
     event_insert = next(
         s for s in plan if s.sql.startswith("INSERT INTO public.event "))
     written = set(re.search(r"\(([^)]*)\)", event_insert.sql).group(1).split(", "))
-    assert "id" not in written, (written, event_insert.sql)
-    assert {"node_key", "event_id"} <= written, written
+    # The canonical key and its mirror are BOTH written for this shape: `id` is
+    # resolved from the nested `eventId` (#15734), and `event_id` keeps the
+    # alias every `.eventId` reader still uses.
+    assert {"node_key", "event_id", "id"} <= written, written
 
     relation_sql = _relation_statements(records[1])[0].sql
     # Just the Event subselect: from its `SELECT 'Event'` to the derived table's
@@ -4407,3 +4682,209 @@ def test_a_record_that_never_reaches_the_edge_writer_lands_no_operator_relation(
                   "point": {"id": "op1", "is_operator": True,
                             "operator": {"op_type": "IMPL", "inputs": ["p1"]}}}
         assert _operator_records(record) == [], record_type
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# #13207 — the `public.point` BASELINE TRIPLE is ONE value
+# ════════════════════════════════════════════════════════════════════════════
+#
+# `public.point` carries two paired CHECKs: `chk_point_baseline_author_set`
+# accepts only `baseline_source='set-by-author'` (the recomputable tokens
+# `system-default` / `inherited-from-source` are forbidden), and
+# `chk_point_baseline_complete` pairs `baseline_source` with
+# `(baseline_alpha, baseline_beta)`. The producer used to emit the recomputable
+# token on EVERY decide part and the author's prior under the `ep_*` names the
+# record refuses, so the write was rolled back for 100% of such points on a
+# cut-over graph (measured live, 2026-12-10).
+#
+# These legs pin the SPLIT's decision (the DB-level proof lives in the PGlite
+# drill, `supabase/tests/pglite/validate.mjs`, and the producer/rebuild
+# round-trip in `tests/test_13207_point_baseline_projection.py`). Coarse on
+# purpose (AGENTS.md 2026-12-03): one behaviour — "the triple the record stores
+# is the one the schema accepts" — not one test per key.
+
+def _point_split(props: dict, *, patch: bool = False) -> dict:
+    """The `public.point` column values `_split_properties` would bind."""
+    col_values, _tail = rp._split_properties(
+        "point", props,
+        columns=rp.table_columns(), refused=rp.refused_props_names(),
+        patch=patch,
+    )
+    return {k: v for k, v in col_values.items() if k in rp._BASELINE_TRIPLE_COLUMNS}
+
+
+def test_the_baseline_vocabulary_is_the_one_the_record_accepts():
+    """Every token the PRODUCER can emit is decided by the record, one way or the other.
+
+    Not a shape pin, and not an identity check on private constants (an earlier
+    cut compared `rp._AUTHOR_BASELINE_SOURCE` to `sdk.BASELINE_SOURCE_SET_BY_AUTHOR`,
+    which a rename — a behaviour-free refactor — would red): the assertion rides
+    the token family the producer actually declares and the SPLIT that produces
+    the row. `chk_point_baseline_author_set` is the authority; a token added to
+    `sdk.BASELINE_SOURCE_TOKENS` without deciding its side is either silently
+    dropped or silently stored (and rolls the batch back), and both show up here.
+    """
+    from tortoise import sdk
+
+    pair = {"baseline_alpha": 1.1, "baseline_beta": 1.0}
+    for token in sdk.BASELINE_SOURCE_TOKENS:
+        stored = _point_split({"baseline_source": token, **pair})
+        if token == sdk.BASELINE_SOURCE_SET_BY_AUTHOR:
+            # the ONE narrowed PRIMARY exception (#7955): stored verbatim.
+            assert stored == {"baseline_source": token, **pair}, token
+        else:
+            # every other token is RECOMPUTABLE: the row carries no prior.
+            assert stored == {"baseline_source": None, "baseline_alpha": None,
+                              "baseline_beta": None}, token
+
+
+@pytest.mark.parametrize("patch", [False, True], ids=["snapshot", "patch"])
+def test_the_author_prior_is_bound_under_the_names_the_record_stores(patch):
+    """`set-by-author` binds ALL THREE — from `baseline_*`, or the legacy `ep_*`.
+
+    The `ep_*` fallback is not politeness: every journal written before #13207
+    carries the author's prior under those names (the record refuses them), so
+    without it no historical journal could ever be replayed and the production
+    backfill would still refuse every such point.
+    """
+    modern = _point_split({"baseline_source": "set-by-author",
+                           "baseline_alpha": 1.1, "baseline_beta": 1.0},
+                          patch=patch)
+    assert modern == {"baseline_source": "set-by-author",
+                      "baseline_alpha": 1.1, "baseline_beta": 1.0}
+
+    historical = _point_split({"baseline_source": "set-by-author",
+                               "ep_alpha": 1.1, "ep_beta": 1.0,
+                               "baseline_set": True}, patch=patch)
+    assert historical == {"baseline_source": "set-by-author",
+                          "baseline_alpha": 1.1, "baseline_beta": 1.0}
+    # …and the EP scalars are stored NOWHERE (§17.5's carve-out). ⛔ Asserted on
+    # the SPLIT, both halves: `_point_split` filters to the triple columns, so the
+    # same assertion made through it was true for ANY behaviour (measured
+    # vacuous in #13207 review cycle 3).
+    cols, tail = _point_split_full({"baseline_source": "set-by-author",
+                                   "ep_alpha": 1.1, "ep_beta": 1.0,
+                                   "baseline_set": True})
+    assert not ({"ep_alpha", "ep_beta", "baseline_set"} & (set(cols) | set(tail)))
+
+
+@pytest.mark.parametrize("token", ["system-default", "inherited-from-source"])
+@pytest.mark.parametrize("patch", [False, True], ids=["snapshot", "patch"])
+def test_a_recomputable_baseline_token_is_stored_nowhere(token, patch):
+    """The common case must be SILENT and total: no warning, no raise, all-NULL.
+
+    These tokens ride most points (every decide part is born `system-default`),
+    so warning here would bury the genuine defects — and STORING one is what
+    rolled the batch back. The triple is bound as explicit NULLs rather than
+    omitted, and that is not tidiness: an omitted column is one an `UPDATE` /
+    `ON CONFLICT DO UPDATE` never touches, so a SNAPSHOT that CARRIES the
+    recomputable token would leave a stale author triple in the record for ever
+    (the one producer that moves an author-set point to inherited-from-source
+    does not journal it, so its row is NOT cleared — that residual is stated in
+    `_normalize_point_baseline` and in `projection/__init__.py`).
+    """
+    assert _point_split({"baseline_source": token,
+                         "ep_alpha": 3.1, "ep_beta": 1.0,
+                         "baseline_set": True}, patch=patch) == {
+        "baseline_source": None,
+        "baseline_alpha": None,
+        "baseline_beta": None,
+    }
+
+
+@pytest.mark.parametrize("props", [
+    # an author-set token with no pair at all (the shape that reddened the
+    # production outage's sibling half: the record had a source, no pair)
+    {"baseline_source": "set-by-author"},
+    # the pair is present but not a Beta operand — and the HISTORICAL `ep_*`
+    # fallback may not rescue it: the canonical columns EXIST, so they decide,
+    # and the triple is omitted. A resolution-gated fallback bound (1.1, 1.0)
+    # here — a DERIVED value in the PRIMARY column (#13207 review).
+    {"baseline_source": "set-by-author", "baseline_alpha": float("nan"),
+     "baseline_beta": float("nan"), "ep_alpha": 1.1, "ep_beta": 1.0},
+    {"baseline_source": "set-by-author", "baseline_alpha": True,
+     "baseline_beta": 1.0},
+    # an orphaned pair, and an unknown token — neither is a storable triple
+    {"baseline_alpha": 1.0, "baseline_beta": 1.0},
+    # HALF of each spelling: one canonical operand, one historical `ep_*`. The
+    # `ep_*` fallback exists only for a journal that carries BOTH under that
+    # spelling; resolving it per operand would assemble `(1.1, 9.9)`, a prior
+    # the graph never held (#13207 review, measured).
+    {"baseline_source": "set-by-author", "baseline_alpha": 1.1,
+     "ep_beta": 9.9},
+    {"baseline_source": "banana", "baseline_alpha": 1.0, "baseline_beta": 1.0},
+    # a token of the WRONG TYPE. Not a hypothetical: `EventAPI.add_point`
+    # journals caller `fields` verbatim (it never reaches `_sanitize_props`),
+    # so a hand-authored journal replay can carry one — and a set-membership
+    # test on an unhashable value raised `TypeError` OUT of this taxonomy,
+    # refusing the whole batch (#13207 review, measured). A non-str token is
+    # an UNKNOWN source: warn and omit, like every other arm here.
+    {"baseline_source": ["set-by-author"], "baseline_alpha": 1.0,
+     "baseline_beta": 1.0},
+], ids=["incomplete", "nan", "boolean", "orphaned-pair", "half-canonical-pair",
+        "unknown-token", "non-string-token"])
+def test_an_unrepresentable_baseline_is_omitted_with_a_warning(props, caplog):
+    """Store what can be stored, declare what could not (#11783, #14746).
+
+    The row still lands — a raise here would roll back every unrelated record in
+    the batch — but the omission is REPORTED, never silent, and the triple is
+    omitted WHOLE (a lone `NULL` in one column is either CHECK violation).
+    """
+    with caplog.at_level("WARNING"):
+        assert _point_split(props) == {}
+    assert any("baseline" in rec.message.lower() for rec in caplog.records), (
+        "an unrepresentable baseline triple was dropped without a warning")
+
+
+def _point_split_full(props: dict) -> tuple[dict, dict]:
+    """What `_split_properties` binds: `(columns, props_tail)` for `public.point`."""
+    return rp._split_properties(
+        "point", props, columns=rp.table_columns(),
+        refused=rp.refused_props_names())
+
+
+def test_a_point_without_baseline_keys_is_untouched():
+    """The split may not invent a triple, and no triple may leak into the props.
+
+    A payload that carries NO triple key leaves the record as it was — a partial
+    snapshot must not clear a prior it never mentioned (the difference between
+    "this record says there is no prior" and "this record says nothing"). And a
+    payload that DOES carry a recomputable token must store the triple as
+    COLUMNS, never in the `props` JSON, where a rebuild would read it as node
+    authority. Asserted on the SPLIT (the boundary every writer goes through)
+    rather than on the normaliser's own identity, so inlining it is not a red.
+    """
+    cols, tail = _point_split_full({"content": "a plain claim",
+                                    "pointKind": "statement"})
+    assert not (set(cols) & rp._BASELINE_TRIPLE_COLUMNS)
+    assert not (set(tail) & rp._BASELINE_TRIPLE_COLUMNS)
+    assert cols.get("content") == "a plain claim"
+
+    cols, tail = _point_split_full({"baseline_source": "system-default",
+                                    "content": "c"})
+    assert {k: cols.get(k) for k in rp._BASELINE_TRIPLE_COLUMNS} == {
+        "baseline_source": None, "baseline_alpha": None, "baseline_beta": None}
+    assert not (set(tail) & rp._BASELINE_TRIPLE_COLUMNS)
+
+
+def test_two_spellings_of_one_column_resolve_the_same_way_every_time():
+    """The canonical spelling wins, and the winner never depends on hash order.
+
+    A payload can carry `baseline_alpha` and `baselineAlpha` for the same
+    column. Resolving that through a SET made the winner Python's string-hash
+    order, which is seeded per process — so ONE journal line replayed to
+    different `public.point` rows under different `PYTHONHASHSEED` values (and
+    to MIXED pairs, one column from each spelling), which breaks the record's
+    fidelity in a way no reader can reproduce (#13207 review).
+    """
+    both = {"baseline_source": "set-by-author",
+            "baseline_alpha": 1.1, "baselineAlpha": 9.0,
+            "baseline_beta": 1.0}
+    assert _point_split(both) == {
+        "baseline_source": "set-by-author",
+        "baseline_alpha": 1.1, "baseline_beta": 1.0}
+    # …and the camel spelling alone still binds the canonical COLUMNS.
+    assert _point_split({"baselineSource": "set-by-author",
+                         "baselineAlpha": 2.0, "baselineBeta": 1.0}) == {
+        "baseline_source": "set-by-author",
+        "baseline_alpha": 2.0, "baseline_beta": 1.0}

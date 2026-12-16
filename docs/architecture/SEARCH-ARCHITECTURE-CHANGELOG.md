@@ -34,6 +34,62 @@ aboutObjects: SEARCH-ARCHITECTURE.md, absent belief state, search design revisio
 
 ---
 
+## `#15597` — the TEXT index moves to Postgres, and every label is measured
+
+**What changed.** `SEARCH-ARCHITECTURE.md` §6.2's decision item 2 (*"the text index stays in the
+graph"*) was **reversed by the owner on 2026-12-07**, verbatim: *"most likely text search needs to
+move to postgres … generally we only want to do in FalkorDB what justifies paying for FalkorDB
+(postgres is way way cheaper)."* The move shipped:
+
+- `record_lexical` is the text leg's **primary** surface and now serves **all five** fulltext labels
+  (`:Event` and `:Source` were unserved — dropping the graph index without them would have been a
+  silent capability loss);
+- `graph_text_index` decides the placement: a store **with** a record keeps no graph fulltext index;
+  a store **with no record** keeps it, because it has nowhere else to answer from. An existing graph
+  is retired once, marked in the graph;
+- `search_engine.run_fts_query` asks the record first and falls back to the graph on
+  empty/declining/unreachable, so a projection lag is not an invisible miss;
+- a migration adds the two missing GIN indexes (`event`, `source`).
+
+**Why, and what it is worth.** Two separate reasons, both measured:
+
+1. **Restore.** The index is what makes a graph-key bulk restore block the whole FalkorDB instance.
+   Re-measured with `docs/evidence/12766-fulltext-restore/`'s own harness: at 90 000 nodes RESTORE
+   **1.412 s → 0.034 s** (41×) and the worst bystander `PING` **1388 ms → 43 ms** (32×). The committed
+   `#12766` figures (1.585 s / 1535.2 ms kept, 0.032 s / 41.2 ms dropped) are the same direction.
+2. **Cost.** Postgres is ~467× cheaper per GB than provisioned FalkorDB RAM (§2), and the text index
+   was the remaining in-graph search index after the vector move.
+
+**Quality: measured per label, not asserted.** `docs/research/2026-12-09-15597-text-move/` (artifact +
+pinned population + instrument `tools/pg_text_parity_15597.py`). `recall@k`, paired McNemar, n = 300
+per label, **zero lost rows in all twenty cells**:
+
+| label | graph @3 | record @3 | Δ @3 | p |
+|---|---|---|---|---|
+| `:Object` | 0.9633 | 0.9933 | +3.00 | 0.0039 |
+| `:Subject` | 0.9633 | 0.9933 | +3.00 | 0.0039 |
+| `:Event` | 0.9533 | 1.0000 | +4.67 | 0.0001 |
+| `:Point` | 0.0200 | 0.9300 | +91.00 | <0.001 |
+| `:Source` | 0.4100 | 0.9967 | +58.67 | <0.001 |
+
+**What the measurement corrected, so it is not rediscovered.** A naive port — hand Postgres OUR term
+list and OR-rank it — **loses** (−6.33 pts @3, −10.00 at every width ≥ 10). Two causes: (a) Postgres
+indexes `tools/test_lane.py` as ONE `file` lexeme, which a split term list cannot address — all 30
+`path` rows lost, so the read asks for `plainto_tsquery(query)` **∪** our terms; (b) `ts_rank_cd` has
+no IDF, so an OR-only ranking rewards matching MORE common terms — so the exact tier is ranked above
+the union tier. Both are in `record_lexical.text_statement`.
+
+⛔ **What did NOT change.** No response shape, no MCP/SDK surface, and no other index. The `#689`
+terminal cage and `:Source`'s D10 split still apply (now in SQL, using the real `document_kind`
+column rather than `props`). The residency fault-in label is unchanged — and a demoted node is now
+findable because the record answers FIRST, not only as a tail.
+
+⚠️ **`#13103`'s `pg_search` arm (0.9500 @3, −1.33 pts, p = 0.557) is not the arm that ships** — the
+posture is built-in `ts_rank` (no extension, no preload, no worker, no AGPL; `#13099` §6). The shipped
+arm was measured separately and is the table above.
+
+---
+
 ## `#11702` — absent belief state is `null` with `ep_state: "absent"`, never the neutral 0.5
 
 Landed by `#11803` (`fix(11702): absent belief state is null with ep_state, never 0.5`), which added the
@@ -415,14 +471,14 @@ what it returns.
 scope line are untouched — M5 measures the input to the tier and does not choose it, and the windows are read
 from `product/pricing.json` and asserted equal to it in `tests/test_miss_rate_m5.py`.
 
-**Neither label's curve has a knee.** `:Object` is near-log-linear — a near-constant 10.4–12.0 pp removed per
-DOUBLING of the window **after the first** (whose `0.05→0.10` step removes 15.5 pp) — and `:Point` decays faster (from its peak **24.6 pp** at
-`0.15→0.30`, 24.2 pp at `0.20→0.40`, down to 5.6 pp at `0.50→1.00`) without reaching a 2 pp-per-doubling
+**Neither label's curve has a knee.** `:Object` is near-log-linear — a near-constant 10.2–12.2 pp removed per
+doubling of the window, **after the first** (whose `0.05→0.10` step removes 13.8 pp) — and `:Point` decays faster (from its peak **27.2 pp** at
+`0.15→0.30`, 25.8 pp at `0.20→0.40`, down to 6.8 pp at `0.50→1.00`) without reaching a 2 pp-per-doubling
 bar. So "good enough" has to be a DECLARED miss bar rather
 than a discovered knee, which is why the record publishes the covered-tenant size at five bars (1/2/5/10/20 %).
 The two labels still do not share a shape, so an aggregate across them averages two different laws — which
-`#13989` forbids. And the residency POLICY is worth 34.8–36.0 pp at `F ≈ 0.5` against 10.4 pp (`:Object`)
-/ 5.6 pp (`:Point`) from doubling the window, which is why `#13989` criterion 1 is load-bearing rather
+`#13989` forbids. And the residency POLICY is worth 34.4–37.6 pp at `F ≈ 0.5` against 10.2 pp (`:Object`)
+/ 6.8 pp (`:Point`) from doubling the window, which is why `#13989` criterion 1 is load-bearing rather
 than a refinement. ⚠️ The policy deltas are arm readings and the doubling figures are curve readings, and
 the arms sample the query set without replacement so they run ~2× the curve — take the direction and the
 sign, not the ratio; `#14196` carries the sampler fix and the re-cut.

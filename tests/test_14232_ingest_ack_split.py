@@ -171,6 +171,24 @@ def _proj():
     return ha._make_sdk(namespace=TEST_ORG_ID)._get_proj()
 
 
+def _seed_failed_v2_session(session_id: str) -> None:
+    """Put a Session in the state a failed v2 attempt leaves (retryable)."""
+    _proj().g.query(
+        "MATCH (s:Session {id:$sid}) SET s.capture_ok=false, "
+        "s.capture_extractor='v2'", params={"sid": session_id})
+
+
+def _patch_graph_query(monkeypatch, handler) -> None:
+    """Patch the graph query door for one test through a typed helper."""
+    graph_cls = type(_proj().g)
+    real_query = graph_cls.query
+
+    def _query(graph_self, statement, *args, **kwargs):
+        return handler(real_query, graph_self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(graph_cls, "query", _query)
+
+
 def _session_row(session_id: str) -> list:
     return _proj().g.query(
         "MATCH (s:Session {id:$sid}) "
@@ -789,64 +807,177 @@ def test_a_same_session_repost_during_the_REPORT_half_is_refused(
     `_tail_done` still holds the key — and a retry admitted there would read
     `capture_ok = NULL` and replay a 200 over a tail that is still running.
 
-    So this row parks the REPORT half (`read_stages.mark` at the
-    `STAGE_CAPTURE_TAIL` mark, the first thing `_report_capture` does after the
-    model call) and holds the second POST in that exact window. Delete
-    `slot.tail_pending()` and the KEY IS GONE before the report half even starts
-    (`worker_done` runs when the extraction returns, and with no pending tail it
-    releases), so this row reds on its own precondition — "the session key must
-    still be held while the REPORT half runs" — rather than on the 409 below.
-    ⛔ The mechanism is the precondition firing, and that is the honest statement:
-    an earlier draft of this docstring said "you get a 200 replay", which round 5
-    measured to be false (the row fails earlier and for a clearer reason).
+    This row pauses the REPORT half at the session's first `session_capture`
+    audit — `_report_capture` awaits `_async_audit` before the outcome write — and
+    holds the second POST in that exact window. The pause awaits a bounded thread
+    event through `asyncio.to_thread`, so the application loop stays free to
+    answer the HTTP requests. The old synchronous `release.wait` inside the
+    `STAGE_CAPTURE_TAIL` mark blocked the very event loop the retry needed; the
+    request then hit the transport deadline as an INCONCLUSIVE skip (measured
+    65.08 s call). The audit wrapper only records whether its wait was released,
+    timed out, cancelled or raised; the test thread owns every deadline verdict
+    and the release in `finally`, because `_report_capture` swallows audit
+    exceptions. The observed HTTP outcomes replace the old key-registry
+    precondition: while the report is held, GET must report the outcome unknown
+    and the identical POST must be the typed 409 (`detail.code ==
+    "capture_session_in_flight"`); after release the outcome is known and the
+    identical POST replays 200 as `replayed` without the unrecorded-outcome
+    marker. Delete `slot.tail_pending()` and the key is gone before the report
+    half starts, so that duplicate returns 200 replay while the outcome is
+    unknown. Extraction completion is recorded too, so the hold is proven to be
+    in that post-extraction report window rather than the earlier extraction
+    window.
     """
+    from tests._verdict import inconclusive, wait_for
+    from tortoise.sdk import TortoiseSDK
+
     _force_ack(monkeypatch)
     session_id = "s-14232-report-window"
-    real_mark = ha._mark_capture_stage
+    payload = {"conversation": _CONV, "session_id": session_id}
+    real_audit = ha._async_audit
+    extraction_returned = threading.Event()
+    real_extract = TortoiseSDK._extract_session_v2
+
+    def _tracked_extract(sdk_self, *args, **kwargs):
+        result = real_extract(sdk_self, *args, **kwargs)
+        extraction_returned.set()
+        return result
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", _tracked_extract)
     entered = threading.Event()
     release = threading.Event()
+    ENTRY_TIMEOUT_S = 30.0
+    HOLD_TIMEOUT_S = 30.0
+    DRAIN_TIMEOUT_S = 30.0
+    hold = {"matched": False, "extraction_returned": False,
+            "outcome": None, "error": None}
 
-    def _parked_mark(stage, *args, **kwargs):
-        real_mark(stage, *args, **kwargs)
-        if stage == ha.STAGE_CAPTURE_TAIL:
+    async def _paused_audit(request, org_id, operation, *args, **kwargs):
+        if (not hold["matched"]
+                and operation == "session_capture"
+                and kwargs.get("resource_type") == "session"
+                and kwargs.get("resource_id") == session_id):
+            hold["matched"] = True
+            hold["extraction_returned"] = extraction_returned.is_set()
             entered.set()
-            assert release.wait(30.0), "test never released the report half"
+            try:
+                released = await asyncio.to_thread(
+                    release.wait, HOLD_TIMEOUT_S)
+            except asyncio.CancelledError:
+                hold["outcome"] = "cancelled"
+                raise
+            except BaseException as exc:
+                hold["outcome"] = "raised"
+                hold["error"] = f"{type(exc).__name__}: {exc}"
+                raise
+            else:
+                hold["outcome"] = "released" if released else "timed_out"
+        return await real_audit(request, org_id, operation, *args, **kwargs)
 
-    monkeypatch.setattr(ha, "_mark_capture_stage", _parked_mark)
+    monkeypatch.setattr(ha, "_async_audit", _paused_audit)
+    during_get = None
+    during_post = None
+    drain_ok = False
     try:
-        first = client.post("/v1/sessions", json={
-            "conversation": _CONV, "session_id": session_id})
+        first = client.post("/v1/sessions", json=payload)
         assert first.status_code == 200, first.text
-        assert entered.wait(30.0), (
-            "the tail never reached the REPORT half — the window this row is "
-            "about does not exist")
-        # Precondition, and the whole reason this row discriminates: the worker
-        # is DONE (`_done`) and the request is DONE, so only `_tail_done` holds
-        # the key.
-        assert _key_held(session_id), (
-            "the session key must still be held while the REPORT half runs — the "
-            f"in-flight registry is {ha._CAPTURE_SESSIONS}")
+        first_body = first.json()
+        assert first_body["status"] == "accepted", first_body
+        assert first_body["session_id"] == session_id, first_body
+        assert first_body["extraction"]["outcome_known"] is False, (
+            first_body["extraction"])
 
-        second = client.post("/v1/sessions", json={
-            "conversation": _CONV, "session_id": session_id})
-        assert second.status_code == 409, (
-            "a retry during the REPORT half must be refused: the extraction has "
-            "returned but the outcome is not written yet, so a replay would "
-            f"answer over a live tail — got {second.status_code} {second.text}")
-        assert "already in flight" in second.text, second.text
+        if not wait_for(lambda: entered.is_set(),
+                        timeout_s=ENTRY_TIMEOUT_S, interval_s=0.01):
+            inconclusive(
+                "the REPORT half session_capture audit to be entered",
+                deadline_s=ENTRY_TIMEOUT_S,
+                diagnosis=(
+                    "The capture's report half never reached the matching "
+                    "session_capture audit, so the retry-during-report window "
+                    "was not observed."),
+            )
+
+        # Store both responses while the report is paused; the driver grades
+        # them only after the hold and the drain are confirmed below.
+        during_get = client.get(f"/v1/sessions/{session_id}")
+        during_post = client.post("/v1/sessions", json=payload)
     finally:
         release.set()
-    _drain_tails()
+        drain_ok = wait_for(
+            lambda: not ha._CAPTURE_TAIL_TASKS,
+            timeout_s=DRAIN_TIMEOUT_S,
+            interval_s=0.02,
+        )
+        monkeypatch.setattr(ha, "_async_audit", real_audit)
 
-    # …and the key IS released once the completion reports (the row above would
-    # also pass with a key that is never released at all).
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline and _key_held(session_id):
-        time.sleep(0.02)
-    assert not _key_held(session_id), (
-        "the completion must release the session key: a key that outlives the "
-        f"tail refuses every later capture of this session forever: "
-        f"{ha._CAPTURE_SESSIONS}")
+    if not drain_ok:
+        inconclusive(
+            "the capture completion tail to drain after releasing the REPORT half",
+            deadline_s=DRAIN_TIMEOUT_S,
+            diagnosis=(
+                "The report half was released, but the pending capture tail did "
+                "not drain within the deadline."),
+        )
+
+    outcome = hold["outcome"]
+    if outcome == "timed_out":
+        inconclusive(
+            "the REPORT half session_capture audit hold to be released",
+            deadline_s=HOLD_TIMEOUT_S,
+            diagnosis=(
+                "The bounded report hold expired before the test released it, so "
+                "the retry-during-report interval was not observed; a late replay "
+                "after expiry is not a product failure."),
+        )
+    assert outcome == "released", (
+        "the REPORT half hold did not end with a confirmed release — a real "
+        "cancellation or exception without expiry, or an absent recorded release "
+        f"result after entry, must fail: outcome={outcome!r} error={hold['error']!r}")
+    assert hold["extraction_returned"], (
+        "the REPORT half pause must fire after the extraction has returned — "
+        "this row covers the tail_pending-only report window, not extraction")
+
+    assert during_get is not None and during_get.status_code == 200, (
+        "GET during the REPORT half must answer 200: "
+        f"{getattr(during_get, 'status_code', None)} "
+        f"{getattr(during_get, 'text', '')}")
+    during_extraction = during_get.json()["extraction"]
+    assert during_extraction["outcome_known"] is False, (
+        "while the REPORT half is held the outcome must still be unknown: "
+        f"{during_extraction}")
+    assert during_post is not None and during_post.status_code == 409, (
+        "a retry during the REPORT half must be refused: the extraction has "
+        "returned but the outcome is not written yet — got "
+        f"{getattr(during_post, 'status_code', None)} "
+        f"{getattr(during_post, 'text', '')}")
+    refusal = during_post.json().get("detail")
+    assert isinstance(refusal, dict), (
+        f"the mid-report refusal must carry the typed detail object: {refusal!r}")
+    assert refusal.get("code") == "capture_session_in_flight", (
+        "the mid-report refusal must be the typed #14700 in-flight refusal: "
+        f"{refusal}")
+
+    after = client.get(f"/v1/sessions/{session_id}")
+    assert after.status_code == 200, after.text
+    assert after.json()["extraction"]["outcome_known"] is True, (
+        "after the REPORT half completes the outcome must be known: "
+        f"{after.json()['extraction']}")
+
+    replay = client.post("/v1/sessions", json=payload)
+    assert replay.status_code == 200, replay.text
+    replay_body = replay.json()
+    assert replay_body["extraction_mode"] == "replayed", replay_body
+    from tortoise.capture_spool import UNRECORDED_OUTCOME_KEY
+    assert UNRECORDED_OUTCOME_KEY not in replay_body, (
+        "a completed replay has a known outcome; the unrecorded-outcome marker "
+        f"must be absent: {replay_body}")
+
+    final = client.get(f"/v1/sessions/{session_id}")
+    assert final.status_code == 200, final.text
+    assert final.json()["extraction"]["outcome_known"] is True, (
+        "the outcome must remain known after the replay: "
+        f"{final.json()['extraction']}")
 
 
 # ── R5: the phase, and the stage the next 504 will name ──────────────────
@@ -1125,6 +1256,11 @@ def test_a_completion_that_dies_before_submitting_still_returns_capacity(
 
     assert before == ha._CAPTURE_IN_FLIGHT, (
         f"capacity leaked on the no-dispatch arm: {before} -> {ha._CAPTURE_IN_FLIGHT}")
+    # #14280: the key stays held until the phase clear submitted by the
+    # completion boundary lands; wait for that cleanup before reading the key.
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and ha._CAPTURE_SESSIONS:
+        time.sleep(0.02)
     assert not ha._CAPTURE_SESSIONS, ha._CAPTURE_SESSIONS
     row = _session_row("s-14232-no-dispatch")
     assert row and row[0][1] is None, (
@@ -1162,10 +1298,8 @@ def test_a_failed_terminal_write_still_retires_the_phase(client, monkeypatch):
     """
     _force_ack(monkeypatch)
     session_id = "s-14232-terminal-write-fails"
-    graph_cls = type(_proj().g)
-    real_query = graph_cls.query
-
-    def _query_failing_the_terminal_set(graph_self, statement, *a, **kw):
+    def _query_failing_the_terminal_set(real_query, graph_self, statement,
+                                        *a, **kw):
         # ⛔ BOTH tokens: `s.capture_ok=$ok` alone also matches the SDK's
         # `_stamp_capture_attempt_state` (tortoise/sdk.py), so a future route through
         # that door would fail TWO statements and this row would still pass while its
@@ -1175,7 +1309,7 @@ def test_a_failed_terminal_write_still_retires_the_phase(client, monkeypatch):
             raise RuntimeError("terminal outcome write failed (simulated)")
         return real_query(graph_self, statement, *a, **kw)
 
-    monkeypatch.setattr(graph_cls, "query", _query_failing_the_terminal_set)
+    _patch_graph_query(monkeypatch, _query_failing_the_terminal_set)
 
     r = client.post("/v1/sessions", json={
         "conversation": _CONV, "session_id": session_id})
@@ -1196,25 +1330,19 @@ def test_a_failed_terminal_write_still_retires_the_phase(client, monkeypatch):
 
 def test_a_cancelled_request_during_the_join_returns_capacity_and_the_key(
         client, monkeypatch):
-    """P1 — a cancel BEFORE the extraction is submitted must not leak the slot.
+    """#14280: cancellation must keep the key while an earlier write lands.
 
     The deferred extraction has TWO awaits before it reaches
     `_run_capture_bounded`: the `extracting` phase write and the tenant-vocabulary
-    compile. A cancellation in that window kills the task with no pool future to
-    report, and the request's own `hand_off()`/`tail_pending()` already retired its
-    claim — so before the review fix nothing ever released capacity or the session
-    key: `_CAPTURE_IN_FLIGHT` stayed at its reserved value and the session id 409'd
-    for the life of the process (silent in the one direction nobody can see:
-    capacity ratchets to the ceiling and every later capture 429s).
-
-    ⛔ Asserted on the ACCOUNTING, not on a response: the request is cancelled, so
-    there is no response to read. `_CAPTURE_SESSIONS` is the same registry the 409
-    reads.
+    compile. Cancelling the request there used to release the key and capacity
+    while the real phase write was still parked in its worker — a same-session
+    retry then slipped into the replay window. This corrected row asserts the
+    caller returns promptly, the key is still held (typed 409), an unrelated
+    session progresses, and releasing the parked writer eventually releases the
+    key and capacity with the abandoned marker clearing the phase.
     """
     import asyncio
 
-    # The shared async seam (#8582/#5049): a wait-bound refusal reaching THIS
-    # client is a non-answer (INCONCLUSIVE), never an assertion about the code.
     from tests.test_capture_loop_responsiveness import (
         _verdict_async_client,
     )
@@ -1224,29 +1352,26 @@ def test_a_cancelled_request_during_the_join_returns_capacity_and_the_key(
     before = ha._CAPTURE_IN_FLIGHT
     parked = threading.Event()          # the phase write is IN FLIGHT
     release = threading.Event()         # …and stays there until we say so
+    target = "s-14232-cancel-pre-submit"
+    real_write_phase = ha._write_capture_phase
 
-    def _parked_phase(_proj, _session_id, phase, _at):
-        """Park ONLY the `extracting` write — the one the EXTRACTION task makes.
-
-        ⛔ Not every phase write: the footer writes `queued` from the REQUEST,
-        before the task exists and before `hand_off()`. Parking that one too makes
-        the cancellation land before the split point, where the endpoint's own
-        teardown releases everything — which is how the first version of this test
-        passed against a build with the leak still in it (mutation-checked).
-        """
-        if phase != "extracting":
-            return None
+    def _parked_phase(proj, _session_id, phase, at):
+        """Park ONLY the target's `extracting` write, then really write it."""
+        if phase != "extracting" or _session_id != target:
+            return real_write_phase(proj, _session_id, phase, at)
         parked.set()
         assert release.wait(30.0), "test never released the phase writer"
-        return None
+        return real_write_phase(proj, _session_id, phase, at)
 
     monkeypatch.setattr(ha, "_write_capture_phase", _parked_phase)
-    # A positive window, so the handler really is inside the join when the
-    # cancellation lands (the default path patches it to 0 for the ack tests).
     monkeypatch.setattr(ha, "_capture_ack_grace_s", lambda _request: 5.0)
 
-    payload = {"conversation": _CONV, "session_id": "s-14232-cancel-pre-submit",
-               "harness": "pi"}
+    payload = {"conversation": _CONV, "session_id": target, "harness": "pi"}
+    other_payload = {
+        "conversation": _CONV,
+        "session_id": "s-14232-cancel-unrelated",
+        "harness": "pi",
+    }
 
     async def _run():
         async with _verdict_async_client(app, base_url="http://test") as ac:
@@ -1260,30 +1385,53 @@ def test_a_cancelled_request_during_the_join_returns_capacity_and_the_key(
                 "then be exercising the submitted window instead")
             task.cancel()  # the client goes away mid-join
             try:
-                await task
+                await asyncio.wait_for(task, timeout=3.0)
+            except TimeoutError:
+                raise AssertionError(
+                    "the cancelled caller did not return promptly") from None
             except asyncio.CancelledError:
                 pass
             except Exception:  # the request may surface it
                 pass
-            for _ in range(400):  # the abandoned task's callback settles
+            held = dict(ha._CAPTURE_SESSIONS)
+            retry = await asyncio.wait_for(
+                ac.post("/v1/sessions", json=payload), timeout=10.0)
+            other = await asyncio.wait_for(
+                ac.post("/v1/sessions", json=other_payload), timeout=30.0)
+            release.set()
+            for _ in range(600):
                 if before == ha._CAPTURE_IN_FLIGHT and not ha._CAPTURE_SESSIONS:
                     break
                 await asyncio.sleep(0.02)
-            return ha._CAPTURE_IN_FLIGHT, dict(ha._CAPTURE_SESSIONS)
+            return (held, retry, other, ha._CAPTURE_IN_FLIGHT,
+                    dict(ha._CAPTURE_SESSIONS))
 
     try:
-        after_in_flight, after_sessions = asyncio.run(_run())
+        held, retry, other, after_in_flight, after_sessions = asyncio.run(_run())
     finally:
         release.set()
         _drain_tails()
 
+    assert any(k.endswith(":" + target) for k in held), (
+        f"the session key was released while the phase writer was parked: {held}")
+    assert retry.status_code == 409, (
+        f"a same-session retry while the old write was still parked returned "
+        f"{retry.status_code}: {retry.text[:300]}")
+    detail = retry.json()["detail"]
+    assert detail["code"] == ha._CAPTURE_SESSION_IN_FLIGHT_CODE, detail
+    assert detail["retry_after"] > 0, detail
+    assert detail["retry_after"] == int(retry.headers["retry-after"]), (
+        detail, retry.headers)
+    assert other.status_code == 200, other.text[:300]
     assert after_in_flight == before, (
         f"capacity leaked on a cancel BEFORE the extraction was submitted: "
         f"{before} -> {after_in_flight} — every later capture in this process "
         f"now 429s, silently")
     assert not after_sessions, (
-        f"the in-flight session key was never released: {after_sessions} — that "
-        f"session id 409s forever")
+        f"the in-flight session key was never released after the parked writer "
+        f"settled: {after_sessions} — that session id 409s forever")
+    row = _await_phase_gone(target)
+    assert row and row[0][1] is False and row[0][3] is None, row
     assert TEST_TEAM  # the router auth override this client inherits
 
 
@@ -1366,9 +1514,7 @@ def test_a_retry_in_flight_says_so_on_the_ack_AND_on_the_status_url(
     _drain_tails()
     # Put the record in the state a FAILED v2 attempt leaves (`v2` is a
     # retry-eligible convergent lane, so the next POST is a TRUE retry).
-    _proj().g.query(
-        "MATCH (s:Session {id:$sid}) SET s.capture_ok=false, "
-        "s.capture_extractor='v2'", params={"sid": session_id})
+    _seed_failed_v2_session(session_id)
 
     _force_ack(monkeypatch)
     with _ParkedExtractor() as parked:
@@ -1612,6 +1758,10 @@ def test_the_deployment_transport_MEASURES_extraction_from_the_detail_body():
                 "client_captured_at": None, "client_captured_at_source": None,
                 "capture_lane": "v2", "turn_points": 3,
                 "extracted_points": [{"id": "p1"}], "source": "capture",
+                # #15541: the declared detail projection gained the capture
+                # diagnostic, so the stub carries it too — this body must be the
+                # SERVED body or the row measures a fiction.
+                "capture_diagnostics": None,
             }
             assert set(body) == set(SESSION_DETAIL_FIELDS), (
                 "this stub must be the SERVED body, or the row measures a fiction: "

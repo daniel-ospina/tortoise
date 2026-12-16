@@ -88,11 +88,13 @@ namespace IS the partition, there is no ``org_id`` property):
 """
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import logging
 import math
 import os
+import secrets
 import ssl
 import time
 from datetime import UTC, datetime, timedelta
@@ -407,7 +409,25 @@ def create_subscription(proj, *, url: str, types=None, description: str = "",
             f"subscriptions — delete one before adding another")
     from .crypto import encrypt_token
 
-    secret = "whsec_" + ulid().replace("-", "")[:32]
+    # #15262: the signing secret is an HMAC-SHA256 KEY, so its entropy is the
+    # whole guarantee — 256 bits of CSPRNG output (Stripe's shape: 32 random
+    # bytes). The previous `ulid().replace("-", "")[:32]` was a 48-bit secret
+    # wearing a 32-char label: `ulid()` is 11 hex chars of MILLISECOND
+    # TIMESTAMP + 12 hex chars (48 bits) of randomness = 23 chars, so the
+    # slice never truncated anything and an attacker holding one observed
+    # delivery could search 48 bits on a single GPU. Existing subscriptions
+    # keep verifying — the secret is STORED, never re-derived — so only newly
+    # minted ones gain entropy.
+    #
+    # ⛔ `token_hex`, NOT `token_urlsafe`: the capture redactor's rule is
+    # `whsec_[A-Za-z0-9]{16,}` (`tortoise/security.py::_SECRET_SHAPES`), and a
+    # url-safe body draws from `[A-Za-z0-9_-]` — so a `-`/`_` inside the body
+    # truncates the redaction at that character and leaves the tail in cleartext
+    # (a `token_urlsafe` first cut was measured at 40% NO match at all). Hex is
+    # the same 256 bits in an alphabet the existing rule covers completely, and
+    # this mint is registered in `_MINT_MODULES` so the next shape change cannot
+    # silently walk out from under it.
+    secret = "whsec_" + secrets.token_hex(32)
     sub_id = "sub_" + ulid()
     now_dt = now or _now()
     _run(proj,
@@ -916,7 +936,50 @@ _DUE_PREDICATE = (
 _BEHIND_PREDICATE = "(s.cursor IS NULL OR s.cursor < $head)"
 
 
-def event_head_seq(graph) -> int:
+def _record_head_seq(tenant: tuple[str, str] | None, graph=None) -> int:
+    """The change feed's head from the RECORD (#13094 PR 1).
+
+    `event_head_seq`'s events fallback on a record-reading rung: the graph's
+    ``:GraphEvent`` label is empty there (or a pre-strip residue), so asking it
+    would answer 0 — and a head of 0 makes ``_BEHIND_PREDICATE`` false for every
+    subscription (``cursor: 0``, and ``0 < 0`` is false), STARVING every delivery
+    on the graph with no log line at all. That is the exact stall this read is
+    documented to be biased against, so the record's own maximum is the answer.
+
+    ⛔ IT RAISES WHEN IT CANNOT READ. The caller sits inside a per-graph ``try``
+    in both the sweep and the dispatcher, and the documented contract is "an
+    unknown graph is SKIPPED this pass" — a read that did not answer must never be
+    read as "nothing is due".
+    """
+    from . import event_record
+    from .record_writer import is_usable_tenant, record_tenant_effective
+
+    resolved = record_tenant_effective(tenant)
+    if not is_usable_tenant(resolved):
+        raise RuntimeError(
+            "the webhook head reads from the change feed's RECORD in this mode "
+            f"({event_record.MODE_ENV}={event_record.event_store_mode()}) but no "
+            "(org_id, graph_id) tenant is resolvable — answering 0 would stall "
+            "every subscription's delivery (#13094).")
+    # ⛔ THE COVERAGE GATE RUNS HERE TOO (#15857). The head is the `$head` of
+    # `_BEHIND_PREDICATE`, so a head read from an UNCOVERED record is not a
+    # degraded answer — it is a WRONG one in the silent direction: too low and
+    # deliveries stall, and the cursor then advances past events the record never
+    # held. `graph` is threaded in precisely because the census measures the
+    # record AGAINST the graph, and this door is handed the graph handle.
+    event_record.require_record_coverage(tenant=resolved, graph=graph)
+    org_id, graph_id = resolved
+    conn = event_record.open_record_for_read()
+    try:
+        span = event_record.record_span(conn, org_id=org_id, graph_id=graph_id)
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
+    max_seq = span.get("max_seq")
+    return 0 if max_seq is None else max(0, int(max_seq))
+
+
+def event_head_seq(graph, *, tenant: tuple[str, str] | None = None) -> int:
     """#8098: the highest ``:GraphEvent`` seq this graph has HANDED OUT (0 if none).
 
     The ``$head`` half of ``_BEHIND_PREDICATE``, and the reason the gate can
@@ -1044,7 +1107,16 @@ def event_head_seq(graph) -> int:
         ``read_after``'s payload is not filtered out by ``s.cursor < $head``;
         coercing a numeric string generously has the same justification. Only a
         value no number can be made of falls to 0.
+
+        #13094 PR 1: on a record-reading rung the graph's label is empty, so this
+        fallback asks the RECORD instead (`_record_head_seq`). It raises when the
+        tenant or the record cannot be read, which the caller's per-graph handler
+        treats as "skip this graph this pass" — never as "nothing is due".
         """
+        from . import event_record
+
+        if event_record.reads_from_record():
+            return _record_head_seq(tenant, graph)
         rows = graph.query(
             "MATCH (e:GraphEvent) RETURN max(e.seq)").result_set
         raw = rows[0][0] if rows else None
@@ -1065,7 +1137,8 @@ def event_head_seq(graph) -> int:
 
 
 def due_subscription_count(graph, now: datetime | None = None,
-                          head: int | None = None) -> int:
+                          head: int | None = None, *,
+                          tenant: tuple[str, str] | None = None) -> int:
     """#8098: how many subscriptions this graph owes a delivery RIGHT NOW.
 
     THE SWEEP'S GATE, and the reason the sweep is affordable. It takes a RAW
@@ -1116,7 +1189,7 @@ def due_subscription_count(graph, now: datetime | None = None,
     this pass" rather than "not due" (a failed read must not be read as "no").
     """
     if head is None:
-        head = event_head_seq(graph)
+        head = event_head_seq(graph, tenant=tenant)
     rows = graph.query(
         f"MATCH (s:ContextSubscription) WHERE {_DUE_PREDICATE} "
         f"AND {_BEHIND_PREDICATE} RETURN count(s)",
@@ -1137,7 +1210,10 @@ def _due_subscriptions(proj, now: datetime,
     like a graph with no subscriptions at all.
     """
     if head is None:
-        head = event_head_seq(proj.g)
+        from . import event_record
+
+        head = event_head_seq(
+            proj.g, tenant=event_record.resolve_tenant_for_proj(proj))
     rows = _run(proj,
         "MATCH (s:ContextSubscription) "
         f"WHERE {_DUE_PREDICATE} AND {_BEHIND_PREDICATE} "
@@ -1275,7 +1351,10 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
         # "Nothing to deliver" includes "every subscription is caught up" —
         # `_due_subscriptions` carries the ``cursor < head`` clause, so the
         # head is read ONCE here and threaded into the query (#8098 review F3).
-        head = event_head_seq(proj.g)
+        from . import event_record
+
+        head = event_head_seq(
+            proj.g, tenant=event_record.resolve_tenant_for_proj(proj))
         subs = _due_subscriptions(proj, now_dt, head=head)
     except Exception as e:
         logger.warning("webhook_delivery: subscription read failed: %s",

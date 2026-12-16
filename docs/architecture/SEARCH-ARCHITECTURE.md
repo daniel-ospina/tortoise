@@ -100,7 +100,7 @@ each be about a different label, which is the shape that produces a confident "d
 **⛔ And *"everything"* needs a ruler, because the code carries two label lists that disagree.** The set the search can be **asked** for is the seven lowercase types gated in `security.VALID_ENTITY_TYPES` and again in `sdk.py`'s `entity_type` check — `point`, `event`, `subject`, `document`, `object`, `operator`, `source`. The pack registry declares a **different** seven, capitalized, in `pack_registry.VALID_ENTITY_TYPES` — `Subject`, `Object`, `Action`, `Point`, `Event`, `Document`, `Source`. They differ in both directions: `operator` is searchable (and record-served) yet absent from the registry list, while **`Action` is in the registry list and is not searchable at all** — it appears **zero** times in `search_engine.py` and has no `LABEL_SERVED` key. So the per-label table above is total over the **search** set (five served + the two gated), and *"everything armed"* means that set: a registry-typed entity the search cannot be asked for is not an unarmed label, it is a label outside this question. Naming the ruler matters because the two lists will drift — a launch that adds an eighth search type without touching either list is the shape that makes *"everything"* unfalsifiable.
 
 **Sibling documents:** `STORAGE-ARCHITECTURE.md` owns authority per layer (§2.0/§3) and the cost model
-(§17.4); `CONSUMPTION-MODEL.md` owns metering; **this document owns where each search leg executes, and
+(§17.4); `USAGE-AND-OVERAGE.md` owns metering; **this document owns where each search leg executes, and
 what the graph engine holds.**
 
 ---
@@ -173,14 +173,17 @@ quality change. **Live before private-beta:**
    "truncated_boundary"` — because item 1 only makes an incomplete answer *labelled*, not *labelled with a
    reason a caller can branch on*.
 
-**Cost during private-beta, plainly:** a complete graph costs **\$11.01/tenant** at the 40-tenants-per-instance
-density — RAM \$8.75 + shared project line \$2.13 + record \$0.13 (§8.1) — against a \$5.70 storage budget, i.e.
-193 % of it — the honest per-tenant total (comment [`6714119028`](https://github.com/daniel-ospina/tortoise/issues/4051#issuecomment-6714119028), the phase
-split, states 154 % as the beta cost; on this section's own basis that figure is the **RAM line alone** — §8.1's *"the
-same, RAM line alone"* row — against the 193 % total). ⚠️ **It is also above the product's older recorded constraint** (*"a \$19 price with < \$9 total
-cost per user"*, `STORAGE-ARCHITECTURE.md` §1), because \$11.01 > \$9 — and at beta-scale density it is higher
-still (a 1 GB instance holds ~5 complete solo tenants at the §8.1 basis of 200 MB provisioned each, so the RAM
-line alone is ~\$14.60 at the 1 GB tier's \$73). **This is a knowing,
+**Cost during private-beta, plainly:** at 40 tenants per 8 GB instance a **complete** graph costs more per tenant
+than the storage target the pricing rule sets (30 % of the tier's price, §8) — in total, not only on its RAM line
+— and it is above the product's older recorded constraint too (*"a \$19 price with < \$9 total cost per user"*,
+`STORAGE-ARCHITECTURE.md` §1). At beta-scale density it is higher still: a 1 GB instance holds ~5 complete solo
+tenants at the §8.1 basis of 200 MB provisioned each. ⛔ **The per-tenant arithmetic behind those comparisons is
+our cost basis and is not published here** (`#15536`/`#15605`; `CONTRIBUTING.md`, "May this be committed to a
+public repo?"): it is kept in the private company repo, `finance-accounting/model/pricing-cost-basis.md`, which
+is where a reader should go to re-derive the multiples (comment
+[`6714119028`](https://github.com/daniel-ospina/tortoise/issues/4051#issuecomment-6714119028) records the
+phase split both comparisons come from). What this document keeps is the **direction and the decision**, not the
+figures. **This is a knowing,
 bounded overspend on a small, known tenant count**, taken because the alternative — arming a window nobody has
 measured — risks the quality this document ranks first. §7 records both ceilings so neither is mistaken for
 the other.
@@ -204,11 +207,13 @@ candidates* come from Postgres. Two systems **will be** in the path either way �
 vector move lands, and on the write side already.
 
 **The price multiple decides the rest** (§17.4.1; vendor pages verified 2026-10-10): FalkorDB rents
-**provisioned RAM at \$43.75/GB-month on the 8 GB tier (\$73 on the 1 GB STARTUP tier)**, and a graph may occupy
-**75 %** of it ⇒ **\$58.33 per GB of graph data at the 8 GB tier** (the 1 GB tier's equivalent is \$97.33 — the 778.7×
-`STORAGE-ARCHITECTURE.md` §17.4 prints; 584× is the pure RATE ratio there). Postgres disk is **\$0.125/GB**.
-**~467× at the 8 GB tier.** An embedding's *bytes* are the same size in either store — which is
-the point, not a defence: at these rates **every** byte of payload is 467× dearer in RAM, so the payload moves
+**provisioned RAM** — **\$350 / 8 GB / month** on the PRO tier, **\$73 / 1 GB / month** on the 1 GB STARTUP tier
+— and a graph may occupy **75 %** of it, so what we pay per GB of *graph data* is that provisioned rate divided
+by the occupancy (`STORAGE-ARCHITECTURE.md` §17.4.4 prints the density-adjusted ratio; 584× is the pure RATE
+ratio there). ⛔ **The resulting per-GB cost of hot data is our cost basis and is deliberately not stated here**
+(`#15536`/`#15605`): the arithmetic is `finance-accounting/model/pricing-cost-basis.md`. Postgres disk is
+**\$0.125/GB**. An embedding's *bytes* are the same size in either store — which is
+the point, not a defence: **every** byte of payload is far dearer in RAM, so the payload moves
 with the index and is the bulk of the saving, not a rounding error beside it.
 
 **And the vector move is quality-neutral on the evidence.** At 381,559 vectors — inside our range —
@@ -225,7 +230,7 @@ shows a RAM-resident index returning better answers at this scale.
 |---|---|---|
 | authoritative state (claims, entities, connections, operators, text, embeddings, turns, narrative) | **Postgres** | none — already the record |
 | **vector search** — ANN over embeddings, on EVERY served label (`Point`, `Event`, `Object`, `Source`, `Subject`, and the `Document` rows that are `:Source`'s other kind — owner 2026-11-17, `#13220`, above) | **Postgres** (`pgvector` + HNSW) | **MOVES** — was `db.idx.vector.queryNodes` (2 executing sites), and was one label's index |
-| **text search** — over 7 fields / 5 labels | **FalkorDB** (`db.idx.fulltext` — RediSearch's TF-IDF scorer, documented as BM25-style behaviour in `tortoise/sparse.py`) | **stays** — see §6.2; the move is deferred behind M3 |
+| **text search** — over 7 fields / 5 labels | **Postgres** (`tsvector` + GIN, `ts_rank_cd`, our term list) | **MOVED** — was `db.idx.fulltext` (RediSearch TF-IDF); owner ruling 2026-12-07 (`#15597`), measured per label in `docs/research/2026-12-09-15597-text-move/`; the graph keeps the index ONLY where no record TEXT READER is armed — `TORTOISE_RECORD_TEXT_LEG` + a DSN (§6.2) |
 | **multi-hop traversal** (2-hop epistemic minimum: claim → operator → claim) | **FalkorDB** (Cypher) | none |
 | **writes, projections, backup/restore** | **FalkorDB** (Cypher) | none |
 | **EP state and computation** | state on graph nodes; **arithmetic in Python** | none — the EP-scalar carve-out stands (§6.3) |
@@ -303,7 +308,52 @@ record's existing `(org_id, graph_id)` index, partial index for the few large on
 and a **shortfall assertion in the read path** — a tenant holding ≥ k rows must never quietly receive
 fewer. A recall-only test passes while the product under-returns.
 
-### 6.2 Text ranking — why the text index does NOT move yet
+> **STATUS — the GRAPH leg's shortfall half is built (`#13911`).** The graph dense leg
+> (`search_engine.run_vector_query`, the in-graph `db.idx.vector.queryNodes` branch) no longer answers
+> short silently: it **widens its candidate window** while the engine proves there are rows behind it, and
+> where it CANNOT recover them it **declares the shortfall on the leg trace**
+> (`search_engine.VECTOR_SHORTFALL_KEY`) with `asked` / `returned` / `window` / `cause` — including the
+> branch where the `#689` predicate ate the whole window. ⛔ It is deliberately **not** `degraded`: a
+> partial answer still contributed semantic rows, so `degraded` there would make `require_hybrid_read`
+> refuse a read that did fuse them (`#4999`'s recorded decision, which this does not reverse).
+> **What is still open, and is the residue of M1 §2/§3:** the declaration is a *trace* fact, not a fifth
+> read-status term (the four-term vocabulary is recorded and must not grow), and the per-label /
+> selectivity **measurement** at 1 % / 10 % / 50 % over a real engine is a separate artefact — the pins
+> that ship are a graph double's, which grade the leg's behaviour and cannot stand in for that number.
+> The RECORD leg's half (`record_vector.VectorShortfall`, `hnsw.iterative_scan`) shipped earlier and is
+> unchanged here.
+
+### 6.2 Text ranking — the text index has MOVED (owner ruling 2026-12-07, `#15597`)
+
+> **STATUS — MOVED, and measured per label (2026-12-09, `#15597`).** The owner ruled: *"most likely
+> text search needs to move to postgres … generally we only want to do in FalkorDB what justifies
+> paying for FalkorDB (postgres is way way cheaper)."* The text index now lives in Postgres and the
+> graph keeps it **only where no record text reader is armed** (`TORTOISE_RECORD_TEXT_LEG` + a DSN;
+> `tortoise/graph_text_index.py` delegates the predicate to `record_lexical.armed`). Why: the index is
+> what makes a graph-key bulk restore block the whole FalkorDB INSTANCE — `#12766` measured 1.585 s at
+> 90 k nodes, re-measured 1.412 s here, against **0.034 s** with no index, bystander `PING`
+> 1388 ms → 43 ms.
+>
+> **Quality, per label, same metric (`recall@k`, paired McNemar, `n = 300`):** `:Object` +3.00 pts @3,
+> `:Subject` +3.00, `:Event` +4.67, `:Point` +91.00, `:Source` +58.67 — **zero lost rows in all twenty
+> cells**. Evidence, method and declared limits: `docs/research/2026-12-09-15597-text-move/`.
+>
+> ⛔ **The reason the earlier decision gave does not survive its own measurement.** "`ts_rank`/
+> `ts_rank_cd` have no IDF" is TRUE (`#8488`) — and it is why a naive port of our term list LOSES
+> (−6.33 pts @3, −10.00 at every width ≥ 10). The fix is measured, not argued: the read asks for
+> `plainto_tsquery(query)` **∪** our term list (Postgres indexes `tools/test_lane.py` as ONE `file`
+> lexeme, which a split term list cannot address — all 30 `path` rows lost), and ranks the exact tier
+> above the union tier (an OR-only ranking rewards matching MORE common terms). Both live in
+> `record_lexical.text_statement`.
+>
+> ⚠️ **The `pg_search` + tokens arm in `#13103` (0.9500 @3, −1.33 pts, p = 0.557) is NOT the arm that
+> ships.** This product's posture is built-in `ts_rank` — no extension, no preload, no worker, no AGPL
+> (`#13099` §6). The shipped arm is `ts_rank_cd` + our term list and it was measured separately; the
+> two are not compared as if they were one claim.
+
+The paragraphs below are the RECORD OF THE PRIOR DECISION and the measurement that opened it. They
+are kept because the reopen's evidence is their content — ⛔ not because they still describe the
+system.
 
 `ts_rank`/`ts_rank_cd` have **no IDF and no length normalisation**; independent measurement
 puts Postgres full-text **8–23 nDCG@10 points behind BM25**, with its hybrid scoring **below
@@ -333,10 +383,13 @@ Independently of all of it, `to_tsvector` cannot reproduce the product's tokeniz
 **A separate leg the move does not touch:** the in-memory sklearn **TF-IDF** fallback (`tortoise/sparse.py` — what `sparse.py` calls "the embedded
 backend", a different leg from the falkordblite lane named above) is outside `db.idx.fulltext` entirely, so "the text index stays" says nothing about it.
 
-**Therefore:** the text index **stays** until **M3** measures a BM25-capable Postgres option (extensions
-are candidates, not assumptions) with **score distributions**, not only ranks, plus the identifier
-fixture. Moving it opportunistically would trade a known cost win for a measured quality loss — the
-opposite of the ordering in §5.
+**Therefore:** the text index **stayed** until **M3** measured a BM25-capable Postgres option
+(extensions are candidates, not assumptions) with **score distributions**, not only ranks, plus the
+identifier fixture. Moving it opportunistically would have traded a known cost win for a measured
+quality loss — the opposite of the ordering in §5. ⛔ **That condition is now MET and the move has
+HAPPENED** (`#15597`, this section's STATUS block): M3 measured, `#13103` measured the tokeniser,
+`#13099` measured the ranking gate, and `#15597` measured every label. The chain is the point — the
+move was NOT opportunistic.
 
 > **STATUS — M3 is measured (2026-11-13, `#12298`).** The qualifiers above are resolved **in the respect
 > this measurement answers — recall@k on the FTS leg in isolation — and on that question this
@@ -501,9 +554,11 @@ says so (`signals_informative: false`).
 
 ## 7. The window — what the graph holds once it must be bounded
 
-**Why the window exists at all:** a *complete* graph costs **\$11.01/tenant** against a **\$5.70** budget
-(30 % of \$19) — **193 %, and its RAM line alone is \$8.75 (154 %)** (§8.1; the RAM line is NOT the tenant's
-cost, which §8.1 says explicitly). Density does not fix it — `$58.33` is already the DENSEST tier's per-GB rate, and density cannot
+**Why the window exists at all:** a *complete* graph costs substantially more per tenant than the **storage
+target** the pricing rule sets (30 % of the tier's price, \$5.70 at solo) — **in total, and on its RAM line
+alone**; §8.1 carries that comparison; its arithmetic is cost basis and lives in the private company repo
+(see §8). Density does not fix it — the per-GB rate we pay for **graph data** is already the DENSEST
+tier's — and density cannot
 shrink a tenant's own graph bytes; it only spreads the *fixed* lines. **The window is what makes the pricing work at scale.**
 
 ⚠️ **Where the \$5.70 comes from, because the document it amends records a different ceiling.** `STORAGE-ARCHITECTURE.md` §1
@@ -511,11 +566,12 @@ records the product constraint as *"a \$19 price with < \$9 total cost per user"
 "\$9 → \$19 budget"; the **30 %-of-price** target here is the owner's 2026-11-07 sizing rule for the
 **storage AND shared-project lines together** (the owner's words cover falkor and postgres in one budget, §8),
 and it is **strictly tighter** than that ceiling (\$5.70 < \$9). Both are quoted so neither is mistaken for the other:
-against the older **\$9 total-cost ceiling** a complete graph's **RAM line** is **~97 % of it** and its **total is ~122 %** (above it), while against the **\$5.70 storage target** the RAM line is **154 %** and the total **193 %** — and
-the target is what governs the window. **The rule's recorded home is §8**, which quotes the owner's own words
+against the older **\$9 total-cost ceiling** a complete graph is above it on both the RAM line and the total,
+while against the **\$5.70 storage target** it is further above — the per-tenant multiples are §8.1's, in the
+private company repo — and the target is what governs the window. **The rule's recorded home is §8**, which quotes the owner's own words
 (`#4051` comment [`6712622492`](https://github.com/daniel-ospina/tortoise/issues/4051#issuecomment-6712622492))
 and derives every threshold from them — so the target is no longer an unhomed figure. §2.0's marker states the
-same two figures (the §8.1 total of \$11.01 against the \$5.70 target) rather than citing this section; the
+same comparison (a complete graph's per-tenant total against the \$5.70 target, above it) rather than citing this section; the
 derivation itself is §8 below. ⚠️ The owner's words bound **solo** (30 % of \$19 = \$5.70); carrying the rule to pro and team
 is this document's generalisation, recorded in the same thread (comment
 [`6712718679`](https://github.com/daniel-ospina/tortoise/issues/4051#issuecomment-6712718679)), and the
@@ -526,9 +582,9 @@ phase rule, so nothing decides the beta here; §9's M2 measurement is what gates
 phase, and it does not arm the window (§9.1). The bounded-cache
 literature measures latency and hit rate, not answer quality, and the best trace-aware policy reached ~54 %
 hit rate for 2-hop expansions — so arming it on a guess is exactly the quality risk this document ranks
-first. Private-beta therefore runs **complete** and **above the 30 % target, knowingly** — **193 % of it on the
-total per-tenant basis, §8.1** (the RAM line alone is 154 %, and it is also above the older <\$9 total-cost
-ceiling) — bounded by a small known tenant count, and the window is armed only when M2 says it is safe — which it does not: §9.1 measures the cost as exactly the eviction **on `:Object`**, where `found@deep` equals the resident share in every arm; on `:Point` the cost is the eviction **plus** the lexical leg's own ceiling (~11.7 points of it at `tail@0.5`, where `found@deep` is 0.410 against a resident share of 0.5267), so arming additionally needs a decision no measurement can make — §9.1 names the
+first. Private-beta therefore runs **complete** and **above the 30 % target, knowingly** — in total and on the
+RAM line alone (§8.1), and above the older <\$9 total-cost
+ceiling too — bounded by a small known tenant count, and the window is armed only when M2 says it is safe — which it does not: §9.1 measures the cost as exactly the eviction **on `:Object`**, where `found@deep` equals the resident share in every arm; on `:Point` the cost is the eviction **plus** the lexical leg's own ceiling (~11.7 points of it at `tail@0.5`, where `found@deep` is 0.410 against a resident share of 0.5267), so arming additionally needs a decision no measurement can make — §9.1 names the
 three shapes, and §10 records the trigger that has now fired. **The guardrails that make it
 safe ship before private-beta regardless**, so the eventual switch is a configuration change with measured
 justification, not a redesign in front of customers.
@@ -552,9 +608,62 @@ scheduling question, not a feasibility one — *for the vector index***, which i
 removes. ⚠️ **The window KEEPS the fulltext index in the graph** (decision item 2, §6.2), so the index that
 stays is exactly the one that record did not measure: if a kept `db.idx.fulltext` — or a range — index blocks
 a restore the way the vector index did, then the window is a feasibility question again, and that leg is
-**M4's** to settle rather than this document's to assume. The residual cost is exactly what §1.5 item 3
+**M4's** to settle rather than this document's to assume. ✅ **M4 has now settled the FULLTEXT half
+of it** — a kept fulltext index does block, and it is the CHEAPER index:
+`docs/evidence/13103-m4-index-block-matrix/` measures all four arms
+on one engine and one payload at 5 000 / 20 000 / 90 000 nodes, with a bystander issuing a real query on a
+**different graph**. At 20 000 nodes the other tenant is blocked **319.0 ms** by the kept fulltext index
+against a **2.7 ms** idle baseline (its own arm's, measured in the same run), where the vector index blocks
+**1 870.3 ms** — **5.9×** more on the same engine and payload by block (its RESTORE is **0.346 s** against
+**1.887 s**, **5.5×**; at 90 000 the pair is **7.6×** by block, **7.4×** by restore, where fulltext blocks
+**1 566.5 ms**). ⚠️ **Those multipliers are ONE RUN PER CELL and they do not survive a repeat.** The
+evidence record measured the 20 000 fulltext arm twice; the clean-arm run read **0.316 s / 254.7 ms**
+against the committed **0.346 s / 319.0 ms** (**−9 % / −20 %**), which moves that cell's pair to **5.97× by
+restore** and **7.34× by block**. The DIRECTION is solid — the arm's block is **~70×** clear of the
+`_blocked <= _idle_worst` threshold, so no plausible baseline reading flips it — but **5.5×/5.9×
+is a cell figure, not a constant**, and quoting it as the general one would be the same over-read this
+section refuses for the `+27 %` below. The 90 000 arms were run once each; their repeat-run spread is
+**not** known. And the two costs **add by RESTORE**
+(**2.308 s** with both, against **2.164 s** predicted from the parts — the floor-relative form
+`D ≈ B + C − A` with the noindex floor removed, `1.887 + 0.346 − 0.069`; mildly super-additive, +6.7 %,
+never multiplicative; by **block** the same four cells read **2 300.0 ms** against **2 126.5 ms**,
+**+8.2 %**, so the measure matters and neither reading is multiplicative). So the pause the window keeps is a **tail-latency
+event, not an outage**, and it is a scheduling rule (§7's admission-control row, and #12766's §7 point 4: it
+matters if first touches *cluster*) rather than a reason to revisit the index decision. ⛔ **A cheap lever exists
+but is NOT recorded here as a property:** dropping the fulltext index *before* the dump moved the rebuild to a
+background build and took its `PING` bystander to **10.6 ms / 41.2 ms** on #12766's own (embedding-free)
+payload at **+27 %** whole-cycle cost **at 20 000 nodes** (0.536 s vs 0.422 s) — ⚠️ **and at 90 000 the same
+pair is 1.603 s vs 1.654 s, a wash (−3 %)**, so the +27 % is a 20 000-node figure and quoting it as the
+general one would be the over-read this section refuses elsewhere. Note the instrument: those two figures are
+`PING` readings, not the other-tenant QUERY probe used above, so they bound liveness and not cross-tenant
+latency. #12766's §10 records the background build as *"not attributed"* and
+calls the mitigation *"a proposal, not a behaviour"*. It is **not measured on the payload this measurement
+owns**, so it is a candidate remedy, not a settled one — the mechanism would be widening
+`restore_graph_key_safe`'s drop set, which is a different question from the text-index placement §6.2
+has already settled: by default a store with an armed record text reader builds no fulltext index to
+drop, but an operator-pinned store (`TORTOISE_GRAPH_FULLTEXT_INDEX=1`) and a store whose retirement
+the engine refused both still carry one, and there the two questions meet. The residual cost is exactly what §1.5 item 3
 already reserves: re-materialising a window still peaks at **4.9–5.9×** its resting size (the policy table below),
 and that peak is a graph-memory peak, not an index one.
+
+⚠️ **The ✅ above covers the FULLTEXT half of that leg and NOT the range half.** The matrix carries no
+`RANGE` arm (that record's §9, `docs/evidence/13103-m4-index-block-matrix/README.md`), so *"the index that stays is exactly the one that record did
+not measure"* is now fully answered for `db.idx.fulltext` and only partially for a range index. The
+range answer stays where it was actually measured, and it is partial: #12766 §10 (a 90 000-node range
+block, 329 ms window / 217.6 ms caught, and *consistent* with — not measured as — a block at 20 000
+nodes) and #12768 (a payload-carried range index answers **short** after a restore — a correctness
+surface that outranks this scheduling one). Nothing here should be read as closing the range leg.
+
+⛔ **"The index that stays" no longer means what this paragraph's earlier form meant, and the
+STATUS is §6.2 above.** §6.2's decision item 2 (*the text index stays in the graph*) was REVERSED
+by the owner on 2026-12-07 (`#15597`): the graph keeps its fulltext index **only where no record
+text reader is armed** (`tortoise/graph_text_index.py` → `record_lexical.armed()`), and the moves
+above are the cost of that surviving fallback leg. Read the ✅ as *"if this store's window keeps a
+fulltext index, that index blocks, and it is the cheaper one"* — not as a case for keeping one on a
+store that has an armed reader, **which builds none by default** (`graph_text_index.enabled()`;
+⚠️ an operator can still force one on with `TORTOISE_GRAPH_FULLTEXT_INDEX=1`, and an armed store
+whose retirement the engine REFUSED still carries its index — `REFUSED_MARKER_KEY` — so "armed"
+is not a synonym for "index-free").
 
 **The unit of RESIDENCY is a CLOSED component, not a node.** A pinned hub whose neighbours were evicted
 pays for the node and still cannot complete the walk. Pinning closed neighbourhoods (1–2 hops) also
@@ -568,7 +677,7 @@ content"* (`docs/retention-and-deletion.md` §"A different axis: the product-usa
 retaining user **content** for any length"*) — is untouched: §4
 records that `FalkorDB` is a derived cache, never authoritative, so §11 excludes retention because there
 is **none here**. Read §7 as sizing what is *resident*, never as a TTL on what is *kept* — a per-node TTL
-is the bound `docs/architecture/CONSUMPTION-MODEL.md` forbids as *"any bound that shrinks what a customer
+is the bound `docs/architecture/CONSUMPTION-MODEL-CHANGELOG.md` forbids as *"any bound that shrinks what a customer
 may keep, however it is denominated"*, and it is not this.
 
 **The policy, as researched:**
@@ -631,10 +740,13 @@ graph-scoped), per `#11758` — a pin is not a per-user escape from an account's
 
 ## 8. Cost — per tier, derived from the 30 % rule
 
-Rates per §17.4.1 (vendor pages, **verified 2026-10-10 — re-check before a published tier; a rate move moves
-every number here proportionally**): FalkorDB **\$43.75/GB-month provisioned** at the 8 GB tier, and a graph
-may occupy **75 %** of it ⇒ **\$58.33 per GB of graph data**; Postgres disk **\$0.125/GB**; plan `$25` +
-compute `$60` per project.
+Rates per §17.4.1 (vendor rate card, **verified 2026-10-10 — re-check before a published tier; a rate move moves
+every number here proportionally**): FalkorDB **\$350 / 8 GB / month provisioned** at the 8 GB tier (\$73 on the
+1 GB STARTUP tier), and a graph may occupy **75 %** of it; Postgres disk **\$0.125/GB**; plan `$25` +
+compute `$60` per project. ⛔ **What we pay per GB of graph data — the provisioned rate carried through that
+75 % occupancy — is cost basis, and is not published in this repo** (`#15536`/`#15605`; `CONTRIBUTING.md`, "May
+this be committed to a public repo?"). The arithmetic is in the private company repo,
+`finance-accounting/model/pricing-cost-basis.md`; every rate a reader needs to reproduce it is on this line.
 
 **The rule, in the owner's own words** (`#4051` comment
 [`6712622492`](https://github.com/daniel-ospina/tortoise/issues/4051#issuecomment-6712622492), 2026-11-07):
@@ -654,24 +766,37 @@ the pro and team rows is this document's**, and a reader who needs authority for
 the rule's form carried to another price, not as a ruling on pro or team.
 
 For a tier priced `P`, with a record allowance of 1 GB, the threshold must be solved *together with density*,
-since the shared project line is `$85 ÷ tenants`:
+since the shared project line is `$85 ÷ tenants`. Every term below is a **rate from the vendor's own card** — the
+provisioned rate per MB is its `$350 / 8 GB` line, and the shared line is its `$25` plan plus `$60` compute — so
+the formula carries no derived cost basis:
 
 ```text
-provisioned MB per tenant  p = (0.30·P − $0.125) ÷ ($43.75/1000 + $85/8000)
+R_ram       provisioned rate per MB     = $350 ÷ 8000          # the PRO tier's card line
+R_shared    plan + compute per MB       = ($25 + $60) ÷ 8000
+R_record    record rate, 1 GB allowed   = $0.125
+
+provisioned MB per tenant  p = (0.30·P − R_record) ÷ (R_ram + R_shared)
 graph window               = 0.75 · p                       # a graph may occupy 75 % of provisioned RAM
-tenants per 8 GB instance   = 8000 ÷ p                      # this also sets the shared project line
+tenants per 8 GB instance   = 8000 ÷ p                       # this also sets the shared project line
 ```
 
-| tier | price | 30 % budget | provisioned / tenant | **window target** | tenants per 8 GB instance | RAM \$ | shared \$ | record \$ | **total** | **% of price** |
-|---|---|---|---|---|---|---|---|---|---|---|
-| **solo** | \$19 | \$5.70 | 103 MB | **≈77 MB** | 78 | \$4.49 | \$1.09 | \$0.13 | **\$5.71** | **30.0 %** |
-| **pro** | \$25 | \$7.50 | 136 MB | ≈102 MB | 59 | \$5.93 | \$1.44 | \$0.13 | **\$7.50** | **30.0 %** |
-| **team** | \$149 | \$44.70 | 820 MB | ≈615 MB | 9.76 | \$35.87 | \$8.71 | \$0.13 | **\$44.71** | **30.0 %** |
-| free / anon | \$0 | **\$0** | — | **0** | — | — | — | — | — | funded from paid margin, or no cache |
+| tier | price | 30 % target | provisioned / tenant | **window target** | tenants per 8 GB instance |
+|---|---|---|---|---|---|
+| **solo** | \$19 | \$5.70 | 103 MB | **≈77 MB** | 78 |
+| **pro** | \$25 | \$7.50 | 136 MB | ≈102 MB | 59 |
+| **team** | \$149 | \$44.70 | 820 MB | ≈615 MB | 9.76 |
+| free / anon | \$0 | **\$0** | — | **0** | — |
 
-⚠️ **The basis, because the two earlier figures in this section do not count the same components.** Every
-cell above is a **TOTAL per tenant** — RAM **plus** the shared project line **plus** the record — because a
-per-byte cost compared against the whole budget is an error this document has already had to fix. The
+⚠️ **The per-tenant COST lines are deliberately absent from that table.** The RAM, shared-project and record
+cost per tenant, and the total's percentage of the target, are `#15536`'s cost basis: they invert in one
+multiplication to the per-GB rate this section withholds, so printing them would undo the removal. They are in
+`finance-accounting/model/pricing-cost-basis.md` with the rest of the derivation, and the **conclusion** they
+carry is stated in prose — a complete graph sits **above** its tier's target; the windowed one is designed to
+land **on** it. A reader who needs the multiple re-derives it from the rates above.
+
+⚠️ **The basis, because two earlier figures in this section did not count the same components.** Every per-tenant
+figure, wherever it is stated, is a **TOTAL** — RAM **plus** the shared project line **plus** the record —
+because a per-byte cost compared against the whole budget is an error this document has already had to fix. The
 **window target** column is a **budget-derived target, not a measurement**: no windowed graph exists, and the
 window is armed only after M2 (§1.5, §7), and M2's answer is that it must not be armed as specified (§9.1). And **the 150 MB graph figure those targets scale from is an
 ESTIMATE** from `GRAPH.MEMORY USAGE` — a sampling instrument — so it is a dated estimate, not a bound. ⚠️ **Its
@@ -679,8 +804,8 @@ known omissions bias ONE way:** `STORAGE-ARCHITECTURE.md` §2.1 records that it 
 (measured 8.5×–21.7× under-report on the index share, ~2× on the total) and excludes per-graph/Redis-key
 overhead, so the real graph is larger than measured; only the SAMPLING error itself runs both ways.
 
-**The record allowance is not a trade — it is a rounding choice.** The record is **467× cheaper per byte**
-(\$58.33 ÷ \$0.125 = 466.7), so **1 GB costs \$0.125 — printed as \$0.13 — i.e. 2.2 % of solo's \$5.70 budget — and displaces only ≈2 MB of
+**The record allowance is not a trade — it is a rounding choice.** Postgres disk is a fraction of the RAM rate,
+so **1 GB costs \$0.125 — printed as \$0.13 — i.e. 2.2 % of solo's \$5.70 target — and displaces only ≈2 MB of
 window.** Set it by what the product wants to promise and state it beside the window.
 
 ### 8.1 The two states, on the same basis
@@ -690,19 +815,18 @@ window.** Set it by what the product wants to promise and state it beside the wi
 | graph per solo tenant | ~150 MB — **an estimate**, see the basis note above | ~77 MB — the **target** the formula above yields |
 | provisioned per tenant | 200 MB | 103 MB |
 | tenants per 8 GB instance | 40 | 78 |
-| RAM + shared + record | \$8.75 + \$2.13 + \$0.13 = **\$11.01** | \$4.49 + \$1.09 + \$0.13 = **\$5.71** |
-| vs the \$5.70 budget | **193 %** — above, and accepted knowingly | **100 %** — the budget, to the cent after rounding (the unrounded model is \$5.70; the printed cells round up by \$0.01) |
-| the same, RAM line alone | \$8.75 = **154 %** of the budget | \$4.49 = **79 %** of it |
+| per-tenant cost vs the \$5.70 target | **above it** — on the RAM line alone and in total; accepted knowingly | **on it** — the target, to the cent after rounding (the unrounded model is \$5.70; the printed cells round up by \$0.01) |
 
-⛔ **The last row is the one that misleads, and it is here deliberately.** The **RAM line alone** already
-exceeds the whole budget for a complete graph (154 %), and the earlier text quoted that as if it were the
-tenant's cost; the honest figure is the **total, 193 %**. Both are printed so the weaker claim cannot be
-mistaken for the stronger one.
+⛔ **The two comparisons must not be collapsed, and that is why both are named rather than totalled.** The
+**RAM line alone** already exceeds the whole target for a complete graph, and earlier text quoted a single
+percentage as if it were the tenant's cost; the honest statement is the **total**, which is further above than
+the RAM line. Both are named here so the weaker claim cannot be mistaken for the stronger one, and the figures
+behind them are in `finance-accounting/model/pricing-cost-basis.md` — they invert to the withheld per-GB rate.
 
 ⚠️ **And the Postgres side is not free of unknowns, only of cost:** under both states the dominant
 **unmeasured** lines are compute tier, provisioned IOPS and egress, driven by the **miss rate** — which
 nobody has measured (§17.4.6). Everything above is the **storage and shared-project** lines and says so —
-the `shared $` column is `plan $25 + compute $60` per project divided by tenants, where $60 is an **assumed**
+the shared-project line is `plan $25 + compute $60` per project divided by tenants, where $60 is an **assumed**
 compute line and the **tier choice itself is unmeasured**: a higher compute tier raises that column and the
 total with it.
 
@@ -723,14 +847,14 @@ prints it.
 | **M1** | vector move: recall@10 vs exact ground truth, p95, **and the shortfall rate at 1 % / 10 % / 50 % selectivity** — **measured PER LABEL over the served set, because the labels do not start from the same place:** `Point`/`Operator` were already ANN-served (the graph's one HNSW index), `Event`/`Source`/`Document` were unindexed graph-side and move to `pgvector` when the record serves them, and `Object`/`Subject` stay on `scan_fallback` until the status-fold gap closes (§ above). | whether the move ships — a recall-only test is not sufficient (§6.1), and neither is a `Point`-only one: grading the move on the label that was already indexed says nothing about the labels whose mechanism is the point of the move. The line-set that makes it decisive contains **known-terminal** entities: without them, a leg that returns rows it should hide looks identical to one that hides correctly (`#689`) |
 | **M2** | **retrieval quality under a windowed vs complete graph**, on a fixed query set | the gate that ARMS §7 (post-measurement) — the literature has no answer; the result is §9.1 |
 | **M3** | text ranking: a BM25-capable Postgres option vs the current `db.idx.fulltext` scores, **score distributions** + the `#8933` identifier fixture | whether the text index ever moves (§6.2) |
-| **M4** | rebuild peak memory and latency per tenant at the real window size, **and whether a KEPT `db.idx.fulltext` or range index blocks a restore the way the removed vector index did (§7)** | the 6× headroom (§7), the #1 risk — and whether §7's window is a feasibility question after all |
+| **M4** | rebuild peak memory and latency per tenant at the real window size, **and whether a KEPT `db.idx.fulltext` or range index blocks a restore the way the removed vector index did (§7)** | the 6× headroom (§7), the #1 risk — and whether §7's window is a feasibility question after all. **The fulltext half is ANSWERED** (§7, `docs/evidence/13103-m4-index-block-matrix/`); the range half is **not** |
 | **M5** | the **miss rate** per tenant (a DIFFERENT M5 from `STORAGE-ARCHITECTURE.md` §15's, which asks where the vector index lives and was answered 2026-11-07) | the compute/IOPS/egress tier — the result is §9.2 (`#14015`) |
 
 ⛔ **What M1 does NOT cover, and must not be read as covering: model identity.** Neither leg compares `embedding_model`/`embedding_revision` — the dimension is the only gate on either side (`record_embedding_vector` returns NULL for anything that is not 384 long, the same semantics as the graph's `required_embedding_dim`, `#4280`), and no record table carries a model column (`grep embedding_model supabase/migrations/*.sql` → nothing). So a corpus holding vectors from two models is ranked **across two spaces** after the move exactly as it is today, with a plausible-looking ranked list either way. The move is neutral on this — it neither creates nor fixes it — but "aligned" does not include it, and M1's line-set needs at least one stale-model row or the measurement cannot see the difference at all.
 
 ⛔ **Nor does the shortfall assertion measure lag — it is snapshot-blind to it in the ordinary case.** The assertion counts what the filter selects **on the same connection and in the same transaction** as the read it checks (`record_vector.vector_search`'s shortfall assertion: `count(*)` on the same table, same cursor — cite by symbol, the line drifts with every insertion above it, `#10524`) — but that transaction pins no snapshot here: this read sets no isolation (`record_serve.open_record` and the `_default_connect` beneath it pin only a transaction-local `statement_timeout`), so the pair sits at the connection default — READ COMMITTED unless the DSN says otherwise — and each statement then takes a fresh snapshot, so a projection committing between the two makes the count exceed the rows and raise a spurious `VectorShortfall`. (The `#12894` guard, `record_allocator.require_read_committed`, binds the ALLOCATION path, not this read.) That is the ONE way this assertion can see lag, and it sees it as a failure rather than as lag. So a record that has *not yet applied* the journal reports `available == len(rows)` and raises nothing: the shortfall it exists to catch (§6.1) and a record that is merely behind are the same reading. Atomicity is **caller-dependent, not structural** — the projection seam spans the journal append only if the caller injects an open connection (`record_writer.RecordWriter.write`, its `conn` parameter), and `last_applied_seq` (mechanism 2 of `STORAGE-ARCHITECTURE.md` §3's divergence list) exists in `consistency.py` and is not read by this leg. So *aligned* has a **temporal axis** that no instrument here measures yet, and the correct action is to measure whether a caller leaves the pair non-atomic before adding a watermark read — not to assume it does, and not to assume it cannot.
 
-⛔ **And do not "improve" the fallback's telemetry — its ambiguity is a decision (`#4999`).** When the record leg raises, the read falls through to the graph branches and is recorded as `scan_fallback` — **the same value** a never-served label carries. A fifth mechanism distinguishing "record leg failed" from "label was never served" looks like an obvious fix and is not: the alert surface's question is *"an index was expected and was not used"*, and splitting the value splits that question into two series, one of which fires on `:Object`/`:Subject` by design. The fallback's cost changes with the **sequencing**, not with its label: once the record serves the leg (**step 1**) it is a brute-force scan over the retained `embedding` property — latency, not correctness — and if that property goes away with the graph copy (**step 2**, a later release) the same exception returns an **empty answer with `reason=no_embeddings`, not an error**: the graph branch returns `[]` without raising (`search_engine.py:4680-4684`, `:4755-4757`), so it degrades silently unless the trace is actually read — the same "reports as a WIN" class this document exists to catch.
+⛔ **And do not "improve" the fallback's telemetry — its ambiguity is a decision (`#4999`).** When the record leg raises, the read falls through to the graph branches and is recorded as `scan_fallback` — **the same value** a never-served label carries. A fifth mechanism distinguishing "record leg failed" from "label was never served" looks like an obvious fix and is not: the alert surface's question is *"an index was expected and was not used"*, and splitting the value splits that question into two series, one of which fires on `:Object`/`:Subject` by design. The fallback's cost changes with the **sequencing**, not with its label: once the record serves the leg (**step 1**) it is a brute-force scan over the retained `embedding` property — latency, not correctness — and if that property goes away with the graph copy (**step 2**, a later release) the same exception returns an **empty answer with `reason=no_embeddings`, not an error**: the graph branch returns `[]` without raising (`search_engine.py:4824-4828`, `:4903-4906`), so it degrades silently unless the trace is actually read — the same "reports as a WIN" class this document exists to catch.
 
 ### 9.1 M2 — measured, and it does not arm the window
 
@@ -846,6 +970,67 @@ home argued with this evidence, never a silent adoption; or the window excludes 
 and is sized against §8's target on that basis; or every demoted answer is labelled with a reason and
 repaired from the record, which needs a record-served set read the record does not have.
 
+**✅ THE THIRD ROUTE IS NOW BUILT (#13103).** The set read this paragraph says the record does not have
+exists: `tortoise/record_lexical.py` is a Postgres `ts_rank_cd` candidate generator over all five
+fulltext labels (`public.point` / `public.object` / `public.subject` / `public.event` /
+`public.source`), and since `#15597` `run_fts_query(pg_text=…)` asks the record FIRST and treats the
+graph's `db.idx.fulltext` leg as the fallback; `sdk._fault_in_missing` reads a hit's CONTENT back from
+the record when the graph cannot describe it. So a demoted node is findable again, which is what the "cannot mint an id for
+a node it does not index" paragraph above said was impossible without a reopen — and since `#15597`
+the graph is not even asked when the record answers, so the demotion the window causes no longer
+bounds the search at all. ⚠️ WHETHER the record is asked at all is still the RESIDENCY ROUTER's
+decision (`#15546`): a `serve` route supplies no searcher, and a deployment the router serves pays
+nothing beyond the `:Meta` read that decided it. `#15597` inverted the ORDER, not that gate.
+⛔ **BUT A STAND-DOWN IS HONOURED ONLY WHILE THE GRAPH STILL CARRIES ITS INDEX.** `serve`'s premise
+is *"the graph's index covers everything the query can match"*, and `#15597`'s placement RETIRES that
+index on exactly the store where this leg is armed — so on an armed store the route is declined and
+the record is asked anyway (`sdk._record_lexical_searcher`). Honouring it there would answer
+`index_missing` to every text query on all five labels, silently.
+
+⛔ **This paragraph described the pre-#15597 placement and no longer does.** §6.2's decision (the text
+index stays in the graph) was REVERSED by the owner on 2026-12-07 (`#15597`) and the move shipped:
+`record_lexical` is now the leg's PRIMARY surface and the graph is the fallback (§6.2's STATUS block).
+What remains TRUE and load-bearing here is the FUSION property that made the tail safe — each leg
+answers in the same `[(id, score), …]` shape and the caller fuses by RANK, so whichever store answered,
+the pool is built the same way. ⛔ The TAIL itself is **gone**, not idle: with the record answering
+first, every path that reached it had already asked the record, so re-asking could only repeat an
+answer or a failure. What is kept is the FALL-THROUGH: an EMPTY record answer hands the read to the
+graph, because the graph can hold a node the record has not projected yet and a projection lag must not
+become an invisible miss.
+
+The scorer is Postgres's own, and it was chosen on measurement rather than taste: #13099 measured it on
+our committed corpus as within noise at the head and **significantly ahead at depth** (+9.23 nDCG@100
+[+6.68, +11.85], +13.58 recall@100 [+10.46, +16.78]) with a 64 KB GIN index, no extension, no preload,
+no worker and no AGPL. Ahead at DEPTH is the half a tail needed; since `#15597` the leg answers
+FIRST, so the head is measured too — per label, in `docs/research/2026-12-09-15597-text-move/`.
+
+**And it costs no restore.** This section's two restore prices — measured **0.03 s** index-dropped and
+**1.585 s** with the fulltext index kept, *"and that one blocks other tenants"* — are both costs of
+putting a node BACK. The fault-in leg restores nothing: it answers from the record and returns, so the
+graph's fulltext index is never rebuilt on a search path and the tenant-blocking arm cannot be reached
+from here by construction. What the tenant pays instead is a repeated record read for a node that stays
+cold — exactly the `fault_in_rate` §9.2's own table measures, at pro's window on a 150 MB graph; the
+figure is NOT restated here, because §9.2 owns it and a second copy is a number that can go stale
+without its owner — and it is counted rather than assumed (`record_serve.FALLBACK_NOT_RESIDENT`).
+
+⚠️ **What this closes and what it does not.** It closes the FINDABILITY half: a demoted node comes back
+with its content, labelled `residency: "faulted-in"` (with `servedFrom: "record"` and
+`fallbackReason: "record-not-resident"`), which is this section's *"every demoted answer is labelled
+with a reason"*. It does **not** close the *"`found@deep` ≈ the resident share"* loss on the COVERAGE
+axis — a record candidate can only exist for a query the record can answer, so the window's own
+coverage remains the ceiling on what any fill can reach; and it does **not** satisfy the `:Point`
+ceiling, which §9.1 attributes to the LEG and not to the window. The window's own arming is still
+`#13989`'s (and it sequences behind `#15138`), not this route's.
+
+⚠️ **`source` / `document` DO answer, and the D10 split is applied in SQL.** The `:Source` population
+holds a document node and a provenance Source behind one index; the graph carries the discriminator as
+`props.documentKind`, and the record carries it as the REAL COLUMN `document_kind` — so
+`entity_type="document"` ⇒ `document_kind IS NOT NULL` and `"source"` ⇒ `IS NULL`, applied BEFORE
+`LIMIT` exactly as the graph branch applies `documentKind`. Serving one half without that discriminator
+was the D10 defect §6.2's leg documents; all five fulltext labels answer on the record
+(`record_lexical.LABEL_SERVED`), and the one declared exclusion is `operator`, whose rankable surface
+the record refuses as columns (`record_lexical.LABEL_NOT_SERVED`).
+
 ### 9.2 M5 — measured: the miss rate a window produces, and where it stops paying
 
 The record is `docs/evidence/14015-m5-miss-rate/` (README + artifact + the instrument
@@ -861,29 +1046,45 @@ path emits one (§5's Q2), and the labelling remains a separate obligation from 
 
 **The curve is the complement of the population's Lorenz curve**, because §7's residency is scored by
 usage (`#13989` criterion 1) rather than by creation: at coverage `F`, `fault_in_rate(F) = 1 − (the
-share of QUERY MASS in the hottest F of nodes)`. Measured on the real capture corpus (27 files, 738
+share of QUERY MASS in the hottest F of nodes)`. Measured on the real capture corpus (41 files, 779
 lines), with the shipped windows read from `product/pricing.json` (`S` = the tenant's graph in MB,
 `F = min(1, W/S)`):
 
 | tenant graph `S` | solo (77 MB) | pro (102 MB) | team (615 MB) |
 |---|---|---|---|
-| **150 MB** (§8's reference estimate) | 10.1 % `:Object` / 5.2 % `:Point` | 5.7 % / 1.4 % | **0 %** / 0 % |
-| 300 MB | 20.9 % / 25.9 % | 16.6 % / 16.5 % | 0 % / 0 % |
-| 600 MB | 32.5 % / 50.0 % | 27.4 % / 40.9 % | 0 % / 0 % |
+| **150 MB** (§8's reference estimate) | 9.9 % `:Object` / 6.3 % `:Point` | 5.5 % / 1.5 % | **0 %** / 0 % |
+| 300 MB | 21.0 % / 28.7 % | 16.5 % / 18.7 % | 0 % / 0 % |
+| 600 MB | 32.8 % / 54.6 % | 27.7 % / 45.3 % | 0 % / 0 % |
 
 ⚠️ **Every `0 %` above is a FULLY-RESIDENT graph** — the absence of a window rather than a good miss
 rate. A team tenant below 615 MB evicts nothing, so that cell says nothing about the window's quality.
 
 **Where it flattens, in the form an allowance needs** — the largest tenant a tier's window still holds
-at a 10 % miss bar: **solo ≈149 MB (`:Object`) / ≈184 MB (`:Point`); team ≈1.19 GB / ≈1.47 GB.** Stated
+at a 10 % miss bar: **solo ≈152 MB (`:Object`) / ≈172 MB (`:Point`); team ≈1.21 GB / ≈1.37 GB.** Stated
 as a size rather than a rate because the owner's criterion (`#13989`) is *"an amount that's good enough
 the system works"* — a tenant size, not a percentage.
 
+**The marginal megabyte, and the reason it is the WINDOW that sets it.** §11 of the record reads the
+same curve in pp per MB: at solo's 77 MB the next MB removes **0.190** pp of `:Object` fault-in on a
+150 MB tenant and **0.229** pp on a 1200 MB one, while at team's 615 MB it removes **0.024** pp. An 8×
+change in tenant size moves the marginal by ~20 %; the **8×** change in WINDOW (77 → 615 MB) moves it by
+**8–10×**, because with `F = W/S` the `S` cancels out of `d(fault_in)/dW`. So the megabyte loses value
+because the window grows, not because the tenant does — and **a team tenant is either fully resident
+(marginal 0 by construction) or large enough that its window sits on the flat tail**.
+
+**And the tier price buys scale, not miss rate.** §12 states the relationship from measurement rather
+than estimation: MB per USD is flat to within 2 % across the three tiers, the curve is concave in MB,
+and the covered tenant held at the 10 % bar per USD/month is 7.97 / 8.03 / 8.12 MB of `:Object`
+(9.03 / 9.09 / 9.20 `:Point`). **Paying more buys the same miss rate at a larger size — never a lower
+miss rate at the same size** — which is the measured form of the owner's *"not nudging them to pay
+more and more and more"*. ⛔ It sets no price: the price is `product/pricing.json`'s and the windows are
+asserted equal to it.
+
 ⛔ **Neither label's curve has a knee, and that is the finding rather than a gap in it.** Under "a
-doubling of the window removes < 2 pp", `:Object` gives a near-constant **10.4 – 12.0 pp per doubling
-after the first** (its first doubling, `0.05→0.10`, removes **15.5 pp**) (log-linear) and `:Point` decays
-faster — from its peak doubling (**24.6 pp** at
-`0.15→0.30`; **24.2 pp** at `0.20→0.40`) down to **5.6 pp** at `0.50→1.00` — without ever reaching the
+doubling of the window removes < 2 pp", `:Object` gives a near-constant **10.2 – 12.2 pp per doubling
+after the first** (its first step, `0.05→0.10`, removes 13.8 pp and is excluded for that reason) and `:Point` decays
+faster — from its peak doubling (**27.2 pp** at
+`0.15→0.30`; **25.8 pp** at `0.20→0.40`) down to **6.8 pp** at `0.50→1.00` — without ever reaching the
 bar. So **"good enough" has to be a DECLARED bar, not a discovered knee** —
 which is why the record publishes the covered-tenant size at five bars (1/2/5/10/20 %) rather than one.
 
@@ -892,8 +1093,8 @@ laws** (`#13989`: per label, never aggregate). `:Object` is near-log-linear; `:P
 decays by a factor of four over the same range.
 
 **And the larger lever is the policy, not the tariff:** at `F ≈ 0.5` — the coverage the shipped windows
-use on a 150 MB tenant — ordering residency by usage instead of at random removes **34.8 – 36.0 pp** of
-miss rate, against **10.4 pp** (`:Object`) / **5.6 pp** (`:Point`) from a doubling. That is the
+use on a 150 MB tenant — ordering residency by usage instead of at random removes **34.4 – 37.6 pp** of
+miss rate, against **10.2 pp** (`:Object`) / **6.8 pp** (`:Point`) from a doubling. That is the
 measurement that makes `#13989`
 criterion 1 load-bearing rather than a refinement, and it is also why the shipped windows look adequate
 above: they are adequate BECAUSE residency is usage-ordered, not regardless of it.
@@ -909,7 +1110,7 @@ divergence in its §7 and §9.
 ⚠️ **What M5 does not settle.** Its query mass is a **recurrence proxy** from the capture corpus, not an
 observed read ledger (`§17.4.6` forbids the tenant-wide ledger as a product input, which is `#14011`'s
 subject); the sensitivity sweep brackets that assumption rather than removing it. It says nothing about
-the fused read (`retrieval.mode = keyword_only`), and its `:Point` floor (24.0 % of resident queries
+the fused read (`retrieval.mode = keyword_only`), and its `:Point` floor (34.0 % of resident queries
 still unreturnable at depth 50) is a **lower bound on the production ceiling**, not an estimate of it —
 more documents compete for those 50 ranks at production scale. And it **changes no window and no price**:
 the values are read from `product/pricing.json` and asserted equal to it. §11 still holds — this

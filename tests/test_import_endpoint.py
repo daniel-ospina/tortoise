@@ -703,6 +703,28 @@ class TestImportCaps:
 
 
 class TestImportValidationFailClosed:
+    def test_import_id_shaped_graph_name_is_a_409_row_defect(self, sb_client, as_user):
+        """A control-plane row whose `graph_name` is an ID answers 409, not a 500 (#15138 round 17, P3).
+
+        ⛔ The arm existed with no reader: the sweep's `org_graph_name` refusal was pinned as a CLASS,
+        but nothing drove `import_org` through it, so flipping the handler's `status_code=409` to 500
+        left 420 tests green. An unclassified 500 tells the operator "retry"; 409 tells them the row
+        is defective and nothing was imported — which is what the message says and what they need.
+        """
+        tc, fake, _db_path = sb_client
+        gid = "g_311d79c684de4d0e8953d189ed"
+        _seed_team(fake)
+        # ⛔ MUTATE the seeded row, do not re-seed: `FakeControlPlane.seed` EXTENDS the table, so a
+        # second row with the same id leaves the healthy one first and the resolver reads it.
+        fake.tables["organizations"][0]["graph_name"] = gid
+        as_user()
+        key = os.urandom(32)
+        artifact = _build_artifact(_build_payload(), key)
+        r = _post_import(tc, artifact, key)
+        assert r.status_code == 409, r.text
+        assert "organizations.graph_name" in r.json()["detail"]
+        assert "nothing was imported" in r.json()["detail"]
+
     def test_import_tampered_blob_422(self, sb_client, as_user, capture_audit):
         """A corrupted blob whose clear header was NOT rewritten is rejected by
         the sha256 integrity gate — pre-decrypt, pre-restore (#3545).
@@ -1487,6 +1509,45 @@ class TestImportPackConfigApplyFailures:
         r2 = _post_import(tc, artifact, key)
         assert r2.status_code == 200, r2.text
         assert r2.json()["already"] is True
+
+    def test_pack_apply_foreign_fault_is_referenced_not_echoed(
+            self, sb_client, as_user, capture_audit, monkeypatch):
+        """#15356: the pack-apply 503 arm genericises the fault's own text.
+
+        `_apply_import_pack_config` runs after the swap and touches the
+        filesystem and the registry, so its `OSError`/`RuntimeError` messages
+        carry absolute paths ("No space left on device: '/var/tmp/…'"). The arm
+        used to put that text in the body; it must answer a generic message plus
+        an `err_<12 hex>` reference, and the import must still be quarantined
+        with the success ledger CLEARED (retryable, #2040).
+
+        Mutation this REDs: restore `detail=f"Import failed: {e}"` (the leaked
+        markers come back and the reference disappears).
+        """
+        import re
+
+        tc, fake, db_path = sb_client
+        _seed_team(fake)
+        as_user()
+
+        def _fault(*_a, **_k):
+            raise OSError(
+                "pack apply failed: open('/var/lib/tortoise/tmp/pack-8f21.yml')"
+                " [Errno 28] No space left on device")
+
+        monkeypatch.setattr(ha_mod, "_apply_import_pack_config", _fault)
+        key = os.urandom(32)
+        artifact = _build_artifact(self._payload(_CUSTOM_MANIFEST), key)
+        r = _post_import(tc, artifact, key)
+        assert r.status_code == 503, r.text
+        detail = r.json()["detail"]
+        for marker in ("/var/lib/tortoise", "pack-8f21", "No space left"):
+            assert marker not in detail, detail
+        assert re.search(r"err_[0-9a-f]{12}", detail), detail
+        # #2040 contract preserved on this arm: quarantined + retryable.
+        assert any(e["operation"] == "quarantined_import" for e in capture_audit)
+        assert not fake.tables["organizations"][0].get("last_import_sha256")
+        assert _counts(db_path)["ids"] == ["pt-0"]  # swap landed, post-swap arm
 
 
 # ═══════════════════════════════════════════════════════════════════════════

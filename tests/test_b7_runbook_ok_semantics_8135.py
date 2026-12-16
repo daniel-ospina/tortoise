@@ -19,7 +19,8 @@ a runbook-only diff filters to `changed == []` and takes `select()`'s docs-only
 early return — tier1 ONLY. Registered there but not in `tier1`, the pin was
 asleep on the ONE change that can break it: the pre-#8135 sentence could be
 re-introduced in a docs-only PR and merge green. Same shape and same remedy as
-#8614's `test_fly_secret_drift.py` (`docs/infra-runbook.md`) and #8701's
+#8614's `test_fly_secret_drift.py` (`docs/infra-runbook.md`; those runbook pins
+were retired by `#14948`) and #8701's
 `test_cross_subdomain_cookie_sync.py` — a fast, no-DB file scan, so `tier1` is
 the correct lane.
 

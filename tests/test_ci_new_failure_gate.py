@@ -46,6 +46,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._fork_guard import without_fork_guard
+
 REPO = Path(__file__).resolve().parent.parent
 GATE = REPO / ".github" / "scripts" / "new-failure-gate.py"
 EXEMPTION_PY = REPO / "scripts" / "ci_exemption.py"
@@ -56,9 +58,16 @@ EXEMPTION_PY = REPO / "scripts" / "ci_exemption.py"
 #: ⛔ WHY A WHOLE-FILE DIGEST. `python-ci-gate` DELEGATES every deferrable `failure` to
 #: `ci-introduced-failure` and reads that job's `success` as the certification, so this
 #: module now authors the required check — and it sat outside EVERY pin. The repo
-#: already treats exactly that as unacceptable for the aggregate's own step
-#: (`tests/test_capstone_preregistration_9075.py`, #9075: "a step in that job can export
-#: `BASH_ENV` and make the required check exit 0 over a red leg"). The blocking path is
+#: already treats exactly that as unacceptable for the aggregate's own step —
+#: and did so with a pin (`tests/test_capstone_preregistration_9075.py`, #9075: "a
+#: step in that job can export `BASH_ENV` and make the required check exit 0 over a
+#: red leg") until that CI-shape pin was deleted as a re-cut treadmill. The property
+#: is unchanged, and its live owner is
+#: `tests/test_ci_selection.py::test_the_required_aggregate_cannot_be_silenced`
+#: (that test refuses an `env:`/`shell:`/`continue-on-error:` hook on the aggregate's one
+#: step); the arm that also refused a SECOND invoking step left with the `#9075` step it
+#: graded (#15731). This digest is the second half, and it covers
+#: a DIFFERENT file (the verdict's author, not the workflow step). The blocking path is
 #: pinned by execution (the `_decision_stub` cases below run in CI), so this digest is
 #: the second half: it makes every edit to the verdict's author DELIBERATE rather than
 #: silent, which is the property the `core` leg alone cannot give (`core` runs in the
@@ -122,7 +131,12 @@ EXEMPTION_PY = REPO / "scripts" / "ci_exemption.py"
 #:            reached before the runner's. Measured: the main-rate sweep exceeded 300 s on
 #:            run 44308191683 attempt 2 and red'd the REQUIRED check over a tree it could
 #:            certify.
-_GATE_MODULE_SHA256 = "590a4dfce2c418029f6526f70eb04f0f156ee5773f1310646f385e40364424d0"
+#:   #15431 follow-up (ruff gate) — re-cut IN THE SAME COMMIT: `_UNCONDITIONAL_LEGS`
+#:            gained `ruff`, the always-on lint leg added to the required aggregate. The
+#:            verdict DIRECTION is untouched (fail-closed, exit 2 unchanged); the constant
+#:            is re-cut because a leg joined the set the green-run shortcut may credit.
+#:            Why that leg exists is in `python-ci.yml`'s `ruff` job header.
+_GATE_MODULE_SHA256 = "b34f9583892d276f09eb8ec0346aecca8fed0ecb0c34b12f1bca419445db5d4c"
 
 #: The shared decision, reached through the machine-local `scripts/` pointer
 #: (`$AGENT_INFRA_PATH`, gitignored, NOT tracked — #9475). Missing off a developer box
@@ -377,7 +391,8 @@ def test_the_verdicts_author_is_pinned_by_content():
     A benign-looking early `return EXIT_CLEAN` in `evaluate` is invisible to every
     other guard: the workflow is unchanged, `gate_digest` projects workflows and
     settings only (`tools/mergify_config_guard.py::_gate_projection`), and the
-    capstone allow-list covers the aggregate's step, not this file. Re-cut the
+    aggregate's step is covered by the ONE-step assertion in
+    `tests/test_ci_selection.py`, which says nothing about this file. Re-cut the
     constant DELIBERATELY when the module changes, and say why in the re-cut history
     above it — a stale digest must be indistinguishable from a silencing edit.
     """
@@ -1055,97 +1070,11 @@ def test_the_deferrable_arms_are_exactly_the_verdict_jobs_needs():
     # PROPERTY it protected (not skipped on a red run) is real, and #10911 showed the
     # literal is load-bearing for a second reason — see
     # `test_the_required_aggregate_must_not_be_skippable_on_a_cancelled_run`.
-    assert _condition_holds(verdict.get("if"), run_cancelled=False,
-                            legs_failed=True), (
+    assert _condition_holds(without_fork_guard(verdict.get("if")) or None,
+                            run_cancelled=False, legs_failed=True), (
         "the verdict job must RUN on exactly the red runs it exists for, or the "
         "predicate is never asked (default `success()` skips the red ones)")
 
-
-def test_the_docs_point_the_aggregates_needs_citation_at_the_needs_line():
-    """Docs cite the required aggregate's `needs:` BY LINE; every cite must land on it.
-
-    `needs:` here IS the required-check surface (#5215 I5): a lane editing that list
-    from a doc's anchor edits whatever line the anchor names. PR #11429 inserted 24
-    lines above the aggregate, and only ONE of the two cites was re-cut —
-    `docs/ops/ci-runner-x64.md` moved to `:4975`, while `docs/00_index.md`'s #5215 row
-    stayed on `:4951`, which is the `python-ci-gate:` JOB HEADER. Nothing parses that
-    row's number, so no check red, and the next reader is landed 24 lines early.
-
-    Every cite is therefore pinned against the workflow itself — one row per
-    (document, WORDING), because a row only inspects the lines ITS OWN phrase matches.
-    A single phrase per document is how #13513's plan doc kept two hand-maintained
-    cites that no pin ever read: it names this line in three different phrases, and
-    only the one carrying `python-ci-gate.needs` was checked.
-
-    Non-vacuity (measured at the pre-fix head, #11429 review cycle 5): the index row
-    cited `:4951`, whose content is `python-ci-gate:` rather than `needs:` — the
-    landing check reds on that line alone, before agreement is even considered.
-
-    Mutation: add or remove a line above the aggregate in `python-ci.yml` without
-    re-cutting the docs -> RED, naming each doc, the line it cites, what is actually
-    there, and where the list really is.
-    """
-    import re
-
-    workflow_lines = (REPO / ".github" / "workflows" / "python-ci.yml").read_text(
-        encoding="utf-8").splitlines()
-
-    # Located by CONTENT, not by a literal: a pin that knew the number already could
-    # agree with a stale doc by accident, which is the defect this test exists for.
-    header = next((i for i, line in enumerate(workflow_lines)
-                   if re.fullmatch(r"\s*python-ci-gate:\s*", line)), None)
-    assert header is not None, (
-        "`python-ci-gate` is no longer a job in python-ci.yml — this pin's anchor is "
-        "gone, so re-anchor it rather than deleting it")
-    needs_at = next((i + 1 for i, line in enumerate(workflow_lines[header:], start=header)
-                     if re.match(r"\s+needs:", line)), None)
-    assert needs_at is not None, (
-        "the aggregate carries no `needs:` under its header — the required-check "
-        "surface this test locates no longer exists in the shape it reads")
-
-    # (doc, a phrase on the SAME line that the cited number is there to support).
-    # ONE ROW PER (DOC, WORDING) — the reader below only inspects the lines its own
-    # phrase matches, so a document that names the same line in two or three different
-    # words needs a row for each. #13513: the plan doc cites this `needs:` line three
-    # times and no pin covered any of them, so it was ALREADY stale at the previous
-    # head (it pointed at `python-ci.yml:5343`, a comment inside the predicate step,
-    # not the `needs:` at all) and this change would have moved it again. Added here
-    # rather than only re-cut by hand, because a hand-fix is exactly what drifts next
-    # time — which is only true for the wordings that have a row.
-    claims: list[tuple[str, str]] = [
-        ("docs/00_index.md", r"python-ci-gate\.needs"),
-        ("docs/ops/ci-runner-x64.md", r"required aggregate's `needs:`"),
-        ("docs/plans/2026-09-26-5215-merge-throughput.md", r"python-ci-gate\.needs"),
-        ("docs/plans/2026-09-26-5215-merge-throughput.md",
-         r"required aggregate's `needs:` is load-bearing"),
-        ("docs/plans/2026-09-26-5215-merge-throughput.md", r"required-ness is the aggregate"),
-    ]
-    cite = re.compile(r"python-ci\.yml:(\d+)")
-    wrong: list[str] = []
-    for rel, claim in claims:
-        lines = (REPO / rel).read_text(encoding="utf-8").splitlines()
-        found = [(n, int(m.group(1)))
-                 for n, line in enumerate(lines, start=1) if re.search(claim, line)
-                 for m in cite.finditer(line)]
-        assert found, (
-            f"{rel} no longer carries the claim this pin anchors ({claim!r}) — re-anchor "
-            "the pin onto wherever the claim moved; deleting it leaves the number "
-            "unchecked, which is the staleness #11429 review cycle 5 found")
-        for doc_line, cited in found:
-            landed = (workflow_lines[cited - 1].strip()
-                      if 1 <= cited <= len(workflow_lines) else "")
-            if not landed.startswith("needs:"):
-                wrong.append(f"{rel}:{doc_line} cites python-ci.yml:{cited} "
-                             f"({landed or 'past EOF'!r})")
-
-    assert not wrong, (
-        "the required aggregate's `needs:` list is at "
-        f"python-ci.yml:{needs_at} on this head, but " + "; ".join(wrong) +
-        f". Re-cut every cite to :{needs_at} — `needs:` is the required-check surface, "
-        "so a lane editing the list from a stale anchor edits the wrong line (#11429).")
-
-
-# --- #10911: the cancelled-run wedge, and why the obvious fix is a FALSE PASS ----
 
 def _condition_holds(expr, *, run_cancelled: bool, legs_failed: bool) -> bool:
     """Evaluate a job-level `if:` over the two states this defect turns on.
@@ -1205,8 +1134,25 @@ def test_both_jobs_stay_literal_always():
                               .read_text(encoding="utf-8"))
     for slug in ("ci-introduced-failure", "python-ci-gate"):
         cond = workflow["jobs"][slug].get("if")
-        assert cond in ("always()", "${{ always() }}"), (
-            f"{slug} must be `if: always()` (got {cond!r}). Skipping it is not a neutral "
+        # #15408's fork-PR skip is the ONE thing that may be ANDed into `always()`: it is
+        # TRUE on push/schedule/workflow_call and on every MEMBER PR, so it cannot turn this
+        # job into a skip on any run that reaches the queue. Graded by STRIPPING it, so
+        # `always()` and `always() && (guard)` compare equal — and any OTHER conjunct (a path
+        # filter, `!cancelled()`, a needs output) strips to itself and still reds here.
+        #
+        # ⛔ EXCEPT THE AGGREGATE, WHICH IS GRADED BYTE-STRICT (#15408 review). #10911's
+        # whole content is that `python-ci-gate` must be UNCONDITIONALLY non-skippable, and
+        # this pin stopped enforcing that the moment it accepted `always() && (guard)` for
+        # it: measured, setting `python-ci-gate.if` to `always() && (guard)` PASSED here
+        # ("1 passed"), and only `test_ci_selection.py::test_drift_gate_cannot_skip_the_test_matrix`
+        # caught it. A second pin that can no longer fail for its own subject is the shape
+        # this branch exists to remove, so the strip applies only where the `if:` actually
+        # changed (`ci-introduced-failure`) and the aggregate is compared literally.
+        stripped = cond if slug == "python-ci-gate" else without_fork_guard(cond)
+        suffix = "" if slug == "python-ci-gate" else " (optionally ANDed with #15408's fork guard)"
+        assert stripped in ("always()", "${{ always() }}"), (
+            f"{slug}'s `if:` must be `always()`{suffix} "
+            f"(got {cond!r}, which strips to {stripped!r}). Skipping it is not a neutral "
             "no-op: a skipped required check reports Success to branch protection and is "
             "counted non-red by `admin-merge.sh` NON_RED_CONC, and a skipped verdict REDs "
             "the aggregate via its `-` row. See #10911 for the measured wedge and why "

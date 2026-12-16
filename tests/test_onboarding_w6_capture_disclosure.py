@@ -418,9 +418,13 @@ class TestDeleteDuringCapture:
             if "RETURN count(s)" in query and "{id:$sid}" in query:
                 # #2335 WI-2b: the session probe also reads
                 # capture_ok/capture_extractor; #3681 adds s.harness (4th
-                # column). A Session that is "gone" returns 0 rows with null
-                # state columns.
-                return type("Rows", (), {"result_set": [[0, None, None, None]]})()
+                # column); #15541 appends s.capture_diagnostics (5th) — the
+                # persisted #15473 diagnostic. A Session that is "gone" returns
+                # 0 rows with null state columns, so the fake row must carry a
+                # column PER SELECTED one or the reader's positional unpack
+                # raises IndexError instead of taking the gone-branch.
+                return type("Rows", (), {
+                    "result_set": [[0, None, None, None, None]]})()
             # the dead-session SWEEP (exact-ids point/Event/Source removal)
             # must fire in this branch — intercept it so the test fixture
             # graph stays intact, and record that it ran

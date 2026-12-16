@@ -265,6 +265,11 @@ DECLARED_OUT_OF_SCOPE: dict[str, str] = {
         "would be in-contract — it is out of THIS pass by decision"
     ),
     "Source": "keyed on `url` (§1.1)",
+    "Concept": (
+        "SKOS Concept IDs (#15781, #15705 Phase 1) are minted canonically from "
+        "origin (`cpt_<sha256[:16]>` for core/pack, `cpt_<ulid>` for runtime); "
+        "no legacy prefix migration exists"
+    ),
 }
 
 

@@ -82,6 +82,12 @@
       "item": "unstable when the retriever is frozen",
       "finding": "kind outside the frozen set: expected one of ['statement'], written 'observation' ('The reported RAG gain is unstable when the retriever is froz') \u2014 declared, but not the kind this item is",
       "fix": "pick a kind the active vocabulary declares for this layer (\u00a75)"
+    },
+    {
+      "severity": "P1",
+      "item": "(kinds)",
+      "finding": "graph-wide: kinds no vocabulary reads on the layer they were written to, beyond the gold items \u2014 Object: ['architecture']",
+      "fix": "every node needs a kind on ITS OWN layer's property, from the core \u00a75 vocabulary, the SDK's registered kinds, or a loaded pack"
     }
   ],
   "relations": [
@@ -105,7 +111,12 @@
   "mitigations": [
     "mitigated_by: ? -> [MITIGATION] The instability-to-necessit"
   ],
-  "kind_census": {},
+  "kind_census": {
+    "Object": [
+      "architecture",
+      "architecture"
+    ]
+  },
   "wrong_axis_kinds": [],
   "cross_axis_kinds": [],
   "kind_sources": {
@@ -117,7 +128,7 @@
       "authorGroup": "UNDECLARED"
     },
     "Object": {
-      "architecture": "PACK",
+      "architecture": "UNDECLARED",
       "asset": "PACK"
     },
     "Event": {
@@ -138,7 +149,7 @@
   ],
   "severity_counts": {
     "P0": 0,
-    "P1": 4,
+    "P1": 5,
     "P2": 0
   }
 }

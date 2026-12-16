@@ -731,6 +731,8 @@ reverting the qualification reds.
 
 ### 2026-10-20 — `#9397`: §11.1 and §13 said the `aboutObject` edge carries **no** property — it carries `confidence`
 
+⛔ **EVERY REFERENCE IN THIS ENTRY TO `tests/test_9397_about_edge_properties.py` — AND TO ITS CONSTANTS `_ABOUT_VOCAB`, `_PATTERN`, `_SET_MAP` AND `_ABOUT_REL` — RECORDS WHAT THAT MODULE PINNED, AND IS NOT A LIVE GATE: `#14948` retired the module.** The writer counts and population figures this entry states are hand-measured prose now and nothing reds them, so read a present-tense "is pinned in …" below as "was pinned by …". ⛔ Stated ONCE here rather than repaired sentence by sentence — a per-sentence repair of a retired pin's record is the same treadmill the owner ruling of 2026-12-03 deletes in the suite.
+
 **What was recorded.** §11.1 (*"Our `aboutObject` links are **property-free** … a full-repo search for a property-bearing edge finds **none**"*) and §13 (*"**no** `aboutObject` edge carries **any property** … we lose nothing semantically by deriving later"*), plus the same fact in `EXTRACTOR-V4-ARCHITECTURE.md` §13.8 question 2 and in this ledger's `aboutObject` decision row. ⚠️ **The retraction had to reach §11.1's estimate footnote and §11.3 too**, which stated it in a third wording a reader reaches twenty lines below the correction: the cost footnote rested on *"from the measured property-free finding"*, §11.3's table called the rows *"**property-free rows**"*, and §11.3's prose said *"the entity links stay bare"*. A correction that fixes one wording and leaves three is how the same absolute gets re-derived.
 
 **Why it was wrong, and why the method hid it.** The evidence was a search for a Cypher **property MAP** (`rg -n 'aboutObject \{'`) → 0 matches. A property written by a **`SET` clause on a relationship variable** never matches that pattern, so the search could not see the writer, and a zero from a search that cannot match the writer was recorded as a measured absence. Two shipped sites originate one; three further paths re-materialize it — and one of those three is the replay fold, `projection/entities._fold_entity_linked_reason`, so "originating" here means *writes it first*, not *writes it in the named form*: the named form is shared by both classes (two originate, one re-materializes), while a fourth suspect, `sdk.supersede_point`, does NOT write it at all: see the review-cycle correction at the end of this entry):
@@ -745,7 +747,7 @@ The property is asserted by a shipped test (`tests/test_subject_binding_1370.py:
 
 **What changed.** §11.1 states the measured property set (exactly one name — `confidence` — on bound entity links only; the extractor/indexer links that are the bulk of the rows are genuinely bare, so the **cost** conclusion stands) and §13 narrows *"we lose nothing semantically by deriving later"* to *"we lose one recorded attribute"*. **The KEEP ruling and its deferral to post-launch are unchanged** — if anything the finding strengthens keeping the edge. §11.4 rule 1 is now recorded as **in tension** with `#1370` rather than as satisfied: whether a binding confidence belongs on the link or on the claim is an unrecorded design decision, flagged, not resolved here.
 
-**What now prevents a repeat.** `tests/test_9397_about_edge_properties.py` — the retracted absolute sentences must not reappear; the corrected text must name the writers and the property; each recorded writer must still write it; and a **census over relationship-variable property writes** — the named `SET r.<prop>` form, the property-MAP `SET r += $props` form and an inline pattern map — reds if a NEW property-bearing `about*` writer appears without being recorded. ⚠️ **That promise is bounded and the bound is stated, not assumed:** an about edge is recognised by an `about*` literal or by a predicate interpolated from a vocabulary named in the census's `_ABOUT_VOCAB` (the predicate allowlist included), so a NEW predicate vocabulary has to be added there in the same change. The lesson is stated for the next reader: *re-derive a property claim from the WRITER CENSUS, not from a grep whose pattern cannot match the writer.*
+**What now prevented a repeat.** `tests/test_9397_about_edge_properties.py` — the retracted absolute sentences must not reappear; the corrected text must name the writers and the property; each recorded writer must still write it; and a **census over relationship-variable property writes** — the named `SET r.<prop>` form, the property-MAP `SET r += $props` form and an inline pattern map — redded if a NEW property-bearing `about*` writer appeared without being recorded. ⚠️ **That promise was bounded and the bound is stated, not assumed:** an about edge is recognised by an `about*` literal or by a predicate interpolated from a vocabulary named in the census's `_ABOUT_VOCAB` (the predicate allowlist included), so a NEW predicate vocabulary had to be added there in the same change. ⚠️ **That module was retired by `#14948`, so this is the record of what it pinned, not a live gate** — `_ABOUT_VOCAB` now exists only in this entry, and nothing reds when an unrecorded `about*` writer appears. The lesson is stated for the next reader: *re-derive a property claim from the WRITER CENSUS, not from a grep whose pattern cannot match the writer.*
 
 **Review-cycle correction (same day) — the first census reproduced the original error one level down, and the retraction was incomplete.** Two blocking findings, both real:
 
@@ -770,7 +772,7 @@ Also corrected in the guard itself: the `§13.8 q2` retracted literal was pinned
 
 - **The entry stated the population three times and no test compared any of them.** *"the population goes from 3 to **6**"* (second correction), *"The population is 6, not 7"* (second correction's tail), and *"3 originating + 2 re-materializing = 5 writers"* (§13 and this ledger). Each was right when written — the 6 became 5 when `projection._rebuild_all_replay` was reclassified as a false positive — but a reader arriving at any single sentence cannot tell which is current, and deleting the current one changes no test. **The count is now stated in exactly one form in every document: 5 census-VISIBLE writers — 3 in the named write form and 2 by property MAP, which is the axis the census reads; on the causal axis those same 5 split 2 originating + 3 re-materializing, because the replay fold re-produces the property rather than originating it (round 10) — with two declared false positives, plus one known-INVISIBLE shipped site named below.** The earlier numbers in this entry stay as the revision history that produced that sentence; they are not current claims.
 - **The census cannot see a shipped sixth site, and the documents now say so instead of implying there is none.** `session_source_migration._move_in` moves an edge with `MERGE ({src})-[r2:`{rel}`]->(new) ON CREATE SET r2 = properties(r)` — it copies the WHOLE property map — over a predicate handed in from `MOVABLE_SOURCE_RELS`, which contains `aboutSource` and `aboutDocument`. ⚠️ **The first version of this correction stated the bound as "no writer that SPELLS an about vocabulary … can add a property unseen", and that was itself false — measured three escape shapes against `_writers_in_module`, not one:** (1) the predicate as a PARAMETER (`_move_in`; adding `MOVABLE_SOURCE_RELS` to `_ABOUT_VOCAB` still yields `{}` for that module); (2) an UNTYPED binding tested with `WHERE type(r) = 'about…'` — `_PATTERN` needs a typed relationship pattern, so the function is continued before any rule runs (measured `{}`; already live style in `sdk.py`/`analyze.py` as `WHERE type(r) = 'NAND'`); (3) an fn-call RHS `SET r = properties(x)` **even with the about predicate spelled in a typed pattern** (measured `{}`, while the same writer with `SET r = $p` is recorded) — so the parameter is NOT what makes `_move_in` invisible. **§11.1, §13 and the guard's module docstring now state the bound the CODE enforces** (typed pattern or interpolated from `_ABOUT_VOCAB`, AND one of `SET var.<prop>` / `SET var (+=|=) $map/{…}` / inline pattern map), §11.1's method paragraph **still opened with "Three forms write a property to an edge, and all three are in scope" — an absolute this same entry contradicts — so that sentence is now rewritten** (it says the census *reads* three write forms and then states the gap list), and the old wording is pinned as retracted, and `test_the_census_bound_is_pinned_as_a_gap_not_an_absence` pins both remaining synthetic shapes plus a control so the bound cannot drift back into an absence claim **in the code** — the PROSE is pinned separately by `test_the_documents_state_the_bound_as_a_detector_not_a_proof`, because measured without it, deleting the bound paragraphs or inserting a fresh absolute left all 16 legs green.
-- **The provenance leg could never run in CI, and its comment claimed the opposite.** `PRE_FIX_REV` was justified with *"CI checks out with `fetch-depth: 0`, so the rev is reachable there"*. Measured: the gating `test` job (`python-ci.yml:631`) is a bare `actions/checkout@v4` (default `fetch-depth: 1`); the only `fetch-depth: 0` is the `changes` job at `:224`. So `git show` returned nothing on every CI run and leg 8 SKIPPED — silent-green, since `skip-guard.py` guards only FalkorDB/embedder/module-collection reasons. ⛔ **The obvious fix does not work, and this is measured, not assumed:** in a `--depth 1` clone, `git fetch --depth=1 origin 01b5486ec` → *"couldn't find remote ref"* (the server does not expose arbitrary reachable shas), so fetching the raw sha would have been a second false claim. Fetching the `main` REF at a bounded depth does work — `git fetch --depth=60 origin main` makes `01b5486ec` reachable in the same clone. `_ensure_commit` now does exactly that, raising the depth only until the rev resolves (`_SHALLOW_DEPTHS = (120, 400, 1500)`), so the leg actually runs in CI; the remaining skip states that this checkout could not supply the history and that it never passes on a history it could not read.
+- **The provenance leg could never run in CI, and its comment claimed the opposite.** `PRE_FIX_REV` was justified with *"CI checks out with `fetch-depth: 0`, so the rev is reachable there"*. Measured: the gating `test` job (`python-ci.yml:950`) is a bare `actions/checkout@v4` (default `fetch-depth: 1`); the `fetch-depth: 0` is the `changes` job at `:279`, with a second in `surface-guard` at `:4244`. So `git show` returned nothing on every CI run and leg 8 SKIPPED — silent-green, since `skip-guard.py` guards only FalkorDB/embedder/module-collection reasons. ⛔ **The obvious fix does not work, and this is measured, not assumed:** in a `--depth 1` clone, `git fetch --depth=1 origin 01b5486ec` → *"couldn't find remote ref"* (the server does not expose arbitrary reachable shas), so fetching the raw sha would have been a second false claim. Fetching the `main` REF at a bounded depth does work — `git fetch --depth=60 origin main` makes `01b5486ec` reachable in the same clone. `_ensure_commit` now does exactly that, raising the depth only until the rev resolves (`_SHALLOW_DEPTHS = (120, 400, 1500)`), so the leg actually runs in CI; the remaining skip states that this checkout could not supply the history and that it never passes on a history it could not read.
 - **Three `cache_projection.py:717` — at HEAD citations were added unqualified**, while both documents declare (`STORAGE-ARCHITECTURE.md:18`, `EXTRACTOR-V4-ARCHITECTURE.md:16`) that every `file.py:NNNN` reference is pinned to `c79ba1cf2` — and `tortoise/cache_projection.py` does not exist at that commit (measured: `git show c79ba1cf2:tortoise/cache_projection.py` → *"exists on disk, but not in 'c79ba1cf2'"*). All three now carry an explicit `at HEAD` qualifier. The companion guard's matcher (`_EDGES_LINE_CITE`) covers only `edges.py:<n>`, so it does not enforce this for other modules; stated here rather than left implied.
 - **The selection rationale in `config/ci-surfaces.yml` named the wrong mechanism.** It claimed a `docs/`-only diff *"takes `select()`'s early return and runs `tier1` only"*. Measured with the committed manifest: `select(['docs/architecture/STORAGE-ARCHITECTURE.md'], 'pull_request', manifest)` → `surfaces=['onboarding'], full=False, 121 files` (the `onboarding` SOURCE_PATTERNS entry claims that path, so the early return never fires; the count is re-measured **at this head**, and it is one higher than the reading this bullet first recorded because the change added a `tier1` row and `tier1` is unconditional in the tier-2 pool — re-run `--changed-files` after any `tier1` addition rather than carrying either number forward); `select(['docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md'], …)` → `surfaces=[]` and DOES take it. The guard is selected in both cases (`guard_selected=True`, measured at this head with `tools/ci_selection.py`), which is the property the entry exists to record; the comment now states the measured path instead of the assumed one.
 - **The corrected-passage pin covers 2 of the 5 recorded writers.** `test_the_corrected_passages_name_the_property_bearing_class` requires only `link_entity` and `bind_point_subjects` per section, so the other three can vanish from §11.1 / §13 / §13.8 q2 with every leg green (measured: deleting `hosted_backup.restore_graph` and the *"3 originating + 2 re-materializing = 5 writers"* sentence from §13 → 14 passed, 1 skipped). ⚠️ Left as a stated gap rather than fixed here: the pin iterates the retracted literals properly but not the corrected writer set, and widening it to all five symbols is a guard change that deserves its own leg and its own review rather than a sixth pass inside this correction.
@@ -1498,7 +1500,9 @@ What did NOT move with the retirement is the measured property finding (`#9397`/
 `aboutObject` edge is **not** property-free — `confidence` is ORIGINATED by two writers
 (`session_link.link_entity`, `subject_binding.bind_point_subjects`) and `idx` is re-materialized
 in an inline pattern map by `cache_projection.relation_statement`. The wider census changed the
-count, not that measurement, and `tests/test_9397_about_edge_properties.py` still pins it.
+count, not that measurement, and `tests/test_9397_about_edge_properties.py` pinned it until `#14948`
+retired that census — so `STORAGE-ARCHITECTURE.md` §13's writer and population figures are
+hand-measured prose now, and nothing reds them.
 
 ## §17.1's replay permit is HANDLE-ONLY, and the raw-query lane sits behind its own answer (`#9391`, 2026-10-22)
 
@@ -1620,8 +1624,9 @@ than derived — the declared-false-positive count in every spelling, and the in
 (`total + 1`) — are now derived from the tables, and the VOCABULARY all three are written in is itself
 checked: no marker may be a spelling `_flat` cannot produce
 (`test_no_marker_is_written_in_a_spelling_the_flattener_cannot_produce`, review round 2). The count is
-over the four tests that ship (`tests/test_9397_about_edge_properties.py`, legs 33–36 in its pin
-index), not over the three the first form of this entry described.
+over the four tests that shipped (`tests/test_9397_about_edge_properties.py`, legs 33–36 in its pin
+index), not over the three the first form of this entry described. ⚠️ **That module was retired by
+`#14948`, so this is the record of what it pinned, not a live gate.**
 
 **That third class of sentence was still live in a design document.** `EXTRACTOR-V4-ARCHITECTURE.md`
 §13.8 q2 carried the pre-`#9417` world: *"**not** `supersede_point` … so neither carries a property on an
@@ -1750,8 +1755,8 @@ a COUNTED map-form writer: the composition is **2 originating + 5 re-materializi
 census sees (3 NAMED + 4 MAP)**, and zero declared false positives. The five transfer keys are named in
 ONE place (`projection/edges.py::DIRECT_EDGE_ATTR_KEYS`) instead of a literal tuple at each emission
 and replay site — the drift this row was one change away from, since the live and rebuilt halves each
-had their own copy. Pinned by `tests/test_8398_aboutobject_replay.py` (the replay, behaviourally) and
-`tests/test_9397_about_edge_properties.py` (the census).
+had their own copy. Pinned by `tests/test_8398_aboutobject_replay.py` (the replay, behaviourally); the census half,
+`tests/test_9397_about_edge_properties.py`, is the one `#14948` retired.
 
 **2026-10-30 — `#10139` / `#10303` review P1 — the RECORD route carries them too.** The pass-2b
 fold above was only ONE of the two rebuild routes, and the other one
@@ -2837,3 +2842,38 @@ branch had already refuted, and it is corrected rather than carried.
 **Gates at the reconcile** (measured on the merged tree, not carried from either side):
 `tests/test_7948_about_object_read_sites.py tests/test_runner_tool_contract.py` — 116 passed;
 `tests/test_docs_citation_refs.py tests/test_12184_shifted_cites.py` — 23 passed.
+
+## §13 gains row 47 — `#15456`'s attachment traversal is a CALL-TIME reader (`#15470`, 2026-12-06)
+
+`tests/test_7948_about_object_read_sites.py::test_the_call_time_shape_is_derived_and_declared`
+reddened with `assert not ['extractor_v2.py::_structural_prior_rows']` — `15 derived, 8 registered,
+44 rows` — and was green on the base: the new leg builds the relationship type by interpolating a
+loop variable over `_STRUCTURAL_REL_BY_LABEL` (`for label, rel in …`, then
+`MATCH (p:Point)-[:{rel}]->(e)`), which is exactly the call-time class §13 keeps a *derived* register
+for, and it declared neither a row nor a `CALL_TIME_REL` entry. This was a false PASS in the
+direction the guard exists for: §13's enumeration would have read as complete while a new
+customer-path reader of the stored edge existed beside it.
+
+**A ROW (47), not a `CALL_TIME_REL` entry**, for rows 42 and 46's reason: the site READS
+`aboutObject`/`aboutSubject` for a referent — finding the live claims attached to the entities a
+capture resolved is the whole point of `#15456`, and the rows it returns ARE the prior set the
+classifier adjudicates — so the entry form (*"a code fact keeping the walk out of a referent
+read"*) would assert something untrue. Its reach is `write path`, the same reach as row 7, the
+sibling prior leg (`extractor_v2.py::_enrich_point_priors`) this leg extends inside `search_graph`.
+
+**Only the read-site total moves.** The row adds no customer-callable reader and no door, so
+`FORTY-FOUR` → `FORTY-FIVE` is the single figure that changes; the customer-callable count
+(`NINETEEN`), the distinct-door count (`SIXTEEN`) and the cell-occurrence count (`23`) are
+unaffected, which is what a `write path` row must do to them. Derived, not hand-counted:
+`_rows()` 45, `_customer_callable_doors()` 16.
+`EXTRACTOR-V4-ARCHITECTURE.md` §13.8 moves with it (it states the customer-callable figures only,
+which this row does not touch).
+
+**Gates at this head** (measured, not carried): `tests/test_7948_about_object_read_sites.py` —
+61 passed; `uv run python tools/test_lane.py run -- tests/test_15456_structural_prior_leg.py
+tests/test_extractor_v2.py` — 397 passed, 0 skipped (the `test_lane` sidecar is what serves
+`TORTOISE_DB_URI`, so the graph-backed arms RUN here instead of skipping — a URI-less run
+reports `396 passed, 1 skipped`, which is that box's state and not the tree's);
+`tools/cypher_inventory.py --check` — `25 pinned counts match` after the re-cut (this row's own
+leg DOES move pins — `sites` 1339→1340, `adjacency` 295→296 (`read` 194→195) and `ast_door_calls`
+1614→1615 — re-cut by RUNNING the tool, per `CYPHER-INVENTORY.src.md` §0);

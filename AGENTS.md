@@ -125,6 +125,17 @@ output/functionality."*
 free to change. A test that constrains *how* something is built is not coverage — it is a second, worse copy
 of the design, and it fails whenever the design legitimately improves.
 
+**If you were dispatched because a check went red, classify the test before repairing it.** The one question:
+*what would I have to change to make this pass?* If the answer is **product code**, ask the second half:
+*would a better implementation of the same behaviour redden this test?* If yes, it is a shape-pin — delete or
+collapse it (see below), and never revert the improvement to satisfy it. If no — the assertion names an output
+or a behaviour that is genuinely wrong — it is a real product test: fix the code. If the answer is not product
+code — a doc, a citation or a similar artifact-about-the-product (see the bullet below for its carve-out: a
+manifest row or registry entry counts only where it restates documentation, so the MCP/SDK surface baseline is
+**Keep**) — the test is measuring the artifact *about* the product, not the product: **delete it**, and say so
+in the PR body. If you are unsure, do not re-pin: take the measurement and read `docs/ONTOLOGY.md` first (both
+bullets below), then delete or keep, and say which and why in the PR body.
+
 - **One test per functionality, at the largest sensible grain.** Ten granular tests describing one behaviour
   are worse than one test asserting it: each facet is a design assertion, and any of them can red for a
   reason that is not a defect.
@@ -137,6 +148,16 @@ of the design, and it fails whenever the design legitimately improves.
 - **Delete or collapse:** shape-pinning (key order, log wording, mock call counts, helper signatures),
   several granular tests for one behaviour (**collapse into one**), tests that exist only to satisfy another
   gate, and fixtures encoding the output of a known defect.
+- **Measuring the artifact is not measuring the product — delete it.** A test that reads a doc, a citation, a
+  line number, a manifest row, a registration, a word count or a line allowlist reddens on any unrelated
+  commit, so its only repair is extending it: that is the re-pin treadmill. Delete it. Where a comment or a
+  citation must point at a doc, cite the **document and section heading** (`docs/ONTOLOGY.md`,
+  `docs/architecture/STORAGE-ARCHITECTURE.md`) — never a line number or row ordinal — and ⛔ do not write a
+  test that asserts a heading or a row exists: that is the same treadmill one grain coarser (#15350). A
+  manifest row or a registry entry counts here **only where it restates documentation**; the MCP/SDK surface
+  baseline (`config/surface-manifest.yml`, tool-registry membership) is a customer contract surface, so it is
+  **Keep**, not an artifact. Nothing on the **Keep** list becomes deletable because of this bullet: *delete
+  what measures the documentation, keep what measures the product.*
 - ⛔ **Never delete coverage to make CI green** — that is the opposite failure, and it ships bugs.
 - **Measure before deleting.** Report **per-file wall time**, not a test count; a 900 s file and a 0.2 s file
   are both "one file", and any stale cost figure must be re-measured rather than quoted.
@@ -148,6 +169,11 @@ of the design, and it fails whenever the design legitimately improves.
 
 Source of truth: agent-infra PR #4318 (the same rule is in `AGENTS.md` and `templates/AGENTS.base.md`).
 Tracking issue for the cleanup this enables: tortoise #14948.
+
+**Measured cost of getting this wrong:** in one 60-PR window, **17 merges were citation re-pins** — more than
+Dependabot (13) (the count is in tortoise #15323). `tests/test_docs_citation_refs.py` (806 lines) read every
+cited file at every cited line, so any inserted line reddened it and the only repair was re-pointing the
+numbers; it was deleted in **#15330** (`+0 −818`), with the doc-pin family following in **#15350**.
 
 ---
 
@@ -247,7 +273,20 @@ Every review cycle MUST re-review in a FRESH context — via `task` where the sk
 
 These conditions define a **clean completion** only. A convergence, stall, abort, or cap exit **that leaves issues unresolved** cannot satisfy them: it is an **escalation** exit — document the remaining issues and escalate (see Hard Cap). Such an exit may still be handed on where the skill's own path says so, but it is never reported as clean.
 
-Review cycles are how quality gets produced.
+#### Hard Cap
+
+**The skill's own bound always governs — this file only supplies a fallback.** The `proportional-gates` skill holds the **canonical** proportional table. A skill that says "no hard cap" but states a safety cap is **still governed by that cap** — "no hard cap" means no quality-gate ceiling, not no runaway guard. Only when a skill states no bound of any kind does the fallback **10** apply, and a skill that **explicitly declares itself uncapped** (`carousel-designer` — "No Cycle Cap … No arbitrary cap") is never capped by this file, and its own stop rules govern.
+
+**One domain bounds by surface, not by count: the adversarial domain** (gate/enforcement code whose correctness is "an attacker cannot make it fail open" — argv/path/symlink resolution, working-tree discard, merge and verification gates). Its bound is **the declared threat surface, not reviewer exhaustion: 2 cycles** — the skill's own bound for that domain, canonical in `proportional-gates`, so the paragraph above still governs (this file imposes nothing tighter). Scoping declares the in-scope bypass classes and the classes explicitly out of scope; acceptance is **every declared class covered by a test + green CI**, not "the reviewer ran out of ideas". Residuals are **filed from cycle 1, not chased** — findings outside the declared surface are follow-up issues by default. A fresh reviewer that reproduces no in-scope bypass and confirms the declaration is covered exits `THREAT SURFACE COVERED` — this domain's defined clean equivalent. **When a merge rests on threat-list coverage rather than a literal `NO ISSUES FOUND`, say so plainly** in the PR body and the report (`[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>`); never present a bounded exit as an unbounded clean one. <!-- adversarial-bound: cap=2 -->
+
+This is a **runaway guard, not a quality gate** — review cycles are how quality gets produced, so do not treat the cap as a target, and do not stop early because the count "feels high". Stop on (a) a clean exit (the skill's clean verdict — `NO ISSUES FOUND`, or its defined equivalent), (b) **convergence as the running skill defines it** (issues are a strict subset of the previous cycle's — no new dimensions or files; some skills define this only at their safety cap, e.g. `epic-plan`), (c) a stall signal the skill defines (`fingerprint-stall`, `honest-stuck`, `zero-progress`), (d) an abort the skill defines (`tool-unavailable`, `git-error`, `pr-closed`, fixer push failure), or (e) the bound. Never apply a bound tighter than the skill's own.
+
+The bound applies to the **gate** — the loop, or the area under review — not to an individual reviewer process. Count every cycle (review round) for that gate — not every reviewer process: **dispatching a fresh reviewer does not reset, extend, or replenish the budget.** The fresh-context rule exists to defeat confirmation bias, not to hand the loop a new counter — a gate that has spent its bound has spent it no matter how many distinct reviewer processes were involved. A fresh reviewer is a new *reviewer*, never a new *loop*.
+
+**(b)–(e) are escalation exits, not completions.** They do not satisfy the Exit Conditions above, and the loop must never be reported or handed off as clean or complete **while issues remain** (if the skill's own recovery path resolves them all and a fresh reviewer returns the clean verdict, that is a clean completion under (a)). (Where a skill labels its *zero-issue* exit "convergence" — e.g. `prototype-review` — that is a clean exit under (a), not this rule.) On a non-clean exit → **escalate** — to the orchestrator agent, or to a human wherever a skill requires one (the Auto-Continue pause conditions apply in addition). Document the remaining issues, then follow the skill's own path for that exit **first** — including any mandatory orchestrator recovery (`code-review` Step 6.5, `plan-review`'s deep-fix attempt) — and post **the exact marker the skill's own exit table defines at the point that path specifies**, where it defines one (`code-review` cap → `⚠️ Auto-fix reached this change's proportional cycle ceiling (N of B cycles) — blocking issues remain; escalate to a human`, and at the High row, whose cap is the canonical 10, `⚠️ Auto-fix reached the 10-cycle safety cap — unresolved issues remain; escalate to a human`; `test-review` cap → `⚠️ Test review capped at 10 cycles — N issues remain:`). Where the skill defines no marker for that exit, post `⚠️ <the skill's own name for the exit> after N cycles — M issues remain` and record the exit under the skill's own name. Use the skill's own label verbatim — do not invent a cap label for a convergence or stall exit, and do not relabel an exit the skill itself names otherwise:
+
+- **Paths that require a human** (non-exhaustive: `plan-review` → Requires Human Input; `carousel-b2b-copy` → BLOCKED; `code-review` → its convergence exit needs human acknowledgement and its cap/stall exit surfaces to a human via its Step 6.5 recovery; `test-writing` → halts while a P0 remains): **do not proceed past that skill's own halt point.**
+- **Paths that log-and-proceed** (`epic-plan`, `test-review`, `meta-framework-research`'s 3-cycle stall rule, `code-review`'s `adversarial-capped` exit — bounded by the declared threat surface, its `[ADVERSARIAL-BOUND]` disclosure being the marker — `test-writing` when only P1/P2 remain — **non-exhaustive**): continue **only** with the skill's own marker posted where it defines one, and the remaining issues — including any P0 — recorded in the artifact, exactly as the skill directs. A capped exit is never described as clean or complete.
 
 #### FORBIDDEN — These Bypass the Quality Gate Entirely
 
@@ -273,8 +312,6 @@ Review cycles are how quality gets produced.
 When encountering any bug, test failure, or unexpected behavior:
 
 1. **Stop.** Do not attempt to fix it. Do not run commands to "investigate." Invoke the `debug-workflow` skill first — this applies systematic root-cause methodology. Guessing at a fix without structured diagnosis is the #1 source of regressions.
-2. Present the diagnosed root cause and proposed fix for explicit approval **before writing any code.**
-3. Do not proceed to implementation until the user confirms the diagnosis and approach.
 
 This applies even for "obvious" fixes — the cost of a wrong diagnosis is higher than the cost of verification. Apparent symptoms routinely mislead; the skill enforces the methodology that finds what actually broke.
 
@@ -431,8 +468,57 @@ Public repository that houses:
 | Reviewing a PR | `skills/code-review/SKILL.md` | Unreviewed code in production |
 | Finding bugs | `skills/find-bugs/SKILL.md` | Missed regressions |
 | Any non-trivial research | `skills/research/SKILL.md` | Shallow analysis, costly rework |
+| Writing a company strategy, competitor, GTM/SEO, finance/investor or other commercial document | This file → **Company Strategy, Competitors, GTM and Unit Economics Go to `premise-labs`** (and `CONTRIBUTING.md` → "May this be committed to a public repo?") | The document is PUBLISHED the moment it is committed, and stays readable in the history after a later deletion — #15919 retired 22 such files from `main` |
 | Dispatching work on any issue (worktree, branch, sub-agent, parallel workstream) | `uv run python tools/collision_preflight.py <N> --repo .` — must exit 0 before dispatch | A second agent duplicates live work; overlapping PRs and a wasted dispatch cycle (#3061) |
 | Starting a lane that must **land** work — run it **before the first hour**, not at the push step (by then the work is already undeliverable) | `uv run python tools/gh_write_preflight.py` — must exit 0 | The 17-lanes/0-landings shape: a read-only token exported **as** `GH_TOKEN` shadowed the write-capable credential in `hosts.yml` (`GH_TOKEN` takes precedence over stored credentials), so every lane resolved the read-only one, did the work, could not deliver, and honestly reported "built, parked". The probe pushes a throwaway ref, confirms it with `ls-remote` and deletes it, so a PASS is evidence about **`origin`'s push URL** and the credential a push there uses — not about `remote.pushDefault` / `branch.<b>.pushRemote`, which the probe does not resolve (#11053 item 1), so in a triangular workflow a PASS is about a destination the lane's own `git push` may not use. **Read the reason, not just the exit code** — `REASONS` is a CLOSED set and its members name different classes: `push-unknown` and `internal-error` are **NO VERDICT** (the push did not complete / the probe itself failed) — re-run, never read either as a read-only credential; `delete-failed` is **litter** on a shared remote, not incapability, because the push already succeeded. Exit **2** is argparse's own usage error, never a verdict. ⚠️ It measures ONE thing — that the credential can write repository **contents** here: it does not measure `pull requests: write`, and a token missing the `workflow` scope is classified `push-refused` (git's own message is the only signal, so it is indistinguishable from branch protection) — hence a lane whose HEAD touches `.github/workflows/*` must read git's text itself (#9141, #9589). Its stated residuals (a `SIGTERM`-killed probe can leave the ref behind; a branch-creation ruleset can invert the verdict) are in the tool's docstring, not hidden here. ⛔ **And a push target that consults NO credential is UNMEASURED, not a PASS**: for a checkout whose push target is a local path, a `file://` remote or a `url.<local>.insteadOf` mirror, the probe writes over the filesystem with no credential in the loop and still prints `GH-WRITE-OK` (measured — `/tmp/lp-probe` reproduction in #11053 item 5), so on that shape it proves nothing about delivery; do not read it as a credential verdict, and do not run this gate as evidence there until #11053 item 5 lands. |
+
+### ⛔ HARD RULE: Company Strategy, Competitors, GTM and Unit Economics Go to `premise-labs`
+
+**This repository is PUBLIC. Write private company material into the private repo (`premise-labs`)
+from the start — do not write it here and plan to move it.** The rule it applies is
+`CONTRIBUTING.md` → *"May this be committed to a public repo?"*; read it before you create a
+document rather than after.
+
+**Goes to `premise-labs`, never here:** company strategy and sequencing · competitive
+intelligence (profiles, moats, weakness analysis, attack plans) · GTM, sales and SEO playbooks ·
+unit economics, cost basis, margins, per-tier COGS · investor, board and legal/counterparty
+documents. That is source routing (Layer 3), and it is the layer that PREVENTS the mistake — the
+guard below only catches what slipped.
+
+**Stays here:** the published offer (what a customer pays: `product/pricing.json`) · how the
+product behaves · measurements of the product's own behaviour · mechanism-named technical
+comparisons of other systems (`docs/research/2026-09-09-competitor-memory-architecture.md`,
+`docs/benchmarks/comparison-systems.md`). The difference is the **audience**, not the topic: "is
+this a mechanism we would explain to a customer, or is it what we think about a rival?"
+
+**Why the directory is the whole problem:** a public repo is a publication. A file committed here
+is published in that moment, and it **stays readable in the git history after a later commit
+deletes it** — so "I will move it next week" is not a plan, and a `git revert` is not an undo. That
+is why #15919 retired 22 such files from `main` rather than reorganising them.
+
+**The guard (Layers 1 + 1.5), and what to do when it refuses you:**
+
+```bash
+uv run python tools/public_repo_hygiene.py --all          # CI: the whole tracked tree
+uv run python tools/public_repo_hygiene.py --staged       # .husky/pre-commit (also a .pre-commit hook)
+uv run python tools/public_repo_hygiene.py --diff origin/main --semantic   # .husky/pre-push
+```
+
+A refusal prints **why** (the rule), **where the content belongs** (`premise-labs/<path>`), and
+**how to override** it.
+
+⚠️ **The two hooks run only once husky is installed** — `core.hooksPath` is unset in a fresh
+checkout (`#672`), so on a bare clone `.husky/pre-commit` and `.husky/pre-push` are inert and CI is
+the only enforcement, which is *after* the push — and only over the tree a merge would publish, so a
+document added and then deleted on the same branch is invisible to it. Until the hooks are live,
+**run the command yourself as the last step before pushing**: `--diff origin/main` (`--staged`
+belongs *before the commit* — it is empty after one, and reports `0 file(s) checked`). And do not
+read "the hook is in the repo" as "the hook ran". The override is deliberate and takes one of two forms, in the file itself:
+`audience: public` in YAML frontmatter, or a `# public-repo-ok: <reason>` line among the first 20.
+⛔ Both LOSE to an `audience: private` / `confidential: true` in the same file, and neither is a
+substitute for asking whether the document should be public at all. `--semantic` (Layer 1.5) asks
+the `jev` model the question a path rule cannot answer; it runs **locally only** and **fails open**
+(a missing key, an offline laptop or a timeout prints one warning and never blocks a push).
 
 ### ⛔ HARD RULE: MCP/SDK Surface Approval — Ask Daniel Before You Change the Surface
 
@@ -698,6 +784,95 @@ a surface as proven because a proxy for it passed. The preflight also proves the
 resolves for this checkout's push URL (normally the same token `gh` resolves, because the helper is
 `!gh auth git-credential`; a box whose helper is something else is the exception — and even for one
 token the grant is **per resource kind**, which is why the surfaces above stay unproven).
+
+### ⛔ HARD RULE: A production write credential is never ambient — experiments run against a disposable tenant
+
+**A lane that wants to exercise the hosted write path uses `tools/scratch_tenant.py`. The box's
+ambient credential is the tenant's credential, and using it for an experiment is `#15446`.**
+
+`#15446` found synthetic `det-*`/`ctrl-*` claims inside the dogfood tenant's live graph. The writer
+was not a suite — it was an ad-hoc capture probe run **outside** pytest with the box's ambient
+credential. Nothing on the box distinguished *experiment* from *product*: the credential decided, and
+it was always the production one.
+
+**The sanctioned destination — use it instead:**
+
+```bash
+# ⛔ EVERY bash tool call is a FRESH shell — an `export` in one call is gone in the next, so put the
+# override on EACH command (or add the line to the box's `~/keys.env` once, so every shell has it):
+SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py init   # once per BOX (see the budget below)
+SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py run -- <cmd>    # exercise the write path against it
+SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py status          # ambient credential vs the target in force
+SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch" uv run python tools/scratch_tenant.py down            # remove the credential THIS tool planted
+```
+
+⛔ **The signup budget is 2 teams per IP per 24 h, and the DEFAULT store is per CHECKOUT** —
+`_repo_root()` is `git rev-parse --show-toplevel`, which in a linked worktree is that worktree. A box
+with more than two fresh worktrees in a day therefore exhausts the budget and the destination goes
+away, which is what sends a lane back to the ambient credential. Mint **once** and share:
+`SCRATCH_TENANT_STORE="$HOME/.tortoise-scratch"` on every verb resolves that absolute path from any
+cwd, and `run` still puts the disposable key in the child's environment. (A store copied from another
+checkout also works — the `minted_by` marker travels with it.) **Measured 2026-12-15 on the `cmux`
+box: `~/keys.env` exports no `SCRATCH_TENANT_STORE` and no profile sets one**, so the shared store is
+NOT in force unless the command carries it — an `export` from an earlier tool call does not survive.
+The tool makes that visible: when the default target is absent and a box-shared store is planted at
+`$HOME/.tortoise-scratch`, `status`/`run` name it with the exact command, and `init` refuses before
+spending a mint unless `--force` is given.
+
+`init` mints through the product's own `tortoise signup` verb (isolated `HOME`, scrubbed
+environment — a shared `HOME` would overwrite the box's credential with the throwaway one) and plants
+the key in **whatever `_store_target()` resolves**: the project-local `./.tortoise` (gitignored) by
+default, or `$SCRATCH_TENANT_STORE` when that is exported — `expanduser`'d, and REFUSED unless it is
+an absolute path that is not a committable path inside a work tree, so the recipe above works because
+its shell has already expanded `$HOME`. With that recipe the key lands at `$HOME/.tortoise-scratch`,
+NOT at `./.tortoise`; look there before concluding the mint failed. `run` executes the child with
+`TORTOISE_API_KEY` / `TORTOISE_MCP_API_KEY` / `TORTOISE_API_URL` / `TORTOISE_MCP_URL` **removed** and
+the *disposable* key in their place, because `resolve_connection` reads the environment first: one
+exported key silently shadows the store, and the throwaway key has to survive a child that `cd`s
+elsewhere. ⛔ **Every backend write destination is removed for the same reason** — `run` scrubs the
+**graph, record, control-plane and off-box object-store** names too (`AMBIENT_GRAPH_NAMES`,
+`AMBIENT_CONTROL_NAMES` and `AMBIENT_STORE_NAMES` in `tools/scratch_tenant.py`, which is the list to
+read rather than one to re-state here), because the credential names are not the only door to a real
+backend: an experiment that constructs a `TortoiseSDK()` directly would write whatever graph the
+ambient DSN named, an inherited Supabase **service-role** key mints and revokes API keys on the
+production org, and an inherited `R2_*` credential opens a bucket in which `prune_record_backups`
+**deletes** whole backup artifacts — the same *production-credential-ambient* failure, three more
+doors along. A lane that genuinely wants the local graph passes it explicitly
+(`run -- env TORTOISE_DB_URI=… …`), so the destination is a stated choice rather than an inheritance.
+⚠️ **BACKENDS, not every directory:** the audit seam's FILE arm (`TORTOISE_AUDIT_FALLBACK_DIR`) is NOT
+scrubbed, and scrubbing it would not close the `~/.tortoise` default a `run` child writes under
+either — that is a residual of the seam, stated rather than claimed away, and the box's own path
+names (`TORTOISE_EVENT_LOG_BASE_DIR`, `TORTOISE_INDEX_LOCK_DIR`, …) are filesystem, not a production
+backend. `run` also refuses a store that is not a disposable target (same key or team as an ambient
+credential, or no `minted_by` marker), and `down` requires that marker too — `./.tortoise` is also the
+store `tortoise init --api-key` writes, which has no recovery token.
+
+**Scope:** this is the env-first resolution path every write probe uses. The surfaces that exclude BOTH
+the environment and `./.tortoise` — the session-start digest and the per-turn volunteer reflex
+(`include_env=False, global_only=True`) — still read the global store under `run` by design, and
+neither writes memory; the capture/upload verbs exclude only `./.tortoise`, so they do follow `run`'s
+environment key. Neither `init` nor a bare `down` will overwrite or delete a store this tool did
+not plant; `down --force` is the deliberate override for a store it did not plant, and an
+unreadable store is refused even then.
+
+**Why this is a destination and not a gate.** Three shapes were on the table on `#15492`; two lose on
+evidence. The observed writer was raw HTTP with a bearer token from the environment, so a
+`TORTOISE_ALLOW_PROD_WRITE=1`-style flag polices only the callers that already behave — `curl` walks
+past it, and enforcing it server-side would be the new gate the owner's ruling refuses. A per-write
+"is this target disposable?" assertion cannot be answered where the write happens: `POST
+/v1/sessions` carries no graph selector — **the credential decides the tenant**. What is already true
+is the useful part: the data-plane write handlers call `_require_scope(org, "graphs:write", …)` as
+their first statement (`tests/test_tenancy_spine.py` pins points, sessions, dream and ingest against a
+real minted key), so a credential that is not the tenant's **cannot address the tenant** (measured:
+read of a production fixture session with the disposable credential → `404`; write naming `live-v4` →
+`404 GRAPH_NOT_FOUND`), and the same read with the ambient credential → `200`.
+
+**Scope, stated so nobody over-reads it.** This is the destination half. Making a box's *ambient*
+credential non-writable is a credential re-provisioning that needs `keys:manage`, which a graph-scoped
+key does not hold (`GET /v1/team` → `403`) — mint a `graphs:read`-scoped key for the tenant graph,
+put it in `~/keys.env`, and keep the tenant's write key only where the capture seam reads it. Until
+that lands, `not using` the ambient credential is the thing this rule asks of you. Decision record:
+`docs/ops/15492-credential-ambience.md`. Tenancy topology: `#15138`.
 
 ### ⛔ HARD RULE: Confirm the Dispatch Landed — `cmux send` Success Is Not Delivery
 

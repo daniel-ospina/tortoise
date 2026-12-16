@@ -2201,3 +2201,75 @@ def test_two_unscoped_passes_cannot_retire_each_others_claims(sdk):
             record_judgement(sdk, goal_id=goal["id"], judgement=j, target=target,
                              indicator_id=None)
     assert _judgement_points(sdk, goal["id"]) == []
+
+
+def test_derived_judgement_baseline_survives_rebuild_all_byte_for_byte(tmp_path):
+    """#11935 L6 (Gap 1): `rebuild_all` must restore `ep_alpha`, `ep_beta`,
+    `baseline_set`, and post-rebuild EP calibration for derived judgements,
+    including non-default `strength`.
+
+    The record stores `baseline_source='system-default'` (derived judgements
+    are system-prior), and `_set_point_baseline` CLEARS `baseline_alpha` /
+    `baseline_beta` for that source while `ep_alpha` / `ep_beta` /
+    `baseline_set` sit in `_POINT_DENY` — so a rebuild that does not re-derive
+    them leaves every derived judgement uncalibrated: the goal posterior
+    collapses to 0.500 and `compute_confidence(require_calibration=True)`
+    raises `CalibrationError`.
+    """
+    from tortoise.consistency import check_consistency
+    from tortoise.sdk import TortoiseSDK
+
+    events = tmp_path / "events"
+    events.mkdir()
+    log = str(events / "events.jsonl")
+    sdk = TortoiseSDK(str(tmp_path / "l6.db"), event_log_path=log)
+    try:
+        indicator, target_node, goal = _world(sdk, tag="l6-rebuild")
+        target = Target.from_node(target_node)
+        _reading(sdk, indicator, 9.0, at="2026-11-11T10:00:00Z")
+        made = judge_and_record(
+            sdk, goal_id=goal["id"], indicator_id=indicator["id"],
+            target=target, strength=0.8,
+        )
+        before_ep = sdk._compute_confidence(require_calibration=True)
+        before_goal_mean = before_ep["confidences"][goal["id"]]["mean"]
+        before_pt = sdk.get_entity(made["point_id"], cache_only=True)
+        assert before_pt["ep_alpha"] == pytest.approx(8.0)
+        assert before_pt["ep_beta"] == pytest.approx(2.0)
+        assert before_pt["baseline_set"] is True
+        assert before_pt["judgementStrength"] == pytest.approx(0.8)
+
+        proj = sdk._get_proj()
+        proj.rebuild_all(str(events), confirm_destructive=True)
+
+        after_pt = sdk.get_entity(made["point_id"], cache_only=True)
+        for key in (
+            "judgementState", "judgementReason", "judgementStrength",
+            "comparator", "threshold", "dwell", "goalId", "indicatorId",
+            "targetId", "readingId", "readingValue", "readingAsOf",
+            "claimClass", "status", "baseline_source", "baseline_set",
+            "ep_alpha", "ep_beta", "confidence", "posterior_alpha",
+            "posterior_beta",
+        ):
+            assert after_pt.get(key) == before_pt.get(key), (
+                f"rebuild_all diverged on {key!r}: live={before_pt.get(key)!r} "
+                f"rebuilt={after_pt.get(key)!r}"
+            )
+
+        # Fresh SDK against the rebuilt DB must hydrate the baseline and pass
+        # fail-closed calibration without collapsing the goal posterior.
+        sdk2 = TortoiseSDK(str(tmp_path / "l6.db"), event_log_path=log)
+        try:
+            sdk2._mark_dirty([made["point_id"]])
+            after_ep = sdk2._compute_confidence(require_calibration=True)
+            assert after_ep["confidences"][goal["id"]]["mean"] == pytest.approx(
+                before_goal_mean, abs=1e-4
+            )
+            c1 = check_consistency(log, sdk2._get_proj())
+            assert c1["ok"], c1
+            c2 = check_consistency(log, sdk2._get_proj())
+            assert c2["divergence"] is None, c2
+        finally:
+            sdk2.close()
+    finally:
+        sdk.close()

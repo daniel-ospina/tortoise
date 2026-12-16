@@ -37,7 +37,8 @@ type                    candidate search / constraint / decision
                         **strength** chosen from a declared band
 ``impl``                same-subject + similarity, same topic; entailment check
 ``nand``                **question-scoped**: same subject, competing answers;
-                        NLI triage over (entailment, contradiction, neutral)
+                        NLI triage over :data:`TRIAGE_LABELS`
+                        (contradiction, replacement, entailment, neutral)
 ======================  =====================================================
 
 **Three properties are load-bearing and each one is a recorded decision:**
@@ -50,15 +51,25 @@ type                    candidate search / constraint / decision
    the correction of the ``related`` collapse: a closed choice over a declared
    set **cannot** answer a word the packs do not declare.
 2. **⛔ NAND is never a cosine threshold.** It is a decision over a
-   **question-scoped** candidate set, and the deterministic arm decides only the
-   one case a token set CAN decide: two assertions whose answers are the SAME
-   once each side's negation cues are removed (*"the battery is replaceable"* /
-   *"the battery is not replaceable"*, :data:`NEGATION_CUES`). Everything else — including two
+   **question-scoped** candidate set, and the two DETERMINISTIC guards decide only
+   what is decidable without language understanding: (a) **exact ordered identity**
+   — the two statements are the same statement once case, whitespace and
+   punctuation are folded and every meaning-bearing symbol is kept IN PLACE, in
+   the same ORDER (:func:`_ordered_identity`), which is
+   an entailment and costs no call; and (b) **the arithmetic leg** — a declared
+   incompatibility that makes both impossible together
+   (:mod:`constraint_incompatibility`, ``#14924``). Everything else — including two
    assertions that merely DIFFER, however strongly one side is worded — is
-   inconclusive and goes to the model rung, then to ``held``
-   (:func:`triage_pairs`, :func:`_localised_refutation`). The cosine number is computed and REPORTED beside every
-   pair (:data:`BASELINE_COSINE_TAU`) so the eval's ``T-nand`` tier can compare
-   the two mechanisms; it is never an input to the verdict.
+   inconclusive and goes to the unified four-way question (:data:`TRIAGE_LABELS`),
+   then to ``held`` (:func:`triage_pairs`, :func:`_triage_one`). ⛔ There is NO
+   negation-cue arm in this path: :func:`_localised_refutation` is reached only
+   from the public :func:`stated_opposition` door, never from triage — a token set
+   cannot tell *"a different statement"* from *"a competing one"*, and the
+   measured cost of pretending otherwise was 27 of 30 legitimate real-captured
+   contradictions lost (#14911 audit). The cosine number is computed
+   and REPORTED beside every pair (:data:`BASELINE_COSINE_TAU`) so the eval's
+   ``T-nand`` tier can compare the two mechanisms; it is never an input to the
+   verdict.
 3. **⛔ Decisions stay Events; ``option``/``criterion``/``evidence`` stay not
    kinds.** Nothing here mints a kind. The NAND scope is derived from the points
    and entities the capture already produced, and the output rides the EXISTING
@@ -68,11 +79,19 @@ type                    candidate search / constraint / decision
    consumes. No second write path is created, so nothing here can reach the graph
    by a door the guards do not already grade.
 
-**The decision ladder is ``#14398``'s, reusing the stage-1 rung verbatim.** The
-deterministic band answers the easy majority with no model call; the ambiguous
-band asks a **closed ``choice``** through the existing seam
-(:func:`batch_normalise.closed_choice` → ``s2_decision_seam.classify_tail``);
-no self-consistent answer escalates to the caller's ``escalate`` callable (the
+**The decision ladder is ``#14398``'s, and for the FOUR-WAY NLI question the
+stage-1 rung it reuses is the ``#15834`` one — not ``classify_tail``.** The two
+deterministic guards settle only the PROVABLE minority — a restatement (exact ordered
+identity) and an incompatibility the numbers prove (the arithmetic leg); everything else
+is ambiguous and asks a **closed ``choice``** through the existing seam
+(:func:`batch_normalise.closed_choice`): the four-way question runs
+``s2_decision_seam.dispatch_decider`` → ``nli_choose`` (1-shot, NLI relation criteria),
+while the non-NLI shapes (``part_of``, ``declared``, ``impl``) still reach
+``s2_decision_seam.classify_tail``. ⛔ Asking ``classify_tail`` the four-way question is
+the wrong-question defect this seam exists to close: it measured 0/11 replacements and
+32/55 false alarms (``#15834``). Every graph-mutating label (``contradiction`` /
+``replacement``) is Stage-2-confirmed or held before it writes (``#14198``); no
+self-consistent answer escalates to the caller's ``escalate`` callable (the
 LLM rung); still nothing → the decision is ``held`` and REPORTED, never guessed.
 Every decision carries ``band`` and ``rung`` so "which decisions need the LLM"
 is a record, not an opinion (``#14911``'s per-decision reliability row).
@@ -88,6 +107,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -111,6 +131,8 @@ __all__ = [
     "FAMILY_MITIGATION",
     "FAMILY_NAND",
     "FAMILY_PART_OF",
+    "MAX_ESCALATE_CALLS_PER_CAPTURE",
+    "MAX_STORE_PARENTS",
     "NEGATION_CUES",
     "NLI_CONTRADICTION",
     "NLI_ENTAILMENT",
@@ -121,11 +143,13 @@ __all__ = [
     "PART_FIRST",
     "REFUTATION_CUES",
     "STRENGTH_BANDS",
+    "TRIAGE_LABELS",
     "admissible_predicates",
     "batch_entities",
     "containment_declarations",
     "dispatch_connections",
     "part_of_candidates",
+    "stated_opposition",
     "triage_pairs",
 ]
 
@@ -165,9 +189,16 @@ CONTAINMENT_DIRECTION: dict[str, str] = {
     "partOf": PART_FIRST,              # venture: program partOf investment
 }
 
-#: NLI's three labels — the closed set the triage rung chooses among. These are
-#: the standard NLI labels the research names, spelled as data so the seam's
-#: ``choice`` can only answer one of them.
+#: NLI's three VERDICT labels — the standard ones the research names, spelled as data.
+#:
+#: ⛔ **THIS IS NO LONGER THE SET THE MODEL IS OFFERED.** Since `#14198` the triage asks
+#: ONE four-way question and that set is :data:`TRIAGE_LABELS`, which spells the state
+#: change ``replacement`` (the label the 2-stage judge was validated on) rather than the
+#: seam's own ``supersedes``. These three stay exported because they are the VOCABULARY
+#: of a verdict — a caller reads them off a record — and :data:`NLI_ENTAILMENT` /
+#: :data:`NLI_NEUTRAL` are answers the seam still returns. Nothing here may be offered
+#: to a model again without re-measuring, which is why the offered set is a separate,
+#: named constant rather than this tuple plus one.
 NLI_ENTAILMENT = "entailment"
 NLI_CONTRADICTION = "contradiction"
 NLI_NEUTRAL = "neutral"
@@ -176,10 +207,10 @@ NLI_LABELS: tuple[str, ...] = (NLI_ENTAILMENT, NLI_CONTRADICTION, NLI_NEUTRAL)
 #: The verdict the ARITHMETIC leg returns — a contradiction, but one the numbers
 #: decided rather than a model, and one that must NAME the constraint that makes it
 #: true (#14924): *"a correct constraint-derived incompatibility must record WHICH
-#: constraint"*. ⛔ It is deliberately NOT a member of :data:`NLI_LABELS`: that tuple
-#: is the closed set the choice rung OFFERS a model, and adding a fourth option there
-#: would change what every existing rung may answer. This is a verdict the module can
-#: produce, never an answer it asks for.
+#: constraint"*. ⛔ It is deliberately NOT a member of :data:`TRIAGE_LABELS`: that tuple
+#: is the closed set the seam OFFERS a model, and adding a fourth option there would
+#: change what every rung may answer. This is a verdict the module can produce, never
+#: an answer it asks for.
 NLI_CONSTRAINT = "incompatible_under_constraint"
 
 #: The verdicts that may WRITE a NAND — one predicate, one place (#14924 row 5:
@@ -206,15 +237,6 @@ NAND_WRITING_VERDICTS: frozenset[str] = frozenset({NLI_CONTRADICTION, NLI_CONSTR
 #: would drag the older claim's belief down as if it had been wrong.
 NLI_SUPERSEDE = "supersedes"
 
-#: The change markers a replacement must be ARGUED by. ⛔ Arrival order is never one of
-#: them: a later statement does not win by being later, which is the difference between
-#: recording a state change and accepting new information as fact.
-CHANGE_MARKERS: tuple[str, ...] = (
-    "now", "no longer", "moved", "moves", "relocated", "changed", "changes",
-    "switched", "switch", "actually", "updated", "replaced",
-    "revised", "corrected", "cancelled", "canceled", "has moved", "has relocated",
-)
-
 #: The COSINE BASELINE's threshold — reported, never decisive.
 #:
 #: ``#14911``'s ``T-nand`` tier exists to compare the two mechanisms, and the
@@ -238,6 +260,14 @@ BASELINE_COSINE_TAU = 0.80
 ANSWER_FILLER: frozenset[str] = frozenset({
     "because", "reason", "reasons", "so", "therefore", "thus", "hence",
     "since", "that", "which", "caused", "causes", "due",
+    # ⛔ ``substance`` is a HEDGE QUALIFIER, not content (#15645 class (ii)): *"unchanged
+    # **in substance**"* says HOW unchanged the value is, not what the value is. A hedge
+    # is not part of the answer ANYWHERE, which is what makes it this set's business.
+    # ⛔ The band's half of that used to be pinned by ``test_a_HEDGE_is_not_part_of_the_answer``,
+    # which this change DELETED with the arm it tested: left as a citation it would assert
+    # coverage nothing provides. What still reads this set is ``stated_opposition``'s
+    # localisation (the write door), and the model now owns the hedge judgement.
+    "substance",
 })
 
 #: The cues a WEAKENING argument must show — the mitigation search's own set.
@@ -334,17 +364,6 @@ NON_REFUTING_COLLOCATIONS: dict[str, frozenset[str]] = {
     "not": frozenset({"only"}),
 }
 
-#: The declared WEAKENING BAND — a mitigation's ``strength``. ``#14910``'s
-#: contract spells the legal values (``0.1|0.3|0.5``) and this module chooses
-#: among them by a declared rule, never by a score: what the argument ATTACKS is
-#: what sets the strength.
-#:
-#: * ``inference`` — the argument attacks the inference itself (it names the
-#:   inferred connection, or attacks its premise), so the bridge is damaged:
-#:   ``0.5``. This is the ``undercutting`` case the research names.
-#: * ``evidence`` — it narrows the evidence the inference rests on (a sample, a
-#:   timeframe, a cohort): ``0.3``.
-#: * ``doubt`` — a stated reservation that names neither: ``0.1``.
 STRENGTH_BANDS: dict[str, float] = {
     "inference": 0.5,
     "evidence": 0.3,
@@ -370,6 +389,41 @@ EVIDENCE_CUES: frozenset[str] = frozenset({
 MAX_CHOICE_CANDIDATES = 5
 MAX_PAIRS_PER_FAMILY = 24
 
+#: ``#15701``: how many ALREADY-STORED containers one part may be offered when the
+#: document names no parent of its own. A cross-document parent is a graph read, so
+#: the candidate set must stay small (the research puts the useful band at 5–15) or
+#: the closed choice becomes a needle-in-a-haystack question and the capture pays a
+#: model call to answer it badly. ⛔ It caps the RANKED candidate list a decision
+#: record carries — NOT what the model is offered (that is
+#: :data:`MAX_CHOICE_CANDIDATES`) and not what is read: the layer read orders by NAME,
+#: so reading only this many rows would hand the choice the alphabetically-first
+#: containers. The read scans a wider bounded page
+#: (``extractor_v2._STORE_PARENT_SCAN``) and this module ranks it.
+MAX_STORE_PARENTS = 12
+
+#: ``#15701``/``#15635``: the per-capture ceiling on the ESCALATE rung's calls
+#: (and, since ``#15834``, on Stage-2 confirmations — see below). ⛔ The default
+#: ladder is escalate-only, which is the MAXIMUM-network shape
+#: (``llm_choice.as_escalate`` — one call per ambiguous pair), so a batch with many
+#: ambiguous pairs would otherwise spend an unbounded number of paid calls on one
+#: capture. A refused escalation is ``held`` (writes nothing), never a guessed answer
+#: and never a silent drop: ``stats["escalate_budget_exhausted"]`` says the ceiling
+#: was reached.
+#: ⛔ IT IS SHARED, and the name understates it: `#15834` routes Stage-2 confirmations
+#: through :func:`_bounded_confirm` on the SAME budget dict, so this ceiling bounds
+#: escalate invocations AND confirm calls TOGETHER. The receipt's
+#: ``stats["escalate"]["ceiling"]["attempts"]`` is therefore the combined count and can
+#: be non-zero while the escalate rung itself made zero calls — do not read it as
+#: "escalate calls". Reporting the two separately is tracked as `#16103`.
+#: ⛔ THE ``jev`` / DECIDER RUNG IS **NOT** COUNTED HERE. Only :func:`_bounded_escalate`
+#: and :func:`_bounded_confirm` read this budget, so a capture whose ``decider`` is
+#: armed pays one call per ambiguous NLI pair with no ceiling from this constant. The
+#: order of magnitude: ``evals/claim-relations`` asks 78 pairs over its 83 cases, i.e.
+#: ~80 calls for a capture-sized population (each eval case is its own one-pair
+#: dispatch, so the figure is a population total, NOT one capture's spend).
+#: Do not read this constant as the bound on a capture's paid calls.
+MAX_ESCALATE_CALLS_PER_CAPTURE = 16
+
 #: Function words excluded from every token comparison here — the same class
 #: ``#14691`` T5 had to exclude before ``the wholesale push`` stopped clearing a
 #: 0.60 overlap band on ``the`` alone. Declared so the comparison is auditable.
@@ -383,6 +437,37 @@ _STOPWORDS: frozenset[str] = frozenset({
 })
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]+")
+
+#: Contracted forms expanded at TOKENISATION — before ANY cue reader sees the tokens
+#: (#15645 class (vi), the reported harm). *"…hasn't changed in substance but now covers
+#: enterprise"* superseded: ``hasn't`` is ONE token, so neither cue class saw it, and a
+#: marker elsewhere in the sentence decided the pair on its own.
+#:
+#: ⛔ The home for this is TOKENISATION, not a cue list. A cue list would need one entry
+#: per contraction spelling (and per cue class), and every reader that compares tokens
+#: would still see the contraction — so the fix is to hand every reader the SAME
+#: uncontracted words. Measured: with the expansion in place ``hasn't changed`` is
+#: ``has · not · changed``, so a cue reader sees the negation the writer spelled with a
+#: contraction.
+#:
+#: ⛔ The mapping is DECLARED and the general ``n't`` rule is the fallback, so the
+#: irregular stems are named rather than derived. The rule covers the regular forms
+#: (``hasn't``→``has not``, ``didn't``, ``isn't``, ``aren't``, ``wasn't``, ``weren't``,
+#: ``couldn't``, ``shouldn't``, ``wouldn't``, ``doesn't``, ``don't``, ``haven't``,
+#: ``hadn't``, ``mustn't``, ``needn't``); these four cannot be derived from the suffix.
+#: ⚠️ LIMIT, stated rather than growable: only ``n't`` is expanded. ``'s``/``'re``/
+#: ``'ll``/``'ve``/``'d`` are left alone, because they contract a verb this module does
+#: not compare and expanding them would invent tokens the sentence never said.
+CONTRACTIONS: dict[str, tuple[str, ...]] = {
+    "won't": ("will", "not"),
+    "can't": ("can", "not"),
+    "shan't": ("shall", "not"),
+    "ain't": ("is", "not"),
+}
+
+#: Typographic apostrophes folded to ``'`` before tokenising, so a capture that used
+#: ``hasn’t`` is the SAME token as ``hasn't`` instead of ``hasn`` + a lost ``t``.
+_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'"})
 
 
 # ── the declared declarations, read in one place ───────────────────────────
@@ -576,9 +661,100 @@ def _iter_names(value: object) -> tuple:
     return ()
 
 
+def _expand_contraction(token: str) -> tuple[str, ...]:
+    """:data:`CONTRACTIONS`' expansion of ONE token — declared first, ``n't`` second.
+
+    A contraction that is not declared and does not end in ``n't`` is returned as it
+    arrived: this is a normalisation step, never a stemmer.
+    """
+    declared = CONTRACTIONS.get(token)
+    if declared:
+        return declared
+    if token.endswith("n't") and len(token) > 3:
+        return (token[:-3], "not")
+    return (token,)
+
+
+def _tokenise(text: object) -> list[str]:
+    """THE token producer — every token view in this module comes through here.
+
+    ⛔ One producer, on purpose (#15645): the contraction expansion above is only worth
+    having if it reaches EVERY cue consumer, and a second tokeniser is how a fix lands
+    in one reader and silently not in the other (the ``#14910`` integrate-not-append
+    defect). :func:`_content_tokens` filters this for answers and comparisons;
+    :func:`_raw_token_seq` keeps it whole for the declared cue sets and for the
+    clause reads below.
+    """
+    out: list[str] = []
+    for token in _TOKEN_RE.findall(
+            str(text or "").casefold().translate(_APOSTROPHES)):
+        out.extend(_expand_contraction(token))
+    return out
+
+
+#: CASE-PRESERVING token pattern — the same character class as :data:`_TOKEN_RE`
+#: with case intact. Used ONLY by the cross-document mention test, where the case is
+#: the evidence that the word is a PROPER NOUN and therefore a name rather than the
+#: ordinary noun it spells (`#15701` review): a lowercased fold made a one-word
+#: container name match any use of that word in prose.
+_CASED_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]+")
+
+
+def _cased_tokens(text: object) -> list[str]:
+    """Punctuation-dropping, function-word-keeping, CASE-KEEPING tokens."""
+    return _CASED_TOKEN_RE.findall(str(text or ""))
+
+
+#: Sentence terminators + line breaks — the boundary a capital stops being evidence
+#: across. Declared, and deliberately narrow: it splits, it does not parse.
+_SENTENCE_SPLIT_RE = re.compile(r"[.!?;]+|\n+")
+
+
+def _sentence_tokens(text: object) -> list[list[str]]:
+    """The text's tokens, ONE LIST PER SENTENCE — the unit a capital proves anything in.
+
+    ⛔ A capital proves a proper noun only WITHIN a sentence: "…last quarter. Platform
+    teams shipped it" opens a sentence, so that capital is the SENTENCE's, not the
+    name's. Splitting only on the ITEM boundary left every later sentence's first word
+    reading as a name (`#15701` review round 4, measured: one prepended sentence
+    re-opened the false write). The same split stops two words either side of a full
+    stop from forming a contiguous run ("We benchmarked Acme. Corp shipped …").
+    """
+    out: list[list[str]] = []
+    for chunk in _SENTENCE_SPLIT_RE.split(str(text or "")):
+        tokens = _cased_tokens(chunk)
+        if tokens:
+            out.append(tokens)
+    return out
+
+
+def _mentions_name(tokens: Sequence[str],
+                   name_tokens: Sequence[str]) -> bool:
+    """Does ONE item's token list NAME this entity? — the cross-document mention test.
+
+    A contiguous, CASE-EXACT run. ⛔ A **one-token** name additionally has to occur
+    somewhere other than the item's first token: "Platform teams shipped it" opens
+    with a capital because a SENTENCE does, and treating that as a proper noun is how
+    a stored `Platform` acquired a `supports` edge it was never mentioned in
+    (`#15701` review round 3, measured). A multi-word capitalised run is strong
+    evidence on its own — two capitalised words in a row are not a sentence artefact —
+    so it may appear anywhere. Fail-closed throughout: a missed mention offers no
+    candidate, which writes nothing.
+    """
+    span = len(name_tokens)
+    if not span or len(tokens) < span:
+        return False
+    wanted = list(name_tokens)
+    for start in range(len(tokens) - span + 1):
+        if list(tokens[start:start + span]) != wanted:
+            continue
+        if span > 1 or start > 0:
+            return True
+    return False
+
+
 def _content_tokens(text: object) -> list[str]:
-    return [t for t in _TOKEN_RE.findall(str(text or "").casefold())
-            if t not in _STOPWORDS]
+    return [t for t in _tokenise(text) if t not in _STOPWORDS]
 
 
 def _content_set(text: object) -> frozenset[str]:
@@ -593,7 +769,77 @@ def _raw_tokens(text: object) -> frozenset[str]:
     (``both``, ``same``). Keeping both views explicit is what stops a cue from
     being declared and dead at the same time.
     """
-    return frozenset(_TOKEN_RE.findall(str(text or "").casefold()))
+    return frozenset(_raw_token_seq(text))
+
+
+def _raw_token_seq(text: object) -> list[str]:
+    """:func:`_raw_tokens`' SEQUENCE — the same view, adjacency preserved.
+
+    A multi-word cue is ONE cue, and a set cannot see that two tokens are adjacent.
+    ⛔ It is also why the cue read is not fed a row's ``token_seq``: that view is
+    :func:`_content_tokens`, which drops function words.
+    """
+    return _tokenise(text)
+
+
+#: The batch sections :func:`dispatch_connections` reads. They are materialised ONCE, at
+#: the entry point — see :func:`_materialised_sections`. ⛔ `edus` is NOT here: this
+#: function never walks it, so materialising it would claim a read it does not do (the
+#: stamper owns that section, #15999). ⛔ `relations` IS here: :func:`_existing_edges`
+#: walks it from BOTH dispatch arms (`_dispatch_part_of` and `_dispatch_declared`), so a
+#: one-shot was drained by the first and the second saw nothing — measured, the same edge
+#: set gave `{('a','b','related')}` on the first read and `set()` on the second, and
+#: `emitted` is what stops an edge the narrative already stated being re-proposed.
+_BATCH_SECTIONS = ("points", "events", "relations")
+
+
+def _materialised_sections(embed_list: Mapping) -> Mapping:
+    """The batch with every one-shot section turned into a list, ONCE.
+
+    ⛔ A GENERATOR HANDED TO :func:`dispatch_connections` WAS CONSUMED BY THE FIRST READER
+    (#16005 review, measured). The four connection families and the NAND stage each walk
+    ``points``/``events`` through :func:`_batch_items` — and so does the batch's own
+    ``_multi_source`` derivation — so a one-shot iterable came back EMPTY for every reader
+    after the first: the same four rows that yielded six NAND verdicts as a list yielded
+    ``nand: []`` with NO warning as a generator. That is a clean-looking receipt over a
+    batch nobody examined — the silent-loss class `#15999` fixed for ``edus`` inside the
+    stamper, here at the dispatcher's own door.
+
+    The caller's mapping is never mutated: a shallow copy is made only when there is
+    something to materialise.
+
+    ⛔ "EVERY ONE-SHOT" MEANS EVERY SECTION IN :data:`_BATCH_SECTIONS`, and that tuple is
+    the claim: it lists the sections THIS function reads more than once (`points`,
+    `events`, and `relations` through :func:`_existing_edges`). A section read once needs
+    no entry, and listing one would claim a read that does not happen.
+
+    ⛔ THE TEST IS "NOT ALREADY MATERIALISED", NOT "IS AN Iterator" (#16005 review, second
+    round). An object whose ``__iter__`` returns one already-started iterator has no
+    ``__next__`` of its own, so an `isinstance(value, Iterator)` check left it unmaterialised
+    and the caller got the very receipt this function exists to prevent: measured, the same
+    three rows gave 3 NAND verdicts as a list, a generator and a ``map``, and **0** for a
+    ``__iter__``-only one-shot, with no warning. Skipping the containers whose iteration is
+    REPEATABLE (a ``Sequence``, a ``Mapping``, text) and materialising everything else covers
+    generators, ``map``/``filter`` and that custom shape in one rule — the same
+    unconditional ``list(...)`` the stamper in ``extractor_v2`` already applies to its own
+    sections.
+    """
+    copied: dict | None = None
+    for section in _BATCH_SECTIONS:
+        value = embed_list.get(section)
+        if isinstance(value, (Sequence, Mapping, str, bytes)) or value is None:
+            continue
+        if copied is None:
+            copied = dict(embed_list)
+        try:
+            copied[section] = list(value)
+        except Exception as exc:  # noqa: BLE001, RUF100 — re-raised with the section named
+            #: ⛔ THE SECTION NAME IS THE ONE THING A READER NEEDS (#16005 review). The
+            #: guard at the call site can only report "the batch's sections could not be
+            #: read" — which is indistinguishable between `points`, `events` and
+            #: `relations`, the three sections a malformed capture can differ in.
+            raise RuntimeError(f"section {section!r}: {type(exc).__name__}: {exc}") from exc
+    return embed_list if copied is None else copied
 
 
 def _batch_items(embed_list: Mapping) -> list[tuple[int, Mapping]]:
@@ -686,6 +932,71 @@ def batch_entities(embed_list: Mapping) -> list[dict]:
     return rows
 
 
+#: The ``source`` tag a candidate carries when it is NOT an entity of this batch.
+#: Every band arm refuses to bind one of these deterministically — see
+#: :func:`_dispatch_part_of`'s threat note: a sole stored container is exactly the
+#: shape a deterministic auto-bind would turn into a false composition edge on an
+#: unrelated capture.
+SOURCE_STORE = "store"
+
+
+def normalise_store_entities(
+    stored: Mapping[str, Mapping] | Sequence[Mapping] | None,
+) -> list[dict]:
+    """The ALREADY-STORED parent candidates, normalised to the batch-entity shape.
+
+    ``#15701`` — the cross-document gap. ``part_of_candidates`` searches this
+    capture's own batch, so a parent minted by an EARLIER document is invisible to
+    it no matter how well stage 1 resolved it: ``T-cross-document`` measured
+    ``relation_recall 0.000`` with ``reuse_ok 1.000``, i.e. the parent id existed and
+    nothing asked for it.
+
+    Accepts either a mapping keyed by folded name or the sequence a caller already
+    has, and returns rows in :func:`batch_entities`' shape plus ``id`` / ``summary`` /
+    ``source``. A row without a graph ``id`` is DROPPED: a store endpoint the write
+    leg cannot resolve is an edge to nothing, and the dispatch's job is to propose
+    edges that can be written. Never raises — a mistyped row is skipped, because a
+    parent-list read failing must not lose the capture.
+    """
+    if not stored:
+        return []
+    # ⛔ A SCALAR MISTYPE IS NOT AN EXCEPTION (`#11333`'s class). Iterating a value
+    # the caller mistyped raised `TypeError` out of `dispatch_connections`, whose
+    # contract is "never raises: a dispatch failure must not lose a capture" — the
+    # same arm `_iter_names` exists to keep. A value that is not a row container
+    # contributes no candidate.
+    rows: list[dict] = []
+    seen: set[str] = set()
+    if isinstance(stored, Mapping):
+        values = stored.values()
+    elif isinstance(stored, (list, tuple, set, frozenset)):
+        values = stored
+    else:
+        return []
+    for raw in values:
+        if not isinstance(raw, Mapping):
+            continue
+        name = str(raw.get("name") or "").strip()
+        store_id = str(raw.get("id") or "").strip()
+        kind = str(raw.get("kind") or "").strip()
+        fold = _fold(name)
+        if not (name and store_id and kind) or fold in seen:
+            continue
+        seen.add(fold)
+        rows.append({
+            "name": name, "fold": fold, "kind": kind,
+            # A stored entity has no item in THIS document; `items` stays empty so
+            # every shared-item read (the band's ranking, the reuse arm) is
+            # structurally unable to treat it as document context.
+            "items": [],
+            "id": store_id,
+            "summary": str(raw.get("summary") or "").strip()[:160],
+            "source": SOURCE_STORE,
+        })
+    rows.sort(key=lambda r: str(r["name"]).casefold())
+    return rows
+
+
 def _operator_rows(embed_list: Mapping) -> list[dict]:
     return [dict(o) for o in (embed_list.get("operators") or ())
             if isinstance(o, Mapping) and o.get("op_type")]
@@ -712,6 +1023,7 @@ def _ask(
     *,
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> tuple[str | None, str, dict]:
     """One closed decision, in ``#14398``'s order — ``(answer, rung, stats)``.
 
@@ -721,14 +1033,69 @@ def _ask(
        handed to this function only when it does NOT: see each dispatch below),
        so the band is decided outside and this function is only reached in the
        ambiguous band;
-    2. **``jev``** — the seam's closed ``choice`` through
-       :func:`batch_normalise.closed_choice`, which asks
-       :data:`~batch_normalise.CHOICE_ROUNDS` times and accepts
-       :data:`~batch_normalise.CHOICE_AGREE` agreeing answers. ⛔ The offered set
-       INCLUDES :data:`NONE`, so "none of these" is always answerable — without
-       it the choice would have to pick a candidate;
-    3. **``escalated``** — the caller's LLM rung;
-    4. **``held``** — nothing answered. Reported, never guessed.
+    2. **``jev``** — the closed-choice ``decider`` rung through
+       :func:`batch_normalise.closed_choice` (3 rounds / 2-of-3 by default;
+       1 round for Stage-1 NLI when ``decider.nli_single_round`` is set,
+       ``#15834``). ⛔ The candidate-name choices (``part_of`` and ``declared``)
+       append :data:`NONE`, so "none of these" is always answerable there.
+       ⛔ The unified FOUR-WAY question does NOT — :func:`_triage_one` passes
+       :data:`TRIAGE_LABELS`, four labels, no escape — because ``neutral`` IS
+       its "nothing" answer (it writes nothing). Do not "fix" that by appending
+       ``NONE`` to :data:`TRIAGE_LABELS`: it changes what every rung may answer
+       to the question the 2-stage judge was validated on.
+
+       ⛔ **STAGE-2 CONFIRM-ON-WRITE: WHICH RUNG THIS FUNCTION ENFORCES, AND WHO
+       OWNS THE OTHER (`#14198` / `#15834`).** The invariant holds on every rung in
+       production, but this function is the enforcement point for only ONE of them.
+       The scope is written down here so the next reader does not assume the other
+       (a claim wider than the mechanism is how a fail-open survives a review):
+
+       * **``decider`` — enforced HERE.** When the question is the 4-way NLI triage
+         and an unconfirmed ``decider`` (``not getattr(decider,
+         "confirms_on_write", False)`` — including Jev's
+         :func:`~tortoise.s2_decision_seam.dispatch_decider` and
+         :func:`~tortoise.s2_decision_seam.classify_decider`) proposes a
+         graph-mutating label (``contradiction`` / ``replacement``), this rung
+         NEVER writes it unconfirmed:
+
+         - if a Stage-2 confirm callable is wired (explicit ``confirm=`` or
+           ``escalate.confirm_write`` from :func:`llm_choice.as_escalate`), the
+           proposal routes through Stage-2 reasoned confirmation (including
+           ``#15835``'s ``NEWER:`` direction gate);
+         - if NO confirm callable is wired, or Stage 2 returns ``None`` / off-vocab
+           / raises / exhausts the capture ceiling, the decision FAILS CLOSED to
+           ``(None, "held", stats)`` without falling through to an unconfirmed write.
+
+       * **``escalate`` — enforced in the SLOT, deliberately not here.** The
+         caller's LLM rung runs Stage 1 AND Stage 2 inside :func:`llm_choice.ask`,
+         so the answer it returns is already confirmed;
+         :func:`llm_choice.as_escalate` — which is how production builds this slot
+         (inline in ``extractor_v2.extract_session_v2``, the
+         ``as_escalate(stats=_s3_escalate_stats)`` construction) — advertises that
+         with ``confirms_on_write=True``. Re-confirming it here would spend a second
+         model call re-deciding a decision the slot already took, and would break
+         the slot's own contract. ⛔ The corollary is a CALLER CONTRACT, and it is
+         ENFORCED for the one case that can be detected: a slot that explicitly
+         DECLARES ``confirms_on_write is False``
+         (:func:`llm_choice.as_escalate` with ``confirm_on_write=False``) is held on a
+         mutating answer rather than trusted. A callable carrying NO marker is
+         trusted, because a hand-rolled rung cannot be asked to declare something it
+         has never heard of — build the slot with ``as_escalate`` and it does.
+         ⛔ THE POLARITY DIFFERENCE FROM THE ``decider`` ARM IS DELIBERATE AND
+         TRACKED: ``decider`` treats an absent marker as UNCONFIRMED, this arm
+         treats it as TRUSTED, so a bare-callable ``escalate`` that answers a
+         mutating label writes it unconfirmed. Production cannot reach it (the only
+         arming site builds ``as_escalate``, which always declares), and the
+         contract flip would move ~49 test call sites — so the hardening is
+         ``#16103``, not a silent inversion here.
+
+       Non-mutating answers (``neutral`` / ``entailment``), self-confirming
+       deciders (``llm_choice.as_decider(confirm_on_write=True)``), and non-NLI
+       questions (``part_of``, ``declared``, ``impl``) pay zero Stage-2 calls;
+    3. **``escalated``** — the caller's LLM rung (when ``decider`` is absent or
+       declined to answer);
+    4. **``held``** — nothing answered, or a proposed write could not be
+       confirmed. Reported, never guessed.
 
     A single candidate is never asked about here: a one-element choice is not a
     choice, and the seam 400s on an empty criteria map (``classify_tail``'s own
@@ -738,10 +1105,64 @@ def _ask(
     if len(offered) < 2:
         return None, "unasked", {}
     from .batch_normalise import closed_choice
+    from .llm_choice import NLI_MUTATING_LABELS, _canonical_label, is_nli_choice
 
+    is_nli = is_nli_choice(offered)
     if decider is not None:
-        answer, stats = closed_choice(item_id, text, offered, decider)
+        if is_nli and getattr(decider, "nli_single_round", False):
+            answer, stats = closed_choice(
+                item_id, text, offered, decider, rounds=1, agree=1)
+        else:
+            answer, stats = closed_choice(item_id, text, offered, decider)
         if answer is not None:
+            if (is_nli
+                    and _canonical_label(answer) in NLI_MUTATING_LABELS
+                    and not getattr(decider, "confirms_on_write", False)):
+                confirm_fn = (
+                    confirm if confirm is not None
+                    else getattr(escalate, "confirm_write", None)
+                )
+                if confirm_fn is None:
+                    # ⛔ NAME THE REAL CAUSE. `as_escalate(confirm_on_write=False)`
+                    # also leaves `confirm_write` None, but a model IS wired — the
+                    # SLOT declined to confirm. Reporting "no Stage-2 confirm model
+                    # was wired" there sends an operator to wire one that already
+                    # exists; it is the sibling of the escalate-arm defect fixed
+                    # alongside this one.
+                    if getattr(escalate, "confirms_on_write", None) is False:
+                        return None, "held", {
+                            **stats,
+                            "escalate_declined_confirm": True,
+                            "proposed_unconfirmed": answer,
+                        }
+                    return None, "held", {
+                        **stats,
+                        "unconfirmed_write_held": True,
+                        "proposed_unconfirmed": answer,
+                    }
+                try:
+                    confirmed = confirm_fn(item_id, text, offered, answer)
+                except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+                    return None, "held", {
+                        **stats,
+                        "stage2_confirmed": False,
+                        "stage1_proposed": answer,
+                        "confirm_held": True,
+                        "confirm_error": f"{type(exc).__name__}: {exc}",
+                    }
+                if confirmed in offered:
+                    return confirmed, "jev", {
+                        **stats,
+                        "stage2_confirmed": True,
+                        "stage1_proposed": answer,
+                        "stage2_overridden": confirmed != answer,
+                    }
+                return None, "held", {
+                    **stats,
+                    "stage2_confirmed": False,
+                    "stage1_proposed": answer,
+                    "confirm_held": True,
+                }
             return answer, "jev", stats
     else:
         stats = {}
@@ -752,6 +1173,26 @@ def _ask(
             stats = {**stats, "escalation_error": f"{type(exc).__name__}: {exc}"}
             answer = None
         if answer in offered:
+            # ⛔ A slot that EXPLICITLY declares it does not confirm
+            # (`as_escalate(confirm_on_write=False)`) is held, not trusted (#15834).
+            # TRI-STATE on purpose: only a literal `False` holds. A callable with no
+            # marker at all is the documented caller contract (see the rung docstring)
+            # and a `True` slot already ran Stage 2 inside `ask` — holding either here
+            # would either break a hand-rolled rung or double-confirm a real one.
+            if (is_nli
+                    and _canonical_label(answer) in NLI_MUTATING_LABELS
+                    and getattr(escalate, "confirms_on_write", None) is False):
+                # ⛔ DISTINCT KEYS from the decider hold above. Reusing
+                # `unconfirmed_write_held` made the receipt render "the decider proposed
+                # X ... no Stage-2 confirm model was wired" — two false statements on
+                # this path (there is no decider, and the cause is the slot's own
+                # declaration, not a missing model), which sends an operator to wire a
+                # model that is already wired. A held verdict must name its real cause.
+                return None, "held", {
+                    **stats,
+                    "escalate_unconfirmed_held": True,
+                    "proposed_unconfirmed_escalate": answer,
+                }
             return answer, "escalated", stats
     return None, "held", stats
 
@@ -793,6 +1234,9 @@ def part_of_candidates(
     part: Mapping,
     entities: Sequence[Mapping],
     declarations: Sequence[ContainmentDeclaration],
+    *,
+    store_entities: Sequence[Mapping] | None = None,
+    claim_tokens: frozenset[str] | None = None,
 ) -> list[dict]:
     """Every declared CONTAINER this part may belong to — the closed choice set.
 
@@ -806,6 +1250,17 @@ def part_of_candidates(
       same document. The batch boundary is the document
       (``batch_normalise.BATCH_BOUNDARY``), so the parent a sentence's context
       identifies is one the document actually names.
+
+    ``#15701`` adds ONE more population, and it is deliberately second-class:
+    ``store_entities`` — containers that already exist in the graph from an EARLIER
+    document. They are offered **only when the batch itself names no container of
+    the declared kind** (in-batch precedence: a document that names its own parent
+    has answered the question, and offering the store's parents beside it is how a
+    homonym cross-links two products). They rank by lexical overlap with the part's
+    own claims, capped at :data:`MAX_STORE_PARENTS`, and they are tagged
+    ``source="store"`` with their ``store_id`` — every band arm refuses to bind one
+    of these deterministically, so a stored parent is only ever accepted by an
+    ANSWERED closed choice (``none`` is always offered).
 
     Each candidate carries ``shared_items`` (how many of the batch's points/events
     mention BOTH ends) — the document-context evidence the band reads. A
@@ -839,11 +1294,112 @@ def part_of_candidates(
                 "declared_by": decl.source,
                 "shared_items": shared,
             })
+    # ── #15701: the CROSS-DOCUMENT population, offered only when this document
+    # names no container of the part's kind. ⛔ `out` non-empty means the batch
+    # answered its own question; the store must not compete with it.
+    if not out:
+        # ⛔ RETURNED AS RANKED, never re-sorted by the document-context key below:
+        # a stored candidate has no item in this batch, so `shared_items` is 0 for
+        # every one of them and that sort would collapse to the NAME — silently
+        # replacing the lexical-relevance order (how the closed choice's 5-candidate
+        # window picks which parents the model even sees) with alphabetical order.
+        return _store_container_candidates(part, declarations, store_entities,
+                                           claim_tokens=claim_tokens)
     # Deterministic order: document context FIRST (shared items desc), then the
     # name, so two runs over one batch produce the same candidate list and the
     # closed choice is reproducible (the producer's half of idempotence).
     out.sort(key=lambda c: (-int(c["shared_items"]), str(c["name"]).casefold()))
     return out
+
+
+def _store_container_candidates(
+    part: Mapping,
+    declarations: Sequence[ContainmentDeclaration],
+    stored: Sequence[Mapping] | None,
+    *,
+    claim_tokens: frozenset[str] | None = None,
+) -> list[dict]:
+    """Already-stored containers this part's declarations admit — the cross-document set.
+
+    The ranking is lexical overlap between the part's own claims (``claim_tokens``,
+    read from the batch items that mention it) and the stored container's name +
+    summary, with the name breaking ties. ⛔ That is a RANKING over a set the
+    declarations already constrained — never a threshold that admits a kind the
+    packs do not declare, and never a verdict: the closed choice still decides.
+    """
+    if not stored:
+        return []
+    part_fold = _fold(part.get("name"))
+    probe = frozenset(claim_tokens or ()) or _content_set(part.get("name"))
+    out: list[dict] = []
+    for decl in declarations:
+        if not _pair_matches(decl.container_kind, part.get("kind"), decl):
+            continue
+        for other in stored:
+            if not isinstance(other, Mapping) or not other.get("kind"):
+                continue
+            if not other.get("id"):
+                continue
+            if not _kind_matches(other.get("kind"), decl.container_kind):
+                continue
+            if _fold(other.get("name")) == part_fold:
+                continue
+            out.append({
+                "name": other.get("name"),
+                "kind": other.get("kind"),
+                "container_kind": decl.container_kind,
+                "part_kind": decl.part_kind,
+                "predicate": decl.predicate,
+                "written_as": decl.written_as,
+                "declared_by": decl.source,
+                "shared_items": 0,
+                "source": SOURCE_STORE,
+                "store_id": str(other.get("id") or ""),
+                "summary": str(other.get("summary") or "")[:120],
+            })
+    # One row per stored container: a part kind declared by two packs against the
+    # same container kind must not offer the same parent twice.
+    deduped: dict[str, dict] = {}
+    for row in out:
+        deduped.setdefault(_fold(row["name"]), row)
+    ranked = sorted(deduped.values(), key=lambda c: (
+        -len(probe & (_content_set(c["name"]) | _content_set(c.get("summary")))),
+        str(c["name"]).casefold()))
+    return ranked[:MAX_STORE_PARENTS]
+
+
+def _part_claim_tokens(embed_list: Mapping, part: Mapping) -> frozenset[str]:
+    """The part's OWN claims — the text of the batch items that mention it.
+
+    ``#15701``: this is what a stored container is ranked against. ⛔ It is read from
+    the items, never from the entity name, so a feature whose name says nothing about
+    its parent can still be matched on what the document actually asserts.
+    """
+    items = set(part.get("items") or ())
+    if not items:
+        return frozenset()
+    text = " ".join(str(item.get("content") or "")
+                    for index, item in _batch_items(embed_list)
+                    if index in items)
+    return _content_set(text)
+
+
+def _states_containment(embed_list: Mapping, part: Mapping) -> bool:
+    """Does the part's own batch text state a containment relationship?
+
+    The single-candidate band's second evidence arm, read from the part's OWN
+    items rather than the candidate's name: a cross-sentence statement ("the
+    newest capability inside it is X") names no container beside the part, so
+    ``shared_items`` is 0, but the text still says containment. A bare
+    co-mention list carries no cue from :data:`CONTAINMENT_CUES`.
+    """
+    items = set(part.get("items") or ())
+    if not items:
+        return False
+    text = " ".join(str(item.get("content") or "")
+                    for index, item in _batch_items(embed_list)
+                    if index in items)
+    return bool(set(_raw_token_seq(text)) & CONTAINMENT_CUES)
 
 
 def _dispatch_part_of(
@@ -854,6 +1410,7 @@ def _dispatch_part_of(
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
+    store_entities: Sequence[Mapping] | None = None,
 ) -> list[Connection]:
     """The ``part_of`` search: for every part-candidate entity, identify its
     parent from DOCUMENT CONTEXT and bind it — or hold it.
@@ -862,16 +1419,32 @@ def _dispatch_part_of(
 
     * **0 candidates** → nothing to connect (not a failure; the pack declares no
       container for this kind, or the document names none).
-    * **1 candidate** → ``band`` binds it. There is exactly one declared
-      container kind in the document for this part kind, so the answer is not a
-      choice; offering it to a model would let the model answer ``none`` for a
-      relation the declarations and the document both state.
+    * **1 candidate** → ``band`` binds it ONLY when the batch carries
+      document-context evidence (at least one shared item, or a containment
+      statement in the part's own text). A single candidate that merely
+      co-occurs in the document asserts no containment (measured `#14910`
+      2026-12-14: "Harbor and Quickstart were both mentioned" wrote an
+      unsupported ``Harbor contains Quickstart``), so it goes to the closed
+      choice over ``[candidate, none]`` and is ``held`` when no rung answers.
     * **>1 candidate, one strictly leads on document context** (more shared items
       than every other) → ``band`` binds the leader. "Strictly leads" is
       required: a tie means the document does not distinguish them.
     * **>1 candidate, tied** → the closed choice over names + :data:`NONE`. This
       is the ``login``-under-two-products shape: the document names two
       containers and only the text decides which one this mention is under.
+
+    **``#15701`` — the CROSS-DOCUMENT arm, and why it has NO band.** When this
+    document names no declared container but the graph ALREADY holds declared
+    containers of the part's kind (``store_entities``), those are offered as the
+    candidate set and the ladder is asked — ⛔ **never bound deterministically, not
+    even when there is exactly one**. Two reasons, both measured shapes rather than
+    caution: (a) one stored product on a capture about an unrelated feature is how a
+    competitor's feature acquires a false composition edge, and (b) the closed choice
+    can answer :data:`NONE`, which a band cannot. So the store arm is ALWAYS a closed
+    choice over ``[…stored parents…] + NONE``, and with no rung armed it is ``held``
+    (writes nothing). A part the document has ALREADY scoped — an existing containment
+    edge names it — skips the stored population entirely: the document answered the
+    question, and a second parent would be an over-merge.
     """
     by_name = {_fold(e.get("name")): e for e in entities}
     # Reuse evidence: a document that says "both X and Y use the same Z" declares
@@ -895,58 +1468,77 @@ def _dispatch_part_of(
     for part in entities:
         if not part.get("kind"):
             continue
-        candidates = part_of_candidates(part, entities, declarations)
+        part_fold = _fold(part.get("name"))
+        # ⛔ THE PARENT-SCOPE GUARD (#15701 / #15953). A part the document already placed
+        # under a declared container has no open question; offering the stored
+        # population beside an answered one is how one feature acquires two parents.
+        # Check ONLY the PART end of each emitted containment edge — matching the
+        # container end suppresses upward parent linking for intermediate hierarchy
+        # nodes (e.g. dev:epic in theme->epic->issue, venture:program in
+        # investment<-program->asset) and makes linking depend on entity list order.
+        already_scoped = any(
+            edge[2] in CONTAINMENT_DIRECTION
+            and part_fold == (
+                edge[0] if CONTAINMENT_DIRECTION[edge[2]] == PART_FIRST
+                else edge[1]
+            )
+            for edge in emitted)
+        claim_tokens = _part_claim_tokens(embed_list, part)
+        candidates = part_of_candidates(
+            part, entities, declarations,
+            store_entities=() if already_scoped else store_entities,
+            claim_tokens=claim_tokens)
         if not candidates:
             stats["no_candidate"] += 1
             continue
+        # `part_of_candidates` offers the stored population ONLY when the batch
+        # answered nothing, so a candidate list is entirely one population or the
+        # other. The store arm must never be reachable through a band rule.
+        # ⛔ `any()`, not `all()`: `all()` on a MIXED list reads False and would send
+        # a stored candidate down the band arm — the exact auto-bind the store arm
+        # exists to forbid. Only `part_of_candidates` feeds this today and it returns
+        # one population, so this is defence in depth, not a live path.
+        store_backed = any(c.get("source") == SOURCE_STORE for c in candidates)
         shared_items = set(part.get("items") or ())
         reuse = bool(shared_items & reuse_items)
-        top = candidates[0]
-        chosen: list[dict]
-        # ⛔ The REUSE statement outranks the tie: a document that says the part
-        # is SHARED ("both Alpha and Beta use the same audit-log module") has
-        # already answered the question the closed choice would ask, so binding
-        # one parent there would be the over-merge guard's inverse failure — one
-        # module split into two fictions (``#14911``'s ``T-portfolio-reuse``,
-        # measured 0/1 before this arm existed).
-        # ⛔ The reuse arm requires the reuse statement to NAME a second
-        # candidate container. A cue word alone is not a statement of sharing —
-        # measured: *"Alpha rotated the audit-log key once in March"* carries the
-        # cue `once`, and binding every declared container there wrote a
-        # composition (`Beta ⊃ audit-log`) the document never states.
-        reused_names = {
-            _fold(c["name"]) for c in candidates
-            if _fold(c["name"]) in _raw_tokens(_reuse_item_text(
-                embed_list, reuse_items))
-        }
-        if reuse and len(reused_names) > 1:
-            chosen, band, rung = (
-                [c for c in candidates
-                 if _fold(c["name"]) in reused_names][:MAX_CHOICE_CANDIDATES],
-                "band_reuse", "band")
-        # ONE candidate, or one that STRICTLY leads on document context: the
-        # band binds it. "Strictly" is required — a tie means the document does
-        # not distinguish them, which is the closed choice's question.
-        elif len(candidates) == 1 or (
-                int(top["shared_items"]) > int(candidates[1]["shared_items"])):
-            chosen, band, rung = [top], "band", "band"
-        else:
-            offered = [str(c["name"]) for c in candidates[:MAX_CHOICE_CANDIDATES]]
+        single_candidate = len(candidates) == 1
+        strictly_leads = (
+            not single_candidate
+            and int(candidates[0]["shared_items"])
+            > int(candidates[1]["shared_items"]))
+        has_document_evidence = (
+            int(candidates[0]["shared_items"]) > 0
+            or _states_containment(embed_list, part))
+        choice: dict = {}
+        if store_backed:
+            offered = [str(c["name"])
+                       for c in candidates[:MAX_CHOICE_CANDIDATES]]
             offered.append(NONE)
+            claim = " ".join(sorted(claim_tokens))[:220]
             answer, rung, choice = _ask(
                 f"part_of:{part['name']}",
-                f"{part['name']} ({part['kind']}); candidate parents: "
-                + ", ".join(f"{c['name']} ({c['kind']})" for c in
-                            candidates[:MAX_CHOICE_CANDIDATES]),
+                f"{part['name']} ({part['kind']}) was stated by this document, "
+                "which names no containing parent."
+                + (f" The document says: {claim}." if claim else "")
+                + " Candidate EXISTING parents already in the graph: "
+                + ", ".join(
+                    f"{c['name']} ({c['kind']})"
+                    + (f" — {c['summary']}" if c.get("summary") else "")
+                    for c in candidates[:MAX_CHOICE_CANDIDATES])
+                + ". Which parent does it belong to, or none?",
                 offered, decider=decider, escalate=escalate)
             if answer is None or answer == NONE:
                 stats["held"] += 1
+                stats["store_parents_held"] = (
+                    int(stats.get("store_parents_held") or 0) + 1)
                 out.append(Connection(
                     family=FAMILY_PART_OF, src=str(part["name"]), dst="",
                     predicate="", band="held", rung=rung,
-                    evidence="ambiguous parent: the document names more than "
-                             "one declared container and none leads on context"
-                             if answer is None else "the decision returned none",
+                    evidence=(
+                        "cross-document parent: the document names no container "
+                        "and the stored-parent choice returned "
+                        f"{'none' if answer == NONE else 'no answer'} — nothing "
+                        "is bound (a stored parent is never auto-bound)"),
                     candidates=candidates[:MAX_CHOICE_CANDIDATES],
                     choice=choice))
                 continue
@@ -956,10 +1548,75 @@ def _dispatch_part_of(
                 stats["held"] += 1
                 continue
             chosen, band = [picked], "choice"
+        else:
+            top = candidates[0]
+            # ⛔ The REUSE statement outranks the tie: a document that says the part
+            # is SHARED ("both Alpha and Beta use the same audit-log module") has
+            # already answered the question the closed choice would ask, so binding
+            # one parent there would be the over-merge guard's inverse failure — one
+            # module split into two fictions (``#14911``'s ``T-portfolio-reuse``,
+            # measured 0/1 before this arm existed).
+            # ⛔ The reuse arm requires the reuse statement to NAME a second
+            # candidate container. A cue word alone is not a statement of sharing —
+            # measured: *"Alpha rotated the audit-log key once in March"* carries the
+            # cue `once`, and binding every declared container there wrote a
+            # composition (`Beta ⊃ audit-log`) the document never states.
+            reused_names = {
+                _fold(c["name"]) for c in candidates
+                if _fold(c["name"]) in _raw_tokens(_reuse_item_text(
+                    embed_list, reuse_items))}
+            if reuse and len(reused_names) > 1:
+                chosen, band, rung = (
+                    [c for c in candidates
+                     if _fold(c["name"]) in reused_names][:MAX_CHOICE_CANDIDATES],
+                    "band_reuse", "band")
+            # ONE candidate WITH document-context evidence, or one that STRICTLY
+            # leads on it: the band binds it. "Strictly" is required — a tie means
+            # the document does not distinguish them, which is the closed choice's
+            # question. A sole candidate with NO evidence is not a choice either,
+            # but it is a question the text has not answered (`#14910` 2026-12-14)
+            # — it goes to the closed choice over `[candidate, none]`.
+            elif (single_candidate and has_document_evidence) or strictly_leads:
+                chosen, band, rung = [top], "band", "band"
+            else:
+                offered = [str(c["name"])
+                           for c in candidates[:MAX_CHOICE_CANDIDATES]]
+                offered.append(NONE)
+                answer, rung, choice = _ask(
+                    f"part_of:{part['name']}",
+                    f"{part['name']} ({part['kind']}); candidate parents: "
+                    + ", ".join(f"{c['name']} ({c['kind']})" for c in
+                                candidates[:MAX_CHOICE_CANDIDATES]),
+                    offered, decider=decider, escalate=escalate)
+                if answer is None or answer == NONE:
+                    stats["held"] += 1
+                    if answer is None and single_candidate and not has_document_evidence:
+                        why = ("no document-context evidence: the document only "
+                               "mentions this part beside its one declared "
+                               "container candidate and states no containment")
+                    elif answer is None:
+                        why = ("ambiguous parent: the document names more than "
+                               "one declared container and none leads on context")
+                    else:
+                        why = "the closed choice returned none"
+                    out.append(Connection(
+                        family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                        predicate="", band="held", rung=rung,
+                        evidence=why,
+                        candidates=candidates[:MAX_CHOICE_CANDIDATES],
+                        choice=choice))
+                    continue
+                picked = next((c for c in candidates
+                               if str(c["name"]) == answer), None)
+                if picked is None:
+                    stats["held"] += 1
+                    continue
+                chosen, band = [picked], "choice"
         for cand in chosen:
             container = str(cand["name"])
             part_name = str(part["name"])
-            if by_name.get(_fold(container)) is None:
+            store_id = str(cand.get("store_id") or "")
+            if by_name.get(_fold(container)) is None and not store_id:
                 continue
             if cand["written_as"] == PART_FIRST:
                 src, dst = part_name, container
@@ -969,16 +1626,33 @@ def _dispatch_part_of(
             if identity in emitted:
                 continue
             emitted.add(identity)
+            extra = {"container": container, "written_as": cand["written_as"]}
+            if store_id:
+                # The read-only endpoint resolution the write leg consumes: this
+                # name denotes an EXISTING node, so nothing may mint it here.
+                extra |= {"source": SOURCE_STORE, "store_id": store_id}
+                stats.setdefault("store_parents_used", []).append(
+                    {"name": container, "id": store_id})
+                scope_note = ("cross-document: the parent already exists in the "
+                              f"graph ({store_id}) and this document names no "
+                              "container; ")
+            else:
+                scope_note = (f"document context: {cand['shared_items']} shared "
+                              "item(s); ")
             out.append(Connection(
                 family=FAMILY_PART_OF, src=src, dst=dst,
                 predicate=str(cand["predicate"]), band=band, rung=rung,
                 evidence=(
                     f"declared containment {cand['declared_by']}: "
                     f"{cand['container_kind']} ⊃ {cand['part_kind']}; "
-                    f"document context: {cand['shared_items']} shared item(s)"
-                    + ("; stated as shared between containers" if reuse else "")),
+                    + scope_note
+                    # ⛔ The sharing clause is the IN-BATCH arm's evidence: a stored
+                    # parent is bound by an ANSWERED choice, and a reuse cue in the
+                    # part's own sentence (`once` is one) says nothing about sharing.
+                    + ("stated as shared between containers"
+                       if reuse and not store_id else "")),
                 candidates=candidates[:MAX_CHOICE_CANDIDATES],
-                extra={"container": container, "written_as": cand["written_as"]}))
+                choice=choice, extra=extra))
     return out
 
 
@@ -988,6 +1662,19 @@ def _dispatch_part_of(
 REUSE_CUES: frozenset[str] = frozenset({
     "both", "same", "shared", "share", "shares", "common", "reuse", "reused",
     "consumed", "once",
+})
+
+#: Words that STATE a containment relationship. Used ONLY when a single
+#: declared container candidate shares NO batch item with the part — the
+#: co-mention case a bare candidate count cannot tell from a cross-sentence
+#: containment. Closed set: conservative enough that a mere "X and Y were
+#: mentioned" control carries none of them, while the cross-sentence and
+#: cross-paragraph tiers ("... inside it ...") state it.
+CONTAINMENT_CUES: frozenset[str] = frozenset({
+    "inside", "within", "contains", "contain", "contained", "includes",
+    "include", "included", "comprise", "comprises", "comprised", "consists",
+    "consisting", "composed", "comprising", "belongs", "belong", "haspart",
+    "partof", "part",
 })
 
 
@@ -1002,6 +1689,7 @@ def _dispatch_declared(
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
+    store_entities: Sequence[Mapping] | None = None,
 ) -> list[Connection]:
     """The generic declared-relation search (``memberOf``, ``performs``,
     ``owns``, ``dependsOn``, ``addresses`` …).
@@ -1022,17 +1710,69 @@ def _dispatch_declared(
       choice, so asking is theatre and the answer cannot differ;
     * several → closed choice; none answered → ``held`` (reported, no edge).
 
+    **``#15701`` — the cross-document partner.** A pair may also be
+    ``(batch entity, ALREADY-STORED entity)``, and only when BOTH the declarations
+    admit those two kinds AND **this document names the stored entity** (its name
+    occurs in the batch's own text). ⛔ That mention test is what keeps this from
+    being a store search: a relation is only proposed where the document itself
+    refers to the counterpart, so ``T-cross-document``'s feature (whose document never
+    names the product) cannot acquire a declared edge it never stated. A
+    store-backed pair is **NEVER** band-bound, not even with one admissible
+    predicate — the choice is always asked, ``none`` is always offered, and an
+    unanswered one is ``held``. The band arm exists for pairs the DOCUMENT stated
+    together; a stored partner's edge is a model's call, or nothing.
+
     The emitted predicate is always the DECLARED spelling
     (:func:`relation_guards.canonical_predicate`).
     """
     if declared is None:
         declared = declared_relation_pairs() or {}
     emitted = _existing_edges(embed_list)
+    batch_folds = {_fold(e.get("name")) for e in entities}
+    # The document's own words, one token list PER SENTENCE — the mention test a stored
+    # partner must pass, on BOTH sides in ONE token space (`_cased_tokens`).
+    #
+    # ⛔ THREE PROPERTIES, each earned by a measured miss (`#15701` review):
+    #  * PUNCTUATION is dropped on both sides — `_fold` keeps it, so a `_fold`-ed
+    #    name could never match tokenised text and `Acme, Inc.` was a silent no-op;
+    #  * FUNCTION WORDS are kept — a stopword-filtered name is not the same token
+    #    space as the text, so `Ministry of Finance` matched before the punctuation
+    #    fix and stopped after it, trading one silent-no-op class for another;
+    #  * CASE IS KEPT, and a ONE-WORD name needs the capital to come from somewhere
+    #    other than the start of the item — a lowercased fold matched the ordinary
+    #    word ("the platform team"), and even a case-preserving one matched
+    #    "Platform teams shipped …", whose capital is the SENTENCE's, not the name's.
+    # ⛔ PER ITEM, never one joined string: joining the batch's items put a space
+    # between two documents' words and manufactured a contiguous run no item stated
+    # (`"…benchmarked Acme."` + `"Corp shipped…"` matched `Acme Corp`).
+    # ⛔ PER SENTENCE, not per item: a capital is proper-noun evidence only where it
+    # is not the opening of a sentence. See `_sentence_tokens`.
+    sentence_tokens = [
+        tokens
+        for _index, item in _batch_items(embed_list)
+        for tokens in _sentence_tokens(item.get("content"))
+    ]
 
-    pairs: list[tuple[Mapping, Mapping]] = []
+    pairs: list[tuple[Mapping, Mapping, bool]] = []
     seen: set[frozenset[str]] = set()
+    partners: list[tuple[Mapping, bool]] = [
+        (b, False) for b in entities]
+    for stored in store_entities or ():
+        if not isinstance(stored, Mapping):
+            continue
+        fold = _fold(stored.get("name"))
+        name_tokens = _cased_tokens(stored.get("name"))
+        # ⛔ The document must NAME it, case included, and it must not be one of this
+        # batch's own entities (in-batch precedence). Either condition alone would let
+        # a stored homonym — or the ORDINARY WORD a one-word name happens to be —
+        # stand in for the entity the document actually wrote.
+        if (not fold or not name_tokens or fold in batch_folds
+                or not any(_mentions_name(tokens, name_tokens)
+                           for tokens in sentence_tokens)):
+            continue
+        partners.append((stored, True))
     for a in entities:
-        for b in entities:
+        for b, from_store in partners:
             if a is b:
                 continue
             ka = _fold(a.get("name"))
@@ -1043,21 +1783,22 @@ def _dispatch_declared(
             pair_fold = frozenset((ka, kb))
             if not ka or not kb or pair_fold in seen:
                 continue
-            if not (set(a.get("items") or ()) & set(b.get("items") or ())):
+            if not from_store and not (
+                    set(a.get("items") or ()) & set(b.get("items") or ())):
                 continue
             admitted = admissible_predicates(a.get("kind"), b.get("kind"),
                                              declared)
             if not admitted:
                 continue
             seen.add(pair_fold)
-            pairs.append((a, b))
+            pairs.append((a, b, from_store))
     pairs.sort(key=lambda p: (str(p[0].get("name")).casefold(),
                               str(p[1].get("name")).casefold()))
     if len(pairs) > MAX_PAIRS_PER_FAMILY:
         pairs = pairs[:MAX_PAIRS_PER_FAMILY]
         stats["truncated"] += 1
     out: list[Connection] = []
-    for a, b in pairs:
+    for a, b, from_store in pairs:
         admitted = admissible_predicates(a.get("kind"), b.get("kind"), declared)
         if not admitted:
             continue
@@ -1082,17 +1823,27 @@ def _dispatch_declared(
             src, dst = dst, src
         offered = sorted({str(r["predicate"]) for r in rows})
         pair_key = (_fold(src), _fold(dst))
-        if len(offered) == 1:
+        if len(offered) == 1 and not from_store:
             predicate, band, rung, choice = offered[0], "band", "band", {}
         else:
+            # ⛔ `#15701`: a stored partner's edge is a MODEL's call or nothing. The
+            # band arm exists for pairs the document stated TOGETHER (both endpoints
+            # in this batch); it must not reach a pair whose other end is a graph
+            # node the document merely mentioned.
             answer, rung, choice = _ask(
                 f"declared:{a['name']}->{b['name']}",
-                f"{a['name']} ({a.get('kind')}) and {b['name']} "
-                f"({b.get('kind')}) are stated together. Which declared "
-                f"relation connects them?",
+                (f"{a['name']} ({a.get('kind')}) and {b['name']} "
+                 f"({b.get('kind')}) are stated together. Which declared "
+                 "relation connects them?" if not from_store else
+                 f"{a['name']} ({a.get('kind')}) is stated in this document, "
+                 f"which also MENTIONS the existing {b['name']} "
+                 f"({b.get('kind')}). Does a declared relation connect them?"),
                 [*offered, NONE], decider=decider, escalate=escalate)
             if answer is None or answer == NONE:
                 stats["held"] += 1
+                if from_store:
+                    stats["store_partners_held"] = (
+                        int(stats.get("store_partners_held") or 0) + 1)
                 out.append(Connection(
                     family=FAMILY_DECLARED, src=src, dst=dst, predicate="",
                     band="held", rung=rung,
@@ -1107,12 +1858,20 @@ def _dispatch_declared(
         if identity in emitted:
             continue
         emitted.add(identity)
+        extra: dict = {"declared": offered}
+        if from_store:
+            extra |= {"source": SOURCE_STORE, "store_id": str(b.get("id") or "")}
+            stats.setdefault("store_partners_used", []).append(
+                {"name": str(b.get("name")), "id": str(b.get("id") or "")})
         out.append(Connection(
             family=FAMILY_DECLARED, src=src, dst=dst, predicate=predicate,
             band=band, rung=rung,
             evidence=(f"declared for {a.get('kind')} -> {b.get('kind')}: "
-                      f"{', '.join(offered)}; both named in one batch item"),
-            choice=choice, extra={"declared": offered}))
+                      f"{', '.join(offered)}; "
+                      + (f"the document names the existing {b.get('name')} "
+                         f"({b.get('id')})" if from_store
+                         else "both named in one batch item")),
+            choice=choice, extra=extra))
     return out
 
 
@@ -1386,11 +2145,45 @@ def _assertion_rows(embed_list: Mapping) -> list[dict]:
                 "tokens": tokens, "names": names,
                 # ⛔ the SOURCE this assertion came from (`doc_id` / `source_id` /
                 # `source_ref`) — the standing a replacement must have. Graded by
-                # `_same_source`; an unstated side is not treated as sameness.
-                "source_ref": (item.get("doc_id") or item.get("source_id")
-                               or item.get("source_ref")),
+                # `_same_source`; an unstated side is not treated as sameness. Read
+                # through ONE reader so a `None` / boolean / whitespace-only spelling
+                # is UNSTATED here rather than becoming the string `"None"` — which
+                # would make a single-source capture look cross-source.
+                "source_ref": _clean_source_ref(item),
                 "token_seq": tuple(_content_tokens(content))})
     return rows
+
+
+#: The three keys an assertion may state its source with, in precedence order. ⛔ ONE
+#: spelling per module, ASSERTED equal to `extractor_v2._PROVENANCE_KEYS` in
+#: `tests/test_14198_hybrid_seam.py`: the strip that removes a model's keys and the reader
+#: that grades them must never grow apart — a fourth spelling read-but-not-stripped is the
+#: exact hole `#16005` closed (#16005 review).
+_PROVENANCE_KEYS = ("doc_id", "source_id", "source_ref")
+
+
+def _clean_source_ref(item: Mapping[str, Any]) -> str | None:
+    """An assertion's source identity, or ``None`` when it states none (#15892).
+
+    ⛔ THE CONSUMER'S READER, so *unstated* has one meaning. ``None`` / a boolean /
+    a whitespace-only string is not an identity: `str(True)` is ``"True"`` and
+    `str(None)` is ``"None"``, either of which would reach `_same_source` as a
+    STATED source and make two sides of one capture look like two documents. `""`
+    and `None` collapse to the same answer here because both mean "this row says
+    nothing" — the arm `_same_source` documents as an assumption.
+
+    The keys are the same three `extractor_v2._PROVENANCE_KEYS` names, in the same
+    precedence order: the capture stamps a turn's identity onto every item it emits,
+    and the reader that grades it must not prefer a different key than the writer did.
+    """
+    for key in _PROVENANCE_KEYS:
+        value = item.get(key)
+        if value is None or isinstance(value, bool):
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return None
 
 
 def _kind_by_name(entities: Sequence[Mapping]) -> dict[str, str]:
@@ -1708,26 +2501,36 @@ def nand_candidates(embed_list: Mapping,
             "no cardinality hint is recorded for this batch")
     if _decls is not None:
         for _scope in kept:
-            # ⛔ ONE CAPTURE IS ONE SOURCE — but NOT because the batch carries the
-            # identity that proves it. The one production caller (`extractor_v2`'s
-            # `dispatch_connections(complete_list)`) hands this batch the OUTPUT_CONTRACT
-            # shape, whose `points` / `events` carry no `doc_id`, `source_id` or
-            # `source_ref`, so BOTH sides of a pair are unstated here and `_same_source`
-            # takes its last line (`return True`). The `source_ref: "session.md"` stamps
-            # live on the WRITE payload entries those points become — built later and
-            # separately — and never reach this batch. An earlier version of this comment
-            # said they did, which gave the right OUTCOME the wrong REASON (#15108 review,
-            # P3; asserting reachability the caller does not have is exactly what item 3
-            # of this PR is about).
+            # ⛔ ONE CAPTURE IS ONE SOURCE **BY DEFAULT**, AND THE BATCH SAYS WHEN THAT IS
+            # NOT TRUE — `#15892`/`#16005`. `extractor_v2`'s `extract_session_v2` stamps
+            # every item through `stamp_batch_source_identity` (the turn or document the
+            # point resolved to, else `session:<id>` / `session.md` for a single-session
+            # capture) BEFORE this batch is handed over, and the batch carries
+            # `_multi_source` when a turn OR an item names a second source — so a default
+            # capture really is one source, while a batch that names two is not told it is
+            # one by this function. An earlier version of this comment said the
+            # OUTPUT_CONTRACT shape states no `doc_id` / `source_id` / `source_ref` — true
+            # of the batch as it was WRITTEN, and exactly the defect that left the
+            # production write path on the `#15808` measurement's unlabelled shape. The
+            # `source_ref: "session.md"` stamps on the WRITE payload entries are a
+            # SEPARATE, later and still-true mechanism (the Layer-1 document link); a
+            # caller that reaches this function directly with an unlabelled batch still
+            # takes the both-unstated arm, and `tests/test_14198_hybrid_seam.py` pins that
+            # contract.
             # ⛔ The guard is real for a caller that SUPPLIES a source: `_same_source`
             # grades the two SIDES, refusing a replacement when they differ and refusing
             # one stated on only ONE side — that is what keeps "two different sources
             # disagreeing is a conflict, never a replacement" true for a multi-document
             # batch, rather than only for a single-document capture. ⚠️ The corollary is
-            # named, not hidden: a multi-document caller that labels NONE of its items is
+            # still named rather than hidden: a caller that labels NONE of its items is
             # indistinguishable from a single capture and still replaces across documents.
-            # Threading an episode identity into this batch's items is the fix for that, and
-            # it is not done here.
+            # The capture no longer is one (`#15892`); a hand-built batch can be.
+            # ⛔ `same_author: True` HERE MEANS "NOT ESTABLISHED AS DIFFERENT", not "the
+            # same author" (`#16005` review): neither this module nor the stamper measures
+            # authorship, and only `is False` is ever read (in `_same_source` and
+            # `_provenance_line`), so the default states the absence of a finding rather
+            # than a fact — a scope whose two sides came from two documents reaches this
+            # line too.
             _scope.setdefault("same_author", True)
             _scope["cardinality"] = _cardinality_for_entities(
                 _scope.get("subject") or (), _kinds, _decls)
@@ -1813,33 +2616,89 @@ def question_scope(embed_list: Mapping,
     return scopes
 
 
+def _names_more_than_one_source(rows: Iterable[object]) -> bool:
+    """Whether these rows state MORE THAN ONE distinct source identity.
+
+    ⛔ THE BATCH FACT ``_same_source``'s both-unstated arm needs (#16005 review). Absence
+    of an identity on one row means *unstated*; absence on BOTH rows does not mean *same
+    source* when the batch demonstrably carries two — it means neither side could be
+    anchored, which is exactly the case a replacement must not be permitted to decide
+    (``#14924``: two sources disagreeing is a conflict, never a replacement).
+
+    ⛔ READ THROUGH :func:`_clean_source_ref`, never ``row.get("source_ref")``: that helper
+    is the consumer's ONE reader over ``doc_id`` / ``source_id`` / ``source_ref``, and a
+    batch that spells its sources with ``doc_id`` was read as SINGLE-source by the narrow
+    form — the both-unstated pair was then allowed to replace, the fail-open this whole
+    rule exists to close, one key spelling away (#16005 review, measured).
+    """
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        src = _clean_source_ref(row)
+        if not src:
+            continue
+        seen.add(src)
+        if len(seen) > 1:
+            return True
+    return False
+
+
 def triage_pairs(
     scopes: Sequence[Mapping],
     *,
     decider: Callable[..., Any] | None = None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
     constraints: Sequence[Any] | None = None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
+    multi_source: bool | None = None,
 ) -> tuple[list[dict], dict]:
     """NLI triage over each question scope's pairs — ``(verdicts, stats)``.
 
     **⛔ NAND is never a cosine threshold.** For each pair of assertions answering
-    the same question, the verdict is a DECISION over the NLI labels
-    :data:`NLI_LABELS`, taken in this order:
+    the same question, the verdict comes from :func:`_triage_one`'s five guards, in
+    this order (the numbering is the code's own ``Guard N`` comments):
 
-    1. **``scope``** — the mechanical arm, and it is not a similarity measure:
-       two assertions that answer one question with the SAME answer are
-       ``neutral`` (a restatement is not a contradiction — ``#14911``'s
-       high-overlap hard negative), and a pair whose answers are the same ONCE
-       EACH SIDE'S NEGATION CUES ARE REMOVED — with the cue one-sided — is
-       ``contradiction`` (:func:`_localised_refutation`; :data:`NEGATION_CUES`).
-       ⛔ Answers that merely DIFFER are NOT decided here: a bag of tokens cannot
-       tell *"a different statement"* from *"a competing one"*, and the measured
-       cost of pretending otherwise is recorded on that function.
-    2. **``jev``** — when the scope test is inconclusive (answers differ beyond
-       the cues, or overlap partially), the closed choice over the three NLI labels.
-    3. **``escalated``** — the caller's LLM rung.
-    4. **``held``** — nothing answered; reported, never guessed. An inconclusive
-       pair is NOT a clean negative and says so (``verdict: "held"``).
+    1. **``identity``** — the two statements are the SAME statement once case,
+       whitespace and punctuation are folded, in the same order: an entailment, and
+       no model call.
+    2. **``constraint``** — the deterministic arithmetic leg, which names the
+       declaration that makes both impossible together (:mod:`constraint_incompatibility`,
+       ``#14924``).
+    3. **``held`` with no model** — nothing answered, because nothing was asked: the
+       pair is reported, never guessed.
+    4. **``jev`` / ``escalated``** — the unified four-way seam: ONE question, four
+       labels, whichever rung answers it. Both the ``jev`` rung
+       (:func:`~tortoise.s2_decision_seam.dispatch_decider` → ``nli_choose``, 1-shot
+       Stage-1 with relation criteria) and the ``escalated`` rung
+       (:func:`llm_choice.ask`) enforce ``#14198``'s Stage-2 reasoned confirmation
+       (including ``#15835``'s ``NEWER:`` direction gate) on every graph-mutating
+       label (``contradiction`` / ``replacement``); an unconfirmed proposal from
+       ``decider`` with no confirm callable wired fails closed to ``held`` (``#15834``).
+       ⛔ SCOPED: the ``escalated`` half holds *when the slot is built by*
+       :func:`llm_choice.as_escalate`, which is how production builds it. A
+       hand-rolled bare callable is the documented caller contract and is trusted —
+       see ``_ask``'s rung docstring and ``#16103``. Do not read this paragraph as
+       unconditional coverage for an arbitrary callable.
+       A seam that answers nothing lands back in ``held`` — an inconclusive pair is
+       NOT a clean negative and says so (``verdict: "held"``), and with no model
+       supplied EVERY ambiguous pair lands here.
+    5. **The provenance downgrade** — a ``replacement`` across two different sources
+       comes back as ``contradiction``, enforced here in code whatever the seam said
+       (``provenance_downgraded`` on the verdict records it).
+
+    ``multi_source`` is the BATCH fact guard 5's unstated arm needs: when it is ``True``,
+    two sides that each state NO source are not read as one source — an unanchorable or
+    AMBIGUOUS item is unstated by construction (``extractor_v2.stamp_batch_source_identity``
+    refuses to guess), and letting that absence mean *sameness* is the hole this PR's own
+    review measured: the ambiguous pair stamped ``[None, None]`` and a cross-document
+    ``supersede_pairs`` entry still landed. ``None`` derives the fact from the scopes.
+
+    ``confirm`` is an EXPLICIT Stage-2 confirm callable (``#15834``), for a caller that
+    has a chat model but no ``escalate`` slot to read ``.confirm_write`` from. When it
+    is ``None`` the seam falls back to ``escalate.confirm_write``; when neither is
+    available, an unconfirmed ``decider`` proposal fails closed to ``held`` rather than
+    writing unconfirmed.
 
     Every verdict carries the **cosine baseline** measured on the same pair
     (``cosine``, ``baseline_would_flag`` at :data:`BASELINE_COSINE_TAU`) so the
@@ -1847,7 +2706,32 @@ def triage_pairs(
     baseline's number is read by NOTHING in the verdict path — that is the whole
     point of keeping it.
     """
-    stats: dict = {"pairs": 0, "scope": 0, "constraint": 0, "jev": 0,
+    #: ⛔ ONE MATERIALISATION, BEFORE THE FIRST READER (#16005 review, measured). The
+    #: ``multi_source`` derivation below walks EVERY scope and then the triage loop walks
+    #: them AGAIN, so a one-shot ``scopes`` was drained by the derivation and the loop
+    #: graded an empty sequence: measured, the same scope gave **1** verdict as a list and
+    #: **0** — with ``pairs: 0``, ``pairs_truncated: 0`` and NO warning, i.e. a clean
+    #: receipt over pairs nobody examined. That is this PR's own silent-loss class one
+    #: function away from where it was fixed, so it is fixed the same way
+    #: (:func:`_materialised_sections` does it for the batch's sections; this does it for
+    #: the scopes, and ``triage_pairs`` is in ``__all__``, so a caller can reach it).
+    if not isinstance(scopes, Sequence):
+        scopes = list(scopes)
+    #: ⛔ AND EACH SCOPE'S `assertions` (#16005 review, measured). The `multi_source`
+    #: derivation below reads every scope's assertions and the triage loop reads them
+    #: AGAIN, so a one-shot `assertions` was drained by the derivation and the loop graded
+    #: nothing: measured on three rows — 3 pairs as a list, 0 as a generator, with
+    #: `pairs_truncated: 0` and NO warning. Same silent-loss class as `scopes`, one level
+    #: down, in the same public function.
+    scopes = [
+        scope if isinstance(scope.get("assertions"), Sequence)
+        else {**scope, "assertions": list(scope.get("assertions") or ())}
+        for scope in scopes
+    ]
+    if multi_source is None:
+        multi_source = _names_more_than_one_source(
+            a for scope in scopes for a in (scope.get("assertions") or ()))
+    stats: dict = {"pairs": 0, "identity": 0, "constraint": 0, "jev": 0,
                    "escalated": 0, "held": 0, "contradiction": 0,
                    "baseline_flags": 0, "baseline_misses": 0,
                    "pairs_truncated": 0, "cost_usd": 0.0}
@@ -1857,6 +2741,10 @@ def triage_pairs(
     # Pairs counted as REACHED per scope, so `pairs_truncated` stays the true
     # unexamined count even though a duplicate pair is no longer counted twice.
     for scope in scopes:
+        if multi_source:
+            #: One construction, on the scope, so BOTH readers (`_provenance_line`'s hint
+            #: and `_same_source`'s gate) see the same fact and cannot drift apart.
+            scope = {**scope, "multi_source": True}
         assertions = list(scope.get("assertions") or ())
         # ⛔ THE TRUE UNEXAMINED COUNT (#14924 review F8). The counter used to add
         # `len(assertions) - i - 1` at EVERY remaining outer index and break only the
@@ -1894,7 +2782,7 @@ def triage_pairs(
                 stats["pairs"] += 1
                 verdicts.append(_triage_one(
                     scope, a, b, decider=decider, escalate=escalate,
-                    stats=stats, constraints=constraints))
+                    stats=stats, constraints=constraints, confirm=confirm))
         # Pairs this scope NEVER REACHED — counted once, from the total. `capped`
         # covers every scope after the one that hit the cap too, because the guard
         # above sets it on the first pair it sees.
@@ -1913,52 +2801,51 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
 
     ⛔ The BOTH-UNSTATED arm MATCHES, and that is an ASSUMPTION, not a measurement: a
     batch whose items carry no `doc_id` / `source_id` / `source_ref` is *taken* to be one
-    capture, because nothing on the row says otherwise. It is the arm the one production
-    caller exercises (`extractor_v2`'s `dispatch_connections(complete_list)` carries the
-    OUTPUT_CONTRACT shape, which states no source — see `nand_candidates` above), so it is
-    what lets a single-capture replacement land at all. The corollary is named rather than
-    hidden: a multi-document caller that labels NONE of its items is indistinguishable
-    from a single capture and still replaces across documents; threading an episode
-    identity into the batch is what closes that, and it is not done here.
+    capture, because nothing on the row says otherwise. It is what lets a single-capture
+    replacement land at all, and it is the arm a caller that bypasses the capture's
+    stamping still takes — `extractor_v2.stamp_batch_source_identity` puts an identity on
+    every item `extract_session_v2` hands over (`#15892`), so the SHIPPED path grades real
+    sides here rather than this assumption. The corollary is named rather than hidden: a
+    caller that labels NONE of its items is indistinguishable from a single capture and
+    still replaces across documents — the capture no longer is one, a hand-built batch can
+    be, and `tests/test_14198_hybrid_seam.py` pins that direct-caller contract.
+
+    ⛔ **THE ASSUMPTION IS NOT TAKEN WHEN THE BATCH CONTRADICTS IT** (``multi_source``,
+    #16005 review). A batch that states two or more sources is a MULTI-source batch even
+    when THIS pair's two sides state none — and a side is unstated for exactly two
+    reasons: its quote could not be anchored, or it was AMBIGUOUS (it matched more than
+    one source, so the stamper refused to pin it). Reading that absence as sameness let
+    the very cross-document replacement this guard exists to refuse land: measured on the
+    two-document batch whose turns share one sentence, the pair stamped `[None, None]` and
+    `supersede_pairs` still held one entry. So in a multi-source batch the both-unstated
+    arm returns ``False`` — the fail-safe direction, since a NAND for two same-source
+    statements over-records a conflict while a CORRECTS edge across two parties is a write
+    the ruling forbids outright.
+
+    ⛔ **WHAT THE REFUSAL IS RECORDED AS, AND WHY IT IS NOT ``held``.** Every refusal here
+    becomes a CONTRADICTION rather than an abstention — for a stated side against an
+    UNSTATED one, and for BOTH sides unstated in a batch that names more than one source.
+    A NAND records that the two statements cannot stand as an update of one another, while
+    ``held`` records NOTHING and additionally vetoes the extraction arm's own declared
+    NANDs on the pair — the silent-drop direction `#14910` measured. The receipt names
+    WHICH case it was, so "different sources" is never claimed for a pair that states none.
     """
     if scope.get("same_author") is False:
         return False
-    src_a, src_b = a.get("source_ref"), b.get("source_ref")
+    #: ⛔ THE CONSUMER'S OWN THREE-KEY READER, not `row.get("source_ref")` (#16005
+    #: review). `_names_more_than_one_source` above was fixed to read `doc_id` /
+    #: `source_id` / `source_ref`; leaving the two SIDES on the narrow read meant a batch
+    #: that spells its identities `doc_id` graded SINGLE-source here and its one-sided
+    #: pair was allowed to replace — `#14924`'s "missing attribution → conflict" failing
+    #: open, one spelling away from the fix made one function over.
+    src_a, src_b = _clean_source_ref(a), _clean_source_ref(b)
     if src_a or src_b:
         # ⛔ FAIL-SAFE: a source stated on ONE side only is not proof of sameness. A
         # multi-document caller that labels SOME items would otherwise still cross
         # documents — the risky direction — so an unstated side now refuses the
         # replacement rather than assuming it.
         return bool(src_a and src_b and str(src_a) == str(src_b))
-    return True
-
-
-def _source_standing(a: Mapping, b: Mapping) -> str:
-    """Which `_same_source` arm ADMITTED this pair — for the record's own reason.
-
-    ⛔ The two shapes are not interchangeable evidence and an auditor reads this string as
-    one. `_same_source` admits a pair either because BOTH sides name the SAME source (a
-    measurement) or because NEITHER names one (the single-capture ASSUMPTION); a record
-    that says "the same source" on the second shape claims a measurement that never
-    happened (#15108 review, P3). The refusal arms cannot reach here — they return False —
-    but the one-sided shape is named too, so a future caller reading this cannot mistake
-    a partial label for a match.
-    """
-    src_a, src_b = a.get("source_ref"), b.get("source_ref")
-    if src_a and src_b:
-        return "and both sides name the same source"
-    if src_a or src_b:
-        # Unreachable from the state leg (`_same_source` refuses it); kept so this
-        # function answers for the arm it describes rather than raising.
-        return "and only ONE side names a source"
-    return ("and no source identity distinguishes the two sides — a single-capture "
-            "assumption, not a measurement")
-
-
-def _slot_source(scope: Mapping) -> str:
-    """Which entities the declared slot was resolved from — for the record."""
-    subject = ", ".join(str(n) for n in (scope.get("subject") or ())) or "the pair"
-    return f"cardinality on {subject}"
+    return not scope.get("multi_source")
 
 
 def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
@@ -2037,21 +2924,493 @@ def _localised_refutation(answer_a: frozenset[str],
     return True, cues
 
 
+def stated_opposition(text_a: object, text_b: object, *,
+                      _seq_cache: dict | None = None,
+                      ) -> tuple[bool, frozenset[str]]:
+    """Whether TWO STATEMENTS assert incompatibility — the ONE decider, in public.
+
+    Returns ``(fired, cues)``. ``fired`` is true only when the two statements are
+    one statement with a refutation on exactly one side: each side's negation cues
+    are removed and the REMAINDERS MUST BE EQUAL (:func:`_localised_refutation`,
+    :data:`NEGATION_CUES`) — *"the battery is replaceable"* / *"the battery is not
+    replaceable"* reduces to the SAME remainder on both sides (``{'battery',
+    'replaceable'}``) ⇒ ``True``. ⛔ The test is remainder EQUALITY, never emptiness;
+    an empty remainder is refused outright below.
+
+    ⛔ What this is NOT, measured twice by review (``#15452``): **not** the seam's
+    `answer` comparison. :func:`question_scope` compares `tokens − subject_vocab −
+    ANSWER_FILLER`, because a scope already knows the two sides share a subject; this
+    takes raw STATEMENTS and has no subject vocabulary, so it is STRICTER. Measured
+    divergence: *"Renewal is replaceable"* / *"The Acme renewal is not replaceable"*
+    is ``contradiction`` inside a scope and ``False`` here. That is a known recall
+    gap (with contractions, one of two named in
+    `docs/evidence/15452-write-door-nand/README.md`) — it is not "the same rule"
+    and must not be described as such.
+
+    ⛔ WHY THIS EXISTS AS A SEAM RATHER THAN A BOOLEAN IN ONE CALLER (``#15452``).
+    The write door carried its OWN, second contradiction rule — a substring test
+    for a marker word (``_NEGATION_MARKERS``) with an XOR across the pair — which
+    meant that any claim sharing one 4+ character token with a stored row and
+    differing on the presence of "not" was announced as a ``NAND``. Measured on
+    the ``#14924`` audit population (94 counted operators, both runs): **52 were
+    labelled ``NAND``, 49 of them spurious**, including 9 of the 10 ``T-mitigation``
+    rows and 4 of the 5 ``T-portfolio-reuse`` rows. The two rules had to be ONE rule,
+    on the shipped decider, or the next contract change lands in whichever copy its
+    author happened to read — the ``#14910`` integrate-not-append defect.
+
+    ⛔ AND IT IS NOT A THRESHOLD: no score is compared anywhere below. What decides
+    is whether the TEXT asserts incompatibility; token overlap is only what makes
+    two statements candidates for the question at all. ⛔ ``False`` is NOT "no
+    contradiction" — it is "this rule cannot decide", which is why the write door
+    files such a pair as a shared-term candidate instead of a relation.
+
+    The inputs are the raw STATEMENTS, not pre-tokenised sets, because whether a
+    token is a cue depends on the token after it (:data:`NON_REFUTING_COLLOCATIONS`,
+    :data:`CUE_PARTNERS`) and a set cannot see adjacency.
+
+    ``_seq_cache`` is a per-CALL memo of ``text -> (token sequence, cue set)``, and
+    it is private on purpose (``#15452`` review, measured): a caller that asks this
+    about ONE written text and up to 400 stored rows was re-tokenising the written
+    text once per row — measured per write over the 94-row audit population at its
+    own row lengths, 1.26 ms uncached vs 0.51 ms cached. Pass a dict, own its
+    lifetime, and it cannot grow across writes. ⛔ It is a cache, never a second
+    decider: the key is the exact text **as the decision sees it** (``str(text or
+    "")``), so two different non-str inputs can never share an entry.
+    """
+    def decide(text: object) -> tuple[list[str], frozenset[str]]:
+        """``(token sequence, cue set)`` for one statement — cached per call."""
+        if _seq_cache is None:
+            seq = _content_tokens(text)
+            return seq, _refutation_cues_in(seq)
+        # ⛔ THE KEY MUST BE THE STRING THE DECISION SEES (#15452 review 3, measured):
+        # keying a non-str input on `""` put EVERY non-str text on ONE entry, so the
+        # second call reused the first text's tokens — measured, a two-sided non-str
+        # pair flipped `(True, {'not'})` to `(False, frozenset())` and a single-sided
+        # one flipped the other way. `_content_tokens` stringifies with `str(text or
+        # "")`, so the key does too and the docstring's "exact text" is then true.
+        key = text if isinstance(text, str) else str(text or "")
+        cached = _seq_cache.get(key)
+        if cached is None:
+            seq = _content_tokens(text)
+            cached = _seq_cache[key] = (seq, _refutation_cues_in(seq))
+        return cached
+
+    seq_a, cue_a = decide(text_a)
+    seq_b, cue_b = decide(text_b)
+    # ⛔ A REMAINDER OF NOTHING ASSERTS NOTHING. With both sides reducing to cues
+    # alone (empty text, or `"not"`), `_localised_refutation` sees `∅ == ∅` and
+    # fires — announcing a NAND between two statements that say nothing. The seam's
+    # own callers cannot reach it (a scope needs two content-bearing assertions);
+    # this function is public and takes caller/graph text, so it refuses here.
+    if not ((frozenset(seq_a) | frozenset(seq_b)) - cue_a - cue_b):
+        return False, frozenset()
+    fired, cues = _localised_refutation(
+        frozenset(seq_a), frozenset(seq_b), cue_a, cue_b)
+    return fired, cues
+
+
+#: The FOUR labels the unified seam offers a model. ⛔ ``replacement`` — not the
+#: seam's own :data:`NLI_SUPERSEDE` spelling (``supersedes``) — is what the two-stage
+#: judge was validated on (four cycles, three independent repeats, 238 pairs,
+#: ``deepseek-flash``): zero-shot semantics follow the word, and ``supersede`` as a
+#: noun-phrase label was measurably weaker than the everyday one. The mapping between
+#: the prompt's vocabulary and the record's is ONE line, below.
+#:
+#: ⛔ **THE SET IS ALSO THE TWO-STAGE TRIGGER.** ``tortoise.llm_choice`` runs its
+#: confirm-on-write pass only for a 4-label NLI question, so ``impl``'s
+#: ``["supports", none]``, ``part_of``'s entity names and every two-label unit test stub
+#: keep the single-call behaviour they were written against.
+TRIAGE_LABELS: tuple[str, ...] = ("contradiction", "replacement", "entailment", "neutral")
+
+#: ``replacement``'s record-side name — the labels that may MINT A WRITE.
+_PROMPT_SUPERSEDE = "replacement"
+
+#: The provenance sentence BOTH cross-source arms carry (:func:`_provenance_line`).
+#: ⛔ ONE constant, because the failing shape was two shipped prompts answering the same
+#: class differently: this hint said *"if incompatible, choose contradiction"* for EVERY
+#: cross-source pair, while `llm_choice._SYSTEM_NLI_CONFIRM_REASONED` rule 2 says a
+#: report against an unattributed world fact is `neutral` — and 17 of the eval's 25
+#: `author: different` cases are `want: nothing` (`report-004/005/011/012/014/018/019/
+#: 022-027/029/030`, `polarity-001`, `serendipity-004` — counted from `cases.json`, not
+#: carried from an earlier cut). An unconditional contradiction order therefore steered the model
+#: into the exact class the `#14924` ruling's boundary excludes (`evals/claim-relations/
+#: README.md`, *"it does not reach hedges, reports of what someone said … those stay
+#: nothing"*). What is stated is the RULING, split into the class it names and the class
+#: it excludes; the hard invariant (never a replacement across sources) is enforced in
+#: code by Guard 5, so nothing here is load-bearing on its own.
+_CROSS_SOURCE_PROVENANCE = (
+    "DIFFERENT authors/sources: never replacement — one party cannot update another "
+    "party's claim. Two IMPERSONAL standing records disagreeing on one factual slot is "
+    "`contradiction`; a person's report, or a record set against an unattributed world "
+    "fact, is `neutral`."
+)
+
+#: ⛔ ONE SIDE STATED, ONE SIDE NOT — a THIRD provenance fact, and it is not
+#: "different sources" (#16005 review, measured). The pair carries a source on one row and
+#: NOTHING on the other, so the honest statement is that sameness cannot be SHOWN — and the
+#: receipt already said exactly that (:func:`_triage_one`'s one-sided arm) while the hint the
+#: model reads said "DIFFERENT authors/sources: never replacement", which is a fact the row
+#: does not carry. The two arms are the same refusal, so the hint and the receipt must name
+#: the same case.
+_ONE_SIDED_PROVENANCE = (
+    "One side states no source, so sameness cannot be shown between them — a replacement "
+    "needs a standing source on BOTH sides, and an unstated side is not the same source. "
+    "Two IMPERSONAL standing records disagreeing on one factual slot is `contradiction`; "
+    "a person's report, or a record set against an unattributed statement, is `neutral`."
+)
+
+
+#: The MINUS SIGNS outside the ``Pd`` category (#15808 gate review, measured). Unicode has
+#: no property for "is a minus", and widening to every name-matching glyph pulls in
+#: ``∖``/``⊖``/``❖`` (measured: 50 chars, most of them not minus signs at all), so the
+#: non-``Pd`` members are listed here and the arbitrary mathematical ones are deliberately
+#: excluded. ⛔ The ``Pd`` category itself is DERIVED (:func:`_is_dash`), never enumerated: a
+#: seven-glyph literal had already outlived NINE review rounds, because a glyph nobody tests
+#: cannot fail — ``－`` (U+FF0D) and ``﹣`` (U+FE63) were absent while their siblings
+#: ``％``/``﹪``/``＋``/``﹢`` were added one round at a time, so ``－5`` folded onto ``5``.
+_EXTRA_MINUS_SIGNS = frozenset("\u2212\u207b\u208b\u02d7\u2796")
+
+#: The general categories that are prose punctuation, and therefore fold to a SEPARATOR.
+#: ``Pd`` is NOT here: a dash is a SIGN, not a joiner, and :func:`_is_dash` owns it. ``Pc``
+#: is not here either — its one common member is ``_``, which :func:`_is_word_char` keeps.
+#: ⛔ ``Po`` is NOT here, and that closedness is the whole point (#15866): ``Po`` holds
+#: ``%``, ``‰``, ``°``, ``§``, ``✓``-adjacent noise and the Arabic magnitude signs — glyphs
+#: that CARRY MEANING — so the ``Po`` members that really are separators are ENUMERATED in
+#: :data:`_PROSE_PUNCT_CHARS` and every other ``Po`` glyph stays CONTENT.
+_PROSE_PUNCT_CATEGORIES = frozenset({"Pd", "Ps", "Pe", "Pi", "Pf"})
+
+#: The glyphs that fold to a SEPARATOR without being prose punctuation by category.
+#: ⛔ CLOSED on purpose, and the direction of the error is why it is safe: a glyph that is NOT
+#: listed stays in the folded string as its own token, so two statements differing in it stay
+#: DISTINCT and the pair reaches the rung. A glyph wrongly LISTED would erase a difference —
+#: the silent-agreement direction — so this holds only glyphs that are punctuation in every
+#: script that uses them. ⚠️ Named residue: ``\u2024`` (ONE DOT LEADER) is deliberately
+#: omitted even though ``\u2025``/``\u2026`` are listed, because a single dot leader is a
+#: decimal spelling in some layouts and erasing it would merge ``1`` and ``15``.
+_PROSE_PUNCT_CHARS = frozenset(
+    ".,;:!?\x27\""
+    "\u00a1\u00bf\u00b7"              # ¡ ¿ ·
+    "\u037e\u0387"                    # ; (NFC -> ;) · (NFC -> ·)
+    "\u2022\u2023\u2025\u2026\u2027"  # • ‣ ‥ … ‧  (intentionally omits U+2024 ONE DOT LEADER)
+    "\u3001\u3002\u30fb"              # 、 。 ・
+    "\u060c\u061b\u061f\u06d4"        # ، ؛ ؟ ۔
+    "\ufe10\ufe11\ufe12\ufe13\ufe14\ufe15\ufe16\ufe19"
+    "\ufe50\ufe51\ufe52\ufe54\ufe55\ufe56\ufe57"
+    "\uff01\uff02\uff07\uff0c\uff0e\uff1a\uff1b\uff1f"
+    "\uff61\uff64\uff65"
+)
+
+#: The EXCLAMATION family — the ONE glyph whose fold depends on its NEIGHBOUR. ``!`` before an
+#: ``Sm`` glyph is half of ``!=``/``!<``/``!>``, an INEQUALITY whose entire meaning is the
+#: pair, so it is preserved as its own token there; everywhere else it folds to a separator
+#: (*"the build is done!"* is the same statement as *"the build is done"*).
+_EXCLAM_CHARS = frozenset("!\uff01\ufe57\ufe15")
+
+#: The NUMERIC CORE — the digits and the separators INSIDE a number, and NOTHING else.
+#: ⛔ MINIMAL on purpose, and that minimality is the fix (#15866). The previous cut stashed a
+#: WHOLE VALUE — modifier, currency, sign, percent, unit — as one opaque token, which made the
+#: token's POSITION invisible: a stash is a bag, so ``✓ task A`` and ``task A ✓`` folded equal
+#: and so did ``$−5`` and ``−$5``. Only the characters that must not become separators are
+#: stashed (``60.5`` must not fold to ``605``); every glyph AROUND the core keeps its own
+#: position and is emitted as its own token by :func:`_ordered_identity`.
+#: The integer part is OPTIONAL before the point (``.5`` is a number; rendering it as ``5``
+#: made ``5 units`` and ``.5 units`` the same statement, measured), a decimal comma and the
+#: fullwidth/CJK/small forms are points (``1．5``, ``1﹐5``, ``1﹒5``), and a trailing ATTACHED
+#: minus is the accounting negative (``1,200-``) — ``(?!\d)`` keeps ``5-10`` two numbers.
+_NUMERIC_CORE = re.compile(
+    r"(?:\d+(?:[.,\uff0e\uff0c\ufe52\ufe50]\d+)*|[.,\uff0e\uff0c\ufe52\ufe50]\d+)"
+    r"(?:-(?!\d))?"
+)
+
+
+def _is_dash(ch: str) -> bool:
+    """Is ``ch`` a MINUS SIGN? The whole ``Pd`` category plus the non-``Pd`` minus glyphs."""
+    return ch in _EXTRA_MINUS_SIGNS or unicodedata.category(ch) == "Pd"
+
+
+def _is_prose_punct(ch: str) -> bool:
+    """Is ``ch`` PROSE PUNCTUATION — the only class that folds to a SEPARATOR?
+
+    ⛔ ``Po`` is content UNLESS the glyph is named in :data:`_PROSE_PUNCT_CHARS`: the
+    category is far wider than punctuation, and treating it as punctuation is exactly how
+    ``%``/``‰``/``°``/``✓`` were folded away into a silent claim of agreement.
+    """
+    return ch in _PROSE_PUNCT_CHARS or unicodedata.category(ch) in _PROSE_PUNCT_CATEGORIES
+
+
+def _is_word_char(ch: str) -> bool:
+    """Is ``ch`` part of a word? ``_`` counts — it is a ``Pc``, and not prose punctuation."""
+    return ch == "_" or ch.isalnum()
+
+
+def _ordered_identity(text: object) -> str:
+    """A statement folded to the form two IDENTICAL statements share.
+
+    ⛔ **ORDERED, and that is load-bearing.** The arm this replaces compared the two
+    ``answer`` SETS (``answer_a == answer_b``), and a token set has no order — so
+    *"vendor A is cheaper than vendor B"* and *"vendor B is cheaper than vendor A"*
+    were ONE answer and the pair was recorded ``neutral`` without ever reaching a model
+    (``conflict-003``). An opposite comparison is the clearest contradiction there is,
+    and set equality was silently discarding it.
+
+    What survives is what is genuinely the same statement said twice: case, whitespace
+    and PUNCTUATION folded, the word order kept. Two statements that differ in ANY word —
+    or in any MEANING-BEARING SYMBOL, and its position — reach the seam, which is where
+    "different" is distinguished from "competing".
+
+    ⛔ **PUNCTUATION FOLDS TO A SEPARATOR, NEVER TO NOTHING** (#15808 gate review, measured).
+    Deleting it merges the characters AROUND it, so two statements that state DIFFERENT
+    NUMBERS folded to ONE string — ``60.5%`` → ``605``, ``1.5`` → ``15``, ``-5`` → ``5``,
+    ``v1.5`` → ``v15`` — and because this guard runs BEFORE the arithmetic leg, the pair was
+    recorded ``entailment`` (a positive claim of agreement) instead of the provable
+    incompatibility ``constraint_incompatibility.check_pair`` had already detected:
+    ``"Fund A takes 60.5% of the 2027 budget."`` / ``"…605%…"`` → ``verdict="entailment",
+    band="identity"``. A decimal, a percentage or a sign is ordinary product data, and this
+    is the one guard whose wrong answer is silent agreement.
+
+    ⛔ **ONE IN-PLACE FOLD, NOT A FOLD PLUS A POSITIONLESS SIDE-CHANNEL** (#15866). The
+    previous cut answered the symbol axis with a SECOND read —
+    ``_content_symbols(a) == _content_symbols(b)``, a tuple in order — bolted onto the fold
+    as an extra condition. Two reads of one statement is two chances to disagree, and the
+    symbol read was blind to everything the numeric stash had already absorbed: the stash
+    made a whole VALUE one opaque token, so a sign or a currency glyph riding inside it had
+    no position to keep. Hence ``✓ task A`` == ``task A ✓`` and ``$−5`` == ``−$5`` on the
+    measured head, and the ONLY thing that kept them distinct was a side-channel whose
+    own loss mode was silent. There is one reading here now — the fold — so a glyph is
+    either separated (punctuation), absorbed (a dash as a sign, an attached minus), or kept
+    as its own positioned token (everything else), and nothing is read twice.
+
+    ⛔ **A DASH IS A SIGN BY CONTEXT, RESOLVED IN ONE BACKWARD PASS** (#15866). ``-5`` is
+    negative and ``5 —`` is a value followed by punctuation: the same glyph, opposite
+    meanings, decided by whether an OPERAND is reachable to its RIGHT. The pass walks the
+    marked string right to left carrying ``reach`` (an operand is reachable across spaces
+    and non-prose symbols) and ``reach_ps`` (an operand is reachable only THROUGH an opening
+    bracket, which is what makes the attached ``-(5)``/``-($5)``/``-(-5)`` a sign while the
+    spaced ``- (5)`` is not). One pass, so the fold stays linear in the statement's length
+    rather than rescanning per dash.
+    """
+    kept: list[str] = []
+
+    def _stash(match: re.Match[str]) -> str:
+        kept.append(match.group(0))
+        return f"\x00{len(kept) - 1}\x01"
+
+    # ⛔ 1. NORMALISE FIRST, so NFC-equivalent spellings (``é``/``e\u0301``, ``;``/``;``,
+    # ``·``/``·``) are the same text before anything is classified — a fold that classifies
+    # first and normalises second compares two different classifications of one statement.
+    normalized = unicodedata.normalize("NFC", str(text or "")).lower()
+    # ⛔ 2. ONE CLASSIFICATION PASS. A dash glyph becomes ``-`` (so the sign pass sees one
+    # spelling of it); whitespace, ``Cf`` (soft hyphen, ZWSP, ZWNJ) and ``Cc`` become a
+    # SPACE, never nothing. ⛔ ``Cc`` IS LOAD-BEARING FOR THE SENTINELS BELOW: ``\x00`` and
+    # ``\x01`` are this function's own stash markers, and a content string can contain them
+    # (an OCR pass emits them), so neutralising them here is what makes a marker unforgeable.
+    cleaned = "".join(
+        "-" if _is_dash(ch)
+        else " " if (ch.isspace() or unicodedata.category(ch) in ("Cf", "Cc"))
+        else ch
+        for ch in normalized
+    )
+    marked = _NUMERIC_CORE.sub(_stash, cleaned)
+    n = len(marked)
+
+    # ⛔ 3. ONE BACKWARD PASS: which dashes are SIGNS. A numeric core is an OPERAND, so the
+    # sentinel for one is what turns ``reach`` on; an opening bracket carries that reach one
+    # step further LEFT without requiring a space, which is the attached-vs-spaced rule.
+    dash_is_sign: set[int] = set()
+    reach = False
+    reach_ps = False
+    i = n - 1
+    while i >= 0:
+        ch = marked[i]
+        if ch == "\x01":
+            i = marked.rfind("\x00", 0, i)
+            reach, reach_ps = True, False
+        elif ch == "-":
+            is_sign = reach or reach_ps
+            if is_sign:
+                dash_is_sign.add(i)
+            reach, reach_ps = is_sign, False
+        elif ch == " ":
+            # A space does not break an already-reached operand (``- 5`` keeps its sign)
+            # but it DOES break the bracket bridge (``- (5)`` drops its dash).
+            reach_ps = False
+        elif unicodedata.category(ch) == "Ps":
+            reach_ps = reach or reach_ps
+            reach = False
+        elif _is_word_char(ch) or _is_prose_punct(ch):
+            reach, reach_ps = False, False
+        else:
+            # A non-prose SYMBOL is content but not an operand: it keeps ``reach`` and
+            # breaks the bracket bridge, exactly like a space.
+            reach_ps = False
+        i -= 1
+
+    # ⛔ 4. ONE FORWARD PASS, emitting tokens. Everything here is a POSITIONED token or a
+    # separator; nothing is dropped, and nothing is a bag.
+    out: list[str] = []
+    i = 0
+    while i < n:
+        ch = marked[i]
+        if ch == "\x00":
+            end = marked.index("\x01", i + 1)
+            out.append(f" {kept[int(marked[i + 1:end])]} ")
+            i = end + 1
+            continue
+        if _is_word_char(ch):
+            out.append(ch)
+        elif ch == " ":
+            out.append(" ")
+        elif ch == "-":
+            out.append(" - " if i in dash_is_sign else " ")
+        elif ch in _EXCLAM_CHARS:
+            out.append(f" {ch} " if i + 1 < n
+                       and unicodedata.category(marked[i + 1]) == "Sm" else " ")
+        elif _is_prose_punct(ch):
+            out.append(" ")
+        else:
+            out.append(f" {ch} ")
+        i += 1
+    return " ".join("".join(out).split())
+
+
+def _one_line(value: Any) -> str:
+    """Collapse ALL whitespace in one statement to single spaces.
+
+    ⛔ The A/B pair is joined with a newline and :func:`_nli_text` re-splits on it,
+    so a statement whose own text contains a line starting ``B: `` makes the
+    delimiter ambiguous — the split then lands INSIDE a statement (in A for a
+    first-anchor, in B for a last-anchor) and the judge is asked about a wrong
+    boundary. Flattening each side at the point the pair is built leaves exactly
+    one ``\\nB: `` in the text, which is the delimiter. Both sides are flattened
+    for the judge anyway, so nothing is lost.
+    """
+    return " ".join(str(value or "").split())
+
+
+def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
+    """The provenance sentence the seam's user message carries — the model's ONE hint.
+
+    ⛔ The rule it states is a decision, not a preference (#14924 owner ruling): two
+    different sources disagreeing is a CONFLICT, never a replacement — one party cannot
+    update another party's claim. It is stated to the model because a one-token answer
+    has no room to work it out, and it is ENFORCED in code below (:func:`_triage_one`'s
+    Guard 5): a prompt is a hint, a hard invariant is a gate.
+
+    ⛔ Each cross-source shape is RETURNED FROM ONE CONSTANT (:data:`_CROSS_SOURCE_PROVENANCE`
+    for two STATED-and-different sides, :data:`_ONE_SIDED_PROVENANCE` when only one side
+    states a source) so the hint and the receipt cannot drift apart, and so each SCOPE is
+    argued once, next to the ruling's boundary — the defect this closes is an instruction that
+    told the model to write a conflict on the report class the ruling excludes (see the
+    constants' docstrings).
+
+    The FIVE sentences are named apart because four are measurements (SAME, two STATED and
+    different, ONE side stated, and NEITHER stated in a batch that names more than one —
+    the last being the batch fact :func:`_names_more_than_one_source` reads) and one is an
+    assumption (:func:`_same_source`'s both-unstated arm in a batch that names only ONE
+    source). A caller whose items carry no source identity is not told "same source" — it
+    is told that nothing distinguishes the sides, unless the batch itself names more than
+    one, in which case the unstated side is told that absence is not sameness.
+    """
+    if scope.get("same_author") is False:
+        return _CROSS_SOURCE_PROVENANCE
+    #: ⛔ THE SAME THREE-KEY READER THE GATE USES (:func:`_clean_source_ref`), so the hint
+    #: and the gate cannot disagree about whether a side states a source (#16005 review).
+    src_a, src_b = _clean_source_ref(a), _clean_source_ref(b)
+    if src_a and src_b:
+        if str(src_a) == str(src_b):
+            return "SAME standing source/conversation."
+        return _CROSS_SOURCE_PROVENANCE
+    if src_a or src_b:
+        # ⛔ ONE SIDE UNSTATED: the row does NOT carry "different sources", so telling the
+        # model it does would state a fact the pair does not have — the same defect the
+        # receipt was fixed for (`#16005` review, measured: stamps `['docA', None]` were
+        # told "DIFFERENT authors/sources" while the receipt said "ONE side states no
+        # source"). `_same_source` refuses here for the SAME reason: sameness cannot be
+        # shown, which is a different claim from difference.
+        return _ONE_SIDED_PROVENANCE
+    if scope.get("multi_source"):
+        # ⛔ NEITHER SIDE STATED A SOURCE IN A BATCH THAT NAMES MORE THAN ONE — which is
+        # what an AMBIGUOUS or unanchorable item looks like (`#16005` review). Telling the
+        # model "one conversation" here would state the opposite of what the code then
+        # enforces (:func:`_same_source` refuses the replacement), so the hint says what
+        # the gate does and the model is not invited into a replacement it cannot have.
+        #: ⛔ THE HINT NAMES THE FACT AND THE REFUSAL, AND IN THIS ARM IT DOES NOT NAME THE
+        #: LABEL THIS PAIR WILL BE RECORDED AS (#16005 review). `contradiction` is a
+        #: NAND-WRITING verdict (:data:`NAND_WRITING_VERDICTS`),
+        #: so naming it invites a model that would answer `neutral` into writing a NAND
+        #: between two statements nobody asserted to be in conflict — the fabrication
+        #: direction, and it adds no protection: an answer of `replacement` reaches the
+        #: same refusal. Which label the gate records is the gate's decision, not the
+        #: model's prompt.
+        return ("Neither side states a source, and this batch names more than one — an "
+                "unstated side is not the same source, so a replacement is not available "
+                "between them.")
+    return ("No source identity distinguishes the two sides (treat them as one "
+            "conversation; a replacement still needs an explicit update cue).")
+
+
 def _triage_one(
     scope: Mapping, a: Mapping, b: Mapping, *,
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
     constraints: Sequence[Any] | None = None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> dict:
-    """One pair's NLI verdict + the cosine baseline it is reported against.
+    """One pair's verdict + the cosine baseline it is reported against.
 
-    ⛔ The ARITHMETIC leg runs FIRST, before any token comparison (#14924): when the
-    numbers make two claims impossible together there is nothing left to judge, and
-    the token band cannot see it anyway — *"60 % of the budget"* and *"70 % of the
-    budget"* share almost every word they contain, so a lexical arm reports a
-    restatement. The leg returns a verdict that NAMES the constraint, which is the
-    record class (d) needs.
+    ⛔ **FIVE GUARDS, IN THIS ORDER, AND NOTHING ELSE DECIDES** — the lean seam that
+    replaces ``#15646``'s attribution parser (*"a report is not a claim"*) and
+    ``#15645``'s clause-scoped continuity reader. Both were built to answer one
+    question — *"what is each statement ABOUT, and does one replace the other?"* — with
+    handwritten syntax, and the audit on ``#14911`` measured what that bought: **27 of 30
+    legitimate contradictions (90 %) never reached a model**, because ``believed`` is in
+    the retired ``REPORT_PREDICATES`` set, so *"X was believed to be Y"* was typed as
+    reported speech, answered ``neutral``, and recorded nothing. A rule set that has to
+    enumerate English loses to the model that reads it, and every spelling it misses is a
+    silent miss in the DROP direction.
+
+    The numbers below are the SAME numbers the code's own ``Guard N`` comments use, so a
+    reader can map this list onto the source without guessing (``#15808`` review cycle 8:
+    this list said "FOUR" and numbered the seam 3 and the provenance gate 4, while the
+    code labels five arms and calls the seam ``Guard 4`` — every reference off by one).
+
+    1. **Guard 1 — exact ordered identity** (:func:`_ordered_identity`) — the same
+       statement twice is an entailment and costs no call. ⛔ Ordered, so an opposite
+       comparison is not swallowed (:func:`_ordered_identity` has the measurement).
+    2. **Guard 2 — the deterministic arithmetic leg** —
+       :func:`constraint_incompatibility.check_pair` runs BEFORE ANY MODEL and is
+       untouched (#14924): when the numbers make two claims impossible together there is
+       nothing left to judge, and a lexical read cannot see it anyway (*"60 % of the
+       budget"* / *"70 % of the budget"* share almost every word).
+    3. **Guard 3 — no model, no guess** — with neither a ``decider`` nor an ``escalate``
+       callable the pair is HELD and nothing is written.
+    4. **Guard 4 — the unified 4-way seam** when a model is supplied — one question, four
+       labels, with provenance stated. Both the ``jev`` rung
+       (:func:`~tortoise.s2_decision_seam.dispatch_decider` → ``nli_choose``) and the
+       caller's ``escalate`` model (:func:`llm_choice.ask`) enforce ``#14198``'s Stage-2
+       reasoned confirmation (and ``#15835``'s ``NEWER:`` direction gate) on every
+       proposed graph-mutating label; an unconfirmed ``decider`` with no confirm callable
+       fails closed to ``held`` (``#15834``). ⛔ SCOPED to the ``escalated`` half: it
+       holds *when the slot is built by* :func:`llm_choice.as_escalate` (how production
+       builds it); a hand-rolled bare callable is the documented caller contract and is
+       trusted — see ``_ask``'s rung docstring and ``#16103``.
+    5. **Guard 5 — the provenance invariant, in code** — a ``replacement`` across two
+       different sources is DOWNGRADED to ``contradiction``. Different sources never
+       replace each other (#14924): the prompt is told, and the gate enforces it anyway.
+
+    ⛔ **NO LEGACY REGEX ARM INTERCEPTS A PAIR BEFORE THE MODEL.** That is the defect this
+    replaces: ``_attribution_decides``, the state leg and the continuity refusal each
+    answered before ``_ask`` was ever reached, so the model saw only the pairs the
+    handwritten rules had already given up on. The TWO deterministic reads that stay are
+    exact ordered identity (a restatement is decidable without understanding) and the
+    arithmetic leg — arithmetic is not a language question.
+
+    ⛔ **WITH NO MODEL, AN AMBIGUOUS PAIR IS HELD** — nothing is written, and the record
+    says so. A bag of tokens cannot tell *"a different statement"* from *"a competing
+    one"*, and the measured cost of pretending otherwise was 50 fabricated NANDs across
+    10 tiers that declare none (``#14912`` review). Fail-closed in the write direction is
+    the only safe default for a mechanism whose whole product is a claim about belief.
     """
     answer_a = frozenset(a.get("answer") or ())
     answer_b = frozenset(b.get("answer") or ())
@@ -2069,15 +3428,17 @@ def _triage_one(
         "cosine": round(base, 4),
         "baseline_tau": BASELINE_COSINE_TAU,
         "baseline_would_flag": base >= BASELINE_COSINE_TAU,
-        "verdict": None, "label": None, "band": "scope", "rung": "scope",
+        "verdict": None, "label": None, "band": "choice", "rung": "unasked",
         "cardinality": scope.get("cardinality"),
         "evidence": "",
     }
-    # ⛔ The arithmetic leg ALWAYS runs, including when the caller declared nothing:
-    # the implicit share rule (two percentages of one pool) is a tautology of the
-    # unit, not a business rule, so it needs no declaration. The import is defensive
-    # because this leg is additive and must never be able to lose a capture.
     if record.get("cardinality") is None:
+        # The pack-declared arity of the RELATED EDGE, recorded as a measured signal a
+        # reader and the eval can grade. ⛔ It never decides: an edge's arity is not a
+        # slot's arity (#14978 review round 4, finding 2 — measured: a genuine Q3-vs-Q4
+        # delivery conflict became `neutral` on the wrong reading and the conflict was
+        # recorded NOWHERE). The import is defensive because this is additive and must
+        # never be able to lose a capture.
         try:
             from .declared_relations import (
                 cardinality_for_entities,
@@ -2091,63 +3452,76 @@ def _triage_one(
                     declared_relations())
         except Exception:
             pass
-    # ⛔ THE MARKER MUST BE ON **b** — THE REPLACING SIDE. Searching both sides made the
-    # DIRECTION positional: with the marker only on `a`, the pair still recorded
-    # "b replaces a", the evidence sentence said "the second statement … carries …"
-    # (false), and the record closed the interval the wrong way round — the fresh value
-    # marked superseded and the stale one left live. A change is only evidence about the
-    # side that states it.
-    change_marker = frozenset(
-        marker for marker in CHANGE_MARKERS
-        if re.search(r"\b" + re.escape(marker) + r"\b",
-                     str(b.get("content") or "").lower()))
+
+    # ── Guard 1: exact ordered identity — the same statement, said twice ──────
+    # ⛔ A SYMBOL IS CONTENT, NOT PUNCTUATION, AND ONE READ DECIDES BOTH (#15866).
+    # The defect this closes was a fold plus a POSITIONLESS side-channel: the fold turned
+    # every `[^\w\s]` glyph into a SEPARATOR, so a meaning-bearing symbol — `✓`/`✗`,
+    # `✅`/`❌`, `↑`/`↓`, `priced in $` vs `priced in €` — folded away and two opposite
+    # statements became the SAME string:
+    #   "The build is ✓." / "The build is ✗."  -> verdict="entailment", band="identity",
+    #                                             rung="identity", model_calls=0
+    # That is this guard's one silent answer. The first answer to it was a second read
+    # (`_content_symbols(a) == _content_symbols(b)`), and a second read of one statement is
+    # a second chance to disagree: it was blind to whatever the numeric stash had absorbed,
+    # so `✓ task A` == `task A ✓` and `$-5` == `-$5` still held. `_ordered_identity` now
+    # emits every glyph as a POSITIONED token (punctuation separated, a sign absorbed, a
+    # symbol kept in place), so `==` on the one fold decides the whole axis and a glyph
+    # cannot be read two ways.
+    # ⛔ The direction of a wrong answer here is still a REFUSAL, never an agreement: a
+    # glyph that does not fold identically keeps the pair apart, the pair falls through to
+    # Guard 2 and then the seam, and a wrong answer costs a call rather than a false
+    # entailment.
+    if _ordered_identity(a.get("content")) == _ordered_identity(b.get("content")):
+        record |= {
+            "verdict": NLI_ENTAILMENT, "label": NLI_ENTAILMENT,
+            "band": "identity", "rung": "identity",
+            "evidence": ("the two statements are the same statement once case, "
+                         "whitespace and punctuation are folded, in the same ORDER, "
+                         "with the same meaning-bearing symbols IN THE SAME POSITIONS"
+                         " — an entailment, not a contradiction"),
+        }
+        stats["identity"] = stats.get("identity", 0) + 1
+        if record["baseline_would_flag"]:
+            stats["baseline_flags"] += 1
+        return record
+
+    # ── Guard 2: the arithmetic leg, BEFORE ANY MODEL (#14924) ───────────────
+    # ⛔ The initializer is LOAD-BEARING: the only other assignment is inside
+    # `if check_pair is not None`, so without it a box where
+    # `tortoise.constraint_incompatibility` cannot be imported raises
+    # UnboundLocalError at the check below instead of recording
+    # `arithmetic_leg_unavailable` — at the product seam that takes the whole NAND
+    # stage down with it (#15630 review 2, P1).
     constraint_verdict = None
     try:
         from .constraint_incompatibility import check_pair
     except ImportError:
-        # ⛔ A LEG THAT VANISHES MUST SAY SO (#14978 review round 3, finding 4). This
-        # arm used to catch `Exception` and set `check_pair = None` with NO warning, NO
-        # stat and NO record field — so if the import ever broke, every pair reported
-        # `held` and the loss was indistinguishable from "the leg ran and could not
-        # decide". That is precisely the `94 held / 0 written` invisibility this PR
-        # exists to remove, and the same shape as the F11 bug fixed in
-        # `declared_constraints` (an ImportError swallowed into `None`). Narrowed to
-        # `ImportError` so a genuine defect in the module surfaces, and the record now
-        # carries a field a reader can grep.
+        # ⛔ A LEG THAT VANISHES MUST SAY SO (#14978 review round 3, finding 4): a
+        # swallowed import used to report every pair `held`, indistinguishable from
+        # "the leg ran and could not decide". Narrowed to `ImportError` so a genuine
+        # defect in the module surfaces, and the record carries a grep-able field.
         check_pair = None  # type: ignore[assignment]
         stats["arithmetic_leg_unavailable"] = (
             stats.get("arithmetic_leg_unavailable", 0) + 1)
-        # ⛔ NO `evidence` WRITE HERE (#14978 review round 4, finding 5). Every band
-        # below overwrites `evidence` with its own sentence, so this one was dead text
-        # that made the record look self-explaining when it was not. The greppable
-        # datum is the boolean; the log line below is where a human reads the reason.
         record |= {"arithmetic_leg_unavailable": True}
         logger.warning(
             "pair %s:%s-%s:%s was decided WITHOUT the arithmetic leg: "
             "tortoise.constraint_incompatibility could not be imported",
             a.get("section"), a.get("index"), b.get("section"), b.get("index"))
     if check_pair is not None:
-        # ⛔ `subjects` makes the declaration's `on` gate the rule (#14978 review NEW-2),
-        # and it is THE PAIR'S OWN EVIDENCE — its shared entity NAMES plus the KINDS
-        # either side declares — never the enclosing scope's `subject` label. Review
-        # round 3: two of three generators mint a label that is not an entity
-        # (generator 1 uses the synthetic `constraint:<unit>`), and NEW-1's cross-scope
-        # dedupe means a pair is asked exactly ONCE, so gating on that label silently
-        # suppressed TRUE declared rules. Review round 4: `on` names a KIND, so names
-        # alone still missed the documented case (two distinct instances of the
-        # declared kind share no entity) — the kinds are attached to each row in
-        # `nand_candidates`, where `entities` is in hand.
+        # ⛔ `subjects` is THE PAIR'S OWN EVIDENCE — shared entity NAMES plus the KINDS
+        # either side declares — never the enclosing scope's `subject` label: two of
+        # three generators mint a label that is not an entity, and a pair is asked
+        # exactly once (NEW-1), so gating on that label suppressed TRUE declared rules.
         names_a = a.get("names") or frozenset()
         names_b = b.get("names") or frozenset()
-        # ⛔ `kinds_a` / `kinds_b`, NOT one union folded into `subjects`
-        # (#14978 review round 5, finding 1, and the round-21 P0 that followed it). `on`
-        # names "the kind whose instances are the TERMS": a `sumBound` needs BOTH sides
-        # to be instances, while a `capacity` must read the kinds of the side that STATES
-        # THE CAPACITY. A union satisfied either rule from either side — measured: "60 %
-        # allocation" + "71 % growth" summed to 131 pct (a fabricated NAND), and an
-        # auditorium's 200 seats fired a licence's capacity rule against the licence row's
-        # 250 people. The pair's shared entity NAMES remain the `subjects` fallback for a
-        # caller that names its constraints directly.
+        # ⛔ `kinds_a` / `kinds_b`, NOT one union (#14978 review round 5 finding 1, and
+        # the round-21 P0): `on` names the kind whose instances are the TERMS, so a
+        # `sumBound` needs BOTH sides to be instances while a `capacity` must read the
+        # kind of the side that STATES THE CAPACITY. A union satisfied either rule from
+        # either side — measured: "60 % allocation" + "71 % growth" summed to 131 pct,
+        # and an auditorium's 200 seats fired a licence's capacity rule.
         kinds_a = a.get("kinds") or frozenset()
         kinds_b = b.get("kinds") or frozenset()
         shared_names = set(names_a & names_b)
@@ -2173,128 +3547,158 @@ def _triage_one(
         else:
             stats["baseline_misses"] += 1
         return record
-    # ⛔ The cue is read through `_refutation_cues_in`, never as a bare set
-    # intersection: a cue inside a non-refuting collocation (`rather than`,
-    # `not only`) is PRESENT but does not refute, `no longer` is ONE cue rather
-    # than two tokens, and the arm subtracts what this returns from the answers.
-    cue_a = _refutation_cues_in(
-        a.get("token_seq") or _content_tokens(a.get("content")))
-    cue_b = _refutation_cues_in(
-        b.get("token_seq") or _content_tokens(b.get("content")))
-    localised, cue_tokens = _localised_refutation(answer_a, answer_b,
-                                                 cue_a, cue_b)
-    # ⛔ BOTH EMPTY is a restatement, not a missing comparison: an assertion whose
-    # answer set is empty says nothing the subject vocabulary and the connectives
-    # have not already said, so two such assertions do not disagree.
-    same_answer = answer_a == answer_b
-    if same_answer:
-        # A RESTATEMENT with high lexical overlap: the pair a similarity
-        # threshold flags first, and the one that is NOT a contradiction.
+
+    # ── Guard 3: no model → HELD, and never a guessed verdict ────────────────
+    if decider is None and escalate is None:
         record |= {
-            "verdict": NLI_NEUTRAL, "label": NLI_NEUTRAL,
-            "evidence": "the two assertions state the SAME answer to "
-                        "this question — a restatement, not a "
-                        "contradiction"}
-        stats["scope"] += 1
-    elif localised:
-        record |= {
-            "verdict": NLI_CONTRADICTION, "label": NLI_CONTRADICTION,
-            "evidence": ("one answer with a one-sided refutation "
-                         f"({sorted(cue_tokens)}): the remainders are the "
-                         f"same ({sorted(answer_a - cue_tokens)}), so the "
-                         "two sides cannot both be true")}
-        stats["scope"] += 1
-    elif (change_marker and not (cue_a or cue_b)
-          and _same_source(a, b, scope)):
-        # ── the STATE leg (#14924) ─────────────────────────────────────────
-        # ⛔ AFTER the stated-denial band AND gated on NO negation cue. Being after the
-        # band is not enough on its own: the band only decides a pair it can LOCALISE,
-        # so "the battery is replaceable" / "it has now been sealed, so it is not
-        # replaceable" fell through to here and became a supersession — measured. A
-        # negation cue on either side means one side DENIES, and a denial is evidence
-        # while this leg is an inference.
-        record |= {
-            "verdict": NLI_SUPERSEDE, "label": NLI_SUPERSEDE,
-            "band": "change", "rung": "change",
-            # ⛔ THE CLAUSE DESCRIBES THE ARM THAT ACTUALLY FIRED. `_same_source` admits
-            # two shapes — both sides naming the SAME source, and NEITHER side naming one
-            # (a single-capture ASSUMPTION) — and this string used to assert the first on
-            # both, telling an auditor a sameness was MEASURED when the row carried
-            # nothing to measure (#15108 review, P3).
-            "evidence": (f"the second statement is a STATE CHANGE, not a denial — it "
-                         f"carries {sorted(change_marker)} "
-                         f"{_source_standing(a, b)}, so it replaces the earlier value "
-                         "instead of contradicting it"),
+            "verdict": "held", "label": None, "band": "held", "rung": "held",
+            "evidence": ("no model was supplied and neither deterministic guard "
+                         "decided — the pair is HELD and nothing is written: a bag "
+                         "of tokens cannot tell a different statement from a "
+                         "competing one"),
         }
-        stats["supersede"] = stats.get("supersede", 0) + 1
-    else:
-        offered = list(NLI_LABELS)
-        answer, rung, choice = _ask(
-            # ⛔ Section-qualified: indices restart per section, so a points pair
-            # and an events pair both read `nli:0-1` and ONE answer was applied
-            # to both questions.
-            f"nli:{a.get('section')}:{a.get('index')}-"
-            f"{b.get('section')}:{b.get('index')}",
-            f"A: {a.get('content')}\nB: {b.get('content')}",
-            offered, decider=decider, escalate=escalate)
-        record["choice"] = choice
-        record["rung"] = rung
-        if answer is None:
-            record |= {
-                "verdict": "held", "label": None, "band": "held",
-                "evidence": ("the scope test is inconclusive and the "
-                             "triage returned no label — reported as "
-                             "unresolved, never as a clean negative")}
-            stats["held"] += 1
-        elif answer == NLI_CONTRADICTION and record.get("cardinality") == "many":
-            # ⛔ A RELATION'S `cardinality` IS NOT A SLOT'S CARDINALITY — RECORDED, NOT
-            # DECIDED ON (#14978 review round 4, finding 2 — P1).
-            #
-            # The declaration this reads (`decomposesInto dev:epic -> dev:issue
-            # one_to_many`) describes an EDGE's arity: one epic decomposes into many
-            # issues. It says nothing about whether an epic's `deliveryDate` slot can
-            # hold two values. The bridge here is the pair's entity KINDS, so the
-            # downdgrade fired for EVERY pair whose two rows happened to be about those
-            # two kinds. Measured: a genuine Q3-vs-Q4 delivery conflict on epic+issue
-            # became `neutral / declared-many`, and because `held_pairs` includes
-            # neutrals the extraction arm's NAND was then VETOED — the conflict was
-            # recorded NOWHERE, silently.
-            #
-            # The repo already draws this line in the sibling module: `slot_cardinality`
-            # in `declared_constraints` answers the SLOT question from the CONSTRAINT
-            # side, and its docstring says so in these words — *"`cardinality` on a
-            # **relation** is a different declaration … This function reads the
-            # CONSTRAINT side, which is the one that decides whether two values of a
-            # slot can coexist."* Reading the relation side as the decision contradicts
-            # that, and the measurement above shows the contradiction is not academic.
-            #
-            # So the resolved value stays on the record as a MEASURED SIGNAL a reader
-            # and an eval can grade, and the verdict keeps what the evidence said. A
-            # model answer is not overruled on a category error.
-            # ⚠️ THIS DOES NOT CLOSE THE SLOT QUESTION, and an earlier cut of this
-            # comment wrongly implied it did (#14978 review round 5):
-            # `slot_cardinality` (the CONSTRAINT-side reader) has NO caller at all
-            # outside the unit tests — `rg` finds it under `tests/` only, not in
-            # `evals/claim-relations` as an earlier cut of this comment said (corrected
-            # #14978 review round 42) — so a pack declaring a slot `singleOwner`/`exclusive`
-            # still does not suppress anything on the capture path. That gap is recorded
-            # as remaining work, not claimed as done.
-            record |= {
-                "verdict": answer, "label": answer, "band": "choice",
-                "cardinality_hint": "many",
-                "evidence": (f"triage answered {answer} at the {rung} rung; the pack "
-                             f"declares the RELATED EDGE many-valued "
-                             f"({_slot_source(scope)}), which is recorded as a hint "
-                             "and does NOT overrule the answer — an edge's arity is "
-                             "not this slot's arity")}
-            stats[rung if rung in ("jev", "escalated") else "jev"] += 1
+        stats["held"] += 1
+        if record["baseline_would_flag"]:
+            stats["baseline_flags"] += 1
+        return record
+
+    # ── Guard 4: the unified 4-way seam ───────────────────────────────────────
+    # Section-qualified id: indices restart per section, so a points pair and an
+    # events pair both read `nli:0-1` and ONE answer was applied to both questions.
+    provenance = _provenance_line(a, b, scope)
+    # ⛔ ONE LINE PER STATEMENT, so the A/B delimiter is UNAMBIGUOUS BY CONSTRUCTION.
+    # The pair is joined with "\n" while `content` arrives only `.strip()`ped, so a
+    # statement whose own text carries a line starting "B: " makes the delimiter
+    # ambiguous — whichever anchor `_nli_text` picks then splits INSIDE a statement
+    # (`find` inside A, `rfind` inside B), and the Stage-1 judge is fed a wrong A/B
+    # boundary. Both sides are flattened for the judge anyway, so collapsing here
+    # leaves exactly ONE "\nB: " in the pair. MEASURED (`#15834` review): with this
+    # guard 154 betas survive the fixture below, without it 61. ⛔ It looks redundant
+    # beside `_nli_text`'s own `" ".join(...)` — it is not, because that flattening
+    # runs AFTER the split.
+    answer, rung, choice = _ask(
+        f"nli:{a.get('section')}:{a.get('index')}-"
+        f"{b.get('section')}:{b.get('index')}",
+        f"A: {_one_line(a.get('content'))}\nB: {_one_line(b.get('content'))}\n\n"
+        f"Provenance: {provenance}",
+        list(TRIAGE_LABELS), decider=decider, escalate=escalate,
+        confirm=confirm)
+    record["choice"] = choice
+    record["rung"] = rung
+    if answer is None:
+        if choice.get("unconfirmed_write_held"):
+            held_evidence = (
+                f"the decider proposed {choice.get('proposed_unconfirmed')!r}, "
+                "which mutates the graph, and no Stage-2 confirm model was wired "
+                "— held rather than writing unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("escalate_unconfirmed_held"):
+            held_evidence = (
+                "the escalate slot proposed "
+                f"{choice.get('proposed_unconfirmed_escalate')!r}, which mutates "
+                "the graph, and the slot DECLARED it does not confirm writes "
+                "(``confirms_on_write=False``) — held rather than writing "
+                "unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("escalate_declined_confirm"):
+            held_evidence = (
+                f"the decider proposed {choice.get('proposed_unconfirmed')!r}, "
+                "which mutates the graph, and the wired escalate slot DECLARED it "
+                "does not confirm writes (``confirms_on_write=False``) — held "
+                "rather than writing unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("confirm_held"):
+            held_evidence = (
+                f"the decider proposed {choice.get('stage1_proposed')!r}, and "
+                "Stage-2 confirmation returned no usable label — held rather "
+                "than writing unconfirmed (#14198/#15834)"
+            )
         else:
-            record |= {
-                "verdict": answer, "label": answer, "band": "choice",
-                "evidence": f"triage answered {answer} at the {rung} rung"}
-            stats[rung if rung in ("jev", "escalated") else "jev"] += 1
-        if choice.get("cost_usd"):
-            stats["cost_usd"] += float(choice["cost_usd"])
+            held_evidence = (
+                "the deterministic guards did not decide and the triage "
+                "returned no label — reported as unresolved, never as a "
+                "clean negative"
+            )
+        record |= {
+            "verdict": "held", "label": None, "band": "held",
+            "evidence": held_evidence,
+        }
+        stats["held"] += 1
+    else:
+        verdict = NLI_SUPERSEDE if answer == _PROMPT_SUPERSEDE else str(answer)
+        if choice.get("stage2_confirmed"):
+            if choice.get("stage2_overridden"):
+                evidence = (
+                    f"triage answered {answer} at the {rung} rung "
+                    f"(Stage-2 corrected from {choice.get('stage1_proposed')})"
+                )
+            else:
+                evidence = f"triage answered {answer} at the {rung} rung (Stage-2 confirmed)"
+        else:
+            evidence = f"triage answered {answer} at the {rung} rung"
+        if verdict == NLI_SUPERSEDE and _same_source(a, b, scope) is False:
+            # ⛔ GUARD 5, THE HARD INVARIANT (#14924 owner ruling). The provenance
+            # sentence above TELLS the model; this ENFORCES it. A prompt is a hint and
+            # a one-token answer cannot be audited for following one — so a
+            # `replacement` across two different sources keeps the CONFLICT it proved
+            # and loses only the supersession it was never entitled to. Two parties
+            # disagreeing is exactly what a NAND records; one party cannot update
+            # another's claim, which is what a CORRECTS edge would assert.
+            record["provenance_downgraded"] = True
+            verdict = NLI_CONTRADICTION
+            #: ⛔ THE RECEIPT READS THE SAME THREE KEYS THE GATE AND THE HINT DO
+            #: (:func:`_clean_source_ref`), or a `doc_id`-spelled pair is refused by the
+            #: gate and then described as "neither side states a source" when one side
+            #: plainly does (#16005 review, measured).
+            _a_src, _b_src = _clean_source_ref(a), _clean_source_ref(b)
+            if not _a_src and not _b_src:
+                # ⛔ THE RECEIPT MUST NOT CLAIM A FACT THIS PAIR DOES NOT CARRY. Both
+                # sides are unstated, so "different sources" is not known — and neither
+                # is "one side states no source" (there is no stated side at all). What
+                # supplied the refusal is the SCOPE: `same_author is False` states the
+                # difference there, otherwise the batch is multi-source. (#16005 review)
+                if scope.get("same_author") is False:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two sides "
+                        "are DIFFERENT authors/sources, so the replacement is refused — "
+                        "recorded as a contradiction instead")
+                else:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but NEITHER side "
+                        "states a source in a batch that names more than one — provenance "
+                        "is undetermined, so the replacement is refused and recorded as a "
+                        "contradiction rather than guessed")
+            elif not _a_src or not _b_src:
+                #: ONE side unstated: sameness cannot be SHOWN, which is not the same
+                #: claim as "different sources" (#16005 review).
+                evidence = (
+                    f"triage answered {answer} at the {rung} rung, but ONE side states "
+                    "no source, so sameness cannot be shown and the replacement is "
+                    "refused — recorded as a contradiction instead")
+            else:
+                #: BOTH sides stated and `_same_source` refused — but a stated EQUALITY
+                #: with `same_author is False` reaches here too (that arm refuses before
+                #: it compares sources), and calling those "DIFFERENT sources" would
+                #: misname the difference the scope actually states (#16005 review).
+                _a_src, _b_src = _clean_source_ref(a), _clean_source_ref(b)
+                if str(_a_src) == str(_b_src):
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two sides "
+                        "share a standing source and are DIFFERENT authors/sources, so "
+                        "the replacement is refused — recorded as a contradiction "
+                        "instead")
+                else:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two "
+                        "sides are DIFFERENT sources and different sources never "
+                        "replace each other — recorded as a contradiction instead")
+        record |= {"verdict": verdict, "label": verdict, "band": "choice",
+                   "evidence": evidence}
+        stats[rung if rung in ("jev", "escalated") else "jev"] += 1
+        if verdict == NLI_SUPERSEDE:
+            stats["supersede"] = stats.get("supersede", 0) + 1
+    if choice.get("cost_usd"):
+        stats["cost_usd"] += float(choice["cost_usd"])
     if record["verdict"] == NLI_CONTRADICTION:
         stats["contradiction"] += 1
     if record["baseline_would_flag"]:
@@ -2302,6 +3706,7 @@ def _triage_one(
     elif record["verdict"] == NLI_CONTRADICTION:
         stats["baseline_misses"] += 1
     return record
+
 
 
 # ── the dispatch over a batch ──────────────────────────────────────────────
@@ -2421,12 +3826,175 @@ def veto_held_operators(
     return kept, refused
 
 
+def _bounded_confirm(
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None,
+    budget: dict,
+) -> Callable[[str, str, Sequence[str], str], str | None] | None:
+    """Wrap a Stage-2 confirm callable behind the SAME per-capture ceiling (#15834).
+
+    A refused confirmation answers ``None``, which :func:`_ask` reads as
+    fail-closed ``held`` (never falling back to an unconfirmed Stage-1 write),
+    and ``budget["exhausted"]`` records the ceiling on the capture receipt.
+    """
+    if confirm is None:
+        return None
+
+    def bounded(item_id: str, text: str, offered: Sequence[str],
+                proposed: str) -> str | None:
+        used = int(budget.get("calls") or 0)
+        if used >= MAX_ESCALATE_CALLS_PER_CAPTURE:
+            budget["exhausted"] = True
+            return None
+        budget["calls"] = used + 1
+        return confirm(item_id, text, offered, proposed)
+
+    return bounded
+
+
+def _bounded_escalate(
+    escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+    budget: dict,
+) -> Callable[[str, str, Sequence[str]], str | None] | None:
+    """The caller's ``escalate`` rung behind the per-capture ceiling (``#15701``).
+
+    ⛔ Wrapping the SLOT — rather than threading a budget through four dispatch
+    functions and the triage — is what makes the ceiling hold ACROSS families: the
+    ladder is escalate-only by default, so without one shared counter a batch with
+    many ambiguous pairs pays one chat-model call per pair with no bound. A refused
+    escalation answers ``None``, which every caller already reads as "this rung did
+    not answer" → the decision is ``held`` (writes nothing), and
+    ``budget["exhausted"]`` says the ceiling — not the model — is why.
+
+    When ``escalate`` carries ``.confirm_write`` (:func:`llm_choice.as_escalate`),
+    the wrapper propagates it behind the SAME ``budget`` so Stage-2 confirmations
+    of ``decider`` proposals cannot exceed ``MAX_ESCALATE_CALLS_PER_CAPTURE``
+    either (``#15834``).
+    """
+    if escalate is None:
+        return None
+
+    def bounded(item_id: str, text: str, offered: Sequence[str]) -> str | None:
+        used = int(budget.get("calls") or 0)
+        if used >= MAX_ESCALATE_CALLS_PER_CAPTURE:
+            budget["exhausted"] = True
+            return None
+        budget["calls"] = used + 1
+        return escalate(item_id, text, offered)
+
+    raw_confirm = getattr(escalate, "confirm_write", None)
+    if callable(raw_confirm):
+        bounded.confirm_write = _bounded_confirm(raw_confirm, budget)  # type: ignore[attr-defined]
+    # ⛔ PROPAGATE THE TRI-STATE MARKER (#15834). Wrapping the slot must not silently
+    # erase what it declares: `_ask` holds a mutating answer from a slot that
+    # declares ``confirms_on_write is False``, and a wrapper that dropped the
+    # attribute would make every bounded slot read as unmarked — i.e. trusted —
+    # which is the one case the check exists to catch. Only copied when the slot
+    # declares it, so a hand-rolled callable stays unmarked on purpose.
+    if hasattr(escalate, "confirms_on_write"):
+        bounded.confirms_on_write = escalate.confirms_on_write  # type: ignore[attr-defined]
+    return bounded
+
+
+def _jev_totals(records: Iterable[Mapping]) -> dict:
+    """The ``jev`` (closed-choice) rung's calls / rounds / charge, over all families.
+
+    ``#15701`` — the receipt could say a decision was taken by the ``jev`` rung but
+    never what that rung COST, because each decision carries its own ``choice`` stats
+    and nobody summed them. One pass over the decision records (which include the
+    NAND verdicts, each carrying its own ``choice``) is enough: a decision is asked
+    once, so summing per-record stats cannot double-count a batched call.
+    """
+    totals: dict = {"calls": 0, "rounds": 0, "cost_usd": 0.0,
+                    "input_tokens": 0, "output_tokens": 0,
+                    "attempted": 0, "cost_reported": False,
+                    "calls_without_cost": 0,
+                    "provider": None, "model": None}
+    # ⛔ ONE ROUTE, OR NONE (`#15954` review). `rollup_dispatch_spend` prices every
+    # token of the rung at the single `(provider, model)` it is handed, so naming the
+    # first record's route over a set that failed over invoices the rest at the wrong
+    # rates and reports the row COMPLETE (measured). Name a route only when the
+    # records AGREE; a mixed set names neither.
+    _providers: set[str] = set()
+    _models: set[str] = set()
+    _unnamed_provider = 0
+    _unnamed_model = 0
+    for record in records:
+        if not isinstance(record, Mapping):
+            continue
+        choice = record.get("choice")
+        if not isinstance(choice, Mapping):
+            continue
+        calls = max(0, int(choice.get("calls") or 0))
+        unavail = max(0, int(choice.get("unavailable") or 0))
+        failed = max(max(0, int(choice.get("failed") or 0)), unavail)
+        # ⛔ A rung whose every call FAILED has `calls: 0` and `attempted: n` (or
+        # `unavailable: n` from `s2_decision_seam.classify_tail`) — and dropping it
+        # here reported the spend as NEVER ASKED. Taking `max(explicit, calls + failed)`
+        # per record handles partial failures (`calls=1, unavailable=1` -> 2) without
+        # double-counting when `attempted` already includes `unavailable` (#15953).
+        attempted = max(
+            max(0, int(choice.get("attempted") or 0)),
+            calls + failed,
+        )
+        if not calls and not attempted:
+            continue
+        totals["attempted"] += attempted
+        totals["calls"] += calls
+        totals["rounds"] += max(0, int(choice.get("rounds") or 0))
+        _rec_in = max(0, int(choice.get("input_tokens") or 0))
+        _rec_out = max(0, int(choice.get("output_tokens") or 0))
+        totals["input_tokens"] += _rec_in
+        totals["output_tokens"] += _rec_out
+        charge = float(choice.get("cost_usd") or 0.0)
+        totals["cost_usd"] += charge
+        # ⛔ Honest accounting: a call whose charge was never reported is NOT a free
+        # call. Prefer the producer's exact `calls_without_cost` when non-None so
+        # partial unpriced rounds are never hidden by another round's charge (#15953).
+        if choice.get("cost_reported"):
+            totals["cost_reported"] = True
+        if choice.get("calls_without_cost") is not None:
+            totals["calls_without_cost"] += max(
+                0, int(choice.get("calls_without_cost") or 0))
+        elif charge == 0.0 and not choice.get("cost_reported"):
+            totals["calls_without_cost"] += calls
+        _choice_provider = choice.get("provider")
+        if _choice_provider:
+            _providers.add(str(_choice_provider))
+        _choice_model = choice.get("model_served") or choice.get("model")
+        # `model_served` is a LIST when the pass straddled versions
+        # (`s2_decision_seam._record_served`), so `str(list)` would fabricate a model
+        # id — record each version, and a roll then resolves to "no single model".
+        if isinstance(_choice_model, (list, tuple)):
+            for _v in _choice_model:
+                if _v:
+                    _models.add(str(_v))
+        elif _choice_model:
+            _models.add(str(_choice_model))
+        # ⛔ A TOKEN-BEARING RECORD THAT NAMES NO ROUTE IS A DISAGREEMENT, not an
+        # absence (`#15954` review): skipping it would let its tokens be invoiced at
+        # whichever route its siblings happened to name (`cost_complete: True` over
+        # 100k tokens served elsewhere — measured). Only records that spent NOTHING
+        # (a failed attempt) can abstain.
+        if _rec_in or _rec_out:
+            if not _choice_provider:
+                _unnamed_provider += 1
+            if not _choice_model:
+                _unnamed_model += 1
+    if len(_providers) == 1 and not _unnamed_provider:
+        totals["provider"] = next(iter(_providers))
+    if len(_models) == 1 and not _unnamed_model:
+        totals["model"] = next(iter(_models))
+    return totals
+
+
 def dispatch_connections(
     embed_list: Mapping,
     *,
     decider: Callable[..., Any] | None = None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
     declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    store_entities: Mapping[str, Mapping] | Sequence[Mapping] | None = None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> dict:
     """Run all five type-dispatched searches over ONE batch.
 
@@ -2438,9 +4006,22 @@ def dispatch_connections(
           "operators":  [ {src, dst, op_type, target_edge?, strength?}, … ],
           "decisions":  [ per-connection record: family, band, rung, evidence ],
           "nand":       [ per-pair NLI verdict + cosine baseline ],
+          "supersede_pairs": [ {superseded_content, supersedes_by_content,
+                        reason?}, … ],   # the STATE-CHANGE channel: a
+                        # `replacement` on one standing source. ⛔ The pair
+                        # is POSITIONAL — A is superseded, B is its
+                        # replacement — and `extractor_v2` resolves both
+                        # contents to ids in THIS capture (an unresolvable
+                        # side drops the pair with a warning).
           "stats":      { per-family band counts, cost, truncations, … },
           "warnings":   [ … ],
         }
+
+    ``store_entities`` (``#15701``) are ALREADY-STORED containers the caller resolved
+    from the graph, in ``{name, id, kind, summary?}`` shape. They are offered to the
+    ``part_of`` and ``declared`` searches only when the batch itself cannot answer,
+    they are never bound by a band arm, and their names resolve READ-ONLY at the
+    write leg — nothing here mints them (see :func:`normalise_store_entities`).
 
     ⛔ Neither list can contain a predicate the packs do not declare: the relation
     rows come from :func:`admissible_predicates` (declared-only) and the operator
@@ -2452,6 +4033,13 @@ def dispatch_connections(
     (the pre-stage-3 behaviour — a quality regression, not a correctness one).
     """
     warnings: list[str] = []
+    stored = normalise_store_entities(store_entities)
+    #: `#15701`/`#15635`: ONE escalation ceiling for the whole capture. The wrapped
+    #: rung is what every family and the NAND triage receive, so the bound holds
+    #: across them (`_bounded_escalate`).
+    escalate_budget: dict = {"calls": 0, "exhausted": False}
+    bounded_escalate = _bounded_escalate(escalate, escalate_budget)
+    bounded_confirm = _bounded_confirm(confirm, escalate_budget)
     stats: dict = {
         "entities": 0,
         "no_candidate": 0,
@@ -2462,7 +4050,34 @@ def dispatch_connections(
         "bands": {family: {"band": 0, "band_reuse": 0, "choice": 0, "held": 0,
                            "escalated": 0} for family in DECISION_TYPES},
         "nand": {},
+        "store_entities": len(stored),
+        #: `#15701`: WHICH stored parents were used / refused, named rather than
+        #: only counted — the receipt a cross-document link is audited from.
+        "store_parents_used": [],
+        "store_partners_used": [],
     }
+    #: ⛔ BEFORE ANY READER, AND GUARDED LIKE EVERY OTHER READ HERE. A one-shot
+    #: `points`/`events`/`relations` is exhausted by whichever stage touches it first, so
+    #: the remaining stages see an EMPTY batch and the receipt reads clean over rows never
+    #: examined (`#16005` review, measured). `edus` is deliberately NOT in
+    #: :data:`_BATCH_SECTIONS` — this function never walks it (the stamper in
+    #: `extractor_v2` owns it, `#15999`), so naming it would claim a read that does not
+    #: happen.
+    #: ⛔ AND THE CALL IS GUARDED, NOT ONLY THE ITERATION (#16005 review, measured). It sat
+    #: outside every `try`, so a section whose iteration RAISED (a generator streaming from
+    #: a dead driver) propagated out of a function whose own docstring promises "Never
+    #: raises: a dispatch failure must not lose a capture" — the same shape `#14978` review
+    #: F5 fixed for the declared-relations loader. A malformed section (`points: 42`) raised
+    #: `TypeError` the same way.
+    try:
+        embed_list = _materialised_sections(embed_list)
+    except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+        warnings.append(
+            f"connection dispatch: the batch's sections could not be read "
+            f"({type(exc).__name__}: {exc}) — no connection was proposed for "
+            "this capture")
+        return {"relations": [], "operators": [], "decisions": [], "nand": [],
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     if declared is None:
         declared = declared_relation_pairs()
     if declared is None:
@@ -2471,7 +4086,7 @@ def dispatch_connections(
             "read, so no connection was proposed — a dispatch must not invent "
             "the vocabulary it is constrained by")
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     try:
         entities = batch_entities(embed_list)
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
@@ -2480,26 +4095,28 @@ def dispatch_connections(
             f"({type(exc).__name__}: {exc}) — no connection was proposed for "
             "this capture")
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     stats["entities"] = len(entities)
     if not entities:
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     per_family: dict[str, int] = {}
     decisions: list[Connection] = []
 
     for family, fn in (
         (FAMILY_PART_OF, lambda: _dispatch_part_of(
             embed_list, entities, containment_declarations(declared),
-            decider=decider, escalate=escalate, stats=stats)),
+            decider=decider, escalate=bounded_escalate, stats=stats,
+            store_entities=stored)),
         (FAMILY_DECLARED, lambda: _dispatch_declared(
             embed_list, entities, declared, decider=decider,
-            escalate=escalate, stats=stats)),
+            escalate=bounded_escalate, stats=stats,
+            store_entities=stored)),
         (FAMILY_IMPL, lambda: _dispatch_impl(
-            embed_list, entities, decider=decider, escalate=escalate,
+            embed_list, entities, decider=decider, escalate=bounded_escalate,
             stats=stats)),
         (FAMILY_MITIGATION, lambda: _dispatch_mitigation(
-            embed_list, entities, decider=decider, escalate=escalate,
+            embed_list, entities, decider=decider, escalate=bounded_escalate,
             stats=stats)),
     ):
         before_held = stats["held"]
@@ -2563,8 +4180,19 @@ def dispatch_connections(
     try:
         scopes = nand_candidates(embed_list, entities, constraints=constraints)
         nand_verdicts, nand_stats = triage_pairs(
-            scopes, decider=decider, escalate=escalate,
-            constraints=constraints)
+            scopes, decider=decider, escalate=bounded_escalate,
+            constraints=constraints,
+            confirm=bounded_confirm,
+            #: THE STAMPED BATCH'S OWN EVIDENCE FIRST (`_multi_source`, written by
+            #: `extractor_v2.stamp_batch_source_identity`), then the item rows: when every
+            #: item is AMBIGUOUS, the turns still named several sources and no item carries
+            #: one, so the rows alone cannot answer this. Derived from the WHOLE batch and
+            #: not from `scopes`, because `nand_candidates` drops already-seen assertions
+            #: and could lose the second source (#16005 review).
+            multi_source=(bool(embed_list.get("_multi_source"))
+                          or _names_more_than_one_source(
+                              [*(embed_list.get("points") or ()),
+                               *(embed_list.get("events") or ())])))
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         warnings.append(
             f"connection dispatch: nand search failed ({type(exc).__name__}: "
@@ -2575,14 +4203,33 @@ def dispatch_connections(
 
     relations: list[dict] = []
     operators: list[dict] = []
+    #: `#15701`: per-RUNG outcomes, one tally for the whole dispatch. ``bands`` is
+    #: per FAMILY (which type needs the model); this is per RUNG (which rung answered
+    #: anything) — the receipt line a reader needs to tell a band-only capture from an
+    #: escalate-armed one without reconstructing it from five family rows.
+    rungs: dict[str, int] = {}
     for conn in decisions:
         if conn.family == FAMILY_NAND:
             continue
+        rungs[conn.rung] = rungs.get(conn.rung, 0) + 1
         if conn.band == "held" or not conn.predicate:
             stats["bands"][conn.family]["held"] += 0
             continue
-        stats["bands"][conn.family][conn.band] = (
-            stats["bands"][conn.family].get(conn.band, 0) + 1)
+        # ⛔ WHICH RUNG ANSWERED IS THE FACT, NOT ``conn.band`` (#15701). Every
+        # answered `part_of`/`declared` decision carries ``band == "choice"`` no
+        # matter who answered it, so counting `conn.band` put EVERY model-answered
+        # connection in ``choice`` and left ``escalated`` at 0 — the receipt said
+        # "the closed choice decided it" for a capture where no decider was armed
+        # and the chat model answered. Measured shape: `choice: 0, escalated: 0`
+        # with a non-zero `held` across a real capture's receipts (#15701's own
+        # finding). The rung is now the discriminator, and `band` stays the band.
+        if conn.rung == "escalated":
+            stats["bands"][conn.family]["escalated"] += 1
+        elif conn.rung == "jev":
+            stats["bands"][conn.family]["choice"] += 1
+        else:
+            stats["bands"][conn.family][conn.band] = (
+                stats["bands"][conn.family].get(conn.band, 0) + 1)
         if conn.family == FAMILY_IMPL:
             operators.append({"src": conn.src, "dst": conn.dst,
                               "op_type": "IMPL"})
@@ -2652,11 +4299,94 @@ def dispatch_connections(
         if _constraint:
             _row["label"] = f"constraint:{_constraint}"[:200]
         operators.append(_row)
-        stats["bands"][FAMILY_NAND][verdict.get("band") or "scope"] = (
-            stats["bands"][FAMILY_NAND].get(verdict.get("band") or "scope", 0)
-            + 1)
+        # ⛔ ONE COUNT PER DECISION (`#15701`). A pair the model answered carries
+        # ``band == "choice"``, but the RUNG is what the ladder's row counts — and
+        # the rung fold below already sums every decided pair from the triage's own
+        # tally (the written ones AND the ones it decided then held). Counting the
+        # band here as well put one NAND decision on the receipt twice.
+        _band = verdict.get("band") or "scope"
+        if not (_band == "choice"
+                and str(verdict.get("rung") or "") in ("jev", "escalated")):
+            stats["bands"][FAMILY_NAND][_band] = (
+                stats["bands"][FAMILY_NAND].get(_band, 0) + 1)
     for key in ("held",):
         stats["bands"][FAMILY_NAND][key] = nand_stats.get(key, 0)
+    # ⛔ `#15701`: the NAND family's rung counts were accumulated by the TRIAGE into
+    # `nand_stats` (`jev` / `escalated`) and never folded into the per-family row, so
+    # a capture whose only model-answered decision was a contradiction still reported
+    # `nand: {choice: 0, escalated: 0}`. Folded here, and added to the global rung
+    # tally, so both readers agree.
+    for _from, _to in (("jev", "choice"), ("escalated", "escalated")):
+        _n = int(nand_stats.get(_from) or 0)
+        if _n:
+            stats["bands"][FAMILY_NAND][_to] = (
+                stats["bands"][FAMILY_NAND].get(_to, 0) + _n)
+            rungs[_from] = rungs.get(_from, 0) + _n
+    # ⛔ `identity` and `constraint` are RUNGS the triage owns, and `bands["nand"]`
+    # counts the band the writer loop saw — so a capture whose only NAND decision
+    # was an exact-identity fold read `bands.nand.identity: 1` beside `rungs: {}`.
+    # Both tallies describe ONE decision set and must reconcile.
+    for _det in ("identity", "constraint"):
+        if nand_stats.get(_det):
+            rungs[_det] = rungs.get(_det, 0) + int(nand_stats[_det])
+    if nand_stats.get("held"):
+        rungs["held"] = rungs.get("held", 0) + int(nand_stats["held"])
+    stats["rungs"] = rungs
+    # ⛔ `#15635`: the `jev` rung's calls / rounds / charge, summed over every family
+    # (accepted AND held), plus the escalation ceiling's outcome. Both used to exist
+    # only inside individual decision records, so nothing downstream could price the
+    # ladder — the session LLM roll-up reads these two keys.
+    #
+    # ⛔ THE NAND FAMILY'S CHARGE IS COUNTED ONCE. `triage_pairs` already reported it
+    # in `nand_stats["cost_usd"]` (folded into `stats["cost_usd"]` above), so its
+    # verdicts contribute their CALLS and ROUNDS here but NOT their charge — summing
+    # both would price the contradiction family twice on one receipt. The combined
+    # figure is reported beside them, labelled, rather than silently added.
+    jev = _jev_totals([conn.as_record() for conn in decisions])
+    _nand_jev = _jev_totals(nand_verdicts)
+    # Captured BEFORE the accumulation below, when these still describe this side only.
+    _own_calls = int(jev.get("calls") or 0)
+    _own_tokened = bool(jev.get("input_tokens") or jev.get("output_tokens"))
+    _nand_tokened = bool(_nand_jev.get("input_tokens") or _nand_jev.get("output_tokens"))
+    for _key in ("calls", "rounds", "calls_without_cost", "attempted",
+                 "input_tokens", "output_tokens"):
+        jev[_key] += _nand_jev[_key]
+    if _nand_jev.get("cost_reported"):
+        jev["cost_reported"] = True
+    # ⛔ ONE ROUTE, OR NONE (`#15954` review). The two families may have been served
+    # by different routes, and the roll-up prices every token of the merged rung at
+    # the single route it is handed — so a disagreement names NEITHER (→ `unknown`,
+    # the honest unpriced floor). The NAND side's route is adopted only when this side
+    # contributed no calls of its own (otherwise a `None` here already means MIXED),
+    # and a side that spent TOKENS without naming a route withdraws its own route from
+    # the merge — its tokens would otherwise be invoiced at the other side's rates.
+    for _meta in ("provider", "model"):
+        _mine, _nand = jev.get(_meta), _nand_jev.get(_meta)
+        if _mine and _nand and _mine != _nand:
+            jev[_meta] = None
+        elif not _mine and _nand and not _own_calls and not _own_tokened:
+            jev[_meta] = _nand
+        elif (_mine and not _nand and _nand_tokened) or (
+                _nand and not _mine and _own_tokened):
+            jev[_meta] = None
+    jev["cost_usd_incl_nand"] = round(
+        float(jev["cost_usd"]) + float(_nand_jev["cost_usd"]), 6)
+    stats["jev"] = jev
+    stats["cost_usd"] += float(jev["cost_usd"] or 0.0)
+    # ⛔ THE CEILING LIVES UNDER ITS OWN KEY (`#15701` review round 3). It counts
+    # INVOCATIONS of the rung — what a cap bounds — while the rung's own meter counts
+    # MODEL CALLS (`calls`, `attempted`), and `ask()` may spend a second call on the
+    # stage-2 confirm. Flat in one block the two read as one number (`calls: 5` beside
+    # `cap: 16` looks like a breach of a bound that held), so each keeps its own name.
+    stats["escalate"] = {
+        "ceiling": {
+            "attempts": int(escalate_budget.get("calls") or 0),
+            "cap": MAX_ESCALATE_CALLS_PER_CAPTURE,
+            "exhausted": bool(escalate_budget.get("exhausted")),
+        },
+    }
+    stats["escalate_budget_exhausted"] = bool(
+        escalate_budget.get("exhausted"))
     stats["families"] = per_family
     return {
         "relations": relations,

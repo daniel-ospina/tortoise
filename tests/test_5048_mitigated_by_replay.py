@@ -106,7 +106,7 @@ from tortoise.log import EventLog
 from tortoise.sdk import TortoiseSDK
 from tortoise.weights import (
     compute_operator_weight,
-    mitigation_dampening_factor,
+    mitigation_factor_for_strength,
 )
 
 # A plain IMPL operator's base weight is the generic 1.0 (weights.py: no NAND
@@ -230,7 +230,7 @@ class TestMitigatedBySurvivesRebuild:
 
             before = compute_operator_weight(sdk._get_proj(), op_id)
             assert before == pytest.approx(
-                BASE_WEIGHT * mitigation_dampening_factor(strength))
+                BASE_WEIGHT * mitigation_factor_for_strength(strength))
             assert _all_mitigated_by(sdk), "live write lost the edge"
 
             sdk._get_proj().rebuild_all(events, confirm_destructive=True)
@@ -293,7 +293,7 @@ class TestMitigatedBySurvivesRebuild:
 
             before = compute_operator_weight(sdk._get_proj(), op_id)
             assert before == pytest.approx(
-                BASE_WEIGHT * mitigation_dampening_factor(0.50)), (
+                BASE_WEIGHT * mitigation_factor_for_strength(0.50)), (
                 "live re-mitigation did not take; the test cannot measure replay"
             )
 
@@ -418,7 +418,7 @@ class TestMitigatedBySurvivesRebuild:
             )
             after = compute_operator_weight(sdk._get_proj(), op_id)
             assert after == pytest.approx(
-                BASE_WEIGHT * mitigation_dampening_factor(0.50))
+                BASE_WEIGHT * mitigation_factor_for_strength(0.50))
         finally:
             sdk.close()
 
@@ -639,7 +639,7 @@ class TestMitigatedBySurvivesRebuild:
         """A ``bool`` strength is REAL to the writer, so it must not be refused.
 
         ``mitigate_operator`` accepts one (the range check passes for
-        ``False``/``True``), ``weights.mitigation_dampening_factor`` clamps it
+        ``False``/``True``), ``weights.mitigation_factor_for_strength`` clamps it
         to the band edge, and the node stores it. Refusing it in the gate would
         silently drop a real mitigation's edge — measured ``w_eff`` 0.9 live ->
         1.0 rebuilt for ``False``. Rejecting a bool belongs at the WRITER, as
@@ -761,3 +761,190 @@ class TestMitigatedBySurvivesRebuild:
             )
         finally:
             sdk.close()
+
+
+# ── #14936: the DECLARED modulator survives `rebuild_all` too ────────────────
+
+class TestDeclaredModulatorSurvivesRebuild:
+    """A migrating row's `mitigation_charge`/`mitigation_magnitude` must replay.
+
+    ⛔ WHY THIS IS NOT OPTIONAL (#14936). The pair is a new open-set prop on the
+    mitigation Point. If a rebuild loses it, the read path falls back to the
+    DERIVED down-only `mitigation_strength` projection — so a rebuilt BOOST
+    silently becomes a dampening. That is the pristine #5048 shape: `derived =
+    replay(journal)` disagreeing with the live graph, on the property that
+    decides which DIRECTION the mitigation points.
+    """
+
+    @pytest.mark.parametrize("charge,magnitude,expected", [
+        ("increase", "strong", 2.00),
+        ("decrease", "decisive", 0.10),
+        ("decrease", "moderate", 0.625),
+    ])
+    def test_resolved_weight_is_identical_across_rebuild(
+            self, tmp_path, charge, magnitude, expected):
+        sdk, events = _fresh_sdk(tmp_path)
+        try:
+            _src, _claim, op_id = _impl_chain(sdk)
+            sdk._mitigate_operator(op_id, f"{charge} {magnitude}",
+                                   charge=charge, magnitude=magnitude)
+
+            before = compute_operator_weight(sdk._get_proj(), op_id)
+            assert before == pytest.approx(BASE_WEIGHT * expected), (
+                f"the live write did not price {charge}×{magnitude}")
+
+            sdk._get_proj().rebuild_all(events, confirm_destructive=True)
+
+            after = compute_operator_weight(sdk._get_proj(), op_id)
+            assert after == pytest.approx(before), (
+                f"a rebuild moved the resolved weight for {charge}×{magnitude}: "
+                f"before={before}, after={after}. The declared pair did not "
+                "replay, so the derived strength alone priced it")
+        finally:
+            sdk.close()
+
+    def test_a_RE_mitigation_declaration_replays(self, tmp_path):
+        """The UPDATE path: a row that started legacy and was re-declared.
+
+        The first write carries only `mitigation_strength`, so the declared pair
+        reaches the graph through the `PointRevised` extras of the IDEMPOTENT
+        re-mitigation. Without the fold clause for those extras a rebuild keeps
+        the FIRST declaration — and since the legacy strength now reads as a
+        `decrease`, a rebuilt boost comes back as a dampening.
+        """
+        sdk, events = _fresh_sdk(tmp_path)
+        try:
+            _src, _claim, op_id = _impl_chain(sdk)
+            sdk._mitigate_operator(op_id, "same reason", strength=0.30)
+            sdk._mitigate_operator(op_id, "same reason", charge="increase",
+                                   magnitude="strong")
+            before = compute_operator_weight(sdk._get_proj(), op_id)
+            assert before == pytest.approx(BASE_WEIGHT * 2.00)
+
+            sdk._get_proj().rebuild_all(events, confirm_destructive=True)
+
+            after = compute_operator_weight(sdk._get_proj(), op_id)
+            assert after == pytest.approx(before), (
+                f"a rebuild reverted a RE-declared modulator: before={before}, "
+                f"after={after} — the PointRevised extras did not fold")
+        finally:
+            sdk.close()
+
+    def test_a_legacy_reassertion_RETRACTS_the_declaration_across_a_rebuild(self, tmp_path):
+        """The REVERSE direction: a declaration superseded by a `strength=` write.
+
+        #15666 review P1 — `_mitigate_operator(strength=…)` on a node that
+        already carried `mitigation_charge`/`_magnitude` stored the number and
+        left the pair in place, so `mitigation_modulator_for_row` (which prefers
+        the pair) kept pricing the SUPERSEDED declaration. The write now states
+        both keys as `None`, which the live `SET n += $props` applies as a
+        REMOVAL — and this pins the other half of that contract: the clear must
+        survive `rebuild_all`, or a rebuild resurrects a declaration the caller
+        retracted, on the property that decides the SIGN of the effect.
+        """
+        sdk, events = _fresh_sdk(tmp_path)
+        try:
+            _src, _claim, op_id = _impl_chain(sdk)
+            sdk._mitigate_operator(op_id, "same reason", charge="increase",
+                                   magnitude="strong")
+            assert compute_operator_weight(sdk._get_proj(), op_id) == \
+                pytest.approx(BASE_WEIGHT * 2.00)
+            sdk._mitigate_operator(op_id, "same reason", strength=0.50)
+            before = compute_operator_weight(sdk._get_proj(), op_id)
+            assert before == pytest.approx(BASE_WEIGHT * 0.50), (
+                "the legacy re-assertion did not retract the declared boost")
+
+            sdk._get_proj().rebuild_all(events, confirm_destructive=True)
+
+            after = compute_operator_weight(sdk._get_proj(), op_id)
+            assert after == pytest.approx(before), (
+                f"a rebuild resurrected the RETRACTED declaration: "
+                f"before={before}, after={after} — the explicit `None` clear "
+                f"did not fold through PointRevised")
+        finally:
+            sdk.close()
+
+
+def test_a_re_mitigated_point_carries_the_graph_vector_in_the_record(tmp_path):
+    """#15975 — a re-mitigation must leave the record's point vector equal to
+    the graph's (a `[MITIGATION]` point was previously GRAPH-ONLY).
+
+    `mitigate_operator`'s idempotent branch revises the mitigation Point's
+    content; the graph re-derives its vector from the new content (#4208) while
+    the journal's `PointRevised` carries `new_content` with no vector. The record
+    writer derives that vector at its own write seam, so the `public.point`
+    UPDATE binds the same vector the node holds.
+    """
+    from tortoise import record_projection as rp
+    from tortoise.record_writer import derived_embedding_columns
+
+    sdk, events = _fresh_sdk(tmp_path)
+    try:
+        _src, _claim, op_id = _impl_chain(sdk)
+        mid = sdk._mitigate_operator(op_id, "because reasons", 0.50)["id"]
+        sdk._mitigate_operator(op_id, "because reasons v2", 0.50)
+
+        point = sdk._get_point(mid)
+        assert point.get("content") == "[MITIGATION] because reasons v2", point
+        graph_vec = point.get("embedding")
+        assert graph_vec is not None, (
+            "the graph did not re-encode the revised mitigation — the probe "
+            "cannot measure record/graph parity")
+
+        revised = [r for r in _journal(events)
+                   if r.get("type") == "PointRevised" and r.get("id") == mid]
+        assert revised, "no PointRevised journal record for the re-mitigation"
+        assert "embedding" not in revised[-1], (
+            "the derived vector is still journalled on PointRevised (#4208 "
+            "strips it) — the record derivation premise changed")
+
+        derived = derived_embedding_columns(revised[-1])
+        record_vec = derived.columns.get("embedding")
+        assert record_vec is not None, (
+            f"the record derived no vector for the content edit: {derived.skipped}")
+        assert list(record_vec) == pytest.approx(list(graph_vec), abs=1e-5), (
+            "the record's derived vector disagrees with the graph node's vector")
+
+        plan = rp.replay_plan(revised[-1:], org_id="org", graph_id="g",
+                              derived={0: derived.columns})
+        updates = [s for s in plan if s.sql.startswith("UPDATE public.point ")]
+        assert len(updates) == 1 and "embedding" in updates[0].param_columns
+    finally:
+        sdk.close()
+
+
+def test_a_re_mitigation_encodes_its_new_content_ONCE(tmp_path, monkeypatch):
+    """#15975 review P2 — the graph encode and the record derivation of the
+    same revised text share ONE model call (the memo). Without the graph door
+    going through `derived_embedding.encode`, the record derivation paid a
+    second call for the same text."""
+    from tortoise import embeddings
+    from tortoise import record_writer as rw
+    from tortoise.record_writer import derived_embedding_columns
+
+    seen: list[str] = []
+    real = embeddings.encode_for_row
+
+    def counting(content, expected_dim=None, **kw):
+        seen.append(content)
+        return real(content, expected_dim, **kw)
+
+    # Stand in for an armed record write by running the record's OWN derivation
+    # on the record the SDK hands it (no Postgres in this lane).
+    def record_stub(record, **kwargs):
+        derived_embedding_columns(record)
+        return None
+
+    sdk, _events = _fresh_sdk(tmp_path)
+    try:
+        _src, _claim, op_id = _impl_chain(sdk)
+        sdk._mitigate_operator(op_id, "before the count", 0.50)
+        monkeypatch.setattr(embeddings, "encode_for_row", counting)
+        monkeypatch.setattr(rw, "write_live_record", record_stub)
+        text = "[MITIGATION] exactly once please"
+        sdk._mitigate_operator(op_id, "exactly once please", 0.50)
+        assert seen.count(text) == 1, (
+            f"the revised text was encoded {seen.count(text)} times — the graph "
+            f"encode and the record derive did not share the one-encode memo")
+    finally:
+        sdk.close()

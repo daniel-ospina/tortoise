@@ -38,6 +38,21 @@ assert httpx.AsyncHTTPTransport.handle_async_request.__qualname__ == (
     "_hermetic_handle_async_request"
 ), "the #4387 async egress guard is not installed at import/collection time"
 
+# fastmcp 4's whole HTTP stack is the `httpx2` fork, whose transports are a
+# SEPARATE class hierarchy — so the `httpx` patch above cannot reach MCP client
+# egress. Both stacks are asserted here for the same collection-time reason.
+try:
+    import httpx2
+except ImportError:  # pragma: no cover — a box without fastmcp 4
+    httpx2 = None
+if httpx2 is not None:
+    assert httpx2.HTTPTransport.handle_request.__qualname__ == (
+        "_hermetic_handle_httpx2_request"
+    ), "the #4387 guard does not cover the httpx2 fork the MCP client uses"
+    assert httpx2.AsyncHTTPTransport.handle_async_request.__qualname__ == (
+        "_hermetic_handle_httpx2_async_request"
+    ), "the #4387 async guard does not cover the httpx2 fork"
+
 _BLOCKED_HOST = "https://hermetic-guard.invalid"
 
 
@@ -94,6 +109,27 @@ def test_jwks_fetch_is_answered_off_the_network(hermetic_egress, monkeypatch):
     assert gets[0].method == "GET"
     assert gets[0].path == "/auth/v1/.well-known/jwks.json"
     assert gets[0].host == "hermetic-guard.invalid"
+
+
+def test_the_forked_httpx2_transport_is_blocked_too(hermetic_egress):
+    """A non-loopback request through the FORKED stack must be blocked, not delegated.
+
+    `tortoise/mcp_client` is `httpx2` end to end under fastmcp 4, and `httpx2`'s
+    transports are a different class hierarchy from `httpx`'s — so a guard that
+    patched only `httpx` left every MCP client call exiting the process while
+    reading as coverage (#15311 review). The failure this pins is silent: nothing
+    errors, the request simply leaves. Fail-closed here means the fork's own
+    `ConnectError`, and the attempt must appear in the SAME recorder the httpx
+    arm writes to, so a test can still see it.
+    """
+    if httpx2 is None:  # pragma: no cover — a box without fastmcp 4
+        pytest.skip("this box installs no httpx2 fork")
+    host = "api.resend.com"
+    with pytest.raises(httpx2.ConnectError) as ei:
+        httpx2.Client(timeout=2, trust_env=False).get(f"https://{host}/emails")
+    assert "#4387" in str(ei.value), str(ei.value)
+    blocked = [c.host for c in hermetic_egress.blocked if c.host == host]
+    assert blocked == [host], hermetic_egress.calls
 
 
 def test_non_test_egress_is_blocked(hermetic_egress):

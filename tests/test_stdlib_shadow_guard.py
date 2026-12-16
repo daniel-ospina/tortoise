@@ -154,7 +154,7 @@ def _stdlib_shadowing_paths(tests_root: Path) -> list[str]:
 
     ⚠️ This is a SECOND, independent implementation of "does this directory carry
     a stdlib top-level name", and it deliberately disagrees with the first:
-    `tests/test_capture_disclosure_template.py::_shadows_the_stdlib` returns True
+    `tests/_child_imports.py::_shadows_the_stdlib` returns True
     for a bare directory whose name is a stdlib name, `__init__.py` or not. Both
     were left as they are in #10060, and the divergence is recorded here rather
     than silently resolved, because the two have different jobs and different
@@ -307,8 +307,10 @@ def test_the_guard_is_selected_on_every_surface_that_can_shadow():
     fallback, so an `eval`-only, `api`-only, `sdk`-only … diff ran the guard only
     if that surface's list named it).
 
-    Scope, stated exactly: this pins the six `SOURCE_PATTERNS` surfaces plus the
-    `core` fallback. It does NOT — and cannot — pin `classify`, because `classify`
+    Scope, stated exactly: this pins every `SOURCE_PATTERNS` surface plus the
+    `core` fallback. ("Six" until #15007 added the seventh, `ci_tooling` — the
+    count is `len(SOURCE_PATTERNS)` and is deliberately not restated as a literal.)
+    It does NOT — and cannot — pin `classify`, because `classify`
     has no `SOURCE_PATTERNS` entry: a classify-owned diff resolves
     `surfaces=['classify','core']` (measured: `--changed-files tests/test_kind_index.py`),
     so the `core` registration above already co-selects this guard and removing the

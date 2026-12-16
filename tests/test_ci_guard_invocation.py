@@ -282,6 +282,35 @@ def _committed_manifests() -> dict[Path, str]:
     return {path.resolve(): path.relative_to(ROOT).as_posix() for path in entries if path.is_file()}
 
 
+#: The placeholder a modelled `${{ github.workspace }}` becomes inside an `env:` value, so the
+#: value is LITERAL to `_env_chain` and can be relocated onto the sandbox in `_Run.run()`. A
+#: token rather than a bare path for the same reason `_relocated` uses one for `RUNNER_TEMP`: a
+#: literal `/tmp/…` would be rewritten into itself by the second pass.
+WORKSPACE_TOKEN = "\x00GITHUB_WORKSPACE\x00"
+
+#: GitHub expressions that name a RUNNER FACT rather than a workflow secret, mapped to the
+#: value this harness models them as. A value reaching bash with a raw `${{ … }}` in it is a
+#: `bad substitution` that kills the step, so an `env:` value built from one cannot be executed
+#: here — `_env_chain` REFUSES it. `github.workspace` is the ONE such expression that is also
+#: the answer to a question this harness already answers: it is the checkout root, the same
+#: directory `_relocated` moves a step's shell into. A value spelled `${{ github.workspace }}/…`
+#: is therefore an ABSOLUTE PATH the harness can describe, not an unknowable.
+#:
+#: ⛔ A NAMED EXCEPTION, NOT A WIDENING, and the difference is load-bearing: anything not in
+#: this map stays REFUSED by `_env_chain`, which is the property the assertion exists for (an
+#: unmodelled environment can select a different manifest than the one the step spells).
+#: `test_an_env_value_from_an_unmodelled_expression_is_still_refused` pins that half.
+#: The token is substituted for the sandbox root in `_Run.run()`, the same relocation discipline
+#: `RUNNER_TEMP` gets — a step that actually reads such a variable must see a path that exists,
+#: not a placeholder that would take it down a different branch than CI's. That is not a promise,
+#: it is a fixture: `_Run.prepare()` WRITES `<sandbox>/.github/pip-constraints.txt`, so
+#: `PIP_CONSTRAINT` is readable here exactly as it is in CI (#15284, round 25 review P3 — the first
+#: cut of this comment asserted "a path that exists" while the sandbox carried no `.github/` at all,
+#: which is the silent-divergence class this harness exists to prevent: a future guard step doing
+#: `[ -r "${PIP_CONSTRAINT}" ]` would have taken the opposite branch here and in CI).
+MODELED_ENV_EXPRESSIONS: dict[str, str] = {"${{ github.workspace }}": WORKSPACE_TOKEN}
+
+
 def _env_chain(job_name: str, step: dict) -> tuple[dict[str, str], dict[str, str]]:
     """A step's environment: (literal, unevaluable), in GitHub's precedence.
 
@@ -301,6 +330,8 @@ def _env_chain(job_name: str, step: dict) -> tuple[dict[str, str], dict[str, str
     for source in sources:
         for key, value in source.items():
             text = value if isinstance(value, str) else str(value)
+            for expression, modelled in MODELED_ENV_EXPRESSIONS.items():
+                text = text.replace(expression, modelled)
             literal.pop(key, None)
             unevaluable.pop(key, None)
             (unevaluable if "${{" in text else literal)[key] = text
@@ -431,6 +462,19 @@ class _Run:
 
     def prepare(self) -> _Run:
         self.script.write_text(self._relocated(), encoding="utf-8")
+        # The modelled `${{ github.workspace }}` is a REAL path, not a bare substitution target:
+        # `MODELED_ENV_EXPRESSIONS` ships `PIP_CONSTRAINT` to a step as
+        # `<sandbox>/.github/pip-constraints.txt`, so that file has to EXIST or a guard step that
+        # gates on `[ -r "${PIP_CONSTRAINT}" ]` would take a branch here that CI does not take —
+        # the silent divergence this harness is built to refuse. Written for every step, at the
+        # same relative path the workflow names, so it costs one mkdir and cannot be forgotten by
+        # a future step that starts reading it. The content mirrors the committed file's SHAPE
+        # (comment block + exact pins), never its values: a test that copied the pins would red on
+        # every lock bump for a reason that has nothing to do with the guard.
+        constraint = self.sandbox / ".github" / "pip-constraints.txt"
+        constraint.parent.mkdir(parents=True, exist_ok=True)
+        constraint.write_text("# modelled PIP_CONSTRAINT target for the harness\nfastapi==0\n",
+                              encoding="utf-8")
         # the fixtures the frozen-set steps branch on: "the pytest leg was green"
         # and "files were selected", so neither takes its early-exit branch. That
         # they are still PRODUCED by the workflow is asserted separately.
@@ -447,7 +491,10 @@ class _Run:
             **{k: v for k, v in os.environ.items() if k in AMBIENT_ENV},
             **CI_ENV,
             "GITHUB_JOB": self.job,
-            **literal_env,  # the workflow's own environment, as CI would apply it
+            # the workflow's own environment, as CI would apply it — with a modelled
+            # `${{ github.workspace }}` relocated onto the sandbox, exactly as `_relocated`
+            # relocates `RUNNER_TEMP` in the step's shell
+            **{k: v.replace(WORKSPACE_TOKEN, str(self.sandbox)) for k, v in literal_env.items()},
             # harness controls last: they must not be overridden by the workflow
             "PATH": f"{_stub_bin()}:{os.environ['PATH']}",
             "STUB_LOG": str(self.log),
@@ -849,10 +896,11 @@ def _expressions_in_run(step: dict) -> list[str]:
     return re.findall(r"\$\{\{[^}]*\}\}", step.get("run") or "")
 
 
-#: The GitHub expressions `_relocated` substitutes. Kept beside the substitution
-#: so an expression added in one place is visible in the other, and so a step
-#: interpolating an expression NOT listed here is still refused — the property
-#: that must survive, not be deleted.
+#: The GitHub expressions `_relocated` substitutes in a step's `run:`. Kept beside the
+#: substitution so an expression added in one place is visible in the other, and so a step
+#: interpolating an expression NOT listed here is still refused — the property that must
+#: survive, not be deleted. (`env:` values have their own, far narrower map:
+#: `MODELED_ENV_EXPRESSIONS`.)
 EVALUATED_EXPRESSIONS = {
     "${{ matrix.files }}",
     "${{ needs.changes.outputs.full }}",
@@ -949,6 +997,85 @@ def test_an_enforcing_steps_environment_is_fully_modelable():
         "Make the value literal, pass the manifest explicitly, or extend this harness to evaluate "
         "the expression"
     )
+
+
+def test_an_env_value_from_an_unmodelled_expression_is_still_refused():
+    """#15284: the exception `MODELED_ENV_EXPRESSIONS` grants is NAMED, and this pins its edge.
+
+    `PIP_CONSTRAINT: ${{ github.workspace }}/.github/pip-constraints.txt` put a `${{ … }}` into a
+    WORKFLOW-scope `env:`, so every enforcing skip-guard step now inherits one — and a raw
+    expression reaching bash is a `bad substitution` that kills the step. The harness models
+    `github.workspace` (a runner fact = the checkout root it already relocates) instead of
+    refusing the workflow, and this test is the half that keeps that from becoming a widening:
+    every OTHER expression stays unevaluable, so a real secret or matrix-derived value — the
+    class that CAN select a different manifest than the step spells — is still refused.
+
+    Fixtures, not assertions about the live workflow: the live one carries the exception, and
+    a fixture that only re-read it would pin nothing (it would pass with the map emptied).
+    """
+    literal, unmodelled = _env_chain(
+        "no-such-job",
+        {"env": {
+            "MODELLED": "${{ github.workspace }}/.github/pip-constraints.txt",
+            "UNMODELLED": "${{ secrets.MANIFEST_PATH }}",
+            "MIXED": "${{ github.workspace }}/x/${{ matrix.files }}",
+            "PLAIN": "/tmp/expected-nodeids.txt",
+        }},
+    )
+    assert sorted(unmodelled) == ["MIXED", "UNMODELLED"], (
+        "`_env_chain` must model `github.workspace` and NOTHING else: an expression it silently "
+        f"treats as literal is an environment the harness cannot show CI would apply — {unmodelled}")
+    assert literal["MODELLED"] == f"{WORKSPACE_TOKEN}/.github/pip-constraints.txt", (
+        "the modelled value must still carry the relocation TOKEN, not a bare path — `_Run.run()` "
+        f"substitutes it for the sandbox, and a value that skipped that would be a path CI has and "
+        f"this harness does not: {literal['MODELLED']!r}")
+    assert literal["PLAIN"] == "/tmp/expected-nodeids.txt", (
+        "a value with no expression must pass through untouched — the precedence handling shares "
+        "this loop, and a substitution that rewrote ordinary paths would silently move a manifest")
+
+
+def test_the_modelled_workspace_path_is_a_real_file_for_an_enforcing_step(tmp_path):
+    """The claim in `MODELED_ENV_EXPRESSIONS` is a FIXTURE, and this is what pins it (#15284).
+
+    Modelling `${{ github.workspace }}` buys nothing if the path it lands on does not exist: a
+    guard step that gates on `[ -r "${PIP_CONSTRAINT}" ]` would take a different branch here than
+    in CI, which is the silent divergence this harness refuses everywhere else. So the value is
+    resolved through the SAME substitution `_Run.run()` performs and the file is required to be
+    there, at the same relative path the workflow names. Deleting the fixture from `prepare()`
+    reds this and nothing else — the stated cost of measuring the claim instead of asserting it.
+
+    ⚠️ `prepare()` runs on a `tmp_path` SANDBOX, never on the cached `_Run`s from
+    `_enforcing_steps()`: those are built over `tempfile.mkdtemp`, which this suite's autouse
+    `track_tempfile_artifacts` fixture rmtrees at the end of whichever test happened to create it
+    — the same hazard `_stub_bin`'s docstring records. Re-preparing a cached run here raised
+    `FileNotFoundError: .../step.sh` and measured the fixture reaper instead of the guard.
+    """
+    steps = _guard_steps()
+    assert steps, (
+        "no step in the workflow mentions the guard, so this arm has no subject — the coverage "
+        "assertions above are what red on that, never this one")
+    # The FIRST step whose whole `env:` chain is modelled AND that carries the relocated value.
+    # ⛔ It cannot be "the first step with the token": `PIP_CONSTRAINT` is WORKFLOW scope, so
+    # EVERY guard step carries it, including steps with their own unmodelled `${{ env.URI }}` —
+    # taking the first match resolved a value from a step this arm has no business describing.
+    picked = None
+    for job, step in steps:
+        literal, unmodelled = _env_chain(job, step)
+        carried = [key for key, value in literal.items() if WORKSPACE_TOKEN in value]
+        if carried and not unmodelled:
+            picked = (job, step, literal[carried[0]])
+            break
+    assert picked is not None, (
+        "no guard step carries a fully-modelled relocated `${{ github.workspace }}` value, so "
+        "`env:` modelling is dead code and this arm measures nothing — re-point it at the value "
+        "that carries it")
+    job, step, value = picked
+    resolved = Path(value.replace(WORKSPACE_TOKEN, str(tmp_path)))
+    _Run(job, step, tmp_path).prepare()
+    assert resolved.is_file(), (
+        f"`prepare()` left {resolved!r} missing: CI hands the real committed constraint file to "
+        "that path, so a guard step reading it would take a different branch here than there. "
+        "Write the fixture in `_Run.prepare()`")
 
 
 def test_an_enforcing_step_reads_no_unmodelled_runner_variable():

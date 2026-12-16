@@ -23,12 +23,15 @@ pin them.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE / "out"
+#: Output directory — see `run_ingest.py`'s note; `TORTOISE_OUT` keeps a re-measurement from
+#: overwriting the run it is being compared against.
+OUT = Path(os.environ.get("TORTOISE_OUT") or (HERE / "out"))
 
 #: The five tests' rules. A rule change is a claim change, so they live here in one
 #: place and the report quotes them verbatim.
@@ -111,6 +114,24 @@ def load(name: str) -> dict:
     if not path.exists():
         raise SystemExit(f"missing artifact {path} — run run_ingest.py/run_readback.py first")
     return json.loads(path.read_text())
+
+
+def db_identity(uri: str | None) -> str:
+    """A container identity insensitive to how the URI is SPELLED (mirror of
+    `run_readback.py::db_identity`; keep the two in step).
+
+    `ingest-receipt.json` records `TORTOISE_DB_URI.split("@")[-1]`, which strips credentials
+    and, when userinfo is present, the scheme with them. The bundle carries both spellings —
+    `127.0.0.1:16420/tortoise_test_matrix` in the root receipt and
+    `redis://127.0.0.1:16400/tortoise_test_matrix` in the clean one — so a raw string
+    comparison refuses correct artifacts. Compare host, port and path; the scheme is not
+    identity and neither are credentials.
+    """
+    if uri is None:
+        return ""
+    text = uri.strip().split("@")[-1]
+    text = text.split("://", 1)[-1]
+    return text.rstrip("/")
 
 
 def rows(reply) -> list:
@@ -295,8 +316,9 @@ def t1(receipt: dict) -> dict:
     # ⛔ THE MECHANISM NUMBER: how many pass-2 points merely re-state a pass-1
     # point. Counting graph deltas says the graph grew; this says WHAT grew, which
     # is what a fix has to act on. The product's own `dedup` verdict is recorded
-    # beside it — a content_hash hit means it recognised the duplication and
-    # created the row anyway, which is a different defect from not recognising it.
+    # beside it — a `content_hash_hit` means the claim resolved to an existing node
+    # with byte-identical content and NOTHING was minted, so those rows FOLDED; the
+    # `new` rows that still re-state a prior are the population that was not folded.
     p1_points = points(receipt, 1)
     p1_texts = [str(pt.get("text") or "") for pt in p1_points]
     restated = []
@@ -656,8 +678,12 @@ def t3(receipt: dict, corpus: dict) -> dict:
             "every_orphan_explained_in_corpus": every_orphan_explained,
             "unexplained": [{"name": r["name"], "kind": r["kind"]}
                             for r in unexplained],
-            "note": ("both conjuncts of RULE_T3 are graded; a row here has no exact "
-                     "or near document hit, so the corpus never says it"),
+            "note": ("both conjuncts of RULE_T3 are graded. A row here has no exact or "
+                     ">= 0.8 content-token hit in the corpus, which is what this conjunct "
+                     "requires - it does NOT mean the corpus never mentions the words. The "
+                     "band is T1's restatement band, not T5's 0.6 naming band, so a row here "
+                     "may still be traceable at the naming band; `best_overlap` carries the "
+                     "figure and is the number to quote"),
         },
         "verdict": verdict,
     }
@@ -867,6 +893,34 @@ def build_result() -> dict:
     produced a diff — the one property the bundle sells.
     """
     receipt = load("ingest-receipt.json")
+    readback_graph = load("readback.json").get("graph_name")
+    receipt_graph = receipt.get("graph_name")
+    # The scorer takes the graph from the RECEIPT and then grades T3/T4/T5 out of
+    # `readback.json`. If those two disagree, every door-derived row below describes a
+    # different graph than the one the receipt says was written — and nothing downstream
+    # can tell. The names are overridable (`TORTOISE_GRAPH`), so this is now reachable by
+    # forgetting a variable on one of two invocations, not only by editing a literal.
+    # Fails CLOSED on an absent record, for the same reason the container arm below does:
+    # `None == None` compares EQUAL, so two artifacts that both say nothing about their
+    # graph would pass this guard silently and be graded anyway (review finding, P2).
+    if not readback_graph or not receipt_graph or readback_graph != receipt_graph:
+        raise SystemExit(
+            f"REFUSING: readback.json describes graph {readback_graph!r} but "
+            f"ingest-receipt.json describes {receipt_graph!r} — the door-derived "
+            "rows would be graded against a different graph than the receipt")
+    # Same reasoning for the SERVER: the name and the container are chosen together, and two
+    # containers can hold the same graph name. A name-only check would grade door rows read
+    # from one database against a receipt describing another and return "ok". Compared
+    # through `db_identity`, because the recorded URI is spelling-sensitive, and failing
+    # CLOSED on an absent record — `None == None` silently disabled this guard in review
+    # cycle 3, which is the same hole the freshness guard refuses by design.
+    readback_db = db_identity(load("readback.json").get("db_uri"))
+    receipt_db = db_identity(receipt.get("db_uri"))
+    if not readback_db or not receipt_db or readback_db != receipt_db:
+        raise SystemExit(
+            f"REFUSING: readback.json describes db {readback_db!r} but ingest-receipt.json "
+            f"describes {receipt.get('db_uri')!r} — the door-derived rows would be graded "
+            "against a different container than the receipt")
     corpus = json.loads((HERE / "corpus" / "noise-corpus.json").read_text())
 
     result = {

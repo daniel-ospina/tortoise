@@ -295,7 +295,9 @@ def test_strict_mint_failure_no_orphan(acl_env, monkeypatch):
     from tortoise.acl_graph_users import AclLayerError
     ha, tid, gid = acl_env["ha"], acl_env["tid"], acl_env["gid"]
 
-    def _boom(graph_id, org_id):
+    def _boom(graph_id, org_id, **kw):
+        # `**kw`: the mint passes the declared namespace (#15138). A two-argument
+        # stub raises TypeError instead of the AclLayerError this test is about.
         raise AclLayerError("simulated SETUSER failure")
 
     monkeypatch.setattr(acl, "create_acl_user", _boom)
@@ -318,7 +320,9 @@ def test_soft_mint_survives_acl_failure(acl_env, monkeypatch):
     from tortoise.acl_graph_users import AclLayerError
     ha, tid, gid = acl_env["ha"], acl_env["tid"], acl_env["gid"]
 
-    def _boom(graph_id, org_id):
+    def _boom(graph_id, org_id, **kw):
+        # `**kw`: the mint passes the declared namespace (#15138). A two-argument
+        # stub raises TypeError instead of the AclLayerError this test is about.
         raise AclLayerError("simulated SETUSER failure")
 
     monkeypatch.setattr(acl, "create_acl_user", _boom)

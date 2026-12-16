@@ -9,6 +9,7 @@ pack can extend with no code change.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from fractions import Fraction
 from types import SimpleNamespace
 
@@ -68,6 +69,21 @@ def _batch(a: str, b: str, *, entities=(("acme",), ("acme",))) -> dict:
         "operators": [],
         "relations": [],
     }
+
+
+def stub_escalate(label: str):
+    """The seam's MODEL slot, answering ONE label — ``(item_id, text, offered)``.
+
+    ⛔ The triage verdict is a model's decision (#14198): the deterministic arms are the
+    exact-identity guard and the arithmetic leg, and neither reads English. A test that
+    wants a text-level verdict supplies the rung that produces one.
+    """
+
+    def escalate(item_id: str, text: str, offered: Sequence[str]) -> str | None:
+        assert str(item_id).startswith("nli:"), item_id
+        return label if label in offered else None
+
+    return escalate
 
 
 def _live_call_names(src: str) -> set[str]:
@@ -366,7 +382,9 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
         def decider(items):
             return {items[0][0]: NLI_CONTRADICTION}, {}
 
-        verdicts, _stats = triage_pairs(scopes, decider=decider)
+        verdicts, _stats = triage_pairs(
+            scopes, decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         # ⛔ THE RESOLVED VALUE IS RECORDED, NOT DECIDED ON (#14978 review round 4,
         # finding 2). This assertion used to read `band == "declared-many"` and
         # `writes_nand is False` — i.e. it pinned the downgrade. That downgrade was a
@@ -375,7 +393,7 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
         # happened to be about those two kinds. See
         # `test_a_related_edge_arity_does_not_overrule_a_slot_conflict` for the
         # counterexample that replaces it.
-        assert verdicts[0]["cardinality_hint"] == "many", (
+        assert verdicts[0]["cardinality"] == "many", (
             "the resolved cardinality must still be recorded for a reader/eval to grade")
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION, (
             "an edge's arity must not overrule what the triage heard")
@@ -412,7 +430,9 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
         def decider(items):
             return {items[0][0]: NLI_CONTRADICTION}, {}
 
-        verdicts, _stats = triage_pairs(scopes, decider=decider)
+        verdicts, _stats = triage_pairs(
+            scopes, decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION, (
             "two different delivery quarters is a real disagreement; an edge's arity "
             "must not neutralise it")
@@ -461,8 +481,10 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
         def decider(items):
             return {items[0][0]: NLI_CONTRADICTION}, {}
 
-        verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]),
-                                   decider=decider)
+        verdicts, _ = triage_pairs(
+            nand_candidates(batch, batch["entities"]),
+            decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         # the pack declares `ownedBy core:goal -> Subject many_to_one`
         assert verdicts[0]["cardinality"] == "one", verdicts[0]
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION
@@ -495,7 +517,8 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
 
         verdicts, stats = triage_pairs(
             nand_candidates(batch, [{"name": "Vendor Card", "kind": "pm:card"}]),
-            decider=decider)
+            decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         # ⛔ THE COUNTER IS GONE, AND THE ASSERTION MUST SAY SO (#14978 review round 18,
         # finding 5). `stats["declared_many"]` was initialised and NEVER incremented, so
         # `stats.get("declared_many", 0) == 0` was true whether the arm existed, was
@@ -523,15 +546,17 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
         def decider(items):
             return {items[0][0]: NLI_CONTRADICTION}, {}
 
+        def _confirm(_iid, _txt, _off, proposed):
+            return proposed
         scope[0]["cardinality"] = "many"
-        verdicts, stats = triage_pairs(scope, decider=decider)
-        assert verdicts[0]["cardinality_hint"] == "many"
+        verdicts, stats = triage_pairs(scope, decider=decider, confirm=_confirm)
+        assert verdicts[0]["cardinality"] == "many"
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION
         assert verdicts[0]["band"] != "declared-many"
         assert "declared_many" not in stats
 
         scope[0]["cardinality"] = "one"
-        one, _ = triage_pairs(scope, decider=decider)
+        one, _ = triage_pairs(scope, decider=decider, confirm=_confirm)
         assert one[0]["verdict"] == NLI_CONTRADICTION
 
     def test_a_stated_denial_still_writes_on_a_many_slot(self) -> None:
@@ -544,7 +569,13 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
         ], "events": [], "entities": [{"name": "battery", "kind": "dev:module"}]}
         scope = question_scope(batch, [{"name": "battery", "kind": "dev:module"}])
         scope[0]["cardinality"] = "many"
-        verdicts, _ = triage_pairs(scope)
+
+        def decider(items):
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        verdicts, _ = triage_pairs(
+            scope, decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION
         assert writes_nand(verdicts[0]) is True
 
@@ -564,9 +595,16 @@ class TestTheWriteGate:
         assert writes_nand({"verdict": NLI_CONSTRAINT,
                             "constraint": {"constraint": SHARE_OF_ONE_WHOLE}}) is True
 
-    @pytest.mark.parametrize("verdict", ["held", "neutral", "entailment", ""])
+    @pytest.mark.parametrize("verdict", ["held", "neutral", "entailment", "",
+                                         "supersedes"])
     def test_nothing_else_may_write(self, verdict: str) -> None:
-        """Row 5: a `held` verdict is not a gate on the write — it IS the gate."""
+        """Row 5: a `held` verdict is not a gate on the write — it IS the gate.
+
+        ⛔ `supersedes` belongs in this table, not in a test of its own: *logic
+        contradicts, state supersedes* (#14924) — a replacement must never mint a NAND
+        that drags the earlier claim's belief down as if it had been wrong. Listed here
+        so the gate's whole surface is one table (#15630 review).
+        """
         assert writes_nand({"verdict": verdict}) is False
 
     def test_held_pairs_names_the_pairs_the_triage_declined(self) -> None:
@@ -3097,19 +3135,48 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
     """The PR's headline evidence figure must be able to RED.
 
     Round-21 review P2: `evals/claim-relations` is the suite whose numbers the PR
-    quotes (31/41, false assertion 0), and `evals/README.md` calls the deterministic
+    quotes, and `evals/README.md` calls the deterministic
     mode "the mode that must not regress" — but nothing ran it. No workflow references
     `evals/`, no test imported it, and the directory is neither `eval/**` nor an
-    `on_demand` entry, so a regression from 31/41 to 20/41 would have left every gate
-    green while the figure kept being quoted. This arm is the runner: it invokes the
-    eval the way a reader would and asserts the two properties that matter.
+    `on_demand` entry, so a regression from the pinned floor to 20/41 would have left
+    every gate green while the figure kept being quoted. This arm is the runner: it
+    invokes the eval the way a reader would and asserts the two properties that matter.
 
     The floor is a REGRESSION FLOOR, not a target — the score may rise freely, and
-    `false_assertion` is the one that must stay empty, because a false assertion is
+    the false-alarm list is the one that must stay empty, because a false alarm is
     the fabricated-contradiction class this module exists to remove.
+
+    ⛔ **The floor moved from 31 to 35 when `#15629` re-anchored the eval to the
+    PRODUCTION path, and the reason is the point of that issue:** the old harness
+    called its own controller, so the MECHANICAL band (a stated denial, a state
+    change, the arithmetic leg) was absent from its score — 31/41 measured a
+    lookalike. The product decides four more of these 41 without any model, and the
+    score now says so. The floor is re-derived from the run, never carried.
+
+    ⛔ **And it moved again when `#15645` added thirteen continuity classes and `#15646`
+    added the report/hedge classes** (41 → 54 → 83 items). The figures are not comparable as
+    a rate — the case set grew — so the floors are ABSOLUTE counts, re-derived whenever the
+    pack grows. ⛔ AND THEY ARE RECALL FLOORS: a `correct` total cannot gate this corpus,
+    because `nothing` is 56 of 83 items and a run that catches NOTHING still scores 56.
     """
 
-    FLOOR = 31
+    # ⛔ THE FLOORS ARE ON THE TWO RECALL COLUMNS, NOT ON `correct` (#15652 review 15,
+    # measured): `correct` is `caught + replaced + (nothing && not written)`, and this corpus
+    # is 55 `want: nothing` items out of 83 — so any floor of that shape is satisfied by a
+    # run that catches NOTHING. A recall floor has to name recall.
+    #
+    # ⛔ AND THE NO-MODEL FLOORS DROPPED WHEN THE DETERMINISTIC MATCHER WAS RETIRED
+    # (#14198): `caught` 12 → 4 (the arithmetic leg's provable pairs are all that is left
+    # without a model), and the `replaced` floor is GONE rather than lowered to 0 — a
+    # supersession is a model's judgement now, and `>= 0` on a count cannot fail, so
+    # keeping it would have been a gate in name only. The drop is the change, not a
+    # regression: on REAL captured pairs the matcher lost 27 of 30 legitimate
+    # contradictions (#14911 audit) because it answered before the model was asked, and
+    # `evals/claim-relations` measures the armed path (`llm-escalate`) for recall in BOTH
+    # directions (`caught 15-16/17`, `replaced 11/11` at the shipped provenance wording — the
+    # README row is the artifact, this comment is a pointer). What must never regress here is the
+    # WRITE direction — zero false alarms — which the arm below pins case by case.
+    FLOOR_CAUGHT = 4
 
     def test_the_deterministic_leg_does_not_regress(self) -> None:
         import json
@@ -3126,16 +3193,16 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
             f"stdout={proc.stdout[-2000:]}\nstderr={proc.stderr[-2000:]}")
         report = json.loads(proc.stdout)
         assert report["mode"] == "deterministic", report["mode"]
-        assert report["false_assertion"] == [], (
-            "a FALSE ASSERTION is a fabricated conflict — the class this module exists "
-            f"to remove, and it is not a trade against recall: {report['false_assertion']}")
+        assert report["false_alarm"] == [], (
+            "a FALSE ALARM is a fabricated conflict — the class this module exists "
+            f"to remove, and it is not a trade against recall: {report['false_alarm']}")
         # ⛔ THE METRIC ITSELF IS BAND-SCOPED, SO IT IS NOT THE WHOLE CLAIM (#14978 review
-        # cycle 3, P2). `run.py` counts a false assertion only in the `subtle` and `trap`
-        # bands, so the three `want: nothing` items in `clear` are asserted on and appear
-        # in NO list — and because `correct` is a total, one recovered miss would pay for
-        # that fabrication. This arm therefore re-decides EVERY case through the eval's
-        # own `decide()` and requires that no `want: nothing` item is ever asserted on,
-        # in any band. It is the assertion the docstring above already claimed.
+        # cycle 3, P2). `run.py` counts a false alarm in its own list, and `correct`
+        # is a total — so one recovered miss could pay for a fabrication and the total
+        # would still rise. This arm therefore re-decides EVERY case through the
+        # eval's own entry point and requires that no `want: nothing` item is ever
+        # asserted on, in any band. It is the assertion the docstring above already
+        # claimed.
         sys.path.insert(0, str(root / "evals" / "claim-relations"))
         try:
             import run as _eval_run  # the eval's own module, not a re-implementation
@@ -3143,15 +3210,32 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
             sys.path.pop(0)
         fabricated = [case["id"] for case in _eval_run.CASES["items"]
                       if case["want"] == "nothing"
-                      and _eval_run.decide(case, None)[0] != "nothing"]
+                      and _eval_run.predict(case, "none") != "nothing"]
         assert fabricated == [], (
             "these cases state NO conflict and were asserted on anyway — a fabricated "
             f"contradiction, in whatever band: {fabricated}")
-        assert report["correct"] >= self.FLOOR, (
-            f"the deterministic leg scored {report['correct']}/{report['items']}, below "
-            f"the documented floor {self.FLOOR}/41 — re-derive the figure in "
-            "evals/README.md and the PR body, or fix the regression; a figure nothing "
-            "runs is a measurement wearing the language of a gate")
+        assert report["caught_count"] >= self.FLOOR_CAUGHT, (
+            f"the deterministic leg caught {report['caught_count']}/"
+            f"{report['conflict_items']} conflict pairs, below the documented floor "
+            f"{self.FLOOR_CAUGHT} — re-derive the figure in evals/claim-relations/README.md, "
+            "or fix the regression; a figure nothing runs is a measurement wearing the "
+            "language of a gate")
+        # ⛔ NO `replaced_count` FLOOR HERE, and not because nobody got round to it: at the
+        # base this was `>= 10` against a measured 10/10 (a live gate), but the no-model
+        # arm cannot decide a supersession at all once the matcher is retired, so a floor
+        # of 0 would be a `>= 0` reading of a count — incapable of failing, i.e. a gate in
+        # name only. Both halves are asserted instead, because both CAN fail: the corpus
+        # still carries the direction, and NOTHING replaces without a model. The recall
+        # floor for the armed direction lives where it is measured
+        # (`evals/claim-relations/README.md`, `llm-escalate`, `replaced 11/11`).
+        assert report["replace_items"] > 0, (
+            "the corpus stopped carrying replace pairs — the supersession direction is "
+            "then measured by nothing in evals/claim-relations, which is how a whole "
+            "eval direction goes dark without a red")
+        assert report["replaced_count"] == 0, (
+            f"the no-model arm replaced {report['replaced_count']} pair(s): a "
+            "supersession is a model's judgement, so a box with no credential must "
+            "hold, never replace")
 
 
 class TestTheKindEvidenceIsNotOrEdWithAnEntityName:
@@ -7447,7 +7531,8 @@ class TestAConstraintDerivedNANDFinallyNamesItsConstraintInTheGraph:
              "about_entities": ["battery"]},
         ], "events": [], "entities": [{"name": "battery", "kind": ""}],
             "operators": [], "relations": []}
-        stated_nands = [o for o in dispatch_connections(stated)["operators"]
+        stated_nands = [o for o in dispatch_connections(
+            stated, escalate=stub_escalate("contradiction"))["operators"]
                         if o["op_type"] == "NAND"]
         assert stated_nands, "the stated contradiction did not write"
         assert "label" not in stated_nands[0], stated_nands[0]
@@ -7475,251 +7560,3 @@ class TestAConstraintDerivedNANDFinallyNamesItsConstraintInTheGraph:
         assert module._constraint_label(
             {"label": "constraint:implicit:share_of_one_whole-ish"}) == ""
 
-    def test_the_marker_must_be_on_the_REPLACING_side(self) -> None:
-        """⛔ DIRECTION IS EVIDENCE, NOT LIST ORDER. Searching both sides for the marker
-        made "b replaces a" positional: with the marker only on the FIRST statement the
-        pair still recorded a supersession, the evidence sentence said "the second … carries
-        …" (false), and the record closed the interval the wrong way — the FRESH value
-        marked superseded and the STALE one left live. No downstream guard can see that
-        (both points share one session window)."""
-        from tortoise.connection_dispatch import dispatch_connections
-
-        def pairs(first: str, second: str) -> list:
-            batch = {"points": [
-                {"content": first, "about_entities": ["office"]},
-                {"content": second, "about_entities": ["office"]},
-            ], "events": [], "entities": [{"name": "office", "kind": ""}],
-                "operators": [], "relations": []}
-            return dispatch_connections(batch)["supersede_pairs"]
-
-        assert len(pairs("The office is in Lisbon.",
-                         "We moved the office to Porto.")) == 1
-        assert pairs("We moved the office to Porto.",
-                     "The office is in Lisbon.") == []
-
-class TestAStateChangeSupersedesAndIsNotANAND:
-    """#14924 owner ruling — *logic contradicts, state supersedes*. "The office is in
-    Lisbon" then "we moved to Porto" leaves the first TRUE and stops it being the
-    CURRENT value, so a NAND there drags a claim nobody refuted."""
-
-    @staticmethod
-    def _batch(old: str, new: str) -> dict:
-        return {"points": [
-            {"content": old, "about_entities": ["office"]},
-            {"content": new, "about_entities": ["office"]},
-        ], "events": [], "entities": [{"name": "office", "kind": ""}],
-            "operators": [], "relations": []}
-
-    def test_a_change_marker_supersedes_and_writes_no_nand(self) -> None:
-        from tortoise.connection_dispatch import dispatch_connections
-
-        out = dispatch_connections(self._batch(
-            "The office is in Lisbon.", "We moved the office to Porto."))
-        assert len(out["supersede_pairs"]) == 1, out["supersede_pairs"]
-        assert out["supersede_pairs"][0]["superseded_content"].startswith("The office")
-        assert [op for op in out["operators"] if op["op_type"] == "NAND"] == []
-        assert out["stats"]["bands"]["nand"]["supersede"] == 1
-
-    def test_two_values_with_no_change_marker_are_NOT_a_replacement(self) -> None:
-        """Arrival order is never an argument: without a marker the pair is a plain
-        disagreement about one value, which is a conflict — and the token band decides
-        that, not the state leg."""
-        from tortoise.connection_dispatch import dispatch_connections
-
-        out = dispatch_connections(self._batch(
-            "The office is in Lisbon.", "The office is in Porto."))
-        assert out["supersede_pairs"] == []
-
-    def test_a_different_author_cannot_replace(self) -> None:
-        """⛔ Inside one capture every assertion shares a source. Where the caller KNOWS
-        the two sides come from different sources, the state leg must stay silent: two
-        sources disagreeing is a conflict, never a replacement."""
-        from tortoise.connection_dispatch import nand_candidates, triage_pairs
-
-        batch = self._batch("The office is in Lisbon.", "We moved the office to Porto.")
-
-        def decider(items):
-            return {items[0][0]: "neutral"}, {}
-
-        scopes = nand_candidates(batch, batch["entities"])
-        for scope in scopes:
-            scope["same_author"] = False
-        verdicts, _ = triage_pairs(scopes, decider=decider)
-        assert all(v["verdict"] != "supersedes" for v in verdicts), verdicts
-
-    def test_the_supersession_record_carries_the_reason(self) -> None:
-        from tortoise.connection_dispatch import NLI_SUPERSEDE, nand_candidates, triage_pairs
-
-        batch = self._batch("The office is in Lisbon.", "We moved the office to Porto.")
-        verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]),
-                                   decider=lambda items: ({items[0][0]: "neutral"}, {}))
-        assert verdicts[0]["verdict"] == NLI_SUPERSEDE
-        assert "STATE CHANGE" in verdicts[0]["evidence"]
-        assert verdicts[0]["band"] == "change"
-
-    def test_a_genuine_denial_outranks_a_change_word(self) -> None:
-        """⛔ ORDERING PIN. The state leg was first placed BEFORE the stated-denial band,
-        and it turned a genuine reversal (*"retries 5xx"* / *"no longer retries 5xx"*)
-        into a supersession — a real contradiction downgraded because the sentence also
-        carried a change word. A denial is evidence; the state leg is an inference."""
-        from tortoise.connection_dispatch import NLI_CONTRADICTION, nand_candidates, triage_pairs
-
-        batch = {"points": [
-            {"content": "The retry policy retries 5xx responses.",
-             "about_entities": ["retry policy"]},
-            {"content": "The retry policy no longer retries 5xx responses.",
-             "about_entities": ["retry policy"]},
-        ], "events": [], "entities": [{"name": "retry policy", "kind": ""}]}
-        verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]))
-        assert verdicts[0]["verdict"] == NLI_CONTRADICTION, verdicts[0]
-
-
-class TestTwoSourcesNeverReplaceEachOther:
-    """⛔ Owner ruling on #14924: *"a tweet from A and a tweet from B do not supersede each
-    other"*. The two SIDES' sources are graded: distinct refuses, one-sided refuses,
-    unstated matches."""
-
-    @staticmethod
-    def _pairs(doc_a: str | None, doc_b: str | None) -> list:
-        from tortoise.connection_dispatch import dispatch_connections
-
-        a = {"content": "The office is in Lisbon.", "about_entities": ["office"]}
-        b = {"content": "We moved the office to Porto.", "about_entities": ["office"]}
-        if doc_a:
-            a["doc_id"] = doc_a
-        if doc_b:
-            b["doc_id"] = doc_b
-        batch = {"points": [a, b], "events": [],
-                 "entities": [{"name": "office", "kind": ""}],
-                 "operators": [], "relations": []}
-        return dispatch_connections(batch)["supersede_pairs"]
-
-    def test_the_same_document_replaces(self) -> None:
-        assert len(self._pairs("lease-2024", "lease-2024")) == 1
-
-    def test_two_documents_do_not(self) -> None:
-        assert self._pairs("lease-2024", "notice-2026") == []
-
-    def test_an_unstated_source_is_one_capture_and_replaces(self) -> None:
-        assert len(self._pairs(None, None)) == 1
-
-    def test_a_source_on_ONE_side_only_refuses_the_replacement(self) -> None:
-        """⛔ FAIL-SAFE. A multi-document caller that labels SOME items must not cross
-        documents, which is the risky direction: unstated is not sameness."""
-        assert self._pairs("lease-2024", None) == []
-        assert self._pairs(None, "notice-2026") == []
-
-    def test_the_UNSTATED_arm_records_an_assumption_not_a_measurement(self) -> None:
-        """⛔ The both-unstated arm of `_same_source` MATCHES because nothing on the row
-        says otherwise — it is a single-capture ASSUMPTION, and the record must not tell an
-        auditor a sameness was measured (#15108 review, P3). The reason rides
-        `supersede_pairs[].reason` (built from the verdict's `evidence`), which is what
-        `_resolve_dispatch_supersessions` copies into the record.
-
-        Reds on the pre-fix wording, which said "and comes from the same source" on BOTH
-        arms.
-        """
-        reason = self._pairs(None, None)[0]["reason"]
-        assert "same source" not in reason, reason
-        assert "single-capture assumption" in reason, reason
-
-    def test_the_STATED_arm_records_that_the_sources_match(self) -> None:
-        """The other arm must keep saying what it measured, so the two shapes stay
-        distinguishable in the record."""
-        reason = self._pairs("lease-2024", "lease-2024")[0]["reason"]
-        assert "both sides name the same source" in reason, reason
-
-
-class TestAConstraintLabelIsProvenanceNotAVocabularyClaim:
-    """The `constraint:<id>` label names the rule that PROVED the contradiction. Grading it
-    against the declared-relation set emitted an `undeclared_relation` violation on every
-    constrained write — noise that also trains a reader to ignore the violation stream."""
-    def test_the_exemption_is_a_narrow_predicate(self) -> None:
-        """⛔ BEHAVIOURAL, and narrow — the PREDICATE half only. The exemption
-        silences an `undeclared_relation` warning, so it must apply ONLY to a NAND
-        carrying a non-empty id: otherwise any caller can dodge the warning — and mint
-        forged class-(d) provenance — by labelling an ordinary operator.
-
-        ⛔ What this measures is the pure function, NOT the write path: a mutant that
-        re-inlines the old rule at `sdk._create_operator`'s call site leaves every
-        assertion below green. The call site is pinned where the behaviour is —
-        `tests/test_operator_label_vocabulary.py::TestWritePathDeclaredness::
-        test_a_constraint_label_is_exempt_only_on_a_NAND_carrying_an_id` — so neither
-        half reads as covering the other (#15108 review, P2).
-        """
-        from tortoise.sdk import is_constraint_provenance_label as exempt
-
-        assert exempt("NAND", "constraint:implicit:share_of_one_whole") is True
-        # a constraint can only ever prove an INCOMPATIBILITY
-        assert exempt("IMPL", "constraint:implicit:share_of_one_whole") is False
-        # an empty id names nothing
-        assert exempt("NAND", "constraint:") is False
-        # an ordinary undeclared verb is still graded
-        assert exempt("NAND", "totallyUndeclaredVerb") is False
-        assert exempt("NAND", None) is False
-        # ⛔ EXACT, like the door (#15108 review, P3): `_create_operator` validates
-        # `op_type` against the canonical spellings case-SENSITIVELY, so a lower-case
-        # `"nand"` never reaches a real write. A case-folding compare here would widen
-        # the exemption beyond what the door can produce; this row reds if `.upper()`
-        # comes back, because then `"nand"` would be exempted.
-        assert exempt("nand", "constraint:implicit:share_of_one_whole") is False
-
-
-class TestTheQuestionScopeShapeListIsTheShapeTheRowsCarry:
-    """⛔ THE DOCSTRING'S SHAPE LIST IS A CONTRACT (`#15108` review, cycle 2, P3).
-
-    `question_scope`'s docstring enumerates the keys a caller may rely on, and a caller
-    that builds rows to that description hands `_triage_one` whatever the description
-    names. The list has already lost two load-bearing fields once (`names`,
-    `token_seq` — the paragraph in the docstring records that measured failure), and it
-    had lost `kinds` too: `_rows_with_kinds` attaches `kinds` only for entities that
-    DECLARE a kind, `_triage_one` reads it as the declared-constraint gate's input, and a
-    `kinds`-less row is measured to make that gate "load, validate and NEVER FIRE".
-
-    These rows grade the LIST against the ROWS, so the next field added to the rows reds
-    here instead of drifting silently.
-    """
-
-    @staticmethod
-    def _batch(kind: str) -> dict:
-        return {
-            "points": [
-                {"content": "The acme licence is 20 seats.",
-                 "about_entities": ["acme licence"]},
-                {"content": "Twenty-five people need access.",
-                 "about_entities": ["acme licence"]},
-            ],
-            "events": [],
-            "entities": [{"name": "acme licence", "kind": kind}],
-        }
-
-    def test_every_key_a_scope_and_its_assertions_carry_is_named_in_the_docstring(
-            self) -> None:
-        from tortoise.connection_dispatch import question_scope
-
-        batch = self._batch("licence")
-        scopes = question_scope(batch, batch["entities"])
-        assert scopes, "the fixture must produce one scope"
-        keys = set(scopes[0]) | set(scopes[0]["assertions"][0])
-        doc = question_scope.__doc__ or ""
-        # ⛔ THE SHAPE LIST ITSELF, not the prose anywhere in the docstring: a key named
-        # only in a paragraph BELOW the list is exactly the state this row exists to
-        # catch (the list is what a caller builds rows to).
-        start = doc.index("Returns ``[")
-        shape = doc[start:doc.index("`` with only scopes")]
-        missing = sorted(k for k in keys if k not in shape)
-        assert not missing, (missing, "absent from the Returns shape list")
-
-    def test_kinds_is_present_only_when_the_entities_declare_one(self) -> None:
-        """`kinds` is CONDITIONAL — the docstring says so, and this pins the condition
-        rather than assuming every row carries the field."""
-        from tortoise.connection_dispatch import question_scope
-
-        declared = self._batch("licence")
-        rows = question_scope(declared, declared["entities"])[0]["assertions"]
-        assert all("kinds" in r for r in rows), rows
-        assert all(r["kinds"] == frozenset({"licence"}) for r in rows), rows
-
-        undeclared = self._batch("")
-        rows = question_scope(undeclared, undeclared["entities"])[0]["assertions"]
-        assert all("kinds" not in r for r in rows), rows

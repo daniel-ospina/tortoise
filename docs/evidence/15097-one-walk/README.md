@@ -2,11 +2,11 @@
 title: "#15097 — `explore_connections`: one walk, two views"
 type: evidence
 domain: platform
-doc_status: final
-created: 2026-12-03
+doc_status: live
+created: 2026-12-04
 subjects.team: epistemic-team
-aboutSubjects: Tortoise memory graph
-aboutObjects: "#15097, #15117, `tortoise_explore_connections`, `include_content=True`, CONTAINS/Source/Object/NAND edges"
+aboutSubjects: Tortoise memory graph, connection traversal, `explore_connections`
+aboutObjects: "#15097, #15117, tortoise/sdk.py, tools/test_lane.py, docs/evidence/15097-one-walk/measure.py"
 ---
 
 # #15097 — `explore_connections`: one walk, two views

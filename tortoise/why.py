@@ -45,8 +45,8 @@ Contract invariants (plan §3.1.1/§3.1.3/§3.1.4/§6.1 + #2101):
   and, today, without any signal saying so); and ⛔ ``''`` = **this layer exposes
   no ``status`` family at all** — the value ``live.status_as_reported`` renders for
   a NAMED non-status-carrying layer, emitted as ``supersession.line`` /
-  ``supersession.status`` on an ``:Event`` (it has no lifecycle at all, #13100) or
-  a ``:Source``. It is NOT a missing value and NOT the same as ``live``: the layers
+  ``supersession.status`` on a ``:Source`` (``:Event`` joined the status-carrying
+  layers at #15147). It is NOT a missing value and NOT the same as ``live``: the layers
   that carry a ``status`` read ``live`` when it is absent. Clean empty is NEVER a
   degradation — this module raises nothing into the recall turn.
 - **Bounded reads (S8):** the assembly issues a number of batch Cypher
@@ -278,11 +278,10 @@ def _assemble_supports(rows: list, by_id: dict[str, dict], *,
     before #4081), and the union has to dedupe on a key that is actually unique.
 
     ⛔ THE DEDUPE KEY IS THE INTERNAL NODE ID, never the emitted ``point_id``
-    (#11928 review F1). ``point_id`` is a DISPLAY identity — ``epistemic_identity``
-    coalesces ``id`` and ``eventId``, and ``_event_guarded_merge``'s suffix arm
-    leaves two DISTINCT Events coalescing to one value. Keying the fusion on it
-    dropped a real supporter, and which of the two survived was storage row
-    order: measured, two distinct ``:Event`` supporters of one claim produced ONE
+    (#11928 review F1). ``point_id`` reads via ``epistemic_identity``
+    (``id``, with ``eventId`` fallback for pre-#15734 legacy Events); ``id(sup)``
+    stays the safest dedupe key across un-healed legacy or duplicate-id graphs
+    so two distinct nodes sharing an emitted id still do not collapse into one
     chain entry. ``id(sup)`` is unique per node, so it is the key; the entry still
     carries the display id for the consumer.
 
@@ -810,18 +809,18 @@ def _assemble_dig_deeper(by_id: dict[str, dict]) -> None:
 #     entity-supersession READ GATE is #11824's open work and not a why-layer
 #     decision. A non-Point block therefore carries no ``supersession`` key —
 #     absent-means-not-computed (§3.1.3), never a fabricated ``live``.
-#  2. THE ANCHOR IS ``id``-KEYED, so an ``:Event`` that carries ``eventId`` ONLY
-#     is NOT explainable: every anchor filters ``WHERE n.id IN $ids`` and returns
-#     ``n.id``, while the TRAVERSAL positions use ``epistemic_identity``. That is
-#     the split ``live.epistemic_identity``'s own docstring prescribes (a
-#     coalesced identity may be displayed, never used to address a node), and it
-#     is a real shape, not only a legacy one: ``projection/entities.py``'s
-#     ``MERGE (e:Event {eventId:$eid})`` writes no ``id``, and
-#     ``session_indexer`` writes ``eventId`` only. Measured (#11928 review 2):
-#     such an Event answers ``{}`` as an ANCHOR while it surfaces fine as a
-#     counter-claim. Widening the anchor to a coalesced key is a different
-#     change — it would have to face the non-uniqueness of that key (#8879) —
-#     so it is stated here rather than absorbed into this one.
+#  2. THE ANCHOR IS ``id``-KEYED, and that is now satisfiable for every
+#     ``:Event``: #15734 made ``id`` the canonical Event identity (`MERGE
+#     (e:Event {id:$eid})`) with ``eventId`` mirrored beside it, so the
+#     ``eventId``-only shape this paragraph used to name — ``projection/
+#     entities.py``'s old MERGE plus ``session_indexer`` — is no longer
+#     mintable, and `projection._heal_event_identity` repairs the nodes an
+#     older build left behind on graph open. A legacy node read BEFORE that
+#     heal still answers ``{}`` as an ANCHOR while it surfaces fine as a
+#     counter-claim (measured, #11928 review 2). Widening the anchor to a
+#     coalesced key would have to face the non-uniqueness of that key (#8879),
+#     and #15734 removed the premise instead — so it is stated here rather than
+#     absorbed into this change.
 # ══════════════════════════════════════════════════════════════════════════
 
 
@@ -895,13 +894,11 @@ _SUPPORT_OP_CYPHER = (
     # tie-break below, and the same defect shape.
     "  op.id, op.op_type, op.label, mit.content, mit.id, "
     # ⛔ #11928 review F1 — THE LAST COLUMN IS THE DEDUPE KEY. The emitted
-    # ``point_id`` above is a DISPLAY identity (coalesce(id, eventId)) and is NOT
-    # unique: ``_event_guarded_merge``'s suffix arm leaves two distinct Events
-    # coalescing to one value. Keying the fusion on it dropped a real supporter
-    # (measured: two distinct :Event supporters, one in the chain, and which one
-    # survived was storage row order). The internal node id is unique, so the
-    # dedupe key is ``id(n)`` — the same split ``ranking.resolve_contested_relevance``
-    # made, and the rule ``live.epistemic_identity`` states.
+    # ``point_id`` above reads ``epistemic_identity`` (`id`, with legacy
+    # `eventId` fallback); keying the fusion on internal ``id(sup)`` still
+    # avoids collapsing distinct nodes on any legacy or duplicate-id graph
+    # (the same split ``ranking.resolve_contested_relevance`` made, and the rule
+    # ``live.epistemic_identity`` states).
     "  id(sup)"
 )
 _SUPPORT_DIRECT_CYPHER = (
@@ -1184,6 +1181,8 @@ def assemble_why_blocks(
     max_support: int = W4_MAX_SUPPORT,
     max_conflicts: int = W4_MAX_CONFLICTS,
     max_dig_deeper: int = W4_MAX_DIG_DEEPER,
+    labels_by_id: dict[str, str] | None = None,
+    compact_non_point: bool = False,
 ) -> dict[str, dict]:
     """Assemble canonical §3.1.4 why-blocks for a batch of epistemic ids.
 
@@ -1287,21 +1286,51 @@ def assemble_why_blocks(
             #    to the label that actually failed. A batch where NOTHING resolves
             #    still yields `{}`, through the empty `existing_ids` in the final
             #    loop (never by discarding other labels' work).
-            for _label in EPISTEMIC_LABELS:
-                if not unresolved:
-                    break
-                try:
-                    _rows = g.query(_for_label(_EP_CYPHER, _label),
-                                    params={"ids": unresolved}).result_set
-                except Exception as e:  # noqa: BLE001, RUF100 — per label
-                    logger.warning("W4 ep probe failed for %s: %s", _label, e)
-                    continue
-                _found = {r[0] for r in _rows if r and r[0]}
-                if not _found:
-                    continue
-                resolved[_label] = [i for i in unresolved if i in _found]
-                ep_rows.extend(_rows)
-                unresolved = [i for i in unresolved if i not in _found]
+            _g_query = g.query
+            if labels_by_id:
+                hinted: dict[str, list[str]] = {}
+                unhinted: list[str] = []
+                for _pid in unresolved:
+                    _hl = labels_by_id.get(_pid)
+                    if _hl in EPISTEMIC_LABELS:
+                        hinted.setdefault(_hl, []).append(_pid)
+                    else:
+                        unhinted.append(_pid)
+                for _label in EPISTEMIC_LABELS:
+                    _probe_ids = list(hinted.get(_label, ()))
+                    if unhinted:
+                        _probe_ids.extend(unhinted)
+                    if not _probe_ids:
+                        continue
+                    try:
+                        _rows = _g_query(_for_label(_EP_CYPHER, _label),
+                                         params={"ids": _probe_ids}).result_set
+                    except Exception as e:  # noqa: BLE001, RUF100 — per label
+                        logger.warning("W4 ep probe failed for %s: %s", _label, e)
+                        continue
+                    _found = {r[0] for r in _rows if r and r[0]}
+                    if not _found:
+                        continue
+                    resolved[_label] = [i for i in _probe_ids if i in _found]
+                    ep_rows.extend(_rows)
+                    if unhinted:
+                        unhinted = [i for i in unhinted if i not in _found]
+            else:
+                for _label in EPISTEMIC_LABELS:
+                    if not unresolved:
+                        break
+                    try:
+                        _rows = _g_query(_for_label(_EP_CYPHER, _label),
+                                         params={"ids": unresolved}).result_set
+                    except Exception as e:  # noqa: BLE001, RUF100 — per label
+                        logger.warning("W4 ep probe failed for %s: %s", _label, e)
+                        continue
+                    _found = {r[0] for r in _rows if r and r[0]}
+                    if not _found:
+                        continue
+                    resolved[_label] = [i for i in unresolved if i in _found]
+                    ep_rows.extend(_rows)
+                    unresolved = [i for i in unresolved if i not in _found]
             existing_ids = {row[0] for row in ep_rows}
             _assemble_ep_rows(ep_rows, blocks)
         except Exception as e:  # noqa: BLE001, RUF100 — whole-assembly fail-open
@@ -1330,6 +1359,8 @@ def assemble_why_blocks(
         #    answered was never run — the same "survived and answered nothing"
         #    shape one granularity below the per-label fix.
         for _label, _ids in resolved.items():
+            if compact_non_point and _label != "Point":
+                continue
             # ONE fusion map per label, shared by both legs: the union is
             # re-derived and re-capped after each call (see _assemble_supports),
             # so a leg that runs alone still emits a correct (shorter) chain.
@@ -1381,15 +1412,18 @@ def assemble_why_blocks(
         # 4. Supersession view — persisted flat state projection. STAYS
         #    ``:Point``-only (#11824's read gate, see the block note above), so
         #    a non-Point anchor simply has no ``supersession`` dimension.
-        try:
-            _assemble_supersession(
-                blocks,
-                fetch_point_epistemic_state(g, ids),
-            )
-        except Exception as e:  # noqa: BLE001, RUF100
-            logger.warning("W4 supersession read failed: %s", e)
+        if resolved.get("Point"):
+            try:
+                _assemble_supersession(
+                    blocks,
+                    fetch_point_epistemic_state(g, resolved["Point"]),
+                )
+            except Exception as e:  # noqa: BLE001, RUF100
+                logger.warning("W4 supersession read failed: %s", e)
         # 5. Tradeoffs — decision points only (≥ 2 alternatives).
         for _label, _ids in resolved.items():
+            if compact_non_point and _label not in ("Point", "Event"):
+                continue
             try:
                 _assemble_tradeoffs(
                     g.query(_for_label(_TRADEOFFS_CYPHER, _label),
@@ -1402,6 +1436,8 @@ def assemble_why_blocks(
         #    the reading/target/comparison it compared (#11928). This is what
         #    makes "why is this goal green?" answerable at all.
         for _label, _ids in resolved.items():
+            if compact_non_point and _label not in ("Point", "Object"):
+                continue
             try:
                 _assemble_assessments(
                     g.query(_for_label(_ASSESSMENTS_CYPHER, _label),
@@ -1632,8 +1668,8 @@ def item_to_why_entry(item: dict) -> dict | None:
     # Canonical supersession from the item's flat canonical keys + view.
     # ⛔ #11928 review round 6: the `status` follows the ONE rendering rule
     # (`live.status_as_reported`) with the item's own label, exactly as
-    # `project_item` does — an absent status reads `live` on a status-carrying
-    # layer and `''` on `:Event` (which has no lifecycle, #13100).
+    # `project_item` does — an absent status reads `live` on every status-carrying
+    # layer, `:Event` INCLUDED since #15147; `''` means "no status family at all".
     superseded_by = item.get("superseded_by")
     entry["supersession"] = {
         "status": item.get("status") or status_as_reported(

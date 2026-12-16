@@ -119,6 +119,66 @@ def _strip_frontmatter(text: str) -> str:
 _DOC_HEADER = re.compile(r"^##\s+(.+)$", re.MULTILINE)
 
 
+def _plain_text_sections(
+    text: str,
+    *,
+    default_title: str = "Document",
+    max_chunk_chars: int = 12_000,
+) -> list[tuple[str, str, tuple[int, int]]]:
+    """Synthesize bounded section tuples for plain text/markdown lacking `## ` headers (#15761).
+
+    Splits on blank-line paragraph boundaries so long plain-text memos stay
+    inside a single LLM section prompt without silently dropping content.
+    """
+    stripped = _strip_frontmatter(text).strip()
+    if not stripped:
+        return []
+    base_title = (default_title or "Document").strip() or "Document"
+    if len(stripped) <= max_chunk_chars:
+        return [(base_title, stripped, (0, len(stripped)))]
+
+    chunks: list[tuple[str, str, tuple[int, int]]] = []
+    paragraphs = re.split(r"\n\s*\n", stripped)
+    buf: list[str] = []
+    buf_len = 0
+    chunk_start = 0
+    cursor = 0
+    for para in paragraphs:
+        p = para.strip()
+        if not p:
+            continue
+        p_idx = stripped.find(p, cursor)
+        if p_idx < 0:
+            p_idx = cursor
+        if buf and buf_len + len(p) + 2 > max_chunk_chars:
+            body = "\n\n".join(buf)
+            chunks.append((f"{base_title} (part {len(chunks) + 1})", body, (chunk_start, cursor)))
+            buf = []
+            buf_len = 0
+            chunk_start = p_idx
+        if not buf:
+            chunk_start = p_idx
+        if len(p) > max_chunk_chars:
+            for offset in range(0, len(p), max_chunk_chars):
+                piece = p[offset:offset + max_chunk_chars]
+                chunks.append((
+                    f"{base_title} (part {len(chunks) + 1})",
+                    piece,
+                    (p_idx + offset, p_idx + offset + len(piece)),
+                ))
+            cursor = p_idx + len(p)
+            chunk_start = cursor
+            continue
+        buf.append(p)
+        buf_len += len(p) + (2 if len(buf) > 1 else 0)
+        cursor = p_idx + len(p)
+    if buf:
+        body = "\n\n".join(buf)
+        label = base_title if not chunks else f"{base_title} (part {len(chunks) + 1})"
+        chunks.append((label, body, (chunk_start, len(stripped))))
+    return chunks
+
+
 def _document_sections(transcript: str):
     """Split markdown on ## section headers for document-mode ingestion.
 
@@ -167,6 +227,9 @@ def _document_sections(transcript: str):
         title = m.group(1).strip()
         start = m.start()
         sections.append((title, start, m.end()))
+
+    if not sections:
+        return False, []
 
     results = []
     first_start = sections[0][1]
@@ -370,28 +433,67 @@ class MockExtractor:
 _ISSUE_REF_RE = re.compile(r"([a-zA-Z0-9_-]+)#(\d+)")
 
 # objectKind vocab reuse (issue #782 complexity table + plan §4.1):
-# Project, WorkItem, Problem, tag, user, skill, tool, agent,
+# Project, WorkItem, Problem, tag, user, skill, tool,
 # workflow, agreement, standard, other.
+# `agent` left this set in #15707 (owner ruling 2026-12-09, 4C): it is an ACTOR
+# identity, so §5 files it under Subject, not Object — keeping it here would
+# break the documented-subset relation this literal is pinned against.
 # `document` is deliberately NOT here: D10 (#5013, ONTOLOGY v3.15, #5022) retired
 # `objectKind: document` — a document is a `:Source`, not a graph node, so it is
 # not an extractable object kind. Removing it from the canonical set without
 # removing it here would break the documented-subset relation in ONTOLOGY §5.
 _OBJECT_KIND_VOCAB = frozenset({
     "project", "workitem", "problem", "tag", "user", "skill", "tool",
-    "agent", "workflow", "agreement", "standard", "other",
+    "workflow", "agreement", "standard", "other",
     # #7860: `indicator` is a core Object kind AND part of this narrower subset.
     # The legacy stage's gap is pinned to exactly the four commitment-state kinds
     # (`strategy`/`plan`/`goal`/`target`), so a newly-promoted core kind belongs
     # HERE too — leaving it out would silently widen the documented gap and red
     # `test_legacy_extractor_vocab_is_a_documented_subset`.
     "indicator",
+    # #15642 (owner ruling 2026-12-09): `outcome` is a core Object kind and part
+    # of this narrower subset, on exactly the rule the `indicator` row above
+    # states — the gap this frozen literal documents is the FOUR commitment-state
+    # kinds, so a newly-declared core kind that is left out silently widens it.
+    "outcome",
+    # #14936 (owner ruling 2026-12-12): `rule` is a core Object kind and part of
+    # this narrower subset, on the same rule — the documented gap stays exactly
+    # the four commitment-state kinds.
+    "rule",
 })
 
 
+#: #15707: kinds that LEFT the Object axis in the owner's 2026-12-09 4C ruling.
+#: A legacy transcript that names one is not a vocabulary typo — it names a real
+#: entity the modern tree files on the SUBJECT layer — so it must not be folded
+#: into the same silent ``other`` bucket as a model hallucination. This lane
+#: writes Objects only (re-labelling it here would be the #2489 silent-relabel
+#: class), so the honest move is to repair the kind AND say so, once.
+_MOVED_TO_SUBJECT_AXIS = frozenset({"agent"})
+_warned_moved_kinds: set[str] = set()
+
+
 def _normalize_object_kind(kind: str) -> str:
-    """DE2E-N7: unknown objectKind values fall back to 'other'."""
+    """DE2E-N7: unknown objectKind values fall back to 'other'.
+
+    #15707: a kind that moved from the Object axis to the Subject axis is
+    reported before it is repaired — see `_MOVED_TO_SUBJECT_AXIS`. It still
+    normalizes to ``'other'`` (this stage writes Objects and a silent relabel
+    onto another LABEL is the #2489 class), but the degradation is now visible
+    in the log instead of indistinguishable from a model inventing a kind.
+    """
     k = str(kind or "other").strip().lower()
-    return k if k in _OBJECT_KIND_VOCAB else "other"
+    if k in _OBJECT_KIND_VOCAB:
+        return k
+    if k in _MOVED_TO_SUBJECT_AXIS and k not in _warned_moved_kinds:
+        _warned_moved_kinds.add(k)
+        logger.warning(
+            "extractor: objectKind %r is a §5 SUBJECT kind since #15707 (owner "
+            "ruling 2026-12-09) and this legacy conversation stage writes "
+            "Objects only, so the mention is recorded as 'other'. File it with "
+            "create_subject(subjectKind=%r) — or let the v2 extractor, which "
+            "carries both axes, type it.", k, k)
+    return "other"
 
 
 def _named_kind(key: str, value: object) -> dict:
@@ -907,14 +1009,15 @@ class _SemanticStage:
                  object_kinds: list[str] | None = None):
         self.model = model
         self.subject_kinds = subject_kinds or ["organization", "team", "role",
-                                               "legalPerson", "naturalPerson", "other"]
+                                               "legalPerson", "naturalPerson",
+                                               "agent", "other"]
         # `document` is absent per D10 (#5013, ONTOLOGY v3.15, #5022): a document
         # is a `:Source`, not an object kind. (This legacy default list also
         # carries non-canonical pack kinds — product/customer/competitor — and
         # this fallback path does not normalize the model's objectKind output.)
         self.object_kinds = object_kinds or ["product", "customer",
                                              "competitor", "user", "skill",
-                                             "workflow", "tool", "agent", "indicator",
+                                             "workflow", "tool", "indicator",
                                              "database", "api", "code", "software",
                                              "infrastructure", "agreement", "standard",
                                              "epic", "project", "task", "other"]
@@ -958,9 +1061,13 @@ class _SemanticStage:
 _ENTITY_CONV_SYS = (
     "TASK: extract_conversation_entities\n"
     "Extract named OBJECT entities from the conversation transcript: tools, "
-    "products, documents, projects, work items (issues/PRs), skills, agents, "
+    "products, documents, projects, work items (issues/PRs), skills, "
     "workflows, agreements, standards, tags, users, etc. Do NOT extract "
-    "speakers/subjects as entities — only the things they act on or reference. "
+    "speakers/subjects as entities — only the things they act on or "
+    "reference. ⛔ An `agent` (or the harness/model that DID the acting) is a "
+    "§5 SUBJECT since #15707 — an actor identity, not a mechanism — so it has "
+    "no objectKind here: asking for it is what the closed Object vocabulary "
+    "then repairs to 'other' (`_normalize_object_kind`, warn-once).\n"
     "Object kinds: {object_kinds}\n\n"
     'Return JSON: {{"entities": [{{"name": "...", "objectKind": "...", '
     '"canonical_candidates": ["canonical variant", ...], '
@@ -990,7 +1097,7 @@ class EntityStage(_SemanticStage):
         super().__init__(model, object_kinds=_intersect_object_kinds(
             object_kinds or [
                 "project", "workitem", "problem", "document", "tag", "user",
-                "skill", "tool", "agent", "workflow", "agreement",
+                "skill", "tool", "workflow", "agreement",
                 "standard", "other",
             ],
         ))
@@ -1299,6 +1406,13 @@ class LLMExtractor:
         _warn_unrecognized_kinds(seen_kinds)
 
         if not all_point_ids:
+            self._last_result = {
+                "points": 0,
+                "operators": 0,
+                "sections": len(sections),
+                "point_ids": [],
+                "failed_sections": failed,
+            }
             return
 
         # Batch relation extraction
@@ -1352,16 +1466,26 @@ class LLMExtractor:
                                max_sections: int = 0,
                                max_points_per_batch: int = 40,
                                skip_on_failure: bool = False,
-                               domain: str | None = None) -> dict:
-        """Extract Points + IMPL/NAND from a markdown document.
+                               domain: str | None = None,
+                               allow_plain_text: bool = False,
+                               default_section_title: str = "Document") -> dict:
+        """Extract Points + IMPL/NAND from a markdown or plain-text document.
+
+        When ``allow_plain_text=True`` (#15761), documents without ``## ``
+        markdown headers are synthesized into balanced paragraph sections
+        instead of returning 0 points.
 
         Returns: {"points": N, "operators": M, "sections": S,
                   "point_ids": [...], "failed_sections": [...]}
         """
         is_doc, doc_sections = _document_sections(text)
-        if not is_doc:
-            return {"points": 0, "operators": 0, "sections": 0,
-                    "point_ids": [], "failed_sections": []}
+        if not is_doc or not doc_sections:
+            if allow_plain_text:
+                doc_sections = _plain_text_sections(
+                    text, default_title=default_section_title)
+            if not doc_sections:
+                return {"points": 0, "operators": 0, "sections": 0,
+                        "point_ids": [], "failed_sections": []}
         self._run_document(doc_sections, source_id, api,
                             max_utterances=max_sections,
                             max_points_per_batch=max_points_per_batch,
@@ -1780,29 +1904,25 @@ def extract_from_document(
     max_points_per_batch: int = 40,
     skip_on_failure: bool = False,
     domain: str | None = None,
+    allow_plain_text: bool = False,
+    default_section_title: str = "Document",
 ) -> dict:
-    """Extract Points + IMPL/NAND from a markdown document.
+    """Extract Points + IMPL/NAND from a markdown or plain-text document.
 
     Returns: {"points": N, "operators": M, "sections": S,
               "point_ids": [...], "failed_sections": [...]}
     """
     extractor = LLMExtractor(point_model, relation_model)
-    is_doc, doc_sections = _document_sections(text)
-    if not is_doc:
-        return {"points": 0, "operators": 0, "sections": 0,
-                "point_ids": [], "failed_sections": []}
-    extractor._run_document(
-        doc_sections, source_id, api,
-        max_utterances=max_sections,
+    return extractor.extract_from_document(
+        text, source_id, api,
+        authored_by=authored_by,
+        max_sections=max_sections,
         max_points_per_batch=max_points_per_batch,
         skip_on_failure=skip_on_failure,
-        authored_by=authored_by,
         domain=domain,
+        allow_plain_text=allow_plain_text,
+        default_section_title=default_section_title,
     )
-    return getattr(extractor, "_last_result", {
-        "points": 0, "operators": 0, "sections": 0,
-        "point_ids": [], "failed_sections": [],
-    })
 
 
 def extract_conversation_entities(

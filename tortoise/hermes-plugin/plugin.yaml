@@ -1,11 +1,15 @@
-# tortoise-hermes-plugin — the Hermes half of the volunteering-memory seam
-# (issue #2121, epic #2080). Installed by `tortoise install hermes`; the
-# ownership marker in this comment and in __init__.py is what that command's
-# idempotent update and its --uninstall key on — a plugin directory this
-# installer cannot prove it wrote is NEVER overwritten or deleted.
+# tortoise-hermes-plugin — the Hermes seam: volunteering memory (read) and
+# session capture (write) (issue #2121, epic #2080; capture is #15545 stage 2).
+# Installed by `tortoise install hermes` and `tortoise record on --harness
+# hermes`; the ownership marker in this comment and in __init__.py is what
+# those commands' idempotent update and their --uninstall key on — a plugin
+# directory this installer cannot prove it wrote is NEVER overwritten or
+# deleted.
 name: tortoise-volunteer
-version: "0.1.0"
-description: "Per-turn volunteering memory for Hermes: runs the shared Tortoise reflex over the turn's user message and returns its why-context block to pre_llm_call, which Hermes injects into the current user message. Fail-open — nothing above the confidence gate injects nothing, and a reflex failure never breaks the turn."
+version: "0.2.0"
+description: "Volunteering memory and session capture for Hermes: pre_llm_call returns the shared Tortoise reflex's why-context block for the current turn, and on_session_end / on_session_finalize file the session to Tortoise Cloud with harness=hermes. Fail-open — an empty graph, a missing credential or a reflex failure injects nothing and files nothing, and never breaks a turn or a teardown."
 author: "Tortoise (premise-labs)"
 provides_hooks:
   - pre_llm_call
+  - on_session_end
+  - on_session_finalize

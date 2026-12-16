@@ -24,8 +24,18 @@ def sdk():
 
 
 def _two_points(sdk):
-    pa = sdk._create_point("statement", "A implies B")["id"]
-    pb = sdk._create_point("statement", "B")["id"]
+    """A FRESH pair of claim points ("A implies B" / "B").
+
+    ⛔ ``dedup=False`` because tests reuse these two SENTENCES to mint a second,
+    independent pair later in the same test (the draft endpoints of
+    ``test_promotion_only_on_created``), and the assertion there is about THAT
+    pair's own ``status``. Since #15700 ``create_point`` folds identical content
+    by default, so the later pair collapsed onto the first — an already-promoted
+    LIVE point — and the draft assertion read ``live``. Every assertion is
+    unchanged.
+    """
+    pa = sdk._create_point("statement", "A implies B", dedup=False)["id"]
+    pb = sdk._create_point("statement", "B", dedup=False)["id"]
     return pa, pb
 
 
@@ -138,8 +148,16 @@ class TestCreateDirectEdge:
         sdk._create_direct_edge("IMPL", pa, pb, promote_source=True)
         assert sdk._get_point(pa)["status"] == "live"
         # promote_source=False: no status write
-        pc = sdk._create_point("statement", "A implies B", status="draft")["id"]
-        pd = sdk._create_point("statement", "B", status="draft")["id"]
+        # ⛔ ``dedup=False``: these two sentences are the SAME as ``_two_points``'
+        # ones above, and this half needs its OWN draft pair — ``pa`` has just
+        # been promoted to live by the edge above, so a fold would hand back a
+        # live point and the draft assertion would grade the wrong row. Since
+        # #15700 ``create_point`` folds identical content by default. The
+        # assertion is unchanged.
+        pc = sdk._create_point("statement", "A implies B", status="draft",
+                              dedup=False)["id"]
+        pd = sdk._create_point("statement", "B", status="draft",
+                              dedup=False)["id"]
         sdk._create_direct_edge("IMPL", pc, pd, promote_source=False)
         assert sdk._get_point(pc)["status"] == "draft"
 

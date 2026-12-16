@@ -64,9 +64,21 @@ DISTRACTOR_LEAKAGE_TOLERANCE = 1
 # fixture could not legally declare either.  Widening the set changes no
 # existing fixture (none declares them) and no committed baseline; it removes a
 # gate that would reject the next corpus row before it could be written.
+#
+# ``antigravity`` is the same defect one seam later: #15607 added it to the
+# capture boundary (a missing member is a non-transient 422 there, i.e. a LOST
+# session) and this literal did not follow, which reddened
+# ``test_harness_values_mirror_the_capture_boundary`` on ``main`` (#15841).
+# ⛔ Widening this set makes the FIXTURE ROW legal; it does not make the row
+# replayable — ``runner.render_store_lines`` has no ``antigravity`` branch, so a
+# fixture that declares it fails loudly with ``no store render for harness
+# 'antigravity'`` rather than silently grading a format nothing writes. That
+# renderer branch is separate work (it needs Antigravity's real store shape,
+# the way ``#2120`` needed OpenClaw's plugin spool), and it is named here so the
+# gap is not mistaken for coverage.
 HARNESS_VALUES = frozenset({
     "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
-    "openclaw", "hermes",
+    "openclaw", "hermes", "antigravity",
 })
 ROLE_VALUES = frozenset({"user", "assistant"})
 KIND_VALUES = frozenset({"fact", "idea", "decision", "vibe", "entity"})

@@ -1,0 +1,656 @@
+{
+  "threshold": 0.45,
+  "narrative_chars": 4815,
+  "narrative_content_words": 341,
+  "gated": {
+    "total": 25,
+    "survived": 19,
+    "lost": 6,
+    "lost_evidence": 0.24
+  },
+  "report_only": {
+    "total": 20,
+    "survived": 10,
+    "lost": 10,
+    "lost_evidence": 0.5
+  },
+  "overall": {
+    "total": 45,
+    "survived": 29
+  },
+  "by_lane": {
+    "A": {
+      "total": 17,
+      "survived": 14
+    },
+    "B": {
+      "total": 8,
+      "survived": 5
+    },
+    "C": {
+      "total": 13,
+      "survived": 7
+    },
+    "D": {
+      "total": 4,
+      "survived": 3
+    },
+    "E": {
+      "total": 3,
+      "survived": 0
+    }
+  },
+  "lost_items": [
+    {
+      "id": 10,
+      "lane": "A",
+      "overlap": 0.25,
+      "family": "constraint",
+      "text": "The human gate is one-way: once an initiative is approved, changing your mind requires explicitly killing it."
+    },
+    {
+      "id": 12,
+      "lane": "A",
+      "overlap": 0.3333,
+      "family": "rule with a stated exception",
+      "text": "Killing an initiative closes only its OPEN child issues; already-merged ones stay."
+    },
+    {
+      "id": 15,
+      "lane": "A",
+      "overlap": 0.4444,
+      "family": "decision with reasoning",
+      "text": "Routing is rule-based rather than LLM-based, chosen for determinism and to avoid the coordination-failure category."
+    },
+    {
+      "id": 21,
+      "lane": "B",
+      "overlap": 0.4444,
+      "family": "narrower, and it is a correctness constraint",
+      "text": "The coordinator compares timestamps on its monotonic clock with a +30 s fudge to absorb NTP drift."
+    },
+    {
+      "id": 22,
+      "lane": "B",
+      "overlap": 0.4375,
+      "family": "narrower",
+      "text": "The queue is capped at 20 messages per agent role, dropping the oldest with a notice, and identical messages from one user within 5 minutes are deduplicated."
+    },
+    {
+      "id": 25,
+      "lane": "B",
+      "overlap": 0.0909,
+      "family": "narrower, and it lapses in Phase 2",
+      "text": "Localhost-only auth is a Phase-1 decision justified by same-host deployment adding no new attack surface."
+    },
+    {
+      "id": 30,
+      "lane": "C",
+      "overlap": 0.2857,
+      "family": "boundary \u2014 is an encoding of a fact the fact itself, or schema trivia?",
+      "text": "`domains: []` and `trigger_on: null` encode that the coordinator is domain-agnostic and not mention-triggered."
+    },
+    {
+      "id": 31,
+      "lane": "C",
+      "overlap": 0.25,
+      "family": "boundary \u2014 architecture constraint, or a note about our own process?",
+      "text": "The plan extends the canonical subjects schema with coordinator-specific fields additively, so the existing fields still conform."
+    },
+    {
+      "id": 32,
+      "lane": "C",
+      "overlap": 0.1667,
+      "family": "boundary \u2014 a procedure written as a fact; does the operating model want the chain or the rule?",
+      "text": "A Kanban card's Role and Domain are derived from the assignee's `github_login` through a four-step chain (webhook \u2192 subjects YAML match \u2192 role slug \u2192 display name), with an unmatched login leaving the"
+    },
+    {
+      "id": 34,
+      "lane": "C",
+      "overlap": 0.0,
+      "family": "boundary \u2014 a scoping decision with a reason, but no lasting consequence",
+      "text": "\"Substep 3 (Prototype) skipped \u2014 no GUI.\""
+    },
+    {
+      "id": 35,
+      "lane": "C",
+      "overlap": 0.3,
+      "family": "boundary \u2014 a risk with a speculative mitigation: keep as a constraint, or drop as unactionable?",
+      "text": "The \"fractal pairs fail (25 %)\" risk is rated Low and mitigated only by \"Phase 1 validates the pattern\"."
+    },
+    {
+      "id": 37,
+      "lane": "C",
+      "overlap": 0.3571,
+      "family": "boundary \u2014 a decision whose reason is phase scoping, not the system",
+      "text": "Gate detection is coordinator-cycle emoji-reaction scanning rather than a Slack Events subscription, chosen to avoid subscription complexity in Phase 1."
+    },
+    {
+      "id": 42,
+      "lane": "D",
+      "overlap": 0.0909,
+      "family": "a rating of our own planning artefact",
+      "text": "The complexity ratings line: \"Architecture: Very High \u00b7 Ontology: Medium \u00b7 UX: Low \u00b7 Accessibility: Low\"."
+    },
+    {
+      "id": 43,
+      "lane": "E",
+      "overlap": 0.1667,
+      "family": "a count about the document, not a fact about the world",
+      "text": "The detailed E2E suite is 25 tests, 16 fleshed out and 9 summarised."
+    },
+    {
+      "id": 44,
+      "lane": "E",
+      "overlap": 0.0,
+      "family": "formatting",
+      "text": "The component topology drawn as an ASCII box diagram."
+    },
+    {
+      "id": 45,
+      "lane": "E",
+      "overlap": 0.4167,
+      "family": "version/phase history",
+      "text": "The status header (\"Status: Planning (Substep 4: Data Model) \u00b7 Align \u2705 \u2192 Research \u2705 \u2192 Scope \u2705 \u2192 Plan (in progress)\")."
+    }
+  ],
+  "items": [
+    {
+      "id": 1,
+      "doc": "S1",
+      "location": "S1 \u00a72",
+      "text": "The bridge is split three ways: SlackRouter (@mention routing and channel posting), HealthMonitor (process health, sole writer of session state) and Coordinator (reads GitHub and `/status`, escalates, never spawns).",
+      "lane": "A",
+      "family": "actor/responsibility partition \u2014 the spine of the operating model",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.6522,
+      "survived": true
+    },
+    {
+      "id": 2,
+      "doc": "S1",
+      "location": "S1 \u00a72, \u00a73",
+      "text": "The Coordinator never spawns an agent; it posts a Slack message and each agent's own trigger spawns it on the @mention, which is what keeps every non-coordinator agent trigger-based.",
+      "lane": "A",
+      "family": "a structural decision stated with its reason",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.9375,
+      "survived": true
+    },
+    {
+      "id": 3,
+      "doc": "S1",
+      "location": "P1a \u00b7 S1 \u00a72",
+      "text": "Crash detection overrides all other agent states.",
+      "lane": "A",
+      "family": "precedence rule",
+      "kind": "`agent-ops:rule`",
+      "overlap": 1.0,
+      "survived": true
+    },
+    {
+      "id": 4,
+      "doc": "S1",
+      "location": "P1b \u00b7 S1 \u00a72",
+      "text": "On a crash all of the agent's in-flight issues are marked unassigned, its pending stuck-detection timers are cancelled, and coordinator reassignment takes precedence over stuck escalation.",
+      "lane": "A",
+      "family": "process step, and its ordering against a competing process",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.7059,
+      "survived": true
+    },
+    {
+      "id": 5,
+      "doc": "S1",
+      "location": "P1c \u00b7 S1 \u00a76.8",
+      "text": "On agent restart the failure counter resets, and a crash is terminal until restart \u2014 there is no auto-recovery.",
+      "lane": "A",
+      "family": "a limit on the process, stated once and far from the rule it bounds",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.5455,
+      "survived": true
+    },
+    {
+      "id": 6,
+      "doc": "S1",
+      "location": "P2a \u00b7 S1 \u00a73 WF-2",
+      "text": "Stuck detection fires when now \u2212 `last_activity_at` exceeds STUCK_DETECTION_SECONDS and the agent is neither `paused` nor `crashed`.",
+      "lane": "A",
+      "family": "a process trigger with its exclusions",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.7857,
+      "survived": true
+    },
+    {
+      "id": 7,
+      "doc": "S1",
+      "location": "S1 \u00a73 WF-2",
+      "text": "Escalation is a three-stage ping ladder (direct @mention, second ping, then @channel), one stage per stuck interval.",
+      "lane": "A",
+      "family": "process",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.5,
+      "survived": true
+    },
+    {
+      "id": 8,
+      "doc": "S1",
+      "location": "S1 \u00a73 WF-2",
+      "text": "An activity-first check runs before every escalation: if activity arrived since the last cycle the ping counter resets instead of advancing.",
+      "lane": "A",
+      "family": "a rule that suppresses a process \u2014 exactly what an over-filtering contract would drop",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.5,
+      "survived": true
+    },
+    {
+      "id": 9,
+      "doc": "S1",
+      "location": "P2b \u00b7 S1 \u00a76.7",
+      "text": "An initiative pending past 168 h (one week) with no human response is auto-closed as stale, and on restart the coordinator fast-forwards any overdue escalation immediately.",
+      "lane": "A",
+      "family": "the terminal condition, plus a restart property stated only here",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.6,
+      "survived": true
+    },
+    {
+      "id": 10,
+      "doc": "S1",
+      "location": "S1 \u00a72 UJ-7",
+      "text": "The human gate is one-way: once an initiative is approved, changing your mind requires explicitly killing it.",
+      "lane": "A",
+      "family": "constraint",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.25,
+      "survived": false
+    },
+    {
+      "id": 11,
+      "doc": "S1",
+      "location": "S1 \u00a76.7",
+      "text": "Only a human may kill an initiative \u2014 the coordinator validates the Slack sender and rejects an agent's kill command.",
+      "lane": "A",
+      "family": "permission rule",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.4545,
+      "survived": true
+    },
+    {
+      "id": 12,
+      "doc": "S1",
+      "location": "S1 \u00a72 UJ-6",
+      "text": "Killing an initiative closes only its OPEN child issues; already-merged ones stay.",
+      "lane": "A",
+      "family": "rule with a stated exception",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.3333,
+      "survived": false
+    },
+    {
+      "id": 13,
+      "doc": "S1",
+      "location": "S1 \u00a73, \u00a74.3",
+      "text": "Coordinator state lives in one JSON file written atomically (temp file \u2192 rename) by the coordinator alone, and agents never write to it.",
+      "lane": "A",
+      "family": "constraint that makes the concurrency model safe",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.75,
+      "survived": true
+    },
+    {
+      "id": 14,
+      "doc": "S1",
+      "location": "S1 \u00a75.6",
+      "text": "Failures are isolated per service: with GitHub down the Slack checks still run; with `/status` down stuck detection and reassignment are skipped entirely while agents keep working.",
+      "lane": "A",
+      "family": "degradation rule \u2014 what makes a partial outage survivable",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.5238,
+      "survived": true
+    },
+    {
+      "id": 15,
+      "doc": "S1",
+      "location": "S1 \u00a78.2",
+      "text": "Routing is rule-based rather than LLM-based, chosen for determinism and to avoid the coordination-failure category.",
+      "lane": "A",
+      "family": "decision with reasoning",
+      "kind": "`core:decision`",
+      "overlap": 0.4444,
+      "survived": false
+    },
+    {
+      "id": 16,
+      "doc": "S1",
+      "location": "S1 \u00a78.3",
+      "text": "Go/no-go after Phase 1 requires throughput \u2265 baseline and drop rate \u2264 50 % of baseline, and BOTH must fail to pause.",
+      "lane": "A",
+      "family": "a rule carrying a threshold and a conjunction",
+      "kind": "`core:target`",
+      "overlap": 0.9167,
+      "survived": true
+    },
+    {
+      "id": 17,
+      "doc": "S1",
+      "location": "S1 \u00a74.1",
+      "text": "The strategist boundary forbids closing issues without human approval, while the PM boundary forbids deciding what to build.",
+      "lane": "A",
+      "family": "constraint per actor \u2014 the \"MUST NOT\" tier of the operating model",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.5385,
+      "survived": true
+    },
+    {
+      "id": 18,
+      "doc": "S1",
+      "location": "S1 \u00a74.1",
+      "text": "Roles are templates rather than named agents: one CMO template is instantiated per team and only team config (channel, project, humans) differs.",
+      "lane": "B",
+      "family": "narrower, but it decides how a new team is onboarded",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.7647,
+      "survived": true
+    },
+    {
+      "id": 19,
+      "doc": "S1",
+      "location": "S1 \u00a76.6",
+      "text": "An agent writes `agent_state` at exactly four points \u2014 spawn (working), gate entry (paused), gate exit (working), completion (idle) \u2014 and never writes `health_state`.",
+      "lane": "B",
+      "family": "narrower contract with a prohibition",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.7619,
+      "survived": true
+    },
+    {
+      "id": 20,
+      "doc": "S1",
+      "location": "S1 \u00a73 WF-8",
+      "text": "Initiatives are referenced by GitHub issue number, not by name (`@coordinator kill initiative #123`).",
+      "lane": "B",
+      "family": "narrower, but it fixes a future interface",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.5556,
+      "survived": true
+    },
+    {
+      "id": 21,
+      "doc": "S1",
+      "location": "S1 \u00a73",
+      "text": "The coordinator compares timestamps on its monotonic clock with a +30 s fudge to absorb NTP drift.",
+      "lane": "B",
+      "family": "narrower, and it is a correctness constraint",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.4444,
+      "survived": false
+    },
+    {
+      "id": 22,
+      "doc": "S1",
+      "location": "S1 \u00a73 WF-5",
+      "text": "The queue is capped at 20 messages per agent role, dropping the oldest with a notice, and identical messages from one user within 5 minutes are deduplicated.",
+      "lane": "B",
+      "family": "narrower",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.4375,
+      "survived": false
+    },
+    {
+      "id": 23,
+      "doc": "S1",
+      "location": "S1 \u00a74.4",
+      "text": "GitHub Projects v2 custom fields must be pre-created in the UI because the API cannot create them.",
+      "lane": "B",
+      "family": "narrower, and it constrains the implementation",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.8,
+      "survived": true
+    },
+    {
+      "id": 24,
+      "doc": "S1",
+      "location": "S1 \u00a76.8",
+      "text": "Health checks poll the agent PID with `kill(pid, 0)` every 5 s, and three consecutive failures mark the agent crashed.",
+      "lane": "B",
+      "family": "narrower, but it is the trigger for P1",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.5714,
+      "survived": true
+    },
+    {
+      "id": 25,
+      "doc": "S1",
+      "location": "S1 \u00a78.2",
+      "text": "Localhost-only auth is a Phase-1 decision justified by same-host deployment adding no new attack surface.",
+      "lane": "B",
+      "family": "narrower, and it lapses in Phase 2",
+      "kind": "`core:decision`",
+      "overlap": 0.0909,
+      "survived": false
+    },
+    {
+      "id": 26,
+      "doc": "S1",
+      "location": "S1 \u00a72",
+      "text": "`paused` is an agent state (in session, awaiting a human gate) while `pending` lives on the initiative registry and is not an agent state at all.",
+      "lane": "C",
+      "family": "boundary between two state vocabularies \u2014 a distinction, or schema trivia?",
+      "kind": "`core:statement`",
+      "overlap": 0.9286,
+      "survived": true
+    },
+    {
+      "id": 27,
+      "doc": "S1",
+      "location": "P2c \u00b7 S1 \u00a72 UJ-2",
+      "text": "After the @channel escalation an issue re-escalates every 24 h and auto-closes after 7 days with no human response.",
+      "lane": "C",
+      "family": "the same rule restated in a journey map \u2014 a granularity-match case: one fact, or two?",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.7273,
+      "survived": true
+    },
+    {
+      "id": 28,
+      "doc": "S1",
+      "location": "S1 \u00a73 WF-7",
+      "text": "The approval ladder is wall-clock based (>24 h ping, >72 h @channel, >168 h auto-close) and survives a coordinator restart.",
+      "lane": "C",
+      "family": "a near-duplicate of the issue ladder in a different process \u2014 merge or keep both?",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.6,
+      "survived": true
+    },
+    {
+      "id": 29,
+      "doc": "S1",
+      "location": "S1 \u00a75.8",
+      "text": "Near-simultaneous @mentions to one agent role can spawn duplicate sessions; dedup is `thread_ts`-keyed so channel-level dispatches bypass it, and the accepted Phase-1 answer is self-correction.",
+      "lane": "C",
+      "family": "boundary \u2014 a known limitation with an accepted cost: operating constraint, or review chatter?",
+      "kind": "`dev:risk`",
+      "overlap": 0.4737,
+      "survived": true
+    },
+    {
+      "id": 30,
+      "doc": "S1",
+      "location": "S1 \u00a74.1",
+      "text": "`domains: []` and `trigger_on: null` encode that the coordinator is domain-agnostic and not mention-triggered.",
+      "lane": "C",
+      "family": "boundary \u2014 is an encoding of a fact the fact itself, or schema trivia?",
+      "kind": "\u2014",
+      "overlap": 0.2857,
+      "survived": false
+    },
+    {
+      "id": 31,
+      "doc": "S1",
+      "location": "S1 \u00a74.1",
+      "text": "The plan extends the canonical subjects schema with coordinator-specific fields additively, so the existing fields still conform.",
+      "lane": "C",
+      "family": "boundary \u2014 architecture constraint, or a note about our own process?",
+      "kind": "\u2014",
+      "overlap": 0.25,
+      "survived": false
+    },
+    {
+      "id": 32,
+      "doc": "S1",
+      "location": "S1 \u00a76.5",
+      "text": "A Kanban card's Role and Domain are derived from the assignee's `github_login` through a four-step chain (webhook \u2192 subjects YAML match \u2192 role slug \u2192 display name), with an unmatched login leaving the field unset.",
+      "lane": "C",
+      "family": "boundary \u2014 a procedure written as a fact; does the operating model want the chain or the rule?",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.1667,
+      "survived": false
+    },
+    {
+      "id": 33,
+      "doc": "S1",
+      "location": "S1 \u00a72",
+      "text": "A roster of seven personas (one human overseer, one coordinator, five trigger-based agent templates).",
+      "lane": "C",
+      "family": "boundary \u2014 a roster of actors: one operating-model fact, or seven rows that should be split?",
+      "kind": "\u2014",
+      "overlap": 0.5833,
+      "survived": true
+    },
+    {
+      "id": 34,
+      "doc": "S1",
+      "location": "S1 \u00a74",
+      "text": "\"Substep 3 (Prototype) skipped \u2014 no GUI.\"",
+      "lane": "C",
+      "family": "boundary \u2014 a scoping decision with a reason, but no lasting consequence",
+      "kind": "\u2014",
+      "overlap": 0.0,
+      "survived": false
+    },
+    {
+      "id": 35,
+      "doc": "S1",
+      "location": "S1 \u00a78.3",
+      "text": "The \"fractal pairs fail (25 %)\" risk is rated Low and mitigated only by \"Phase 1 validates the pattern\".",
+      "lane": "C",
+      "family": "boundary \u2014 a risk with a speculative mitigation: keep as a constraint, or drop as unactionable?",
+      "kind": "`dev:risk`",
+      "overlap": 0.3,
+      "survived": false
+    },
+    {
+      "id": 36,
+      "doc": "S1",
+      "location": "S1 \u00a73",
+      "text": "Activity detection is engineered to stay under 5 API calls per cycle regardless of issue count, by a bulk GitHub `since` query plus one Slack `conversations.history` call per team instead of 3\u00d7N calls.",
+      "lane": "C",
+      "family": "boundary \u2014 an engineering target inside a process definition",
+      "kind": "`core:target`",
+      "overlap": 0.8077,
+      "survived": true
+    },
+    {
+      "id": 37,
+      "doc": "S1",
+      "location": "S1 \u00a76.7",
+      "text": "Gate detection is coordinator-cycle emoji-reaction scanning rather than a Slack Events subscription, chosen to avoid subscription complexity in Phase 1.",
+      "lane": "C",
+      "family": "boundary \u2014 a decision whose reason is phase scoping, not the system",
+      "kind": "`core:decision`",
+      "overlap": 0.3571,
+      "survived": false
+    },
+    {
+      "id": 38,
+      "doc": "S1",
+      "location": "S1 \u00a73, \u00a74.3",
+      "text": "Agent state has one home \u2014 the bridge `/status` \u2014 and the coordinator's state file is a persistence layer, not a copy of agent state.",
+      "lane": "C",
+      "family": "near-duplicate of #13 from the other direction \u2014 the same rule stated twice",
+      "kind": "`agent-ops:rule`",
+      "overlap": 0.8571,
+      "survived": true
+    },
+    {
+      "id": 39,
+      "doc": "S1",
+      "location": "S1 \u00a76.5",
+      "text": "Kanban population debounces 5 s and batches into one GraphQL mutation capped at 50 items.",
+      "lane": "D",
+      "family": "true, but too granular to change a decision",
+      "kind": "\u2014",
+      "overlap": 0.5,
+      "survived": true
+    },
+    {
+      "id": 40,
+      "doc": "S1",
+      "location": "S1 \u00a79",
+      "text": "The work decomposition is 15 issues across 4 phases in 6 parallel groups, and the plan declares itself MECE CLEAN.",
+      "lane": "D",
+      "family": "bookkeeping about the plan, not the operating model",
+      "kind": "\u2014",
+      "overlap": 0.5833,
+      "survived": true
+    },
+    {
+      "id": 41,
+      "doc": "S1",
+      "location": "S1 \u00a74.1",
+      "text": "The epistemic-team is not yet registered in `ONTOLOGY.md` \u00a71.1, so team registration is filed as a dependency pre-check before Phase 3.",
+      "lane": "D",
+      "family": "planning residue \u2014 a status that will not survive the plan",
+      "kind": "\u2014",
+      "overlap": 0.8333,
+      "survived": true
+    },
+    {
+      "id": 42,
+      "doc": "S1",
+      "location": "S1 header",
+      "text": "The complexity ratings line: \"Architecture: Very High \u00b7 Ontology: Medium \u00b7 UX: Low \u00b7 Accessibility: Low\".",
+      "lane": "D",
+      "family": "a rating of our own planning artefact",
+      "kind": "\u2014",
+      "overlap": 0.0909,
+      "survived": false
+    },
+    {
+      "id": 43,
+      "doc": "S1",
+      "location": "S1 \u00a71",
+      "text": "The detailed E2E suite is 25 tests, 16 fleshed out and 9 summarised.",
+      "lane": "E",
+      "family": "a count about the document, not a fact about the world",
+      "kind": "\u2014",
+      "overlap": 0.1667,
+      "survived": false
+    },
+    {
+      "id": 44,
+      "doc": "S1",
+      "location": "S1 \u00a75.1",
+      "text": "The component topology drawn as an ASCII box diagram.",
+      "lane": "E",
+      "family": "formatting",
+      "kind": "\u2014",
+      "overlap": 0.0,
+      "survived": false
+    },
+    {
+      "id": 45,
+      "doc": "S1",
+      "location": "S1 header",
+      "text": "The status header (\"Status: Planning (Substep 4: Data Model) \u00b7 Align \u2705 \u2192 Research \u2705 \u2192 Scope \u2705 \u2192 Plan (in progress)\").",
+      "lane": "E",
+      "family": "version/phase history",
+      "kind": "\u2014",
+      "overlap": 0.4167,
+      "survived": false
+    }
+  ],
+  "variant": "no_rule_examples",
+  "cap": 1500
+}

@@ -10,14 +10,16 @@ sentence in a design doc:
    ``record_projection.replay_plan(records, …)``. That equality is also the
    duplication pin: a second, hand-written Postgres writer would drift from the
    fold, and it would show up here as an extra or missing statement. These
-   plan-equality expectations are built with NO ``derived`` map, because the
-   derivation is pinned OFF for the whole file — see `_derivation_pinned_off`,
-   which also records why: with the real derivation in play the statement set
-   followed the runner's embedder cache, so this file read as green on a cold
-   box and red on a warm one. The ONE test that observes the derivation
-   (`test_the_derived_columns_are_the_plans_own_binding`) overrides that pin with
-   its own stub and builds its expectation with the SAME ``derived`` map the
-   seam threads (#13220). The seam
+   plan-equality expectations are built with the SAME `derived` map the seam
+   threads (`_plan` calls the seam's own `derived_embedding_columns`); the
+   `_no_embedder` fixture keeps that derivation deterministic — with a cold or
+   warm embedder in play the statement set followed the runner's embedder cache,
+   so this file would read as green on a cold box and red on a warm one. With no
+   embedder only a `PointRevised` content edit still produces a derived column
+   (an explicit CLEAR, the graph's own revise-failure behaviour, #15975). The
+   ONE test that stubs the derivation
+   (`test_the_derived_columns_are_the_plans_own_binding`) builds its expectation
+   with the SAME ``derived`` map the seam threads (#13220). The seam
    issues TWO statements outside the plan — the prologue, and the
    ``TENANT_SCOPE_SQL`` verify that reads the GUC back and the connecting role's
    posture; ``FakeConnection.statements()`` filters the latter because it is a
@@ -136,6 +138,25 @@ class FakeCursor:
             return
         self._conn.journal_positions.add(key)
 
+    # — context-manager fidelity —
+    # psycopg2's cursor IS a context manager (`with conn.cursor() as cur:`), and
+    # the record seam enters one on the SKOS Type Scheme seed path
+    # (`skos_type_seeder.backfill_kind_concept_relations`, #15783). A fake that
+    # cannot `__enter__` turns a CORRECT write into `RecordWriteError: TypeError:
+    # 'FakeCursor' object does not support the context manager protocol` — a
+    # fidelity gap in the double, not a defect in the product (measured on the
+    # `test-record-postgres` legs of #9558 / #10620 / #9664). `__exit__` closes
+    # where the double models a cursor that can close (`ScriptedCursor`), which
+    # is the driver's own behaviour; the base class has no `close()` and no-ops.
+    def __enter__(self) -> FakeCursor:
+        return self
+
+    def __exit__(self, *exc_info: Any) -> bool:
+        close = getattr(self, "close", None)
+        if close is not None:
+            close()
+        return False
+
 
 class FakeConnection:
     """A recording DB-API connection that forbids nothing but remembers all.
@@ -187,16 +208,50 @@ class FakeConnection:
         # plan is still exactly `replay_plan`'s declaration — and its presence
         # and position are asserted where the prologue is
         # (`tests/test_9558_record_write_cost.py` pins the full order).
-        context = (rp.TENANT_SCOPE_SQL, rp.CURSOR_PRESENCE_SQL)
+        # ⛔ AND THE POST-WRITE BYTE METER IS THE SAME KIND OF STATEMENT, plus
+        # its savepoint: `postgres_bytes.measure_written_rows` wraps the
+        # `journal_event_bytes_for_rows` RPC in `SAVEPOINT tortoise_byte_meter`
+        # so a meter failure cannot abort the caller's transaction (#12781). It
+        # MEASURES what the plan just wrote; it is not part of the plan, and the
+        # plan equality below is `replay_plan`'s declaration. Named by IDENTITY
+        # from the meter module's own constants, for the reason above.
+        # (It only reaches `executed` at all because `FakeCursor` now honours the
+        # context-manager protocol, as the driver does; its absence before that
+        # was the fake's `TypeError` being swallowed as a meter failure, not the
+        # seam skipping the meter.)
+        from tortoise import postgres_bytes as _pb
+
+        context = (
+            rp.TENANT_SCOPE_SQL,
+            rp.CURSOR_PRESENCE_SQL,
+            f"SAVEPOINT {_pb._METER_SAVEPOINT}",
+            f"ROLLBACK TO SAVEPOINT {_pb._METER_SAVEPOINT}",
+            f"RELEASE SAVEPOINT {_pb._METER_SAVEPOINT}",
+            f"SELECT public.{_pb.ROWS_RPC}(%s, %s, %s)",
+        )
         return [r for r in self.executed if r[0] not in context]
 
 
 def _plan(records: list[dict[str, Any]] | None = None, *,
           first_seq: int = 1) -> list[tuple[str, list[Any]]]:
-    """The contract's own statement set, as ``(sql, params)`` pairs."""
+    """The contract's own statement set, as ``(sql, params)`` pairs.
+
+    The seam threads whatever `derived_embedding_columns` answers as `derived`,
+    so the expectation is built through the SAME function: the claim under test
+    is that the seam emits the plan ITSELF and adds nothing of its own. With the
+    `_no_embedder` pin below (`EmbeddingModel.get() -> None`) the
+    only column that survives is a `PointRevised` content edit's explicit CLEAR
+    (#15975) — the graph's revise arm wipes on an encode failure too, so the
+    record mirrors that clear rather than deriving nothing.
+    """
+    recs = RECORDS if records is None else records
+    derived: dict[int, Mapping[str, Any]] = {}
+    for index, record in enumerate(recs):
+        won = rw.derived_embedding_columns(record)
+        if won.columns:
+            derived[index] = won.columns
     return [(s.sql, list(s.params)) for s in rp.replay_plan(
-        RECORDS if records is None else records,
-        org_id=ORG, graph_id=GRAPH, start_seq=first_seq,
+        recs, org_id=ORG, graph_id=GRAPH, start_seq=first_seq, derived=derived,
     )]
 
 
@@ -348,10 +403,20 @@ def test_the_seam_emits_exactly_the_record_plan() -> None:
     # independently of the number it is compared against. The tenant prologue
     # is not a record mutation, so it is subtracted — exactly one of it.
     assert conn.statements().count(_tenant_statement()) == 1
-    # The context statements are outside the plan: the tenant prologue, its
-    # read-back (#9600 review cycle 1 — `replay()` verifies the GUC took effect),
-    # and the #9190 counter read an enumerated replay makes first.
-    _context = 3
+    # The context statements are outside the plan — and the set is COUNTED from
+    # the log here, not restated as a magic number, because it grows when the
+    # seam gains a context statement and a stale integer turns this pin into a
+    # wrong-arithmetic failure instead of a contract one. The members are the
+    # tenant prologue (which `statements()` KEEPS — `_tenant_statement()` is its
+    # first expected entry — but which is not a record mutation), the GUC
+    # read-back (#9600 review cycle 1), the #9190 counter read an enumerated
+    # replay makes first, and the POST-WRITE byte meter's four (`SAVEPOINT` /
+    # RPC / `ROLLBACK TO` / `RELEASE`, #12781).
+    _context = len(conn.executed) - len(conn.statements()) + 1
+    assert _context == 7, (
+        "the seam's own statements are the tenant prologue, the GUC read-back, "
+        "the #9190 counter read, and the byte meter's four (savepoint, RPC, "
+        f"rollback, release) — got {_context}")
     assert result.statements == (
         len(conn.executed) - len(conn.journal_positions) - _context)
     assert result.statements > 0
@@ -771,7 +836,8 @@ def test_the_default_position_reproduces_the_previous_plan() -> None:
         RECORDS, org_id=ORG, graph_id=GRAPH)]
     assert default == pinned["plan"]
     # The default IS 1 (the calling convention held), not merely equal to itself.
-    assert [list(pair) for pair in _plan(first_seq=1)] == pinned["plan"]
+    assert [[s.sql, list(s.params)] for s in rp.replay_plan(
+        RECORDS, org_id=ORG, graph_id=GRAPH, start_seq=1)] == pinned["plan"]
 
 
 def test_a_position_below_one_is_refused() -> None:

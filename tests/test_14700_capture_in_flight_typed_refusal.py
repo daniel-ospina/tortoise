@@ -31,8 +31,11 @@ WHAT IS PINNED (each a MUTATION TARGET)
    capacity 429 — while the `Retry-After` header and the pre-#14700 sentence are
    both KEPT (a header-honouring client, a code-branching client and a legacy
    prose-matching client all keep working);
-2. the code is DISTINCT from the policy 409's absence of one, which is what makes
-   the client's branch decidable instead of a guess;
+2. the code is DISTINCT from the policy 409's OWN code (`capture_recording_disabled`,
+   #14700's second half — the policy arm used to carry no code at all, which made
+   "no code" the terminal branch and made that branch a fact about the SERVER's
+   version rather than about the refusal), which is what makes the client's
+   branch decidable instead of a guess;
 3. the carve-out key survives the re-typing: `_is_capture_in_flight_refusal`
    recognises the new body AND the legacy bare string, and REJECTS the policy
    refusal — otherwise typing the body would have exempted a real org failure
@@ -66,14 +69,16 @@ _PRE_14700_IN_FLIGHT_SENTENCE = (
     "a capture for this session_id is already in flight — retry shortly")
 
 #: The REAL policy `409` sentence (`hosted_api._capture_session_impl`, the
-#: team branch) — no `code`, no `retry_after`, cleared by a human, not by
-#: waiting. Copied verbatim so the mirror row below drives the shape the route
-#: can actually emit, rather than a string no raise site produces.
+#: team branch) — no `retry_after`, cleared by a human, not by waiting. Copied
+#: verbatim so the rows below can compare the SENTENCE the route emits (it is the
+#: `message` of the typed body since #14700) against bytes fixed here rather than
+#: against `hosted_api`'s own variable.
 #:
 #: ⛔ THIS IS A COPY, SO ITS `isinstance(...)` GRADES NOTHING (#14700 review, P3):
 #: it is decidable when written and stays green under every edit to the
-#: production refusal. The row's claim is carried by the two
-#: `_is_capture_in_flight_refusal(...)` calls below it, which DO vary.
+#: production refusal. The claim that the ROUTE emits this sentence is carried by
+#: `test_the_policy_409_names_itself_at_the_real_raise_site` below, which drives
+#: the real gate rather than this literal.
 _POLICY_409_DETAIL = (
     "Session recording is disabled for this team. Enable it "
     "in the dashboard (Memory sources > Agent sessions) or "
@@ -152,28 +157,33 @@ def test_the_in_flight_refusal_names_itself_and_the_delay() -> None:
 
 
 def test_the_in_flight_code_is_not_the_policy_409() -> None:
-    """The two 409s on this route are now DISTINGUISHABLE by `code`.
+    """The two 409s on this route are DISTINGUISHABLE by `code`.
 
-    The policy refusal ("Session recording is disabled for this team/graph") is
-    raised by `_capture_session_impl` with a plain string detail and no
-    `Retry-After`. The point of #14700 is that a client (or an operator reading a
-    log) can tell the retryable one from the terminal one; if the in-flight code
-    were ever shared with — or dropped in favour of — the policy shape, that
-    branch collapses again.
+    Both arms are typed since #14700 (the in-flight one by #14704, the policy one
+    by the same issue's second half), so the branch a client takes is
+    `detail.code`, not the presence or absence of a field. If the two codes ever
+    collapsed into one — or the policy arm lost its code again — that branch goes
+    back to depending on which server build the client is talking to, which is
+    how the 2026-11-25 log line (`HTTP 409 retry_after=30s`, no code) came to be
+    untriageable.
+
+    MUTATION THAT REDS THIS: give the policy arm the in-flight code (or drop its
+    `code`), and the two assertions below disagree.
     """
     detail = _raise_in_flight().detail
     assert isinstance(detail, dict)
-    # The policy 409 answers a bare STRING and declares no delay: nothing about
-    # it should ever satisfy the in-flight predicate, and — the real asymmetry,
-    # read off the shape rather than off an invented literal — it carries no
-    # `code` at all, so a client cannot branch on one. ⛔ (No PRODUCTION raise
-    # site emits `capture_recording_disabled` — the only occurrence in the tree
-    # other than THIS comment is the rejection INPUT asserted below — so asserting it as though
-    # the route could emit it proved nothing about the production refusal,
-    # #14700 review.)
-    policy = _POLICY_409_DETAIL
+    assert detail["code"] == "capture_session_in_flight"
+    # The policy arm's code, read off the ONE function that builds its body — not
+    # an invented literal, so this row cannot drift from the raise site.
+    policy = ha._capture_recording_disabled_body(_POLICY_409_DETAIL)
+    assert policy["code"] == "capture_recording_disabled"
+    assert policy["code"] != detail["code"], (
+        "the two 409s on POST /v1/sessions share a code — a client cannot branch")
+    # …and nothing about the policy body satisfies the in-flight predicate, which
+    # is the carve-out's polarity: a real org failure must still reach the
+    # dashboard (#3129).
     assert not ha._is_capture_in_flight_refusal(policy)
-    assert not ha._is_capture_in_flight_refusal({"message": policy})
+    assert not ha._is_capture_in_flight_refusal({"message": _POLICY_409_DETAIL})
 
 
 def test_the_carve_out_recognises_the_typed_body_and_the_legacy_string() -> None:
@@ -317,23 +327,71 @@ def test_a_genuine_capture_failure_IS_written_to_the_org_last_error(
         return None
     monkeypatch.setattr(ha, "_stored_session_harness", _no_stored_harness)
 
-    # The policy 409 the route really raises: a bare string, no `code`.
-    async def _raise_policy(*_a, **_k):
-        raise ha.HTTPException(status_code=409, detail=_POLICY_409_DETAIL)
-    monkeypatch.setattr(ha, "_capture_session_impl", _raise_policy)
+    # The policy 409 the route really raises — driven through the REAL gate
+    # (`_session_recording_allowed_off_loop`), not through a stub that raises an
+    # old-shape string: the typed body is the thing under test (#14700 review).
+    async def _recording_off(*_a, **_k):
+        return (False, "team", {})
+    monkeypatch.setattr(ha, "_session_recording_allowed_off_loop", _recording_off)
 
     with pytest.raises(ha.HTTPException) as excinfo:
         _drive_capture_session(org, body)
 
-    assert excinfo.value.detail == _POLICY_409_DETAIL
-    assert not ha._is_capture_in_flight_refusal(_POLICY_409_DETAIL)
+    assert excinfo.value.detail == ha._capture_recording_disabled_body(
+        _POLICY_409_DETAIL)
+    assert not ha._is_capture_in_flight_refusal(excinfo.value.detail)
     assert len(written) == 1, (
         "a genuine org capture failure was NOT written to the last-error state — "
         f"the dashboard would show nothing (#3129, #14700): {written}")
     org_id, harness, detail = written[0]
     assert org_id == org["org_id"]
     assert harness == "claude-code"
-    assert detail == _POLICY_409_DETAIL
+    assert detail == excinfo.value.detail
+
+
+def test_the_policy_409_names_itself_at_the_real_raise_site(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The policy arm's WIRE body: `{code, message}` — its own code, no wait.
+
+    The row this replaces stubbed `_capture_session_impl` to raise the pre-#14700
+    bare STRING, so nothing in the tree pinned what the ROUTE answers after the
+    policy arm was typed — a green suite over a body no raise site emitted
+    (#14700 review finding 7).
+
+    MUTATION THAT REDS THIS: revert the raise site to `detail=<the sentence>`
+    (then `detail["code"]` raises TypeError), reuse the in-flight code, or
+    publish a `retry_after` for a policy no wait clears.
+    """
+    org = _capture_org()
+    body = _capture_body("s-14700-policy")
+    monkeypatch.setattr(ha, "_CAPTURE_SESSIONS", {})
+    monkeypatch.setattr(ha, "_CAPTURE_IN_FLIGHT", 0)
+    monkeypatch.setattr(ha, "_record_capture_last_error", lambda *a, **k: None)
+
+    async def _recording_off(*_a, **_k):
+        return (False, "team", {})
+    monkeypatch.setattr(ha, "_session_recording_allowed_off_loop", _recording_off)
+
+    with pytest.raises(ha.HTTPException) as excinfo:
+        _drive_capture_session(org, body)
+
+    exc = excinfo.value
+    assert exc.status_code == 409
+    detail = exc.detail
+    assert isinstance(detail, dict), (
+        "the recording-off 409 is a bare string again — a client must prose-match "
+        "it to tell it from the in-flight 409 (#14700)")
+    assert detail["code"] == "capture_recording_disabled"
+    assert detail["code"] != ha._CAPTURE_SESSION_IN_FLIGHT_CODE
+    # The sentence a caller reads is unchanged, and it is what the dashboard's
+    # last-error sub-line renders (`_record_capture_last_error` reads `message`).
+    assert detail["message"] == _POLICY_409_DETAIL
+    assert "retry_after" not in detail, (
+        "a policy refusal no retry clears must not advertise a wait — a client "
+        "honouring it re-POSTs into the bounded-backoff-then-drop path #14700 is "
+        "about")
+    # No header either: the in-flight 409 is the one that carries `Retry-After`.
+    assert not (exc.headers or {}).get("Retry-After")
 
 
 # ── The WIRE shape, asserted through the app (not the exception object) ───

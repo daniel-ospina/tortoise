@@ -1040,11 +1040,12 @@ class TestDashboardCreatedTeamRoundTrip:
         # lifespan's boot sweep cannot record its #4241
         # `metering_repair_period_bounds` RPC first.
         #
-        # WHAT IS ACTUALLY GUARDED, exactly: `tests/test_8920_harness_pointer.py`
-        # pins this FIXTURE by name (`CONSUMER_FIXTURES`) — it asserts that
-        # `sb_client` itself calls the seam, so a regression here reddens in CI
-        # rather than only flaking this pin. A regression of the shared helper
-        # (not of this call site) also reddens `test_pack_state.py`'s clean arm.
+        # WHAT IS ACTUALLY GUARDED, exactly: `tests/test_http_fixture_seam.py`
+        # pins this FIXTURE by name (`CONSUMER_FIXTURES`) — by AST, it asserts
+        # that `sb_client` itself calls the seam, so losing this call reddens in
+        # CI rather than only flaking the pin below. (That check was rescued
+        # from the deleted `tests/test_8920_harness_pointer.py`, whose
+        # pointer-grading tests went with the documentation-measuring pins.)
         fn, p = fake.rpc_calls[0]
         assert fn == "provision_team"
         assert p["p_graph_name"] == f"org_{org_id}"

@@ -35,8 +35,16 @@ updated: 2026-08-10
 
 ## Product
 
-- [V1 Strategy](product/strategy/v1-strategy-2026-07-09.md)
-- [Competition](product/competition/_index.md)
+- [The three-layer memory model](product/2026-07-31-three-layer-memory-model.md)
+- [Agent coordination layer plan](product/2026-07-10-agent-coordination-layer-plan.md)
+- [Pricing](product/pricing.json) — what a customer pays
+- [Benchmarks vs. comparison systems](docs/benchmarks/comparison-systems.md)
+- [Memory-architecture comparison](docs/research/2026-09-09-competitor-memory-architecture.md)
+
+<!-- #15919: `product/strategy/` and `product/competition/` are retired from this repo —
+     company strategy and competitive intelligence are private-company documents and live in
+     `premise-labs` (see CONTRIBUTING.md -> "May this be committed to a public repo?"). The public
+     technical comparisons a reader of this index wants are the two links above. -->
 
 ## Testing
 

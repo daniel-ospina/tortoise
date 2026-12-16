@@ -62,6 +62,20 @@ EXPOSE 8000
 RUN mkdir -p /data/events
 ENV TORTOISE_DB_PATH=/data/tortoise.db
 
+# ── #15262 item 8: NOT `USER 10001` yet — see the measurement in
+# Dockerfile.hosted. The short version: Docker copies an image directory's
+# ownership into a named volume ONLY when that volume is EMPTY, so a
+# self-hoster's pre-existing `tortoise-data` volume (whose `/data/events`, and
+# possibly `/data/tortoise.db`, were created root-owned by an image that ran as
+# uid 0) would not be writable by uid 10001 — the upgrade, not the change, would
+# be what breaks. The migration for such a deployment is one command the OPERATOR
+# runs (their data, their host):
+#   docker run --rm -v <project>_tortoise-data:/data alpine chown -R 10001:10001 /data
+# A FRESH volume needs nothing: it inherits this image's ownership, which the
+# `mkdir -p /data/events` above would give uid 10001 once the USER change lands
+# together with the chown. Both halves are deliberately held for the same owner
+# decision as the hosted image, so the two stay identical.
+
 # ── #12926: the two embedding switches, in the IMAGE's own environment ────
 # A deployment's EFFECTIVE value is the one its channel states:
 # `docker-compose.yml`'s `environment:` overrides these, and a bare `docker run`
