@@ -1676,10 +1676,17 @@ async def post_relations_mitigate(
             "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
             "AND coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
             "AND coalesce(r.direction, '->') <> '-' "
-            "RETURN coalesce(r.direction, '->') LIMIT 1",
+            "RETURN coalesce(r.direction, '->'), r.label LIMIT 1",
             params={"sid": source_id, "tid": target_id},
         ).result_set
         orig_dir = str(active_direct_rows[0][0]) if active_direct_rows else "->"
+        # The direct edge's own predicate label IS what the read projections key
+        # on (`coalesce(op.label, r.label, op.op_type, type(r))`): promoting it
+        # without that label turns an `addresses` link into a bare `IMPL`, which
+        # the goal cascade then skips — the initiative disappears. Keep the
+        # caller's label when given, else the superseded edge's own.
+        existing_label = active_direct_rows[0][1] if active_direct_rows else None
+        op_label = req.label if req.label is not None else (str(existing_label) if existing_label else None)
 
         # 2. Resolve or mint the carrying operator preserving direction via create_kwargs.
         # With no explicit label, reuse an existing single-pair operator on the
@@ -1690,9 +1697,9 @@ async def post_relations_mitigate(
             req.mechanism,
             source_id,
             target_id,
-            req.label,
+            op_label,
             {},
-            any_label=req.label is None,
+            any_label=op_label is None,
             create_kwargs={"direction": orig_dir},
         )
         if not op_id:

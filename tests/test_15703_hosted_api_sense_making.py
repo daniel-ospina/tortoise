@@ -632,6 +632,35 @@ def test_mitigate_rejects_invalid_credibility_before_mutating_direct_edge(sense_
     assert impl_after[0].get("operator_id") is None
 
 
+def test_mitigating_an_addresses_link_keeps_its_predicate_in_the_cascade(sense_making_client):
+    """Promoting a direct `addresses` edge to an operator must keep its label."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Mitigated goal", objectKind="core:goal")["node"]["id"]
+        init = sdk.create_entity("object", "Mitigated initiative", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("addresses", init, goal, direction="->")
+    finally:
+        sdk.close()
+
+    mit = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": init,
+            "target_id": goal,
+            "mechanism": "IMPL",
+            "reason": "Only partially funded",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert mit.status_code == 200, mit.text
+    cascade = client.get(f"/v1/sense-making/goals/{goal}")
+    assert cascade.status_code == 200, cascade.text
+    assert init in {n["id"] for n in cascade.json()["nodes"]}
+
+
 def test_create_standalone_goal_and_terminal_retract(sense_making_client):
     client, org_state, _ = sense_making_client
 
