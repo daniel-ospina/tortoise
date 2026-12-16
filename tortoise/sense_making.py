@@ -1046,7 +1046,7 @@ def _collect_indicator_surface(
         "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
         "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), properties(ind), null AS op_id "
         "UNION ALL "
-        "MATCH (g)-[:INPUT]->(op:Point {is_operator:true})-[r]->(ind) "
+        "MATCH (g)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(ind) "
         "WHERE (g.id = $gid OR g.eventId = $gid) "
         "AND coalesce(op.label, r.label, '') = 'measuredBy' "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
@@ -2320,6 +2320,7 @@ def entity_history_and_sources(
     # 3. Indicator readings when entity is an indicator (or has linked indicators)
     readings: list[dict[str, Any]] = []
     readings_unavailable = False
+    boundary_unreadable = False
     ind_kinds = (
         set(registry.read_filter_kinds("indicator"))
         if registry is not None
@@ -2327,7 +2328,10 @@ def entity_history_and_sources(
     )
     if entity["kind"] in ind_kinds or f"core:{entity['kind']}" in ind_kinds:
         boundary = definition_boundary(sdk, eid)
-        if boundary is not BOUNDARY_UNREADABLE:
+        if boundary is BOUNDARY_UNREADABLE:
+            boundary_unreadable = True
+            readings_unavailable = True
+        else:
             try:
                 raw_r = latest_readings(
                     sdk, eid, limit=cap, since=boundary,
@@ -2429,6 +2433,7 @@ def entity_history_and_sources(
         "revisions": revisions,
         "readings": readings,
         "readings_unavailable": readings_unavailable,
+        "boundary_unreadable": boundary_unreadable,
         "confidence_history": confidence_history,
         "confidence_history_unavailable": confidence_history_unavailable,
         "confidence_history_note": confidence_history_note,
