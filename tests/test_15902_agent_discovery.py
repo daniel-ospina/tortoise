@@ -167,13 +167,13 @@ def test_agent_discovery_routes_headers_manifest_and_safety_contract() -> None:
     assert "/.well-known/mcp.json" in llms_txt
     assert re.search(r"when to use", llms_txt, re.IGNORECASE)
     assert re.search(r"when not to use", llms_txt, re.IGNORECASE)
-    assert "https://app.premiselabs.co" in llms_txt
+    assert re.search(r"https://app\.premiselabs\.co(?![\w.-])", llms_txt)
 
     setup_md = DISCOVERY_FILES["/setup.md"].read_text(encoding="utf-8")
     assert "harness" in setup_md.lower(), "#16016 requires keeping the term 'harness'"
     assert "~/.gemini/config/mcp_config.json" in setup_md
     assert "https://api.premiselabs.co/mcp" in setup_md
-    assert "https://app.premiselabs.co" in setup_md
+    assert re.search(r"https://app\.premiselabs\.co(?![\w.-])", setup_md)
     assert re.search(r"password manager|secret store", setup_md, re.IGNORECASE)
     assert re.search(r"never.*pass.*secrets.*through the llm|never.*paste", setup_md, re.IGNORECASE)
     # Never instruct pasting a literal API key placeholder or using invalid client config type.
