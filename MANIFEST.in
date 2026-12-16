@@ -20,3 +20,4 @@ include tortoise/packs/__init__.py
 # ZERO record schema — the G1 silent-empty class above, on a path where the
 # writer itself is the consumer.
 include tortoise/record_migrations/__init__.py
+include tortoise/ui_bundles/*.html

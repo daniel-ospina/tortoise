@@ -1,0 +1,77 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { extractToolResultPayload, safeWorkspaceUrl, subscribeHostToolResults } from './sense-making-ui/mcp-apps/hostBridge.js'
+
+test('extractToolResultPayload parses valid ui/notifications/tool-result JSON-RPC 2.0 messages only', () => {
+  assert.equal(extractToolResultPayload(null), null)
+  assert.equal(extractToolResultPayload({ jsonrpc: '1.0', method: 'ui/notifications/tool-result', params: {} }), null)
+  assert.equal(extractToolResultPayload({ jsonrpc: '2.0', method: 'other/event', params: {} }), null)
+
+  const msg = {
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        kind: 'decision_ranking',
+        decision: { id: 'dec-1', title: 'Pick DB' },
+        options: [],
+        workspaceUrl: 'https://tortoise.premiselabs.co/team#/map/decision/dec-1',
+      },
+    },
+  }
+  const parsed = extractToolResultPayload(msg)
+  assert.equal(parsed.decision.id, 'dec-1')
+  assert.equal(parsed.workspaceUrl, 'https://tortoise.premiselabs.co/team#/map/decision/dec-1')
+})
+
+test('subscribeHostToolResults enforces event.source === parentWindow and notifies parent when ready', () => {
+  const listeners = new Map()
+  const posted = []
+  const fakeParent = { postMessage: (msg, origin) => posted.push({ msg, origin }) }
+  const fakeWindow = {
+    parent: fakeParent,
+    addEventListener(type, fn) { listeners.set(type, fn) },
+    removeEventListener(type) { listeners.delete(type) },
+  }
+
+  const received = []
+  const unsub = subscribeHostToolResults((payload) => received.push(payload), fakeWindow)
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].msg.method, 'ui/notifications/initialized')
+
+  const onMsg = listeners.get('message')
+  assert.ok(typeof onMsg === 'function')
+
+  // Reject spoofed event from non-parent source
+  onMsg({
+    source: {},
+    data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { decision: { id: 'bad' } } } },
+  })
+  assert.equal(received.length, 0)
+
+  // Accept event from real parent source
+  onMsg({
+    source: fakeParent,
+    data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { decision: { id: 'good' } } } },
+  })
+  assert.equal(received.length, 1)
+  assert.equal(received[0].decision.id, 'good')
+
+  unsub()
+  assert.equal(listeners.size, 0)
+})
+
+test('safeWorkspaceUrl accepts allowlisted https origins or localhost test origin and rejects javascript/untrusted origins', () => {
+  assert.equal(safeWorkspaceUrl(null), null)
+  assert.equal(safeWorkspaceUrl(''), null)
+  assert.equal(safeWorkspaceUrl('javascript:alert(1)'), null)
+  assert.equal(safeWorkspaceUrl('https://evil.example.com/team#/map/goal/g1'), null)
+  assert.equal(
+    safeWorkspaceUrl('https://tortoise.premiselabs.co/team#/map/goal/g%201'),
+    'https://tortoise.premiselabs.co/team#/map/goal/g%201',
+  )
+  assert.equal(
+    safeWorkspaceUrl('http://127.0.0.1:4173/team#/map/decision/d1'),
+    'http://127.0.0.1:4173/team#/map/decision/d1',
+  )
+})

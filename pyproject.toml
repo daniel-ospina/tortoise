@@ -340,6 +340,7 @@ tortoise = ["config/routing.yaml", "config/inject_settings_vectors.json", "../te
 # patterns, so a name that the glob misses is red in CI, not silently absent on
 # a user's machine.
 "tortoise.record_migrations" = ["*_record_*.sql"]
+"tortoise.ui_bundles" = ["*.html"]
 
 # --- Lint baseline (#1503) --------------------------------------------------
 # The shared agent-infra python-ci lint (ci.yml `agent-infra-ci` job, #303)
