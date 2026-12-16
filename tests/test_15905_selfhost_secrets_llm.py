@@ -16,8 +16,6 @@ from urllib.parse import quote
 
 import yaml
 
-import pytest
-
 from tortoise import selfhost_llm as llm
 
 ROOT = Path(__file__).resolve().parent.parent

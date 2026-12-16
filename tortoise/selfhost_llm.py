@@ -8,10 +8,11 @@ registries, never a second hand-written list:
   1. hosted provider keys — the session-extraction provider registry
      (``tortoise.ingest._PROVIDERS``: OPENROUTER_API_KEY → DEEPSEEK_API_KEY →
      OPENAI_API_KEY → GEMINI_API_KEY → VENICE_API_KEY). This is the same key
-     set ``hosted_api._llm_provider_keys`` derives and the same env vars
-     ``model_adapters._PROVIDER_KEY_ENV`` / ``analyze._LLM_PROVIDERS`` read,
-     so a reported provider is one the daemon can really route. First key
-     present wins.
+     set ``hosted_api._llm_provider_keys`` derives and the session-extraction
+     lane routes, so a reported provider is one the daemon can really route.
+     (``analyze._LLM_PROVIDERS`` is narrower — DEEPSEEK_API_KEY /
+     OPENAI_API_KEY — so not every reported key arms classification.) First
+     key present wins.
   2. local Ollama — ``OLLAMA_HOST`` when set, else ``http://localhost:11434``
      (the SAME single base ``OllamaModel`` dials for an ``ollama:<model>`` spec:
      ``tortoise-ingest --point-model ollama:<model>``, session_indexer), verified
@@ -193,7 +194,7 @@ def byo_llm_signal(result: dict | None = None) -> str:
                 "(run `ollama pull <model>`).")
     if provider:
         return (f"BYO-LLM: {provider} detected ({source} set) — configured for "
-                "the daemon's LLM lanes (extraction / analyze).")
+                "the daemon's session-extraction LLM lane.")
     try:
         keys = ", ".join(key for _name, key in hosted_providers())
         key_hint = f"set one of {keys}"

@@ -1275,9 +1275,11 @@ remain outside the static count, as tracked in #16039.
 
 ⛔ **CUT (`#16480`, `fix/16480-indexed-lifecycle-fold`) — re-cut by RUNNING `tools/cypher_inventory.py --json` at this tree, never by arithmetic on the markers.** The record-truthful batch lifecycle fold DELETES the two FalkorDB-resident `ro_query` reads in `tortoise/sdk.py::_record_scenario_overlay` (`MATCH (n:Object) …` and `MATCH (n:Subject) …`, the cached-status shortcut the review P1 flagged as stale under `#16385`) and folds the whole hydrated Object/Subject set through ONE batched `_lifecycle_events` Postgres read instead: `sites` 1454→**1452**, `candidates`/`shape_plain_read` 660→**658**, `shape_plain` 961→**959** (read **658** + write **301** unchanged) and `ast_door_calls` 1775→**1773** (= 1452 + the unchanged **321** non-Cypher door calls). `files` **111**, `files_scanned` **357**, `unresolved` **107**, `shape_adjacency` **330** (210/120), `ep` **31** (20/11), `ddl` **17**, `traversal` **6**, `fulltext` **2** and `partial` **368** hold. `--check` prints `25 pinned counts match` on this tree.
 
+⛔ **CUT (`#15905`, `feat/15905-selfhost-secrets-llm` rebased onto `origin/main` `32932b4974ec`) — ONE new scanned product file that carries NO Cypher, so exactly ONE pin moves (`files_scanned` 357→**358**).** `tortoise/selfhost_llm.py` (the BYO-LLM boot auto-detection) is product surface and the census SCANS it, so `files_scanned` 357→**358**; it issues no door call and no `MATCH`/`MERGE`, so `sites` **1452**, `files` **111**, `unresolved` **107**, `candidates` **658**, `partial` **368**, `non_cypher_door_calls` **321**, `ast_door_calls` **1773** and every shape and shape-role pin hold. Re-cut by RUNNING `tools/cypher_inventory.py --json` at this rebased tree, never by arithmetic on the markers: the tool's own `--json` reports `files_scanned` **358** and `--check` printed DRIFT for `files_scanned` alone (`doc=357 tool=358`) before this re-cut. The added file is attributed by `git diff --name-status --diff-filter=A origin/main..HEAD -- '*.py'`, which names it alongside the test module the census's population excludes.
+
 <!-- cypher-inventory:sites = 1452 -->
 <!-- cypher-inventory:files = 111 -->
-<!-- cypher-inventory:files_scanned = 357 -->
+<!-- cypher-inventory:files_scanned = 358 -->
 <!-- cypher-inventory:unresolved = 107 -->
 <!-- cypher-inventory:candidates = 658 -->
 <!-- cypher-inventory:shape_adjacency = 330 -->
