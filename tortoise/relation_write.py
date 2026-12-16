@@ -877,7 +877,9 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                           declared: dict | None = None,
                           *,
                           semantics: str | None = None,
-                          stated_kinds: tuple[str | None, str | None] | None = None
+                          stated_kinds: tuple[str | None, str | None] | None = None,
+                          stated_names: tuple[str | None, str | None] | None = None,
+                          pair_names: tuple[str | None, str | None] | None = None
                           ) -> dict | None:
     """The DECLARED-orientation correction for this stated pair, or ``None``.
 
@@ -960,7 +962,17 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                 # The current pair is either the STATED order (the usual case)
                 # or the already-swapped one (an extractor-preoriented record
                 # carrying `stated_src`/`stated_dst`): flip only the former.
-                if (src_kind, dst_kind) == (_st_src, _st_dst):
+                # ⛔ Decide this on endpoint IDENTITIES, never on their KINDS:
+                # two same-kind endpoints have equal kinds under EITHER
+                # orientation, so a kind comparison read an
+                # already-preoriented same-kind pair as STATED and reversed it
+                # a second time, undoing the extractor's orientation
+                # (#16469 review P2).
+                _in_stated_order = (
+                    stated_names is None
+                    or pair_names is None
+                    or tuple(pair_names) == tuple(stated_names))
+                if _in_stated_order:
                     pairs = ((declared_relation_pairs_by_meaning() or {})
                              .get(canonical_meaning)) or ()
                     if _produces_is_active(predicate):
@@ -1686,7 +1698,10 @@ def plan_relation_edges(
                                              declared_pairs,
                                              semantics=semantics,
                                              stated_kinds=(_guard_src_kind,
-                                                           _guard_dst_kind))
+                                                           _guard_dst_kind),
+                                             stated_names=(_guard_src,
+                                                           _guard_dst),
+                                             pair_names=(src, dst))
                        if (declared_pairs is not None and not _abstain_ownership)
                        else None)
         if orientation is not None:

@@ -392,6 +392,43 @@ def test_realises_produces_endpoint_orientation_is_declaration_driven():
     assert edges_act[0].dst_id == "id-asset"
     assert edges_act[0].orientation["outcome"] == "reversed_orientation"
 
+    # ⛔ SAME-KIND endpoints (#16469 review P2): the voice rule is applied
+    # ONCE across both doors. The extractor already reverses the stated pair
+    # and records `stated_src`/`stated_dst`; the planner must recognise that
+    # preoriented record by its endpoint IDENTITIES (equal kinds cannot tell
+    # stated from swapped) and not reverse it a second time. So `Cap A
+    # produces Cap B` stores target -> source = Cap B -> Cap A.
+    entities_sk = [
+        {"name": "Cap A", "kind": "core:capability"},
+        {"name": "Cap B", "kind": "core:capability"},
+    ]
+    warnings_sk: list[str] = []
+    kept_sk, dropped_sk = _assemble_relations(
+        {"entities": entities_sk,
+         "relations": [{"src": "Cap A", "dst": "Cap B",
+                        "predicate": "produces"}]},
+        entities_sk, warnings_sk)
+    assert dropped_sk == 0, warnings_sk
+    assert len(kept_sk) == 1
+    assert (kept_sk[0]["src"], kept_sk[0]["dst"]) == ("Cap B", "Cap A")
+    idx_sk = {"Cap A": [("id-a", "core:capability")],
+              "Cap B": [("id-b", "core:capability")]}
+    edges_sk, drops_sk = plan_relation_edges(kept_sk, idx_sk)
+    assert not drops_sk
+    assert len(edges_sk) == 1
+    assert (edges_sk[0].src_id, edges_sk[0].dst_id) == ("id-b", "id-a")
+
+    # Direct planner door (no extractor): the same same-kind pair is
+    # reversed exactly once, onto the same stored order.
+    edges_sk_direct, drops_sk_direct = plan_relation_edges(
+        [{"src": "Cap A", "dst": "Cap B", "predicate": "produces"}],
+        idx_sk)
+    assert not drops_sk_direct
+    assert len(edges_sk_direct) == 1
+    assert (edges_sk_direct[0].src_id, edges_sk_direct[0].dst_id) == (
+        "id-b", "id-a")
+    assert edges_sk_direct[0].orientation["outcome"] == "reversed_orientation"
+
     # The meaning match folds case like the rest of the semantics handling,
     # and falls back to the predicate when the gloss is not recognised.
     for extra in ({"semantics": "Produces"}, {"semantics": "production"}):
