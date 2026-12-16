@@ -15903,6 +15903,10 @@ class CreatePointRequest(BaseModel):
     # the Field description above is the class: **a value the store can hold
     # must never be a 200 with the value missing.**
     goalState: str | None = None
+    # #13173 Step 2 (owner-approved 2026-12-16): optional client idempotency
+    # key. Also accepted via the X-Idempotency-Key header; scoped per
+    # (org, graph, operation) and stored only as a server fingerprint.
+    idempotency_key: str | None = Field(default=None, max_length=255)
 
     @field_validator("goalState")
     @classmethod
@@ -18474,10 +18478,64 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
     return node
 
 
+def _point_response_payload(result: dict) -> dict:
+    """The POST /v1/points response shape, derived from an SDK write result.
+
+    Shared by the fresh-write and idempotent-replay arms so a replay returns
+    the same response fields without re-running quota/metering/audit side effects.
+    """
+    return {
+        "id": result["id"],
+        "content": result["content"],
+        "kind": result.get("pointKind", result.get("kind", "")),
+        "created_at": result.get("createdAt", result.get("created_at", "")),
+    }
+
+
+def _idempotent_point_result(result: dict) -> dict:
+    """The compact result persisted for keyed /v1/points replay.
+
+    Drops bulky derived fields (the SDK result carries a 384-float embedding)
+    while keeping every field the response projection and pending-edge
+    completion need.
+    """
+    return {
+        "id": result["id"],
+        "content": result.get("content", ""),
+        "pointKind": result.get("pointKind", result.get("kind", "")),
+        "createdAt": result.get("createdAt", result.get("created_at", "")),
+    }
+
+
 @app.post("/v1/points", response_model=PointResponse)
 async def create_point(body: CreatePointRequest, request: Request, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Create a Point in the org's graph."""
     _require_scope(org, "graphs:write", "create_point")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+    from tortoise.write_idempotency import (
+        IdempotencyAmbiguous,
+        IdempotencyInFlight,
+        IdempotencyStoreUnavailable,
+        fingerprint_for_write,
+        graph_identity_for_sdk,
+        normalize_idempotency_key,
+    )
+    from tortoise.write_idempotency import (
+        open_store as _open_write_idem_store,
+    )
+
+    # #13173 Step 2: replay safety only when the caller supplies an explicit
+    # idempotency key (body field or X-Idempotency-Key header). An unkeyed
+    # request takes the exact pre-existing path below with no ledger touch.
+    try:
+        _idem_key = normalize_idempotency_key(body.idempotency_key)
+        if not _idem_key:
+            _idem_key = normalize_idempotency_key(
+                request.headers.get("X-Idempotency-Key"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
     # #3773: the SDK open and the quota count are SYNC FalkorDB work too — they
     # go through the #3498 offload seam (graph pool) instead of running on the
     # loop before the off-loaded write below. #9567 review round 12: the
@@ -18489,14 +18547,121 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
     sdk = await _data_sdk_offloaded(org)
+    _idem_fp = ""
+    _idem_store = None
+    if _idem_key:
+        _idem_fp = fingerprint_for_write(
+            org_id=org["org_id"],
+            graph_id=graph_identity_for_sdk(
+                sdk,
+                graph_ref=str(org.get("graph_id")
+                              or _data_graph_name(org) or "default")),
+            operation="rest.create_point",
+            idempotency_key=_idem_key)
+        try:
+            _idem_store = await asyncio.to_thread(_open_write_idem_store)
+            # Fast replay only AFTER _data_sdk_offloaded has validated graph
+            # admission/ownership (a revoked/missing graph must still 403, never
+            # serve a cached 200). Clean RESOLVED replays skip quota/metering/audit.
+            _replayed, _stored = await asyncio.to_thread(
+                _idem_store.lookup_resolved, _idem_fp)
+        except IdempotencyStoreUnavailable:
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "idempotency_store_unavailable",
+                        "message": "idempotency ledger unavailable — retry shortly"},
+            ) from None
+        if _replayed:
+            return _point_response_payload(_stored)
+    _idem_pending = None
+    _idem_owner = ""
+    _event_loop = asyncio.get_running_loop()
+
+    def _schedule_release(owner: str) -> None:
+        """Off-loop a best-effort ledger release (never block the event loop)."""
+        try:
+            fut = _event_loop.run_in_executor(
+                None, _idem_store.release, _idem_fp, owner)
+        except RuntimeError:
+            return
+
+        def _consume(f):
+            with contextlib.suppress(Exception):
+                f.result()
+
+        fut.add_done_callback(_consume)
+
+    if _idem_key:
+        # Acquire the claim BEFORE the quota gate so a resolved/pending key is
+        # never refused by a full org, and a fresh write holds its claim across
+        # the gate. Shield the offloaded acquire so a cancelled request releases
+        # a claim that lands after cancellation instead of stranding it.
+        _acquire_task = asyncio.ensure_future(
+            asyncio.to_thread(_idem_store.acquire, _idem_fp))
+        try:
+            _idem_state, _idem_payload = await asyncio.shield(_acquire_task)
+        except asyncio.CancelledError:
+            def _release_late(t):
+                if t.cancelled():
+                    return
+                try:
+                    state, payload = t.result()
+                except Exception:
+                    return
+                if state == "acquired":
+                    _schedule_release(str(payload))
+                elif state == "acquired_pending":
+                    own, _res, _pend = payload
+                    _schedule_release(str(own))
+            _acquire_task.add_done_callback(_release_late)
+            raise
+        except IdempotencyAmbiguous as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "idempotency_key_ambiguous",
+                        "message": str(exc)},
+            ) from None
+        except IdempotencyInFlight:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "idempotency_key_in_flight",
+                        "message": ("another request with this idempotency_key "
+                                    "is still in flight — retry shortly")},
+            ) from None
+        except IdempotencyStoreUnavailable:
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "idempotency_store_unavailable",
+                        "message": "idempotency ledger unavailable — retry shortly"},
+            ) from None
+        if _idem_state == "resolved":
+            return _point_response_payload(_idem_payload)
+        if _idem_state == "acquired_pending":
+            _idem_pending = _idem_payload
+        else:
+            _idem_owner = str(_idem_payload)
     # #16385: plain POST /v1/points is record-first (`PointAdded`); when
     # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
     # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
     _point_truth_carried = not bool(body.about_object)
-    cache_fold = await _check_org_limit_off_loop(
-        org, "points", sdk=sdk, truth_carried=_point_truth_carried)
-    from tortoise.allowance_gate import cache_fold_denial_scope
-    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
+    # #3773/#9567: the quota gate stays on its substrate-pool off-loop twin at
+    # the door's own scope for the unkeyed path (byte-identical pre-existing
+    # behaviour) and for a fresh keyed write; a pending-completion replay
+    # bypasses the gate. A refusal releases the fresh claim.
+    try:
+        if not _idem_key or _idem_owner:
+            cache_fold = await _check_org_limit_off_loop(
+                org, "points", sdk=sdk, truth_carried=_point_truth_carried)
+        else:
+            cache_fold = None
+    except BaseException as exc:
+        if _idem_owner:
+            if isinstance(exc, asyncio.CancelledError):
+                _schedule_release(_idem_owner)
+            else:
+                await asyncio.to_thread(_idem_store.release, _idem_fp, _idem_owner)
+        raise
 
     try:
         # #3718: sdk.create_point + the about edge are SYNC FalkorDB socket
@@ -18505,7 +18670,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         # pinned call cannot freeze the event loop while it runs.
         # `_get_proj()` is inside the worker because its FIRST call opens the
         # projection.
-        def _write_point() -> dict:
+        def _create_point_only(_cache_fold) -> dict:
             # #4032: forward the caller's confidence/authoredBy as props —
             # only when SUPPLIED (passing None would stamp a null property
             # onto a point that never asked for one). `sdk.create_point`
@@ -18526,28 +18691,143 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             # not clear; `update_knowledge` does.
             if body.goalState is not None:
                 _author_props["goalState"] = body.goalState
-            with cache_fold_denial_scope(cache_fold):
-                out = sdk._create_point(
+            with cache_fold_denial_scope(_cache_fold):
+                return sdk._create_point(
                     content=body.content,
                     kind=body.kind,
                     tags=body.tags,
                     dedup=body.dedup,
                     **_author_props,
                 )
-            if body.about_object:
-                # #1643: ID-based edge (never the name-resolution path, which
-                # mints Subject stubs on miss — #334 class).
-                # #3586: `about_object` is an Object handle, so scope the
-                # resolution to the Object label — the label-agnostic union
-                # (id OR eventId across EVERY label) let a client-supplied
-                # value that is a Subject/Event id silently produce
-                # ``(Point)-[:aboutObject]->(Subject)`` (a wrong-label steal).
-                sdk._get_proj().create_about_edge(
-                    out["id"], body.about_object, "aboutObject",
-                    target_label="Object")
+
+        def _create_about_edge(out: dict) -> None:
+            if not body.about_object:
+                return
+            # #1643: ID-based edge (never the name-resolution path, which
+            # mints Subject stubs on miss — #334 class).
+            # #3586: `about_object` is an Object handle, so scope the
+            # resolution to the Object label — the label-agnostic union
+            # (id OR eventId across EVERY label) let a client-supplied
+            # value that is a Subject/Event id silently produce
+            # ``(Point)-[:aboutObject]->(Subject)`` (a wrong-label steal).
+            sdk._get_proj().create_about_edge(
+                out["id"], body.about_object, "aboutObject",
+                target_label="Object")
+
+        def _finish_pending_edge(out: dict, pending: dict) -> dict:
+            pending_target = (pending or {}).get("about_object")
+            if not pending_target:
+                raise ValueError("pending idempotency record has no about_object")
+            sdk._get_proj().create_about_edge(
+                out["id"], pending_target, "aboutObject",
+                target_label="Object")
             return out
 
-        result = await asyncio.to_thread(_write_point)
+        _write_gate = threading.Lock()
+        _write_state = {"v": "scheduled"}
+
+        def _write_with_idem() -> tuple[dict, object, list] | None:
+            # Handshake with the cancellation path: if the request was
+            # cancelled before this worker actually started, the claim has
+            # already been released and this worker must NOT write.
+            with _write_gate:
+                if _write_state["v"] == "cancelled":
+                    return None
+                _write_state["v"] = "started"
+            # The write + confirm/release sequence runs in ONE worker thread,
+            # so cancelling the HTTP coroutine cannot strand the claim while
+            # the thread may still commit the write. Ownership of any claim was
+            # transferred to this worker before the await.
+            if not _idem_key:
+                out = _create_point_only(cache_fold)
+                _create_about_edge(out)
+                return out, cache_fold, list(sdk._dirty_roots)
+            if _idem_pending is not None:
+                owner, partial_result, pending = _idem_pending
+                owner = str(owner)
+                try:
+                    out = _finish_pending_edge(partial_result, pending)
+                except BaseException:
+                    _idem_store.release(_idem_fp, owner)
+                    raise
+                _idem_store.confirm(_idem_fp, out, owner=owner)
+                # The completing retry runs the once-only post-write bookkeeping;
+                # the point id is the dirty root for the dream enqueue.
+                return out, None, [out["id"]]
+            owner = _idem_owner
+            try:
+                out = _create_point_only(cache_fold)
+            except BaseException:
+                _idem_store.release(_idem_fp, owner)
+                raise
+            stored = _idempotent_point_result(out)
+            if body.about_object:
+                try:
+                    _create_about_edge(out)
+                except BaseException:
+                    # Point is committed; record PARTIAL with the pending edge
+                    # metadata so exactly one retry finishes the edge, confirms,
+                    # and runs the once-only post-write bookkeeping.
+                    try:
+                        _idem_store.mark_pending(
+                            _idem_fp, stored,
+                            {"about_object": body.about_object},
+                            owner=owner)
+                    except Exception as exc:
+                        # Fail-closed but loud: the Point is committed, so the
+                        # claim stays CLAIMED (a later retry refuses rather than
+                        # re-writes); never swallow this silently.
+                        _logger.error(
+                            "write-idempotency PARTIAL record could not be "
+                            "recorded for %s: %s", _idem_fp[:12], exc)
+                    raise
+            _idem_store.confirm(_idem_fp, stored, owner=owner)
+            return stored, cache_fold, list(sdk._dirty_roots)
+
+        _write_task = asyncio.ensure_future(
+            asyncio.to_thread(_write_with_idem))
+        try:
+            result, _cache_fold, _dream_roots = await asyncio.shield(_write_task)
+        except asyncio.CancelledError:
+            # If the worker had NOT started yet (e.g. executor saturation),
+            # release the claim now and cancel the task; if it already started,
+            # let it finish and settle the claim itself.
+            with _write_gate:
+                _not_started = _write_state["v"] == "scheduled"
+                if _not_started:
+                    _write_state["v"] = "cancelled"
+            if _not_started:
+                if _idem_pending is not None:
+                    _schedule_release(str(_idem_pending[0]))
+                elif _idem_owner:
+                    _schedule_release(_idem_owner)
+                _write_task.cancel()
+            else:
+                def _consume_write_error(t):
+                    if not t.cancelled():
+                        with contextlib.suppress(Exception):
+                            t.exception()
+                _write_task.add_done_callback(_consume_write_error)
+            raise
+    except IdempotencyAmbiguous as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "idempotency_key_ambiguous",
+                    "message": str(exc)},
+        ) from None
+    except IdempotencyInFlight:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "idempotency_key_in_flight",
+                    "message": ("another request with this idempotency_key "
+                                "is still in flight — retry shortly")},
+        ) from None
+    except IdempotencyStoreUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "idempotency_store_unavailable",
+                    "message": "idempotency ledger unavailable — retry shortly"},
+        ) from None
     except HTTPException:
         raise
     except QuotaExceededError as e:
@@ -18583,9 +18863,9 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `_DREAM_DRAIN_GRAPHS`.)
     # (`_data_sdk` refuses the falsy-namespace org first with 403
     # GRAPH_NOT_FOUND, so that shape is latent rather than live.)
-    if cache_fold is None:
+    if _cache_fold is None:
         _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
-        _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
+        _enqueue_dream(org["org_id"], list(_dream_roots),
                        # graph-bound key → ITS custom graph; org-wide/session →
                        # the org-keyed drain, which opens the org's DEFAULT graph
                        # — i.e. the same graph THIS request used, historical or
@@ -18629,12 +18909,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # #308 (R1, delta 8): one Point created → one point_create event.
     await _abuse_record_points(request, org, 1)
 
-    return {
-        "id": result["id"],
-        "content": result["content"],
-        "kind": result.get("pointKind", result.get("kind", "")),
-        "created_at": result.get("createdAt", result.get("created_at", "")),
-    }
+    return _point_response_payload(result)
 
 
 @app.get("/v1/events")

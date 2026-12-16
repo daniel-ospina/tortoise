@@ -13,6 +13,7 @@ hybrid search, EP dreaming.
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import os
@@ -57,6 +58,9 @@ class CreatePointRequest(BaseModel):
     # one it already has (with a logged warning) otherwise — never a silent
     # drop.
     credibility: str | int | float | None = None
+    # #13173 Step 2 (owner-approved 2026-12-16): optional idempotency key,
+    # also accepted via the X-Idempotency-Key header.
+    idempotency_key: str | None = Field(default=None, max_length=255)
 
     @field_validator("kind")
     @classmethod
@@ -290,10 +294,31 @@ def _point_out(result: dict) -> dict:
 
 
 @router.post("/points", response_model=PointResponse, dependencies=[Depends(_require_key)])
-async def create_point(body: CreatePointRequest):
+async def create_point(
+    body: CreatePointRequest,
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
+):
     """Create a Point in the self-host graph (registry: POST /v1/points)."""
+    from tortoise.write_idempotency import (
+        IdempotencyAmbiguous,
+        IdempotencyInFlight,
+        IdempotencyStoreUnavailable,
+        fingerprint_for_write,
+        graph_identity_for_sdk,
+        normalize_idempotency_key,
+    )
+    from tortoise.write_idempotency import (
+        open_store as _open_write_idem_store,
+    )
     sdk = _sdk()
     try:
+        _idem_key = normalize_idempotency_key(body.idempotency_key)
+        if not _idem_key:
+            _idem_key = normalize_idempotency_key(x_idempotency_key)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    def _create_point_local() -> dict:
         # #4032/#1088: forward caller confidence/authoredBy/credibility as
         # props — only when supplied (a None would stamp a null property).
         _author_props: dict = {}
@@ -303,14 +328,89 @@ async def create_point(body: CreatePointRequest):
             _author_props["authoredBy"] = body.authoredBy
         if body.credibility is not None:
             _author_props["credibility"] = body.credibility
-        result = sdk._create_point(
+        return sdk._create_point(
             content=body.content,
             kind=body.kind,
             tags=body.tags,
             dedup=body.dedup,
             **_author_props,
         )
-    except Exception as e:  # noqa: BLE001, F841, RUF100
+
+    if not _idem_key:
+        # Unkeyed calls keep the exact pre-existing inline path (no thread hop).
+        try:
+            result = _create_point_local()
+        except Exception:  # noqa: BLE001, RUF100
+            _logger.exception("selfhost create_point failed")
+            raise HTTPException(status_code=500, detail="Internal error")  # noqa: B904
+        return _point_out(result)
+
+    _idem_fp = fingerprint_for_write(
+        org_id="selfhost",
+        graph_id=graph_identity_for_sdk(sdk),
+        operation="rest.selfhost.create_point",
+        idempotency_key=_idem_key)
+    try:
+        _idem_store = await asyncio.to_thread(_open_write_idem_store)
+        _replayed, _stored = await asyncio.to_thread(
+            _idem_store.lookup_resolved, _idem_fp)
+    except IdempotencyStoreUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "idempotency_store_unavailable",
+                    "message": "idempotency ledger unavailable — retry shortly"},
+        ) from None
+    if _replayed:
+        return _point_out(_stored)
+
+    def _write_keyed() -> dict:
+        # Acquire + write + confirm/release run in ONE worker thread so a
+        # cancelled request cannot strand the claim while the write commits.
+        state, payload = _idem_store.acquire(_idem_fp)
+        if state == "resolved":
+            return payload
+        if state == "acquired_pending":
+            # This door never creates a pending secondary write; refuse its own
+            # claim cleanly instead of stringifying the tuple into an owner.
+            owner, _partial_result, _pending = payload
+            _idem_store.release(_idem_fp, str(owner))
+            raise RuntimeError(
+                "selfhost create_point has no pending completion step")
+        owner = str(payload)
+        try:
+            out = _create_point_local()
+        except BaseException:
+            _idem_store.release(_idem_fp, owner)
+            raise
+        stored = {
+            "id": out["id"],
+            "content": out.get("content", ""),
+            "pointKind": out.get("pointKind", out.get("kind", "")),
+            "createdAt": out.get("createdAt", out.get("created_at", "")),
+        }
+        _idem_store.confirm(_idem_fp, stored, owner=owner)
+        return stored
+
+    try:
+        result = await asyncio.to_thread(_write_keyed)
+    except IdempotencyAmbiguous as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "idempotency_key_ambiguous",
+                    "message": str(exc)},
+        ) from None
+    except IdempotencyInFlight:
+        raise HTTPException(
+            status_code=409,
+            detail="another request with this idempotency_key is still in flight",
+        ) from None
+    except IdempotencyStoreUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "idempotency_store_unavailable",
+                    "message": "idempotency ledger unavailable — retry shortly"},
+        ) from None
+    except Exception:  # noqa: BLE001, RUF100
         _logger.exception("selfhost create_point failed")
         raise HTTPException(status_code=500, detail="Internal error")  # noqa: B904
     return _point_out(result)
