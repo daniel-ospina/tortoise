@@ -14,10 +14,12 @@ Two surfaces, one coarse test file:
 from __future__ import annotations
 
 import json
+import logging
+from types import SimpleNamespace
 
 import pytest
 
-from tortoise.reconciliation import label_digest
+from tortoise.reconciliation import ReconciliationUnavailable, label_digest
 from tortoise.record_reconcile import compare_by_kind
 from tortoise.search_engine import QueryCapExceededError, format_cap_error
 
@@ -158,6 +160,29 @@ class TestCompareByKind:
         assert result.as_dict()["not_hot"] == 1
         assert "not_hot=1" in result.render()
 
+    def test_placeholder_property_maps_refuse_instead_of_reporting_parity(self):
+        """A vacuous comparison is UNKNOWN, not parity (#8609).
+
+        ``compare_by_kind`` is exported in ``record_reconcile.__all__``, so it
+        must fail closed like ``reconcile_record_and_cache`` when every property
+        map on a non-empty side is empty: ``reconcile_views`` alone returns
+        ``checked=1, divergent=0`` and would read as parity.
+        """
+        with pytest.raises(ReconciliationUnavailable) as excinfo:
+            compare_by_kind(
+                {"Point": {"Point:p1": {}}},
+                {"Point": {"Point:p1": {}}})
+        message = str(excinfo.value)
+        assert "EMPTY property maps" in message
+        assert "Point" in message
+
+        # One-sided placeholder maps must refuse too (the missing label side is
+        # empty and therefore not itself a vacuous view).
+        with pytest.raises(ReconciliationUnavailable):
+            compare_by_kind({"Point": {"Point:p1": {}}}, {})
+        with pytest.raises(ReconciliationUnavailable):
+            compare_by_kind({}, {"Point": {"Point:p1": {}}})
+
     def test_compare_by_kind_respects_the_sample_limit(self):
         record = {f"Point:p{i}": {"id": f"p{i}", "x": i} for i in range(50)}
         result = compare_by_kind({"Point": record}, {}, sample_limit=5)
@@ -215,6 +240,22 @@ class TestCapErrorMessages:
                                         hint="narrow the query")
         assert "timeout_ms=500" in str(excinfo.value)
 
+    @staticmethod
+    def _graph(rows):
+        class _Result:
+            def __init__(self, result_set):
+                self.result_set = result_set
+
+        class _Graph:
+            def __init__(self):
+                self.calls = []
+
+            def query(self, cypher, params=None, timeout=None):
+                self.calls.append((cypher, params, timeout))
+                return _Result(rows)
+
+        return _Graph()
+
     def test_the_sdk_limit_refusal_raises_the_cap_error(self):
         """The public error is actually raised by a production refusal path."""
         from tortoise.sdk import TortoiseSDK
@@ -234,3 +275,73 @@ class TestCapErrorMessages:
             sdk._recall_state(kind="statement", limit=10001)
         with pytest.raises(QueryCapExceededError):
             sdk._recall_gaps(kind="statement", limit=10001)
+
+
+class TestCapWarnings:
+    """The post-hoc warning sites format through ``format_cap_error`` too.
+
+    The public exception is unit-tested above, but the production log lines are
+    the only observable on the post-hoc paths that keep their recorded
+    log-and-continue/decline contracts. In particular the #15905 corpus-cap
+    warning must NOT report the over-fetched probe row (``cap + 1`` rows) as an
+    observed population — the leg only knows ``> cap``, not the label's count.
+    """
+
+    @staticmethod
+    def _graph(rows):
+        return TestCapErrorMessages._graph(rows)
+
+    def test_the_corpus_cap_warning_names_the_cap_and_not_a_probe_population(
+            self, caplog):
+        import tortoise.search_engine as search_engine
+
+        search_engine.reset_circuit_breakers()
+        # Two rows returned for `cap + 1` probe against corpus_cap=1.
+        graph = self._graph([
+            ["p1", "release", None, "", None, None],
+            ["p2", "release", None, "", None, None],
+        ])
+        caplog.set_level(logging.WARNING, logger="tortoise.search_engine")
+        rows = search_engine.run_bm25_query(
+            graph, "release", entity_type="point", limit=5,
+            corpus_cap=1, meter=False)
+
+        assert rows == []
+        # The probe deliberately asks for one row over the cap.
+        assert graph.calls[0][1] == {"cap": 2}
+        messages = [r.getMessage() for r in caplog.records
+                    if r.name == "tortoise.search_engine"
+                    and "corpus_cap" in r.getMessage()]
+        assert len(messages) == 1, caplog.records
+        msg = messages[0]
+        assert "query cap exceeded: corpus_cap=1" in msg
+        assert "observed" not in msg, (
+            "the over-fetched probe row (2) is not the label's population: "
+            f"{msg}")
+        assert "declined" in msg and "narrow" in msg
+
+    def test_the_timeout_warning_names_cap_limit_observed_and_hint(
+            self, monkeypatch, caplog):
+        import tortoise.search_engine as search_engine
+
+        search_engine.reset_circuit_breakers()
+        graph = self._graph([
+            ["p1", "release", None, "", None, None],
+        ])
+        ticks = iter([0.0, 1.0])  # start then elapsed -> 1000 ms
+        monkeypatch.setattr(
+            search_engine, "time", SimpleNamespace(monotonic=ticks.__next__))
+        caplog.set_level(logging.WARNING, logger="tortoise.search_engine")
+        rows = search_engine.run_bm25_query(
+            graph, "release", entity_type="point", limit=5,
+            timeout_ms=500, corpus_cap=100, meter=False)
+
+        assert rows, "the post-hoc timeout path keeps its rows (#561)"
+        messages = [r.getMessage() for r in caplog.records
+                    if r.name == "tortoise.search_engine"
+                    and "timeout_ms" in r.getMessage()]
+        assert len(messages) == 1, caplog.records
+        msg = messages[0]
+        assert "timeout_ms=500" in msg
+        assert "observed=1000ms" in msg
+        assert "narrow" in msg

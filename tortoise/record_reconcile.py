@@ -1026,6 +1026,9 @@ def compare_by_kind(record_views_by_label: Mapping[str, Mapping],
     reads missing/extra — the same fail-closed polarity as
     :func:`reconcile_record_and_cache`. The per-label comparison is
     :func:`reconcile_views`, so the counts and the digest share one rule.
+    A label whose property maps are ALL empty on a non-empty side REFUSES
+    (via :func:`_refuse_vacuous`), exactly as the composition does — a
+    structurally-zero field comparison is UNKNOWN, never parity (#8609).
 
     ⚠️ The cache side a CALLER supplies here must already be partitioned (see
     :func:`reconcile_record_and_cache`'s ``placed``/``graph_only``): this
@@ -1041,6 +1044,8 @@ def compare_by_kind(record_views_by_label: Mapping[str, Mapping],
     for label in labels:
         truth = dict(record_views_by_label.get(label, {}))
         cache = dict(cache_views_by_label.get(label, {}))
+        _refuse_vacuous(truth, f"record label {label!r}")
+        _refuse_vacuous(cache, f"cache label {label!r}")
         report = reconcile_views(truth, cache, sample_limit=sample_limit)
         total += report.divergent
         checked += report.checked

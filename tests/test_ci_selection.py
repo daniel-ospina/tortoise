@@ -15627,6 +15627,12 @@ ROWED_BY_THIS_FOLD = (
     # iterates this EXPLICIT tuple, so a file nobody lists is invisible to it and
     # a dropped `durations:` row would be silent.
     "test_quantity_value.py",
+    # #15905 (Slice 2, PR #16483) — the kind-by-kind rebuild diff and actionable
+    # query-cap errors. A file this PR ADDS, so it cannot have a row from
+    # anywhere else; registered on `core` with its flat-default `durations:`
+    # row in the same commit. Listed here because the ENTRY-RULE pin iterates
+    # this EXPLICIT tuple, so a file nobody lists is invisible to it.
+    "test_15905_compare_and_query_caps.py",
 )
 
 

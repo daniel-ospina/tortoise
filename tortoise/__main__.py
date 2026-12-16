@@ -1232,7 +1232,11 @@ def _cmd_record_reconcile(args):
             journal=journal_leg,
         )
         by_kind_result = None
-        if args.by_kind:
+        # Existing programmatic callers build argparse.Namespace directly
+        # without the additive flag (test_13337/test_10663/test_13331), so a
+        # bare attribute read raised AttributeError on every reconcile path
+        # (#15905 review, P1).
+        if getattr(args, "by_kind", False):
             # The SAME partial-declaration exclusion AND cache-held partition
             # the flat comparison applied, so a not-hot residency miss is
             # never reported as `missing_in_cache` here either (#15905 review,
