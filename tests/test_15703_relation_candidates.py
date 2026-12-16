@@ -316,5 +316,8 @@ def test_draft_target_lowercase_layers_normalize_to_canonical_layers(sdk_factory
         res = legal_relation_candidates(sdk, c1, draft_target={"layer": "point", "title": "New claim"})
         assert "supports" in res["legal_ids"]
         assert "refutes" in res["legal_ids"]
+        # The normalisation itself, not only the predicates it happens to allow:
+        # the raw lowercase "point" must not reach the echo.
+        assert res["to"]["layer"] == "Point"
     finally:
         sdk.close()
