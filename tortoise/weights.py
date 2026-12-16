@@ -39,43 +39,31 @@ link's relevance, neutral exactly 1.0 — it is not a one-way dampener):
   DOWN-shift to a caller who asked for UP. The write door refuses it too.
 * ⛔ ``m = M ^ ε``, NEVER ``σ·M·ε``. The exponent is what makes ε = 0 mean
   EXACTLY NEUTRAL (any M^0 = 1); a product would make ε = 0 mean "totally
-  irrelevant", which is the opposite end. ε is the attenuation scale from the
-  mitigating PREMISE's own EP confidence:
+  irrelevant", which is the opposite end. ε is the smooth linear scale from the
+  modifier's own EP confidence (ONTOLOGY v3.47 P14):
 
-      ε = clamp(2 × confidence, 0, 1)
+      ε = clamp(confidence, 0, 1)
 
-  EP's neutral confidence is **0.5**, not 1.0 (an un-attacked point sits at its
-  prior), so reading raw confidence as ε would silently HALVE every un-argued
-  mitigation. 0.5 → 1.0 (the full declared effect); 0.4 (doubted) → 0.8
-  (shrinks toward neutral); 0.0 (refuted) → 0.0 (**exactly neutral**); ≥0.5 is
-  CAPPED at 1.0 — evidence can RESTORE a declared effect, it can never amplify
-  beyond it. Doubt about the reason therefore pulls the effect toward neutral
-  from whichever side it was on, which is the ruling: neutral IS "no
-  mitigation", so a weaker reason means less reason to modulate.
-* ⛔ THE MITIGATION SENDS NO EP MESSAGE, AND ITS OWN CONFIDENCE IS NOT ITS OWN
+  0.0 (refuted) → 0.0 (**exactly neutral**); 0.5 (unargued) → 0.5 (half
+  log-effect); 1.0 (proven) → 1.0 (full declared effect). Supporting or
+  attacking the modifier smoothly increases or decreases how strongly it
+  modulates the operator's weight.
+* ⛔ THE MODIFIER SENDS NO EP MESSAGE, AND ITS OWN CONFIDENCE IS NOT ITS OWN
   BELIEF EVIDENCE (ONTOLOGY §2: "it contributes no confidence of its own").
-  Nothing in this module emits or routes a message from the mitigation Point;
+  Nothing in this module emits or routes a message from the modifier Point;
   ``m.confidence`` is read as an ATTENUATION SCALE on the operator's weight
   (ε above), never fused into the operator's potential and never replaced by
-  it. The mitigation Point keeps its own Beta prior like any other claim; the
-  two numbers answer different questions and are not interchangeable.
+  it. The modifier Point keeps its own Beta prior (universal 50% default) like
+  any other claim; the two numbers answer different questions and are not
+  interchangeable.
 * WHERE IT APPLIES — the modulator is applied AFTER the structural
   derivation and its clamp, then re-clamped to the band-expanded ceiling
-  (see ``compute_operator_weight``). Applied inside the structural product it
-  was a SILENT NO-OP at the top of the range: ``NAND_BASE_WEIGHT × 2.0 = 16.0``
-  already exceeds ``OPERATOR_WEIGHT_MAX`` (10.0), so every boost became
-  ``16 × 2.0 = 32 → 10`` and every dampener down to ×0.625 (``slight``:
-  ``16 × 0.80 = 12.8``; ``moderate``: ``16 × 0.625 = 10.0``) landed on 10.0
-  too — only ``strong`` (``16 × 0.50 = 8.0``) moved at all. That
-  is the defect the placement exists to close, pinned by
-  ``tests/test_14936_mitigation_modulator.py`` for EVERY ``op_type``.
-* STACKING (v1): ``max |ln m|`` — the strongest DISPLACEMENT governs and
-  modulators never multiply together, which preserves the #2315 no-stacking
-  ruling in a world where "strongest" is no longer a scalar order. On a tie —
-  meaning within :data:`MITIGATION_TIE_TOLERANCE` in log space, NOT an exact
-  ``==``, which resolved a symmetric ``slight``/``moderate`` pair UP — the DOWN
-  side governs (doubt beats enthusiasm), so the choice cannot depend on the
-  graph's row order. See ``_strongest_modulator``.
+  (see ``compute_operator_weight``). All three mechanisms share unified
+  ``OPERATOR_BASE_WEIGHT = 4.0`` (ONTOLOGY v3.47).
+* COMBINATION (v3.47 P14): log-additive multiplication ``m_eff = clamp(prod m_i, 0.1, 2.0)``
+  via :func:`_combine_modulators`, so equal pro and con relevance modifiers
+  cancel cleanly to neutral ``1.0`` while same-side modifiers stack within
+  ``[0.1, 2.0]``.
 * LEGACY ROWS. ``mitigation_strength`` (the #2315 number) is still read and
   still written: :func:`legacy_strength_grade` maps it onto the ``decrease``
   ladder (``s ≤ 0.293 ⇒ slight``, ``≤ 0.441 ⇒ moderate``, else ``strong`` — and

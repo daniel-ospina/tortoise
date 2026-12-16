@@ -1,25 +1,27 @@
-"""Gauss-Jacobi quadrature on [0,1] for Beta-weighted integrals.
+"""Gauss-Jacobi quadrature on [0,1] for Beta-weighted and Tilted-Beta integrals.
 
 Used by TortoiseEP for numerical moment projection of the three epistemic
-mechanisms' factors (#12067): support (`IMPL`), attack (`NAND`), coherence.
+mechanisms' factors (ONTOLOGY v3.47 §8, #12067, #16507): support (`IMPL`),
+attack (`NAND`), and dependency (`coherence`).
 
 phi_nand = exp(-w * ca * cb): contradiction potential — penalizes both
-claims being simultaneously true, compatible with NAND semantics.
+claims being simultaneously true, exact dual of phi_impl under cb <-> 1 - cb.
 
-phi_impl = exp(-w * (ca - cb)^2): difference (level-matching) coupling —
-the target is pulled toward the source's LEVEL, so a strong source raises
-a weak target AND a weakened source's damage cascades downstream (#855).
-Directionality is enforced structurally by EP's back-message guard.
+phi_impl = exp(-w * ca * (1 - cb)): asymmetric support potential — lifts
+target when supporter is true and removes boost cleanly (without dragging
+below baseline) when supporter is disproven.
 
-phi_coherence = exp(-w * (1 - ca) * cb): NECESSARY-CONDITION potential —
-charges only the corner "b is asserted while a is absent" (#12067).
-Directionality is enforced structurally, exactly as for the other two.
+phi_coherence = exp(-w * max(0, 1 - 2 * ca) * cb): necessary-condition
+dependency potential — neutral when dependency is >= 50%, penalizes target
+when dependency falls below 50%.
 
 scipy.special.roots_jacobi uses weight (1-x)^a * (1+x)^b on [-1,1].
 For Beta(α,β) weight x^(α-1)*(1-x)^(β-1) on [0,1]:
   Transform: x_01 = (x_jac + 1) / 2, w_01 = w_jac / 2
   Mapping: scipy a = β-1, scipy b = α-1 (swapped convention)
 """
+import math
+
 import numpy as np
 
 from tortoise.heavy_imports import import_scipy_special
@@ -92,30 +94,52 @@ def tilted_beta_moments(alpha_0: float, beta_0: float, lam: float, n_quad: int =
 
         p(c) ∝ c^(alpha_0 - 1) * (1 - c)^(beta_0 - 1) * exp(lam * c)
 
-    Uses log-sum-exp shifted 1D Gauss-Jacobi quadrature so large |lam| never
-    overflows. At lam == 0 returns exact analytical Beta moments with zero
-    quadrature error (exact 0.500000 for symmetric priors).
+    Uses log-sum-exp shifted 1D Gauss-Jacobi quadrature (with adaptive order
+    and Laplace/Gamma asymptotics for extreme |lam| > 200) and centered
+    variance accumulation so large fan-in tilts never overflow, saturate at
+    quadrature endpoints, or suffer catastrophic m2 - m1^2 cancellation.
+    At lam == 0 (or non-finite lam) returns exact analytical Beta moments.
     """
     a0 = max(float(alpha_0), 0.01)
     b0 = max(float(beta_0), 0.01)
     lam_f = float(lam)
-    if abs(lam_f) < 1e-12:
+    if not math.isfinite(lam_f) or abs(lam_f) < 1e-12:
         total = a0 + b0
         m1 = a0 / total
         m2 = m1 * (a0 + 1.0) / (total + 1.0)
         return (m1, m2)
-    x, w = gauss_jacobi_01(max(int(n_quad), 8), a0, b0)
+    abs_lam = abs(lam_f)
+    if abs_lam > 200.0:
+        # Asymptotic Gamma tail: for lam >> 1, (1 - c) ~ Gamma(b0, lam);
+        # for lam << -1, c ~ Gamma(a0, |lam|). Avoids top-node quadrature pin.
+        denom = abs_lam + a0 + b0
+        if lam_f > 0.0:
+            m1 = 1.0 - b0 / denom
+            var = b0 / (denom * denom)
+        else:
+            m1 = a0 / denom
+            var = a0 / (denom * denom)
+        m1 = min(max(m1, 1e-9), 1.0 - 1e-9)
+        var = min(max(var, 1e-12), m1 * (1.0 - m1) * 0.999)
+        return (m1, m1 * m1 + var)
+    n_q = max(int(n_quad), 8)
+    if abs_lam > 80.0:
+        n_q = max(n_q, 64)
+    elif abs_lam > 25.0:
+        n_q = max(n_q, 32)
+    x, w = gauss_jacobi_01(n_q, a0, b0)
     ex = lam_f * x
     ex = ex - np.max(ex)
     wt = w * np.exp(ex)
     Z = float(np.sum(wt))
-    if Z < 1e-300:
+    if not math.isfinite(Z) or Z < 1e-300:
         total = a0 + b0
         m1 = a0 / total
         m2 = m1 * (a0 + 1.0) / (total + 1.0)
         return (m1, m2)
     m1 = float(np.sum(wt * x) / Z)
-    m2 = float(np.sum(wt * x * x) / Z)
+    var = float(np.sum(wt * (x - m1) ** 2) / Z)
+    m2 = m1 * m1 + max(var, 0.0)
     return (m1, m2)
 
 

@@ -819,6 +819,9 @@ class TortoiseEP:
                             "ConfidenceChanged", id=p["id"],
                             confidence=p["c"], posterior_alpha=p["a"],
                             posterior_beta=p["b"],
+                            ep_conflict=p["conflict"],
+                            ep_support_pressure=p["pos_tilt"],
+                            ep_attack_pressure=p["neg_tilt"],
                         )
 
         if getattr(self, "_msg_cache", None):
@@ -984,17 +987,42 @@ class TortoiseEP:
         # immutable prior; posterior written separately for observability.
         # #7853: id-anchored — sweep the epistemic labels (Point first).
         matched = False
+        extra_set = ""
+        params: dict[str, object] = {
+            "id": node_id, "a": alpha, "b": beta, "c": mean,
+        }
+        emit_extra: dict[str, float] = {}
+        _cc = getattr(self, "_conflict_cache", None)
+        _ctuple = _cc.get(node_id) if _cc is not None else getattr(
+            self, "_direct_conflict", {}).get(node_id)
+        if _ctuple is not None:
+            c_r = round(float(_ctuple[0]), 6)
+            p_r = round(float(_ctuple[1]), 6)
+            n_r = round(float(_ctuple[2]), 6)
+            extra_set = (
+                ", n.ep_conflict=$conflict, "
+                "n.ep_support_pressure=$pos_tilt, "
+                "n.ep_attack_pressure=$neg_tilt "
+            )
+            params["conflict"] = c_r
+            params["pos_tilt"] = p_r
+            params["neg_tilt"] = n_r
+            emit_extra = {
+                "ep_conflict": c_r,
+                "ep_support_pressure": p_r,
+                "ep_attack_pressure": n_r,
+            }
         for _q in epistemic_label_queries(
             "MATCH (n:{label} {id:$id}) "
-            "SET n.confidence=$c, n.posterior_alpha=$a, n.posterior_beta=$b, "
-            "    n.ep_alpha=CASE WHEN coalesce(n.baseline_set,false) "
+            "SET n.confidence=$c, n.posterior_alpha=$a, n.posterior_beta=$b"
+            + extra_set +
+            ",    n.ep_alpha=CASE WHEN coalesce(n.baseline_set,false) "
             "                    THEN n.ep_alpha ELSE $a END, "
             "    n.ep_beta =CASE WHEN coalesce(n.baseline_set,false) "
             "                    THEN n.ep_beta  ELSE $b END "
             "RETURN n.id"
         ):
-            result = self.g.query(_q, params={
-                "id": node_id, "a": alpha, "b": beta, "c": mean})
+            result = self.g.query(_q, params=params)
             if result.result_set:
                 matched = True
         # #2884 D3: the DIRECT (no-cache) path is a committed write — journal
@@ -1002,7 +1030,8 @@ class TortoiseEP:
         # Guard on the MATCH: a missing Point committed nothing.
         if self._emit is not None and matched:
             self._emit("ConfidenceChanged", id=node_id, confidence=mean,
-                       posterior_alpha=alpha, posterior_beta=beta)
+                       posterior_alpha=alpha, posterior_beta=beta,
+                       **emit_extra)
 
     def _read_message(self, op_id: str, claim_id: str,
                       rel_type: str = "IMPL") -> tuple[float, float]:
@@ -1120,29 +1149,36 @@ class TortoiseEP:
         # WRITE is the event, and this is the only place a forward message is
         # written. `run()` never sets the attribute, so it is untouched.
         _touched = getattr(self, '_scenario_touched', None)
-        # ⛔ Classify THIS pass's own message (`raw`, the undamped residue of the
-        # subtraction) against the scale of the operands that produced it — not
-        # the damped value, and not the node's magnitude at write time. Damping
-        # carries the PREVIOUS pass's residue into `msg_alpha/msg_beta`, and the
-        # node cache may already be post-collapse, so either proxy reports a
-        # delivery for a message this pass did not compute (#15151 round 6:
-        # `(501,1)` republished as a fabricated `Beta(1,1) = 0.5`).
-        if _touched is not None and self._message_informs(
-                claim_id, *(raw if raw is not None
-                            else (msg_alpha, msg_beta)), scale=scale):
-            # ⛔ A null write is a CLEAR, not a delivery. Counting one as a reach
-            # classified that endpoint `computed`, exempted it from the
-            # committed-belief fallback, and then rebuilt it from empty natural
-            # parameters — a fabricated Beta(1,1) = 0.5 stamped
-            # `basis: "scenario"` for a node nothing reached. It also made one
-            # committed node's answer depend on the operator's ARITY: a star `->`
-            # SOURCE hit it, the same node under a binary factor did not.
-            # See `_message_informs` for what counts as null, and why.
-            _touched.add(claim_id)
-        _validate_ep_rel(rel_type)
         _cache = getattr(self, '_msg_cache', None)
+        _prev_msg = _cache.get(key, (0.0, 0.0)) if _cache is not None else (0.0, 0.0)
+        _raw_pair = raw if raw is not None else (msg_alpha, msg_beta)
+        if _touched is not None:
+            _prev_lam = float(_prev_msg[0]) - float(_prev_msg[1])
+            _raw_lam = float(_raw_pair[0]) - float(_raw_pair[1])
+            _clears_nonzero = (
+                abs(_prev_lam) > 1e-12
+                and abs(_raw_lam - _prev_lam) > 1e-9 * max(
+                    float(scale or 1.0), abs(_prev_lam), 1.0)
+            )
+            if self._message_informs(claim_id, *_raw_pair, scale=scale) or _clears_nonzero:
+                _touched.add(claim_id)
+        _validate_ep_rel(rel_type)
         if _cache is not None:
             _cache[key] = (msg_alpha, msg_beta)
+            _tc = getattr(self, "_tilt_cache", None)
+            if _tc is not None and claim_id in _tc:
+                _p_tot, _n_tot = _tc[claim_id]
+                _old_l = float(_prev_msg[0]) - float(_prev_msg[1])
+                _new_l = float(msg_alpha) - float(msg_beta)
+                if _old_l >= 0.0:
+                    _p_tot -= _old_l
+                else:
+                    _n_tot -= -_old_l
+                if _new_l >= 0.0:
+                    _p_tot += _new_l
+                else:
+                    _n_tot += -_new_l
+                _tc[claim_id] = (max(_p_tot, 0.0), max(_n_tot, 0.0))
             return
         result = self.g.query(
             f"MATCH (o:Point {{id:$oid}})-[r:{rel_type}]->(c) "
@@ -1200,15 +1236,35 @@ class TortoiseEP:
         # deliberately: a separately-written guard is what let the forward path be
         # guarded while this one was not.
         _touched = getattr(self, '_scenario_touched', None)
-        # Same predicate and same operand-scale discipline as the forward path
-        # (see `_write_message`).
-        if _touched is not None and self._message_informs(
-                src_id, *(raw if raw is not None
-                          else (msg_alpha, msg_beta)), scale=scale):
-            _touched.add(src_id)
         _cache = getattr(self, '_back_cache', None)
+        _prev_msg = _cache.get(key, (0.0, 0.0)) if _cache is not None else (0.0, 0.0)
+        _raw_pair = raw if raw is not None else (msg_alpha, msg_beta)
+        if _touched is not None:
+            _prev_lam = float(_prev_msg[0]) - float(_prev_msg[1])
+            _raw_lam = float(_raw_pair[0]) - float(_raw_pair[1])
+            _clears_nonzero = (
+                abs(_prev_lam) > 1e-12
+                and abs(_raw_lam - _prev_lam) > 1e-9 * max(
+                    float(scale or 1.0), abs(_prev_lam), 1.0)
+            )
+            if self._message_informs(src_id, *_raw_pair, scale=scale) or _clears_nonzero:
+                _touched.add(src_id)
         if _cache is not None:
             _cache[key] = (msg_alpha, msg_beta)
+            _tc = getattr(self, "_tilt_cache", None)
+            if _tc is not None and src_id in _tc:
+                _p_tot, _n_tot = _tc[src_id]
+                _old_l = float(_prev_msg[0]) - float(_prev_msg[1])
+                _new_l = float(msg_alpha) - float(msg_beta)
+                if _old_l >= 0.0:
+                    _p_tot -= _old_l
+                else:
+                    _n_tot -= -_old_l
+                if _new_l >= 0.0:
+                    _p_tot += _new_l
+                else:
+                    _n_tot += -_new_l
+                _tc[src_id] = (max(_p_tot, 0.0), max(_n_tot, 0.0))
             return
         # #7902: sweep the SOURCE label (id index); widen the target traversal.
         for _q in epistemic_label_queries(
@@ -1327,14 +1383,36 @@ class TortoiseEP:
         """Exact Tilted-Beta cavity mean E[c_{claim \\ factor}] on [0, 1]."""
         clamped = getattr(self, "_clamped_boundary", None)
         nc = getattr(self, "_node_cache", None)
-        if clamped and claim_id in clamped and nc is not None and claim_id in nc:
-            a, b = nc[claim_id]
-            return a / (a + b) if (a + b) > 0 else 0.5
-        pos_tot, neg_tot = self._claim_incoming_tilts(claim_id)
         own_lam = float(own_msg[0]) - float(own_msg[1])
-        # Untouched node with pinned committed belief (e.g. scenario fallback)
-        # or direct graph-mode read when no tilt cache is hydrated:
-        if pos_tot == 0.0 and neg_tot == 0.0 and own_lam == 0.0:
+        if clamped and claim_id in clamped and nc is not None and claim_id in nc:
+            a_c, b_c = nc[claim_id]
+            mean_c = a_c / (a_c + b_c) if (a_c + b_c) > 0 else 0.5
+            if abs(own_lam) < 1e-12:
+                return mean_c
+            # Remove this cut edge's own tilt from the clamped boundary marginal
+            # so bidirectional cut edges in scenario() match run() without echo.
+            pos_tot, neg_tot = self._claim_incoming_tilts(claim_id)
+            if pos_tot > 0.0 or neg_tot > 0.0:
+                a0, b0 = self._claim_prior(claim_id, run_evidence)
+                m_full, _ = tilted_beta_moments(
+                    a0, b0, pos_tot - neg_tot, n_quad=max(self.n_quad, 12))
+                if abs(m_full - mean_c) < 1e-3:
+                    m_cav, _ = tilted_beta_moments(
+                        a0, b0, (pos_tot - neg_tot) - own_lam,
+                        n_quad=max(self.n_quad, 12))
+                    return m_cav
+            m_cav, _ = tilted_beta_moments(
+                a_c, b_c, -own_lam, n_quad=max(self.n_quad, 12))
+            return m_cav
+        pos_tot, neg_tot = self._claim_incoming_tilts(claim_id)
+        # Untouched node with pinned committed belief (e.g. scenario fallback),
+        # explicit run_evidence override, or direct graph-mode read:
+        if pos_tot == 0.0 and neg_tot == 0.0 and abs(own_lam) < 1e-12:
+            ev = (run_evidence if run_evidence is not None
+                  else getattr(self, "_active_evidence", None))
+            if ev and claim_id in ev:
+                a, b = ev[claim_id]
+                return a / (a + b) if (a + b) > 0 else 0.5
             if nc is not None and claim_id in nc:
                 a, b = nc[claim_id]
                 return a / (a + b) if (a + b) > 0 else 0.5
@@ -1378,7 +1456,12 @@ class TortoiseEP:
             id_a, id_b = input_ids
             by_target.setdefault(id_a, []).append((op_id, id_b, float(weight)))
             by_target.setdefault(id_b, []).append((op_id, id_a, float(weight)))
+        # Pass 1 (Jacobi): compute all cavity means and raw target tilts before
+        # mutating any message cache, ensuring exact symmetry across rivals and
+        # zero stale-cache mismatch between paired edges.
         d = self.damping
+        pending_writes: list[tuple[bool, str, str, str, tuple[float, float],
+                                   tuple[float, float], float]] = []
         for claim_id, rivals in by_target.items():
             w_max = max((w for _oid, _rid, w in rivals), default=0.0)
             if w_max <= 0.0:
@@ -1415,14 +1498,23 @@ class TortoiseEP:
                 damped_lam = d * raw_lam + (1.0 - d) * old_lam
                 damped_msg = self._tilt_to_msg(damped_lam)
                 scale = max(abs(raw_lam), abs(old_lam), 1.0)
-                if direct:
-                    self._write_back_message(
-                        claim_id, rival_id, *damped_msg, "NAND",
-                        raw=raw_msg, scale=scale)
-                else:
-                    self._write_message(
-                        op_id, claim_id, *damped_msg, "NAND",
-                        raw=raw_msg, scale=scale)
+                pending_writes.append(
+                    (direct, op_id, claim_id, rival_id, damped_msg, raw_msg, scale)
+                )
+        # Pass 2: commit damped messages + record per-pass scales.
+        _pass_scales = getattr(self, "_pass_scales", None)
+        for direct, op_id, claim_id, rival_id, damped_msg, raw_msg, scale in pending_writes:
+            if _pass_scales is not None:
+                _sc_key = (op_id, claim_id)
+                _pass_scales[_sc_key] = max(_pass_scales.get(_sc_key, 1.0), scale)
+            if direct:
+                self._write_back_message(
+                    claim_id, rival_id, *damped_msg, "NAND",
+                    raw=raw_msg, scale=scale)
+            else:
+                self._write_message(
+                    op_id, claim_id, *damped_msg, "NAND",
+                    raw=raw_msg, scale=scale)
 
     def _update_factor(self, op_id: str, op_type: str,
                        input_ids: list[str], weight: float = 1.0,
@@ -1532,6 +1624,31 @@ class TortoiseEP:
                         continue
                     surv *= (1.0 - min(max(cav_mu[other], 0.0), 1.0))
                 raw_lam = -w * (1.0 - surv)
+                raw_msg = self._tilt_to_msg(raw_lam)
+                old_lam = float(old_msgs[c][0]) - float(old_msgs[c][1])
+                damped_msg = self._tilt_to_msg(d * raw_lam + (1.0 - d) * old_lam)
+                scale = max(abs(raw_lam), abs(old_lam), 1.0)
+                if _pass_scales is not None:
+                    _pass_scales[(op_id, c)] = max(_pass_scales.get((op_id, c), 1.0), scale)
+                self._write_message(op_id, c, *damped_msg, _slot,
+                                    raw=raw_msg, scale=scale)
+            return
+
+        # N-ary mutual coherence (<->): symmetric clique matching _factor_pairs,
+        # order-invariant, neutral when all partners sit at 50%, bounded in [-w/2, +w/2].
+        if op_type == "coherence" and mutual:
+            cav_mu = {}
+            old_msgs = {}
+            for c in input_ids:
+                old_c = self._read_message(op_id, c, _slot)
+                old_msgs[c] = old_c
+                cav_mu[c] = self._cavity_mean(c, old_c)
+            denom = float(n - 1)
+            for c in input_ids:
+                avg_delta = sum(
+                    cav_mu[other] - 0.5 for other in input_ids if other != c
+                ) / denom
+                raw_lam = w * avg_delta
                 raw_msg = self._tilt_to_msg(raw_lam)
                 old_lam = float(old_msgs[c][0]) - float(old_msgs[c][1])
                 damped_msg = self._tilt_to_msg(d * raw_lam + (1.0 - d) * old_lam)
@@ -1654,6 +1771,8 @@ class TortoiseEP:
             self._tilt_cache[claim_id] = (pos_tilt, neg_tilt)
         if hasattr(self, "_conflict_cache"):
             self._conflict_cache[claim_id] = (conflict, pos_tilt, neg_tilt)
+        else:
+            self._direct_conflict = {claim_id: (conflict, pos_tilt, neg_tilt)}
         m1, m2 = tilted_beta_moments(
             a0, b0, net_lam, n_quad=max(self.n_quad, 12))
         alpha, beta = moments_to_beta(m1, m2)
@@ -3038,6 +3157,7 @@ class TortoiseEP:
         # keeps its deliberate listing. See ``sdk._review_prune`` for the
         # sibling scan that ALSO requires measurement.
         from .search_engine import (
+            CONTESTED_CONFLICT_THRESHOLD,
             beta_variance_cypher,  # #11702: the ONE width formula
             ep_measured_cypher,
             ep_prior_only_cypher,
@@ -3171,7 +3291,12 @@ class TortoiseEP:
                 f"WITH n, a, b, {beta_variance_cypher('a', 'b')} AS v "
                 # Entity labels store their text in name/title — a Point's
                 # ``content``-only read returned None for them.
-                "WHERE v > $t "
+                # ONTOLOGY v3.47 P16: when n.ep_conflict is stored by Tilted-Beta
+                # EP, use it (>= 0.5) so debated high-prior claims surface and
+                # measured neutral claims do not false-alarm; keep variance
+                # fallback for unmeasured/legacy claims where ep_conflict IS NULL.
+                "WHERE (n.ep_conflict IS NOT NULL AND toFloat(n.ep_conflict) >= $conflict_t) "
+                "   OR (n.ep_conflict IS NULL AND v > $t) "
                 # ``:Event`` writers stamp ``id`` (``entities._upsert_event``
                 # sets it "for edge matching") but key on ``eventId``, so the
                 # coalesce keeps the row ADDRESSABLE. The dedupe below keys on
@@ -3179,7 +3304,8 @@ class TortoiseEP:
                 f"RETURN {epistemic_identity('n')}, id(n), "
                 "       a, b, v, "
                 "       coalesce(n.content, n.name, n.title, n.label, '')",
-                params={"t": variance_threshold},
+                params={"t": variance_threshold,
+                        "conflict_t": CONTESTED_CONFLICT_THRESHOLD},
             ).result_set)
         # A multi-labelled node (``:Point:Object`` — a dual label ``update_point``
         # PROBES, never mints: no production path adds ``:Object`` to a ``:Point``)

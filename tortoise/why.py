@@ -96,6 +96,7 @@ from .live import (
     status_as_reported,  # #11928 r6: the ONE status-rendering rule (per label)
 )
 from .search_engine import (  # type: ignore[import-not-found]
+    CONTESTED_CONFLICT_THRESHOLD,
     CONTESTED_VARIANCE_THRESHOLD,
     # #11702: the ONE presence vocabulary. The canonical ``ep`` block is the
     # block `/v1/context`, the volunteer reflex and the pushed webhook all
@@ -123,11 +124,6 @@ from .security import (  # #11928 r8: the ONE entity_type -> label map
 )
 
 logger = logging.getLogger(__name__)
-
-# #16507 / ONTOLOGY v3.47 §10.5: active opposing conflict threshold separating
-# genuine debate (min(pos_tilt, neg_tilt) >= 0.5) from fresh unargued 50%
-# ignorance (ep_conflict == 0.0).
-CONTESTED_CONFLICT_THRESHOLD: float = 0.5
 
 # ── W4 flag ────────────────────────────────────────────────────────────────
 # Default OFF (production exposure gated by the epic's user-exposure gate —
@@ -655,9 +651,7 @@ def _assemble_ep_rows(rows: list, by_id: dict[str, dict]) -> None:
                                          ep_beta=row[12]))
         if not pair_stored:
             variance = 0.0
-        ep_conflict = (
-            float(row[15]) if (len(row) > 15 and row[15] is not None) else None
-        )
+        ep_conflict = numeric_operand(row[15]) if len(row) > 15 else None
         if ep_conflict is not None:
             is_contested = (
                 measured and state != EP_STATE_ABSENT
@@ -1461,28 +1455,27 @@ def assemble_why_blocks(
 # ── Enriched-item projection (§3.1.1 / §6.1 — search/recall surfaces) ─────
 
 def _contested_from_item(item: dict, block: dict | None) -> bool:
-    """Derive the item's contestation signal: the item's own ``ep`` wins
-    (annotate_ep_batch already computed it), else the canonical block's.
-    Tolerant coercion: a non-float variance on a rogue item is treated as
-    unmeasured (False) — never raises into the recall turn."""
+    """Derive the item's contestation signal: opposing-evidence ``conflict``
+    (ONTOLOGY v3.47 P16) takes precedence when present on either the item or
+    its canonical block; otherwise fall back to ``item["ep"]`` / ``block["ep"]``.
+    Tolerant coercion: non-numeric values never raise into the recall turn."""
     ep = item.get("ep")
+    block_ep = block.get("ep") if isinstance(block, dict) else None
     if isinstance(ep, dict):
+        if ep.get("conflict") is not None:
+            c = numeric_operand(ep.get("conflict"))
+            if c is not None:
+                return c >= CONTESTED_CONFLICT_THRESHOLD
+        if isinstance(block_ep, dict) and block_ep.get("conflict") is not None:
+            return bool(block_ep.get("contested"))
         if ep.get("contested"):
             return True
-        if ep.get("conflict") is not None:
-            try:
-                return float(ep.get("conflict") or 0.0) >= CONTESTED_CONFLICT_THRESHOLD
-            except (TypeError, ValueError):
-                pass
         if ep.get("has_ep"):
-            try:
-                variance = float(ep.get("variance") or 0.0)
-            except (TypeError, ValueError):
-                variance = 0.0
+            variance = numeric_operand(ep.get("variance")) or 0.0
             if variance > CONTESTED_VARIANCE_THRESHOLD:
                 return True
-    if block and isinstance(block.get("ep"), dict):
-        return bool(block["ep"].get("contested"))
+    if isinstance(block_ep, dict):
+        return bool(block_ep.get("contested"))
     return False
 
 

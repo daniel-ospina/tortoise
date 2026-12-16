@@ -751,7 +751,8 @@ def _journal_instant(ev: dict, key: str = "ts") -> str:
 # admitted by one dispatcher and rejected by the other — the #330 parity
 # contract, and the reason this is a single helper rather than two copies.
 BELIEF_PROPS: tuple = ("confidence", "posterior_alpha", "posterior_beta",
-                       "lastDreamedAt")
+                       "lastDreamedAt", "ep_conflict",
+                       "ep_support_pressure", "ep_attack_pressure")
 # #2884 A5: the terminalizing flag that rides the SAME record. `assess_source`
 # flags a stale assessment EP-dead in the one live statement that decays it
 # (`SET p.outdated = true, {decay_clause}`), so the ConfidenceChanged record
@@ -783,6 +784,8 @@ AUTHOR_BASELINE_PROPS: tuple = ("baseline_alpha", "baseline_beta")
 # reader.
 _BELIEF_NUMERIC_PROPS: tuple = ("confidence", "posterior_alpha",
                                 "posterior_beta",
+                                "ep_conflict", "ep_support_pressure",
+                                "ep_attack_pressure",
                                 "baseline_alpha", "baseline_beta")
 
 
