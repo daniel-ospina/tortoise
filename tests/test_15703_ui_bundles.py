@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import re
 import tomllib
 from html.parser import HTMLParser
 from pathlib import Path
@@ -7,6 +9,27 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SENSE_MAKING_SRC_DIR = REPO_ROOT / "website" / "apps" / "dashboard" / "src" / "sense-making-ui"
+SOURCE_SUFFIXES = {".js", ".jsx", ".css", ".html"}
+SOURCE_HASH_META_RE = re.compile(
+    r'<meta name="tortoise-source-hash" content="([0-9a-f]{64})" />'
+)
+
+
+def _sense_making_source_hash() -> str:
+    """Mirror of senseMakingSourceHash() in build-mcp-apps.mjs."""
+    entries = sorted(
+        (p.relative_to(SENSE_MAKING_SRC_DIR).as_posix(), p)
+        for p in SENSE_MAKING_SRC_DIR.rglob("*")
+        if p.is_file() and p.suffix in SOURCE_SUFFIXES
+    )
+    digest = hashlib.sha256()
+    for rel, path in entries:
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
 
 
 class _AssetAuditParser(HTMLParser):
@@ -67,6 +90,24 @@ def test_ui_bundle_is_self_contained_inline_and_tenant_free(name: str) -> None:
 
     for forbidden in ("org-", "team-sm-", "http://127.0.0.1", "http://localhost"):
         assert forbidden not in html, f"Bundle must remain static and tenant-free (found {forbidden!r})"
+
+
+def test_ui_bundles_match_their_shared_source_freshness_marker() -> None:
+    from tortoise.ui_bundles import load_ui_bundle
+
+    expected = _sense_making_source_hash()
+    for name in ("decision-card", "goal-cascade-card"):
+        html = load_ui_bundle(name)
+        match = SOURCE_HASH_META_RE.search(html)
+        assert match is not None, (
+            f"{name}.html lacks the tortoise-source-hash marker — "
+            "regenerate with `npm run build:mcp-apps`"
+        )
+        assert match.group(1) == expected, (
+            f"{name}.html is stale against src/sense-making-ui/ "
+            f"(bundle={match.group(1)[:12]} source={expected[:12]}) — "
+            "run `npm run build:mcp-apps`"
+        )
 
 
 def test_ui_bundle_rejects_path_traversal_and_ships_in_package_data() -> None:

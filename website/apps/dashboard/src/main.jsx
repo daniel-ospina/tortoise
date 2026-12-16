@@ -1,7 +1,7 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import { parseMapHash, buildMapHash, savePendingMapHash, consumePendingMapHash } from './workspaceRoute.js'
+import { parseMapHash, buildMapHash, savePendingMapHash, resolveInitialMapRoute } from './workspaceRoute.js'
 import { MapView } from './MapView.jsx'
 // #1623: plan display data (build-time import of product/pricing.json).
 // #4336: TIER_LABELS is the display-name map; its parity against
@@ -2881,7 +2881,7 @@ function claimIntentInFlight() {
     }
   }
 
-  const initialMapRoute = (() => parseMapHash(initialHash) || parseMapHash(consumePendingMapHash()))()
+  const [initialMapRoute] = React.useState(() => resolveInitialMapRoute(initialHash))
   const initialTab = (() => {
     const h = initialHash
     if (h.startsWith('#/')) {

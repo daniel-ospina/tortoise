@@ -34,7 +34,7 @@ this document classifies **statements**.
 
 | what | count |
 |---|---|
-| product surface (`tortoise/**/*.py`, test modules excluded) | **359** files scanned |
+| product surface (`tortoise/**/*.py`, test modules excluded) | **360** files scanned |
 | files carrying at least one statement site | **114** |
 | **statement sites (this census)** | **1473** |
 | of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **957** (656 read, 301 write) |
@@ -1273,9 +1273,11 @@ remain outside the static count, as tracked in #16039.
 
 ⛔ **CUT (`#16039`, `fix/16039-skos-phase1-residuals`) — re-cut by RUNNING `tools/cypher_inventory.py` after indexing the graph-first SKOS wrapper doors (`_exec_skos_cypher`, `_write_taxonomy`) and flattening chained `+` string concatenations in `_resolve_text`.** All **43** previously invisible SKOS wrapper call sites across `tortoise/projection/{__init__,edges,entities}.py` now resolve statically with **0** new `unresolved` sites and **0** new `non_cypher_door_calls`: `sites` 1396→**1439** (+43), `candidates`/`shape_plain_read` 643→**648** (+5), `shape_plain_write` 284→**301** (+17), `shape_plain` 927→**949** (+22), `shape_adjacency_write` 100→**119** (+19), `shape_adjacency` 308→**327** (+19), `shape_traversal`/`shape_traversal_read` 4→**6** (+2), `partial` 361→**368** (+7), and `ast_door_calls` 1713→**1756** (= 1439 + 317); `files` **111**, `files_scanned` **355**, `unresolved` **107**, `non_cypher_door_calls` **317**, `shape_adjacency_read` **208**, `ep` **31** (20/11), `ddl` **17**, and `fulltext` **2** hold. `--check` prints `25 pinned counts match`.
 
+⛔ **THE `#16468` CUT — ONE new scanned product module that carries NO Cypher, so exactly ONE pin moves (`files_scanned` 359→**360**).** `tortoise/ui_bundles/__init__.py` (the package stub for the single-file MCP App HTML bundles) is product surface and the census SCANS it, so `files_scanned` moves by one. It issues no Cypher and calls no door — measured, not asserted: `grep -cE '\.(ro_)?(query|execute)\s*\('` reads **0** on the module, so no Appendix A row is added and `sites` **1473**, `files` **114**, `unresolved` **107**, `candidates` **656**, `non_cypher_door_calls` **317**, `ast_door_calls` **1790** and every shape and shape-role pin are unchanged. Re-cut by RUNNING `tools/cypher_inventory.py --check` at this tree, never by arithmetic on the marker: it printed `DRIFT files_scanned: doc=359 tool=360` before this re-cut and prints `25 pinned counts match` after it. §0's table row moves with it.
+
 <!-- cypher-inventory:sites = 1473 -->
 <!-- cypher-inventory:files = 114 -->
-<!-- cypher-inventory:files_scanned = 359 -->
+<!-- cypher-inventory:files_scanned = 360 -->
 <!-- cypher-inventory:unresolved = 107 -->
 <!-- cypher-inventory:candidates = 656 -->
 <!-- cypher-inventory:shape_adjacency = 353 -->

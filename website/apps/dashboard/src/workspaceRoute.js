@@ -71,9 +71,24 @@ function defaultStorage() {
   }
 }
 
+function clearPendingMapHash(storage = defaultStorage()) {
+  if (!storage) return
+  try {
+    storage.removeItem(PENDING_MAP_HASH_KEY)
+  } catch {
+    /* ignore storage faults */
+  }
+}
+
 export function savePendingMapHash(rawHash, storage = defaultStorage()) {
+  if (!storage) return false
   const parsed = parseMapHash(rawHash)
-  if (!parsed || !storage) return false
+  if (!parsed) {
+    // A non-map bounce must not leave an older deep link behind to resurface
+    // after a later re-auth.
+    clearPendingMapHash(storage)
+    return false
+  }
   try {
     storage.setItem(PENDING_MAP_HASH_KEY, buildMapHash(parsed))
     return true
@@ -92,4 +107,13 @@ export function consumePendingMapHash(storage = defaultStorage()) {
   } catch {
     return null
   }
+}
+
+// Resolve the landing Map route once on mount: prefer the URL's own map hash but
+// ALWAYS consume (and clear) any pending hash so a saved deep link cannot resurface
+// after a later non-map auth bounce.
+export function resolveInitialMapRoute(rawHash, storage = defaultStorage()) {
+  const fromHash = parseMapHash(rawHash)
+  const pending = consumePendingMapHash(storage)
+  return fromHash || parseMapHash(pending)
 }

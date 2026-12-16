@@ -5,6 +5,7 @@ import {
   buildMapHash,
   savePendingMapHash,
   consumePendingMapHash,
+  resolveInitialMapRoute,
 } from './workspaceRoute.js'
 
 function makeMemoryStorage() {
@@ -56,4 +57,36 @@ test('savePendingMapHash and consumePendingMapHash round-trip valid map routes o
   const consumed = consumePendingMapHash(storage)
   assert.equal(consumed, '#/map/decision/dec-9?graph=g2')
   assert.equal(consumePendingMapHash(storage), null)
+})
+
+test('savePendingMapHash clears a stale pending entry when the current hash is not a map route', () => {
+  const storage = makeMemoryStorage()
+  assert.equal(savePendingMapHash('#/map/goal/g1', storage), true)
+  assert.equal(savePendingMapHash('#/overview', storage), false)
+  assert.equal(storage.getItem('tortoise.pendingMapHash'), null)
+  assert.equal(consumePendingMapHash(storage), null)
+})
+
+test('resolveInitialMapRoute consumes the pending hash even when the landing hash already parses as a map route', () => {
+  const storage = makeMemoryStorage()
+  savePendingMapHash('#/map/goal/stale?graph=old', storage)
+  assert.deepEqual(resolveInitialMapRoute('#/map/goal/landing', storage), {
+    kind: 'goal',
+    id: 'landing',
+    graphId: null,
+  })
+  assert.equal(storage.getItem('tortoise.pendingMapHash'), null)
+  assert.equal(resolveInitialMapRoute('#/overview', storage), null)
+})
+
+test('resolveInitialMapRoute falls back to the pending map hash on a non-map landing and consumes it once', () => {
+  const storage = makeMemoryStorage()
+  savePendingMapHash('#/workspace/decision/dec-9?graph=g2', storage)
+  assert.deepEqual(resolveInitialMapRoute('#/overview', storage), {
+    kind: 'decision',
+    id: 'dec-9',
+    graphId: 'g2',
+  })
+  assert.equal(storage.getItem('tortoise.pendingMapHash'), null)
+  assert.equal(resolveInitialMapRoute('#/overview', storage), null)
 })
