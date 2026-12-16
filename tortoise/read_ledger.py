@@ -179,6 +179,7 @@ KEY_FIELDS: dict[str, str] = {
     # names for `Subject`/`Object` under #9881.
     "Source": "id",
     "Session": "id",
+    "Concept": "id",
 }
 
 #: A line longer than this is dropped. The bound is NOT what prevents interleaving
