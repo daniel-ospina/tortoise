@@ -66,7 +66,7 @@ def _run_all(sdk: TortoiseSDK) -> tuple[dict[str, float], bool]:
             "RETURN n.id, n.ep_alpha, n.ep_beta"
         ).result_set
     }
-    ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=100, tol=1e-4, evidence=ev)
+    ep = TortoiseEP(proj, damping=0.5, n_quad=8, max_iter=50, tol=1e-4, evidence=ev)
     if op_ids:
         _iters, converged = ep.run(op_ids, max_hops=None)
     else:
@@ -112,12 +112,14 @@ def _prior_mean(sdk: TortoiseSDK, pid: str) -> float:
 
 @pytest.mark.xfail(strict=True, reason="P1 (#16525): remove 75% DECIDE_PART_KINDS/modifier default and 52.4% unsourced author bump")
 def test_p1_neutral_unsourced_default(sdk):
-    """P1: Any claim, decision part, authored claim, or mitigation with no
-    real :Source starts at exact 50% (no 75% or 52.4% exceptions)."""
+    """P1: Any claim, entity, decision part, authored claim, or relevance
+    modifier with no real :Source starts at exact 50% (no 75% or 52.4%
+    exceptions)."""
     stmt = _claim(sdk, "unsourced plain statement")
     authored = _claim(sdk, "unsourced authored statement", credibility="medium")
     option = _claim(sdk, "unsourced option point", kind="option")
     criterion = _claim(sdk, "unsourced criterion point", kind="criterion")
+    entity_obj = sdk._create_object("unsourced object entity", objectKind="WorkItem")["id"]
 
     a = _claim(sdk, "link source")
     b = _claim(sdk, "link target")
@@ -134,12 +136,26 @@ def test_p1_neutral_unsourced_default(sdk):
         ("authored(medium)", authored),
         ("option", option),
         ("criterion", criterion),
-        ("mitigation", mit_id),
+        ("relevance modifier", mit_id),
     ]:
         start = _prior_mean(sdk, pid)
         assert abs(start - 0.5) < 1e-3, (
             f"P1 violated: unsourced {label} started at {start:.4f} instead of 0.50"
         )
+
+    ent_row = sdk._get_proj().g.query(
+        "MATCH (o:Object {id:$id}) RETURN o.confidence, o.ep_alpha, o.ep_beta",
+        params={"id": entity_obj},
+    ).result_set[0]
+    e_conf, e_a, e_b = ent_row
+    ent_start = (
+        float(e_a) / (float(e_a) + float(e_b))
+        if e_a is not None and e_b is not None and (float(e_a) + float(e_b)) > 0
+        else (float(e_conf) if e_conf is not None else 0.5)
+    )
+    assert abs(ent_start - 0.5) < 1e-3, (
+        f"P1 violated: unsourced Object entity started at {ent_start:.4f} instead of 0.50"
+    )
 
 
 def test_p2_source_tiers_and_anti_sybil(sdk):
@@ -500,22 +516,32 @@ def test_p11_direction_and_neutral_edges(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P12 (#16507): 3-node support cycle lifts symmetrically and converges cleanly")
+@pytest.mark.xfail(strict=True, reason="P12 (#16507): 3-node support and attack cycles converge cleanly to bounded, symmetric outcomes")
 def test_p12_cycle_and_heavy_debate_stability(sdk):
-    """P12: 3-node support cycle and opposing cycle converge cleanly to bounded,
-    symmetric outcomes."""
-    c1, c2, c3 = (_claim(sdk, f"cycle {i}") for i in range(3))
+    """P12: 3-node support cycle and 3-node opposing (attack) cycle converge
+    cleanly to bounded, symmetric outcomes."""
+    c1, c2, c3 = (_claim(sdk, f"impl cycle {i}") for i in range(3))
     for pid in (c1, c2, c3):
         _set_prior(sdk, pid, 1.0, 1.0)
     sdk._create_operator("IMPL", c1, [c2], direction="->")
     sdk._create_operator("IMPL", c2, [c3], direction="->")
     sdk._create_operator("IMPL", c3, [c1], direction="->")
 
+    n1, n2, n3 = (_claim(sdk, f"nand cycle {i}") for i in range(3))
+    for pid in (n1, n2, n3):
+        _set_prior(sdk, pid, 1.0, 1.0)
+    sdk._create_operator("NAND", n1, [n2], direction="->")
+    sdk._create_operator("NAND", n2, [n3], direction="->")
+    sdk._create_operator("NAND", n3, [n1], direction="->")
+
     confs, conv = _run_all(sdk)
-    assert conv, "P12 violated: 3-cycle failed to converge"
+    assert conv, "P12 violated: 3-cycles failed to converge"
     vals = [confs[c1], confs[c2], confs[c3]]
-    assert max(vals) - min(vals) < 1e-2, f"P12 violated: symmetric 3-cycle broke symmetry: {vals}"
-    assert all(0.5 < v < 0.9 for v in vals), f"P12 violated: 3-cycle out of sane bounds: {vals}"
+    assert max(vals) - min(vals) < 1e-2, f"P12 violated: symmetric IMPL 3-cycle broke symmetry: {vals}"
+    assert all(0.5 < v < 0.9 for v in vals), f"P12 violated: IMPL 3-cycle out of sane bounds: {vals}"
+    nvals = [confs[n1], confs[n2], confs[n3]]
+    assert max(nvals) - min(nvals) < 1e-2, f"P12 violated: symmetric NAND 3-cycle broke symmetry: {nvals}"
+    assert all(0.1 < v < 0.5 for v in nvals), f"P12 violated: NAND 3-cycle out of sane bounds: {nvals}"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -672,11 +698,34 @@ def test_p13d_support_and_dependency_coexist_and_mitigate_separately(sdk):
         charge="decrease", magnitude="decisive",
     )
 
+    # Independent modulation check: mitigating dependency leaves IMPL lift intact when Acme is strong (91%)
+    acme_hi_unmit = _claim(sdk, "close acme high (unmitigated dep)")
+    rev_hi_unmit = _claim(sdk, "hit Q2 revenue high (unmitigated dep)")
+    _set_prior(sdk, acme_hi_unmit, 10.0, 1.0)
+    _set_prior(sdk, rev_hi_unmit, 1.0, 1.0)
+    sdk._create_operator("IMPL", acme_hi_unmit, [rev_hi_unmit], direction="->")
+    sdk._create_operator("coherence", rev_hi_unmit, [acme_hi_unmit], semantics="dependsOn")
+
+    acme_hi_mit = _claim(sdk, "close acme high (mitigated dep)")
+    rev_hi_mit = _claim(sdk, "hit Q2 revenue high (mitigated dep)")
+    _set_prior(sdk, acme_hi_mit, 10.0, 1.0)
+    _set_prior(sdk, rev_hi_mit, 1.0, 1.0)
+    sdk._create_operator("IMPL", acme_hi_mit, [rev_hi_mit], direction="->")
+    dep_hi_op = sdk._create_operator("coherence", rev_hi_mit, [acme_hi_mit], semantics="dependsOn")["id"]
+    sdk._mitigate_operator(
+        dep_hi_op, "backup pipeline still leaves direct IMPL revenue lift intact",
+        charge="decrease", magnitude="decisive",
+    )
+
     confs, conv = _run_all(sdk)
     assert conv
     assert confs[rev_unmit] < confs[rev_mit], (
         f"P13d violated: mitigating dependency did not cushion downside "
         f"({confs[rev_unmit]:.4f} vs {confs[rev_mit]:.4f})"
+    )
+    assert confs[rev_hi_mit] > 0.60 and abs(confs[rev_hi_mit] - confs[rev_hi_unmit]) < 1e-3, (
+        f"P13d violated: mitigating dependency distorted independent IMPL lift "
+        f"({confs[rev_hi_mit]:.4f} vs {confs[rev_hi_unmit]:.4f})"
     )
 
 
@@ -740,6 +789,19 @@ def test_p14_relevance_modulators_cancel_and_scale(sdk):
     )["id"]
     _set_prior(sdk, m_ref, 0.05, 10.0)  # ~0.5% disproven
 
+    # Bounded same-side stacking: 4x strong upward modifiers stay bounded (no explosion)
+    s_stack = _claim(sdk, "stacked-mit supporter")
+    t_stack = _claim(sdk, "stacked-mit target")
+    _set_prior(sdk, s_stack, 10.0, 1.0)
+    _set_prior(sdk, t_stack, 1.0, 1.0)
+    op_stack = sdk._create_operator("IMPL", s_stack, [t_stack], direction="->")["id"]
+    for i in range(4):
+        m_st = sdk._mitigate_operator(
+            op_stack, f"stacked relevance boost {i}",
+            charge="increase", magnitude="strong",
+        )["id"]
+        _set_prior(sdk, m_st, 10.0, 1.0)
+
     confs, conv = _run_all(sdk)
     assert conv
     base = confs[t_base]
@@ -752,6 +814,9 @@ def test_p14_relevance_modulators_cancel_and_scale(sdk):
     )
     assert abs(confs[t_ref] - base) < 0.01, (
         f"P14 violated: disproven mitigation still distorted target ({confs[t_ref]:.4f} vs base {base:.4f})"
+    )
+    assert base < confs[t_stack] < 0.95, (
+        f"P14 violated: stacked upward modifiers unbounded or inert ({confs[t_stack]:.4f} vs base {base:.4f})"
     )
 
 
@@ -800,11 +865,25 @@ def test_p15_choice_sets_fair_scaling_and_draft_ranking(sdk):
         f"P15 violated: 9 filler options crushed supported winner down to {confs[opts10_win[0]]:.4f}"
     )
 
-    # Part B: Draft decision options in tortoise_rank_options must compete
-    q = sdk.write_question(["draft option A", "draft option B"], ["evidence for A"], 0)
-    decision_id = q["decision_id"]
-    opt_a, opt_b = q["option_ids"]
+    # Part B: Open decision with two genuine status="draft" options — inert in
+    # committed belief, actively competing inside read-only tortoise_rank_options
+    dec = sdk._create_event("Open protocol choice", "decision")
+    decision_id = dec["id"]
+    opt_a = sdk._create_object("draft option A", objectKind="WorkItem", status="draft")["id"]
+    opt_b = sdk._create_object("draft option B", objectKind="WorkItem", status="draft")["id"]
+    sdk.link_entities("consideredIn", opt_a, decision_id)
+    sdk.link_entities("consideredIn", opt_b, decision_id)
+    ev_a = _claim(sdk, "strong evidence for draft option A")
+    _set_prior(sdk, ev_a, 10.0, 1.0)
+    sdk._create_operator("IMPL", ev_a, [opt_a], direction="->")
     assert sdk._choice_set_write(word="mutuallyExclusive", source=decision_id, members=[opt_a, opt_b]).get("ok")
+
+    confs_after, conv_after = _run_all(sdk)
+    assert conv_after
+    assert abs(confs_after[opt_a] - 0.5) < 1e-3 and abs(confs_after[opt_b] - 0.5) < 1e-3, (
+        f"P15 violated: draft options leaked into committed belief: "
+        f"A={confs_after[opt_a]:.4f}, B={confs_after[opt_b]:.4f}"
+    )
 
     ranked = sdk._rank_options(decision_id)
     by_opt = {row["option_id"]: row["confidence"] for row in ranked["options"]}
@@ -820,10 +899,11 @@ def test_p15_choice_sets_fair_scaling_and_draft_ranking(sdk):
 
 
 @pytest.mark.xfail(strict=True, reason="P16 (#16507): active opposing debate at 50% surfaced as contested on retrieval without flagging fresh 50% claims")
-def test_p16_conflict_vs_ignorance_surfaced_on_retrieval(sdk):
+def test_p16_conflict_vs_ignorance_surfaced_on_retrieval(sdk, monkeypatch):
     """P16: An unargued 50% claim is NOT flagged contested on retrieval, while
     a heavily debated 50% claim (5 strong pro + 5 strong con) IS explicitly
     flagged as contested/conflicted in why/retrieval output."""
+    monkeypatch.setenv("TORTOISE_W4_ENRICHMENT", "1")
     fresh = _claim(sdk, "fresh unargued claim")
     _set_prior(sdk, fresh, 1.0, 1.0)
 
