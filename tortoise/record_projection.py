@@ -452,13 +452,6 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # `*_record_*.sql` glob ships it, so an unlisted file is invisible to
     # `tests/test_9231_record_migrations_trigger.py`'s reverse direction.
     "20261216020000_record_source_edit_binding.sql",
-    # #16378 Slice 2 — Session anonymous retry durability (Option C-2):
-    # `public.session_delivery_binding` binds each SessionRecorded /
-    # SessionDeleted delivery to its session and deterministic decision so a
-    # retry cannot revive a deleted Session or mutate its replacement. It
-    # contributes no COLUMN the projection reads; it is listed for the registry
-    # reason this tuple's header states.
-    "20261217000000_record_session_delivery_binding.sql",
     # #16472 — the batch lifecycle read's index seek. Four partial
     # `journal_event` indexes (the id-coordinate arm, the object-name arm, and
     # the two `about_entities` spellings) so `_LIFECYCLE_EVENTS_FOR_BATCH_SQL`
@@ -476,6 +469,13 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # Contributes no new column or refusal; listed in the registry tuple so
     # `pyproject.toml`'s `*_record_*.sql` glob and `test_9231` stay closed.
     "20261216235959_record_skos_topics_backfill.sql",
+    # #16378 Slice 2 — Session anonymous retry durability (Option C-2):
+    # `public.session_delivery_binding` binds each SessionRecorded /
+    # SessionDeleted delivery to its session and deterministic decision so a
+    # retry cannot revive a deleted Session or mutate its replacement. It
+    # contributes no COLUMN the projection reads; it is listed for the registry
+    # reason this tuple's header states.
+    "20261217000000_record_session_delivery_binding.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -4966,7 +4966,7 @@ def _upsert_statement(
             param_columns.extend(["node_key"] * len(key_params))
         if gate is not None:
             params.extend(gate.params)
-            param_columns.extend(["gate"] * len(gate.params))
+            param_columns.extend([""] * len(gate.params))
     sql = (
         f"INSERT INTO public.{node.table} ({', '.join(map(_node_column_sql, columns))}) "
         f"{source} "
@@ -5474,7 +5474,11 @@ def _patch_statement(
         if len(bound.params) == 1:
             param_columns.append("node_key")
         elif bound.params:
-            param_columns.extend(("org_id", "graph_id", "edit_key"))
+            # The third bind is a lookup key in the binding table (edit_key /
+            # digest), not a column on the node table — attribute it as a
+            # non-column parameter rather than naming a column that does not
+            # exist on `node.table`.
+            param_columns.extend(("org_id", "graph_id", *([""] * (len(bound.params) - 2))))
     elif node.table == "source":
         target, values = _render_value(_source_mutation_target(org_id, graph_id, key))
         predicate = f"node_key = {target}"
