@@ -106,12 +106,12 @@ def _defer_derived_embedding_allowed(text: object) -> bool:
     if not (isinstance(text, str) and text):
         return False
     try:
-        from tortoise import embed_gate, embed_seam
+        from tortoise import embed_seam
+        from tortoise.embeddings import embed_gate_allows
 
         if not embed_seam.resolve_write_async_enabled():
             return False
-        if embed_gate.embed_gate_enabled() and \
-                embed_gate.embedding_verdict(text) is not None:
+        if not embed_gate_allows(text):
             return False
         from tortoise.projection import replay_window_open
 

@@ -1503,7 +1503,10 @@ module altogether, `_embed_seam_health` publishes every key as `null`, `injected
 | `TORTOISE_EMBED_WRITE_QUEUE_MAX` | `1024` | Bounded queue depth for the async write-embedding queue; a full queue declines non-silently (`dropped_full`, `on_decline`, repair hint). |
 
 All of them are re-read **per call**, so a test or an in-process bulk job can retarget the seam
-without a restart. ⛔ A SERVER cannot: it cannot acquire a new environment, so changing a lever on a
+without a restart — except `TORTOISE_EMBED_WRITE_QUEUE_MAX`, which is read when the process-wide
+`WriteEmbedQueue` is constructed on first use; changing it takes effect only after
+`embed_seam.reset_seam()` / `shutdown_write_async()` rebuilds the queue (a new queue bound, not an
+in-place resize). ⛔ A SERVER cannot: it cannot acquire a new environment, so changing a lever on a
 deployed machine means rolling it (see "Rollback is one variable" below).
 
 #### Default posture, stated

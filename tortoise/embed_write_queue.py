@@ -60,41 +60,55 @@ _REPAIR_HINT_LOCK = threading.Lock()
 _FORK_LOCK = threading.Lock()
 
 
+#: Bounded state for the deferred-write freshness guard (#16529):
+#:
+#: * `_WRITE_GEN` is a per-(label, key) generation counter, an ORDERED map
+#:   capped at `_WRITE_GEN_MAX` entries (oldest evicted) so a long-lived server
+#:   writing many entities does not retain one entry per node forever. Eviction
+#:   only weakens the freshness guard for the evicted key (the next deferred
+#:   write for it reads generation 0), which is the safe direction.
+#: * the write locks are a FIXED striped table, not one lock per key: a
+#:   per-key dict would itself grow without bound. 64 stripes keep unrelated
+#:   entities from stalling each other in practice with a constant footprint.
+_WRITE_GEN_MAX = 4096
+_KEY_LOCK_STRIPES = 64
+
+
+def _fresh_key_locks() -> list[threading.Lock]:
+    return [threading.Lock() for _ in range(_KEY_LOCK_STRIPES)]
+
+
 def _reset_locks_after_fork() -> None:
     """Replace inherited module locks in a forked child (may be held elsewhere)."""
     global _REPAIR_HINT_LOCK, _FORK_LOCK, _WRITE_GEN_LOCK, _KEY_LOCKS
     _REPAIR_HINT_LOCK = threading.Lock()
     _FORK_LOCK = threading.Lock()
     _WRITE_GEN_LOCK = threading.Lock()
-    _KEY_LOCKS = {}
+    _KEY_LOCKS = _fresh_key_locks()
     _WRITE_GEN.clear()
 
 
 if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
     os.register_at_fork(after_in_child=_reset_locks_after_fork)
 
-#: Per-(label, key) generation for the deferred-write freshness guard: a
-#: queue-declined synchronous fallback write bumps the generation, so an older
-#: deferred callback that started before it skips the overwrite. The lock is
-#: PER KEY so a slow worker query for one node never stalls folds of another.
 _WRITE_GEN_LOCK = threading.Lock()
-_WRITE_GEN: dict[tuple[str, str], int] = {}
-_KEY_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_WRITE_GEN: collections.OrderedDict[tuple[str, str], int] = \
+    collections.OrderedDict()
+_KEY_LOCKS: list[threading.Lock] = _fresh_key_locks()
 
 
 def _key_lock(key: tuple[str, str]) -> threading.Lock:
-    with _WRITE_GEN_LOCK:
-        lock = _KEY_LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _KEY_LOCKS[key] = lock
-        return lock
+    return _KEY_LOCKS[hash(key) % len(_KEY_LOCKS)]
 
 
 def deferred_generation(label: str, key_value: str) -> int:
     """The current write generation for one node (captured before submitting)."""
+    key = (label, key_value)
     with _WRITE_GEN_LOCK:
-        return _WRITE_GEN.get((label, key_value), 0)
+        value = _WRITE_GEN.get(key, 0)
+        if key in _WRITE_GEN:
+            _WRITE_GEN.move_to_end(key)
+        return value
 
 
 def reset_repair_hint() -> None:
@@ -551,4 +565,7 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
         if bump_generation:
             with _WRITE_GEN_LOCK:
                 _WRITE_GEN[key] = current + 1
+                _WRITE_GEN.move_to_end(key)
+                while len(_WRITE_GEN) > _WRITE_GEN_MAX:
+                    _WRITE_GEN.popitem(last=False)
         return True

@@ -2424,6 +2424,22 @@ BOUNDED_SCOPE_GRAPH_FOLD = "graph_fold"
 BOUNDED_SCOPE_RECORD_DERIVATION = "record_derivation"
 
 
+def embed_gate_allows(content: object) -> bool:
+    """#16529: would ``encode_for_row`` admit this text past the `#5008` EMBED gate?
+
+    The gate's ONE enforcement point stays `encode_for_row` (pinned by
+    `tests/test_embed_gate_5008.py::test_the_EMBED_flag_is_read_at_the_submission_seam_only`).
+    This asks the SAME gate the same question so the deferred write-embedding
+    path never defers an encode the synchronous seam would refuse, without
+    opening a second ``embed_gate_enabled()`` read site.
+    """
+    if not (isinstance(content, str) and content):
+        return False
+    if not embed_gate.embed_gate_enabled():
+        return True
+    return embed_gate.embedding_verdict(content) is None
+
+
 def encode_for_row(
     content: str,
     expected_dim: int | None,
