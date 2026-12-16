@@ -6321,6 +6321,13 @@ async def _lifespan(app):
         with suppress(Exception):
             _loop = asyncio.get_running_loop()
             await _drain_shutdown_work(_loop)
+        # #16529: drain the bounded async write-embedding queue before the
+        # process exits. Bounded inside `shutdown_write_async`; a wedged
+        # backing must not hold shutdown open.
+        with suppress(Exception):
+            from tortoise.embed_seam import shutdown_write_async
+
+            shutdown_write_async(drain=True)
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 

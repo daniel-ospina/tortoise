@@ -195,6 +195,10 @@ ENV_WRITE_EXTERNAL_MODEL = "TORTOISE_EMBED_WRITE_EXTERNAL_MODEL"
 ENV_WRITE_CHUNK_SIZE = "TORTOISE_EMBED_WRITE_CHUNK_SIZE"
 ENV_WRITE_HOST_BACKPRESSURE = "TORTOISE_EMBED_WRITE_HOST_BACKPRESSURE"
 ENV_WRITE_YIELD_MS = "TORTOISE_EMBED_WRITE_YIELD_MS"
+#: #16529 (D1 Option A Slice 2) — opt-in bounded async write-embedding queue.
+#: Default OFF so every existing write path keeps its synchronous default.
+ENV_WRITE_ASYNC = "TORTOISE_EMBED_WRITE_ASYNC"
+ENV_WRITE_QUEUE_MAX = "TORTOISE_EMBED_WRITE_QUEUE_MAX"
 
 #: EVERY lever this module reads, in one place. ``tests/conftest.py`` clears this
 #: tuple between tests, so a lever that is added without being listed here leaks
@@ -222,6 +226,8 @@ SEAM_ENV_LEVERS: tuple[str, ...] = (
     ENV_WRITE_CHUNK_SIZE,
     ENV_WRITE_HOST_BACKPRESSURE,
     ENV_WRITE_YIELD_MS,
+    ENV_WRITE_ASYNC,
+    ENV_WRITE_QUEUE_MAX,
     # Read by the WORKER process, not by this module
     # (``tortoise.embed_worker.ENV_WORKER_REQUIRE_PEER``), and listed here because
     # this tuple is the env-lever CENSUS the test fixture clears — a lever the
@@ -551,6 +557,22 @@ def resolve_write_yield_ms() -> float:
     return _env_float(
         ENV_WRITE_YIELD_MS, DEFAULT_WRITE_YIELD_MS, minimum=0.0,
         maximum=MAX_WAIT_MS_CEILING)
+
+
+def resolve_write_async_enabled() -> bool:
+    """Whether the async write-embedding queue is armed (#16529).
+
+    OFF by default (``TORTOISE_EMBED_WRITE_ASYNC`` unset/falsy): every write path
+    keeps its synchronous default byte-for-byte.
+    """
+    return env_flag(ENV_WRITE_ASYNC, False)
+
+
+def resolve_write_queue_max() -> int:
+    """The async write-embedding queue bound (#16529), default 1024."""
+    from .embed_write_queue import DEFAULT_QUEUE_MAX
+
+    return _env_int(ENV_WRITE_QUEUE_MAX, DEFAULT_QUEUE_MAX, minimum=1)
 
 
 def _write_host_overloaded() -> bool:
@@ -1805,6 +1827,85 @@ class _WriteStats:
 
 #: #16528 — the process-wide write-lane telemetry, reset by :func:`reset_seam`.
 _write_stats = _WriteStats()
+
+#: #16529 — the process-wide async write-embedding queue (built lazily, only
+#: when ``submit_write_async`` is called with the lever armed).
+_write_async_queue: Any = None
+_write_async_lock = threading.Lock()
+
+
+def _async_queue() -> Any:
+    """The process-wide :class:`WriteEmbedQueue`, built on first use."""
+    global _write_async_queue
+    from .embed_write_queue import WriteEmbedQueue
+
+    with _write_async_lock:
+        if _write_async_queue is None:
+            _write_async_queue = WriteEmbedQueue(
+                max_queue=resolve_write_queue_max())
+        return _write_async_queue
+
+
+def submit_write_async(
+        texts: Sequence[str], *,
+        on_vectors: Any,
+        on_decline: Any = None,
+        label: str = "write") -> bool:
+    """Queue a batch for background write-embedding (#16529).
+
+    Returns ``False`` when the lever is OFF (the caller keeps its synchronous
+    default) or when the bounded queue declined the item — in the decline case
+    ``dropped_full`` is incremented, ``on_decline`` is invoked and a latched
+    repair hint names ``tools/record_vector_backfill.py`` /
+    ``graph-scripts/backfill_embeddings.py``. ``True`` means accepted; the
+    worker drains it through :func:`encode_texts`.
+    """
+    if not resolve_write_async_enabled():
+        return False
+    queue = _async_queue()
+    return queue.submit(texts, on_vectors=on_vectors, on_decline=on_decline,
+                        label=label)
+
+
+def shutdown_write_async(*, drain: bool = True,
+                        timeout: float | None = None) -> None:
+    """Stop and clear the async write-embedding queue (#16529).
+
+    Called from the hosted lifespan teardown and from :func:`reset_seam`. A
+    drain lets accepted items finish before the consumer exits; a bounded
+    timeout keeps a wedged backing from holding shutdown open.
+    """
+    global _write_async_queue
+    from .embed_write_queue import DEFAULT_DRAIN_S, reset_repair_hint
+
+    with _write_async_lock:
+        queue, _write_async_queue = _write_async_queue, None
+    if queue is not None:
+        queue.stop(drain=drain,
+                   timeout=DEFAULT_DRAIN_S if timeout is None else timeout)
+    reset_repair_hint()
+
+
+def _async_queue_status() -> dict:
+    """The additive ``write_lane.async_queue`` block (#16529)."""
+    enabled = resolve_write_async_enabled()
+    max_size = resolve_write_queue_max()
+    queue = _write_async_queue
+    if queue is None:
+        return {
+            "enabled": enabled,
+            "max_size": max_size,
+            "queued": 0,
+            "in_flight": 0,
+            "enqueued": 0,
+            "completed": 0,
+            "dropped_full": 0,
+            "failed": 0,
+            "oldest_pending_s": None,
+            "last_error": None,
+        }
+    snapshot = queue.stats()
+    return {"enabled": enabled, **snapshot}
 
 
 #: How long ``_Collector.stop`` waits for an in-flight encode before returning.
@@ -3358,6 +3459,7 @@ def _write_lane_status(query_backing: str) -> dict:
         "host_backpressure": resolve_write_host_backpressure(),
         "yield_ms": resolve_write_yield_ms(),
         "queued": queued,
+        "async_queue": _async_queue_status(),
         **_write_stats.snapshot(),
     }
 
@@ -3560,3 +3662,4 @@ def reset_seam() -> None:
     # that could land under an in-flight forward pass while the swap path did not
     # (review F5).
     _retire(_Retired(backing, collector, write_backing))
+    shutdown_write_async(drain=True)

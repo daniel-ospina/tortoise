@@ -92,6 +92,33 @@ from tortoise.vector_write import (
 logger = logging.getLogger(__name__)
 
 
+def _defer_derived_embedding_allowed(text: object) -> bool:
+    """#16529: can this DERIVED text be deferred to the async write queue?
+
+    Mirrors the two guards `encode_for_row` applies before encoding — the
+    `#5008` EMBED gate and the replay-window suppression — so a deferred encode
+    never writes a vector the synchronous seam would refuse and a replay stays
+    deterministic. Arms only when ``TORTOISE_EMBED_WRITE_ASYNC=1`` (the default
+    is OFF, leaving every write path synchronous). A failed check is answered
+    ``False`` (fail-closed: keep the synchronous encode).
+    """
+    if not (isinstance(text, str) and text):
+        return False
+    try:
+        from tortoise import embed_gate, embed_seam
+
+        if not embed_seam.resolve_write_async_enabled():
+            return False
+        if embed_gate.embed_gate_enabled() and \
+                embed_gate.embedding_verdict(text) is not None:
+            return False
+        from tortoise.projection import replay_window_open
+
+        return not replay_window_open()
+    except Exception:
+        return False
+
+
 def _derived_mirror_required(entity_type: str, *,
                              require_substantive: bool = False) -> bool:
     """Must this fold still write the GRAPH copy of the derived vector? (#13610)
@@ -5846,8 +5873,44 @@ class _EntityHandlers:
                 # Scoped here and to the three sibling entity folds ONLY: a Point's
                 # vector is record truth (#5004) and is never dropped. The bound is
                 # suppressed under a replay scope, so a rebuild stays deterministic.
-                embedding = derived_embedding.encode(
-                    name, self.required_embedding_dim, bounded=True)
+                #
+                # #16529 (opt-in, sync default untouched): with
+                # TORTOISE_EMBED_WRITE_ASYNC=1 the derived encode is deferred to
+                # the bounded background queue and lands through the canonical
+                # `set_embedding_clause` writer (`apply_deferred_embedding`). A
+                # DERIVED row is the only deferrable class: it is repairable via
+                # `graph-scripts/backfill_embeddings.py` if the queue declines or
+                # fails (#5275 armed refusals still propagate from the worker
+                # into `failed`/`last_error`). On any queue decline we fall back
+                # to the synchronous encode rather than leave the row unembedded.
+                _deferred = False
+                if _defer_derived_embedding_allowed(name):
+                    from tortoise import embed_seam
+
+                    _graph = getattr(self, "g", None)
+                    _width = self.required_embedding_dim
+
+                    def _on_subject_vectors(_rows, _g=_graph, _id=sid,
+                                           _w=_width):
+                        if _g is None or not _rows:
+                            return
+                        from tortoise.embeddings import _degrade_to_width
+
+                        _vec = _degrade_to_width([list(_rows[0])], _w)[0]
+                        if _vec is None:
+                            return
+                        from tortoise.embed_write_queue import (
+                            apply_deferred_embedding,
+                        )
+                        apply_deferred_embedding(
+                            _g, label="Subject", key_value=_id, vector=_vec)
+
+                    _deferred = embed_seam.submit_write_async(
+                        [name], on_vectors=_on_subject_vectors,
+                        label="subject")
+                if not _deferred:
+                    embedding = derived_embedding.encode(
+                        name, self.required_embedding_dim, bounded=True)
             except Exception:
                 pass
         # #1918: canonical id must win on MATCH too — parity with the #1155
@@ -6068,9 +6131,39 @@ class _EntityHandlers:
                 # composed through the ONE rule (`compose`) so this graph copy
                 # and the record's column (#13220) encode the SAME text (the
                 # `write_scope` memo makes the second call free).
-                embedding = derived_embedding.encode(
-                    derived_embedding.compose("ObjectRegistered", ev).text,
-                    self.required_embedding_dim, bounded=True)
+                _object_text = derived_embedding.compose(
+                    "ObjectRegistered", ev).text
+                # #16529 — the Object twin of `_upsert_subject`'s opt-in async
+                # hook (sync default untouched; decline falls back to sync).
+                _deferred = False
+                if _defer_derived_embedding_allowed(_object_text):
+                    from tortoise import embed_seam
+
+                    _graph = getattr(self, "g", None)
+                    _width = self.required_embedding_dim
+
+                    def _on_object_vectors(_rows, _g=_graph, _id=oid,
+                                           _w=_width):
+                        if _g is None or not _rows:
+                            return
+                        from tortoise.embeddings import _degrade_to_width
+
+                        _vec = _degrade_to_width([list(_rows[0])], _w)[0]
+                        if _vec is None:
+                            return
+                        from tortoise.embed_write_queue import (
+                            apply_deferred_embedding,
+                        )
+                        apply_deferred_embedding(
+                            _g, label="Object", key_value=_id, vector=_vec)
+
+                    _deferred = embed_seam.submit_write_async(
+                        [_object_text], on_vectors=_on_object_vectors,
+                        label="object")
+                if not _deferred:
+                    embedding = derived_embedding.encode(
+                        _object_text, self.required_embedding_dim,
+                        bounded=True)
             except Exception:
                 pass
         # #1155-P1: canonical id must win on MATCH too. The produces-edge

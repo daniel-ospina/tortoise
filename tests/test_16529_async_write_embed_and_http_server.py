@@ -1,0 +1,425 @@
+"""#16529 — D1 Option A Slice 2: bounded async write-embedding queue + HTTP server.
+
+Pins:
+
+* ``WriteEmbedQueue`` order, bounded-full non-silent rejection (``dropped_full``
+  + ``on_decline`` + latched repair hint naming the two recovery tools),
+  backing-failure decline, and shutdown drain;
+* the additive ``write_lane.async_queue`` telemetry nested inside the existing
+  ``write_lane`` block, with ``_EMBED_SEAM_HEALTH_KEYS`` unchanged;
+* the opt-in deferred embedding hook on the derived ``:Subject`` / ``:Object``
+  folds (sync default untouched) landing a vector through the canonical
+  ``set_embedding_clause`` writer;
+* the vendor-neutral stdlib HTTP embed server: ``POST /embed`` round-trip via
+  real ``encode_texts`` + ``TORTOISE_EMBED_WRITE_BACKING=external``, plus
+  400 / 401 / 413 / 503 fail-closed arms and ``GET /health``.
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+
+from tortoise import embed_seam, embed_write_queue, embeddings
+from tortoise import hosted_api as ha
+from tortoise.embed_http_server import EmbedHttpServer
+from tortoise.embed_write_queue import WriteEmbedQueue
+
+
+def _wait_until(predicate, timeout_s: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_repair_hint():
+    embed_write_queue.reset_repair_hint()
+    yield
+    embed_seam.reset_seam()
+    embed_write_queue.reset_repair_hint()
+
+
+class _GatedEmbed:
+    """embed_fn that blocks the first call until released."""
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.calls: list[list[str]] = []
+        self._lock = threading.Lock()
+
+    def __call__(self, texts, **kwargs):
+        with self._lock:
+            self.calls.append(list(texts))
+            first = len(self.calls) == 1
+        if first:
+            self.entered.set()
+            if not self.release.wait(10.0):
+                raise AssertionError("first encode was never released")
+        return [[float(len(t)), float(ord(t[0]))] for t in texts]
+
+
+class _RecordingBacking:
+    name = "recording"
+
+    def __init__(self, *, delay_s: float = 0.0) -> None:
+        self.delay_s = delay_s
+        self.calls: list[list[str]] = []
+        self._lock = threading.Lock()
+
+    def encode(self, texts, *, timeout_s=None):
+        if self.delay_s:
+            time.sleep(self.delay_s)
+        with self._lock:
+            self.calls.append(list(texts))
+        return [[float(len(t)), float(ord(t[0]))] for t in texts]
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+def _request(method: str, url: str, *, body: bytes | None = None,
+             headers: dict | None = None) -> tuple[int, dict]:
+    req = urllib.request.Request(url, data=body, method=method,
+                                 headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as response:
+            return response.status, json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        payload = exc.read().decode("utf-8")
+        try:
+            parsed = json.loads(payload)
+        except Exception:
+            parsed = {"raw": payload}
+        return exc.code, parsed
+
+
+def _post_embed(server: EmbedHttpServer, payload, *,
+                token: str | None = None,
+                raw: bytes | None = None) -> tuple[int, dict]:
+    headers = {"content-type": "application/json"}
+    if token is not None:
+        headers["authorization"] = f"Bearer {token}"
+    body = raw if raw is not None else json.dumps(payload).encode("utf-8")
+    return _request("POST", server.embed_url, body=body, headers=headers)
+
+
+# ── queue semantics ─────────────────────────────────────────────────────────
+
+
+def test_queue_preserves_order_and_runs_callbacks():
+    q = WriteEmbedQueue(
+        max_queue=8,
+        embed_fn=lambda texts: [[float(len(t)), float(ord(t[0]))] for t in texts])
+    seen: list[tuple[list[str], list[list[float]]]] = []
+    lock = threading.Lock()
+
+    def _cb(texts):
+        def on_vectors(rows):
+            with lock:
+                seen.append((list(texts), rows))
+        return on_vectors
+
+    assert q.submit(["a", "bb"], on_vectors=_cb(["a", "bb"]), label="t1")
+    assert q.submit(["ccc"], on_vectors=_cb(["ccc"]), label="t2")
+    assert q.submit(["dddd"], on_vectors=_cb(["dddd"]), label="t3")
+    assert q.wait_for_drain(10.0)
+    assert q.stop(drain=True)
+    stats = q.stats()
+    assert stats["completed"] == 3
+    assert stats["failed"] == 0
+    assert [texts for texts, _ in seen] == [["a", "bb"], ["ccc"], ["dddd"]]
+    assert seen[0][1] == [[1.0, 97.0], [2.0, 98.0]]
+
+
+def test_full_queue_rejects_non_silently_and_reports_telemetry(caplog):
+    """A full queue returns False, calls on_decline, counts dropped_full,
+    exposes oldest_pending_s and a latched repair hint."""
+    import logging
+
+    gated = _GatedEmbed()
+    q = WriteEmbedQueue(max_queue=1, embed_fn=gated)
+    declines: list[str] = []
+    accepted: list[list[str]] = []
+    try:
+        assert q.submit(["first"], on_vectors=lambda rows: None,
+                        on_decline=declines.append, label="full-test")
+        assert gated.entered.wait(10.0)
+        # Worker is IN FLIGHT on the first item; the queue holds one pending item.
+        assert q.submit(["second"], on_vectors=lambda rows: None,
+                        on_decline=declines.append, label="full-test")
+        with caplog.at_level(logging.WARNING):
+            assert not q.submit(["third"], on_vectors=lambda rows: None,
+                                on_decline=declines.append, label="full-test")
+        assert declines == ["queue_full"], declines
+        assert _wait_until(lambda: (q.stats()["oldest_pending_s"] or 0) > 0)
+        stats = q.stats()
+        assert stats["dropped_full"] == 1
+        assert stats["queued"] == 1
+        assert stats["in_flight"] == 1
+        assert stats["enqueued"] == 2
+        assert stats["oldest_pending_s"] is not None
+        assert stats["oldest_pending_s"] > 0
+        assert "record_vector_backfill.py" in caplog.text
+        assert "backfill_embeddings.py" in caplog.text
+        gated.release.set()
+        assert q.wait_for_drain(10.0)
+        accepted = gated.calls
+        assert accepted == [["first"], ["second"]]
+    finally:
+        gated.release.set()
+        q.stop(drain=False, timeout=2.0)
+
+
+def test_backing_failure_declines_and_names_the_repair(caplog):
+    import logging
+
+    def _boom(texts):
+        raise RuntimeError("backing exploded")
+
+    q = WriteEmbedQueue(max_queue=4, embed_fn=_boom)
+    declines: list[str] = []
+    try:
+        assert q.submit(["x"], on_vectors=lambda rows: None,
+                        on_decline=declines.append, label="fail-test")
+        assert _wait_until(lambda: q.stats()["failed"] == 1)
+        stats = q.stats()
+        assert stats["completed"] == 0
+        assert "backing exploded" in (stats["last_error"] or "")
+        assert any("backing exploded" in d for d in declines), declines
+        with caplog.at_level(logging.WARNING):
+            embed_write_queue._note_repair_hint("fail-test", "second failure")
+        assert "tools/record_vector_backfill.py" in caplog.text
+        assert "graph-scripts/backfill_embeddings.py" in caplog.text
+    finally:
+        q.stop(drain=False, timeout=2.0)
+
+
+def test_shutdown_drains_accepted_items_before_exiting():
+    def _slow(texts):
+        time.sleep(0.05)
+        return [[1.0] for _ in texts]
+
+    q = WriteEmbedQueue(max_queue=4, embed_fn=_slow)
+    done: list[list[float]] = []
+
+    def _cb(rows):
+        done.append(rows)
+
+    assert q.submit(["a"], on_vectors=_cb, label="drain")
+    assert q.submit(["b"], on_vectors=_cb, label="drain")
+    assert q.stop(drain=True, timeout=10.0) is True
+    stats = q.stats()
+    assert stats["completed"] == 2, stats
+    assert stats["queued"] == 0
+    assert stats["in_flight"] == 0
+    assert len(done) == 2
+
+
+# ── seam wiring + /health shape ─────────────────────────────────────────────
+
+
+def test_seam_async_queue_status_nested_and_health_keys_unchanged(monkeypatch):
+    """The additive block lives INSIDE write_lane; health keys do not grow."""
+    monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
+    monkeypatch.setenv(embed_seam.ENV_WRITE_QUEUE_MAX, "1")
+    gated = _GatedEmbed()
+    monkeypatch.setattr(embed_seam, "encode_texts", gated)
+    assert "async_queue" not in ha._EMBED_SEAM_HEALTH_KEYS
+    assert "write_lane" in ha._EMBED_SEAM_HEALTH_KEYS
+
+    accepted = embed_seam.submit_write_async(
+        ["a"], on_vectors=lambda rows: None, label="seam-test")
+    assert accepted is True
+    assert gated.entered.wait(10.0)
+    assert embed_seam.submit_write_async(
+        ["b"], on_vectors=lambda rows: None, label="seam-test") is True
+    # Queue holds max=1 pending while the worker is in flight -> third declines.
+    assert embed_seam.submit_write_async(
+        ["c"], on_vectors=lambda rows: None, label="seam-test") is False
+    status = embed_seam.seam_status()
+    block = status["write_lane"]["async_queue"]
+    for key in ("enabled", "max_size", "queued", "in_flight", "enqueued",
+                "completed", "dropped_full", "failed", "oldest_pending_s",
+                "last_error"):
+        assert key in block, key
+    assert block["enabled"] is True
+    assert block["max_size"] == 1
+    assert block["queued"] == 1
+    assert block["in_flight"] == 1
+    assert block["dropped_full"] == 1
+    health = ha._embed_seam_health()
+    assert health["write_lane"]["async_queue"]["enabled"] is True
+    gated.release.set()
+    embed_seam.shutdown_write_async(drain=True)
+    # Default OFF preserves the sync path.
+    monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "0")
+    assert embed_seam.submit_write_async(
+        ["d"], on_vectors=lambda rows: None) is False
+    assert embed_seam.seam_status()["write_lane"]["async_queue"]["enabled"] is False
+
+
+def test_deferred_hook_on_derived_subject_fold(monkeypatch):
+    """TORTOISE_EMBED_WRITE_ASYNC=1 defers the derived encode to the queue and
+    lands the vector via apply_deferred_embedding; sync path is not called."""
+    from tortoise.projection import entities
+
+    class _Store:
+        def __init__(self) -> None:
+            self.queries: list[tuple[str, dict]] = []
+
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append((cypher, dict(params or {})))
+
+            class _R:
+                def __init__(self) -> None:
+                    self.result_set: list = []
+
+            return _R()
+
+    class _Proj:
+        required_embedding_dim = None
+        _SUBJECT_HANDLED = frozenset()
+        _OBJECT_HANDLED = frozenset()
+
+        def __init__(self) -> None:
+            self.g = _Store()
+
+        def _resolve_live_kind_concept_id(self, *a, **k):
+            return None
+
+        def _sync_entity_kind_concept_edges(self, *a, **k):
+            return None
+
+        def _persist_extra_props(self, *a, **k):
+            return None
+
+        def _union_entity_aliases(self, *a, **k):
+            return None
+
+    monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
+    monkeypatch.setattr(entities, "_derived_mirror_required",
+                        lambda *a, **k: True)
+    encode_calls: list[str] = []
+    monkeypatch.setattr(
+        embeddings, "encode_for_row",
+        lambda *a, **k: encode_calls.append("sync") or [9.0] * 4, raising=True)
+    monkeypatch.setattr(
+        embed_seam, "encode_texts",
+        lambda texts, **kw: [[1.5, 2.5, 3.5, 4.5] for _ in texts])
+
+    proj = _Proj()
+    entities._EntityHandlers._upsert_subject(
+        proj, {"id": "sub-16529-a", "name": "alice"})
+    assert encode_calls == [], "the inline encode ran despite async armed"
+    assert _wait_until(
+        lambda: any("MATCH (n:Subject" in c for c, _ in proj.g.queries)), \
+        proj.g.queries
+    deferred = [(c, p) for c, p in proj.g.queries
+                if "MATCH (n:Subject" in c]
+    assert deferred, proj.g.queries
+    cypher, params = deferred[-1]
+    assert "vecf32($emb)" in cypher
+    assert params["key"] == "sub-16529-a"
+    assert params["emb"] == [1.5, 2.5, 3.5, 4.5]
+    embed_seam.shutdown_write_async(drain=True)
+
+
+# ── HTTP embed server ───────────────────────────────────────────────────────
+
+
+def _encoder(texts):
+    return [[float(len(t)), float(ord(t[0])) if t else 0.0] for t in texts]
+
+
+def test_http_server_health_ready_and_cold():
+    with EmbedHttpServer(encoder=_encoder, model="test-model",
+                         dim=2) as server:
+        status, health = _request("GET", server.url + "/health")
+        assert status == 200, health
+        assert health["status"] == "ok"
+        assert health["ready"] is True
+        assert health["model"] == "test-model"
+        assert health["dim"] == 2
+
+    cold = EmbedHttpServer(encoder=None, model="test-model")
+    cold.start(preload=False)
+    try:
+        status, health = _request("GET", cold.url + "/health")
+        assert status == 503, health
+        assert health["ready"] is False
+        status, body = _post_embed(
+            cold, {"model": "test-model", "texts": ["a"]})
+        assert status == 503, body
+    finally:
+        cold.shutdown()
+
+
+def test_http_server_round_trip_through_real_encode_texts(monkeypatch):
+    """Real `encode_texts` -> TORTOISE_EMBED_WRITE_BACKING=external -> HTTP."""
+    with EmbedHttpServer(encoder=_encoder, model="test-model",
+                         dim=2, token="secret") as server:
+        monkeypatch.setenv(embed_seam.ENV_WRITE_BACKING, "external")
+        monkeypatch.setenv(embed_seam.ENV_WRITE_EXTERNAL_URL, server.embed_url)
+        monkeypatch.setenv(embed_seam.ENV_WRITE_EXTERNAL_TOKEN, "secret")
+        monkeypatch.setenv(embed_seam.ENV_WRITE_EXTERNAL_MODEL, "test-model")
+        monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "0")
+        # Reset any injected backing so the external write lane is reached.
+        embed_seam.reset_seam()
+        rows = embed_seam.encode_texts(["ab", "xyz"])
+        assert rows == [[2.0, 97.0], [3.0, 120.0]]
+        # And through the async queue on the same external path.
+        monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
+        got: list[list[list[float]]] = []
+        done = threading.Event()
+
+        def _on_vectors(vectors):
+            got.append(vectors)
+            done.set()
+
+        assert embed_seam.submit_write_async(
+            ["hello"], on_vectors=_on_vectors, label="round-trip")
+        assert done.wait(10.0)
+        assert got == [[[5.0, 104.0]]]
+        embed_seam.shutdown_write_async(drain=True)
+
+
+def test_http_server_fail_closed_arms():
+    with EmbedHttpServer(encoder=_encoder, model="test-model", dim=2,
+                         token="secret", max_batch=2) as server:
+        status, body = _post_embed(server, {"model": "test-model",
+                                            "texts": ["a"]})
+        assert status == 401, body
+        status, body = _post_embed(server, {"model": "test-model",
+                                             "texts": ["a"]}, token="wrong")
+        assert status == 401, body
+        status, body = _post_embed(server, {"model": "test-model",
+                                             "texts": ["a"]}, token="secret")
+        assert status == 200 and body["vectors"] == [[1.0, 97.0]], body
+
+        status, body = _post_embed(server, None, token="secret",
+                                   raw=b"{not json")
+        assert status == 400, body
+        status, body = _post_embed(server, {"model": "wrong-model",
+                                             "texts": ["a"]}, token="secret")
+        assert status == 400, body
+        status, body = _post_embed(server, {"model": "test-model",
+                                             "texts": "not-a-list"},
+                                   token="secret")
+        assert status == 400, body
+        status, body = _post_embed(server, {"model": "test-model",
+                                             "texts": ["a", "b", "c"]},
+                                   token="secret")
+        assert status == 413, body
+        assert server.state.snapshot()["errors"] >= 5

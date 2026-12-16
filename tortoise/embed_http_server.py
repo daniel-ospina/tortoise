@@ -1,0 +1,397 @@
+"""#16529 — vendor-neutral HTTP embed server for spare-capacity offload.
+
+A zero-dependency (stdlib only) :class:`http.server.ThreadingHTTPServer` that
+speaks the exact JSON contract :class:`tortoise.embed_seam.ExternalBacking`
+already posts, so pointing a deployment's write lane here is a URL change::
+
+    POST /embed
+    Authorization: Bearer <token>            (only when a token is configured)
+    {"model": "<model id>", "texts": ["...", "..."]}
+
+    -> 200 {"model": "<model id>", "dim": 384, "vectors": [[...], ...]}
+
+    GET /health
+    -> 503 {"status": "cold", "ready": false, ...}   while the model loads
+    -> 200 {"status": "ok", "ready": true, "model": ..., "dim": ...,
+            "requests": N, "texts": N, "errors": N}
+
+Run on spare capacity (e.g. a spare cmux cell) for `$0/mo` offload::
+
+    python -m tortoise.embed_http_server --host 0.0.0.0 --port 8765
+    # then on the write lane:
+    TORTOISE_EMBED_WRITE_BACKING=external
+    TORTOISE_EMBED_WRITE_EXTERNAL_URL=http://<host>:8765/embed
+    TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN=<token>
+
+FAIL-CLOSED CONTRACT (#5004 / #7795):
+
+* ``400`` — invalid JSON, non-list/non-string ``texts``, or a ``model`` that
+  does not match the server's loaded model;
+* ``401`` — missing or wrong ``Bearer`` token (``hmac.compare_digest``) when a
+  token is configured;
+* ``413`` — ``len(texts) > max_batch`` (the server's bound, default 32);
+* ``503`` — the encoder is not ready (cold start or failed load);
+* ``500`` — the encoder raised (counted in ``errors``);
+
+Nothing is silently coerced or partially answered. The server never loads a
+second encoder per request: one ``EmbeddingModel`` is preloaded once and
+``ensure_embed_threads()`` is re-asserted on the request thread before every
+forward pass (#10296 — the thread pin follows the calling thread).
+"""
+from __future__ import annotations
+
+import argparse
+import hmac
+import http.server
+import json
+import logging
+import os
+import threading
+import urllib.parse
+from typing import Any
+
+LOGGER = logging.getLogger(__name__)
+
+ENV_HTTP_TOKEN = "TORTOISE_EMBED_HTTP_TOKEN"
+DEFAULT_MAX_BATCH = 32
+MAX_BODY_BYTES = 8 * 1024 * 1024
+
+
+class _State:
+    """Encoder + counters shared by the server and its handler threads."""
+
+    def __init__(self, *, encoder: Any = None, model: str,
+                 dim: int | None = None, token: str | None = None,
+                 max_batch: int = DEFAULT_MAX_BATCH) -> None:
+        self._lock = threading.Lock()
+        self.encoder = encoder
+        self.model = model
+        self.dim = dim
+        self.token = token
+        self.max_batch = max(1, int(max_batch))
+        self.ready = encoder is not None
+        self.requests = 0
+        self.texts = 0
+        self.errors = 0
+        self.last_error: str | None = None
+        if self.ready:
+            self._resolve_dim()
+
+    def _resolve_dim(self) -> None:
+        if self.dim is not None:
+            return
+        for attr in ("dim", "dimension", "embedding_dim"):
+            value = getattr(self.encoder, attr, None)
+            if isinstance(value, int) and value > 0:
+                self.dim = value
+                return
+        try:
+            from .embeddings import EMBEDDING_DIM
+
+            self.dim = int(EMBEDDING_DIM)
+        except Exception:
+            self.dim = None
+
+    def preload(self) -> None:
+        """Load the local encoder once, off the server's accept path."""
+        if self.encoder is not None:
+            with self._lock:
+                self.ready = True
+            return
+        try:
+            from .embeddings import EmbeddingModel, ensure_embed_threads
+
+            model = EmbeddingModel.get()
+            ensure_embed_threads()
+            if model is None:
+                with self._lock:
+                    self.last_error = "EmbeddingModel.get() returned None"
+                return
+            with self._lock:
+                self.encoder = model
+                self.ready = True
+                self._resolve_dim()
+        except Exception as exc:
+            with self._lock:
+                self.last_error = f"{type(exc).__name__}: {exc}"[:400]
+            LOGGER.warning("embed_http_server: preload failed: %s", exc)
+
+    def note_request(self) -> None:
+        with self._lock:
+            self.requests += 1
+
+    def note_error(self, message: str) -> None:
+        with self._lock:
+            self.errors += 1
+            self.last_error = message[:400]
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "ready": self.ready,
+                "model": self.model,
+                "dim": self.dim,
+                "requests": self.requests,
+                "texts": self.texts,
+                "errors": self.errors,
+                "last_error": self.last_error,
+            }
+
+    def encode(self, texts: list[str]) -> list[list[float]]:
+        with self._lock:
+            encoder = self.encoder
+            ready = self.ready
+        if not ready or encoder is None:
+            raise RuntimeError("encoder not ready")
+        try:
+            from .embeddings import ensure_embed_threads
+
+            ensure_embed_threads()
+        except Exception:
+            pass
+        if hasattr(encoder, "encode"):
+            try:
+                rows = encoder.encode(texts, show_progress_bar=False)
+            except TypeError:
+                rows = encoder.encode(texts)
+        elif callable(encoder):
+            rows = encoder(texts)
+        else:
+            raise RuntimeError("configured encoder is not callable")
+        out: list[list[float]] = []
+        for row in rows:
+            if hasattr(row, "tolist"):
+                row = row.tolist()
+            out.append([float(x) for x in row])
+        return out
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "TortoiseEmbedHTTP/1.0"
+
+    def log_message(self, *args: Any) -> None:
+        return None
+
+    # ── helpers ────────────────────────────────────────────────────────────
+
+    @property
+    def _state(self) -> _State:
+        return self.server.state           # type: ignore[attr-defined]
+
+    def _send_json(self, status: int, payload: dict[str, Any], *,
+                   headers: dict[str, str] | None = None) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authorized(self) -> bool:
+        token = self._state.token
+        if not token:
+            return True
+        header = self.headers.get("authorization") or ""
+        prefix = "Bearer "
+        if not header.startswith(prefix):
+            return False
+        return hmac.compare_digest(header[len(prefix):], token)
+
+    # ── routes ─────────────────────────────────────────────────────────────
+
+    def do_GET(self) -> None:
+        path = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
+        if path != "/health":
+            self._send_json(404, {"error": "not found"})
+            return
+        state = self._state.snapshot()
+        if not state["ready"]:
+            self._send_json(503, {"status": "cold", **state})
+            return
+        self._send_json(200, {"status": "ok", **state})
+
+    def do_POST(self) -> None:
+        path = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
+        if path != "/embed":
+            self._send_json(404, {"error": "not found"})
+            return
+        state = self._state
+        state.note_request()
+        if not self._authorized():
+            state.note_error("unauthorized")
+            self._send_json(401, {"error": "unauthorized"},
+                            headers={"WWW-Authenticate": "Bearer"})
+            return
+        if not state.ready:
+            state.note_error("encoder not ready")
+            self._send_json(503, {"error": "encoder not ready",
+                                  "status": "cold"})
+            return
+        try:
+            length = int(self.headers.get("content-length", "0") or "0")
+        except ValueError:
+            length = -1
+        if length <= 0 or length > MAX_BODY_BYTES:
+            state.note_error("invalid content-length")
+            self._send_json(400, {"error": "invalid body length"})
+            return
+        raw = self.rfile.read(length)
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            state.note_error(f"invalid json: {exc}")
+            self._send_json(400, {"error": f"invalid JSON: {exc}"})
+            return
+        if not isinstance(body, dict):
+            state.note_error("body is not an object")
+            self._send_json(400, {"error": "body must be a JSON object"})
+            return
+        if body.get("model") != state.model:
+            state.note_error("model mismatch")
+            self._send_json(400, {
+                "error": f"model mismatch: expected {state.model!r}"})
+            return
+        texts = body.get("texts")
+        if not isinstance(texts, list) or any(
+                not isinstance(t, str) for t in texts):
+            state.note_error("texts must be a list of strings")
+            self._send_json(400, {"error": "texts must be a list of strings"})
+            return
+        if len(texts) > state.max_batch:
+            state.note_error("batch too large")
+            self._send_json(413, {
+                "error": f"batch of {len(texts)} exceeds max_batch "
+                         f"{state.max_batch}"})
+            return
+        try:
+            vectors = state.encode(texts)
+        except Exception as exc:
+            state.note_error(f"encode failed: {exc}")
+            self._send_json(500, {"error": f"encode failed: {exc}"})
+            return
+        dim = len(vectors[0]) if vectors else state.dim
+        with state._lock:
+            if dim:
+                state.dim = dim
+            state.texts += len(texts)
+        self._send_json(200, {
+            "model": state.model,
+            "dim": dim,
+            "vectors": vectors,
+        })
+
+
+class _Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class EmbedHttpServer:
+    """Owning wrapper for the threaded server (constructible in tests)."""
+
+    def __init__(self, *, host: str = "127.0.0.1", port: int = 0,
+                 encoder: Any = None, model: str | None = None,
+                 dim: int | None = None, token: str | None = None,
+                 max_batch: int = DEFAULT_MAX_BATCH) -> None:
+        if model is None:
+            from .embeddings import EMBEDDING_MODEL
+
+            model = EMBEDDING_MODEL
+        self._state = _State(encoder=encoder, model=model, dim=dim,
+                             token=token, max_batch=max_batch)
+        self._server = _Server((host, port), _Handler)
+        self._server.state = self._state       # type: ignore[attr-defined]
+        self._thread: threading.Thread | None = None
+        self._preload_thread: threading.Thread | None = None
+
+    @property
+    def state(self) -> _State:
+        return self._state
+
+    @property
+    def url(self) -> str:
+        host, port = self._server.server_address[:2]
+        return f"http://{host}:{port}"
+
+    @property
+    def embed_url(self) -> str:
+        return self.url + "/embed"
+
+    def start(self, *, preload: bool = True) -> EmbedHttpServer:
+        """Start serving; cold (503) until an injected/preloaded model is ready."""
+        if preload and self._state.encoder is None:
+            self._preload_thread = threading.Thread(
+                target=self._state.preload, name="embed-http-preload",
+                daemon=True)
+            self._preload_thread.start()
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, name="embed-http-server",
+            daemon=True)
+        self._thread.start()
+        return self
+
+    def serve_forever(self) -> None:
+        self._server.serve_forever()
+
+    def shutdown(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+            self._thread = None
+
+    def __enter__(self) -> EmbedHttpServer:
+        return self.start()
+
+    def __exit__(self, *exc: Any) -> bool:
+        self.shutdown()
+        return False
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m tortoise.embed_http_server",
+        description="Vendor-neutral HTTP embed server (#16529)")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--model", default=None,
+                        help="model id clients must send (default: EMBEDDING_MODEL)")
+    parser.add_argument("--token", default=os.environ.get(ENV_HTTP_TOKEN),
+                        help=f"optional Bearer token (default: ${ENV_HTTP_TOKEN})")
+    parser.add_argument("--max-batch", type=int, default=DEFAULT_MAX_BATCH)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(
+        level=os.environ.get("TORTOISE_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    args = build_parser().parse_args(argv)
+    model = args.model
+    if model is None:
+        from .embeddings import EMBEDDING_MODEL
+
+        model = EMBEDDING_MODEL
+    server = EmbedHttpServer(
+        host=args.host, port=args.port, model=model, token=args.token,
+        max_batch=max(1, args.max_batch))
+    server._preload_thread = threading.Thread(
+        target=server._state.preload, name="embed-http-preload", daemon=True)
+    server._preload_thread.start()
+    LOGGER.info(
+        "embed_http_server listening on %s (model=%s, max_batch=%d, token=%s)",
+        server.url, model, max(1, args.max_batch),
+        "set" if args.token else "unset")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        server.shutdown()
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
