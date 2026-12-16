@@ -181,6 +181,52 @@ def test_sibling_entity_and_document_kind_aliases_normalize_on_entity_mutation(t
         rebuilt.close()
 
 
+def test_sdk_live_update_normalizes_kind_alias_before_write_and_journal(tmp_path) -> None:
+    from contextlib import closing
+
+    from tortoise.sdk import TortoiseSDK
+
+    journal = tmp_path / "events.jsonl"
+    with closing(TortoiseSDK(
+        str(tmp_path / "live_sdk.db"),
+        event_log_path=str(journal),
+        _skip_embed_warmup=True,
+    )) as sdk:
+        sdk._ensure_type_schemes_seeded()
+        oid = sdk._create_object("Thing")["id"]
+        sdk.update_knowledge(oid, object_kind="marketing:campaign")
+        proj = sdk._get_proj()
+
+        def object_props() -> dict:
+            rows = proj.g.ro_query(
+                "MATCH (n:Object {id:$id}) RETURN properties(n)",
+                params={"id": oid},
+            ).result_set
+            return rows[0][0] if rows else {}
+
+        props = object_props()
+        assert props.get("objectKind") == "marketing:campaign"
+        assert "object_kind" not in props
+        kind_cid = props.get("kindConceptId")
+        assert kind_cid
+
+        events = EventLog(str(journal)).read_all()
+        mutation = next(
+            e for e in events
+            if e.get("type") == "EntityMutated"
+            and e.get("id") == oid
+            and e.get("label") == "Object"
+        )
+        assert mutation["state"].get("objectKind") == "marketing:campaign"
+        assert "object_kind" not in mutation["state"]
+
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        rebuilt = object_props()
+        assert rebuilt.get("objectKind") == "marketing:campaign"
+        assert rebuilt.get("kindConceptId") == kind_cid
+        assert "object_kind" not in rebuilt
+
+
 def test_record_projection_prefers_canonical_kind_spelling() -> None:
     stmts = rp.mutations_for(
         {"type": "EntityMutated", "op": "revise", "label": "Point", "id": "pt_16207",
