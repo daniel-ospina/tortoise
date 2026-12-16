@@ -452,6 +452,16 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # `*_record_*.sql` glob ships it, so an unlisted file is invisible to
     # `tests/test_9231_record_migrations_trigger.py`'s reverse direction.
     "20261216020000_record_source_edit_binding.sql",
+    # #16472 — the batch lifecycle read's index seek. Three partial
+    # `journal_event` indexes (the id-coordinate arm, the object-name arm, and
+    # the two `about_entities` spellings) so `_LIFECYCLE_EVENTS_FOR_BATCH_SQL`
+    # is an index seek instead of a tenant-wide sequential scan. They
+    # contribute no COLUMN and no refusal; they are listed for the registry
+    # reason this tuple's header states — `pyproject.toml`'s `*_record_*.sql`
+    # glob ships them, so an unlisted file is invisible to
+    # `tests/test_9231_record_migrations_trigger.py`'s reverse direction.
+    "20261216030000_record_journal_lifecycle_id_index.sql",
+    "20261216030001_record_journal_recorded_indexes.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
