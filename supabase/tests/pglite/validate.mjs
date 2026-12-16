@@ -3901,18 +3901,20 @@ try {
              ('16497-org', '16497-main', 'Concept', 'cpt_sup_draft_tgt'),
              ('16497-org', '16497-main', 'Concept', 'cpt_sup_draft'),
              ('16497-org', '16497-main', 'Concept', 'cpt_cyc_a'),
-             ('16497-org', '16497-main', 'Concept', 'cpt_cyc_b')
+             ('16497-org', '16497-main', 'Concept', 'cpt_cyc_b'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_nlp_pack')
       ON CONFLICT DO NOTHING;
-    INSERT INTO public.concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, status, origin, superseded_by)
-      VALUES ('16497-org', '16497-main', 'cpt_18f0a1b2c3-ulidruntime1', 'cpt_18f0a1b2c3-ulidruntime1', 'cs_core:topics', 'existing-topic', 'Existing Topic', 'live', 'runtime', NULL),
-             ('16497-org', '16497-main', 'cpt_sup_live', 'cpt_sup_live', 'cs_core:topics', 'machine learning', 'Machine Learning', 'live', 'runtime', NULL),
-             ('16497-org', '16497-main', 'cpt_sup_mid', 'cpt_sup_mid', 'cs_core:topics', 'ml-mid', 'ML Mid', 'superseded', 'runtime', 'cpt_sup_live'),
-             ('16497-org', '16497-main', 'cpt_sup_old', 'cpt_sup_old', 'cs_core:topics', 'legacy-ml', 'Legacy ML', 'superseded', 'runtime', 'cpt_sup_mid'),
-             ('16497-org', '16497-main', 'cpt_sup_dangling', 'cpt_sup_dangling', 'cs_core:topics', 'dangling-sup', 'Dangling Sup', 'superseded', 'runtime', 'cpt_nonexistent'),
-             ('16497-org', '16497-main', 'cpt_sup_draft_tgt', 'cpt_sup_draft_tgt', 'cs_core:topics', 'draft-target', 'Draft Target', 'draft', 'runtime', NULL),
-             ('16497-org', '16497-main', 'cpt_sup_draft', 'cpt_sup_draft', 'cs_core:topics', 'draft-sup', 'Draft Sup', 'superseded', 'runtime', 'cpt_sup_draft_tgt'),
-             ('16497-org', '16497-main', 'cpt_cyc_a', 'cpt_cyc_a', 'cs_core:topics', 'cycle-a', 'Cycle A', 'superseded', 'runtime', 'cpt_cyc_b'),
-             ('16497-org', '16497-main', 'cpt_cyc_b', 'cpt_cyc_b', 'cs_core:topics', 'cycle-b', 'Cycle B', 'superseded', 'runtime', 'cpt_cyc_a')
+    INSERT INTO public.concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, alt_labels, status, origin, superseded_by)
+      VALUES ('16497-org', '16497-main', 'cpt_18f0a1b2c3-ulidruntime1', 'cpt_18f0a1b2c3-ulidruntime1', 'cs_core:topics', 'existing-topic', 'Existing Topic', '[]'::jsonb, 'live', 'runtime', NULL),
+             ('16497-org', '16497-main', 'cpt_sup_live', 'cpt_sup_live', 'cs_core:topics', 'machine learning', 'Machine Learning', '["ML"]'::jsonb, 'live', 'runtime', NULL),
+             ('16497-org', '16497-main', 'cpt_sup_mid', 'cpt_sup_mid', 'cs_core:topics', 'ml-mid', 'ML Mid', '[]'::jsonb, 'superseded', 'runtime', 'cpt_sup_live'),
+             ('16497-org', '16497-main', 'cpt_sup_old', 'cpt_sup_old', 'cs_core:topics', 'legacy-ml', 'Legacy ML', '[]'::jsonb, 'superseded', 'runtime', 'cpt_sup_mid'),
+             ('16497-org', '16497-main', 'cpt_sup_dangling', 'cpt_sup_dangling', 'cs_core:topics', 'dangling-sup', 'Dangling Sup', '[]'::jsonb, 'superseded', 'runtime', 'cpt_nonexistent'),
+             ('16497-org', '16497-main', 'cpt_sup_draft_tgt', 'cpt_sup_draft_tgt', 'cs_core:topics', 'draft-target', 'Draft Target', '[]'::jsonb, 'draft', 'runtime', NULL),
+             ('16497-org', '16497-main', 'cpt_sup_draft', 'cpt_sup_draft', 'cs_core:topics', 'draft-sup', 'Draft Sup', '[]'::jsonb, 'superseded', 'runtime', 'cpt_sup_draft_tgt'),
+             ('16497-org', '16497-main', 'cpt_cyc_a', 'cpt_cyc_a', 'cs_core:topics', 'cycle-a', 'Cycle A', '[]'::jsonb, 'superseded', 'runtime', 'cpt_cyc_b'),
+             ('16497-org', '16497-main', 'cpt_cyc_b', 'cpt_cyc_b', 'cs_core:topics', 'cycle-b', 'Cycle B', '[]'::jsonb, 'superseded', 'runtime', 'cpt_cyc_a'),
+             ('16497-org', '16497-main', 'cpt_nlp_pack', 'cpt_nlp_pack', 'cs_core:topics', 'nlp', 'Natural Language Processing', '[]'::jsonb, 'live', 'pack', NULL)
       ON CONFLICT DO NOTHING;
 
     -- Points on 16497-main, 16497-custom, 16497-empty
@@ -3923,6 +3925,8 @@ try {
              ('16497-org', '16497-main', 'Point', 'pt-nonarray-str'),
              ('16497-org', '16497-main', 'Point', 'pt-null'),
              ('16497-org', '16497-main', 'Point', 'pt-reuse'),
+             ('16497-org', '16497-main', 'Point', 'pt-alias-preskos'),
+             ('16497-org', '16497-main', 'Point', 'pt-post-skos'),
              ('16497-org', '16497-custom', 'Point', 'pt-custom'),
              ('16497-org', '16497-empty', 'Point', 'pt-empty')
       ON CONFLICT DO NOTHING;
@@ -3937,8 +3941,17 @@ try {
         ('16497-org', '16497-main', 'pt-null', 'pt-null', 'null', NULL),
         ('16497-org', '16497-main', 'pt-reuse', 'pt-reuse', 'reuse',
          '["Existing-Topic", "  existing-topic  ", "LEGACY-ML", "dangling-sup", "draft-sup", "cycle-a"]'::jsonb),
+        ('16497-org', '16497-main', 'pt-alias-preskos', 'pt-alias-preskos', 'alias-preskos',
+         '["ML", "Natural Language Processing"]'::jsonb),
+        ('16497-org', '16497-main', 'pt-post-skos', 'pt-post-skos', 'post-skos',
+         '["ML", "Natural Language Processing", "Arbiter Alias"]'::jsonb),
         ('16497-org', '16497-custom', 'pt-custom', 'pt-custom', 'custom', '["Custom Tag"]'::jsonb),
         ('16497-org', '16497-empty', 'pt-empty', 'pt-empty', 'empty', '["", "   "]'::jsonb)
+      ON CONFLICT DO NOTHING;
+    -- Post-SKOS Point already carries its live-resolved TAGGED edges (including an arbiter-aliased label).
+    INSERT INTO public.relation (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
+      VALUES ('16497-org', '16497-main', 'TAGGED', 'Point', 'pt-post-skos', 'Concept', 'cpt_sup_live', 0, '{}'::jsonb),
+             ('16497-org', '16497-main', 'TAGGED', 'Point', 'pt-post-skos', 'Concept', 'cpt_nlp_pack', 0, '{}'::jsonb)
       ON CONFLICT DO NOTHING;
   `);
 
@@ -3999,7 +4012,11 @@ try {
   }
   const expectedRelations16497 = [
     { graph_id: '16497-custom', src_key: 'pt-custom', tgt_key: customTagId },
+    { graph_id: '16497-main', src_key: 'pt-alias-preskos', tgt_key: 'cpt_nlp_pack' },
+    { graph_id: '16497-main', src_key: 'pt-alias-preskos', tgt_key: 'cpt_sup_live' },
     { graph_id: '16497-main', src_key: 'pt-dirty', tgt_key: cleanId },
+    { graph_id: '16497-main', src_key: 'pt-post-skos', tgt_key: 'cpt_nlp_pack' },
+    { graph_id: '16497-main', src_key: 'pt-post-skos', tgt_key: 'cpt_sup_live' },
     { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_18f0a1b2c3-ulidruntime1' },
     { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_cyc_a' },
     { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_dangling' },
@@ -4009,6 +4026,13 @@ try {
     { graph_id: '16497-main', src_key: 'pt-ws', tgt_key: dataOpsId },
   ].sort((a, b) =>
     `${a.graph_id}:${a.src_key}:${a.tgt_key}`.localeCompare(`${b.graph_id}:${b.src_key}:${b.tgt_key}`));
+  // Post-SKOS aliased / prefLabel tags must not spawn duplicate Concepts.
+  const mainSlugs = new Set(first16497.concepts.filter((r) => r.graph_id === '16497-main').map((r) => r.slug));
+  for (const forbidden of ['ml', 'natural language processing', 'arbiter alias']) {
+    if (mainSlugs.has(forbidden)) {
+      throw new Error(`backfill created duplicate Concept slug ${JSON.stringify(forbidden)} for aliased/post-SKOS tag`);
+    }
+  }
   if (JSON.stringify(first16497.relations) !== JSON.stringify(expectedRelations16497)) {
     throw new Error(`TAGGED relations mismatch:\n  got:      ${JSON.stringify(first16497.relations)}\n  expected: ${JSON.stringify(expectedRelations16497)}`);
   }

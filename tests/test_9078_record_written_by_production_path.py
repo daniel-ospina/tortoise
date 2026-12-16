@@ -4474,7 +4474,8 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                 existing_ulid = "cpt_18f0a1b2c3-ulidruntime1"
                 sup_live = "cpt_sup_live"
                 sup_old = "cpt_sup_old"
-                for cid in (existing_ulid, sup_live, sup_old):
+                nlp_pack = "cpt_nlp_pack"
+                for cid in (existing_ulid, sup_live, sup_old, nlp_pack):
                     cur.execute(
                         "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
                         "VALUES (%s, %s, 'Concept', %s)",
@@ -4482,18 +4483,21 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                     )
                 cur.execute(
                     "INSERT INTO public.concept "
-                    "(org_id, graph_id, node_key, id, scheme_id, slug, pref_label, status, origin, superseded_by) "
-                    "VALUES (%s, %s, %s, %s, 'cs_core:topics', 'existing-topic', 'Existing Topic', 'live', 'runtime', NULL), "
-                    "       (%s, %s, %s, %s, 'cs_core:topics', 'machine learning', 'Machine Learning', 'live', 'runtime', NULL), "
-                    "       (%s, %s, %s, %s, 'cs_core:topics', 'legacy-ml', 'Legacy ML', 'superseded', 'runtime', %s)",
+                    "(org_id, graph_id, node_key, id, scheme_id, slug, pref_label, alt_labels, status, origin, superseded_by) "
+                    "VALUES (%s, %s, %s, %s, 'cs_core:topics', 'existing-topic', 'Existing Topic', '[]'::jsonb, 'live', 'runtime', NULL), "
+                    "       (%s, %s, %s, %s, 'cs_core:topics', 'machine learning', 'Machine Learning', '[\"ML\"]'::jsonb, 'live', 'runtime', NULL), "
+                    "       (%s, %s, %s, %s, 'cs_core:topics', 'legacy-ml', 'Legacy ML', '[]'::jsonb, 'superseded', 'runtime', %s), "
+                    "       (%s, %s, %s, %s, 'cs_core:topics', 'nlp', 'Natural Language Processing', '[]'::jsonb, 'live', 'pack', NULL)",
                     (*tenant, existing_ulid, existing_ulid, *tenant, sup_live, sup_live,
-                     *tenant, sup_old, sup_old, sup_live),
+                     *tenant, sup_old, sup_old, sup_live, *tenant, nlp_pack, nlp_pack),
                 )
                 for pkey, tags_json in (
                     ("pt-ws", json.dumps(["  AI\u00a0Safety\t", "\u3000ai   safety\n", "\u2003Data\u202fOps\u205f"])),
                     ("pt-dirty", json.dumps(["", " \t\u3000\u00a0", 42, True, None, {"x": 1}, "Clean Tag"])),
                     ("pt-nonarray", json.dumps({"not": "an-array"})),
                     ("pt-reuse", json.dumps(["Existing-Topic", "LEGACY-ML"])),
+                    ("pt-alias", json.dumps(["ML", "Natural Language Processing"])),
+                    ("pt-post-skos", json.dumps(["ML", "Natural Language Processing", "Arbiter Alias"])),
                 ):
                     cur.execute(
                         "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
@@ -4505,6 +4509,13 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                         "(org_id, graph_id, node_key, id, content, point_kind, status, is_operator, cache_tier, tags) "
                         "VALUES (%s, %s, %s, %s, %s, 'statement', 'live', false, 'graph', %s::jsonb)",
                         (*tenant, pkey, pkey, f"content {pkey}", tags_json),
+                    )
+                for tgt_cid in (sup_live, nlp_pack):
+                    cur.execute(
+                        "INSERT INTO public.relation "
+                        "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+                        "VALUES (%s, %s, 'TAGGED', 'Point', 'pt-post-skos', 'Concept', %s, 0, '{}'::jsonb)",
+                        (*tenant, tgt_cid),
                     )
 
                 def _snapshot():
@@ -4539,8 +4550,14 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                 expected_clean = deterministic_tag_id("Clean Tag")
                 assert deterministic_tag_id("Existing-Topic") not in first[0]
                 assert set(first[0]) == {c[0] for c in first[1]}
+                concept_slugs = {c[1] for c in first[1]}
+                assert not ({"ml", "natural language processing", "arbiter alias"} & concept_slugs)
                 assert first[2] == sorted([
+                    ("pt-alias", nlp_pack),
+                    ("pt-alias", sup_live),
                     ("pt-dirty", expected_clean),
+                    ("pt-post-skos", nlp_pack),
+                    ("pt-post-skos", sup_live),
                     ("pt-reuse", existing_ulid),
                     ("pt-reuse", sup_live),
                     ("pt-ws", expected_ai),
@@ -4559,7 +4576,11 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                         "RETURN p.id, c.id, c.slug ORDER BY p.id, c.id"
                     ).result_set
                     assert projected == sorted([
+                        ["pt-alias", nlp_pack, "nlp"],
+                        ["pt-alias", sup_live, "machine learning"],
                         ["pt-dirty", expected_clean, "clean tag"],
+                        ["pt-post-skos", nlp_pack, "nlp"],
+                        ["pt-post-skos", sup_live, "machine learning"],
                         ["pt-reuse", existing_ulid, "existing-topic"],
                         ["pt-reuse", sup_live, "machine learning"],
                         ["pt-ws", expected_ai, "ai safety"],

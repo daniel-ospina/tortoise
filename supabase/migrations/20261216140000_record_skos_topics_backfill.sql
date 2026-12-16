@@ -3,14 +3,18 @@
 -- Parent epic: #15705 (Unified SKOS ConceptScheme & Concept taxonomy).
 -- Production safety (#16191):
 --   - Bounded lock_timeout and statement_timeout.
---   - Read-only on public.point (no ALTER TABLE, no UPDATE/DELETE on public.point).
+--   - No ALTER TABLE, no UPDATE/DELETE on public.point (Step 3 acquires brief
+--     FOR SHARE row locks on backfilled pre-SKOS Points until FK checks finish).
+--   - Skips any Point that already carries a TAGGED row in public.relation so
+--     post-SKOS Points (whose tags were resolved by the live ConceptResolver)
+--     are never polluted with duplicate Concepts or extra TAGGED edges.
 --   - No temporary helper functions (pure SQL CTEs / anonymous DO block).
 --   - Idempotent ON CONFLICT DO NOTHING on every insert.
 --   - Zero orphan node_identity rows when a matching Topic Concept already exists
---     (including runtime ULID Concepts or concurrent live writers).
---   - Exact Unicode whitespace normalization (29 Python str.split() code points)
---     & deterministic cpt_<sha256[:16]> IDs matching tortoise/ids.py::deterministic_tag_id
---     under a UTF-8 database ctype (guarded below).
+--     (matched by slug, normalized pref_label, normalized alt_labels, or
+--     deterministic node_key — including runtime ULID Concepts or concurrent writers).
+--   - Exact Unicode whitespace normalization (all 29 Python str.split() code points)
+--     with PostgreSQL UTF-8 lower() (guarded below against plain C ctype).
 
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '15min';
@@ -24,7 +28,8 @@ BEGIN
 END $$;
 
 -- 1. Ensure the default open `core:topics` ConceptScheme exists for every
---    (org_id, graph_id) holding at least one valid normalized Point tag.
+--    (org_id, graph_id) holding at least one pre-SKOS Point (no existing TAGGED
+--    row) with a valid normalized string tag.
 WITH point_tags AS (
     SELECT
         p.org_id,
@@ -42,6 +47,15 @@ WITH point_tags AS (
     WHERE p.tags IS NOT NULL
       AND jsonb_typeof(p.tags) = 'array'
       AND jsonb_typeof(elem) = 'string'
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.relation r_ex
+          WHERE r_ex.org_id = p.org_id
+            AND r_ex.graph_id = p.graph_id
+            AND r_ex.src_label = 'Point'
+            AND r_ex.src_key = p.node_key
+            AND r_ex.rel_type = 'TAGGED'
+      )
 )
 INSERT INTO public.concept_scheme
     (org_id, graph_id, id, slug, role, governance_mode, title, description)
@@ -59,10 +73,10 @@ WHERE norm <> ''
 ON CONFLICT DO NOTHING;
 
 -- 2. Materialize missing node_identity + public.concept rows for distinct
---    normalized tags in each tenant's resolved `core:topics` scheme.
---    Only inserts node_identity for (org_id, graph_id, scheme_id, slug) pairs
---    absent from public.concept (and not colliding on node_key = cid), and
---    cleans up any freshly-inserted identity that lost a concurrent slug race.
+--    normalized tags on pre-SKOS Points in each tenant's `core:topics` scheme.
+--    Skips any tag that already matches an existing Concept in `core:topics`
+--    by slug, normalized pref_label, normalized alt_labels, or deterministic
+--    node_key; cleans up any freshly-inserted identity that lost a slug race.
 DO $$
 DECLARE
     _inserted jsonb;
@@ -84,6 +98,15 @@ BEGIN
         WHERE p.tags IS NOT NULL
           AND jsonb_typeof(p.tags) = 'array'
           AND jsonb_typeof(elem) = 'string'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM public.relation r_ex
+              WHERE r_ex.org_id = p.org_id
+                AND r_ex.graph_id = p.graph_id
+                AND r_ex.src_label = 'Point'
+                AND r_ex.src_key = p.node_key
+                AND r_ex.rel_type = 'TAGGED'
+          )
     ),
     distinct_tags AS (
         SELECT
@@ -111,7 +134,26 @@ BEGIN
             WHERE c.org_id = t.org_id
               AND c.graph_id = t.graph_id
               AND c.scheme_id = cs.id
-              AND c.slug = t.norm
+              AND (
+                  c.slug = t.norm
+                  OR lower(btrim(regexp_replace(
+                      c.pref_label,
+                      E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                      ' ',
+                      'g'
+                  ), ' ')) = t.norm
+                  OR EXISTS (
+                      SELECT 1
+                      FROM jsonb_array_elements(c.alt_labels) AS alt
+                      WHERE jsonb_typeof(alt) = 'string'
+                        AND lower(btrim(regexp_replace(
+                            alt #>> '{}',
+                            E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                            ' ',
+                            'g'
+                        ), ' ')) = t.norm
+                  )
+              )
         )
           AND NOT EXISTS (
             SELECT 1
@@ -156,6 +198,15 @@ BEGIN
         WHERE p.tags IS NOT NULL
           AND jsonb_typeof(p.tags) = 'array'
           AND jsonb_typeof(elem) = 'string'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM public.relation r_ex
+              WHERE r_ex.org_id = p.org_id
+                AND r_ex.graph_id = p.graph_id
+                AND r_ex.src_label = 'Point'
+                AND r_ex.src_key = p.node_key
+                AND r_ex.rel_type = 'TAGGED'
+          )
     ),
     distinct_tags AS (
         SELECT
@@ -192,7 +243,26 @@ BEGIN
             WHERE c.org_id = t.org_id
               AND c.graph_id = t.graph_id
               AND c.scheme_id = cs.id
-              AND c.slug = t.norm
+              AND (
+                  c.slug = t.norm
+                  OR lower(btrim(regexp_replace(
+                      c.pref_label,
+                      E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                      ' ',
+                      'g'
+                  ), ' ')) = t.norm
+                  OR EXISTS (
+                      SELECT 1
+                      FROM jsonb_array_elements(c.alt_labels) AS alt
+                      WHERE jsonb_typeof(alt) = 'string'
+                        AND lower(btrim(regexp_replace(
+                            alt #>> '{}',
+                            E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                            ' ',
+                            'g'
+                        ), ' ')) = t.norm
+                  )
+              )
         )
           AND NOT EXISTS (
             SELECT 1
@@ -251,9 +321,12 @@ BEGIN
     END IF;
 END $$;
 
--- 3. Backfill public.relation ('TAGGED') from each Point to its resolved
---    Topic Concept (following superseded_by when it resolves to a live Concept
---    in the same tenant scope), locking both endpoints until FK checks finish.
+-- 3. Backfill public.relation ('TAGGED') for pre-SKOS Points (Points with no
+--    existing TAGGED row), resolving each tag by slug -> pref_label ->
+--    alt_labels -> deterministic ID (ordered live -> draft -> superseded) and
+--    following superseded_by chains to a live Concept when available.
+--    Re-checks p.tags membership and absence of prior TAGGED rows under
+--    FOR SHARE OF p so concurrent updates never materialize stale edges.
 WITH RECURSIVE superseded_chain AS (
     SELECT
         c.org_id,
@@ -315,6 +388,15 @@ point_tags AS (
     WHERE p.tags IS NOT NULL
       AND jsonb_typeof(p.tags) = 'array'
       AND jsonb_typeof(elem) = 'string'
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.relation r_ex
+          WHERE r_ex.org_id = p.org_id
+            AND r_ex.graph_id = p.graph_id
+            AND r_ex.src_label = 'Point'
+            AND r_ex.src_key = p.node_key
+            AND r_ex.rel_type = 'TAGGED'
+      )
 ),
 matched_concepts AS (
     SELECT
@@ -322,23 +404,70 @@ matched_concepts AS (
         pt.graph_id,
         pt.point_key,
         pt.norm,
-        COALESCE(c_slug.node_key, c_id.node_key) AS matched_key
+        best.node_key AS matched_key
     FROM point_tags pt
     JOIN public.concept_scheme cs
       ON cs.org_id = pt.org_id
      AND cs.graph_id = pt.graph_id
      AND cs.slug = 'core:topics'
-    LEFT JOIN public.concept c_slug
-      ON c_slug.org_id = pt.org_id
-     AND c_slug.graph_id = pt.graph_id
-     AND c_slug.scheme_id = cs.id
-     AND c_slug.slug = pt.norm
-    LEFT JOIN public.concept c_id
-      ON c_slug.node_key IS NULL
-     AND c_id.org_id = pt.org_id
-     AND c_id.graph_id = pt.graph_id
-     AND c_id.scheme_id = cs.id
-     AND c_id.node_key = 'cpt_' || left(encode(sha256(convert_to('core:topics:' || pt.norm, 'UTF8')), 'hex'), 16)
+    CROSS JOIN LATERAL (
+        SELECT c.node_key
+        FROM public.concept c
+        WHERE c.org_id = pt.org_id
+          AND c.graph_id = pt.graph_id
+          AND c.scheme_id = cs.id
+          AND (
+              c.slug = pt.norm
+              OR lower(btrim(regexp_replace(
+                  c.pref_label,
+                  E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                  ' ',
+                  'g'
+              ), ' ')) = pt.norm
+              OR EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(c.alt_labels) AS alt
+                  WHERE jsonb_typeof(alt) = 'string'
+                    AND lower(btrim(regexp_replace(
+                        alt #>> '{}',
+                        E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                        ' ',
+                        'g'
+                    ), ' ')) = pt.norm
+              )
+              OR c.node_key = 'cpt_' || left(encode(sha256(convert_to('core:topics:' || pt.norm, 'UTF8')), 'hex'), 16)
+          )
+        ORDER BY
+            CASE c.status
+                WHEN 'live' THEN 0
+                WHEN 'draft' THEN 1
+                WHEN 'superseded' THEN 2
+                ELSE 3
+            END ASC,
+            CASE
+                WHEN c.slug = pt.norm THEN 0
+                WHEN lower(btrim(regexp_replace(
+                    c.pref_label,
+                    E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                    ' ',
+                    'g'
+                ), ' ')) = pt.norm THEN 1
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM jsonb_array_elements(c.alt_labels) AS alt
+                    WHERE jsonb_typeof(alt) = 'string'
+                      AND lower(btrim(regexp_replace(
+                          alt #>> '{}',
+                          E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                          ' ',
+                          'g'
+                      ), ' ')) = pt.norm
+                ) THEN 2
+                ELSE 3
+            END ASC,
+            c.node_key ASC
+        LIMIT 1
+    ) AS best
     WHERE pt.norm <> ''
 ),
 desired_edges AS (
@@ -374,6 +503,15 @@ JOIN public.point p
  AND p.node_key = e.point_key
  AND p.tags IS NOT NULL
  AND jsonb_typeof(p.tags) = 'array'
+ AND NOT EXISTS (
+     SELECT 1
+     FROM public.relation r_ex
+     WHERE r_ex.org_id = p.org_id
+       AND r_ex.graph_id = p.graph_id
+       AND r_ex.src_label = 'Point'
+       AND r_ex.src_key = p.node_key
+       AND r_ex.rel_type = 'TAGGED'
+ )
  AND EXISTS (
      SELECT 1
      FROM jsonb_array_elements(p.tags) AS cur_elem
