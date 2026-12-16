@@ -153,30 +153,8 @@ class _FakeRecordCur:
             self._rows = [{"tenant": conn.tenant, "bypassing": False}]
             self._one = {"tenant": conn.tenant, "bypassing": False}
         elif "journal_event" in norm:
-            # The tenant-wide fold vs the batched-key narrowing (#16473 P1):
-            # `lifecycle_scans` counts the whole-tenant reads; a keyed query
-            # carries the `unnest(%s::text[])` name coordinate and is counted
-            # separately, and the fake honours its narrowing params.
-            if "unnest(%s::text[])" in norm:
-                conn.keyed_lifecycle_queries += 1
-                names = set(params[2] or [])
-                ids = set(params[3] or [])
-                rows = []
-                for row in conn.lifecycle_rows:
-                    if row.get("node_id") in ids \
-                            or row.get("object_name") in names:
-                        rows.append(row)
-                        continue
-                    about = (row.get("about_entities")
-                             or row.get("about_entities_camel") or ())
-                    if isinstance(about, str):
-                        about = (about,)
-                    if set(about) & names:
-                        rows.append(row)
-                self._rows = rows
-            else:
-                conn.lifecycle_scans += 1
-                self._rows = list(conn.lifecycle_rows)
+            conn.lifecycle_scans += 1
+            self._rows = list(conn.lifecycle_rows)
             self._one = None
         elif "FROM public.relation" in norm:
             if "consideredIn" in norm:
@@ -220,7 +198,6 @@ class _FakeRecordConn:
         self.tenant = None
         self.set_config_calls = 0
         self.lifecycle_scans = 0
-        self.keyed_lifecycle_queries = 0
         self.nodes: dict[str, dict[str, dict]] = {}
         self.incident_rows: list[tuple] = []
         self.consideration_rows: list[tuple] = []

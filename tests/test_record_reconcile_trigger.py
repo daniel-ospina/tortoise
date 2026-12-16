@@ -1471,6 +1471,37 @@ def test_the_verb_prints_the_json_a_dashboard_reads(monkeypatch, cache_graph,
     assert payload["declaration_coverage"] == COVERAGE_COMPLETE
 
 
+def test_by_kind_applies_the_partial_declaration_exclusion(
+        monkeypatch, cache_graph, capsys):
+    """`--by-kind` must agree with the flat verdict on a partial declaration.
+
+    Before this pin the by-kind path compared the UNFILTERED record, so every
+    not-hot key the declaration excluded showed up as `missing_in_cache` and the
+    same command printed clean/UNPROJECTED on the flat side and DIVERGENT on the
+    by-kind side (#15905 review, P1).
+    """
+    view = _record_view()
+    _project(view, cache_graph, limit=1)
+
+    rc, _, _, _ = _drive_the_verb(monkeypatch, cache_graph, view,
+                                  extra_args=("--by-kind", "--json"))
+    payload = json.loads(capsys.readouterr().out)
+
+    assert rc == rr.EXIT_CLEAN, payload
+    assert payload["verdict"] == rr.VERDICT_CLEAN
+    assert payload["not_hot"] == 1
+    by_kind = payload["by_kind"]
+    assert by_kind["not_hot"] == 1
+    assert by_kind["is_parity"] is True
+    assert by_kind["total_divergent"] == 0
+    (kind,) = by_kind["kinds"]
+    assert kind["label"] == "Point"
+    assert kind["truth_count"] == 1
+    assert kind["cache_count"] == 1
+    assert kind["missing_in_cache"] == 0
+    assert kind["diff_keys"] == []
+
+
 def test_the_verb_does_not_claim_equality_for_keys_it_did_not_compare(
         monkeypatch, cache_graph, capsys):
     """`not_hot > 0` means a `partial` declaration REMOVED keys from the truth side.

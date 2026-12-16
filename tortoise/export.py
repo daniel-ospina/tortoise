@@ -929,16 +929,18 @@ def serialize_export(
 
     # fmt == "tortoise": preserve DUMP_FORMAT shape while applying requested filters/redaction
     from tortoise.export_formats import (
+        _collect_episodic_session_refs,
         _is_bookkeeping_node,
         _is_episodic_node,
         _is_non_live_node,
+        _strip_episodic_session_provenance,
     )
     from tortoise.security import redact_secrets
 
     def _redact_obj(val: Any, counts_map: dict[str, int]) -> Any:
-        if not redact:
-            return val
         if isinstance(val, str):
+            if not redact:
+                return val
             redacted, c = redact_secrets(val)
             for k, n in c.items():
                 counts_map[k] = counts_map.get(k, 0) + n
@@ -946,6 +948,10 @@ def serialize_export(
         if isinstance(val, list):
             return [_redact_obj(x, counts_map) for x in val]
         if isinstance(val, Mapping):
+            # ⛔ ALWAYS a fresh dict/list, even with `redact=False`: the episodic
+            # scrub recurses into nested `payload` dicts, and handing back the
+            # caller's own nested objects would mutate the snapshot in place
+            # (a second export of the same snapshot would then see scrubbed data).
             return {k: _redact_obj(v, counts_map) for k, v in val.items()}
         return val
 
@@ -964,6 +970,13 @@ def serialize_export(
     counts: dict[str, int] = {}
     kept_nodes: list[dict] = []
     kept_ids: set[Any] = set()
+    excluded_episodic_refs: set[str] = set()
+    kept_episodic_session_refs: set[str] = set()
+    if exclude_episodic:
+        (
+            excluded_episodic_refs,
+            kept_episodic_session_refs,
+        ) = _collect_episodic_session_refs(raw_nodes)
     for n in raw_nodes:
         labels = [str(l) for l in (n.get("labels") or ())]  # noqa: E741
         props = dict(n.get("props") or {})
@@ -974,6 +987,12 @@ def serialize_export(
         if exclude_episodic and _is_episodic_node(labels, props):
             continue
         clean_props = _redact_obj(props, counts)
+        if exclude_episodic:
+            _strip_episodic_session_provenance(
+                clean_props,
+                excluded_episodic_refs,
+                kept_episodic_session_refs,
+            )
         did = n.get("dump_id")
         kept_ids.add(did)
         kept_nodes.append({"dump_id": did, "labels": labels, "props": clean_props})
@@ -983,6 +1002,12 @@ def serialize_export(
         if e.get("src") not in kept_ids or e.get("dst") not in kept_ids:
             continue
         clean_eprops = _redact_obj(dict(e.get("props") or {}), counts)
+        if exclude_episodic:
+            _strip_episodic_session_provenance(
+                clean_eprops,
+                excluded_episodic_refs,
+                kept_episodic_session_refs,
+            )
         kept_edges.append({
             "src": e.get("src"),
             "dst": e.get("dst"),

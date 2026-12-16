@@ -876,6 +876,48 @@ def test_5153_served_document_pins_the_canonical_mcp_key_variable():
         "and 7e77470e4 version boundary (#8900)")
 
 
+def test_16048_served_document_supports_password_manager_without_mandatory_shell_profile():
+    """#16048: the served onboarding doc must offer a first-class password-manager /
+    secret-store environment-injection path across every keyed harness and must not
+    treat a ~/.zshrc / ~/.bashrc append as mandatory in separate-key mode."""
+    skill = LIVE_SKILL.read_text(encoding="utf-8")
+    sections = {}
+    for match in re.finditer(r"^### (.+?)\n(.*?)(?=^## |\n### |\Z)", skill, re.M | re.S):
+        sections[match.group(1).strip()] = match.group(2)
+
+    # Every keyed harness section documents a password-manager / secret-store path
+    # and forbids writing TORTOISE_API_KEY into ~/.zshrc / ~/.bashrc in that mode.
+    keyed_headings = (
+        "Claude Code (self-install)",
+        "Cursor (self-install)",
+        "Codex CLI (self-install)",
+        "Codex Desktop (GUI, no terminal)",
+        "Hermes (self-install)",
+        "Antigravity (self-install)",
+        "Pi (self-install)",
+    )
+    for heading in keyed_headings:
+        assert heading in sections, f"expected keyed harness section {heading!r}"
+        body = " ".join(sections[heading].lower().split())
+        assert "password manager" in body and ("secret store" in body or "op run" in body), (
+            f"{heading} must document a password-manager / secret-store injection path (#16048)")
+        assert "op://" in body, (
+            f"{heading} must state the secret-reference mapping `op run` needs (#16048)")
+        assert re.search(
+            r"(?:never|do not|without)\b[^.\n]*(?:append|write|writing)[^.\n]*"
+            r"(?:~/\.zshrc|~/\.bashrc)",
+            body,
+        ), (
+            f"{heading} must forbid writing the key to ~/.zshrc / ~/.bashrc in separate-key mode (#16048)")
+
+    # Old mandatory shell-profile imperatives must not return.
+    flat = " ".join(skill.split())
+    assert "1. Export the key to your shell profile." not in flat, (
+        "Pi step 1 must not present a shell-profile export as mandatory (#16048)")
+    assert "Key separate from prompt" in flat and "password manager" in flat.lower(), (
+        "served doc must explicitly handle separate-key / password-manager mode (#16048)")
+
+
 def test_8169_onboarding_documents_the_support_direction_of_strength():
     """#8169: the advice taught only how to WEAKEN an operator.
 

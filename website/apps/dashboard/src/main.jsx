@@ -34,6 +34,11 @@ import { HARNESS_POLL, makeBoundedPoller } from './wizardPoll.js'
 // (captureRowsDom.test.jsx, #14907) can render them; main.jsx cannot be imported
 // by a test (it mounts the whole application at module scope).
 import { HarnessStatusCard } from './harnessStatusCard.jsx'
+// #16045: the integration-tile tooltip dismiss/rearm state machine, extracted
+// from `MemorySources` so the DOM lane can EXECUTE it (the static pins can see
+// the structure — `role="tooltip"`, the `aria-describedby` id — never the
+// hover/leave/focus/blur/Escape behaviour).
+import { useIntegrationTooltip } from './integrationTooltip.js'
 import { feedStateOf } from './securityAlerts.js'
 // #14686: the alerts are CHROME, not page content — a bell in the header with a
 // ledger that unfolds from it (the panel this replaces rendered inside <main>,
@@ -14597,23 +14602,13 @@ function MemorySources(props) {
   // #16013 review: a hover/focus tooltip is "content on hover or focus", so
   // WCAG 2.1 SC 1.4.13 requires a way to DISMISS it without moving the pointer
   // or focus, and the APG Tooltip Pattern lists Escape as a required keyboard
-  // interaction. A pure-CSS `:hover` reveal has no dismiss path at all. Holding
-  // the dismissed tile's key here is what makes Escape work; it clears on the
-  // next focus, so re-focusing the tile shows the tooltip again.
-  const [tooltipDismissed, setTooltipDismissed] = React.useState(null)
-  const [tooltipHovered, setTooltipHovered] = React.useState(null)
-  // SC 1.4.13 "dismissible", HOVER path: the tile's own `onKeyDown` fires only
-  // when the tile has keyboard FOCUS, and hovering a button does not focus it —
-  // so Escape did nothing for the pointer user, who is exactly the one a hover
-  // tooltip is shown to. While a tooltip tile is hovered, listen at the document
-  // and close it there. (The modal's own Escape listener is separate and is
-  // registered only while `sourceModalArmed`, and no tile is hoverable then.)
-  React.useEffect(() => {
-    if (!tooltipHovered) return undefined
-    const onKeyDown = (e) => { if (e.key === 'Escape') setTooltipDismissed(tooltipHovered) }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [tooltipHovered])
+  // interaction. A pure-CSS `:hover` reveal has no dismiss path at all. The
+  // dismiss/rearm state machine — the dismissed tile's key, the hovered tile's
+  // key, and the document-level Escape listener — is extracted to
+  // `useIntegrationTooltip` (#16045), so the DOM lane can execute it. Holding
+  // the dismissed tile's key is what makes Escape work; it clears on the next
+  // focus, so re-focusing the tile shows the tooltip again.
+  const tooltip = useIntegrationTooltip()
   const sourceModalArmed = !loading && !!state && (sourceModal === 'issues' || sourceModal === 'docs')
   const sourceModalRestoreRef = React.useRef(null)
   const sourceModalDialogRef = React.useRef(null)
@@ -14918,16 +14913,12 @@ function MemorySources(props) {
       <li
         key={t.key}
         className="integration-tile-cell"
-        data-tooltip-dismissed={t.tooltip && tooltipDismissed === t.key ? 'true' : undefined}
-        onMouseEnter={() => { if (t.tooltip) setTooltipHovered(t.key) }}
-        onMouseLeave={() => {
-          // Re-arm on leave: a tooltip is dismissed for THIS hover/focus
-          // episode, not forever — WCAG 2.1's "persistent" requirement is
-          // that it stays until dismissed or the trigger is no longer
-          // hovered/focused.
-          setTooltipHovered((cur) => (cur === t.key ? null : cur))
-          setTooltipDismissed((cur) => (cur === t.key ? null : cur))
-        }}
+        data-tooltip-dismissed={tooltip.dismissedAttr(t.key, !!t.tooltip)}
+        onMouseEnter={() => { if (t.tooltip) tooltip.hover(t.key) }}
+        // Re-arm on leave: a tooltip is dismissed for THIS hover/focus episode,
+        // not forever — WCAG 2.1's "persistent" requirement is that it stays
+        // until dismissed or the trigger is no longer hovered/focused.
+        onMouseLeave={() => tooltip.leave(t.key)}
       >
         <button
           type="button"
@@ -14950,10 +14941,10 @@ function MemorySources(props) {
             // stays on the tile. No `stopPropagation` — the document-level
             // Escape listener belongs to the source modal, and the tile is
             // never focused while that modal is open.
-            if (t.tooltip && e.key === 'Escape') setTooltipDismissed(t.key)
+            if (t.tooltip && e.key === 'Escape') tooltip.dismiss(t.key)
           }}
-          onFocus={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
-          onBlur={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
+          onFocus={() => tooltip.clear(t.key)}
+          onBlur={() => tooltip.clear(t.key)}
         >
           {/* the fixed-size logo slot: a REAL logo when the tile
               declares one (a vendored mark under `public/marks/`, per
