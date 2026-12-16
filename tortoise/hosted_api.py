@@ -32,7 +32,7 @@ import threading
 import time
 import unicodedata
 from collections import Counter, OrderedDict, defaultdict
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
@@ -16267,6 +16267,12 @@ DEFAULT_ONBOARDING_STATE = {
     "record_off_openclaw": None,
     "record_off_hermes": None,
     "record_off_antigravity": None,
+    # #16076 (Slice 2a): scope-aware install probe. Server-owned map of
+    # {harness: {"global": ts | None, "workspaces": {wid: ts}}} — the
+    # scope-aware complement to the install_probe_<h> / record_off_<h> pair.
+    # Deliberately NOT prefixed install_probe_ so the install_probe_<harness>
+    # derivation (and its truth-surface harness-suffix check) stays intact.
+    "probe_scopes": None,
     # #1893: persisted GitHub source-scope keys (written by the dashboard's
     # scope selectors via PATCH — [] = all repos; registered here so the
     # allowlist filter never drops them).
@@ -30955,6 +30961,11 @@ class InstallProbeRequest(BaseModel):
     # `record_off_<h>`; False (sent by `tortoise record off --harness <h>`)
     # stamps `record_off_<h>` so Settings stops offering STOP permanently.
     active: bool = True
+    # #16076 (Slice 2a): scope-aware install probe (optional, additive). A
+    # legacy client sends neither field and keeps the legacy global behavior;
+    # the CLI/hook seam (Slice 2b) sends `scope` plus an opaque `workspace_id`.
+    scope: Literal["global", "workspace"] | None = None
+    workspace_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("harness")
     @classmethod
@@ -30976,6 +30987,31 @@ class InstallProbeRequest(BaseModel):
                 f"(registered: {', '.join(registered)})")
         return v
 
+    @field_validator("workspace_id")
+    @classmethod
+    def _validate_probe_workspace_id(cls, v):
+        # #16076 / W-7: the workspace identity is an OPAQUE id (the CLI sends
+        # ws_<16-hex>; see session_attribution). Raw paths are rejected by the
+        # tight charset — `/`, `\` and `..` can never reach the state map.
+        if v is None:
+            return v
+        v = v.strip()
+        if (not v or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", v)
+                or ".." in v):
+            raise ValueError(
+                "workspace_id must match ^[A-Za-z0-9_.:-]{1,64}$ and "
+                "contain no '..'")
+        return v
+
+    @model_validator(mode="after")
+    def _validate_scope_workspace_pair(self):
+        # workspace_id is meaningful only for the workspace scope — a raw
+        # workspace id on a global or unscoped probe is a caller error (422).
+        if self.workspace_id is not None and self.scope != "workspace":
+            raise ValueError(
+                "workspace_id is only allowed when scope == 'workspace'")
+        return self
+
 
 @app.post("/v1/sessions/install-probe")
 async def session_install_probe(body: InstallProbeRequest,
@@ -30992,25 +31028,41 @@ async def session_install_probe(body: InstallProbeRequest,
     # C5 #2114 (review P2): the probe writes onboarding state (registry/org
     # node) — org-level surface; graph-bound keys rejected.
     _reject_graph_bound_org_surface(org, "install probe")
-    if body.active:
-        updates = {
-            f"install_probe_{body.harness}": now,
-            f"record_off_{body.harness}": None,
-        }
-    else:
-        updates = {f"record_off_{body.harness}": now}
     try:
-        # #4625: write-only — the return is discarded, and #4625 names this
-        # endpoint alongside the capture path.
-        _update_onboarding_state(org["org_id"], _echo=False, **updates)
+        # #16076 (Slice 2a): the scope-aware transition runs INSIDE the
+        # onboarding-state CAS loop (one read + one guarded write), so the
+        # #16054 conditional `record_off_<h>` stamp is evaluated atomically
+        # against the SAME state the probe writes. The echo fields are
+        # computed from the final applied state, not from a separate read.
+        installed_scopes, workspace_count, record_off_stamped = (
+            _mutate_jsonb_state_cas(
+                org["org_id"],
+                lambda state: _apply_install_probe_state(
+                    state,
+                    harness=body.harness,
+                    now=now,
+                    active=body.active,
+                    scope=body.scope,
+                    workspace_id=body.workspace_id,
+                ),
+                describe=(
+                    f"install-probe {body.harness} active={body.active} "
+                    f"scope={body.scope}"),
+            ))
     except Exception:
         _logger.exception(
-            "install-probe state write failed (team=%s harness=%s active=%s)",
-            org["org_id"], body.harness, body.active)
+            "install-probe state write failed "
+            "(team=%s harness=%s active=%s scope=%s)",
+            org["org_id"], body.harness, body.active, body.scope)
         raise HTTPException(status_code=500,
                             detail="install-probe recording failed") from None
     return {"harness": body.harness, "probe_at": now, "active": body.active,
-            "org_id": org["org_id"]}
+            "org_id": org["org_id"],
+            # #16076 (Slice 2a): strictly additive scope-aware response fields.
+            "scope": body.scope,
+            "installed_scopes": installed_scopes,
+            "workspace_count": workspace_count,
+            "record_off_stamped": record_off_stamped}
 
 
 # ── POST /v1/sessions/commit — epic #909 slice 5b (plan §6.1, W-3, W-7) ────
@@ -49462,6 +49514,10 @@ _ONBOARDING_DEFAULT_STATE = {
     "record_off_openclaw": None,
     "record_off_hermes": None,
     "record_off_antigravity": None,
+    # #16076 (Slice 2a): server-owned scope-aware probe map. NOT prefixed
+    # install_probe_ (see DEFAULT_ONBOARDING_STATE) so the install_probe_<h>
+    # harness derivation stays intact.
+    "probe_scopes": None,
     # #1893: persisted GitHub source-scope keys (dashboard scope selectors
     # PATCH these; [] = all repos). Registered in BOTH default dicts + the
     # PATCH model — the state-key registration test pins all four surfaces.
@@ -49966,6 +50022,41 @@ def _cas_write_onboarding_state(org_id: str, state: dict,
     return bool(rows)
 
 
+def _mutate_jsonb_state_cas[T](
+        org_id: str, mutate: Callable[[dict], T], *, describe: str) -> T:
+    """#16076 (Slice 2a): run a PURE ``mutate(state)`` inside the #3553
+    onboarding-state compare-and-set loop.
+
+    ``mutate`` takes the CURRENT state dict and mutates it in place to produce
+    the next state, returning whatever the caller needs from the FINAL applied
+    state (the value is returned from the attempt that won the CAS). On a
+    version mismatch the whole state is RE-READ (so the concurrent writer's
+    keys are merged rather than overwritten) and ``mutate`` is re-run from the
+    fresh state — the transition must therefore be a pure function of
+    ``state`` (no I/O, no closure over a mutable read).
+
+    CONFLICT POLICY + TOCTOU fallback are #3553's, unchanged: the budget is
+    ``_ONBOARDING_STATE_CAS_ATTEMPTS`` and a version of ``None`` (identity
+    absent) is the PRE-#3553 whole-dict write, safe only while the identity
+    STAYS absent (see ``_write_jsonb_fields_cas``'s docstring for the stated
+    residual). On exhaustion raise ``OnboardingStateConflictError`` (fail-loud).
+    """
+    last_version: int | None = None
+    for _ in range(_ONBOARDING_STATE_CAS_ATTEMPTS):
+        state, version = _read_onboarding_state_and_version(org_id)
+        result = mutate(state)
+        if version is None:
+            _write_onboarding_state(org_id, state)
+            return result
+        last_version = version
+        if _cas_write_onboarding_state(org_id, state, version):
+            return result
+    raise OnboardingStateConflictError(
+        f"onboarding state for {org_id!r} changed under "
+        f"{_ONBOARDING_STATE_CAS_ATTEMPTS} concurrent CAS attempts "
+        f"(last observed version {last_version}); {describe}")
+
+
 def _write_jsonb_fields_cas(org_id: str, fields: dict) -> None:
     """#3553: apply OPERATIONAL ``fields`` to the jsonb state under an
     optimistic compare-and-set on ``state_version``.
@@ -49995,22 +50086,107 @@ def _write_jsonb_fields_cas(org_id: str, fields: dict) -> None:
     write. Closing it means re-reading once and CASing when the identity
     materialized, or carrying a passed-in version into ``_write_onboarding_state``.
     """
-    last_version: int | None = None
-    for _ in range(_ONBOARDING_STATE_CAS_ATTEMPTS):
-        state, version = _read_onboarding_state_and_version(org_id)
+    def _mutate(state: dict) -> None:
         for k, v in fields.items():
             state[k] = v
-        if version is None:
-            _write_onboarding_state(org_id, state)
-            return
-        last_version = version
-        if _cas_write_onboarding_state(org_id, state, version):
-            return
-    raise OnboardingStateConflictError(
-        f"onboarding state for {org_id!r} changed under "
-        f"{_ONBOARDING_STATE_CAS_ATTEMPTS} concurrent CAS attempts "
-        f"(last observed version {last_version}); fields "
-        f"{sorted(fields)}")
+
+    _mutate_jsonb_state_cas(
+        org_id, _mutate, describe=f"fields {sorted(fields)}")
+
+
+# #16076 (Slice 2a): scope-aware install-probe state shape and bounds.
+_PROBE_SCOPES_MAX_WORKSPACES = 64
+_PROBE_SCOPES_DEFAULT_WORKSPACE = "_default"
+
+
+def _installed_scopes_for(entry: dict | None) -> str | None:
+    """#16076: derive the dashboard scope badge from a per-harness
+    ``probe_scopes`` entry. ``None`` (no entry) means "no scope info"; the
+    four strings describe the ACTIVE scope set."""
+    if not isinstance(entry, dict):
+        return None
+    global_ts = entry.get("global")
+    workspaces = entry.get("workspaces") or {}
+    if global_ts and workspaces:
+        return "both"
+    if global_ts:
+        return "global"
+    if workspaces:
+        return "repo-only"
+    return "none"
+
+
+def _apply_install_probe_state(
+        state: dict, *, harness: str, now: str, active: bool,
+        scope: str | None, workspace_id: str | None,
+) -> tuple[str | None, int, bool]:
+    """#16076 (Slice 2a): the PURE install-probe transition, applied inside the
+    onboarding-state CAS loop (``_mutate_jsonb_state_cas``). No I/O — it
+    mutates the passed ``state`` and returns the derived response fields
+    ``(installed_scopes, workspace_count, record_off_stamped)``.
+
+    A legacy unscoped probe (``scope is None``) is treated as GLOBAL — the
+    legacy ``tortoise record on|off --harness <h>`` has no repo context and
+    toggles the global seam, keeping ``probe_scopes`` consistent with the
+    legacy ``install_probe_<h>`` / ``record_off_<h>`` pair.
+
+    Schema: ``state["probe_scopes"][harness] = {"global": ts | None,
+    "workspaces": {wid: ts}}`` capped at ``_PROBE_SCOPES_MAX_WORKSPACES``
+    workspaces per harness (evicting the OLDEST timestamp).
+
+    #16054: ``record_off_<h>`` is stamped ONLY when the transition leaves
+    ``global`` absent AND ``workspaces`` empty — an off that still leaves a
+    repo seam capturing never reads as "stopped" (both → repo-only).
+    ``install_probe_<h>`` stays a last-seen marker and is NOT cleared on off.
+    """
+    eff_scope = scope or "global"
+
+    # Defensive deep-copy: the CAS loop re-reads a fresh dict per attempt, but
+    # a stored jsonb parse can shallow-share its nested dict with the read's
+    # projection, so the mutation must never alias a dict another reader holds.
+    raw = state.get("probe_scopes")
+    probe_scopes: dict = {}
+    if isinstance(raw, dict):
+        for h, raw_entry in raw.items():
+            if not isinstance(raw_entry, dict):
+                continue
+            probe_scopes[h] = {
+                "global": raw_entry.get("global"),
+                "workspaces": dict(raw_entry.get("workspaces") or {}),
+            }
+
+    entry = probe_scopes.get(harness)
+    if entry is None:
+        entry = {"global": None, "workspaces": {}}
+        probe_scopes[harness] = entry
+    workspaces: dict = entry["workspaces"]
+
+    record_off_stamped = False
+    if active:
+        state[f"install_probe_{harness}"] = now
+        state[f"record_off_{harness}"] = None
+        if eff_scope == "global":
+            entry["global"] = now
+        else:
+            wid = workspace_id or _PROBE_SCOPES_DEFAULT_WORKSPACE
+            workspaces[wid] = now
+            # Cap at 64: evict the OLDEST timestamp (a repeated probe re-stamps
+            # an existing wid and does not grow the map).
+            while len(workspaces) > _PROBE_SCOPES_MAX_WORKSPACES:
+                oldest = min(workspaces, key=lambda w: workspaces[w])
+                del workspaces[oldest]
+    else:
+        if eff_scope == "global":
+            entry["global"] = None
+        else:
+            wid = workspace_id or _PROBE_SCOPES_DEFAULT_WORKSPACE
+            workspaces.pop(wid, None)
+        if entry["global"] is None and not workspaces:
+            state[f"record_off_{harness}"] = now
+            record_off_stamped = True
+
+    state["probe_scopes"] = probe_scopes
+    return _installed_scopes_for(entry), len(workspaces), record_off_stamped
 
 
 def _write_onboarding_state(org_id: str, state: dict) -> None:
@@ -51328,6 +51504,10 @@ class OnboardingStatePatchRequest(BaseModel):
     record_off_openclaw: str | None = None
     record_off_hermes: str | None = None
     record_off_antigravity: str | None = None
+    # #16076 (Slice 2a): server-owned scope-aware probe map — registered so
+    # the key round-trips through the PATCH surface (its 403 refusal is
+    # exercised by test_capture_verification_keys_not_client_writable).
+    probe_scopes: dict | None = None
     # #1726 (Slice 1): docs staged + ingested — server-written; registered so
     # the key round-trips through the PATCH surface.
     github_docs_indexed: bool | None = None
@@ -51442,6 +51622,10 @@ def _capture_server_owned_keys() -> set[str]:
           if (k := _capture_last_error_key(h)) is not None},
         *{k for k in _ALLOWED_STATE_KEYS if k.startswith("install_probe_")},
         *{k for k in _ALLOWED_STATE_KEYS if k.startswith("record_off_")},
+        # #16076 (Slice 2a): the scope-aware probe map is a server observation
+        # (written only by the install-probe endpoint's CAS loop) — a client
+        # PATCH must never fabricate or rewind scope state.
+        "probe_scopes",
     }
 
 
