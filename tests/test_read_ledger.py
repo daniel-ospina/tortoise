@@ -699,6 +699,8 @@ def test_row_key_resolves_each_label_and_reports_the_unaddressable():
     # the mutable lookup property, so a url-only row is NOT addressable.
     assert row_key("Source", {"id": "src_1", "url": "https://x/y"}) == "src_1"
     assert row_key("Source", {"url": "https://x/y"}) is None
+    assert row_key("Concept", {"id": "c1"}) == "c1"
+    assert row_key("Concept", {"name": "mutable"}) is None
     # A row carrying no key at all is not silently dropped: it is `None`, which
     # the fold counts as unresolved rather than as a read of nothing.
     assert row_key("Point", {"content": "no key here"}) is None

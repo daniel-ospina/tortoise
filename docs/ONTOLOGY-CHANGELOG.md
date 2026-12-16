@@ -33,6 +33,18 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.46 (2026-12-13 — DRAFT awaiting owner approval — Unified SKOS Taxonomy: `ConceptScheme`, `Concept`, Topic Concepts, Six Core Type Schemes, Pack Manifest Migration — #15705 / #15781 / #15782 / #15783 / #15784):**
+>
+> **Draft status:** Pending Daniel Ospina's explicit line-by-line approval of the exact `docs/ONTOLOGY.md` diff before un-drafting/merging.
+>
+> **What the model now says.**
+>
+> 1. **SKOS Taxonomy Carriers (§1, §3.2, §4.9, §12):** `ConceptScheme` (`id`, `slug`, `role`: `kind` | `topic`, `governanceMode`: `open` | `governed` | `locked`, `title`, `description`) and `Concept` (`id`, `schemeId`, `slug`, `prefLabel`, `altLabels`, `definition`, `scopeNote`, `status` + `supersededBy`, `origin`, `behavior`) carry all entity/document kind taxonomies and topic tag taxonomies as first-class graph nodes. Entities and sources carry `kindConceptId` (`genreConceptId` on documents) paired with `HAS_KIND` (`HAS_GENRE`), and entities link to `topic`-role Concepts via `TAGGED`. All SKOS taxonomy edges (`BROADER`, `RELATED`, `EXACT_MATCH`, `HAS_KIND`, `HAS_GENRE`, `TAGGED`) are **strictly EP-inert** (§8).
+> 2. **Six Governed Core Type Schemes & Hierarchy Consolidation (§5, §6, §7):** All core kinds and pack extensions compile into `core:objectTypes`, `core:subjectTypes`, `core:pointTypes`, `core:eventTypes`, `core:sourceTypes`, and `core:documentGenres` with deterministic `cpt_<sha256[:16]>` IDs: `dev:bug`/`dev:technicalDebt`/`product-strategy:customerProblem` under `core:Problem`; `dev:incident`/`dev:risk`/`product-strategy:feature`/`product-strategy:requirement` directly under `core:Object`; `venture:condition` under `product-strategy:requirement`; `product-strategy:customer`/`product-strategy:competitor` in `core:subjectTypes` under `core:Subject`; `marketing:audience` `RELATED` `product-strategy:customerSegment`; `core:rule` directly under `core:Object` `RELATED` `core:standard`; `dev:issue` `EXACT_MATCH` `pm:issue`; rootless top-level `core:documentGenres` vs anchored `core:spec`/`core:research`/`core:brief` subtypes; `core:statement` as the sole live `core:pointTypes` extraction concept (legacy point kinds and `core:tag` marked `deprecated`).
+> 3. **Unified Pack Manifest Format (§9):** Shipped packs declare `ontology.concepts` directly (`scheme`, `schemeRole`, `prefLabel`, `altLabels`, `definition`, `scopeNote`, `broader`, `related`, `exactMatch`, `behavior`); legacy spelling aliases (`agent-ops:rule`, `dev:requirement`, `dev:deployment`, `product-strategy:architecture`/`architecture`) live declaratively in SKOS `altLabels` rather than hardcoded `LEGACY_KIND_ALIASES` read hacks. Legacy YAML manifests remain supported with a deprecation warning for backup/restore compatibility.
+
+---
+
 > **Changelog v3.45 (2026-12-12 — promote `rule` to `core:rule`, retire `agent-ops:rule` — #14936, comment `7661882675`):**
 >
 > **Owner approval of the exact changes:** Decision 1 **Option 1** was approved by Daniel Ospina on

@@ -280,7 +280,10 @@ class TestVentureManifest:
         # forbidding the key would forbid the model. `pipelines` (plural, the
         # retired top-level spellings) stays forbidden: the declaration belongs
         # on each `kindDef`.
-        for kd in RAW_MANIFEST["ontology"]["kindDefs"].values():
+        from tortoise.pack_registry import normalize_concepts_ontology
+
+        _norm = normalize_concepts_ontology(RAW_MANIFEST["ontology"], "venture")
+        for kd in _norm["kindDefs"].values():
             assert not (set(kd) & {"pipelines", "statusFolds",
                                    "values", "valueFields", "domainDetection"})
 

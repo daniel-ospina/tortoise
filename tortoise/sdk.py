@@ -1374,7 +1374,8 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
 
 
 def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
-                            out=None, kinds=None, hit_props=None):
+                            out=None, kinds=None, kind_concept_ids=None,
+                            hit_props=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1529,6 +1530,7 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
                 return None
         reader = searcher(carried=getattr(sdk, "_record_tenant", None),
                           timeout_ms=timeout_ms, kinds=kinds,
+                          kind_concept_ids=kind_concept_ids,
                           hit_props=hit_props, nominate_resident_tiers=True)
         if reader is not None and route is not None:
             reader.residency_reason = route.reason
@@ -5942,7 +5944,8 @@ def _rerank_text_field(entity_type: str, graph_label: str) -> str | None:
 
 def _fetch_rerank_pool_texts(graph, entity_type: str, graph_label: str,
                              id_field: str, ids: list[str], *,
-                             kinds: list[str] | None = None) -> dict[str, str]:
+                             kinds: list[str] | None = None,
+                             kind_concept_ids: list[str] | None = None) -> dict[str, str]:
     """#12297: ONE batch read of the fused pool's own text, for the rerank.
 
     The real content fetch (``tortoise_fts_query`` step 7) runs AFTER the
@@ -5982,11 +5985,18 @@ def _fetch_rerank_pool_texts(graph, entity_type: str, graph_label: str,
     else:
         match = f"MATCH (n:{graph_label}) WHERE n.{id_field} IN $ids "
     params = {"ids": ids}
-    if kinds and entity_type in ("event", "source", "document"):
+    if (kinds or kind_concept_ids) and entity_type in ("event", "source", "document"):
         # Distinct legacy nodes can share one retrieval key. A sibling
         # ineligible for display must never supply the scored passage.
-        match += f"AND n.{entity_type}Kind IN $kinds "
-        params["kinds"] = list(kinds)
+        preds = []
+        if kinds:
+            preds.append(f"n.{entity_type}Kind IN $kinds")
+            params["kinds"] = list(kinds)
+        if kind_concept_ids:
+            kcid_prop = "genreConceptId" if entity_type == "document" else "kindConceptId"
+            preds.append(f"n.{kcid_prop} IN $kcids")
+            params["kcids"] = list(kind_concept_ids)
+        match += f"AND ({' OR '.join(preds)}) "
     # ⛔ A POINT POOL CONTAINS OPERATOR ROWS, and an operator carries NO
     # ``content`` (``create_operator`` writes ``label``/``op_type``/``direction``
     # only) while the operator leg above is a SEPARATE ``entity_type`` — so on a
@@ -36178,12 +36188,24 @@ class TortoiseSDK:
             clauses.append(_exclude_status_clause("n"))
         if kind:
             expanded = self._read_filter_kinds(kind)
+            kcids = self._resolve_filter_kind_concept_ids(proj, kind, entity_type="point")
             if len(expanded) == 1:
-                clauses.append("n.pointKind = $kind")
+                if kcids:
+                    clauses.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
+                    params["kcids"] = kcids
+                else:
+                    clauses.append("n.pointKind = $kind")
                 params["kind"] = expanded[0]
             else:
                 placeholders = [f"$kind_{i}" for i in range(len(expanded))]
-                clauses.append(f"n.pointKind IN [{', '.join(placeholders)}]")
+                if kcids:
+                    clauses.append(
+                        f"(n.pointKind IN [{', '.join(placeholders)}] "
+                        "OR n.kindConceptId IN $kcids)"
+                    )
+                    params["kcids"] = kcids
+                else:
+                    clauses.append(f"n.pointKind IN [{', '.join(placeholders)}]")
                 for i, k in enumerate(expanded):
                     params[f"kind_{i}"] = k
         for key, val in filters.items():
@@ -36252,12 +36274,24 @@ class TortoiseSDK:
             clauses.append(_exclude_status_clause("n"))
         if kind:
             expanded = self._read_filter_kinds(kind)
+            kcids = self._resolve_filter_kind_concept_ids(proj, kind, entity_type="point")
             if len(expanded) == 1:
-                clauses.append("n.pointKind = $kind")
+                if kcids:
+                    clauses.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
+                    params["kcids"] = kcids
+                else:
+                    clauses.append("n.pointKind = $kind")
                 params["kind"] = expanded[0]
             else:
                 placeholders = [f"$kind_{i}" for i in range(len(expanded))]
-                clauses.append(f"n.pointKind IN [{', '.join(placeholders)}]")
+                if kcids:
+                    clauses.append(
+                        f"(n.pointKind IN [{', '.join(placeholders)}] "
+                        "OR n.kindConceptId IN $kcids)"
+                    )
+                    params["kcids"] = kcids
+                else:
+                    clauses.append(f"n.pointKind IN [{', '.join(placeholders)}]")
                 for i, k in enumerate(expanded):
                     params[f"kind_{i}"] = k
         for key, val in filters.items():
@@ -37978,6 +38012,68 @@ class TortoiseSDK:
 
         cache = ConceptCache.snapshot_for_projection(proj)
         return sorted(cache.resolve_filter_concepts_for_label(tag))
+
+    def _resolve_filter_kind_concept_ids(
+        self,
+        proj: Any,
+        kind_or_kinds: str | list[str] | tuple[str, ...],
+        *,
+        entity_type: str | None = None,
+    ) -> list[str]:
+        """Resolve *kind_or_kinds* to downward SKOS Concept IDs (#15784).
+
+        Consults the live projection's :class:`ConceptCache` first (so runtime
+        narrower sub-kinds are included) and falls back to the registry's static
+        ``concept_cache`` when the projection holds no type-scheme nodes yet.
+        Expands downward ONLY (``narrower*`` + ``EXACT_MATCH``, #11679).
+        """
+        from .concept_cache import ConceptCache
+        from .skos_kind_resolver import resolve_kind_concept_id
+
+        raw_list = [kind_or_kinds] if isinstance(kind_or_kinds, str) else list(kind_or_kinds)
+        cleaned = [k.strip() for k in raw_list if isinstance(k, str) and k.strip()]
+        if not cleaned:
+            return []
+
+        proj_cache: ConceptCache | None = None
+        if isinstance(proj, FalkorProjection) and getattr(proj, "g", None) is not None:
+            try:
+                loaded = ConceptCache.snapshot_for_projection(proj)
+                if getattr(loaded, "_concepts", None):
+                    proj_cache = loaded
+            except Exception:
+                proj_cache = None
+
+        try:
+            reg_cache = _get_kind_expander().concept_cache
+        except Exception:
+            reg_cache = None
+
+        active_cache = proj_cache if proj_cache is not None else reg_cache
+        table = entity_type if entity_type in ("object", "subject", "point", "event", "source", "document") else None
+        seed_cids: set[str] = set()
+        for k in cleaned:
+            cid = resolve_kind_concept_id(
+                k,
+                table=table,
+                concept_cache=active_cache,
+                fallback_to_other=False,
+            )
+            if not cid and table is None:
+                cid = resolve_kind_concept_id(
+                    k, concept_cache=active_cache, fallback_to_other=False,
+                )
+            if cid:
+                seed_cids.add(cid)
+        if not seed_cids:
+            return []
+        if active_cache is not None:
+            out_cids: set[str] = set()
+            for cid in seed_cids:
+                downward = active_cache.read_filter_concepts(cid)
+                out_cids |= set(downward or (cid,))
+            return sorted(out_cids)
+        return sorted(seed_cids)
 
     def _query_points_by_tag(self, tag: str, *,
                             entity_type: str = "point",
@@ -55905,6 +56001,17 @@ class TortoiseSDK:
                     if _sp not in _merged:
                         _merged.append(_sp)
             expanded_kinds = _merged or None
+        _filter_kind_inputs = [
+            *([kind] if kind else []),
+            *([k for k in _kinds if k] if _kinds else []),
+        ]
+        _filter_kcids: list[str] | None = (
+            self._resolve_filter_kind_concept_ids(
+                proj, _filter_kind_inputs, entity_type=entity_type,
+            ) or None
+            if _filter_kind_inputs
+            else None
+        )
 
         # ── #13302: the ENDED SCOPE is served HERE ────────────────────────────
         # Placed after the projection is obtained and its reachability proven
@@ -56425,7 +56532,9 @@ class TortoiseSDK:
         _text_props: dict[str, dict] = {}
         _pg_text = _record_lexical_searcher(
             self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route,
-            kinds=tuple(expanded_kinds or ()), hit_props=_text_props)
+            kinds=tuple(expanded_kinds or ()),
+            kind_concept_ids=tuple(_filter_kcids or ()),
+            hit_props=_text_props)
         if _asked_legs["fts"]:
             _text_miss_marker = _text_route.get("miss_marker")
         # A record-backed Point search needs the graph fallback's verdict even
@@ -56448,6 +56557,16 @@ class TortoiseSDK:
                 raise ValueError("Incomplete resident lookup")
             return reply[0][0]
 
+        kcid_field = "genreConceptId" if entity_type == "document" else "kindConceptId"
+        _has_kind_filter = bool(expanded_kinds or _filter_kcids)
+
+        def _matches_kind_filter(kind_val, kcid_val=None) -> bool:
+            if not _has_kind_filter:
+                return True
+            if expanded_kinds and kind_val in expanded_kinds:
+                return True
+            return bool(_filter_kcids and kcid_val in _filter_kcids)
+
         # Resolve the same resident row for eligibility, scoring and
         # display. None means a resident was seen but failed the filters.
         # A genuine miss alone permits use of the cold snapshot.
@@ -56458,27 +56577,31 @@ class TortoiseSDK:
 
             terminal_statuses, _ = _status_vocab_for(label)
 
-            def eligible_entity(value, status, closed, slot):
-                return ((not expanded_kinds or value in expanded_kinds)
+            def eligible_entity(value, status, closed, slot, kcid=None):
+                return (_matches_kind_filter(value, kcid)
                         and (not exclude_status or status not in exclude_status)
                         and (include_terminal or (status not in terminal_statuses
                              and not is_position_ended(is_closed=closed, stage_slot=slot))))
 
             def eligible_record(props):
                 return props is not None and eligible_entity(
-                    props.get(kind_field), props.get("status"), props.get("isClosed"), props.get("pipelineSlot"))
+                    props.get(kind_field), props.get("status"),
+                    props.get("isClosed"), props.get("pipelineSlot"),
+                    props.get(kcid_field))
 
             def read_named(ids, timeout_ms):
+                kcid_col = f", n.{kcid_field}" if _filter_kcids else ""
                 rows = hit_rows(graph.query(
                     f"MATCH (n:{label}) WHERE n.id IN $ids RETURN collect([n.id, n.name, "
-                    f"n.{kind_field}, n.status, n.supersededBy, n.aliases, n.isClosed, n.pipelineSlot, n.outdated])",
+                    f"n.{kind_field}, n.status, n.supersededBy, n.aliases, n.isClosed, n.pipelineSlot, n.outdated{kcid_col}])",
                     params={"ids": ids}, timeout=timeout_ms,
                 ).result_set)
                 observed: dict[str, dict | None] = {}
                 for row in rows:
-                    key, name, value, status, successor, _, closed, slot, outdated = row
+                    key, name, value, status, successor, _, closed, slot, outdated = row[:9]
+                    kcid = row[9] if len(row) > 9 else None
                     observed.setdefault(key, None)
-                    if eligible_entity(value, status, closed, slot):
+                    if eligible_entity(value, status, closed, slot, kcid):
                         observed[key] = {
                             "content": name or "",
                             "kind": value or "",
@@ -56488,6 +56611,7 @@ class TortoiseSDK:
                             "_is_closed": closed,
                             "_pipeline_slot": slot,
                             "_outdated": outdated,
+                            **({"_kcid": kcid} if kcid is not None else {}),
                         }
                 return observed
 
@@ -56512,6 +56636,8 @@ class TortoiseSDK:
             graph, query, struct_kind, query_vec, strategies,
             entity_type=entity_type, limit=str_limit,
             is_embedded=is_embedded,
+            expanded_kinds=(tuple(expanded_kinds) if expanded_kinds else None),
+            kind_concept_ids=(tuple(_filter_kcids) if _filter_kcids else None),
             elevated_timeout_ms=_elevated_timeout_ms,
             # #1359: the recorded vector-index API (procedure vs Cypher-native)
             # lets run_vector_query skip the failing signature attempt.
@@ -56588,9 +56714,9 @@ class TortoiseSDK:
                     # about saturation. Use the record kinds, before any
                     # resident changes. Fusion checks the final leg too.
                     nominated = len(_text_props)
-                    wanted = (sum(props.get(kind_field) in expanded_kinds
+                    wanted = (sum(_matches_kind_filter(props.get(kind_field), props.get(kcid_field))
                                   for props in _text_props.values())
-                              if expanded_kinds else nominated)
+                              if _has_kind_filter else nominated)
                     _trunc["incomplete"] |= max(wanted, nominated - wanted) >= str_limit
                 if (entity_type == "point" and entry.get(VECTOR_MECHANISM_KEY) == MECHANISM_PGVECTOR
                         and raw_results.get("vector")):
@@ -57101,21 +57227,25 @@ class TortoiseSDK:
             key_expr = _id_expr("n", entity_type, id_field)
             partition = {"source": "AND n.documentKind IS NULL ",
                          "document": "AND n.documentKind IS NOT NULL "}.get(entity_type, "")
+            kcid_col = f", n.{kcid_field}" if _filter_kcids else ""
             return hit_rows(graph.ro_query(
                 f"MATCH (n:{graph_label}) WHERE {key_expr} IN $ids {partition}"
-                f"RETURN collect([{key_expr}, n.{kind_field}])",
+                f"RETURN collect([{key_expr}, n.{kind_field}{kcid_col}])",
                 params={"ids": ids}, timeout=_leg_budget_ms,
             ).result_set)
 
-        if entity_type == "source" and expanded_kinds and _hit_props and raw_results.get("fts"):
+        if entity_type == "source" and _has_kind_filter and _hit_props and raw_results.get("fts"):
             # The supplemental tier window can only nominate residents. Reject
             # ineligible IDs before they dilute a real hit's reciprocal rank.
             prior_ids = {key for key, _ in raw_results["fts"]
-                         if key in _hit_props and _hit_props[key].get("sourceKind") not in expanded_kinds}
+                         if key in _hit_props
+                         and not _matches_kind_filter(
+                             _hit_props[key].get("sourceKind"),
+                             _hit_props[key].get(kcid_field))}
             if prior_ids:
                 try:
-                    current = {key for key, value in resident_kind_rows(list(prior_ids))
-                               if value in expanded_kinds}
+                    current = {row[0] for row in resident_kind_rows(list(prior_ids))
+                               if _matches_kind_filter(row[1], row[2] if len(row) > 2 else None)}
                 except Exception:
                     _logger.warning("Could not verify older Source tiers", exc_info=True)
                     current = set()
@@ -57268,8 +57398,8 @@ class TortoiseSDK:
             return bool(exclude_turn_echo_session) and is_turn_echo_row(
                 exclude_turn_echo_session, {"id": pid, "point_kind": point_kind, "content": text})
 
-        def eligible_point(pid, point_kind, terminal, status, marker, text):
-            return ((not expanded_kinds or point_kind in expanded_kinds)
+        def eligible_point(pid, point_kind, terminal, status, marker, text, kcid=None):
+            return (_matches_kind_filter(point_kind, kcid)
                     and (include_terminal or not terminal)
                     and (not exclude_status or status not in exclude_status)
                     and (claim_class is None or _claim_class.normalize(marker) == claim_class)
@@ -57307,7 +57437,8 @@ class TortoiseSDK:
                     status, props.get("outdated"), is_closed=props.get("isClosed"),
                     stage_slot=props.get("pipelineSlot"))
                 if eligible_point(pid, props.get("pointKind"), terminal, status,
-                                  props.get(_claim_class.PROP), props.get("content")):
+                                  props.get(_claim_class.PROP), props.get("content"),
+                                  props.get(kcid_field)):
                     # An explicitly empty body is valid. A missing one is unknown.
                     if props.get("content") is None:
                         unresolved = True
@@ -57335,7 +57466,7 @@ class TortoiseSDK:
                 _vt_intent = _valid_time_rules.detect_temporal_intent(query)
         rank_windows = _vt_intent is not None and _vt_intent.kind == _valid_time_rules.PREFER_LATEST
         if (_record_points and result_ids
-                and (expanded_kinds or exclude_turn_echo_session or claim_class is not None
+                and (_has_kind_filter or exclude_turn_echo_session or claim_class is not None
                      or exclude_status or len(result_ids) > limit or _truncation_out is not None
                      or rank_windows)):
             # An update to a resident Point may be newer than the journal.
@@ -57343,19 +57474,26 @@ class TortoiseSDK:
             try:
                 class_column = ", n.claimClass" if claim_class is not None else ""
                 text_column = ", n.content" if exclude_turn_echo_session else ""
+                kcid_column = f", n.{kcid_field}" if _filter_kcids else ""
                 resident_rows = graph.ro_query(
                     "MATCH (n:Point) WHERE n.id IN $ids RETURN collect([n.id, n.pointKind, "
-                    f"{_terminal_expression('n.status')}, n.status{class_column}{text_column}])",
+                    f"{_terminal_expression('n.status')}, n.status{class_column}{text_column}{kcid_column}])",
                     params={"ids": result_ids}, timeout=_leg_budget_ms,
                 ).result_set
                 resident_rows = hit_rows(resident_rows)
                 resident = {row[0] for row in resident_rows}
+                _text_idx = 5 if class_column else 4
+                _kcid_idx = _text_idx + (1 if text_column else 0)
                 # The same node has to satisfy every filter. Different nodes
                 # sharing an ID can carry different kinds and claim classes.
                 allowed = {
                     row[0] for row in resident_rows
-                    if eligible_point(row[0], row[1], row[2], row[3],
-                                      row[4] if class_column else None, row[-1])
+                    if eligible_point(
+                        row[0], row[1], row[2], row[3],
+                        row[4] if class_column else None,
+                        row[_text_idx] if text_column else None,
+                        row[_kcid_idx] if kcid_column and len(row) > _kcid_idx else None,
+                    )
                 }
                 cold = [pid for pid in result_ids if pid not in resident]
                 allowed |= set(eligible_cold_points(cold))
@@ -57382,17 +57520,23 @@ class TortoiseSDK:
                 if status_trace is not None:
                     status_trace.append(_trace_entry(
                         "entity_content", ran=False, degraded=True, reason="query_failed", count=0))
-        elif _record_entities and expanded_kinds and query is not None and result_ids:
+        elif _record_entities and _has_kind_filter and query is not None and result_ids:
             # Filter before cutting the page. A resident of a different kind
             # is not a miss and may be newer than its journal snapshot.
             try:
                 rows = resident_kind_rows(result_ids)
                 seen = {row[0] for row in rows}
-                kind_ids = {key for key, value in rows if value in expanded_kinds}
+                kind_ids = {row[0] for row in rows
+                            if _matches_kind_filter(row[1], row[2] if len(row) > 2 else None)}
                 missing = [pid for pid in result_ids if pid not in seen]
                 load_cold_props(missing)
-                kind_ids |= {pid for pid in missing
-                             if _hit_props.get(pid, {}).get(kind_field) in expanded_kinds}
+                kind_ids |= {
+                    pid for pid in missing
+                    if _matches_kind_filter(
+                        _hit_props.get(pid, {}).get(kind_field),
+                        _hit_props.get(pid, {}).get(kcid_field),
+                    )
+                }
                 result_ids = [pid for pid in result_ids if pid in kind_ids]
             except Exception:
                 _logger.warning("Could not verify candidate kinds", exc_info=True)
@@ -57401,8 +57545,8 @@ class TortoiseSDK:
                         "entity_filters", ran=False, degraded=True, reason="query_failed", count=0))
                 result_ids = []
                 _trunc["incomplete"] = True
-        elif (kind or _kinds) and expanded_kinds and query is not None and result_ids:
-            expanded = expanded_kinds
+        elif (kind or _kinds) and _has_kind_filter and query is not None and result_ids:
+            expanded = expanded_kinds or []
             kind_ids = set()
             extra_clause = "AND n.is_operator = true" if entity_type == "operator" else ""
             id_match = (
@@ -57416,18 +57560,31 @@ class TortoiseSDK:
                 else f"n.{id_field}"
             )
             try:
-                if len(expanded) == 1:
+                if len(expanded) == 1 and not _filter_kcids:
                     kind_rows = graph.query(
                         f"MATCH (n:{graph_label}) WHERE n.{kind_field} = $kind {extra_clause} AND {id_match} RETURN {id_ret}",
                         params={"kind": expanded[0], "ids": result_ids},
                     ).result_set
                 else:
-                    placeholders = [f"$kind_{i}" for i in range(len(expanded))]
                     params_dict: dict[str, Any] = {"ids": result_ids}
-                    for i, k in enumerate(expanded):
-                        params_dict[f"kind_{i}"] = k
+                    if len(expanded) == 1:
+                        params_dict["kind"] = expanded[0]
+                        kind_pred = f"n.{kind_field} = $kind"
+                    elif expanded:
+                        placeholders = [f"$kind_{i}" for i in range(len(expanded))]
+                        for i, k in enumerate(expanded):
+                            params_dict[f"kind_{i}"] = k
+                        kind_pred = f"n.{kind_field} IN [{', '.join(placeholders)}]"
+                    else:
+                        kind_pred = ""
+                    if _filter_kcids:
+                        params_dict["kcids"] = list(_filter_kcids)
+                        kcid_pred = f"n.{kcid_field} IN $kcids"
+                        where_kind = f"({kind_pred} OR {kcid_pred})" if kind_pred else kcid_pred
+                    else:
+                        where_kind = kind_pred
                     kind_rows = graph.query(
-                        f"MATCH (n:{graph_label}) WHERE n.{kind_field} IN [{', '.join(placeholders)}] {extra_clause} AND {id_match} RETURN {id_ret}",
+                        f"MATCH (n:{graph_label}) WHERE {where_kind} {extra_clause} AND {id_match} RETURN {id_ret}",
                         params=params_dict,
                     ).result_set
                 kind_ids = {row[0] for row in kind_rows}
@@ -57785,7 +57942,8 @@ class TortoiseSDK:
             else:
                 _pool_texts = _fetch_rerank_pool_texts(
                     graph, entity_type, graph_label, id_field, _pool_ids,
-                    **({"kinds": expanded_kinds} if _record_entities and expanded_kinds else {}))
+                    **({"kinds": expanded_kinds} if _record_entities and expanded_kinds else {}),
+                    **({"kind_concept_ids": _filter_kcids} if _record_entities and _filter_kcids else {}))
             # Defined for BOTH branches: the honest arm below asks "was anything
             # scored", which must be a value (not a NameError) when the read
             # returned nothing at all.
@@ -58170,11 +58328,11 @@ class TortoiseSDK:
 
         # 6. Fetch entity content in BATCH (not N+1)
 
-        def keep_resident(key, kind):
+        def keep_resident(key, kind, kcid=None):
             # A nonmatching sibling still proves residency and blocks stale
             # record fallback, but must never replace a matching sibling.
-            return (not _record_entities or not expanded_kinds
-                    or key not in entity_data or kind in expanded_kinds)
+            return (not _record_entities or not _has_kind_filter
+                    or key not in entity_data or _matches_kind_filter(kind, kcid))
 
         point_snapshots: dict[str, tuple] = {}
         check_hydrated_class = bool(_record_points and _claim_class_applies)
@@ -58264,6 +58422,9 @@ class TortoiseSDK:
                                    if _record_points else "")
                 if check_hydrated_class:
                     _lifecycle_cols += ", n.claimClass"
+                _check_hydrated_kcid = bool(_record_points and _filter_kcids)
+                if _check_hydrated_kcid:
+                    _lifecycle_cols += f", n.{kcid_field}"
 
                 def fetch_points(ids):
                     rows = _gq(
@@ -58290,7 +58451,9 @@ class TortoiseSDK:
                         status, outdated, closed, slot = row[_prov_q + 4:_prov_q + 8]
                         terminal = is_terminal_status(status, outdated, is_closed=closed, stage_slot=slot)
                         marker = row[_prov_q + 8] if check_hydrated_class else None
-                        if eligible_point(row[0], row[2], terminal, status, marker, row[1]):
+                        _kcid_off = _prov_q + 9 if check_hydrated_class else _prov_q + 8
+                        kcid = row[_kcid_off] if _check_hydrated_kcid and len(row) > _kcid_off else None
+                        if eligible_point(row[0], row[2], terminal, status, marker, row[1], kcid):
                             eligible.add(row[0])
                             matched.append(row)
                     # Keep all session edges of the selected physical Point.
@@ -58452,10 +58615,12 @@ class TortoiseSDK:
                 if _record_events and not include_terminal:
                     vocab, flag = _status_vocab_for("Event")
                     current = _exclude_status_clause("n", vocab, include_outdated_flag=flag)
+                _ev_kcid_col = f", n.{kcid_field}" if (_record_events and _filter_kcids) else ""
                 columns = hit_columns(
                     "n.eventId, n.id, coalesce(n.name, n.subject, ''), "
                     "n.eventKind, n.status, n.endedAt, n.isClosed, n.pipelineSlot, n.outdated"
-                    + (f", {current}" if current else ""))
+                    + (f", {current}" if current else "")
+                    + _ev_kcid_col)
                 rows = hit_rows(_gq(
                     "MATCH (n:Event) WHERE n.eventId IN $ids OR (n.eventId IS NULL AND n.id IN $ids) "
                     f"RETURN {columns}", params={"ids": result_ids}, **entity_timeout,
@@ -58463,14 +58628,16 @@ class TortoiseSDK:
                 # A closed resident blocks its older record even when no
                 # sibling satisfies both lifecycle and kind on the same row.
                 seen_events = set()
+                _ev_kcid_idx = 10 if current else 9
                 for row in rows:
                     ev_id, node_id = row[0], row[1]
                     eid = ev_id if ev_id is not None else node_id
                     if not eid:
                         continue
+                    ev_kcid = row[_ev_kcid_idx] if _ev_kcid_col and len(row) > _ev_kcid_idx else None
                     if _record_events:
                         seen_events.add(eid)
-                        if (current and not row[9]) or (expanded_kinds and row[3] not in expanded_kinds):
+                        if (current and not row[9]) or (_has_kind_filter and not _matches_kind_filter(row[3], ev_kcid)):
                             continue
                     entity_data[eid] = {
                         "content": row[2] or "",
@@ -58482,20 +58649,23 @@ class TortoiseSDK:
                         "_is_closed": row[6],
                         "_pipeline_slot": row[7],
                         "_outdated": row[8],
+                        **({"_kcid": ev_kcid} if ev_kcid is not None else {}),
                     }
                 if _record_events:
                     result_ids = ranked_page([eid for eid in result_ids
                                               if eid not in seen_events or eid in entity_data])
             elif entity_type == "document":
+                _doc_kcid_col = f", n.{kcid_field}" if (_record_entities and _filter_kcids) else ""
                 columns = hit_columns("n.url, n.title, n.documentKind, n.topics, n.summary, "
-                                      "n.sessionId, n.eventId, n.sourcePath, n.id")
+                                      "n.sessionId, n.eventId, n.sourcePath, n.id" + _doc_kcid_col)
                 rows = hit_rows(_gq(
                     "MATCH (n:Source) WHERE n.url IN $ids AND n.documentKind IS NOT NULL "
                     f"RETURN {columns}", params={"ids": result_ids}, **entity_timeout,
                 ).result_set)
                 for row in rows:
                     did = row[0]
-                    if not keep_resident(did, row[2]):
+                    doc_kcid = row[9] if _doc_kcid_col and len(row) > 9 else None
+                    if not keep_resident(did, row[2], doc_kcid):
                         continue
                     source_ids[did] = row[8] if len(row) > 8 else None
                     entity_data[did] = {
@@ -58512,6 +58682,7 @@ class TortoiseSDK:
                         "sessionId": _safe_session_tag(row[5]),
                         "eventId": row[6] or "",
                         "sourcePath": row[7] or "" if len(row) > 7 else "",
+                        **({"_kcid": doc_kcid} if doc_kcid is not None else {}),
                     }
             elif entity_type == "operator":
                 rows = graph.query(
@@ -58525,19 +58696,22 @@ class TortoiseSDK:
                         "kind": row[2] or "",    # op_type is kind
                     }
             elif entity_type == "source":
+                _src_kcid_col = f", n.{kcid_field}" if (_record_entities and _filter_kcids) else ""
                 rows = hit_rows(graph.query(
                     "MATCH (n:Source) WHERE n.url IN $ids AND n.documentKind IS NULL "
-                    f"RETURN {hit_columns('n.url, n.title, n.sourceKind, n.id')}",
+                    f"RETURN {hit_columns('n.url, n.title, n.sourceKind, n.id' + _src_kcid_col)}",
                     params={"ids": result_ids}, **entity_timeout,
                 ).result_set)
                 for row in rows:
                     sid = row[0]
-                    if not keep_resident(sid, row[2]):
+                    src_kcid = row[4] if _src_kcid_col and len(row) > 4 else None
+                    if not keep_resident(sid, row[2], src_kcid):
                         continue
                     source_ids[sid] = row[3] if len(row) > 3 else None
                     entity_data[sid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
+                        **({"_kcid": src_kcid} if src_kcid is not None else {}),
                     }
         except Exception:
             _logger.warning("Batch content fetch failed", exc_info=True)
@@ -58669,7 +58843,8 @@ class TortoiseSDK:
             if not pt:
                 continue
             content, pt_kind = pt["content"], pt["kind"]
-            if _record_entities and expanded_kinds and pt_kind not in expanded_kinds:
+            pt_kcid = pt.get("_kcid") or pt.get(kcid_field) or _hit_props.get(pid, {}).get(kcid_field)
+            if _record_entities and _has_kind_filter and not _matches_kind_filter(pt_kind, pt_kcid):
                 continue
             # A filter read can time out, or a Point can change residency
             # before hydration. Recheck the values we are about to serve.
