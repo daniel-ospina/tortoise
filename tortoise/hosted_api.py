@@ -56462,6 +56462,10 @@ async def backups_rebaseline(request: Request):
         # seam" check passed VACUOUSLY here. Off-loaded, so the declaration is
         # true.
         graph_name = row["graph_name"]
+        # The resolved row is canonical: a promoted custom row's real id aliases
+        # the synthesized default row (#16405), so state/mirror/incident keys
+        # must use the row's id, not the requested alias.
+        canonical_id = row.get("graph_id") or graph_id
 
         def _current_counts() -> tuple[int, dict[str, int], int]:
             # #8595 review P1: BOTH reads — the total and the per-label
@@ -56493,8 +56497,8 @@ async def backups_rebaseline(request: Request):
         # half, where the guard was skipped for a run because one side was
         # empty).
         **(read_org_state(storage, org_id)
-          if graph_id == "default"
-          else read_graph_state(storage, org_id, graph_id)),
+          if canonical_id == "default"
+          else read_graph_state(storage, org_id, canonical_id)),
         "node_count": count,
         "label_counts": label_counts,
         # #8660: refresh the count window's reference alongside the label
@@ -56511,10 +56515,10 @@ async def backups_rebaseline(request: Request):
         _LABEL_COUNTS_PROVENANCE_KEY: _label_counts_provenance(),
         "updated_at": datetime.now(UTC).isoformat(),
     }
-    _write_json(storage, _graph_state_key(org_id, graph_id), state)
-    if graph_id == "default":
+    _write_json(storage, _graph_state_key(org_id, canonical_id), state)
+    if canonical_id == "default":
         _write_json(storage, f"ops/teams/{org_id}/state.json", state)
-    subject = f"{org_id}:{graph_id}" if graph_id != "default" else org_id
+    subject = f"{org_id}:{canonical_id}" if canonical_id != "default" else org_id
     # #4778/#4777: the ALERT-only policy seam, NEVER the sweep-gated chain.
     # Re-baseline is precisely the operator action that clears an incident FILED
     # WHILE THE SWEEP WAS ENABLED, so the channel must survive the sweep being
@@ -56576,7 +56580,7 @@ async def backups_rebaseline(request: Request):
 
     incidents_failed = await asyncio.to_thread(_resolve_incidents)
     out = {"status": "rebaselined", "org_id": org_id,
-           "graph_id": graph_id, "node_count": count}
+           "graph_id": canonical_id, "node_count": count}
     if incidents_failed:
         out["incidents_unresolved"] = incidents_failed
     return out
