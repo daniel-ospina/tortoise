@@ -23,18 +23,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tortoise import extractor_v2 as v2
 
-_EDITORIAL_EQUIV_RE = re.compile(r"\s*(?:\(≡[^)]*\)|—\s*≡.*|≡\s*\S+)")
+# Editorial pointer / annotation suffixes that are not part of the definition:
+#   "(≡ pm:issue)", "— ≡ dev:issue", a bare "≡ token", and the render's
+#   declared-value tail " [values: targetPct(percent, required)]".
+_EDITORIAL_SUFFIX_RE = re.compile(
+    r"\s*(?:\(≡[^)]*\)|—\s*≡.*|≡\s*\S+|\s*\[values: [^\]]*\])\s*$"
+)
 _CHOOSER_LINE_RE = re.compile(r"^- (\S+) — (.+)$")
 
 
 def _normalize_definition(text: str) -> str:
     """Normalize a kind definition for exact-identity comparison.
 
-    Strips cross-reference pointers (``(≡ pm:issue)``, ``— ≡ dev:issue``, a bare
-    ``≡ token``) and whitespace/case so two kinds with the same definition
-    cannot hide behind a pointer suffix.
+    Strips cross-reference pointers and value-declaration tails plus
+    whitespace/case so two kinds with the same definition cannot hide behind
+    a suffix.
     """
-    cleaned = _EDITORIAL_EQUIV_RE.sub("", text or "")
+    cleaned = text or ""
+    while True:
+        stripped = _EDITORIAL_SUFFIX_RE.sub("", cleaned)
+        if stripped == cleaned:
+            break
+        cleaned = stripped
     return " ".join(cleaned.lower().split())
 
 
@@ -51,19 +61,36 @@ def find_same_menu_duplicate_definitions(
     return {norm: kinds for norm, kinds in by_def.items() if len(kinds) > 1}
 
 
-def _rendered_chooser() -> dict[str, str]:
+def _rendered_chooser() -> tuple[dict[str, str], dict[str, int]]:
     """Every kind the S2 prompt offers, with its rendered description, parsed
     from the prompt the model actually reads (the verbose render carries each
-    kind's gloss; the chooser stops at the CHAINS section)."""
+    kind's gloss; the chooser stops at the CHAINS section).
+
+    Returns the menu and the count of offered kinds per rendered group, so a
+    group that rendered empty (or whose lines stopped parsing) cannot silently
+    disable the guard for its kinds.
+    """
     prompt = v2.render_s2_prompt(v2.build_master_list(), core_only=False)
     start = prompt.index("MASTER LIST — the closed vocabulary")
     block = prompt[start:].split("\nCHAINS", 1)[0]
     menu: dict[str, str] = {}
+    per_group: dict[str, int] = {}
+    group = ""
+    unparsed: list[str] = []
     for line in block.splitlines():
+        if not line.strip() or line.startswith("MASTER LIST"):
+            continue
         m = _CHOOSER_LINE_RE.match(line)
         if m:
             menu[m.group(1)] = m.group(2)
-    return menu
+            per_group[group] = per_group.get(group, 0) + 1
+        elif line.startswith("- "):
+            unparsed.append(line)
+        else:
+            group = line.strip()
+            per_group.setdefault(group, 0)
+    assert not unparsed, f"chooser lines the parser did not understand: {unparsed}"
+    return menu, per_group
 
 
 def test_same_menu_kinds_have_distinct_definitions_and_different_definitions_stay_separate(
@@ -73,9 +100,19 @@ def test_same_menu_kinds_have_distinct_definitions_and_different_definitions_sta
     while differing-definition same-name pairs (dev:issue vs pm:issue) both stay.
     """
     monkeypatch.delenv("TORTOISE_EXTRACTOR_PROMPT", raising=False)
-    menu = _rendered_chooser()
-    assert len(menu) > 10, f"the rendered chooser parsed nearly empty: {sorted(menu)[:5]}"
-    assert {"core:Project", "statement", "core:decision", "dev:issue", "pm:issue"} <= set(menu)
+    menu, per_group = _rendered_chooser()
+
+    # Vacuity guard: every rendered group offered kinds, and the parse covers
+    # one kind from each of them (objects, subjects, points, events, pack kinds).
+    assert per_group and all(n > 0 for n in per_group.values()), per_group
+    assert {
+        "core:Project",
+        "core:organization",
+        "statement",
+        "core:decision",
+        "dev:issue",
+        "pm:issue",
+    } <= set(menu)
 
     dups = find_same_menu_duplicate_definitions(menu)
     assert not dups, (
@@ -83,14 +120,24 @@ def test_same_menu_kinds_have_distinct_definitions_and_different_definitions_sta
         f"(collapse per #15664): {dups}"
     )
 
-    # Positive control, in the LIVE entry shape (plain strings): a synthetic
-    # identical-definition pair MUST be flagged.
-    synthetic_same = {
-        "pack_a:widget": "A deployable unit of functionality",
-        "pack_b:gadget": "  a deployable unit of functionality (≡ pack_a:widget) ",
-    }
-    flagged = find_same_menu_duplicate_definitions(synthetic_same)
-    assert list(flagged.values()) == [["pack_a:widget", "pack_b:gadget"]]
+    # Positive controls, in the LIVE entry shape (plain strings): every suffix
+    # shape the normalizer must see through.
+    for left, right in [
+        ("A deployable unit of functionality",
+         "  a deployable unit of functionality (≡ pack_a:widget) "),
+        ("A deployable unit of functionality",
+         "A deployable unit of functionality — ≡ pack_a:widget"),
+        ("A deployable unit of functionality",
+         "A deployable unit of functionality ≡ pack_a:widget"),
+        ("A deployable unit of functionality",
+         "A deployable unit of functionality [values: targetPct(percent, required)]"),
+    ]:
+        flagged = find_same_menu_duplicate_definitions(
+            {"pack_a:widget": left, "pack_b:gadget": right}
+        )
+        assert list(flagged.values()) == [["pack_a:widget", "pack_b:gadget"]], (
+            f"a same-definition pair escaped the guard: {left!r} vs {right!r}"
+        )
 
     # Owner-ruled keep-separate pair: both kinds are offered in the live chooser
     # with distinct definitions (a shared bare name is not a shared concept).
