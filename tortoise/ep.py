@@ -2291,7 +2291,7 @@ class TortoiseEP:
             return factors
 
         from .weights import (  # noqa: I001
-            compute_operator_weight,
+            compute_operator_weights_batch,
             compute_operator_weight_from_props,
             NAND_BASE_WEIGHT,
         )
@@ -2728,7 +2728,17 @@ class TortoiseEP:
             if idx is None:
                 op_idx_known[op_id] = False
 
-        # Assemble factors (single compute_operator_weight per operator).
+        # Assemble factors. Resident operators are priced in ONE batched
+        # 3-query pass (#16472) instead of a per-operator N+1; overlay-only
+        # operators keep the record-hydrated pure-props path below.
+        resident_weight_ops = [
+            op_id for op_id in op_info
+            if not (overlay and op_id not in resident_op_ids and op_id in ov_ops)
+        ]
+        resident_weights = (
+            compute_operator_weights_batch(self.proj, resident_weight_ops)
+            if resident_weight_ops else {}
+        )
         for op_id, (op_type, label, direction) in op_info.items():
             # Defensive: pre-migration operators without direction default to bidirectional
             if direction is None:
@@ -2898,7 +2908,7 @@ class TortoiseEP:
                     mitigation_rows=_entry.get("mitigations") or (),
                 )
             else:
-                weight = compute_operator_weight(self.proj, op_id)
+                weight = resident_weights.get(op_id, 1.0)
             factors.append((op_id, op_type, input_ids, weight, label, direction))
         return factors
 

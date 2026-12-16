@@ -3339,6 +3339,28 @@ _LIFECYCLE_EVENTS_FOR_ONE_SQL = (
       f" AND ({_PAYLOAD_EVENT} ->> 'id') = %s))"
 )
 
+#: The batched-key narrowing (#16473 review P1): the SAME lifecycle statement,
+#: narrowed to a SET of Object/Subject coordinates so a resident-key batch can
+#: fold the record's own truth without shipping the whole tenant stream into
+#: Python. It preserves the single-row statement's two coordinates — NAME (the
+#: connector/pack `object` / `about_entities` join key) and ID (the state-op and
+#: CREATION record's stable key) — as `= ANY(%s)` / `unnest` predicates rather
+#: than one `= %s` per coordinate. ⚠️ Like `_LIFECYCLE_EVENTS_FOR_ONE_SQL` this
+#: narrows the PYTHON fold, not the table read: the only index is on the event's
+#: own subject (`idx_journal_event_node`), so Postgres still scans the tenant's
+#: journal_event range; what it stops doing is returning the 125k-row stream to
+#: the client. A read path that treated the cache as authority over this stream
+#: would serve stale statuses (#13829/#9974) — the bug this narrowing fixes.
+_LIFECYCLE_EVENTS_FOR_KEYS_SQL = (
+    _LIFECYCLE_EVENTS_SQL
+    + f" AND (({_PAYLOAD_EVENT} ->> 'object') = ANY(%s)"
+      f" OR (event_type IN ('EntityMutated', 'ObjectRegistered', 'SubjectAdded')"
+      f" AND ({_PAYLOAD_EVENT} ->> 'id') = ANY(%s))"
+      f" OR EXISTS (SELECT 1 FROM unnest(%s::text[]) AS _want(nm)"
+      f" WHERE ({_PAYLOAD_EVENT} -> 'about_entities') @> to_jsonb(_want.nm)"
+      f" OR ({_PAYLOAD_EVENT} -> 'aboutEntities') @> to_jsonb(_want.nm)))"
+)
+
 
 def _as_names(value: Any) -> tuple[str, ...]:
     """`about_entities`/`aboutEntities` as a tuple of names, whatever shape.
@@ -3358,6 +3380,8 @@ def _as_names(value: Any) -> tuple[str, ...]:
 def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
                       target: str | None = None,
                       target_id: str | None = None,
+                      targets: Sequence[str] | None = None,
+                      target_ids: Sequence[str] | None = None,
                       limit: int | None = None) -> tuple[LifecycleEvent, ...]:
     """The record's lifecycle rows as fold inputs, ordered by `seq`.
 
@@ -3386,7 +3410,16 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     # parameters are byte-identical to what every pre-existing caller already
     # sends, so this bound cannot change an unbounded read's plan or pin.
     tail = "" if limit is None else " LIMIT %s"
-    if target is None and target_id is None:
+    if targets is not None or target_ids is not None:
+        # Batched-key narrowing (#16473 review P1): one query for a resident
+        # key set, with both coordinates carried as `= ANY`/`unnest` lists.
+        names = [n for n in (targets or ()) if isinstance(n, str) and n]
+        ids = [i for i in (target_ids or ()) if isinstance(i, str) and i]
+        if not names and not ids:
+            return ()
+        params = (org_id, graph_id, names, ids, names)
+        sql = _LIFECYCLE_EVENTS_FOR_KEYS_SQL + " ORDER BY seq" + tail
+    elif target is None and target_id is None:
         params: tuple[Any, ...] = (org_id, graph_id)
         sql = _LIFECYCLE_EVENTS_SQL + " ORDER BY seq" + tail
     else:
@@ -3495,6 +3528,8 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
 def read_lifecycle_events(conn: Any, *, org_id: str, graph_id: str,
                           target: str | None = None,
                           target_id: str | None = None,
+                          targets: Sequence[str] | None = None,
+                          target_ids: Sequence[str] | None = None,
                           limit: int | None = None) -> tuple[LifecycleEvent, ...]:
     """The record's event stream as fold inputs, for one tenant scope.
 
@@ -3521,7 +3556,9 @@ def read_lifecycle_events(conn: Any, *, org_id: str, graph_id: str,
     """
     cur = _rp.scope_connection(conn, org_id)
     return _lifecycle_events(cur, org_id=org_id, graph_id=graph_id,
-                             target=target, target_id=target_id, limit=limit)
+                             target=target, target_id=target_id,
+                             targets=targets, target_ids=target_ids,
+                             limit=limit)
 
 
 def _lifecycle_index():
