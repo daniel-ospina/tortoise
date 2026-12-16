@@ -744,12 +744,12 @@ jobs:
       # that, not job duration, is what makes the queue (`queued=35`,
       # `in_progress=3` at the read) serve one PR at a time.
       #
-      # `3` IS DERIVED, NOT CHOSEN. One cap for all three matrices, and the two
-      # inequalities pin it: with equal caps only 3 satisfies both (`C >= 3` from
-      # (a), `C <= 3` from (b)). ⛔ The two inequalities alone do NOT pin 3 — an
-      # unequal split can satisfy them too (3/2/3 holds 8 and needs at most 3
-      # waves, and the shipped test accepts it), so what rules those out is the
-      # choice of ONE cap, not the invariants:
+      # THE CAPS ARE DERIVED, NOT CHOSEN. At this head the three matrices carry
+      # `fast_shards: 16`, `slow_shards: 6`, `carve_shards: 3`: the split 4/3/2
+      # satisfies BOTH inequalities below (hold 9, <= 4 waves each) — the fast
+      # matrix needs `C >= 4` at 16 shards, the slow matrix needs `C >= 3` for its
+      # two-wave capped wall (SLOW_LEG_CAPPED_WALL_TARGET_MIN), and the carve-out
+      # takes the remaining 2 slots so the sum stays at `pool - 3 = 9`:
       #   (a) DO NOT INVENT WAVES THE POOL ALREADY CREATES. Measured per-shard
       #       wall p50 10.5m (range 5.8–15.7m) against a measured start stagger
       #       across the 10 shards of 4.0–23.9m (p50 ~10m): under the present
@@ -797,7 +797,7 @@ jobs:
       # It does not touch the matrix itself: the shard set is still exactly the
       # selector's `fast_matrix`, so no shard can be skipped, and `needs:` on a
       # matrix job waits for EVERY leg regardless of ordering (#5219).
-      max-parallel: 3
+      max-parallel: 4
       # #6135: the WHOLE matrix is the selector's output — the shard count
       # (`config/ci-surfaces.yml::fast_shards`) and the leg names are derived,
       # and neither is written here. `include` rows carry `half` (the positional
@@ -3427,16 +3427,16 @@ jobs:
       fail-fast: false
       # #6744: bounded, same derivation as the `test` job's `max-parallel`
       # (read it there — the measurement and both inequalities live in one
-      # place on purpose). At `carve_shards: 3` this cap equals the shard count
-      # and therefore adds NO wave today; it is declared rather than omitted so
-      # the per-PR hold bound (`C_fast + C_slow + C_carve <= pool - 3`) holds
-      # here by construction instead of by accident, and so a future rise in
+      # place on purpose). At `carve_shards: 3` this cap of 2 adds one wave
+      # (ceil(3/2) = 2); it is declared rather than omitted so the per-PR hold
+      # bound (`C_fast + C_slow + C_carve <= pool - 3`) holds here by
+      # construction instead of by accident, and so a future rise in
       # `carve_shards` cannot silently reinstate unbounded fan-out on this band.
       # Removing this key is NOT a one-line rollback: the pin in
       # `tests/test_ci_selection.py` derives every matrix-bearing job id and
       # requires each to declare an integer `max-parallel`, so deleting this
       # line reds that test. The rollback is this line AND the pin, in one change.
-      max-parallel: 3
+      max-parallel: 2
       matrix: ${{ fromJSON(needs.changes.outputs.carve_matrix) }}
     # ⛔ The BARE `test-carve-out` is shard 0's name (`suffix == ''`), NOT
     # `test-carve-out (a)`. The merge rail's lane-parity subtracts main's job
