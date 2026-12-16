@@ -68285,6 +68285,9 @@ class TortoiseSDK:
                                 and k not in ("mentions", "pointKind", "point_kind",
                                               "kindConceptId", "kind_concept_id", "content")
                             }
+                            # #16207: no explicit-null alias entry belongs in a
+                            # journal state — that null is for the live `SET` map.
+                            _other_pt_p = drop_null_kind_aliases(_other_pt_p)
                             if _pr_updates or _pr_has_content:
                                 _pr_committed = self._emit_event(
                                     "PointRevised", id=_tjid,
